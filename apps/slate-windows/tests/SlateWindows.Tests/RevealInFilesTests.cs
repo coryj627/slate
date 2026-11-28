@@ -11,6 +11,7 @@ using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
+using SlateWindows.Canvas;
 using SlateWindows.FileManagement;
 using SlateWindows.Graph;
 using uniffi.slate_uniffi;
@@ -1666,6 +1667,116 @@ public sealed class RevealInFilesTests
             text => text.Contains("Could not load", StringComparison.Ordinal));
     });
 
+    /// <summary>A canvas of one text card, for the convert facts.</summary>
+    private const string CardsCanvas =
+        """{"nodes":[{"id":"card","type":"text","text":"A card.","x":0,"y":0,"width":240,"height":140}],"edges":[]}""";
+
+    /// <summary>The second merge judge's minor 3, the graph arm: a create from a
+    /// Connections ghost row runs on the workspace's create worker, and its
+    /// landing waits behind the dispatcher while a Reveal of docs/n.md is asked
+    /// and waits on its held folder. The create took its number at its
+    /// gesture, so the Reveal is newer: the landing lists the note, ends
+    /// nothing and opens nothing, and the Reveal seats when the folder
+    /// lists.</summary>
+    [Fact]
+    public void AGraphCreateLandingAfterANewerRevealLeavesTheRevealToSeat() => StaThread.RunPumped(() =>
+    {
+        using var shell = new RevealShell(heldTreeWork: true, ("ghosting.md", "# Ghosting\n\nLinks to [[made]].\n"));
+        shell.Host.Workspace.GraphNoteCreator = shell.Sidebar;
+        shell.Host.Workspace.OpenPath("ghosting.md");
+        shell.Host.Settle();
+        shell.Host.Workspace.ShowConnections();
+        shell.SettleLeaf();
+        GraphConnectionRow ghost = shell.Host.Workspace.Connections.Publication.Tree!.Outgoing.First(row => row.Kind == GraphNodeKind.Ghost);
+        shell.FocusRowUnselected("a.md");
+        shell.Mark();
+        shell.HoldTreeWork();
+
+        shell.Host.Workspace.Connections.Activate(ghost, newTab: false);
+        Assert.True(shell.Host.Workspace.RevealConnectionsRowFromSurface("docs/n.md"));
+        PumpedDispatcher.PumpUntilDrained(shell.Host.Workspace.DrainGraphNoteCreationForTests());
+        PumpedDispatcher.Drain();
+        shell.ReleaseTreeWork();
+        shell.SettleLoads();
+
+        Assert.True(File.Exists(Path.Combine(shell.Host.Root, "made.md")), "premise: the create wrote no note");
+        _ = shell.Row("made.md");
+        Assert.DoesNotContain(shell.Host.Workspace.ActiveGroup.Tabs, tab => tab.Path == "made.md");
+        AssertTheRevealSeated(shell);
+    });
+
+    /// <summary>The second merge judge's minor 3, the canvas arm: Convert Card to
+    /// Note writes its note through the canvas funnel, and its landing is
+    /// posted to the dispatcher; a Reveal of docs/n.md is asked before it runs
+    /// and waits on its held folder. The convert took its number at its
+    /// gesture, so the Reveal is newer: the landing lists the note and ends
+    /// nothing, and the Reveal seats when the folder lists.</summary>
+    [Fact]
+    public void ACanvasConvertLandingAfterANewerRevealLeavesTheRevealToSeat() => StaThread.RunPumped(() =>
+    {
+        using var shell = new RevealShell(heldTreeWork: true, ("cards.canvas", CardsCanvas));
+        CanvasDocumentViewModel document = shell.OpenCanvas("cards.canvas");
+        shell.FocusRowUnselected("a.md");
+        shell.Mark();
+        shell.HoldTreeWork();
+
+        bool completed = false;
+        Assert.NotNull(document.CanvasConvertToNote("card", "carded.md", shell.Sidebar, completion: _ => completed = true));
+        Assert.True(shell.Host.Workspace.RevealConnectionsRowFromSurface("docs/n.md"));
+        Assert.True(PumpedDispatcher.PumpUntil(() => completed), "the convert never completed");
+        PumpedDispatcher.Drain();
+        Assert.True(File.Exists(Path.Combine(shell.Host.Root, "carded.md")), "premise: the convert wrote no note");
+        shell.ReleaseTreeWork();
+        shell.SettleLoads();
+
+        _ = shell.Row("carded.md");
+        AssertTheRevealSeated(shell);
+    });
+
+    /// <summary>The lead's addition to minor 3: a convert that passes the verb's
+    /// own checks but that the canvas funnel refuses (a mode holds the canvas)
+    /// still took its number at its gesture, as a trash that fails does. A
+    /// Reveal of docs/n.md waiting on its held folder is older, so it ends
+    /// unseated; the funnel's refusal is said as before, and no note is
+    /// written.</summary>
+    [Fact]
+    public void ACanvasConvertTheFunnelRefusesStillEndsAnOlderWaitingReveal() => StaThread.RunPumped(() =>
+    {
+        using var shell = new RevealShell(heldTreeWork: true, ("cards.canvas", CardsCanvas));
+        CanvasDocumentViewModel document = shell.OpenCanvas("cards.canvas");
+        shell.FocusRowUnselected("a.md");
+        shell.HoldTreeWork();
+        Assert.True(shell.Host.Workspace.RevealConnectionsRowFromSurface("docs/n.md"));
+        shell.Mark();
+        int rendered = shell.Host.RenderedAnnounced.Count;
+        document.Funnel.SetModeToken(new object());
+
+        Assert.Null(document.CanvasConvertToNote("card", "carded.md", shell.Sidebar));
+        document.AnnouncerForTests.FlushForTests();
+        string refusal = SlateUniffiMethods.A11yRender(
+            new A11yEvent.Canvas(new CanvasA11yEvent.CanvasBlocked(new CanvasBlockedReason.ModeBusy()))).Text;
+        Assert.Contains(shell.Host.RenderedAnnounced.Skip(rendered), line => line.Text == refusal);
+        shell.ReleaseTreeWork();
+        shell.SettleLoads();
+
+        Assert.Equal("tree row a.md", shell.KeysAt);
+        shell.AssertNeverSeated("docs/n.md");
+        Assert.DoesNotContain(shell.SaidSinceMark, line => line is A11yEvent.RowSelected);
+        Assert.False(File.Exists(Path.Combine(shell.Host.Root, "carded.md")), "a refused convert wrote its note");
+    });
+
+    /// <summary>The Reveal of docs/n.md seated once: the keys and the selection
+    /// on its row, its note opened, and its selection line said once.</summary>
+    private static void AssertTheRevealSeated(RevealShell shell)
+    {
+        Assert.Equal("tree row docs/n.md", shell.KeysAt);
+        shell.AssertSelectedOnBothHalves("docs/n.md");
+        Assert.Equal(["docs/n.md"], shell.OpensSinceMark);
+        Assert.Equal(
+            ["Selected: n.md"],
+            shell.SaidSinceMark.Where(line => line is A11yEvent.RowSelected).Select(line => SlateUniffiMethods.A11yRender(line).Text));
+    }
+
     /// <summary>The red team's minor 7: a Reveal asked from inside the seat's
     /// own landing (as the window's restore runs). The seat's own open is not
     /// the reader's open, so it does not end that newer Reveal, which seats
@@ -1727,9 +1838,9 @@ public sealed class RevealInFilesTests
         private int _saidMark;
         private TaskCompletionSource? _treeGate;
 
-        public RevealShell(bool heldTreeWork = false)
+        public RevealShell(bool heldTreeWork = false, params (string Path, string Text)[] extraNotes)
         {
-            Host = new ShownShell(Notes);
+            Host = new ShownShell([.. Notes, .. extraNotes]);
             Host.Workspace.IsRightPaneVisible = false;
             Sidebar = new FilesSidebarViewModel(
                 Host.Session,
@@ -1935,6 +2046,18 @@ public sealed class RevealInFilesTests
         {
             await gate.WaitAsync(token).ConfigureAwait(false);
             await Task.Run(work, token).ConfigureAwait(false);
+        }
+
+        /// <summary>The canvas at <paramref name="path"/> opened, and loaded
+        /// ready to edit.</summary>
+        public CanvasDocumentViewModel OpenCanvas(string path)
+        {
+            Host.Workspace.OpenPath(path);
+            Host.Settle();
+            CanvasDocumentViewModel document = Assert.IsType<CanvasDocumentViewModel>(Host.Workspace.ActiveGroup.ActiveTab?.Canvas);
+            Assert.True(PumpedDispatcher.PumpUntil(() => document.CurrentLoadedForModeEntry is not null), "the canvas never loaded ready to edit");
+            Host.Settle();
+            return document;
         }
 
         /// <summary>A note of its own, opened in a tab of its own, with the keys
