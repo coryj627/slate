@@ -17,9 +17,18 @@ internal interface ISurfaceNoteCreator
     /// content. Never throws for a vault refusal; the outcome says.</summary>
     NoteCreateResult TryCreateNote(string path, string content);
 
+    /// <summary>The dispatcher-side gesture (Plan 47 CB-39): called on the
+    /// dispatcher when the create is asked, before its worker runs. Answers
+    /// the intent number the landing carries; the worker never takes
+    /// one.</summary>
+    long TakeCreateIntent();
+
     /// <summary>The dispatcher-side landing: the structural history
-    /// barrier and the tree refresh — no speech.</summary>
-    void NoteLanded(string path);
+    /// barrier and the tree refresh — no speech. Answers whether
+    /// <paramref name="intentAtGesture"/> is still the newest intent: a
+    /// newer gesture (a Reveal asked while the create ran) keeps its place,
+    /// and the surface opens nothing (Plan 47 CB-39).</summary>
+    bool NoteLanded(string path, long intentAtGesture);
 
     /// <summary>The landed-but-unindexed caveat, spoken the sidebar's
     /// way — called by the surface after its own confirmation.</summary>

@@ -41,7 +41,14 @@ public sealed partial class ConnectionsLeafTests
             }
         }
 
-        public void NoteLanded(string path) => Landed.Add(path);
+        public long TakeCreateIntent() => 0;
+
+        // A fake's landing is always the newest: the facts on it keep their open.
+        public bool NoteLanded(string path, long intentAtGesture)
+        {
+            Landed.Add(path);
+            return true;
+        }
 
         public void SpeakCaveat(string caveat) => Caveats.Add(caveat);
     }
@@ -53,7 +60,9 @@ public sealed partial class ConnectionsLeafTests
         public FileManagement.NoteCreateResult TryCreateNote(string path, string content) =>
             new FileManagement.NoteCreateResult.Failed(message);
 
-        public void NoteLanded(string path) =>
+        public long TakeCreateIntent() => 0;
+
+        public bool NoteLanded(string path, long intentAtGesture) =>
             throw new InvalidOperationException("a failing create never lands");
 
         public void SpeakCaveat(string caveat) =>

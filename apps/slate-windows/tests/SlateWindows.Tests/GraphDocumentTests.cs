@@ -1505,7 +1505,14 @@ public sealed partial class GraphDocumentTests
             }
         }
 
-        public void NoteLanded(string path) => Landed.Add(path);
+        public long TakeCreateIntent() => 0;
+
+        // A fake's landing is always the newest: the facts on it keep their open.
+        public bool NoteLanded(string path, long intentAtGesture)
+        {
+            Landed.Add(path);
+            return true;
+        }
 
         public void SpeakCaveat(string caveat) => Caveats.Add(caveat);
     }

@@ -221,12 +221,14 @@ public sealed partial class FilesRegionLandingTests
                 WithAfterWriteFault("a copy", host.Sidebar.DuplicateSelected);
                 break;
             case "GraphNoteLanded":
+                long graphIntent = host.Sidebar.TakeCreateIntent();
                 Assert.IsType<NoteCreateResult.Landed>(((ISurfaceNoteCreator)host.Sidebar).TryCreateNote("g.md", "# G\n"));
-                host.Sidebar.NoteLanded("g.md");
+                _ = host.Sidebar.NoteLanded("g.md", graphIntent);
                 break;
             case "CanvasNoteLanded":
+                long canvasIntent = host.Sidebar.TakeCreateIntent();
                 _ = host.Sidebar.TryCreateNote("c.md", "# C\n");
-                host.Sidebar.NoteLanded("c.md", null);
+                host.Sidebar.NoteLanded("c.md", null, canvasIntent);
                 break;
             case "ShortcutOpen":
                 host.Sidebar.OpenShortcut(1);
@@ -440,8 +442,9 @@ public sealed partial class FilesRegionLandingTests
         ExpandAndList(host, Row(host, "docs"));
         RevealLog log = KeysOutsideFiles(host);
 
+        long intent = host.Sidebar.TakeCreateIntent();
         Assert.IsType<NoteCreateResult.Landed>(((ISurfaceNoteCreator)host.Sidebar).TryCreateNote("docs/g.md", "# G\n"));
-        host.Sidebar.NoteLanded("docs/g.md");
+        _ = host.Sidebar.NoteLanded("docs/g.md", intent);
         host.Sidebar.SelectPathFromSurface("docs/g.md");
         SettleLoads(host);
 
@@ -692,8 +695,9 @@ public sealed partial class FilesRegionLandingTests
         Settle(host);
         RevealLog log = KeysOutsideFiles(host);
         host.HoldTreeWork();
+        long intent = host.Sidebar.TakeCreateIntent();
         Assert.IsType<NoteCreateResult.Landed>(((ISurfaceNoteCreator)host.Sidebar).TryCreateNote("g.md", "# G\n"));
-        host.Sidebar.NoteLanded("g.md");
+        _ = host.Sidebar.NoteLanded("g.md", intent);
         host.Sidebar.SelectPathFromSurface("g.md");
         Assert.True(host.Beside.Focus(), "premise: the button beside the pane refused the keys");
         PumpedDispatcher.Drain();

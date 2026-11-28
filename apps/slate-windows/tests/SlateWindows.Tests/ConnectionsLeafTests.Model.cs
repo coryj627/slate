@@ -1004,7 +1004,9 @@ public sealed partial class ConnectionsLeafTests
             return _inner.TryCreateNote(path, content);
         }
 
-        public void NoteLanded(string path) => _inner.NoteLanded(path);
+        public long TakeCreateIntent() => _inner.TakeCreateIntent();
+
+        public bool NoteLanded(string path, long intentAtGesture) => _inner.NoteLanded(path, intentAtGesture);
 
         public void SpeakCaveat(string caveat) => _inner.SpeakCaveat(caveat);
     }

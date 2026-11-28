@@ -198,14 +198,24 @@ internal sealed partial class FilesSidebarViewModel : ISurfaceNoteCreator
         }
     }
 
-    public void NoteLanded(string path)
+    /// <summary>Plan 47 CB-39: a surface's create was asked (the graph's ghost
+    /// row, the canvas's convert), a gesture that names no row. Its number is
+    /// taken here, on the dispatcher, before the create's work runs, so an
+    /// older waiting Reveal or pending row drops now, and a Reveal asked
+    /// while the work runs is newer, as with the trash.</summary>
+    public long TakeCreateIntent() => StateIntentNamingNoRow();
+
+    public bool NoteLanded(string path, long intentAtGesture)
     {
         ArgumentNullException.ThrowIfNull(path);
         StructuralHistoryBarrier();
-        // Plan 47 CB-39: a gesture that names no row; the number is taken at
-        // the landing, since the create ran on a worker.
-        _ = StateIntentNamingNoRow();
+        // Plan 47 CB-39: the create's number was taken at its gesture. A newer
+        // intent taken while it ran (a Reveal) keeps its place: nothing
+        // installs, and the surface opens nothing; the note is still listed.
+        bool newest = intentAtGesture == _intentsTaken;
+        InstallIntent(IntentKind.NoRow, null, intentAtGesture);
         Refresh();
+        return newest;
     }
 
     /// <summary>Plan 47 CB-39: a template note was written outside the
