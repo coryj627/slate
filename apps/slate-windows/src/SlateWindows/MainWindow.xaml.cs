@@ -647,9 +647,10 @@ public partial class MainWindow : Window
             // at Input priority; a one-shot capture after that records where
             // they went, on which tab (Codex round 10). It listens to no input:
             // the seal's admission is the window's only input route.
-            object place = RevealPlaceOf(RevealKeys());
+            IInputElement? gestureKeys = RevealKeys();
+            object place = RevealPlaceOf(gestureKeys);
             var handoff = new System.Runtime.CompilerServices.StrongBox<object?>();
-            if (place is (UIElement region, _))
+            if (place is (UIElement region, _, _))
             {
                 _ = Dispatcher.InvokeAsync(
                     () =>
@@ -662,7 +663,11 @@ public partial class MainWindow : Window
                     DispatcherPriority.Background);
             }
 
-            vanished.Place = (place, handoff);
+            // What held the keys (a row's container, else the element itself):
+            // while it stays in the tree holding the same item, another item in
+            // the place is the reader's move (the second merge judge's minor 1).
+            DependencyObject? holder = HeldIn(gestureKeys).Holder;
+            vanished.Place = (place, handoff, holder is null ? null : new WeakReference<DependencyObject>(holder));
             return;
         }
 
@@ -713,16 +718,33 @@ public partial class MainWindow : Window
             Keyboard.FocusedElement is { } keys and not Window ? keys : FocusManager.GetFocusedElement(this);
 
         // A place, not an element: the editor, note header, table, tree or list
-        // holding the keys (else the element itself), with the active tab. A row
-        // or a button rebuilt in place is the same place; another tab's note in
-        // the editor the tabs share is not.
+        // holding the keys (else the element itself), what in it holds them, and
+        // the active tab. A row or a button rebuilt in place is the same place;
+        // another tab's note in the editor the tabs share is not.
         object RevealPlaceOf(IInputElement? keys)
         {
+            (DependencyObject? region, _, object? held) = HeldIn(keys);
+            return (region, held, _viewModel.Workspace?.ActiveGroup.ActiveTab);
+        }
+
+        // The region holding the keys, the element that holds them in it (a
+        // row's container, else the keys' own element), and what that holds, as
+        // a value a rebuild keeps: a row by its path or id, a header control by
+        // its automation id, name and text, the editor by its document's version
+        // and the caret's offset (the second merge judge's minor 1).
+        (DependencyObject? Region, DependencyObject? Holder, object? Held) HeldIn(IInputElement? keys)
+        {
             DependencyObject? region = keys as DependencyObject;
+            DependencyObject? row = null;
             for (DependencyObject? up = region;
                 up is not null;
                 up = up is Visual or System.Windows.Media.Media3D.Visual3D ? VisualTreeHelper.GetParent(up) : LogicalTreeHelper.GetParent(up))
             {
+                if (row is null && up is TreeViewItem or ListBoxItem or DataGridRow)
+                {
+                    row = up;
+                }
+
                 if (up is NoteHeaderView or ICSharpCode.AvalonEdit.Editing.TextArea or DataGrid or TreeView or ListBox)
                 {
                     region = up;
@@ -730,15 +752,43 @@ public partial class MainWindow : Window
                 }
             }
 
-            return (region, _viewModel.Workspace?.ActiveGroup.ActiveTab);
+            object? held = region switch
+            {
+                ICSharpCode.AvalonEdit.Editing.TextArea area => (area.Document, area.Document?.Version, area.Caret.Offset),
+                NoteHeaderView when keys is FrameworkElement control => (
+                    System.Windows.Automation.AutomationProperties.GetAutomationId(control),
+                    System.Windows.Automation.AutomationProperties.GetName(control),
+                    (control as ContentControl)?.Content switch { TextBlock block => block.Text, var content => content as string }),
+                _ => row switch
+                {
+                    DataGridRow { Item: GraphTableRow graphRow } => graphRow.StableKey,
+                    DataGridRow gridRow => gridRow.Item,
+                    FrameworkElement { DataContext: FileTreeNodeViewModel node } => node.Path,
+                    FrameworkElement { DataContext: SlateWindows.Graph.ConnectionsRowViewModel connection } => connection.Id,
+                    FrameworkElement other => other.DataContext,
+                    _ => null,
+                },
+            };
+            return (region, row ?? keys as DependencyObject, held);
         }
+
+        // Whether the keys are in the gesture's place: its region, its tab when
+        // asked, and the item in it while the gesture's holder still holds that
+        // item. A holder rebuilt away or bound to another item (a republish, a
+        // rename's publication) moved the keys itself, and the region decides.
+        static bool SamePlace(object now, object? recorded, bool withTab, bool withHeld) =>
+            now is (var region, var held, var tab) && recorded is (var gestureRegion, var gestureHeld, var gestureTab)
+                ? Equals(region, gestureRegion) && (!withHeld || Equals(held, gestureHeld)) && (!withTab || Equals(tab, gestureTab))
+                : Equals(now, recorded);
 
         // Where a late Reveal may put the keys. Under a modal surface or loop,
         // the wait ends: the surface owns the keys, and the Files commands keep
         // acting on the reader's own row (the red team's item 3). With Files
         // hidden, nothing can land: the row is selected silently, whatever
-        // holds the keys. In the
-        // Files tree, they are taken. In the pane's fields, lists or buttons (a
+        // holds the keys. In the Files tree, they are taken only on the item
+        // the gesture left them on; keys that came into the tree since are the
+        // reader's, and the wait ends (the second merge judge's minor 2). In
+        // the pane's fields, lists or buttons (a
         // rename, a filter), they are the reader's own work there: the wait
         // ends. Stranded (on nothing, the window, or an element gone from it),
         // they are taken. With the gesture's own place gone from view on the
@@ -746,7 +796,7 @@ public partial class MainWindow : Window
         // the keys still where WPF's handoff put them, they are taken as
         // stranded keys are (the red team's item 2); keys the reader moved on
         // from there are the reader's (Codex round 10). Still in the gesture's
-        // place, they are taken;
+        // place, on the item it left them on, they are taken;
         // anywhere else, the row is selected silently.
         FilesSidebarViewModel.LateRevealAnswer AnswerLateReveal(object? gesturePlace)
         {
@@ -761,9 +811,21 @@ public partial class MainWindow : Window
             }
 
             IInputElement? keys = RevealKeys();
+            object? recorded = gesturePlace is (var inner, System.Runtime.CompilerServices.IStrongBox, _) ? inner : gesturePlace;
+            bool heldKept = gesturePlace is (_, System.Runtime.CompilerServices.IStrongBox, WeakReference<DependencyObject> holderAt)
+                && holderAt.TryGetTarget(out DependencyObject? holder)
+                && holder is Visual live
+                && PresentationSource.FromVisual(live) is not null
+                && (holder is not (TreeViewItem or ListBoxItem or DataGridRow)
+                    || (recorded is (_, var gestureHeld, _) && Equals(HeldIn(holder as IInputElement).Held, gestureHeld)));
             if (keys is Visual inTree && (ReferenceEquals(inTree, FilesTree) || FilesTree.IsAncestorOf(inTree)))
             {
-                return FilesSidebarViewModel.LateRevealAnswer.Land;
+                // The tree is one for every tab. A silent select here would move
+                // WPF's focus to the selected row, so keys that came into the tree
+                // since the gesture end it (the second merge judge's minor 2).
+                return SamePlace(RevealPlaceOf(keys), recorded, withTab: false, withHeld: heldKept)
+                    ? FilesSidebarViewModel.LateRevealAnswer.Land
+                    : FilesSidebarViewModel.LateRevealAnswer.End;
             }
 
             if (keys is Visual inPane && FilesPaneBorder.IsAncestorOf(inPane))
@@ -776,7 +838,7 @@ public partial class MainWindow : Window
                 return FilesSidebarViewModel.LateRevealAnswer.Land;
             }
 
-            if (gesturePlace is ((UIElement placeShown, var placeTab), System.Runtime.CompilerServices.IStrongBox { Value: (IInputElement handedKeys, var handedTab) })
+            if (gesturePlace is ((UIElement placeShown, _, var placeTab), System.Runtime.CompilerServices.IStrongBox { Value: (IInputElement handedKeys, var handedTab) }, _)
                 && !placeShown.IsVisible
                 && ReferenceEquals(placeTab, _viewModel.Workspace?.ActiveGroup.ActiveTab)
                 && ReferenceEquals(handedTab, placeTab)
@@ -785,8 +847,7 @@ public partial class MainWindow : Window
                 return FilesSidebarViewModel.LateRevealAnswer.Land;
             }
 
-            object? recorded = gesturePlace is (var inner, System.Runtime.CompilerServices.IStrongBox) ? inner : gesturePlace;
-            return Equals(RevealPlaceOf(keys), recorded)
+            return SamePlace(RevealPlaceOf(keys), recorded, withTab: true, withHeld: heldKept)
                 ? FilesSidebarViewModel.LateRevealAnswer.Land
                 : FilesSidebarViewModel.LateRevealAnswer.SelectSilently;
         }

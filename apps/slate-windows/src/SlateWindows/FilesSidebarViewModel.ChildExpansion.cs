@@ -346,8 +346,18 @@ internal sealed partial class FilesSidebarViewModel
 
                             // Plan 47 CB-39 (#1670): the folder's own load
                             // seats a waiting Reveal, or opens the next folder
-                            // on its path.
-                            AdvanceWaitingReveal();
+                            // on its path. A seat that throws leaves the folder
+                            // listed: the rows above are this load's, and the
+                            // folder's failure line is not said for them (the
+                            // second merge judge's nit 1).
+                            try
+                            {
+                                AdvanceWaitingReveal();
+                            }
+                            catch (Exception exception)
+                            {
+                                HostLog.Write(HostDiagnosticEvent.SidebarRevealSeatFailed, exception);
+                            }
                         }
 
                         applied.TrySetResult();
