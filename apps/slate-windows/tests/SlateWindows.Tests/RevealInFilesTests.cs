@@ -1480,25 +1480,190 @@ public sealed class RevealInFilesTests
         shell.AssertLandedOnceOn("docs/n.md", opens: "docs/n.md", said: "Selected: n.md");
     });
 
-    /// <summary>The red team's minor 5, the in-Files clause: the keys moved
-    /// off the header segment onto another row of the Files tree, unselected.
-    /// Keys already in the tree are taken: the late seat lands them once on
-    /// its row.</summary>
+    /// <summary>The red team's minor 5, the in-Files clause, as the second
+    /// merge judge's minor 2 reverses it: the keys moved off the header segment
+    /// onto another row of the Files tree, unselected. Keys that came into the
+    /// tree after the gesture are the reader's, and a silent select there would
+    /// move WPF's focus to the selected row: the wait ends. The keys stay on
+    /// a.md, nothing is selected, opened or said.</summary>
     [Fact]
-    public void ALateRevealWithTheKeysOnAnotherFilesRowLandsThemOnce() => StaThread.RunPumped(() =>
+    public void ALateRevealWithTheKeysOnAnotherFilesRowEndsUnseated() => StaThread.RunPumped(() =>
     {
         using var shell = new RevealShell(heldTreeWork: true);
         _ = shell.OpenAndParkKeysOnASegment("park/here.md", "park");
         shell.HoldTreeWork();
         Assert.True(shell.Host.Workspace.RevealConnectionsRowFromSurface("docs/n.md"));
         shell.FocusRowUnselected("a.md");
-        Assert.NotEqual("a.md", shell.Sidebar.SelectedNode?.Path);
+        FileTreeNodeViewModel? selected = shell.Sidebar.SelectedNode;
+        Assert.NotEqual("a.md", selected?.Path);
         shell.Mark();
 
         shell.ReleaseTreeWork();
         shell.SettleLoads();
 
-        shell.AssertLandedOnceOn("docs/n.md", opens: "docs/n.md", said: "Selected: n.md");
+        Assert.Equal("tree row a.md", shell.KeysAt);
+        Assert.Same(selected, shell.Sidebar.SelectedNode);
+        Assert.Empty(shell.FocusChanges);
+        Assert.Empty(shell.OpensSinceMark);
+        Assert.Empty(shell.SaidSinceMark);
+        shell.AssertNeverSeated("docs/n.md");
+    });
+
+    /// <summary>The second merge judge's minor 2: a Reveal waits, asked from
+    /// the editor with the reader's a.md selected; the reader takes the keys to
+    /// Files with the region landing, which puts them on a.md and selects
+    /// nothing new. Keys that came into the tree after the gesture are the
+    /// reader's: when the folder lists, the wait ends, the selection and the
+    /// keys stay on a.md, nothing opens or is said, and F2 or Delete then acts
+    /// on a.md.</summary>
+    [Theory]
+    [InlineData("F2")]
+    [InlineData("Delete")]
+    public void ALateRevealAfterTheKeysCameIntoFilesEndsUnseated(string key) => StaThread.RunPumped(() =>
+    {
+        using var shell = new RevealShell(heldTreeWork: true);
+        shell.SelectAndFocusRow("a.md");
+        shell.OpenAndParkKeysInTheEditor();
+        shell.HoldTreeWork();
+        Assert.True(shell.Host.Workspace.RevealConnectionsRowFromSurface("docs/n.md"));
+        Assert.True(shell.Host.Shell.LandOnFilesTree(), "premise: the Files landing took nothing");
+        PumpedDispatcher.Drain();
+        Assert.Equal("tree row a.md", shell.KeysAt);
+        Assert.Equal("a.md", shell.Sidebar.SelectedNode?.Path);
+        shell.Mark();
+
+        shell.ReleaseTreeWork();
+        shell.SettleLoads();
+
+        Assert.Equal("tree row a.md", shell.KeysAt);
+        Assert.Equal("a.md", shell.Sidebar.SelectedNode?.Path);
+        Assert.Empty(shell.FocusChanges);
+        Assert.Empty(shell.OpensSinceMark);
+        Assert.Empty(shell.SaidSinceMark);
+        shell.AssertNeverSeated("docs/n.md");
+
+        if (key == "F2")
+        {
+            Assert.True(shell.PressWithoutPumping(Key.F2), "F2 was not handled");
+            shell.Host.Settle();
+            Assert.Equal(shell.Row("a.md").Name, shell.Sidebar.MutationName);
+            Assert.True(shell.Host.Shell.SidebarMutationNameTextBox.IsKeyboardFocused, $"F2 did not arm a.md's rename; the keys are on {shell.KeysAt}");
+            return;
+        }
+
+        Assert.True(shell.PressWithoutPumping(Key.Delete), "Delete was not handled");
+        Assert.True(PumpedDispatcher.PumpUntil(() => shell.Sidebar.TrashCompletion.IsCompleted), "the trash never finished");
+        shell.SettleLoads();
+        Assert.False(File.Exists(Path.Combine(shell.Host.Root, "a.md")), "Delete left a.md");
+        Assert.True(File.Exists(Path.Combine(shell.Host.Root, "docs", "n.md")), "Delete trashed the revealed note");
+    });
+
+    /// <summary>The second merge judge's minor 1: the gesture's place is the
+    /// item the keys were on, not the whole list, table, header or editor. A
+    /// Reveal of docs/n.md waits; the reader then moves on inside the same
+    /// region: to another Connections row, to another graph row, to another
+    /// header control, or keeps typing in the editor after a Reveal invoked
+    /// through UI Automation, which leaves the keys there. When the folder
+    /// lists, the row is selected silently, and the keys stay where the reader
+    /// took them.</summary>
+    [Theory]
+    [InlineData("another Connections row")]
+    [InlineData("another graph row")]
+    [InlineData("another header control")]
+    [InlineData("typing in the editor")]
+    public void ALateRevealAfterTheReaderMovesOnInsideItsPlaceSelectsSilently(string move) => StaThread.RunPumped(() =>
+    {
+        using var shell = new RevealShell(heldTreeWork: true);
+        UIElement holder;
+        switch (move)
+        {
+            case "another Connections row":
+                ConnectionsLeafView surface = shell.KeysOnTheConnectionsRowOf("start.md", "docs/n.md", out TreeViewItem row);
+                shell.HoldTreeWork();
+                Assert.True(shell.Host.Workspace.RevealConnectionsRowFromSurface("docs/n.md"));
+                holder = ShownShell.Descendants(surface.TreeForTests).OfType<TreeViewItem>()
+                    .First(item => item.IsVisible && item.Focusable && !ReferenceEquals(item, row));
+                Assert.True(holder.Focus(), "premise: another Connections row refused the keys");
+                break;
+
+            case "another graph row":
+                shell.Host.Workspace.OpenGraph();
+                PumpedDispatcher.PumpUntilDrained(shell.Host.Workspace.GraphDocument!.WhenAllWorkDrained());
+                shell.Host.Settle();
+                DataGrid table = ShownShell.Descendants(shell.Host.Shell).OfType<DataGrid>().First(grid => grid.IsVisible);
+                DataGridCell[] cells = [.. ShownShell.Descendants(table).OfType<DataGridRow>()
+                    .Where(gridRow => gridRow.IsVisible)
+                    .Take(2)
+                    .Select(gridRow => ShownShell.Descendants(gridRow).OfType<DataGridCell>().First(cell => cell.IsVisible))];
+                Assert.True(cells.Length == 2 && cells[0].Focus(), "premise: the graph table's first row refused the keys");
+                shell.HoldTreeWork();
+                Assert.True(shell.Host.Workspace.RevealGraphRowFromSurface("docs/n.md"));
+                holder = cells[1];
+                Assert.True(holder.Focus(), "premise: the graph table's second row refused the keys");
+                break;
+
+            case "another header control":
+                Button segment = shell.OpenAndParkKeysOnASegment("park/here.md", "park");
+                shell.HoldTreeWork();
+                Assert.True(shell.Host.Workspace.RevealConnectionsRowFromSurface("docs/n.md"));
+                NoteHeaderView header = ShownShell.Descendants(shell.Host.Shell).OfType<NoteHeaderView>().Single(view => view.IsAncestorOf(segment));
+                holder = ShownShell.Descendants(header).OfType<Control>()
+                    .First(control => control.IsVisible && control.Focusable && control.IsEnabled && !ReferenceEquals(control, segment));
+                Assert.True(holder.Focus(), "premise: another header control refused the keys");
+                break;
+
+            default:
+                shell.OpenAndParkKeysInTheEditor();
+                shell.HoldTreeWork();
+                Assert.True(shell.Host.Workspace.RevealConnectionsRowFromSurface("docs/n.md"));
+                var area = (ICSharpCode.AvalonEdit.Editing.TextArea)shell.Editor;
+                area.PerformTextInput("x");
+                holder = area;
+                break;
+        }
+
+        PumpedDispatcher.Drain();
+        Assert.True(holder.IsKeyboardFocused, $"premise: the keys are on {shell.KeysAt}");
+        shell.Mark();
+        string tabs = shell.Tabs;
+
+        shell.ReleaseTreeWork();
+        shell.SettleLoads();
+
+        Assert.True(holder.IsKeyboardFocused, $"the late seat took the keys; they are on {shell.KeysAt}");
+        shell.AssertSilentlySelected("docs/n.md", tabs);
+    });
+
+    /// <summary>The second merge judge's nit 1: a seat that throws (a restore
+    /// handler a test installs throws inside the seat's question). The folder's
+    /// load listed its rows, so they stay listed, and the folder's failure line
+    /// is not said.</summary>
+    [Fact]
+    public void ASeatThatThrowsLeavesItsFolderListed() => StaThread.RunPumped(() =>
+    {
+        using var shell = new RevealShell(heldTreeWork: true);
+        shell.SelectAndFocusRow("a.md");
+        shell.HoldTreeWork();
+        Assert.True(shell.Host.Workspace.RevealConnectionsRowFromSurface("docs/n.md"));
+        shell.Mark();
+        void Throw() => throw new InvalidOperationException("a restore handler throws inside the seat");
+        shell.Sidebar.TreeSelectionRestored += Throw;
+        try
+        {
+            shell.ReleaseTreeWork();
+            shell.SettleLoads();
+        }
+        finally
+        {
+            shell.Sidebar.TreeSelectionRestored -= Throw;
+        }
+
+        FileTreeNodeViewModel docs = shell.Row("docs");
+        Assert.Equal(FileTreeChildLoadState.Loaded, docs.ChildLoadState);
+        Assert.Contains(docs.Children, child => child.Path == "docs/n.md");
+        Assert.DoesNotContain(
+            shell.SaidSinceMark.Select(line => SlateUniffiMethods.A11yRender(line).Text),
+            text => text.Contains("Could not load", StringComparison.Ordinal));
     });
 
     /// <summary>The red team's minor 7: a Reveal asked from inside the seat's
