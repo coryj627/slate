@@ -1559,6 +1559,38 @@ public sealed class RevealInFilesTests
         Assert.True(File.Exists(Path.Combine(shell.Host.Root, "docs", "n.md")), "Delete trashed the revealed note");
     });
 
+    /// <summary>The second merge judge's minor 2, on the Files row itself (the
+    /// lead's item 4): a.md is selected and holds the keys when a Reveal of
+    /// docs/n.md is asked, docs held unlisted. The reader then puts the keys
+    /// on b.md's row. An arrow would select b.md, a gesture of its own that
+    /// ends the Reveal at once, so the keys move as a landing moves them,
+    /// unselected. When docs lists, the keys are on another item of the tree
+    /// than the one the gesture left them on: the wait ends, the keys stay on
+    /// b.md, the selection stays on a.md, and nothing opens or is
+    /// said.</summary>
+    [Fact]
+    public void ALateRevealAfterTheKeysMovedToAnotherFilesRowEndsUnseated() => StaThread.RunPumped(() =>
+    {
+        using var shell = new RevealShell(heldTreeWork: true);
+        shell.SelectAndFocusRow("a.md");
+        shell.HoldTreeWork();
+        Assert.True(shell.Host.Workspace.RevealConnectionsRowFromSurface("docs/n.md"));
+        shell.FocusRowUnselected("b.md");
+        Assert.Equal("tree row b.md", shell.KeysAt);
+        Assert.Equal("a.md", shell.Sidebar.SelectedNode?.Path);
+        shell.Mark();
+
+        shell.ReleaseTreeWork();
+        shell.SettleLoads();
+
+        Assert.Equal("tree row b.md", shell.KeysAt);
+        Assert.Equal("a.md", shell.Sidebar.SelectedNode?.Path);
+        Assert.Empty(shell.FocusChanges);
+        Assert.Empty(shell.OpensSinceMark);
+        Assert.Empty(shell.SaidSinceMark);
+        shell.AssertNeverSeated("docs/n.md");
+    });
+
     /// <summary>The second merge judge's minor 1: the gesture's place is the
     /// item the keys were on, not the whole list, table, header or editor. A
     /// Reveal of docs/n.md waits; the reader then moves on inside the same
