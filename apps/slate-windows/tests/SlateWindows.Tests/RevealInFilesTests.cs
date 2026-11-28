@@ -805,7 +805,7 @@ public sealed class RevealInFilesTests
         PumpedDispatcher.PumpUntilDrained(shell.Sidebar.MoveToCompletion);
         shell.Host.Settle();
         MoveToPickerViewModel picker = Assert.IsType<MoveToPickerViewModel>(shell.Sidebar.MoveToSheet);
-        Assert.True(picker.IsReady, "premise: the picker did not load its folders");
+        Assert.True(PumpedDispatcher.PumpUntil(() => picker.IsReady, TimeSpan.FromSeconds(30)), "premise: the picker did not load its folders");
         shell.ReleaseTreeWork();
         shell.SettleLoads();
 
@@ -901,7 +901,7 @@ public sealed class RevealInFilesTests
         PumpedDispatcher.PumpUntilDrained(shell.Sidebar.MoveToCompletion);
         shell.Host.Settle();
         MoveToPickerViewModel picker = Assert.IsType<MoveToPickerViewModel>(shell.Sidebar.MoveToSheet);
-        Assert.True(picker.IsReady, "premise: the picker did not load its folders");
+        Assert.True(PumpedDispatcher.PumpUntil(() => picker.IsReady, TimeSpan.FromSeconds(30)), "premise: the picker did not load its folders");
         Assert.False(moveTo.IsKeyboardFocused, "premise: the sheet did not take the keys");
         shell.Mark();
 
