@@ -349,7 +349,10 @@ internal sealed partial class FilesSidebarViewModel
                             // on its path. A seat that throws leaves the folder
                             // listed: the rows above are this load's, and the
                             // folder's failure line is not said for them (the
-                            // second merge judge's nit 1).
+                            // second merge judge's nit 1). The Reveal ends
+                            // there, so no later publication seats it with no
+                            // load of its own in flight (the red team's nit 2
+                            // on round 19).
                             try
                             {
                                 AdvanceWaitingReveal();
@@ -357,6 +360,7 @@ internal sealed partial class FilesSidebarViewModel
                             catch (Exception exception)
                             {
                                 HostLog.Write(HostDiagnosticEvent.SidebarRevealSeatFailed, exception);
+                                EndWaitingReveal();
                             }
                         }
 

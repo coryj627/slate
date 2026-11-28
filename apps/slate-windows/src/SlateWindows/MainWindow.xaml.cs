@@ -645,7 +645,8 @@ public partial class MainWindow : Window
             // nothing lands here. When the gesture's place is hidden (a narrow
             // window steps its pane aside to show Files), WPF hands its keys on
             // at Input priority; a one-shot capture after that records where
-            // they went, on which tab (Codex round 10). It listens to no input:
+            // they went, on which tab, and what they hold there (Codex round 10;
+            // the red team's minor 1 on round 19). It listens to no input:
             // the seal's admission is the window's only input route.
             IInputElement? gestureKeys = RevealKeys();
             object place = RevealPlaceOf(gestureKeys);
@@ -657,15 +658,16 @@ public partial class MainWindow : Window
                     {
                         if (!region.IsVisible && RevealKeys() is { } handedTo)
                         {
-                            handoff.Value = (handedTo, _viewModel.Workspace?.ActiveGroup.ActiveTab);
+                            handoff.Value = (handedTo, _viewModel.Workspace?.ActiveGroup.ActiveTab, HeldIn(handedTo).Held);
                         }
                     },
                     DispatcherPriority.Background);
             }
 
             // What held the keys (a row's container, else the element itself):
-            // while it stays in the tree holding the same item, another item in
-            // the place is the reader's move (the second merge judge's minor 1).
+            // while it stays in the window, shown and holding the same item,
+            // another item in the place is the reader's move (the second merge
+            // judge's minor 1; the red team's nit 1 on round 19).
             DependencyObject? holder = HeldIn(gestureKeys).Holder;
             vanished.Place = (place, handoff, holder is null ? null : new WeakReference<DependencyObject>(holder));
             return;
@@ -774,8 +776,9 @@ public partial class MainWindow : Window
 
         // Whether the keys are in the gesture's place: its region, its tab when
         // asked, and the item in it while the gesture's holder still holds that
-        // item. A holder rebuilt away or bound to another item (a republish, a
-        // rename's publication) moved the keys itself, and the region decides.
+        // item. A holder rebuilt away, hidden or bound to another item (a
+        // republish, a header stop that gave way, a rename's publication)
+        // moved the keys itself, and the region decides.
         static bool SamePlace(object now, object? recorded, bool withTab, bool withHeld) =>
             now is (var region, var held, var tab) && recorded is (var gestureRegion, var gestureHeld, var gestureTab)
                 ? Equals(region, gestureRegion) && (!withHeld || Equals(held, gestureHeld)) && (!withTab || Equals(tab, gestureTab))
@@ -793,9 +796,10 @@ public partial class MainWindow : Window
         // ends. Stranded (on nothing, the window, or an element gone from it),
         // they are taken. With the gesture's own place gone from view on the
         // same tab (a narrow window stepped its pane aside to show Files) and
-        // the keys still where WPF's handoff put them, they are taken as
-        // stranded keys are (the red team's item 2); keys the reader moved on
-        // from there are the reader's (Codex round 10). Still in the gesture's
+        // the keys still on the item WPF's handoff put them on, they are taken
+        // as stranded keys are (the red team's item 2); keys the reader moved
+        // on from there, or worked with there, are the reader's (Codex round
+        // 10; the red team's minor 1 on round 19). Still in the gesture's
         // place, on the item it left them on, they are taken;
         // anywhere else, the row is selected silently.
         FilesSidebarViewModel.LateRevealAnswer AnswerLateReveal(object? gesturePlace)
@@ -816,6 +820,7 @@ public partial class MainWindow : Window
                 && holderAt.TryGetTarget(out DependencyObject? holder)
                 && holder is Visual live
                 && PresentationSource.FromVisual(live) is not null
+                && live is UIElement { IsVisible: true }
                 && (holder is not (TreeViewItem or ListBoxItem or DataGridRow)
                     || (recorded is (_, var gestureHeld, _) && Equals(HeldIn(holder as IInputElement).Held, gestureHeld)));
             if (keys is Visual inTree && (ReferenceEquals(inTree, FilesTree) || FilesTree.IsAncestorOf(inTree)))
@@ -838,11 +843,12 @@ public partial class MainWindow : Window
                 return FilesSidebarViewModel.LateRevealAnswer.Land;
             }
 
-            if (gesturePlace is ((UIElement placeShown, _, var placeTab), System.Runtime.CompilerServices.IStrongBox { Value: (IInputElement handedKeys, var handedTab) }, _)
+            if (gesturePlace is ((UIElement placeShown, _, var placeTab), System.Runtime.CompilerServices.IStrongBox { Value: (IInputElement handedKeys, var handedTab, var handedHeld) }, _)
                 && !placeShown.IsVisible
                 && ReferenceEquals(placeTab, _viewModel.Workspace?.ActiveGroup.ActiveTab)
                 && ReferenceEquals(handedTab, placeTab)
-                && ReferenceEquals(keys, handedKeys))
+                && ReferenceEquals(keys, handedKeys)
+                && Equals(HeldIn(keys).Held, handedHeld))
             {
                 return FilesSidebarViewModel.LateRevealAnswer.Land;
             }
