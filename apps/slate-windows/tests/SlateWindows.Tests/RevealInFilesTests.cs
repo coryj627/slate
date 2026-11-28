@@ -1034,6 +1034,85 @@ public sealed class RevealInFilesTests
         shell.AssertSilentlySelected("docs/n.md", tabs);
     });
 
+    /// <summary>The red team's minor 1 on round 19: as in the stepped-aside
+    /// fact, the Reveal shows Files, the right pane steps aside and WPF hands
+    /// the keys to the editor. The reader then works in that editor: types a
+    /// letter, or moves the caret with an arrow and changes no text. The keys
+    /// are still on the element the handoff gave them, but the reader moved on
+    /// in it, so the late seat selects its row silently: the keys stay in the
+    /// editor, nothing opens and nothing is said.</summary>
+    [Theory]
+    [InlineData("typing")]
+    [InlineData("an arrow")]
+    public void ALateRevealAfterTheReaderWorksInTheHandedOffEditorSelectsSilently(string move) => StaThread.RunPumped(() =>
+    {
+        using var shell = new RevealShell(heldTreeWork: true);
+        shell.Host.Workspace.IsFilesSidebarVisible = false;
+        shell.Host.Workspace.WorkspaceRowWidth = 700;
+        shell.Host.Settle();
+        ConnectionsLeafView surface = shell.KeysOnTheConnectionsRowOf("start.md", "docs/n.md", out _);
+        shell.HoldTreeWork();
+        Assert.True(shell.Host.Workspace.RevealConnectionsRowFromSurface("docs/n.md"));
+        shell.Host.Settle();
+        Assert.False(surface.IsVisible, "premise: the Connections leaf is still shown");
+        var area = (ICSharpCode.AvalonEdit.Editing.TextArea)shell.Editor;
+        Assert.True(area.IsKeyboardFocusWithin, $"premise: the keys are on {shell.KeysAt}, not in the editor");
+        MoveInTheEditor(area, move);
+        PumpedDispatcher.Drain();
+        Assert.True(area.IsKeyboardFocusWithin, $"premise: the move took the keys to {shell.KeysAt}");
+        shell.Mark();
+        string tabs = shell.Tabs;
+
+        shell.ReleaseTreeWork();
+        shell.SettleLoads();
+
+        Assert.True(area.IsKeyboardFocusWithin, $"the late seat took the keys out of the editor; they are on {shell.KeysAt}");
+        shell.AssertSilentlySelected("docs/n.md", tabs);
+    });
+
+    /// <summary>The red team's nit 1 on round 19: the keys on the note header's
+    /// "…" when a Reveal of docs/n.md is asked, docs not listed and Files
+    /// hidden. The Reveal shows Files. Then the header narrows (as
+    /// NoteHeaderTests narrow it, by its width) until "…" gives way, and the
+    /// header hands the keys to its checked switch option. The reader did not
+    /// move them: "…" is hidden though it stays in the window, so the item it
+    /// held no longer decides, and the keys are still in the gesture's header
+    /// on the same tab. The late seat lands them on the revealed row
+    /// once.</summary>
+    [Fact]
+    public void ALateRevealWhoseHeaderStopGaveWayLandsOnItsRow() => StaThread.RunPumped(() =>
+    {
+        using var shell = new RevealShell(heldTreeWork: true);
+        shell.Host.Workspace.IsFilesSidebarVisible = false;
+        shell.OpenAndParkKeysInTheEditor();
+        NoteHeaderView header = ShownShell.Descendants(shell.Host.Shell).OfType<NoteHeaderView>().Single(view => view.IsVisible);
+        header.Width = 500;
+        shell.Host.Settle();
+        shell.Host.Settle();
+        Button more = ShownShell.Descendants(header).OfType<Button>().Single(button => AutomationProperties.GetAutomationId(button) == "NoteHeaderMore");
+        RadioButton choice = ShownShell.Descendants(header).OfType<RadioButton>().Single(option => option.IsChecked == true);
+        double switcher = ((FrameworkElement)VisualTreeHelper.GetParent(VisualTreeHelper.GetParent(choice))).DesiredSize.Width;
+        Assert.True(more.IsVisible && more.Focus(), "premise: ⋯ is not shown or refused the keys");
+        shell.HoldTreeWork();
+        Assert.True(shell.Host.Workspace.RevealConnectionsRowFromSurface("docs/n.md"));
+        shell.Host.Settle();
+        Assert.True(shell.Host.Workspace.IsFilesSidebarVisible, "premise: the Reveal did not show Files");
+        Assert.True(more.IsKeyboardFocused, $"premise: showing Files took the keys to {shell.KeysAt}");
+
+        header.Width = switcher + 4;
+        shell.Host.Settle();
+        shell.Host.Settle();
+        Assert.False(more.IsVisible, "premise: ⋯ did not give way");
+        Assert.NotNull(PresentationSource.FromVisual(more));
+        Assert.True(choice.IsKeyboardFocused, $"premise: the header did not hand the keys to its switch; they are on {shell.KeysAt}");
+        shell.Mark();
+
+        shell.ReleaseTreeWork();
+        shell.SettleLoads();
+
+        shell.AssertLandedOnceOn("docs/n.md", opens: "docs/n.md", said: "Selected: n.md");
+    });
+
     /// <summary>Codex round 11: a late seat selected docs/n.md silently (the
     /// keys had moved into the editor), so its note never opened and nothing
     /// was said. Then the reader reveals the same note again from a header
@@ -1596,14 +1675,16 @@ public sealed class RevealInFilesTests
     /// Reveal of docs/n.md waits; the reader then moves on inside the same
     /// region: to another Connections row, to another graph row, to another
     /// header control, or keeps typing in the editor after a Reveal invoked
-    /// through UI Automation, which leaves the keys there. When the folder
-    /// lists, the row is selected silently, and the keys stay where the reader
-    /// took them.</summary>
+    /// through UI Automation, which leaves the keys there, or moves its caret
+    /// with an arrow and changes no text (the red team's nit 3 on round 19).
+    /// When the folder lists, the row is selected silently, and the keys stay
+    /// where the reader took them.</summary>
     [Theory]
     [InlineData("another Connections row")]
     [InlineData("another graph row")]
     [InlineData("another header control")]
     [InlineData("typing in the editor")]
+    [InlineData("an arrow in the editor")]
     public void ALateRevealAfterTheReaderMovesOnInsideItsPlaceSelectsSilently(string move) => StaThread.RunPumped(() =>
     {
         using var shell = new RevealShell(heldTreeWork: true);
@@ -1650,7 +1731,7 @@ public sealed class RevealInFilesTests
                 shell.HoldTreeWork();
                 Assert.True(shell.Host.Workspace.RevealConnectionsRowFromSurface("docs/n.md"));
                 var area = (ICSharpCode.AvalonEdit.Editing.TextArea)shell.Editor;
-                area.PerformTextInput("x");
+                MoveInTheEditor(area, move == "typing in the editor" ? "typing" : "an arrow");
                 holder = area;
                 break;
         }
@@ -1667,20 +1748,60 @@ public sealed class RevealInFilesTests
         shell.AssertSilentlySelected("docs/n.md", tabs);
     });
 
-    /// <summary>The second merge judge's nit 1: a seat that throws (a restore
-    /// handler a test installs throws inside the seat's question). The folder's
-    /// load listed its rows, so they stay listed, and the folder's failure line
-    /// is not said.</summary>
-    [Fact]
-    public void ASeatThatThrowsLeavesItsFolderListed() => StaThread.RunPumped(() =>
+    /// <summary>The second merge judge's nit 1, and the red team's nit 2 on
+    /// round 19: a step of a waiting Reveal throws inside a folder's own load
+    /// publication. In "the seat", a restore handler the test installs throws
+    /// inside the seat's question. In "the next folder", the walk opens the
+    /// next folder on the path, deep/mid, and a handler on that row throws as
+    /// it opens, before its load starts. The folder's load listed its rows, so
+    /// they stay listed, and the folder's failure line is not said. The Reveal
+    /// ends there: a later whole-tree refresh that lists its row neither seats
+    /// it nor moves the keys.</summary>
+    [Theory]
+    [InlineData("the seat")]
+    [InlineData("the next folder")]
+    public void ASeatThatThrowsLeavesItsFolderListed(string step) => StaThread.RunPumped(() =>
     {
+        bool inTheSeat = step == "the seat";
+        string revealed = inTheSeat ? "docs/n.md" : "deep/mid/n2.md";
         using var shell = new RevealShell(heldTreeWork: true);
         shell.SelectAndFocusRow("a.md");
+        FileTreeNodeViewModel folder = shell.Row(inTheSeat ? "docs" : "deep");
         shell.HoldTreeWork();
-        Assert.True(shell.Host.Workspace.RevealConnectionsRowFromSurface("docs/n.md"));
+        Assert.True(shell.Host.Workspace.RevealConnectionsRowFromSurface(revealed));
         shell.Mark();
+        FileTreeNodeViewModel? next = null;
+        bool threw = false;
         void Throw() => throw new InvalidOperationException("a restore handler throws inside the seat");
-        shell.Sidebar.TreeSelectionRestored += Throw;
+        void ThrowAsItOpens(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+        {
+            if (e.PropertyName == nameof(FileTreeNodeViewModel.IsExpanded))
+            {
+                threw = true;
+                throw new InvalidOperationException("a handler throws as deep/mid opens");
+            }
+        }
+
+        void WatchTheNextFolder(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+        {
+            if (next is null
+                && e.PropertyName == nameof(FileTreeNodeViewModel.Children)
+                && folder.Children.FirstOrDefault(child => child.Path == "deep/mid") is { } mid)
+            {
+                next = mid;
+                next.PropertyChanged += ThrowAsItOpens;
+            }
+        }
+
+        if (inTheSeat)
+        {
+            shell.Sidebar.TreeSelectionRestored += Throw;
+        }
+        else
+        {
+            folder.PropertyChanged += WatchTheNextFolder;
+        }
+
         try
         {
             shell.ReleaseTreeWork();
@@ -1689,14 +1810,26 @@ public sealed class RevealInFilesTests
         finally
         {
             shell.Sidebar.TreeSelectionRestored -= Throw;
+            folder.PropertyChanged -= WatchTheNextFolder;
+            if (next is not null)
+            {
+                next.PropertyChanged -= ThrowAsItOpens;
+            }
         }
 
-        FileTreeNodeViewModel docs = shell.Row("docs");
-        Assert.Equal(FileTreeChildLoadState.Loaded, docs.ChildLoadState);
-        Assert.Contains(docs.Children, child => child.Path == "docs/n.md");
+        Assert.True(inTheSeat || threw, "premise: deep/mid never opened, so nothing threw");
+        Assert.Equal(FileTreeChildLoadState.Loaded, folder.ChildLoadState);
+        Assert.Contains(folder.Children, child => child.Path == (inTheSeat ? "docs/n.md" : "deep/mid"));
         Assert.DoesNotContain(
             shell.SaidSinceMark.Select(line => SlateUniffiMethods.A11yRender(line).Text),
             text => text.Contains("Could not load", StringComparison.Ordinal));
+
+        shell.Sidebar.Refresh();
+        shell.SettleLoads();
+
+        _ = shell.Row(revealed);
+        Assert.Equal("tree row a.md", shell.KeysAt);
+        shell.AssertNeverSeated(revealed);
     });
 
     /// <summary>A canvas of one text card, for the convert facts.</summary>
@@ -1797,6 +1930,72 @@ public sealed class RevealInFilesTests
         Assert.False(File.Exists(Path.Combine(shell.Host.Root, "carded.md")), "a refused convert wrote its note");
     });
 
+    /// <summary>The red team's nit 3 on round 19: a graph create from a
+    /// Connections ghost row that nothing supersedes, on the production
+    /// sidebar (the facts elsewhere use creators whose landing always answers
+    /// that it is the newest). Its landing answers so, and the workspace opens
+    /// the note it made.</summary>
+    [Fact]
+    public void AGraphCreateNothingSupersedesOpensItsNote() => StaThread.RunPumped(() =>
+    {
+        using var shell = new RevealShell(heldTreeWork: true, ("ghosting.md", "# Ghosting\n\nLinks to [[made]].\n"));
+        shell.Host.Workspace.GraphNoteCreator = shell.Sidebar;
+        shell.Host.Workspace.OpenPath("ghosting.md");
+        shell.Host.Settle();
+        shell.Host.Workspace.ShowConnections();
+        shell.SettleLeaf();
+        GraphConnectionRow ghost = shell.Host.Workspace.Connections.Publication.Tree!.Outgoing.First(row => row.Kind == GraphNodeKind.Ghost);
+        shell.FocusRowUnselected("a.md");
+        shell.Mark();
+
+        shell.Host.Workspace.Connections.Activate(ghost, newTab: false);
+        PumpedDispatcher.PumpUntilDrained(shell.Host.Workspace.DrainGraphNoteCreationForTests());
+        PumpedDispatcher.Drain();
+        shell.SettleLoads();
+
+        Assert.True(File.Exists(Path.Combine(shell.Host.Root, "made.md")), "premise: the create wrote no note");
+        _ = shell.Row("made.md");
+        Assert.Equal("made.md", shell.Host.Workspace.ActiveGroup.ActiveTab?.Path);
+    });
+
+    /// <summary>A canvas of a text card and a file card, for the convert that
+    /// its own checks refuse.</summary>
+    private const string MixedCardsCanvas =
+        """{"nodes":[{"id":"card","type":"text","text":"A card.","x":0,"y":0,"width":240,"height":140},{"id":"filecard","type":"file","file":"a.md","x":300,"y":0,"width":240,"height":140}],"edges":[]}""";
+
+    /// <summary>The red team's nit 3 on round 19: a convert that its own checks
+    /// refuse before the funnel (a path that does not end in .md, or a card
+    /// that is not text) is no gesture that takes an intent. A Reveal of
+    /// docs/n.md waiting on its held folder survives it and seats when the
+    /// folder lists; the refusal is said as before, and no note is
+    /// written.</summary>
+    [Theory]
+    [InlineData("a path not ending in .md")]
+    [InlineData("a card that is not text")]
+    public void ACanvasConvertItsOwnChecksRefuseLeavesAWaitingRevealToSeat(string refusal) => StaThread.RunPumped(() =>
+    {
+        bool path = refusal == "a path not ending in .md";
+        using var shell = new RevealShell(heldTreeWork: true, ("cards.canvas", MixedCardsCanvas));
+        CanvasDocumentViewModel document = shell.OpenCanvas("cards.canvas");
+        shell.FocusRowUnselected("a.md");
+        shell.Mark();
+        int rendered = shell.Host.RenderedAnnounced.Count;
+        shell.HoldTreeWork();
+        Assert.True(shell.Host.Workspace.RevealConnectionsRowFromSurface("docs/n.md"));
+
+        Assert.Null(document.CanvasConvertToNote(path ? "card" : "filecard", path ? "carded.txt" : "filed.md", shell.Sidebar));
+        document.AnnouncerForTests.FlushForTests();
+        string said = SlateUniffiMethods.A11yRender(new A11yEvent.Canvas(path
+            ? new CanvasA11yEvent.CanvasBlocked(new CanvasBlockedReason.NotePathMustEndInMd())
+            : new CanvasA11yEvent.CanvasStatus(new CanvasStatusNote.OnlyTextCardsConvert()))).Text;
+        Assert.Contains(shell.Host.RenderedAnnounced.Skip(rendered), line => line.Text == said);
+        shell.ReleaseTreeWork();
+        shell.SettleLoads();
+
+        Assert.False(File.Exists(Path.Combine(shell.Host.Root, path ? "carded.txt" : "filed.md")), "a refused convert wrote its note");
+        AssertTheRevealSeated(shell);
+    });
+
     /// <summary>The Reveal of docs/n.md seated once: the keys and the selection
     /// on its row, its note opened, and its selection line said once.</summary>
     private static void AssertTheRevealSeated(RevealShell shell)
@@ -1839,6 +2038,27 @@ public sealed class RevealInFilesTests
         Assert.True(shell.Row("b.md").IsSelected, "b.md's node does not hold the selection");
         Assert.Equal("tree row b.md", shell.KeysAt);
     });
+
+    /// <summary>The reader works in the editor that holds the keys: types a
+    /// letter, or moves the caret one character with the command an arrow key
+    /// runs, changing no text.</summary>
+    private static void MoveInTheEditor(ICSharpCode.AvalonEdit.Editing.TextArea area, string move)
+    {
+        if (move == "typing")
+        {
+            area.PerformTextInput("x");
+            return;
+        }
+
+        object? version = area.Document.Version;
+        int offset = area.Caret.Offset;
+        RoutedUICommand arrow = offset < area.Document.TextLength
+            ? System.Windows.Documents.EditingCommands.MoveRightByCharacter
+            : System.Windows.Documents.EditingCommands.MoveLeftByCharacter;
+        arrow.Execute(null, area);
+        Assert.NotEqual(offset, area.Caret.Offset);
+        Assert.Equal(version, area.Document.Version);
+    }
 
     private static void Invoke(UIElement element) =>
         ((IInvokeProvider)UIElementAutomationPeer.CreatePeerForElement(element).GetPattern(PatternInterface.Invoke)).Invoke();
