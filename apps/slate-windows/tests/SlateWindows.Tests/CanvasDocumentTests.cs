@@ -286,7 +286,9 @@ public sealed class CanvasDocumentTests : IDisposable
             }
         }
 
-        public void NoteLanded(string path, string? caveat) => Landed.Add(path);
+        public long TakeCreateIntent() => 0;
+
+        public void NoteLanded(string path, string? caveat, long intentAtGesture) => Landed.Add(path);
     }
 
     /// <summary>§G2 TG2-4 (E4, G2-9, IG2-23/53): New Card and Create Connected

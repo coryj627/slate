@@ -47,10 +47,14 @@ internal sealed partial class FilesSidebarViewModel : ICanvasNoteCreator
     /// refreshes to list it; the unindexed caveat, when there is one, is
     /// spoken the way every sidebar create speaks it — after the canvas's
     /// own confirmation.</summary>
-    public void NoteLanded(string path, string? caveat)
+    public void NoteLanded(string path, string? caveat, long intentAtGesture)
     {
         ArgumentNullException.ThrowIfNull(path);
         StructuralHistoryBarrier();
+        // Plan 47 CB-39: the convert's number was taken at its gesture
+        // (TakeCreateIntent). A newer intent taken while it ran (a Reveal)
+        // keeps its place: nothing installs, and the note is still listed.
+        InstallIntent(IntentKind.NoRow, null, intentAtGesture);
         Refresh();
         if (caveat is not null)
         {

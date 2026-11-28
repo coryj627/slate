@@ -87,7 +87,7 @@ internal sealed class ShownShell : IDisposable
         }
 
         Workspace = new WorkspaceViewModel(
-            _session, _fixture.Root, Array.Empty<string>, Announced.Add, dirtyCloseDecision: dirtyCloseDecision, startInteractionBackgroundWork: startInteractionBackgroundWork);
+            _session, _fixture.Root, Array.Empty<string>, Announced.Add, announceRendered: RenderedAnnounced.Add, dirtyCloseDecision: dirtyCloseDecision, startInteractionBackgroundWork: startInteractionBackgroundWork);
         // Registers the pack: scheme and its application authority without
         // constructing an Application (TextBoxAccessibilityTests explains).
         System.Runtime.CompilerServices.RuntimeHelpers.RunClassConstructor(typeof(Application).TypeHandle);
@@ -145,6 +145,10 @@ internal sealed class ShownShell : IDisposable
 
     /// <summary>What the workspace has announced, in order.</summary>
     public List<A11yEvent> Announced { get; } = [];
+
+    /// <summary>What the workspace's surfaces announced already rendered (a
+    /// canvas's lines), in order.</summary>
+    public List<RenderedAnnouncement> RenderedAnnounced { get; } = [];
 
     /// <summary>The window's lifecycle, for a fact on what lives there rather than on the
     /// workspace.</summary>

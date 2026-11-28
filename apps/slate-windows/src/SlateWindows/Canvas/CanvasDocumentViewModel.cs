@@ -4108,6 +4108,12 @@ internal sealed class CanvasDocumentViewModel : PanelWorkScheduler
             Speak(new CanvasA11yEvent.CanvasBlocked(new CanvasBlockedReason.NotePathMustEndInMd()));
             return null;
         }
+        // Plan 47 CB-39: the convert is a gesture that names no row. Its intent
+        // number is taken here, on the dispatcher, past the verb's own checks
+        // and before the funnel runs; the gate's work never takes one. A
+        // convert the funnel refuses has still taken it, as a trash that fails
+        // has.
+        long intentAtGesture = creator.TakeCreateIntent();
         var operation = new CanvasMutationOperation(
             new CanvasOperationId("convert to note"), owner ?? this, nodeId,
             basis, CanvasMutationEffect.KeepSelection);
@@ -4124,7 +4130,7 @@ internal sealed class CanvasDocumentViewModel : PanelWorkScheduler
             {
                 // IG2-55: the barrier and the refresh are UI-owned; posted
                 // ONCE the note landed, whatever the canvas outcome.
-                creator.NoteLanded(cleanPath, caveat);
+                creator.NoteLanded(cleanPath, caveat, intentAtGesture);
                 if (outcome is not (CanvasOperationOutcome.Installed
                     or CanvasOperationOutcome.Unindexed
                     or CanvasOperationOutcome.RefreshRefused))

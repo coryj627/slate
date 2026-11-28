@@ -287,7 +287,9 @@ public sealed class CanvasFailureDetailTests : IDisposable
             return new CanvasNoteCreateResult.Unavailable();
         }
 
-        public void NoteLanded(string path, string? caveat) => Calls++;
+        public long TakeCreateIntent() => 0;
+
+        public void NoteLanded(string path, string? caveat, long intentAtGesture) => Calls++;
     }
 
     /// <summary>The vault picker's load is core's file list, which refuses

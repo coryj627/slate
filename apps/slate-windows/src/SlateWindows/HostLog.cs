@@ -74,6 +74,7 @@ internal enum HostDiagnosticEvent
     SidebarTreeRefreshShutdownFailed,
     SidebarOrganizationPersistFailed,
     SidebarPinsPersistFailed,
+    SidebarRevealSeatFailed,
     SidebarShortcutsPersistFailed,
     SidebarWriteJournalFailed,
     SingleInstanceActivationFailed,

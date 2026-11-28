@@ -14,10 +14,18 @@ internal interface ICanvasNoteCreator
 {
     CanvasNoteCreateResult TryCreateNote(string path, string content);
 
+    /// <summary>The convert's gesture (Plan 47 CB-39): called on the
+    /// dispatcher past the verb's own checks, before the funnel runs.
+    /// Answers the intent number the landing carries; the gate's work never
+    /// takes one.</summary>
+    long TakeCreateIntent();
+
     /// <summary>The note landed (committed, or published but unindexed):
     /// the structural history barrier, the tree refresh, and the
-    /// unindexed caveat spoken AFTER the confirmation, never instead.</summary>
-    void NoteLanded(string path, string? caveat);
+    /// unindexed caveat spoken AFTER the confirmation, never instead. The
+    /// landing installs <paramref name="intentAtGesture"/> only while it is
+    /// still the newest intent (Plan 47 CB-39).</summary>
+    void NoteLanded(string path, string? caveat, long intentAtGesture);
 }
 
 /// <summary>The seam's answer — every arm the create path can take,

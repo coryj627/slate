@@ -67,9 +67,12 @@ internal sealed partial class WorkspaceViewModel
     private void StartGraphNoteCreation(string path, GraphCreateSource? source, ISurfaceNoteCreator creator)
     {
         int generation = LifecycleGeneration();
+        // Plan 47 CB-39: the create's intent number is taken here, on the
+        // dispatcher, at the gesture; the worker never takes one.
+        long intent = creator.TakeCreateIntent();
         _graphNoteCreation.Run(
             () => creator.TryCreateNote(path, string.Empty),
-            result => GraphNoteCreationCompleted(path, source, generation, creator, result));
+            result => GraphNoteCreationCompleted(path, source, generation, creator, intent, result));
     }
 
     /// <summary>Whether the captured source is still current at completion:
@@ -94,8 +97,9 @@ internal sealed partial class WorkspaceViewModel
 
     /// <summary>The completion (AD-8), whatever the source's liveness —
     /// while the lifecycle generation is still the one the create was
-    /// started under: the landing's bookkeeping, the open when the source
-    /// is still current, ONE <c>NoteCreated</c> after the attempt, then
+    /// started under: the landing's bookkeeping, the open when the create is
+    /// still the newest intent (Plan 47 CB-39) and the source still current,
+    /// ONE <c>NoteCreated</c> after the attempt, then
     /// the caveat; or the failure. A completion from an earlier lifecycle
     /// is dropped whole: its session, sidebar and workspace are gone.</summary>
     private void GraphNoteCreationCompleted(
@@ -103,6 +107,7 @@ internal sealed partial class WorkspaceViewModel
         GraphCreateSource? source,
         int generation,
         ISurfaceNoteCreator creator,
+        long intent,
         NoteCreateResult result)
     {
         if (generation != LifecycleGeneration())
@@ -112,8 +117,10 @@ internal sealed partial class WorkspaceViewModel
         switch (result)
         {
             case NoteCreateResult.Landed landed:
-                creator.NoteLanded(path);
-                if (GraphCreateSourceIsCurrent(source))
+                // Plan 47 CB-39: a create a newer gesture superseded (a Reveal
+                // asked while it ran) lands its note and opens nothing.
+                bool current = creator.NoteLanded(path, intent);
+                if (current && GraphCreateSourceIsCurrent(source))
                 {
                     RunWorkspaceMutation(() => _ = OpenPathCore(path, WorkspaceOpenTarget.CurrentTab));
                 }

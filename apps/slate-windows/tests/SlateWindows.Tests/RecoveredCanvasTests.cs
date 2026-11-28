@@ -708,7 +708,9 @@ public sealed class RecoveredCanvasTests : IDisposable
             return new CanvasNoteCreateResult.Failed("read-only admission must run first");
         }
 
-        public void NoteLanded(string path, string? caveat) =>
+        public long TakeCreateIntent() => 0;
+
+        public void NoteLanded(string path, string? caveat, long intentAtGesture) =>
             throw new InvalidOperationException("A recovered canvas cannot create a note.");
     }
 
