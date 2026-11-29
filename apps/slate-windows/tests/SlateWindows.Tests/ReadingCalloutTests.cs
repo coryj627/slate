@@ -1443,6 +1443,231 @@ public sealed class ReadingCalloutTests
         });
     }
 
+    /// <summary>Codex round 2: a copy or a drag across callouts keeps every
+    /// paragraph break in its rich text: the rich text reads what the plain
+    /// text reads, a title and its body on two lines, a folded title and the
+    /// text after it too, and a title whose spacer ends it.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ACopyOfCalloutsKeepsTheirParagraphBreaksInRichText(bool drag)
+    {
+        RunSta(() =>
+        {
+            using var harness = Open(
+                drag ? "cb26-drag-breaks" : "cb26-copy-breaks",
+                "> [!warning]+ Careful\n> Body.\n\n> [!note]- Folded\n> Hidden.\n\nAfter the fold.\n\n> [!tip]\n> Tip body.\n\n> [!info] Plain title\n> Info body.\n\nEnd.\n",
+                hosted: true);
+            ReadingSurface surface = harness.Surface;
+            surface.SelectAll();
+            IDataObject data = CopyData(surface, drag);
+            string plain = ((string)data.GetData(DataFormats.UnicodeText)!).ReplaceLineEndings("\n").TrimEnd('\n');
+            string rich = RtfText((string)data.GetData(DataFormats.Rtf)!).ReplaceLineEndings("\n").TrimEnd('\n');
+            Assert.Contains("Warning Careful\nBody.", plain, StringComparison.Ordinal);
+            Assert.Contains("Folded\nAfter the fold.", plain, StringComparison.Ordinal);
+            Assert.Equal(plain, rich);
+        });
+    }
+
+    /// <summary>The data a copy of the selection puts on the clipboard, or
+    /// a drag of it carries; the clipboard is never touched.</summary>
+    private static IDataObject CopyData(ReadingSurface surface, bool drag)
+    {
+        if (drag)
+        {
+            using var saved = new System.IO.MemoryStream();
+            new TextRange(surface.Selection.Start, surface.Selection.End).Save(saved, DataFormats.Rtf);
+            var data = new DataObject(DataFormats.Rtf, System.Text.Encoding.ASCII.GetString(saved.ToArray()));
+            surface.RaiseEvent(new DataObjectCopyingEventArgs(data, isDragDrop: true));
+            return data;
+        }
+        IDataObject? copied = null;
+        DataObjectCopyingEventHandler handler = (_, e) =>
+        {
+            copied = e.DataObject;
+            e.CancelCommand();
+        };
+        DataObject.AddCopyingHandler(surface, handler);
+        try
+        {
+            surface.Copy();
+        }
+        finally
+        {
+            DataObject.RemoveCopyingHandler(surface, handler);
+        }
+        return copied ?? throw new InvalidOperationException("the copy raised no Copying event");
+    }
+
+    /// <summary>Codex round 2: a fold made while a refresh is in flight that
+    /// then fails (the content stays on screen) still folds that content.</summary>
+    [Fact]
+    public void AFoldDuringARefreshThatFailsFolds()
+    {
+        RunSta(() =>
+        {
+            using var harness = Open("cb26-failed-refresh-fold");
+            ReadingSurface surface = harness.Surface;
+            bool folded = false;
+            harness.Model.FetchFaultForTests = () =>
+            {
+                if (!folded)
+                {
+                    folded = true;
+                    surface.ToggleCallout(CalloutOf(surface, "C3 expanded"), Title(surface, "C3 expanded"));
+                }
+                return new System.IO.IOException("the refresh fails");
+            };
+            harness.Announced.Clear();
+            harness.Model.Refresh();
+            harness.Model.FetchFaultForTests = null;
+            PumpedDispatcher.Drain();
+            Assert.True(folded, "premise: the fold came during the refresh");
+            Assert.Equal(new[] { "Collapsed." }, Toggles(harness));
+            Assert.DoesNotContain("C3 body, open.", DocumentText(surface), StringComparison.Ordinal);
+            Assert.True(CalloutOf(surface, "C3 expanded").Folded);
+        });
+    }
+
+    /// <summary>Codex round 2: a fold made while a refresh is in flight, then
+    /// the reader leaves the reading view before it lands (the refresh is
+    /// retired), shows folded when the reader comes back to the content the
+    /// surface kept.</summary>
+    [Fact]
+    public void AFoldQueuedWhenTheSurfaceDetachesLandsOnTheReturn()
+    {
+        RunSta(() =>
+        {
+            using var harness = Open("cb26-detach-fold");
+            ReadingSurface surface = harness.Surface;
+            bool folded = false;
+            harness.Model.FetchStageHookForTests = _ =>
+            {
+                if (!folded)
+                {
+                    folded = true;
+                    surface.ToggleCallout(CalloutOf(surface, "C3 expanded"), Title(surface, "C3 expanded"));
+                    surface.Model = null;
+                }
+            };
+            harness.Model.Refresh();
+            harness.Model.FetchStageHookForTests = null;
+            PumpedDispatcher.Drain();
+            surface.Model = harness.Model;
+            PumpedDispatcher.Drain();
+            Assert.True(folded, "premise: the fold came during the refresh");
+            Assert.DoesNotContain("C3 body, open.", DocumentText(surface), StringComparison.Ordinal);
+            Assert.True(CalloutOf(surface, "C3 expanded").Folded);
+        });
+    }
+
+    /// <summary>Codex round 2: a fold made while a refresh streams its later
+    /// chunks, with the caret after the callout in the same top-level block,
+    /// keeps the caret there; the refresh's own chunks, built before the
+    /// fold, do not take the fold's caret plan.</summary>
+    [Fact]
+    public void AFoldMadeWhileARefreshStreamsKeepsTheCaretAfterTheCallout()
+    {
+        RunSta(() =>
+        {
+            using var harness = Open(
+                "cb26-refresh-fold-caret",
+                "> [!note]+ Outer\n> > [!tip]+ Inner\n> > Long body.\n>\n> Z after inner.\n\n" + Filler(600, "Filler"));
+            ReadingSurface surface = harness.Surface;
+            bool folded = false;
+            void Fold(FlowDocument _)
+            {
+                if (folded)
+                {
+                    return;
+                }
+                folded = true;
+                Paragraph z = Paragraphs(surface.Document.Blocks).Single(paragraph => TextOf(paragraph) == "Z after inner.");
+                surface.CaretPosition = PositionIn(z, "Z after");
+                Paragraph inner = Title(surface, "Inner");
+                surface.ToggleCallout(ReadingSemantics.CalloutOf(inner)!, inner);
+            }
+            harness.Model.BlocksAppended += Fold;
+            harness.Model.InvalidateForPrefsChange();
+            harness.Model.BlocksAppended -= Fold;
+            PumpedDispatcher.Drain();
+            Assert.True(folded, "premise: the fold came while the refresh streamed");
+            Assert.True(CalloutOf(surface, "Inner").Folded);
+            Assert.Equal("Z after inner.", TextOf(surface.CaretPosition.Paragraph!));
+            Assert.StartsWith("Z after", surface.CaretPosition.GetTextInRun(LogicalDirection.Forward), StringComparison.Ordinal);
+        });
+    }
+
+    /// <summary>Codex round 2: two Space presses on a title past block 250,
+    /// the second while the first press's rebuild streams, fold and unfold.</summary>
+    [Fact]
+    public void TwoSpacePressesOnATitlePastBlock250FoldAndUnfold()
+    {
+        RunSta(() =>
+        {
+            using var harness = Open("cb26-far-space-twice", Filler(1500, "Filler") + "> [!faq]+ Far title\n> Far body.\n", hosted: true);
+            ReadingSurface surface = harness.Surface;
+            Assert.True(surface.Focus(), "premise: the surface takes focus");
+            Assert.True(PumpedDispatcher.PumpUntil(() => surface.IsKeyboardFocused), "premise: the surface holds the keys");
+            surface.CaretPosition = TitleStart(Title(surface, "Far title"));
+            harness.Announced.Clear();
+            bool pressed = false;
+            void SecondPress(FlowDocument _)
+            {
+                if (pressed)
+                {
+                    return;
+                }
+                pressed = true;
+                PressSpace(surface);
+            }
+            harness.Model.BlocksAppended += SecondPress;
+            bool first = PressSpace(surface);
+            harness.Model.BlocksAppended -= SecondPress;
+            PumpedDispatcher.Drain();
+            Assert.True(first, "the first Space did nothing");
+            Assert.True(pressed, "premise: the second Space came while the rebuild streamed");
+            Assert.Equal(new[] { "Collapsed.", "Expanded." }, Toggles(harness));
+            Assert.Contains("Far body.", DocumentText(surface), StringComparison.Ordinal);
+        });
+    }
+
+    /// <summary>Codex round 2: a key pressed while a fold's rebuild streams,
+    /// before the folded title past block 250 is back, acts from the title,
+    /// not from wherever the first chunk left the caret.</summary>
+    [Fact]
+    public void AKeyDuringAFoldsRebuildPastBlock250ActsFromTheTitle()
+    {
+        RunSta(() =>
+        {
+            using var harness = Open("cb26-far-key", Filler(1500, "Filler") + "> [!faq]+ Far title\n> Far body.\n\nAfter far.\n", hosted: true);
+            ReadingSurface surface = harness.Surface;
+            surface.CaretPosition = TitleStart(Title(surface, "Far title"));
+            bool pressed = false;
+            string? lineAtTheKey = null;
+            void PressDown(FlowDocument _)
+            {
+                if (pressed)
+                {
+                    return;
+                }
+                pressed = true;
+                surface.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(surface)!, 0, Key.Down)
+                {
+                    RoutedEvent = Keyboard.PreviewKeyDownEvent,
+                });
+                lineAtTheKey = surface.CaretPosition.Paragraph is { } paragraph ? TextOf(paragraph) : null;
+            }
+            harness.Model.BlocksAppended += PressDown;
+            surface.ToggleCallout(CalloutOf(surface, "Far title"), Title(surface, "Far title"));
+            harness.Model.BlocksAppended -= PressDown;
+            PumpedDispatcher.Drain();
+            Assert.True(pressed, "premise: the key came while the rebuild streamed");
+            Assert.NotNull(lineAtTheKey);
+            Assert.Contains("Far title", lineAtTheKey!, StringComparison.Ordinal);
+        });
+    }
+
     private static string RtfText(string rtf)
     {
         var recipient = new FlowDocument();
