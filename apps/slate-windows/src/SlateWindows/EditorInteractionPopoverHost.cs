@@ -1,7 +1,6 @@
 // Copyright (C) 2026 Cory Joseph
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-using System.ComponentModel;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -25,7 +24,7 @@ internal sealed class EditorInteractionPopoverHost : ContentControl
             new PropertyMetadata(null, InteractionSession_Changed));
 
     private EditorInteractionCoordinator? _attachedInteraction;
-    private ContextMenu? _menuHoldingTheKeys;
+    private UIElement? _keysAwayIn;
     internal int InitialFocusQueueCountForTests { get; private set; }
 
     /// <summary>
@@ -56,6 +55,45 @@ internal sealed class EditorInteractionPopoverHost : ContentControl
         MouseLeave += (_, _) => InteractionSession?.ReleaseCitationPopover();
         IsVisibleChanged += (_, _) => RaisePresenceChanged();
         IsKeyboardFocusWithinChanged += PopoverHost_IsKeyboardFocusWithinChanged;
+        RegionFocusGuard.SetLanding(this, LandInside);
+    }
+
+    /// <summary>
+    /// Plan 47 CB-38b (Design 9, Call 8; red team F4, Codex round 1, the delta
+    /// red team's D1 and D3): the popover's <see cref="RegionFocusGuard"/>
+    /// landing, where the keys go when the element holding them in the popover
+    /// goes away. A preview that resolves to a card collapses the loading body
+    /// and puts the card in its place: WPF's re-evaluation of keys left on that
+    /// body, and every restore whose remembered element it is (the window's
+    /// return, a surface opened over the popover closing), land here. The
+    /// card's first stop, the element that replaced the one the reader was on
+    /// (AGENTS.md's republish rule), else the card itself, else Close: inside
+    /// the popover, never this host and never out of it. Nothing asks for it
+    /// while the window holds no keys, so no focus call is made behind another
+    /// program.
+    /// </summary>
+    private bool LandInside()
+    {
+        if (FindDescendant<EditorEmbedPreviewView>(this, preview => preview.IsVisible) is { } card)
+        {
+            UIElement? first = FindDescendant<UIElement>(
+                card,
+                element => element.Focusable && element.IsVisible && element.IsEnabled && KeyboardNavigation.GetIsTabStop(element));
+            if (first is not null && SelectorFocus.LandOnStop(first))
+            {
+                return true;
+            }
+
+            if (card.Focus())
+            {
+                return true;
+            }
+        }
+
+        return FindDescendant<Button>(
+                this,
+                button => button.IsVisible && AutomationProperties.GetAutomationId(button) == "EditorPopoverClose") is { } close
+            && close.Focus();
     }
 
     public EditorInteractionCoordinator? InteractionSession
@@ -94,18 +132,16 @@ internal sealed class EditorInteractionPopoverHost : ContentControl
         if (_attachedInteraction is not null)
         {
             _attachedInteraction.PopoverFocusRequested += Interaction_PopoverFocusRequested;
-            _attachedInteraction.PropertyChanged += Interaction_PropertyChanged;
             ReadTheKeys();
         }
     }
 
     private void DetachInteraction()
     {
-        WatchTheMenu(null);
+        WaitForTheKeysToLeave(null);
         if (_attachedInteraction is not null)
         {
             _attachedInteraction.PopoverFocusRequested -= Interaction_PopoverFocusRequested;
-            _attachedInteraction.PropertyChanged -= Interaction_PropertyChanged;
             _attachedInteraction.PopoverKeysLeft();
             _attachedInteraction = null;
         }
@@ -124,20 +160,20 @@ internal sealed class EditorInteractionPopoverHost : ContentControl
     {
         if (_attachedInteraction is not { } session)
         {
-            WatchTheMenu(null);
+            WaitForTheKeysToLeave(null);
             return;
         }
 
         ContextMenu? menu = null;
-        bool holds = Window.GetWindow(this) is { } window
-            && ReferenceEquals(PopoverHolding(Keyboard.FocusedElement as DependencyObject, window, out menu), this);
-        WatchTheMenu(holds ? menu : null);
-        if (holds)
+        if (Window.GetWindow(this) is { } window
+            && ReferenceEquals(PopoverHolding(Keyboard.FocusedElement as DependencyObject, window, out menu), this))
         {
+            WaitForTheKeysToLeave(menu);
             session.PopoverKeysEntered();
             return;
         }
 
+        WaitForTheKeysToLeave(null);
         session.PopoverKeysLeft(releaseTimer: !IsMouseOver);
     }
 
@@ -147,26 +183,26 @@ internal sealed class EditorInteractionPopoverHost : ContentControl
     /// popover. The menu's own says when they leave it, and the keys are read
     /// again once the move has settled. One menu at a time, let go of when the
     /// keys are read anywhere else and when the host unloads.</summary>
-    private void WatchTheMenu(ContextMenu? menu)
+    private void WaitForTheKeysToLeave(UIElement? holder)
     {
-        if (ReferenceEquals(menu, _menuHoldingTheKeys))
+        if (ReferenceEquals(holder, _keysAwayIn))
         {
             return;
         }
 
-        if (_menuHoldingTheKeys is not null)
+        if (_keysAwayIn is not null)
         {
-            _menuHoldingTheKeys.IsKeyboardFocusWithinChanged -= Menu_IsKeyboardFocusWithinChanged;
+            _keysAwayIn.IsKeyboardFocusWithinChanged -= KeysAwayIn_IsKeyboardFocusWithinChanged;
         }
 
-        _menuHoldingTheKeys = menu;
-        if (menu is not null)
+        _keysAwayIn = holder;
+        if (holder is not null)
         {
-            menu.IsKeyboardFocusWithinChanged += Menu_IsKeyboardFocusWithinChanged;
+            holder.IsKeyboardFocusWithinChanged += KeysAwayIn_IsKeyboardFocusWithinChanged;
         }
     }
 
-    private void Menu_IsKeyboardFocusWithinChanged(object sender, DependencyPropertyChangedEventArgs e)
+    private void KeysAwayIn_IsKeyboardFocusWithinChanged(object sender, DependencyPropertyChangedEventArgs e)
     {
         if (e.NewValue is false)
         {
@@ -246,84 +282,6 @@ internal sealed class EditorInteractionPopoverHost : ContentControl
         {
             QueueInitialFocus();
         }
-    }
-
-    /// <summary>Plan 47 CB-38b (Design 9, Call 8): a preview that resolves to a
-    /// card collapses the loading body and puts the card in its place. When the
-    /// keys were on the loading body, they land on the card's first stop, the
-    /// element that replaced the one the reader was on (AGENTS.md's republish
-    /// rule), not on this host, where WPF's own re-evaluation drops them. Keys
-    /// anywhere else in the popover stay where they are, and an unavailable
-    /// card keeps the loading body, so nothing moves.</summary>
-    private void Interaction_PropertyChanged(object? sender, PropertyChangedEventArgs e)
-    {
-        if (e.PropertyName != nameof(EditorInteractionCoordinator.HasPopoverEmbed)
-            || _attachedInteraction is not { HasPopoverEmbed: true })
-        {
-            return;
-        }
-
-        // Red team F4: with the window away the keys are on nothing (or on the
-        // window), and the window remembers where they were.
-        Window? window = Window.GetWindow(this);
-        IInputElement? keys = Keyboard.FocusedElement;
-        if ((keys is null || ReferenceEquals(keys, window)) && window is not null)
-        {
-            keys = FocusManager.GetFocusedElement(window);
-        }
-
-        if (keys is not UIElement element || !IsAncestorOf(element))
-        {
-            return;
-        }
-
-        // After the swap's layout (Render) and before WPF re-evaluates the
-        // keys on the collapsed body (Input).
-        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () => LandOnTheResolvedCard(element));
-    }
-
-    private void LandOnTheResolvedCard(UIElement keysAtTheSwap)
-    {
-        if (!IsVisible
-            || _attachedInteraction is not { HasPopoverEmbed: true }
-            || keysAtTheSwap.IsVisible
-            || FindDescendant<EditorEmbedPreviewView>(this, preview => preview.IsVisible) is not { } card)
-        {
-            return;
-        }
-
-        UIElement? first = FindDescendant<UIElement>(
-            card,
-            element => element.Focusable && element.IsVisible && element.IsEnabled && KeyboardNavigation.GetIsTabStop(element));
-        IInputElement? keys = Keyboard.FocusedElement;
-        if (keys is null || ReferenceEquals(keys, Window.GetWindow(this)))
-        {
-            // Red team F4: the window is away. Its memory of the keys still
-            // names the collapsed body, where its restore on return would fail
-            // and leave them on nothing, so the memory moves to the card and
-            // the restore lands there.
-            DependencyObject? scope = FocusManager.GetFocusScope(keysAtTheSwap);
-            if (scope is not null && ReferenceEquals(FocusManager.GetFocusedElement(scope), keysAtTheSwap))
-            {
-                FocusManager.SetFocusedElement(scope, first ?? card);
-            }
-
-            return;
-        }
-
-        if (!(ReferenceEquals(keys, keysAtTheSwap) || ReferenceEquals(keys, this)))
-        {
-            return;
-        }
-
-        if (first is not null && SelectorFocus.LandOnStop(first))
-        {
-            return;
-        }
-
-        // A card that offers no stop: the keys go to the card's own view,
-        // still inside the popover.
-        _ = card.Focus();
     }
 
     private void QueueInitialFocus()
