@@ -41,7 +41,8 @@ internal interface ICanvasLoadSource
 /// <summary>
 /// The points of U4's ownership window a fact can fault or barrier at.
 /// Four are INSIDE the acceptance transform, so a throw there leaves
-/// the swap unmade; the last is after it.
+/// the swap unmade; <see cref="AfterSwap"/> is after it, and
+/// <see cref="RefreshBuilt"/> is a mutation refresh's, not a load's.
 /// </summary>
 internal enum CanvasLoadPoint
 {
@@ -65,6 +66,12 @@ internal enum CanvasLoadPoint
 
     /// <summary>After the swap installed, before the displaced close.</summary>
     AfterSwap,
+
+    /// <summary>Plan 47 CB-37 (#1724): a mutation's refresh, outside every
+    /// transform. The successor population is built and the republish has
+    /// not run, so a barrier here holds the refresh while the reader's
+    /// selection moves.</summary>
+    RefreshBuilt,
 }
 
 /// <summary>
@@ -221,6 +228,7 @@ internal sealed class CanvasLoadPipeline
         {
             return CanvasRefreshOutcome.RequiredTargetMissing;
         }
+        _probe?.Reached(CanvasLoadPoint.RefreshBuilt);
         CanvasRepublishOutcome outcome = CanvasLeaseTransfer.Republish(
             _slot, lease, population, seat.SeatValue, resolveMarks);
         if (!outcome.Installed)

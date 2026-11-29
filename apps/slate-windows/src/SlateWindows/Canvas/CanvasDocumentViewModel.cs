@@ -241,7 +241,8 @@ internal sealed class CanvasDocumentViewModel : PanelWorkScheduler
         CanvasAnnouncer announcer,
         bool synchronousForTests = false,
         string? retargetedFrom = null,
-        Func<CanvasVerbosity>? verbosity = null)
+        Func<CanvasVerbosity>? verbosity = null,
+        CanvasLoadProbeForTests? loadProbeForTests = null)
         : base(synchronousForTests)
     {
         _session = session;
@@ -272,7 +273,10 @@ internal sealed class CanvasDocumentViewModel : PanelWorkScheduler
             new SessionSource(this),
             // U9's load column, second half: the reseeded request the
             // acceptance minted goes to the machine for its job.
-            onReseeded: (request, needle) => _machine.StartReseeded(request, needle));
+            onReseeded: (request, needle) => _machine.StartReseeded(request, needle),
+            // Plan 47 CB-37: the pipeline's instrument, for the facts that
+            // barrier a mutation's refresh. Production never passes one.
+            probeForTests: loadProbeForTests);
         // The UI-originated intent publications — U11's fourth writer
         // family. The shared selection stays the surfaces' authority
         // for what they SHOW; what it publishes here is the INTENT the
