@@ -1696,6 +1696,170 @@ public sealed class ReadingCalloutTests
         });
     }
 
+    /// <summary>Codex round 4 (a): a fold made during a rescan's re-projection
+    /// that then fails lets the rescan hear the failure; the fold's rebuild
+    /// runs after the failure is settled, not before it.</summary>
+    [Fact]
+    public void AFoldBehindARescansFailedRefreshLetsTheRescanHearTheFailure()
+    {
+        RunSta(() =>
+        {
+            using var harness = Open("cb26-rescan-failure-fold", "![[target]]\n\n> [!note]+ Rescan title\n> Rescan body.\n", files: EmbedFiles);
+            ReadingSurface surface = harness.Surface;
+            Assert.True(harness.Model.HasOtherFileDependencies, "premise: the note depends on the embed's target");
+            bool folded = false;
+            harness.Model.FetchFaultForTests = () =>
+            {
+                if (!folded)
+                {
+                    folded = true;
+                    surface.ToggleCallout(CalloutOf(surface, "Rescan title"), Title(surface, "Rescan title"));
+                }
+                return new System.IO.IOException("the refresh fails");
+            };
+            Task rescan = harness.Model.NotifyRescanAsync();
+            harness.Model.FetchFaultForTests = null;
+            PumpedDispatcher.Drain();
+            Assert.True(folded, "premise: the fold came during the rescan's refresh");
+            Assert.True(rescan.IsFaulted, "the rescan heard its failed refresh as a success");
+            Assert.DoesNotContain("Rescan body.", DocumentText(surface), StringComparison.Ordinal);
+            Assert.True(harness.Model.LastRefreshFailed, "the fold's rebuild cleared the failure");
+        });
+    }
+
+    /// <summary>Codex round 4 (a): a fold after a refresh failed (the content
+    /// kept) keeps the failure standing, so a recovery rescan still
+    /// re-projects the note.</summary>
+    [Fact]
+    public void AFoldAfterAFailedRefreshKeepsTheFailureStanding()
+    {
+        RunSta(() =>
+        {
+            using var harness = Open("cb26-fold-after-failure");
+            ReadingSurface surface = harness.Surface;
+            harness.Model.FetchFaultForTests = () => new System.IO.IOException("the refresh fails");
+            harness.Model.Refresh();
+            harness.Model.FetchFaultForTests = null;
+            PumpedDispatcher.Drain();
+            Assert.True(harness.Model.LastRefreshFailed, "premise: the refresh failed and the content stayed");
+            surface.ToggleCallout(CalloutOf(surface, "C3 expanded"), Title(surface, "C3 expanded"));
+            PumpedDispatcher.Drain();
+            Assert.DoesNotContain("C3 body, open.", DocumentText(surface), StringComparison.Ordinal);
+            Assert.True(harness.Model.LastRefreshFailed, "the fold cleared the standing failure");
+            int fetches = 0;
+            harness.Model.FetchStageHookForTests = _ => fetches++;
+            _ = harness.Model.NotifyRescanAsync(recheckFailure: true);
+            harness.Model.FetchStageHookForTests = null;
+            PumpedDispatcher.Drain();
+            Assert.True(fetches > 0, "a recovery rescan skipped the note");
+        });
+    }
+
+    /// <summary>Codex round 4 (b): two folds inside one refresh's fetch, the
+    /// first with the caret in its body, leave the caret at the start of the
+    /// first title's line; the second toggle, which does not touch the caret,
+    /// leaves the first one's plan in place.</summary>
+    [Fact]
+    public void TwoFoldsBehindOneRefreshLeaveTheCaretAtTheFirstTitlesStart()
+    {
+        RunSta(() =>
+        {
+            using var harness = Open("cb26-two-folds", "> [!note]+ Alpha\n> Alpha body.\n\n> [!tip]+ Beta\n> Beta body.\n\nAfter.\n");
+            ReadingSurface surface = harness.Surface;
+            Paragraph body = Paragraphs(surface.Document.Blocks).Single(paragraph => TextOf(paragraph) == "Alpha body.");
+            surface.CaretPosition = PositionIn(body, "body");
+            bool toggled = false;
+            harness.Model.FetchStageHookForTests = _ =>
+            {
+                if (!toggled)
+                {
+                    toggled = true;
+                    surface.ToggleCallout(CalloutOf(surface, "Alpha"), Title(surface, "Alpha"));
+                    surface.ToggleCallout(CalloutOf(surface, "Beta"), Title(surface, "Beta"));
+                }
+            };
+            harness.Model.Refresh();
+            harness.Model.FetchStageHookForTests = null;
+            PumpedDispatcher.Drain();
+            Assert.True(toggled, "premise: both folds came during the refresh");
+            Assert.True(CalloutOf(surface, "Alpha").Folded);
+            Assert.True(CalloutOf(surface, "Beta").Folded);
+            Assert.Equal(0, TitleStart(Title(surface, "Alpha")).CompareTo(surface.CaretPosition));
+        });
+    }
+
+    /// <summary>Codex round 4 (b): an outer fold, then a fold of the inner
+    /// callout it holds, inside one refresh's fetch, with the caret in the
+    /// inner body, leave the caret at the start of the outer title's line
+    /// (the outer fold hides the inner title).</summary>
+    [Fact]
+    public void AnOuterThenAnInnerFoldBehindOneRefreshLeaveTheCaretAtTheOuterTitle()
+    {
+        RunSta(() =>
+        {
+            using var harness = Open("cb26-outer-inner-folds", "> [!note]+ Outer\n> Outer body.\n>\n> > [!tip]+ Inner\n> > Inner body.\n\nAfter.\n");
+            ReadingSurface surface = harness.Surface;
+            Paragraph body = Paragraphs(surface.Document.Blocks).Single(paragraph => TextOf(paragraph) == "Inner body.");
+            surface.CaretPosition = PositionIn(body, "body");
+            bool toggled = false;
+            harness.Model.FetchStageHookForTests = _ =>
+            {
+                if (!toggled)
+                {
+                    toggled = true;
+                    surface.ToggleCallout(CalloutOf(surface, "Outer"), Title(surface, "Outer"));
+                    surface.ToggleCallout(CalloutOf(surface, "Inner"), Title(surface, "Inner"));
+                }
+            };
+            harness.Model.Refresh();
+            harness.Model.FetchStageHookForTests = null;
+            PumpedDispatcher.Drain();
+            Assert.True(toggled, "premise: both folds came during the refresh");
+            Assert.True(CalloutOf(surface, "Outer").Folded);
+            Assert.DoesNotContain("Inner body.", DocumentText(surface), StringComparison.Ordinal);
+            Assert.Equal(0, TitleStart(Title(surface, "Outer")).CompareTo(surface.CaretPosition));
+        });
+    }
+
+    /// <summary>Codex round 4 (c): a rescan reload of the same note while a
+    /// far fold's rebuild streams, the caret after the folded callout in the
+    /// same top-level block, keeps the caret there: the fold's caret plan
+    /// goes with the reload.</summary>
+    [Fact]
+    public void AReloadDuringAFarFoldsRebuildKeepsTheCaretAfterTheCallout()
+    {
+        RunSta(() =>
+        {
+            using var harness = Open(
+                "cb26-reload-far-fold",
+                Filler(600, "Filler") + "> [!note]+ Outer\n> > [!tip]+ Inner\n> > Inner body one.\n> >\n> > Inner body two.\n>\n> Z after inner.\n\nAfter.\n");
+            ReadingSurface surface = harness.Surface;
+            Paragraph z = Paragraphs(surface.Document.Blocks).Single(paragraph => TextOf(paragraph) == "Z after inner.");
+            surface.CaretPosition = PositionIn(z, "Z after");
+            ReadingContentViewModel folding = harness.Model;
+            bool reloaded = false;
+            void ReloadNow(FlowDocument _)
+            {
+                if (reloaded)
+                {
+                    return;
+                }
+                reloaded = true;
+                harness.Tab.ReplaceItem(harness.Tab.Item);
+                surface.Model = harness.Tab.Reading;
+            }
+            folding.BlocksAppended += ReloadNow;
+            surface.ToggleCallout(CalloutOf(surface, "Inner"), Title(surface, "Inner"));
+            folding.BlocksAppended -= ReloadNow;
+            PumpedDispatcher.Drain();
+            Assert.True(reloaded, "premise: the reload came while the fold's rebuild streamed");
+            Assert.NotSame(folding, surface.Model);
+            Assert.True(CalloutOf(surface, "Inner").Folded);
+            Assert.Equal("Z after inner.", TextOf(surface.CaretPosition.Paragraph!));
+            Assert.StartsWith("Z after", surface.CaretPosition.GetTextInRun(LogicalDirection.Forward), StringComparison.Ordinal);
+        });
+    }
+
     private static string RtfText(string rtf)
     {
         var recipient = new FlowDocument();

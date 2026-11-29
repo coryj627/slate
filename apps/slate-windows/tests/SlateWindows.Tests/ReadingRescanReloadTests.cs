@@ -232,6 +232,56 @@ public sealed class ReadingRescanReloadTests
         });
     }
 
+    /// <summary>Codex round 4 (c): a rescan reload of the same note while a
+    /// republish streams, the caret's anchor waiting for a far chunk, keeps
+    /// the reader's place: the waiting anchor, and its hidden-letter flag, go
+    /// with the reload in place of the live caret on the first chunk.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AReloadWhileAFarAnchorWaitsKeepsTheReadersPlace(bool hiddenLetter)
+    {
+        RunSta(() =>
+        {
+            string note = string.Concat(Enumerable.Range(0, 600).Select(index => $"Filler paragraph {index}.\n\n")) + "$$\nx^2\n$$\n\nThe end.\n";
+            using var harness = ReadingDiagramTests.StageHarness.Open(hiddenLetter ? "cb26-reload-waiting-letter" : "cb26-reload-waiting-line", note, hosted: true);
+            ReadingSurface surface = harness.Surface;
+            if (hiddenLetter)
+            {
+                surface.CaretPosition = Speech(surface).ElementEnd;
+                surface.CaretPosition = Speech(surface).ContentStart.GetPositionAtOffset(2)!;
+            }
+            else
+            {
+                Paragraph far = Paragraphs(surface.Document.Blocks).Single(paragraph => TextOf(paragraph) == "Filler paragraph 500.");
+                surface.CaretPosition = far.ContentStart.GetPositionAtOffset(3)!;
+            }
+            Paragraph line = surface.CaretPosition.Paragraph!;
+            string lineText = TextOf(line);
+            int offset = line.ContentStart.GetOffsetToPosition(surface.CaretPosition);
+            ReadingContentViewModel republishing = harness.Model;
+            bool reloaded = false;
+            void ReloadNow(FlowDocument _)
+            {
+                if (reloaded)
+                {
+                    return;
+                }
+                reloaded = true;
+                harness.Tab.ReplaceItem(harness.Tab.Item);
+                surface.Model = harness.Tab.Reading;
+            }
+            republishing.BlocksAppended += ReloadNow;
+            republishing.InvalidateForPrefsChange();
+            republishing.BlocksAppended -= ReloadNow;
+            PumpedDispatcher.Drain();
+            Assert.True(reloaded, "premise: the reload came while the republish streamed");
+            Paragraph? now = surface.CaretPosition.Paragraph;
+            Assert.True(now is not null && TextOf(now) == lineText, $"the caret is on \"{(now is null ? "-" : TextOf(now))}\", not \"{lineText}\"");
+            Assert.Equal(offset, now!.ContentStart.GetOffsetToPosition(surface.CaretPosition));
+        });
+    }
+
     /// <summary>Whether the caret is inside one of the Text pattern's visible
     /// ranges (CB-21's), the view a reader's review and Narrator's scan read.</summary>
     private static bool InView(ReadingSurface surface)
