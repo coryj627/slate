@@ -286,13 +286,14 @@ public sealed class ReadingRescanReloadTests
     /// <summary>The merge judge's M2: a key pressed while a rescan reload's
     /// fetch is in flight, the loading placeholder shown, keeps the caret the
     /// reload carries: Ctrl alone (a screen reader's stop-speech key), Shift
-    /// alone, and a real key, which has only the placeholder to move on. As
-    /// in the app, the surface takes the incoming model while its fetch
-    /// runs.</summary>
+    /// alone, a real key, which has only the placeholder to move on, and (the
+    /// delta red team's F5) a mouse press on the placeholder. As in the app,
+    /// the surface takes the incoming model while its fetch runs.</summary>
     [Theory]
     [InlineData("Ctrl")]
     [InlineData("Shift")]
     [InlineData("Down")]
+    [InlineData("Press")]
     public void AKeyDuringARescanReloadsFetchKeepsTheCarriedCaret(string key)
     {
         RunSta(() =>
@@ -317,16 +318,30 @@ public sealed class ReadingRescanReloadTests
                         surface.Model = incoming;
                         onPlaceholder = new TextRange(surface.Document.ContentStart, surface.Document.ContentEnd).Text
                             .Contains("Loading reading view", StringComparison.Ordinal);
-                        Key pressedKey = key switch
+                        if (key == "Press")
                         {
-                            "Ctrl" => Key.LeftCtrl,
-                            "Shift" => Key.LeftShift,
-                            _ => Key.Down,
-                        };
-                        surface.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(surface)!, 0, pressedKey)
+                            surface.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
+                            {
+                                RoutedEvent = Mouse.PreviewMouseDownEvent,
+                            });
+                            surface.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
+                            {
+                                RoutedEvent = Mouse.PreviewMouseUpEvent,
+                            });
+                        }
+                        else
                         {
-                            RoutedEvent = Keyboard.PreviewKeyDownEvent,
-                        });
+                            Key pressedKey = key switch
+                            {
+                                "Ctrl" => Key.LeftCtrl,
+                                "Shift" => Key.LeftShift,
+                                _ => Key.Down,
+                            };
+                            surface.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(surface)!, 0, pressedKey)
+                            {
+                                RoutedEvent = Keyboard.PreviewKeyDownEvent,
+                            });
+                        }
                     }
                     return null;
                 };
