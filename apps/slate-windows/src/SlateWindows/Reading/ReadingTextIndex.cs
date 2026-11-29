@@ -96,6 +96,12 @@ internal sealed class ReadingTextIndex
                             // the source, and the element draws nothing.
                             pointer = empty.ElementEnd;
                             continue;
+                        case InlineUIContainer { Child: ReadingCalloutSpacer or ReadingCalloutArrow } chrome:
+                            // Plan 47 CB-26 (Codex round 1): a callout title's
+                            // spacer and arrow show nothing searched, so a
+                            // phrase across the type word and the title is found.
+                            pointer = chrome.ElementEnd;
+                            continue;
                         case InlineUIContainer container:
                             AddUnit(container.ElementStart, container.ElementEnd, container.Child);
                             pointer = container.ElementEnd;

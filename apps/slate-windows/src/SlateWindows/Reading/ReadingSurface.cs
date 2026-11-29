@@ -863,8 +863,7 @@ internal sealed class ReadingSurface : RichTextBox
         if (caretAnchor is { } anchor && anchor != (0, 0))
         {
             if (anchor.Block >= Document.Blocks.Count
-                || (_model is { ProjectionComplete: false }
-                    && anchor.Offset > LengthOf(Document.Blocks.ElementAt(anchor.Block))))
+                || !AnchorSettled(Document.Blocks.ElementAt(anchor.Block), anchor.Offset))
             {
                 // Plan 47 CB-26 (R1, F4): the anchored block is in a chunk not
                 // yet appended (a long note's first chunk is 250 blocks), so
@@ -1568,9 +1567,13 @@ internal sealed class ReadingSurface : RichTextBox
             TextPointer? target = plan.AfterOffset is int offset && title.Parent is Section section
                 ? section.ElementEnd.GetPositionAtOffset(offset)
                 : landmark.Position;
-            if (target is null && !final)
+            if (!final
+                && (target is null
+                    || (title.Parent is Block holder && TopLevelBlockOf(holder) is { } top && !Settled(top, target))))
             {
-                // The red team's M2: the caret's block is still streaming.
+                // The red team's M2 and Codex round 1: the caret's block is
+                // still streaming, or the target lies among the closing tags
+                // a later chunk adds blocks before (a nested callout's body).
                 return;
             }
             _calloutCaret = null;
@@ -1605,7 +1608,7 @@ internal sealed class ReadingSurface : RichTextBox
             return;
         }
         Block? block = Document.Blocks.ElementAtOrDefault(deferred.Block);
-        if (!final && (block is null || deferred.Offset > LengthOf(block)))
+        if (!final && (block is null || !AnchorSettled(block, deferred.Offset)))
         {
             return;
         }
@@ -1630,6 +1633,59 @@ internal sealed class ReadingSurface : RichTextBox
     }
 
     private static int LengthOf(Block block) => block.ContentStart.GetOffsetToPosition(block.ContentEnd);
+
+    /// <summary>Plan 47 CB-26 (the red team's M2, Codex round 1): whether an
+    /// anchor's offset in <paramref name="block"/> names its final place:
+    /// always once the projection is complete; while it streams, when the
+    /// block holds the offset and the place is settled.</summary>
+    private bool AnchorSettled(Block block, int offset) =>
+        _model is not { ProjectionComplete: false }
+        || (offset <= LengthOf(block)
+            && block.ContentStart.GetPositionAtOffset(offset) is { } position
+            && Settled(block, position));
+
+    /// <summary>Plan 47 CB-26 (Codex round 1): whether
+    /// <paramref name="position"/> in the top-level block
+    /// <paramref name="top"/> is where it will stay. A later chunk adds blocks
+    /// only to the document's last top-level block, at the content end of
+    /// its deepest open container (a callout's section, a list, a list
+    /// item), so while the projection streams a place at or past that point
+    /// (the closing tags of the open containers) is not settled.</summary>
+    private bool Settled(Block top, TextPointer position) =>
+        _model is not { ProjectionComplete: false }
+        || !ReferenceEquals(top, Document.Blocks.LastBlock)
+        || GrowthPointOf(top) is not { } growth
+        || position.CompareTo(growth) < 0;
+
+    /// <summary>The content end of <paramref name="top"/>'s deepest last
+    /// container, following the last section, list or list item down; null
+    /// when the block is no container. Taking the deepest is the safe side:
+    /// a later chunk adds blocks there or past it.</summary>
+    private static TextPointer? GrowthPointOf(Block top)
+    {
+        TextElement? container = null;
+        TextElement? at = top;
+        while (true)
+        {
+            switch (at)
+            {
+                case Section section:
+                    container = section;
+                    at = section.Blocks.LastBlock;
+                    continue;
+                case WpfList list:
+                    container = list;
+                    at = list.ListItems.LastListItem;
+                    continue;
+                case ListItem item:
+                    container = item;
+                    at = item.Blocks.LastBlock;
+                    continue;
+            }
+            break;
+        }
+        return container?.ContentEnd;
+    }
 
     /// <summary>Plan 47 CB-26: the projection is complete; a caret still
     /// waiting is resolved or dropped.</summary>
@@ -2253,13 +2309,32 @@ internal sealed class ReadingSurface : RichTextBox
         {
             var scratch = new FlowDocument();
             TextPointer cursor = start;
-            foreach ((TextPointer from, TextPointer to, string fencedSource) in changes.Where(change => change.Text.Length > 0))
+            bool sameLine = false;
+            foreach ((TextPointer from, TextPointer to, string fencedSource) in changes)
             {
-                AppendRichText(scratch, cursor, from);
-                scratch.Blocks.Add(FencedSourceParagraph(fencedSource));
+                if (fencedSource.Length > 0)
+                {
+                    AppendRichText(scratch, cursor, from, sameLine);
+                    scratch.Blocks.Add(FencedSourceParagraph(fencedSource));
+                    sameLine = false;
+                }
+                else if (from.GetAdjacentElement(LogicalDirection.Forward) is InlineUIContainer { Child: ReadingCalloutSpacer or ReadingCalloutArrow })
+                {
+                    // Plan 47 CB-26 (Codex round 1): a callout title's spacer
+                    // and arrow show nothing a reader copies. The XAML package
+                    // writes an element it cannot keep as a space, so they are
+                    // left out of the parts, and the part after one carries
+                    // on the same line.
+                    AppendRichText(scratch, cursor, from, sameLine);
+                    sameLine = true;
+                }
+                else
+                {
+                    continue;
+                }
                 cursor = to.CompareTo(end) < 0 ? to : end;
             }
-            AppendRichText(scratch, cursor, end);
+            AppendRichText(scratch, cursor, end, sameLine);
             // RTF writes a run's line breaks as nothing, so a run of several
             // lines (a pending diagram's source) becomes runs with breaks.
             foreach (Run run in RunsIn(scratch.Blocks).Where(run => run.Text.Contains('\n') || run.Text.Contains('\r')).ToList())
@@ -2285,9 +2360,11 @@ internal sealed class ReadingSurface : RichTextBox
 
     /// <summary>[from, to] of the reading document appended to
     /// <paramref name="scratch"/> through a XAML package, in a paragraph of
-    /// its own. A part that begins at a paragraph's end, or ends at one's
+    /// its own, or, with <paramref name="sameLine"/>, at the end of the
+    /// scratch's last paragraph (the part after a callout title's spacer or
+    /// arrow). A part that begins at a paragraph's end, or ends at one's
     /// start, leaves that empty edge out.</summary>
-    private static void AppendRichText(FlowDocument scratch, TextPointer from, TextPointer to)
+    private static void AppendRichText(FlowDocument scratch, TextPointer from, TextPointer to, bool sameLine = false)
     {
         if (from.GetPointerContext(LogicalDirection.Forward) == TextPointerContext.ElementEnd)
         {
@@ -2304,6 +2381,11 @@ internal sealed class ReadingSurface : RichTextBox
         using var package = new System.IO.MemoryStream();
         new TextRange(from, to).Save(package, DataFormats.XamlPackage);
         package.Position = 0;
+        if (sameLine && scratch.Blocks.LastBlock is Paragraph line)
+        {
+            new TextRange(line.ContentEnd, line.ContentEnd).Load(package, DataFormats.XamlPackage);
+            return;
+        }
         var holder = new Paragraph();
         scratch.Blocks.Add(holder);
         new TextRange(holder.ContentStart, holder.ContentEnd).Load(package, DataFormats.XamlPackage);
