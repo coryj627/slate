@@ -952,6 +952,95 @@ public sealed class ModalSurfaceTests
     }
 
     /// <summary>
+    /// Plan 47 CB-38b (Codex round 2): the restores that land an element saved as their
+    /// surface opened land it through <c>LandToken</c>: the element itself, else the scopes it
+    /// was in. An element the surface outlived (a row a publication replaced, the loading body
+    /// of an editor popover whose card replaced it) then lands in its own region, the popover's
+    /// on its card, not in the restore's fallback. Move To's return tried
+    /// <c>TryFocus</c> alone and sent an editor popover's keys to the Files tree. Every
+    /// Restore*Focus* method in the shell's partials is in this list or the next.
+    /// </summary>
+    /// <remarks>What the census does not prove: that a guard ahead of the call never returns
+    /// first for such an element, or that the element passed is the one saved. Those are the
+    /// surfaces' facts (<c>ModalPopoverTests.MoveTosCancelLandsOnTheCardThatReplacedTheLoadingBody</c>,
+    /// <c>EditorPopoverPresenceAndSwapTests.TheKeysLandOnTheCardWhenItResolvesUnderThePaletteAndThePaletteIsDismissed</c>).</remarks>
+    private static readonly (string File, string Method)[] TokenRestoreSites =
+    [
+        ("MainWindow.Properties.cs", "RestoreFocusAfterSheet"),
+        ("MainWindow.Citations.cs", "RestoreFocusTo"),
+        ("MainWindow.Bases.cs", "RestoreBasesOverlayFocus"),
+        ("MainWindow.Palette.cs", "RestoreFocusAfterPalette"),
+        ("MainWindow.Templates.cs", "RestoreFocusAfterTemplates"),
+        ("MainWindow.MoveTo.cs", "RestoreFocusAfterMoveTo"),
+        ("MainWindow.Settings.cs", "RestoreFocusAfterSettings"),
+        ("MainWindow.Search.cs", "RestoreFocusAfterSearch"),
+        ("MainWindow.xaml.cs", "RestoreFocusAfterQuickOpen"),
+        ("MainWindow.xaml.cs", "RestoreFocusAfterActivation"),
+    ];
+
+    private static readonly Dictionary<(string File, string Method), string> RestoresThatSaveNoElement =
+        new()
+        {
+            [("MainWindow.Citations.cs", "RestoreCitationFocus")] =
+                "saves no element: after a republish it lands the citations list's restored row, "
+                + "and only when the list held the keys before the publish.",
+        };
+
+    public static TheoryData<string, string> TokenRestores()
+    {
+        var rows = new TheoryData<string, string>();
+        foreach ((string file, string method) in TokenRestoreSites)
+        {
+            rows.Add(file, method);
+        }
+
+        return rows;
+    }
+
+    [Theory]
+    [MemberData(nameof(TokenRestores))]
+    public void ARestoreLandsItsSavedElementThroughTheScopesItWasIn(string file, string method)
+    {
+        MethodDeclarationSyntax restore = CSharpSource.Load(file).Method(method);
+        Assert.True(
+            CSharpSource.Invokes(restore, "LandToken"),
+            $"{file}.{method} does not land its saved element through LandToken: an element the "
+            + "surface outlived, an editor popover's loading body among them, falls to the "
+            + "restore's fallback instead of the scopes it was in.");
+        Assert.False(
+            CSharpSource.Invokes(restore, "TryFocus"),
+            $"{file}.{method} tries its saved element with TryFocus alone: when that fails, the "
+            + "scopes it was in are never asked (Move To's return sent an editor popover's keys "
+            + "to the Files tree).");
+    }
+
+    [Fact]
+    public void EveryFocusRestoreSaysWhetherItSavesAnElement()
+    {
+        string root = SourceText.ShellSourceRoot();
+        foreach (string path in System.IO.Directory.GetFiles(root, "MainWindow*.cs"))
+        {
+            string file = System.IO.Path.GetFileName(path);
+            foreach (MethodDeclarationSyntax method in CSharpSource.Load(file).Root.DescendantNodes().OfType<MethodDeclarationSyntax>())
+            {
+                string name = method.Identifier.ValueText;
+                if (!name.StartsWith("Restore", StringComparison.Ordinal) || !name.Contains("Focus", StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                bool token = TokenRestoreSites.Contains((file, name));
+                bool none = RestoresThatSaveNoElement.ContainsKey((file, name));
+                Assert.True(
+                    token ^ none,
+                    $"{file}.{name} is a focus restore in neither the list of restores that land a "
+                    + "saved element nor the list of those that save none: an element its surface "
+                    + "outlived could fall to its fallback unseen.");
+            }
+        }
+    }
+
+    /// <summary>
     /// Quick Open's chord refuses beneath every sheet and the palette
     /// (codex round 5): the Ctrl+O branch was unconditional, and the
     /// picker exclusion then closed a search overlay under the sheet

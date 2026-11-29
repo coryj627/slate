@@ -7,6 +7,8 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
+using SlateWindows.Commands;
+using SlateWindows.FileManagement;
 
 namespace SlateWindows.Tests;
 
@@ -389,6 +391,54 @@ public sealed class ModalPopoverTests
         Assert.Empty(shell.Opens);
         Assert.Same(shell.Close, Keyboard.FocusedElement);
         Assert.True(shell.Interactions.IsPopoverOpen, "the late seat closed the popover");
+    });
+
+    /// <summary>Codex round 2 on CB-38b: the keys on the loading body of Ctrl+E's preview, the
+    /// palette opened over it and Move To invoked from it, the preview resolves beneath the
+    /// sheet, and Escape cancels Move To. The element Move To saved is the loading body the card
+    /// replaced, and its return lands it where every other surface's return lands a token that
+    /// can no longer take the keys, in the scopes it was in: on the card's first stop, or on the
+    /// card when it offers none, inside the popover. On main the return went to the Files
+    /// tree.</summary>
+    [Theory]
+    [InlineData("a stop")]
+    [InlineData("no stop")]
+    public void MoveTosCancelLandsOnTheCardThatReplacedTheLoadingBody(string card) => RunSta(() =>
+    {
+        using var host = new ShownShell(("source.md", SourceText), ("target.md", TargetText));
+        using var files = new ShownShellSidebar(host);
+        using var park = new ParkedPreview(host.Workspace);
+        var loading = new LoadingPopover(host, files.Sidebar, park);
+        loading.CheckANoteToMove();
+        _ = loading.TabToTheLoadingBody();
+        MoveToPickerViewModel picker = loading.InvokeMoveToFromThePalette();
+        if (card == "no stop")
+        {
+            loading.TurnTheCardOffAsItArrives();
+        }
+
+        loading.Resolve();
+        Assert.True(loading.Interactions.HasPopoverEmbed, "premise: the preview did not resolve to a card");
+        Assert.Same(picker, files.Sidebar.MoveToSheet);
+        if (card == "no stop")
+        {
+            Assert.True(FirstStopIn(loading.Preview) is null, $"premise: the card still offers a stop, {Bench.Describe(FirstStopIn(loading.Preview))}");
+        }
+
+        loading.PressEscape();
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => files.Sidebar.MoveToSheet is null, TimeSpan.FromSeconds(10)),
+            "premise: Escape did not cancel Move To");
+        loading.Wait(300);
+
+        UIElement expected = card == "a stop"
+            ? FirstStopIn(loading.Preview) ?? throw new Xunit.Sdk.XunitException("premise: the card offers no stop")
+            : loading.Preview;
+        Assert.True(
+            ReferenceEquals(expected, Keyboard.FocusedElement),
+            $"Move To's cancel left the keys on {Bench.Describe(Keyboard.FocusedElement)}, not on {Bench.Describe(expected)}");
+        Assert.Equal(ModalSurface.EditorPopover, host.Shell.OpenModalSurface);
+        Assert.True(loading.Interactions.IsPopoverOpen, "Move To's cancel closed the popover");
     });
 
     private static void RunSta(Action body) =>
@@ -776,6 +826,215 @@ public sealed class ModalPopoverTests
             {
                 Host.Dispose();
             }
+        }
+    }
+
+    /// <summary>The first element under <paramref name="root"/>, in the order Tab visits
+    /// them, that can take the keys.</summary>
+    private static UIElement? FirstStopIn(DependencyObject root) =>
+        ShownShell.Descendants(root).OfType<UIElement>().FirstOrDefault(element =>
+            element.Focusable && element.IsVisible && element.IsEnabled && KeyboardNavigation.GetIsTabStop(element));
+
+    private static IEnumerable<DependencyObject> LogicalDescendants(DependencyObject root)
+    {
+        foreach (DependencyObject child in LogicalTreeHelper.GetChildren(root).OfType<DependencyObject>())
+        {
+            yield return child;
+            foreach (DependencyObject nested in LogicalDescendants(child))
+            {
+                yield return nested;
+            }
+        }
+    }
+
+    /// <summary>The embed preview's resolve, parked in the workers' fault seam for every tab
+    /// the workspace builds from now on, until <see cref="Release"/>
+    /// (EditorPopoverPresenceAndSwapTests' park). The events are left to the collector
+    /// (#1673): a resolve still waking on the release must not meet a disposed event.</summary>
+    private sealed class ParkedPreview : IDisposable
+    {
+        private readonly WorkspaceViewModel _workspace;
+
+        public ParkedPreview(WorkspaceViewModel workspace)
+        {
+            _workspace = workspace;
+            workspace.InteractionBackgroundFaultForTests = kind =>
+            {
+                if (kind != EditorInteractionWorkerKind.EmbedPreview)
+                {
+                    return null;
+                }
+
+                Parked.Set();
+                _ = Release.Wait(TimeSpan.FromSeconds(30));
+                return null;
+            };
+        }
+
+        internal ManualResetEventSlim Parked { get; } = new(false);
+
+        internal ManualResetEventSlim Release { get; } = new(false);
+
+        public void Dispose()
+        {
+            Release.Set();
+            _workspace.InteractionBackgroundFaultForTests = null;
+        }
+    }
+
+    /// <summary>CB-22's M6b shape in the shown shell with the Files sidebar attached, active:
+    /// Preview Embed asked for before the note's links publish, so the popover opens saying
+    /// "Loading" when they do, with the keys on its Close, and its resolve stays parked until
+    /// <see cref="Resolve"/> (EditorPopoverPresenceAndSwapTests' loading preview).</summary>
+    private sealed class LoadingPopover
+    {
+        private readonly ShownShell _host;
+        private readonly FilesSidebarViewModel _sidebar;
+        private readonly ParkedPreview _park;
+
+        public LoadingPopover(ShownShell host, FilesSidebarViewModel sidebar, ParkedPreview park)
+        {
+            _host = host;
+            _sidebar = sidebar;
+            _park = park;
+            host.Shell.Activate();
+            host.Settle();
+            host.Workspace.OpenPath("source.md");
+            Interactions = Assert.IsType<EditorInteractionCoordinator>(host.Workspace.ActiveGroup.ActiveTab!.EditorInteractions);
+            // Asked before the dispatcher runs again, so before the note's links publish.
+            Assert.True(Interactions.PreviewEmbedAt(SourceText.IndexOf("![[target", StringComparison.Ordinal) + 4));
+            Assert.False(Interactions.IsPopoverOpen, "premise: the preview did not wait for the note's links");
+            Assert.True(
+                PumpedDispatcher.PumpUntil(
+                    () => park.Parked.IsSet
+                        && Interactions.IsPopoverOpen
+                        && Keyboard.FocusedElement is Button button
+                        && AutomationProperties.GetAutomationId(button) == "EditorPopoverClose",
+                    TimeSpan.FromSeconds(30)),
+                $"premise: the loading popover never opened with the keys on Close (they are on {Bench.Describe(Keyboard.FocusedElement)})");
+            host.Settle();
+            Assert.StartsWith("Loading", Interactions.PopoverTitle, StringComparison.Ordinal);
+            Close = (Button)Keyboard.FocusedElement;
+            // Collapsed while the card loads, so not yet in the visual tree.
+            Preview = LogicalDescendants(PopoverHost).OfType<EditorEmbedPreviewView>().Single();
+        }
+
+        public EditorInteractionCoordinator Interactions { get; }
+
+        public Button Close { get; }
+
+        /// <summary>The popover's card view, collapsed while it loads.</summary>
+        public EditorEmbedPreviewView Preview { get; }
+
+        private EditorInteractionPopoverHost PopoverHost =>
+            Assert.Single(ShownShell.Descendants(_host.Shell).OfType<EditorInteractionPopoverHost>());
+
+        /// <summary>target.md checked in the Files tree, the file Move To moves. The keys stay
+        /// where they are.</summary>
+        public void CheckANoteToMove()
+        {
+            FileTreeNodeViewModel note = _sidebar.RootNodes.Single(row => row.Path == "target.md");
+            Assert.True(_sidebar.ToggleBatchSelection(note), "premise: target.md could not be checked");
+            _host.Settle();
+            Assert.Same(Close, Keyboard.FocusedElement);
+        }
+
+        /// <summary>Tab from Close: the keys go to the loading body, "Preview content", the
+        /// stop after Close while the card loads.</summary>
+        public TextBox TabToTheLoadingBody()
+        {
+            Assert.True(Close.MoveFocus(new TraversalRequest(FocusNavigationDirection.Next)), "premise: Tab from Close went nowhere");
+            _host.Settle();
+            TextBox body = Assert.IsType<TextBox>(Keyboard.FocusedElement);
+            Assert.Equal("Preview content", AutomationProperties.GetName(body));
+            Assert.StartsWith("Loading", Interactions.PopoverTitle, StringComparison.Ordinal);
+            return body;
+        }
+
+        /// <summary>The palette opened over the popover and its Move To… row invoked, as a
+        /// click on the row invokes it; waited until the sheet has its folders and the
+        /// keys.</summary>
+        public MoveToPickerViewModel InvokeMoveToFromThePalette()
+        {
+            CommandPaletteViewModel palette = _host.Lifecycle.Palette;
+            palette.Open();
+            Assert.True(
+                PumpedDispatcher.PumpUntil(
+                    () => palette.IsOpen && Keyboard.FocusedElement is DependencyObject keys && !PopoverHost.IsAncestorOf(keys),
+                    TimeSpan.FromSeconds(10)),
+                $"premise: the palette did not take the keys (they are on {Bench.Describe(Keyboard.FocusedElement)})");
+            palette.Query = "move to";
+            PumpedDispatcher.PumpUntilDrained(palette.RankCompletion);
+            Assert.True(
+                PumpedDispatcher.PumpUntil(() => palette.Rows.Any(row => row.Id == ChordTable.Ids.MoveTo), TimeSpan.FromSeconds(10)),
+                "premise: the palette lists no Move To… row");
+            palette.Invoke(palette.Rows.First(row => row.Id == ChordTable.Ids.MoveTo));
+            PumpedDispatcher.PumpUntilDrained(_sidebar.MoveToCompletion);
+            _host.Settle();
+            MoveToPickerViewModel picker = Assert.IsType<MoveToPickerViewModel>(_sidebar.MoveToSheet);
+            Assert.True(
+                PumpedDispatcher.PumpUntil(
+                    () => picker.IsReady && !palette.IsOpen && ReferenceEquals(Keyboard.FocusedElement, _host.Shell.MoveToFilterTextBox),
+                    TimeSpan.FromSeconds(30)),
+                $"premise: Move To did not open with its folders and the keys (they are on {Bench.Describe(Keyboard.FocusedElement)})");
+            _host.Settle();
+            Assert.StartsWith("Loading", Interactions.PopoverTitle, StringComparison.Ordinal);
+            return picker;
+        }
+
+        /// <summary>A resolved card always has its header to stop on, so this one's content is
+        /// turned off as it arrives and offers none.</summary>
+        public void TurnTheCardOffAsItArrives()
+        {
+            EditorEmbedPreviewView preview = Preview;
+            void TurnTheCardOff(object? sender, System.ComponentModel.PropertyChangedEventArgs change)
+            {
+                if (change.PropertyName == nameof(EditorInteractionCoordinator.HasPopoverEmbed)
+                    && Interactions.HasPopoverEmbed
+                    && preview.Content is UIElement content)
+                {
+                    content.IsEnabled = false;
+                    Interactions.PropertyChanged -= TurnTheCardOff;
+                }
+            }
+
+            Interactions.PropertyChanged += TurnTheCardOff;
+        }
+
+        /// <summary>The parked resolve let go, its outcome published, and what it queued
+        /// run.</summary>
+        public void Resolve()
+        {
+            _park.Release.Set();
+            Assert.True(
+                PumpedDispatcher.PumpUntil(
+                    () => Interactions.LiveWorkersForTests == 0
+                        && !Interactions.PopoverTitle.StartsWith("Loading", StringComparison.Ordinal),
+                    TimeSpan.FromSeconds(20)),
+                "the preview never resolved");
+            _host.Settle();
+        }
+
+        /// <summary>Escape on the element that holds the keys, Preview then, unhandled,
+        /// KeyDown; settled after.</summary>
+        public void PressEscape()
+        {
+            UIElement target = Assert.IsAssignableFrom<UIElement>(Keyboard.FocusedElement);
+            PresentationSource source = PresentationSource.FromVisual(target)!;
+            var preview = new KeyEventArgs(Keyboard.PrimaryDevice, source, Environment.TickCount, Key.Escape) { RoutedEvent = Keyboard.PreviewKeyDownEvent };
+            target.RaiseEvent(preview);
+            if (!preview.Handled)
+            {
+                target.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, source, Environment.TickCount, Key.Escape) { RoutedEvent = Keyboard.KeyDownEvent });
+            }
+
+            _host.Settle();
+        }
+
+        public void Wait(int milliseconds)
+        {
+            _ = PumpedDispatcher.PumpUntil(() => false, TimeSpan.FromMilliseconds(milliseconds));
+            _host.Settle();
         }
     }
 }

@@ -175,7 +175,12 @@ public partial class MainWindow
                     return;
                 }
 
-                if (focusBefore is null || !TryFocus(focusBefore))
+                // Plan 47 CB-38b (Codex round 2): the saved element lands as every
+                // surface's return lands it (LandToken), itself, else the scopes it
+                // was in. A Files row a publication replaced comes back through the
+                // Files tree's own landing; the loading body of an editor popover
+                // whose card replaced it lands on the card. Files is the last resort.
+                if (!LandToken(focusBefore))
                 {
                     _ = LandOnFilesTree();
                 }
