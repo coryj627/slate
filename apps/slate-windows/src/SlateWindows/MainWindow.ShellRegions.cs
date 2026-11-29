@@ -31,40 +31,18 @@ public partial class MainWindow : IShellRegionHost
     private static bool RingIsModal(ModalSurfaceState state) =>
         ModalSurfaces.TopmostOpen(state) is not null;
 
-    /// <summary>Plan 47 CB-38b (#1665, the owner's CD27: rule A): whether the
-    /// keys are inside an open editor popover. With the keys on nothing or on
-    /// the window itself (the window away, a box over it, WPF's restore not run
-    /// yet at Activated), the window's own memory of where they were decides,
-    /// as CB-39's late seat reads it: the reader is still in the popover, so a
-    /// return is not a rescan.</summary>
-    private bool KeysAreInAnOpenEditorPopover()
-    {
-        IInputElement? keys = Keyboard.FocusedElement;
-        if (keys is null || ReferenceEquals(keys, this))
-        {
-            keys = FocusManager.GetFocusedElement(this);
-        }
-
-        return FocusIsInAnOpenEditorPopover(keys as DependencyObject);
-    }
-
-    /// <remarks>A context menu opened on a field in the popover (a TextBox's
-    /// Shift+F10 menu) lives in a popup of its own, whose tree ends at the
-    /// popup's root: the walk goes on from the field it was opened on, the
-    /// way WPF routes the menu's keys.</remarks>
-    private static bool FocusIsInAnOpenEditorPopover(DependencyObject? focused)
-    {
-        for (DependencyObject? current = focused; current is not null;
-             current = current is ContextMenu { PlacementTarget: { } target } ? target : ParentOf(current))
-        {
-            if (current is EditorInteractionPopoverHost host)
-            {
-                return host.InteractionSession?.IsPopoverOpen == true;
-            }
-        }
-
-        return false;
-    }
+    /// <summary>Plan 47 CB-38b (#1665, the owner's CD27: rule A; red team F13):
+    /// whether the keys are inside an open editor popover of this window, by the
+    /// one walk the popover hosts read too
+    /// (<see cref="EditorInteractionPopoverHost.PopoverHolding"/>). With the keys
+    /// on nothing or on this window (the window away, a box over it, WPF's
+    /// restore not run yet at Activated), the window's own memory of where they
+    /// were decides, as CB-39's late seat reads it: the reader is still in the
+    /// popover, so a return is not a rescan. A context menu on a popover field
+    /// counts as the field it was opened on, and a popover in another window
+    /// locks nothing here.</summary>
+    private bool KeysAreInAnOpenEditorPopover() =>
+        EditorInteractionPopoverHost.KeysAreInAnOpenPopover(Keyboard.FocusedElement as DependencyObject, this);
 
     string IShellRegionHost.StatusText => _viewModel.StatusText ?? string.Empty;
 
@@ -274,7 +252,9 @@ public partial class MainWindow : IShellRegionHost
     /// are the reader's own move, which the departure observer already reads.</summary>
     private void ModalSource_PropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs eventArgs)
     {
-        bool open = IsASheetOrAnOverlay(OpenModalSurface);
+        // The state is read once: it walks where the keys are.
+        ModalSurface? topmost = OpenModalSurface;
+        bool open = IsASheetOrAnOverlay(topmost);
         bool opened = open && !_modalSurfaceWasOpen;
         _modalSurfaceWasOpen = open;
         if (opened)
@@ -282,7 +262,7 @@ public partial class MainWindow : IShellRegionHost
             _editorLandings.ModalOpened();
         }
 
-        RecomputeModalPresentation();
+        ApplyModalPresentation(topmost);
 
         // #1666, plan 47 CB-17b (red team F3): a surface that opened beneath another
         // takes the keys once it is the topmost.
@@ -294,10 +274,13 @@ public partial class MainWindow : IShellRegionHost
     /// keys move (the editor landing slot's <see cref="EditorLandingSlot.KeysMoved"/>)
     /// and when an editor popover appears or goes. The popover's place in the state
     /// follows both, and neither raises a property change. Nothing is withdrawn,
-    /// landed or opened here.</summary>
-    private void RecomputeModalPresentation()
+    /// landed or opened here; ShellSealAdmissionCensus pins what it reaches.</summary>
+    private void RecomputeModalPresentation() => ApplyModalPresentation(OpenModalSurface);
+
+    /// <summary>The presentation for <paramref name="topmost"/>, the state's topmost
+    /// surface as just read.</summary>
+    private void ApplyModalPresentation(ModalSurface? topmost)
     {
-        ModalSurface? topmost = OpenModalSurface;
         IsModalSurfaceOpen = IsASheetOrAnOverlay(topmost);
         IsEditorPopoverModal = topmost == ModalSurface.EditorPopover;
 
@@ -322,22 +305,29 @@ public partial class MainWindow : IShellRegionHost
     /// host appearing, going or changing its session (a reload replaces a tab's
     /// session under the keys with no change of the old one's open state). The
     /// host's event is static, so the window hears it from when it has a source
-    /// until it closes.</summary>
+    /// until it closes, and both subscriptions are removed as it closes.</summary>
     private void ObserveEditorPopoverModality()
     {
         _editorLandings.KeysMoved += RecomputeModalPresentation;
         SourceInitialized += (_, _) => EditorInteractionPopoverHost.PresenceChanged += EditorPopoverPresence_Changed;
-        Closed += (_, _) => EditorInteractionPopoverHost.PresenceChanged -= EditorPopoverPresence_Changed;
+        Closed += (_, _) =>
+        {
+            EditorInteractionPopoverHost.PresenceChanged -= EditorPopoverPresence_Changed;
+            _editorLandings.KeysMoved -= RecomputeModalPresentation;
+        };
     }
 
     /// <summary>A host raises its presence on its own thread: one on another
-    /// thread is another thread's window's.</summary>
+    /// thread is another thread's window's, and a closed window presents
+    /// nothing.</summary>
     private void EditorPopoverPresence_Changed(object? sender, EventArgs eventArgs)
     {
-        if (Dispatcher.CheckAccess())
+        if (_windowClosed || !Dispatcher.CheckAccess())
         {
-            RecomputeModalPresentation();
+            return;
         }
+
+        RecomputeModalPresentation();
     }
 
     public static readonly DependencyProperty IsModalSurfaceOpenProperty = DependencyProperty.Register(
