@@ -259,6 +259,7 @@ internal sealed class ReadingSurface : RichTextBox
         // note; the reader's caret goes with it, by its anchor. A navigation in
         // place changes the tab's note first, so it carries nothing.
         (int Block, int Offset)? reloadAnchor = null;
+        bool reloadInSpeech = false;
         if (surface._model is { } outgoing
             && e.NewValue is ReadingContentViewModel incoming
             && ReferenceEquals(outgoing.Tab, incoming.Tab)
@@ -268,6 +269,7 @@ internal sealed class ReadingSurface : RichTextBox
             try
             {
                 reloadAnchor = CaretAnchorOf(surface.Document, surface.CaretPosition);
+                reloadInSpeech = ReadingDocumentBuilder.VisibleCaretPast(surface.CaretPosition) is not null;
             }
             catch (InvalidOperationException)
             {
@@ -345,6 +347,8 @@ internal sealed class ReadingSurface : RichTextBox
             // (or its failure notice) arrives through PropertyChanged.
             surface.ClearForModelSwitch();
             surface._deferredCaretAnchor = reloadAnchor;
+            surface._deferredReaderInSpeech = reloadInSpeech;
+            surface._deferredFromReload = reloadAnchor is not null;
             model.EnsureProjected();
         }
         surface.ModelChanged?.Invoke(surface, EventArgs.Empty);
@@ -378,6 +382,8 @@ internal sealed class ReadingSurface : RichTextBox
         // merge, skipping its focus-on-content path.
         CaretPosition = Document.ContentStart;
         _deferredCaretAnchor = null;
+        _deferredReaderInSpeech = false;
+        _deferredFromReload = false;
         _calloutCaret = null;
         _landmarks = Array.Empty<ReadingLandmark>();
         _navigator?.SetLandmarks(_landmarks);
@@ -429,10 +435,19 @@ internal sealed class ReadingSurface : RichTextBox
         if (_deferredCaretAnchor is { } deferred && deferred.Block < Document.Blocks.Count)
         {
             _deferredCaretAnchor = null;
+            bool fromReload = _deferredFromReload;
+            _deferredFromReload = false;
             try
             {
                 RestoreCaret(PositionAt(Document, deferred));
-                MoveCaretPastHiddenSpeech(CaretPosition);
+                if (!_deferredReaderInSpeech)
+                {
+                    MoveCaretPastHiddenSpeech(CaretPosition);
+                }
+                if (fromReload)
+                {
+                    BringCaretIntoViewSoon();
+                }
             }
             catch (InvalidOperationException)
             {
@@ -817,21 +832,29 @@ internal sealed class ReadingSurface : RichTextBox
         // document start and must never abort the content merge into a
         // terminal failure.
         (int Block, int Offset)? caretAnchor;
+        bool carried = false;
+        bool fromReload = _deferredFromReload;
         try
         {
             // Plan 47 CB-26 (R1, F4): an anchor still waiting for its chunk
             // outranks the caret, which has not been put back yet.
             caretAnchor = _deferredCaretAnchor ?? CaretAnchorOf(Document, CaretPosition);
+            carried = _deferredCaretAnchor is not null;
         }
         catch (InvalidOperationException)
         {
             caretAnchor = null;
         }
         _deferredCaretAnchor = null;
+        _deferredFromReload = false;
         // #1708 (the delta judge's N2): a reader on a hidden letter is put
         // back on it; any other reader the restore lands in hidden speech
         // (a speech that grew, a block that moved) is moved past the element.
-        bool readerInSpeech = ReadingDocumentBuilder.VisibleCaretPast(CaretPosition) is not null;
+        // Plan 47 CB-26: a carried anchor carries where its reader was, since
+        // the caret now rests on a placeholder or the previous document.
+        bool readerInSpeech = carried
+            ? _deferredReaderInSpeech
+            : ReadingDocumentBuilder.VisibleCaretPast(CaretPosition) is not null;
 
         // DS-3: a formula's sideways scroll lives in the element this merge replaces.
         // The new one has to know before it joins the document, which lays it out at once.
@@ -865,6 +888,8 @@ internal sealed class ReadingSurface : RichTextBox
                 // chunk's end, which lost the caret after a fold or a task
                 // toggle past block 250.
                 _deferredCaretAnchor = anchor;
+                _deferredReaderInSpeech = readerInSpeech;
+                _deferredFromReload = fromReload;
             }
             else
             {
@@ -874,6 +899,10 @@ internal sealed class ReadingSurface : RichTextBox
                     if (!readerInSpeech)
                     {
                         MoveCaretPastHiddenSpeech(CaretPosition);
+                    }
+                    if (fromReload)
+                    {
+                        BringCaretIntoViewSoon();
                     }
                 }
                 catch (InvalidOperationException)
@@ -1435,6 +1464,28 @@ internal sealed class ReadingSurface : RichTextBox
     /// <summary>Plan 47 CB-26 (R1): a caret anchor waiting for the chunk that
     /// holds its block.</summary>
     private (int Block, int Offset)? _deferredCaretAnchor;
+
+    /// <summary>Plan 47 CB-26: whether the waiting anchor's reader was on a
+    /// hidden letter (#1708: put back on it, not moved past the element).</summary>
+    private bool _deferredReaderInSpeech;
+
+    /// <summary>Plan 47 CB-26: whether the waiting anchor came from a rescan
+    /// reload, whose placeholder scrolled the view back to the top; the caret's
+    /// line is brought back into view once it is put back.</summary>
+    private bool _deferredFromReload;
+
+    /// <summary>Plan 47 CB-26: brings the caret's line into view once the
+    /// merged document is laid out (CB-21's visible ranges then hold it).</summary>
+    private void BringCaretIntoViewSoon() =>
+        _ = Dispatcher.BeginInvoke(
+            System.Windows.Threading.DispatcherPriority.Loaded,
+            () =>
+            {
+                if (CaretPosition?.Paragraph is { } line)
+                {
+                    line.BringIntoView();
+                }
+            });
 
     /// <summary>Plan 47 CB-26 (R12): where the caret goes once a fold's
     /// rebuild shows the callout: its title's visible start, or, when the
