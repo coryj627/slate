@@ -606,6 +606,7 @@ public sealed class CanvasModelCensus
             ["LoadMessage"] = "DOCUMENT — written with LoadState",
             ["ActiveSurface"] = "DOCUMENT intent — CARRIED unchanged, round 5's member",
             ["SelectedIntent"] = "DOCUMENT intent — carried; REBASED into the unit's resolved selection",
+            ["SelectedIntentRevision"] = "DOCUMENT intent, carried WITH SelectedIntent (plan 47 CB-37): how many times the intent was written, moved only by WithSelectedIntent; a mutation's refresh compares it with the revision at its gesture",
             ["MarkedIntent"] = "DOCUMENT intent — carried; resolved per query via the population",
             ["MarkEpochs"] = "DOCUMENT intent — carried WITH MarkedIntent (§G TG-3, IG-45): the write-epoch of every marked id, moved only by the one mark transform",
             ["MarkClock"] = "DOCUMENT — carried unchanged; the monotonic clock the mark transform advances",
