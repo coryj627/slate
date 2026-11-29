@@ -1,17 +1,22 @@
 // Copyright (C) 2026 Cory Joseph
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
 using System.Windows.Data;
+using System.Windows.Input;
 using uniffi.slate_uniffi;
 
 namespace SlateWindows.Tests;
 
 /// <summary>
-/// Plan 47 CB-38b (#1665, the owner's CD27): what the editor popover's own
-/// host does for the modal surface. It says when it appears, when it goes and
-/// when its session changes (Design 4), so the window can follow a popover the
-/// keys are in, including one whose session a reload replaced while the old
-/// session still says it is open.
+/// Plan 47 CB-38b (#1665, the owner's CD27): what the editor popover does for
+/// the modal surface. Its host says when it appears, when it goes and when its
+/// session changes (Design 4), so the window can follow a popover the keys are
+/// in, including one whose session a reload replaced while the old session
+/// still says it is open. A hovered citation's popover a reader has moved into
+/// is not closed under them by the hover's timer (Design 8, Call 6).
 /// </summary>
 public sealed class EditorPopoverPresenceAndSwapTests
 {
@@ -124,6 +129,98 @@ public sealed class EditorPopoverPresenceAndSwapTests
         Assert.Same(after, heard[^1]);
     });
 
+    // ---- A hovered popover the keys are in (Design 8, Call 6) ---------------------
+
+    /// <summary>A hovered citation's popover that a screen reader's focus has
+    /// moved into: the pointer leaves, the hover's close timer fires, and it
+    /// stands down. The popover stays and the keys stay on its Close
+    /// button.</summary>
+    [Fact]
+    public void AHoveredPopoverTheKeysAreInOutlastsTheHoverTimer() => RunSta(() =>
+    {
+        using var hovered = new HoveredCitation();
+        hovered.MoveTheKeysIn();
+        int ticks = hovered.Interactions.CitationCloseTicksForTests;
+
+        hovered.LeaveWithThePointer();
+        hovered.WaitForTheHoverTimer(ticks + 1);
+
+        Assert.True(hovered.Interactions.IsPopoverOpen, "the hover timer closed a popover the keys are in");
+        Assert.True(
+            ReferenceEquals(hovered.Close, Keyboard.FocusedElement),
+            $"the keys left Close for {Describe(Keyboard.FocusedElement)}");
+    });
+
+    /// <summary>The same popover with the keys left in the editor closes on the
+    /// hover's timer, as it always has.</summary>
+    [Fact]
+    public void AHoveredPopoverTheKeysAreNotInClosesOnTheHoverTimer() => RunSta(() =>
+    {
+        using var hovered = new HoveredCitation();
+        int ticks = hovered.Interactions.CitationCloseTicksForTests;
+
+        hovered.LeaveWithThePointer();
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => !hovered.Interactions.IsPopoverOpen, TimeSpan.FromSeconds(10)),
+            "the hover timer left open a popover the keys are not in");
+
+        Assert.Equal(ticks + 1, hovered.Interactions.CitationCloseTicksForTests);
+        Assert.True(
+            KeysFirstRecorder.TheKeysAreIn(hovered.Editor),
+            $"the keys left the editor for {Describe(Keyboard.FocusedElement)}");
+    });
+
+    /// <summary>Once the keys leave a hovered popover the timer stood down for,
+    /// it closes on the hover's timer, which their leaving starts again: not at
+    /// once, so a reader who left by mistake has the hover's second to come
+    /// back, and the close is the one a pointer's leaving gets.</summary>
+    [Fact]
+    public void AHoveredPopoverClosesOnTheHoverTimerOnceTheKeysLeaveIt() => RunSta(() =>
+    {
+        using var hovered = new HoveredCitation();
+        hovered.MoveTheKeysIn();
+        int ticks = hovered.Interactions.CitationCloseTicksForTests;
+        hovered.LeaveWithThePointer();
+        hovered.WaitForTheHoverTimer(ticks + 1);
+        Assert.True(hovered.Interactions.IsPopoverOpen, "premise: the hover timer closed a popover the keys are in");
+
+        Assert.True(hovered.Editor.FocusInputOwner(), "premise: the keys did not move to the editor");
+        Assert.True(hovered.Interactions.IsPopoverOpen, "the popover closed the moment the keys left it");
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => !hovered.Interactions.IsPopoverOpen, TimeSpan.FromSeconds(10)),
+            "the popover stayed open after the keys left it");
+
+        Assert.Equal(ticks + 2, hovered.Interactions.CitationCloseTicksForTests);
+        Assert.True(
+            KeysFirstRecorder.TheKeysAreIn(hovered.Editor),
+            $"the keys left the editor for {Describe(Keyboard.FocusedElement)}");
+    });
+
+    /// <summary>The keys are on nothing while the window is away, and the
+    /// window still remembers them on Close: the timer stands down, and they
+    /// come back to Close on return.</summary>
+    [Fact]
+    public void AHoveredPopoverTheKeysAreInOutlastsTheHoverTimerWhileTheWindowIsAway() => RunSta(() =>
+    {
+        using var hovered = new HoveredCitation();
+        hovered.MoveTheKeysIn();
+        int ticks = hovered.Interactions.CitationCloseTicksForTests;
+
+        WindowActivation.GoAway(hovered.Host.Shell);
+        hovered.Host.Settle();
+        Assert.True(Keyboard.FocusedElement is null, $"premise: the keys are on {Describe(Keyboard.FocusedElement)} with the window away");
+        hovered.LeaveWithThePointer();
+        hovered.WaitForTheHoverTimer(ticks + 1);
+        Assert.True(hovered.Interactions.IsPopoverOpen, "the hover timer closed the popover the keys were in while the window was away");
+
+        WindowActivation.ComeBack(hovered.Host.Shell);
+        hovered.Host.Settle();
+        Assert.True(hovered.Interactions.IsPopoverOpen, "the popover closed when the window came back");
+        Assert.True(
+            ReferenceEquals(hovered.Close, Keyboard.FocusedElement),
+            $"the keys came back to {Describe(Keyboard.FocusedElement)}, not to Close");
+    });
+
     // ---- Support ----------------------------------------------------------------
 
     private static void RunSta(Action body) =>
@@ -143,6 +240,88 @@ public sealed class EditorPopoverPresenceAndSwapTests
     {
         EditorInteractionPopoverHost[] hosts = [.. ShownShell.Descendants(host.Shell).OfType<EditorInteractionPopoverHost>()];
         return Assert.Single(hosts);
+    }
+
+    private static string Describe(IInputElement? element) => element switch
+    {
+        null => "nothing",
+        FrameworkElement framework =>
+            $"{framework.GetType().Name} '{AutomationProperties.GetAutomationId(framework)}' '{AutomationProperties.GetName(framework)}'",
+        _ => element.GetType().Name,
+    };
+
+    private static Button PopoverButton(ShownShell host, string automationId) =>
+        ShownShell.Descendants(PopoverHost(host)).OfType<Button>()
+            .Single(button => AutomationProperties.GetAutomationId(button) == automationId);
+
+    /// <summary>The shipped shell, active, over the note, its interaction
+    /// caches loaded, the keys in its editor and the pointer resting on its
+    /// citation: the citation's popover is open with no focus request, and the
+    /// keys stay in the editor.</summary>
+    private sealed class HoveredCitation : IDisposable
+    {
+        public HoveredCitation()
+        {
+            Host = new ShownShell(("source.md", SourceText), ("target.md", TargetText));
+            Host.Workspace.OpenPath("source.md");
+            Host.Settle();
+            Interactions = Assert.IsType<EditorInteractionCoordinator>(Host.Workspace.ActiveGroup.ActiveTab!.EditorInteractions);
+            Assert.True(
+                PumpedDispatcher.PumpUntil(
+                    () => Interactions.MathRangesCurrentForTests
+                        && Interactions.ArtifactCacheSourceCurrentForTests
+                        && Interactions.CitationCacheLoadCountForTests > 0
+                        && Interactions.IsBackgroundIdle,
+                    TimeSpan.FromSeconds(30)),
+                "premise: the note's interaction caches never loaded");
+            Host.Shell.Activate();
+            Host.Settle();
+            Editor = ShownShell.Descendants(Host.Shell).OfType<SlateTextEditor>().Single();
+            Assert.True(Editor.FocusInputOwner(), "premise: the editor did not take the keys");
+            Host.Settle();
+
+            Interactions.HoverAt(SourceText.IndexOf("[@doe]", StringComparison.Ordinal) + 2);
+            Host.Settle();
+            Assert.True(Interactions.IsPopoverOpen, "premise: resting on the citation opened no popover");
+            Assert.Equal("Citation", Interactions.PopoverTitle);
+            Close = PopoverButton(Host, "EditorPopoverClose");
+            Assert.True(
+                KeysFirstRecorder.TheKeysAreIn(Editor),
+                $"premise: the hovered popover took the keys to {Describe(Keyboard.FocusedElement)}");
+        }
+
+        public ShownShell Host { get; }
+
+        public EditorInteractionCoordinator Interactions { get; }
+
+        public SlateTextEditor Editor { get; }
+
+        public Button Close { get; }
+
+        /// <summary>A screen reader's focus on the popover's Close button, the
+        /// way step 0c's row 4 measured a reader moving in.</summary>
+        public void MoveTheKeysIn()
+        {
+            Assert.True(Close.Focus(), "premise: Close refused a programmatic focus");
+            Host.Settle();
+            Assert.True(
+                ReferenceEquals(Close, Keyboard.FocusedElement),
+                $"premise: the keys are on {Describe(Keyboard.FocusedElement)}, not on Close");
+        }
+
+        /// <summary>What the editor's MouseLeave calls: the hover's close timer
+        /// starts.</summary>
+        public void LeaveWithThePointer() => Interactions.ClearCitationHover();
+
+        public void WaitForTheHoverTimer(int ticks)
+        {
+            Assert.True(
+                PumpedDispatcher.PumpUntil(() => Interactions.CitationCloseTicksForTests >= ticks, TimeSpan.FromSeconds(10)),
+                "the hover's close timer never fired");
+            Host.Settle();
+        }
+
+        public void Dispose() => Host.Dispose();
     }
 
     /// <summary>A vault on disk, a bare session over it and a Markdown tab on

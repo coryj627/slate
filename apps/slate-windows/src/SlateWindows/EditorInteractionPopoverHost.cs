@@ -44,6 +44,7 @@ internal sealed class EditorInteractionPopoverHost : ContentControl
         MouseEnter += (_, _) => InteractionSession?.HoldCitationPopoverOpen();
         MouseLeave += (_, _) => InteractionSession?.ReleaseCitationPopover();
         IsVisibleChanged += (_, _) => RaisePresenceChanged();
+        IsKeyboardFocusWithinChanged += PopoverHost_IsKeyboardFocusWithinChanged;
     }
 
     public EditorInteractionCoordinator? InteractionSession
@@ -82,6 +83,10 @@ internal sealed class EditorInteractionPopoverHost : ContentControl
         if (_attachedInteraction is not null)
         {
             _attachedInteraction.PopoverFocusRequested += Interaction_PopoverFocusRequested;
+            if (HoldsTheKeys())
+            {
+                _attachedInteraction.PopoverKeysEntered();
+            }
         }
     }
 
@@ -90,9 +95,61 @@ internal sealed class EditorInteractionPopoverHost : ContentControl
         if (_attachedInteraction is not null)
         {
             _attachedInteraction.PopoverFocusRequested -= Interaction_PopoverFocusRequested;
+            _attachedInteraction.PopoverKeysLeft();
             _attachedInteraction = null;
         }
     }
+
+    /// <summary>Plan 47 CB-38b (Design 8, Call 6): tells the session when the
+    /// keys enter the popover and when they leave it, so a hovered citation's
+    /// popover a reader has moved into is not closed under them by the hover's
+    /// timer. When the keys leave while the pointer rests on the popover's box,
+    /// the timer waits for the pointer's own leave to start it.</summary>
+    private void PopoverHost_IsKeyboardFocusWithinChanged(object sender, DependencyPropertyChangedEventArgs e)
+    {
+        if (_attachedInteraction is not { } session)
+        {
+            return;
+        }
+
+        if (HoldsTheKeys())
+        {
+            session.PopoverKeysEntered();
+            return;
+        }
+
+        session.PopoverKeysLeft(releaseTimer: !IsMouseOver);
+    }
+
+    /// <summary>Whether the keys are in this popover: on it or inside it, in a
+    /// context menu opened on one of its fields (whose popup's tree ends at its
+    /// root, so the walk goes on from the field, as WPF routes the menu's
+    /// keys), or, while the window is away and holds no keys, remembered here
+    /// as the window's logical focus.</summary>
+    private bool HoldsTheKeys()
+    {
+        DependencyObject? keys = Keyboard.FocusedElement as DependencyObject;
+        if (keys is null or Window && Window.GetWindow(this) is { } window)
+        {
+            keys = FocusManager.GetFocusedElement(window) as DependencyObject;
+        }
+
+        for (DependencyObject? current = keys; current is not null;
+             current = current is ContextMenu { PlacementTarget: { } target } ? target : ParentOf(current))
+        {
+            if (ReferenceEquals(current, this))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static DependencyObject? ParentOf(DependencyObject current) =>
+        current is Visual or System.Windows.Media.Media3D.Visual3D
+            ? VisualTreeHelper.GetParent(current) ?? LogicalTreeHelper.GetParent(current)
+            : LogicalTreeHelper.GetParent(current);
 
     private void Interaction_PopoverFocusRequested(object? sender, EventArgs e)
     {
