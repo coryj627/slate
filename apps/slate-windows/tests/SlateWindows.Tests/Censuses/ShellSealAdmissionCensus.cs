@@ -137,8 +137,9 @@ public sealed class ShellSealAdmissionCensus
     /// <summary>W7-7 PR 8's one departure observer (contract 40 OD-12).</summary>
     private const string FocusDepartureObserver =
         "a focus-change notification, raised by a focus move — never by a key, text or pointer reaching a "
-        + "handler; the observer only lets go of the window's held editor landing or notes its entry: it runs "
-        + "no command, moves no focus and speaks nothing";
+        + "handler; the observer only lets go of the window's held editor landing or notes its entry, and tells "
+        + "its window the keys moved, which the modal presentation reads (the editor popover is a modal surface "
+        + "while the keys are in it, CB-38b): it runs no command, moves no focus and speaks nothing";
 
     private sealed record Unit(string Name, CompilationUnitSyntax Root);
 
@@ -1094,12 +1095,14 @@ public sealed class ShellSealAdmissionCensus
     }
 
     /// <summary>The slots' half of the transition, whole: the observer hands
-    /// it to each slot, and a slot withdraws or notes its held landing
-    /// (OD-12). Instance methods, so pinned apart from the callbacks.</summary>
+    /// it to each slot, a slot withdraws or notes its held landing (OD-12),
+    /// and each slot tells its window the keys moved (CB-38b: the modal
+    /// presentation reads where the keys are). Instance methods, so pinned
+    /// apart from the callbacks.</summary>
     private static readonly Dictionary<string, string> FocusObserverTransition = new()
     {
         ["Transition"] = "{if(t_slotsisnot{Count:>0}slots){return;}"
-            + "foreach(EditorLandingSlotslotinslots.ToArray()){slot.OnTransition(from,to);}}",
+            + "foreach(EditorLandingSlotslotinslots.ToArray()){slot.OnTransition(from,to);slot.KeysMoved?.Invoke();}}",
         ["OnTransition"] = "{if(Heldisnot{}held){return;}"
             + "if(t_parking>0||(fromisnull?_restoringActivation:!CanHoldKeys(from))){return;}"
             + "if(held.Target()is{}target&&IsWithin(toasDependencyObject,target)&&(!held.Entered||IsTerminalSeatInto(target)))"
