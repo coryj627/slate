@@ -142,8 +142,18 @@ internal sealed class CanvasMutationFunnel(
             gate.Release(operation);
             return CanvasMutationAdmission.ConflictPending;
         }
+        // Plan 47 CB-37 (Codex round 1, I1): the selected intent at the
+        // gesture, read on the dispatcher with the rest of the ladder, so
+        // the refresh can tell a selection the reader made while it ran
+        // from the one the verb acted on.
+        _admittedOperation = operation;
+        _admittedIntent = now.SelectedIntent;
         return CanvasMutationAdmission.Admitted;
     }
+
+    private CanvasMutationOperation? _admittedOperation;
+
+    private string? _admittedIntent;
 
     /// <summary>§F TF-1 (IF-8): mode entry's preflight — the same
     /// ladder, and on Admitted the mode token installs UNDER the held
@@ -596,17 +606,31 @@ internal sealed class CanvasMutationFunnel(
         // which is also where an active filter needle reseeds instead
         // of silently unfiltering — the logic the first cut lost by
         // publishing around the wall.
+        // Plan 47 CB-37 (Codex round 1, I1): a selection the reader made
+        // after the gesture, while this refresh ran, stands over the effect
+        // the verb declared: a clear no longer erases it and a created card
+        // no longer takes the seat from it. Known only for the operation
+        // this funnel admitted last; any other keeps the declared effect.
+        bool admittedHere = ReferenceEquals(_admittedOperation, operation);
+        string? atGesture = _admittedIntent;
         CanvasRefreshOutcome outcome = pipeline.RefreshAfterMutation(
             operation.Basis.Lease,
             history.AttachedBasis ?? string.Empty,
+            population => CanvasEffectPlan.ResolveSelection(
+                operation.Effect,
+                population,
+                null,
+                operation.CreatedId).IsRequiredTargetMissing,
             // Plan 47 CB-37 (#1724): the seat is a function of the intent
             // the publish replaces, called inside it as the marks below are;
             // the funnel never reads the slot's intent itself.
-            (population, intent) => CanvasEffectPlan.ResolveSelection(
-                operation.Effect,
-                population,
-                intent,
-                operation.CreatedId),
+            (population, intent) => admittedHere && !string.Equals(intent, atGesture, StringComparison.Ordinal)
+                ? population.Resolve(intent)
+                : CanvasEffectPlan.ResolveSelection(
+                    operation.Effect,
+                    population,
+                    intent,
+                    operation.CreatedId).SeatValue,
             // §G TG-3 (GD-7): the mark effect rides the same publication
             // as the rows, applied ONCE per operation.
             operation.MarkEffect == CanvasMarkEffect.Keep || operation.MarkEffectApplied

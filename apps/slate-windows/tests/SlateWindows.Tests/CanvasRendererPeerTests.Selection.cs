@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Cory Joseph
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+using System.Windows;
 using System.Windows.Automation.Peers;
 using System.Windows.Automation.Provider;
 using System.Windows.Controls;
@@ -326,6 +327,7 @@ public sealed partial class CanvasRendererPeerTests
     /// a screen reader may speak before it reads where the keys land.</summary>
     [Theory]
     [InlineData("outline")]
+    [InlineData("outline, the keys on a connection row of the seat")]
     [InlineData("table")]
     public void ADeleteDeselectsNothingTheKeysHoldBeforeTheRowsRebuild(string surface) => RunSta(() =>
     {
@@ -340,7 +342,30 @@ public sealed partial class CanvasRendererPeerTests
         Assert.True(board.Surface.FocusProjection(), "premise: the projection took the keys.");
         SettleEverything(board);
         var early = new List<string>();
-        if (table)
+        if (surface.Contains("connection row", StringComparison.Ordinal))
+        {
+            // Codex round 1: the keys on the seat's connection row. The
+            // apply's null seat removed the seat's connection rows, the one
+            // holding the keys among them, before the rows rebuilt.
+            TreeView tree = board.Surface.OutlineForTests.TreeForTests;
+            CanvasOutlineRowViewModel seat = board.Surface.OutlineForTests.RootsForTests.Single(row => row.Id == "a");
+            CanvasOutlineRowViewModel connection = seat.Children.First(row => row.IsConnection);
+            var seatItem = Assert.IsAssignableFrom<TreeViewItem>(tree.ItemContainerGenerator.ContainerFromItem(seat));
+            var connectionItem = Assert.IsAssignableFrom<TreeViewItem>(seatItem.ItemContainerGenerator.ContainerFromItem(connection));
+            Assert.True(connectionItem.Focus(), "premise: the connection row took the keys.");
+            SettleEverything(board);
+            Assert.Same(connection, (Keyboard.FocusedElement as FrameworkElement)?.DataContext);
+            Assert.Equal("a", document.Selection.Selected);
+            seat.Children.CollectionChanged += (_, changed) =>
+            {
+                if (changed.Action == System.Collections.Specialized.NotifyCollectionChangedAction.Remove
+                    && board.Surface.OutlineForTests.RootsForTests.Contains(seat))
+                {
+                    early.Add("the seat's connection rows were removed while it was still a row");
+                }
+            };
+        }
+        else if (table)
         {
             AccessibleDataGrid grid = board.Surface.TableForTests.GridForTests;
             Assert.Equal("a", FocusedTableRowId());

@@ -358,6 +358,11 @@ internal sealed class CanvasOutlineView : UserControl
     private int _connectionCount;
     private bool _syncingSelection;
 
+    /// <summary>Whether the rows are being rebuilt (plan 47 CB-37): a seat an
+    /// apply writes before its rows' republish is left to the rebuild, and a
+    /// seat made during the rebuild applies at once.</summary>
+    private bool _rebuilding;
+
     /// <summary>This VIEW's expansion memory (contract E15, IE-30):
     /// keyed by node id, session-scoped, pruned to the ids the current
     /// population knows (ED-4). Per-VIEW because per-surface — two
@@ -796,6 +801,17 @@ internal sealed class CanvasOutlineView : UserControl
     {
         if (e.PropertyName == nameof(CanvasSelection.Selected))
         {
+            // Plan 47 CB-37 (the diff red team's F1, Codex round 1): a seat
+            // an apply writes is always followed by the rows' republish, and
+            // the rebuild applies it to the rows it builds. Applied to the old
+            // rows first, it deselected the row that held the keys and removed
+            // the old seat's connection rows, the one holding the keys among
+            // them, before the reader's landing existed. A seat this outline
+            // makes during its own rebuild (a delivery) still applies.
+            if (Model is { IsApplying: true } && !_rebuilding)
+            {
+                return;
+            }
             ApplySelection();
         }
         else if (e.PropertyName == nameof(CanvasSelection.Marked))
@@ -829,6 +845,23 @@ internal sealed class CanvasOutlineView : UserControl
     /// it (CD-45). With no needle the second pass walks the same rows,
     /// which is the same shape rather than a special case.</summary>
     private void Rebuild(CanvasOperationCompletion? receipt = null)
+    {
+        // Plan 47 CB-37: a seat made while the rows rebuild (a delivery, the
+        // keys' return) applies at once, during an apply included (see
+        // OnSelectionChanged).
+        bool outer = _rebuilding;
+        _rebuilding = true;
+        try
+        {
+            RebuildRows(receipt);
+        }
+        finally
+        {
+            _rebuilding = outer;
+        }
+    }
+
+    private void RebuildRows(CanvasOperationCompletion? receipt)
     {
         // WB-13 (#1260): where the keys are, and which row they belong to,
         // BEFORE the rows are torn down — the row may be gone from the next
@@ -1171,11 +1204,10 @@ internal sealed class CanvasOutlineView : UserControl
             // a clear made before that would leave the host marked. Inside the
             // sync guard ApplySelection holds, so WPF's own deselection echo
             // carries a null and is ignored, and the landing (FocusTree) then
-            // has no stale row to deliver. Not during an apply (the diff red
-            // team's F1): the rows' republish follows it and drops the old
-            // rows, so clearing one first only deselected the row that held
-            // the keys before the reader's landing existed.
-            if (!model.IsApplying && _selectedRow is { } stale)
+            // has no stale row to deliver. An apply's own seat never reaches
+            // here before its rows' republish (OnSelectionChanged leaves it to
+            // the rebuild, the diff red team's F1).
+            if (_selectedRow is { } stale)
             {
                 stale.IsSelected = false;
                 _selectedRow = null;

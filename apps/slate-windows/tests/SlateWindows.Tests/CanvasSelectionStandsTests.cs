@@ -177,6 +177,67 @@ public sealed class CanvasSelectionStandsTests : IDisposable
         }
     }, Bound * 6, "STA test body timed out.");
 
+    /// <summary>Codex round 1 (I1): a selection the reader makes while a
+    /// Delete's or a New Card's refresh runs stands over the effect the verb
+    /// declared. The probe point holds the refresh after its rows are built;
+    /// the reader moves to Beta or deselects; the refresh goes on. The verb's
+    /// clear or its created seat applies only when the reader has not chosen
+    /// since the gesture.</summary>
+    [Theory]
+    [InlineData("delete", "b")]
+    [InlineData("new card", "b")]
+    [InlineData("new card", null)]
+    public void ASelectionChangeWhileAClearOrCreateRefreshRunsStands(string verb, string? newer) => StaThread.RunPumped(() =>
+    {
+        WriteNewestCanvas();
+        var reached = new ManualResetEventSlim();
+        var release = new ManualResetEventSlim();
+        var probe = new CanvasLoadProbeForTests
+        {
+            OnPoint = point =>
+            {
+                if (point == CanvasLoadPoint.RefreshBuilt)
+                {
+                    reached.Set();
+                    _ = release.Wait(Bound);
+                }
+            },
+        };
+        CanvasDocumentViewModel document = OpenOnWorker("newest.canvas", probe);
+        try
+        {
+            LoadAndSettle(document);
+            document.SeatSelectionSilently("a");
+            CanvasPopulation? applied = document.AppliedPopulation;
+            if (verb == "delete")
+            {
+                document.CanvasDeleteSelection();
+            }
+            else
+            {
+                document.CanvasNewCard();
+            }
+            Assert.True(reached.Wait(Bound), "premise: the refresh reached its probe point.");
+
+            document.SelectNode(newer, announce: false);
+            Assert.Equal(newer, document.AppliedPublication!.SelectedIntent);
+            release.Set();
+            Assert.True(document.DrainForTests().Wait(Bound), "premise: the worker finished.");
+            Assert.True(PumpedDispatcher.PumpUntil(() => !ReferenceEquals(applied, document.AppliedPopulation)));
+            PumpedDispatcher.Drain();
+
+            Assert.True(
+                document.Selection.Selected == newer,
+                $"the {verb}'s effect seated {document.Selection.Selected ?? "nothing"} over the reader's {newer ?? "deselect"}.");
+            Assert.Equal(newer, document.AppliedPublication!.SelectedIntent);
+        }
+        finally
+        {
+            release.Set();
+            Close(document);
+        }
+    }, Bound * 6, "STA test body timed out.");
+
     /// <summary>A guard for CD25: a load with nothing selected seats the first
     /// row (opening, reloading after an outside edit, retargeting after a
     /// rename), on either scheduler.</summary>

@@ -183,19 +183,22 @@ internal sealed class CanvasLoadPipeline
     /// the population mint stays inside its wall and the reseed
     /// callback fires exactly as the acceptance path's does. Reads the
     /// trio under the lease (currency re-checked inside the FFI lock),
-    /// mints the successor population, checks the effect's required
-    /// target against it, and republishes through the transfer's wall,
-    /// which asks the caller for the seat INSIDE the publish (plan 47
-    /// CB-37): <paramref name="resolveSeat"/> takes the population and
-    /// the selected intent of the snapshot the publish replaces.</summary>
+    /// mints the successor population, asks the caller whether the
+    /// effect's required target is missing from it, and republishes
+    /// through the transfer's wall, which asks the caller for the seat
+    /// INSIDE the publish (plan 47 CB-37): <paramref name="resolveSeat"/>
+    /// takes the population and the selected intent of the snapshot the
+    /// publish replaces.</summary>
     internal CanvasRefreshOutcome RefreshAfterMutation(
         CanvasHandleLease lease,
         string basis,
-        Func<CanvasPopulation, string?, CanvasEffectResolution> resolveSeat,
+        Func<CanvasPopulation, bool> isRequiredTargetMissing,
+        Func<CanvasPopulation, string?, string?> resolveSeat,
         Func<CanvasPublication, System.Collections.Immutable.ImmutableHashSet<string>>? resolveMarks = null)
     {
         ArgumentNullException.ThrowIfNull(lease);
         ArgumentNullException.ThrowIfNull(basis);
+        ArgumentNullException.ThrowIfNull(isRequiredTargetMissing);
         ArgumentNullException.ThrowIfNull(resolveSeat);
 
         CanvasOutlineRow[]? outline = null;
@@ -233,7 +236,7 @@ internal sealed class CanvasLoadPipeline
         // deselect the reader published in between, so the transfer
         // resolves it inside the publish, from the snapshot's intent, as
         // it already resolves the marks.
-        if (resolveSeat(population, null).IsRequiredTargetMissing)
+        if (isRequiredTargetMissing(population))
         {
             return CanvasRefreshOutcome.RequiredTargetMissing;
         }
@@ -242,7 +245,7 @@ internal sealed class CanvasLoadPipeline
             _slot,
             lease,
             population,
-            snapshot => resolveSeat(population, snapshot.SelectedIntent).SeatValue,
+            snapshot => resolveSeat(population, snapshot.SelectedIntent),
             resolveMarks);
         if (!outcome.Installed)
         {
