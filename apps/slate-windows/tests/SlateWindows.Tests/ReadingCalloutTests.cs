@@ -1611,11 +1611,12 @@ public sealed class ReadingCalloutTests
     }
 
     /// <summary>Found during the merge judge's fixes, beside M1: a projection
-    /// whose later chunk fails ends its stream with the failure. A reader's
-    /// key while the fold's caret plan waits finishes a live stream; it must
-    /// not resume the failed one after the failure notice (which would then
-    /// count as a complete projection, so the next refresh would keep it).
-    /// The next refresh builds the note again, with the fold.</summary>
+    /// whose later chunk fails ends its stream with the failure. With the
+    /// caret far down the note, the fold's caret plan waits for a later chunk;
+    /// a reader's key then finishes a live stream, and it must not resume the
+    /// failed one after the failure notice (which would then count as a
+    /// complete projection, so the next refresh would keep it). The next
+    /// refresh builds the note again, with the fold.</summary>
     [Fact]
     public void AKeyAfterAFoldsRebuildFailedMidStreamLeavesTheNoticeAlone()
     {
@@ -1623,6 +1624,8 @@ public sealed class ReadingCalloutTests
         {
             using var harness = Open("cb26-failed-stream-key", "> [!faq]+ Long fold\n> Long fold body.\n\n" + Filler(600, "Filler"), hosted: true);
             ReadingSurface surface = harness.Surface;
+            Paragraph far = Paragraphs(surface.Document.Blocks).Single(paragraph => TextOf(paragraph) == "Filler 500.");
+            surface.CaretPosition = PositionIn(far, "500");
             int faults = 0;
             harness.Model.BuildFaultForTests = start => start > 0 && faults++ == 0
                 ? new InvalidOperationException("the builder fails on a later chunk")
