@@ -493,14 +493,26 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
             return false;
         }
         bool folded = !CalloutFolded(callout);
+        bool? choice = _tab.CalloutFoldChoice(callout.Key);
         _tab.SetCalloutFold(callout.Key, folded);
         _announce(new A11yEvent.ReadingCalloutToggled(folded));
-        return RebuildForCallouts();
+        if (RebuildForCallouts())
+        {
+            return true;
+        }
+        // The delta red team's F2: a rebuild that did not build (its failure
+        // shown and spoken) leaves the content as it was, so the reader's
+        // choice goes back with it: the store, the element's state and the
+        // shown title agree, and a later build does not fold into the same
+        // fault again. False drops the surface's caret plan.
+        _tab.PutCalloutFoldBack(callout.Key, choice);
+        return false;
     }
 
     /// <summary>Plan 47 CB-26 (R10): rebuilds the projection from the
     /// published blocks with the store's current folds; false when there is
-    /// nothing to rebuild. A refresh in flight gets the rebuild once it
+    /// nothing to rebuild or its build failed (the delta red team's F2). A
+    /// refresh in flight gets the rebuild once it
     /// settles (the red team's M1: it may end in a memo hit, which builds
     /// nothing, and titles of chunks already built would keep their old
     /// state); a fold's own rebuild still streaming is superseded by the new
@@ -536,8 +548,7 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
         // shown projection no longer matches a build with the store's folds,
         // so the retry the failure sentence asks for builds again.
         _memo = null;
-        RunPublishStep(generation, () => BuildProjection(generation, published));
-        return true;
+        return RunPublishStep(generation, () => BuildProjection(generation, published));
     }
 
     /// <summary>Plan 47 CB-26 (M1): a fold made while a refresh was in
@@ -1965,7 +1976,7 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
         {
             return false;
         }
-        RunPublishStep(stream.Generation, () =>
+        _ = RunPublishStep(stream.Generation, () =>
         {
             while (StreamStep(stream))
             {
@@ -2001,16 +2012,21 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
     /// last chunk's <see cref="FinishPublish"/>, a memo hit, a superseded
     /// generation nothing else will settle); a failure settles at the step
     /// that failed.</remarks>
-    private void RunPublishStep(int generation, Action step)
+    /// <returns>Whether the step ran without a terminal failure (plan 47
+    /// CB-26, the delta red team's F2: a fold puts the reader's choice back
+    /// when its rebuild failed).</returns>
+    private bool RunPublishStep(int generation, Action step)
     {
         try
         {
             step();
+            return true;
         }
         catch (Exception exception)
         {
             RecordTerminalFailure(exception);
             FailRefresh(generation, exception);
+            return false;
         }
     }
 

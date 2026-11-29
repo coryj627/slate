@@ -24,5 +24,20 @@ internal sealed partial class WorkspaceTabViewModel
 
     internal void SetCalloutFold(string key, bool folded) => _calloutFolds[key] = folded;
 
+    /// <summary>The delta red team's F2: puts a choice back as it was before a
+    /// fold whose rebuild failed; null is no choice, so the authored marker
+    /// holds again.</summary>
+    internal void PutCalloutFoldBack(string key, bool? choice)
+    {
+        if (choice is { } folded)
+        {
+            _calloutFolds[key] = folded;
+        }
+        else
+        {
+            _ = _calloutFolds.Remove(key);
+        }
+    }
+
     internal void ClearCalloutFolds() => _calloutFolds.Clear();
 }
