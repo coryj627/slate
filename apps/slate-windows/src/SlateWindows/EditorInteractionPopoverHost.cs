@@ -124,15 +124,34 @@ internal sealed class EditorInteractionPopoverHost : ContentControl
         session.PopoverKeysLeft(releaseTimer: !IsMouseOver);
     }
 
-    /// <summary>Whether the keys are in this popover: on it or inside it, in a
-    /// context menu opened on one of its fields (whose popup's tree ends at its
-    /// root, so the walk goes on from the field, as WPF routes the menu's
-    /// keys), or, while the window is away and holds no keys, remembered here
-    /// as the window's logical focus.</summary>
-    private bool HoldsTheKeys()
+    /// <summary>Whether the keys are in this popover, by
+    /// <see cref="PopoverHolding"/>'s walk from where they are now.</summary>
+    private bool HoldsTheKeys() =>
+        Window.GetWindow(this) is { } window
+        && ReferenceEquals(PopoverHolding(Keyboard.FocusedElement as DependencyObject, window), this);
+
+    /// <summary>
+    /// Plan 47 CB-38b: whether <paramref name="keys"/> are inside an open
+    /// editor popover of <paramref name="window"/>, by <see cref="PopoverHolding"/>'s
+    /// walk. The window's modal flag reads it, as each host's hover stand-down
+    /// reads the walk.
+    /// </summary>
+    internal static bool KeysAreInAnOpenPopover(DependencyObject? keys, Window window) =>
+        PopoverHolding(keys, window) is { InteractionSession.IsPopoverOpen: true };
+
+    /// <summary>
+    /// Plan 47 CB-38b: the one walk from where the keys are to the editor
+    /// popover host that holds them, or null. With the keys on nothing or on
+    /// <paramref name="window"/> itself (the window away, or WPF's restore not
+    /// run yet at its activation), the window's remembered focus decides. A
+    /// context menu opened on a field in a popover lives in a popup of its own,
+    /// whose tree ends at the popup's root, so the walk goes on from the field
+    /// it was opened on, the way WPF routes the menu's keys. Only a host in
+    /// <paramref name="window"/> answers.
+    /// </summary>
+    internal static EditorInteractionPopoverHost? PopoverHolding(DependencyObject? keys, Window window)
     {
-        DependencyObject? keys = Keyboard.FocusedElement as DependencyObject;
-        if (keys is null or Window && Window.GetWindow(this) is { } window)
+        if (keys is null || ReferenceEquals(keys, window))
         {
             keys = FocusManager.GetFocusedElement(window) as DependencyObject;
         }
@@ -140,13 +159,13 @@ internal sealed class EditorInteractionPopoverHost : ContentControl
         for (DependencyObject? current = keys; current is not null;
              current = current is ContextMenu { PlacementTarget: { } target } ? target : ParentOf(current))
         {
-            if (ReferenceEquals(current, this))
+            if (current is EditorInteractionPopoverHost host)
             {
-                return true;
+                return ReferenceEquals(Window.GetWindow(host), window) ? host : null;
             }
         }
 
-        return false;
+        return null;
     }
 
     private static DependencyObject? ParentOf(DependencyObject current) =>
