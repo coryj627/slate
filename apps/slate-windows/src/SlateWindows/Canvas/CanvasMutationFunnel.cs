@@ -599,10 +599,13 @@ internal sealed class CanvasMutationFunnel(
         CanvasRefreshOutcome outcome = pipeline.RefreshAfterMutation(
             operation.Basis.Lease,
             history.AttachedBasis ?? string.Empty,
-            population => CanvasEffectPlan.ResolveSelection(
+            // Plan 47 CB-37 (#1724): the seat is a function of the intent
+            // the publish replaces, called inside it as the marks below are;
+            // the funnel never reads the slot's intent itself.
+            (population, intent) => CanvasEffectPlan.ResolveSelection(
                 operation.Effect,
                 population,
-                slot.Current.SelectedIntent,
+                intent,
                 operation.CreatedId),
             // §G TG-3 (GD-7): the mark effect rides the same publication
             // as the rows, applied ONCE per operation.

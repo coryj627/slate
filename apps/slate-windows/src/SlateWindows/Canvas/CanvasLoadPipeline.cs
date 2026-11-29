@@ -183,12 +183,15 @@ internal sealed class CanvasLoadPipeline
     /// the population mint stays inside its wall and the reseed
     /// callback fires exactly as the acceptance path's does. Reads the
     /// trio under the lease (currency re-checked inside the FFI lock),
-    /// mints the successor population, asks the caller for the seat
-    /// against it, and republishes through the transfer's wall.</summary>
+    /// mints the successor population, checks the effect's required
+    /// target against it, and republishes through the transfer's wall,
+    /// which asks the caller for the seat INSIDE the publish (plan 47
+    /// CB-37): <paramref name="resolveSeat"/> takes the population and
+    /// the selected intent of the snapshot the publish replaces.</summary>
     internal CanvasRefreshOutcome RefreshAfterMutation(
         CanvasHandleLease lease,
         string basis,
-        Func<CanvasPopulation, CanvasEffectResolution> resolveSeat,
+        Func<CanvasPopulation, string?, CanvasEffectResolution> resolveSeat,
         Func<CanvasPublication, System.Collections.Immutable.ImmutableHashSet<string>>? resolveMarks = null)
     {
         ArgumentNullException.ThrowIfNull(lease);
@@ -223,14 +226,24 @@ internal sealed class CanvasLoadPipeline
             scene,
             contentHash: basis,
             disposition: current.Population?.Disposition ?? CanvasLoadDisposition.Unavailable);
-        CanvasEffectResolution seat = resolveSeat(population);
-        if (seat.IsRequiredTargetMissing)
+        // SelectCreated's required target reads only the population and
+        // the created id, never the intent, so it is checked here, before
+        // the publish. The seat is NOT read here (plan 47 CB-37, #1724): a
+        // seat read outside the gate and stamped inside it overwrote a
+        // deselect the reader published in between, so the transfer
+        // resolves it inside the publish, from the snapshot's intent, as
+        // it already resolves the marks.
+        if (resolveSeat(population, null).IsRequiredTargetMissing)
         {
             return CanvasRefreshOutcome.RequiredTargetMissing;
         }
         _probe?.Reached(CanvasLoadPoint.RefreshBuilt);
         CanvasRepublishOutcome outcome = CanvasLeaseTransfer.Republish(
-            _slot, lease, population, seat.SeatValue, resolveMarks);
+            _slot,
+            lease,
+            population,
+            snapshot => resolveSeat(population, snapshot.SelectedIntent).SeatValue,
+            resolveMarks);
         if (!outcome.Installed)
         {
             return CanvasRefreshOutcome.Refused;

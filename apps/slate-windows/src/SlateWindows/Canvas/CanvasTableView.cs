@@ -189,7 +189,9 @@ internal sealed class CanvasTableView : UserControl
     /// row's currency moved the seat there with a narrated move on top of
     /// the row being read. It is also the grid's own landing
     /// (<see cref="SelectorFocus.SetOwnLanding"/>), so a restore whose token
-    /// is the grid or one of its cells lands the same way.
+    /// is the grid or one of its cells lands the same way. Plan 47 CB-37
+    /// (#1724): with nothing seated, or a seat the table does not show, the
+    /// landing is the first shown row, never the grid's current row.
     /// </remarks>
     internal bool FocusGrid()
     {
@@ -198,14 +200,39 @@ internal sealed class CanvasTableView : UserControl
             return false;
         }
 
-        if (model.Selection.Selected is { } seated && DeliverFocus(seated))
+        CanvasTableRow? firstShown = null;
+        if (model.Selection.Selected is { } seated && Shows(seated))
         {
-            return true;
+            if (DeliverFocus(seated))
+            {
+                return true;
+            }
+        }
+        else
+        {
+            // Plan 47 CB-37 (#1724): nothing seated, or a seat this table does
+            // not show (a filter hides it), lands on the first row in the
+            // reader's order, silently. The grid's current row is the last
+            // card this table could seat: after a deselect on the board, the
+            // card just deselected; after a board move to a hidden card, a card
+            // the reader left. The outline's landing makes the same choice.
+            firstShown = _grid.Grid.Items.Count > 0 ? _grid.Grid.Items[0] as CanvasTableRow : null;
+            if (firstShown is not null && DeliverFocus(firstShown.NodeId))
+            {
+                return true;
+            }
         }
 
         _syncingSelection = true;
         try
         {
+            if (firstShown is not null)
+            {
+                // The first row could not take the keys yet: currency goes
+                // there, silently, so the landing below seats it once it can.
+                _ = _grid.SelectRow(row => ReferenceEquals(row, firstShown));
+            }
+
             if (!_grid.FocusCurrentOrFirstCell())
             {
                 return false;
@@ -223,6 +250,10 @@ internal sealed class CanvasTableView : UserControl
             _syncingSelection = false;
         }
     }
+
+    /// <summary>Whether the grid shows a row for the node: a filter hides
+    /// rows from the table that the board still selects.</summary>
+    private bool Shows(string nodeId) => _grid.Grid.Items.Cast<object>().Any(row => IsNode(row, nodeId));
 
     private static void OnModelChanged(
         DependencyObject d, DependencyPropertyChangedEventArgs e)
@@ -363,7 +394,7 @@ internal sealed class CanvasTableView : UserControl
     /// </summary>
     private void ApplySelection()
     {
-        if (Model?.Selection.Selected is not { } selected)
+        if (Model is not { } model)
         {
             return;
         }
@@ -374,6 +405,16 @@ internal sealed class CanvasTableView : UserControl
         _syncingSelection = true;
         try
         {
+            if (model.Selection.Selected is not { } selected)
+            {
+                // Plan 47 CB-37 (#1724): nothing selected leaves no row
+                // selected here. The selected cell is the row's highlight
+                // and its UI Automation selection state, and it named the
+                // card just deselected. The current cell stays, so keys on
+                // a cell stay where they are.
+                _grid.Grid.SelectedCells.Clear();
+                return;
+            }
             // Silent and focus-free: another pane's move must not speak
             // twice, and a background publish that stole keyboard focus
             // is the W4-6 defect this substrate already records.
@@ -392,8 +433,9 @@ internal sealed class CanvasTableView : UserControl
     private void OnCurrentRowChanged(object? row)
     {
         // A null is currency LEAVING the bound set during a rebind, not
-        // the user deselecting: the canvas has no "nothing selected"
-        // gesture, and clearing here would drop the target of every
+        // the user deselecting: the grid's currency is no deselect
+        // gesture (the canvas's is the board card's RemoveFromSelection,
+        // since WB-26), and clearing here would drop the target of every
         // selection-scoped verb mid-publish.
         if (_syncingSelection || Model is not { } model || row is not CanvasTableRow bound)
         {

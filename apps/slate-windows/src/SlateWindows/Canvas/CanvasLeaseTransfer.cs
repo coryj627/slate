@@ -256,17 +256,22 @@ internal static class CanvasLeaseTransfer
     /// — and reuses the acceptance's reseed rule: an active needle
     /// leaves the unit pending a fresh filter request rather than
     /// silently unfiltering, which is exactly the logic the funnel's
-    /// first cut lost by publishing around this wall.</summary>
+    /// first cut lost by publishing around this wall. The seat is a
+    /// function of the snapshot, resolved inside the transform (plan 47
+    /// CB-37, #1724): a selection the reader published while the refresh
+    /// ran is the one the effect keeps, where a seat read before the gate
+    /// was stamped over it.</summary>
     internal static CanvasRepublishOutcome Republish(
         CanvasPublicationSlot slot,
         CanvasHandleLease lease,
         CanvasPopulation population,
-        string? seat,
+        Func<CanvasPublication, string?> seat,
         Func<CanvasPublication, System.Collections.Immutable.ImmutableHashSet<string>>? marks = null)
     {
         ArgumentNullException.ThrowIfNull(slot);
         ArgumentNullException.ThrowIfNull(lease);
         ArgumentNullException.ThrowIfNull(population);
+        ArgumentNullException.ThrowIfNull(seat);
 
         CanvasRequestIdentity? reseed = null;
         string? needle = null;
@@ -278,9 +283,10 @@ internal static class CanvasLeaseTransfer
             }
             reseed = null;
             needle = null;
+            string? resolved = seat(snapshot);
             CanvasProjectionUnit unit = CanvasProjectionUnit
                 .Unfiltered(population)
-                .WithResolvedSelection(seat);
+                .WithResolvedSelection(resolved);
             if (CanvasFilterMachine.IsActiveNeedle(snapshot.NeedleIntent))
             {
                 reseed = new CanvasRequestIdentity("reseed of mutation refresh");
@@ -290,7 +296,7 @@ internal static class CanvasLeaseTransfer
             CanvasPublication next = snapshot
                 .WithLoaded(lease, population, unit)
                 .WithFilters(snapshot.Filters.Reseeded(reseed))
-                .WithSelectedIntent(seat);
+                .WithSelectedIntent(resolved);
             // §G TG-3 (GD-7): the mark effect lands in the SAME
             // publication as the refreshed rows — one install, never a
             // second write that a later local mark could race.

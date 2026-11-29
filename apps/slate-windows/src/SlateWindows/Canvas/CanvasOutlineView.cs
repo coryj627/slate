@@ -992,13 +992,37 @@ internal sealed class CanvasOutlineView : UserControl
     /// would be read under a palette still on screen, and the restore would
     /// stand down for it.
     /// </para>
+    /// <para>
+    /// Plan 47 CB-37 (find 5): when a mutation clears the selection and the
+    /// keys' row survives it, that row takes the keys back while the outline
+    /// holds them, and is seated silently.
+    /// </para>
     /// </remarks>
     private bool ReturnTheKeys(
         bool keysHere, string? keysRow, List<string> lastOrder, CanvasOperationCompletion? receipt)
     {
-        if (keysRow is null || _byNode.ContainsKey(keysRow) || _selectedRow is not null)
+        if (keysRow is null || _selectedRow is not null)
         {
             return false;
+        }
+        if (_byNode.ContainsKey(keysRow))
+        {
+            // Plan 47 CB-37 (find 5): a mutation cleared the selection and left
+            // the keys' row in place (Ungroup from a group row's context menu
+            // while the keys sat on a member). The rebuilt row takes the keys
+            // back, which seats it silently: in the outline the row that holds
+            // the keys is the selection. Without this the keys fell to the
+            // window. Only for a mutation's rows, with the keys here: a filter
+            // or a reload is selection-neutral.
+            if (!keysHere || receipt is null)
+            {
+                return false;
+            }
+            if (DeliverFocus(keysRow) is not null)
+            {
+                _ = receipt.TryMarkFocusReturned();
+            }
+            return true;
         }
         string? successor = SuccessorOf(keysRow, lastOrder);
         if (keysHere)
@@ -1134,6 +1158,23 @@ internal sealed class CanvasOutlineView : UserControl
         if (model.Selection.Selected is not { } selected
             || !_byNode.TryGetValue(selected, out CanvasOutlineRowViewModel? line))
         {
+            // Plan 47 CB-37 (#1724): nothing selected, or a seat this outline
+            // does not show, leaves no row marked. A row left marked was
+            // selected again by the container WPF made for it later (the rows
+            // an edit rebuilt, an outline shown for the first time), and the
+            // TwoWay binding sent that back through OnTreeSelectionChanged as
+            // a move the reader never made, over their deselect. Cleared AFTER
+            // the connection rows above are removed: removing a connection row
+            // the tree had selected makes WPF select its host again (A11), and
+            // a clear made before that would leave the host marked. Inside the
+            // sync guard ApplySelection holds, so WPF's own deselection echo
+            // carries a null and is ignored, and the landing (FocusTree) then
+            // has no stale row to deliver.
+            if (_selectedRow is { } stale)
+            {
+                stale.IsSelected = false;
+                _selectedRow = null;
+            }
             return;
         }
         if (!string.Equals(_connectionHost, selected, StringComparison.Ordinal))
