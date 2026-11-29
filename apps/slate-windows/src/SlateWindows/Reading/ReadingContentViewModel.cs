@@ -362,6 +362,14 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
         // resumes it (_pendingDiagrams is kept).
         RetireDiagramStage();
         _memo = null;
+        // Plan 47 CB-26 (Codex round 2): a fold queued behind the refresh
+        // this detach retired never rebuilt the content the rebind fast path
+        // shows again, so that path re-fetches it, as for a moved dependency.
+        if (_foldRebuildPending)
+        {
+            _foldRebuildPending = false;
+            HasPendingDependencyRefresh = true;
+        }
         // _projectionComplete is deliberately untouched: it is already
         // false for any in-flight stream (the case detach must poison),
         // and a COMPLETED projection stays valid — its blocks remain
@@ -909,8 +917,14 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
         _rebindRecovery = false;
         if (preserve)
         {
+            // Plan 47 CB-26 (Codex round 2): a fold made while this refresh
+            // was in flight rebuilds the content kept on screen.
+            RunPendingFoldRebuild();
             return true;
         }
+        // The notice replaces the content, so a queued fold has nothing to
+        // rebuild; the store keeps the reader's choice for the next build.
+        _foldRebuildPending = false;
         var document = new FlowDocument();
         var paragraph = new Paragraph(new Run(
             "Reading view could not load this note. Switch to the editor to "
@@ -1820,6 +1834,7 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
             embeds, records);
 
         _projectionComplete = false;
+        _stream = null;
         PublishedFailureNotice = false;
         // Only the DOCUMENT is published. The built model's landmarks
         // point into a container the surface's merge empties — the
@@ -1840,28 +1855,86 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
         // The memo is set only when the stream COMPLETES — a memo hit
         // on a half-built document would freeze the truncation forever.
         _memo = null;
+        var stream = new ProjectionStream(
+            generation, model, renderLimit, key, degraded, context, codeBlocks, mathBlocks,
+            diagramBlocks, embeds, records)
+        {
+            Index = firstEnd,
+        };
+        _stream = stream;
         if (_synchronousForTests)
         {
-            int index = firstEnd;
-            while (index < renderLimit)
+            while (StreamStep(stream))
             {
-                int end = Math.Min(index + BuildChunkBlocks, renderLimit);
-                AppendFragment(
-                    model, index, end, context, codeBlocks, mathBlocks, diagramBlocks,
-                    embeds, records);
-                index = end;
             }
-            FinishPublish(key, degraded, renderLimit, streamed: true, generation, context);
             return;
         }
+        QueueStreamStep(stream);
+    }
+
+    /// <summary>Plan 47 CB-26 (Codex round 2): a projection streaming its
+    /// later chunks, kept so a reader's key can finish it at once
+    /// (<see cref="CompleteProjectionNow"/>).</summary>
+    private sealed class ProjectionStream(
+        int generation,
+        List<(ReadingBlock, ReadingBlockInlines)> model,
+        int renderLimit,
+        MemoKey key,
+        bool degraded,
+        ReadingListBuildContext context,
+        CodeBlock[] codeBlocks,
+        MathBlock[] mathBlocks,
+        DiagramBlock[] diagramBlocks,
+        ReadingEmbedArtifact[] embeds,
+        OutgoingLink[] records)
+    {
+        public int Generation { get; } = generation;
+        public List<(ReadingBlock, ReadingBlockInlines)> Model { get; } = model;
+        public int RenderLimit { get; } = renderLimit;
+        public MemoKey Key { get; } = key;
+        public bool Degraded { get; } = degraded;
+        public ReadingListBuildContext Context { get; } = context;
+        public CodeBlock[] CodeBlocks { get; } = codeBlocks;
+        public MathBlock[] MathBlocks { get; } = mathBlocks;
+        public DiagramBlock[] DiagramBlocks { get; } = diagramBlocks;
+        public ReadingEmbedArtifact[] Embeds { get; } = embeds;
+        public OutgoingLink[] Records { get; } = records;
+        public int Index { get; set; }
+        public bool Done { get; set; }
+    }
+
+    private ProjectionStream? _stream;
+
+    /// <summary>Plan 47 CB-26 (Codex round 2): builds the rest of the
+    /// streaming projection now, for a reader's key while a caret waits for
+    /// its chunk; true when a stream was running.</summary>
+    internal bool CompleteProjectionNow()
+    {
+        if (_stream is not { Done: false } stream)
+        {
+            return false;
+        }
+        RunPublishStep(stream.Generation, () =>
+        {
+            while (StreamStep(stream))
+            {
+            }
+        });
+        return true;
+    }
+
+    private void QueueStreamStep(ProjectionStream stream) =>
         _ = _dispatcher!.InvokeAsync(
             () => RunPublishStep(
-                generation,
-                () => ContinueBuild(
-                    generation, model, firstEnd, renderLimit, key, degraded, context,
-                    codeBlocks, mathBlocks, diagramBlocks, embeds, records)),
+                stream.Generation,
+                () =>
+                {
+                    if (StreamStep(stream))
+                    {
+                        QueueStreamStep(stream);
+                    }
+                }),
             DispatcherPriority.Background);
-    }
 
     /// <summary>
     /// Terminal boundary for DISPATCHER-side projection work. The
@@ -1910,47 +1983,56 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
 
     /// <summary>
     /// One streamed chunk per dispatcher pass; a newer refresh bumps
-    /// the generation and the orphaned stream stops silently.
+    /// the generation and the orphaned stream stops silently. True when
+    /// the stream has more chunks. The index moves before the chunk is
+    /// appended, so a reader's key heard during the append
+    /// (<see cref="CompleteProjectionNow"/>) carries on from the next one.
     /// </summary>
-    private void ContinueBuild(
-        int generation,
-        List<(ReadingBlock, ReadingBlockInlines)> model,
-        int index,
-        int renderLimit,
-        MemoKey key,
-        bool degraded,
-        ReadingListBuildContext context,
-        CodeBlock[] codeBlocks,
-        MathBlock[] mathBlocks,
-        DiagramBlock[] diagramBlocks,
-        ReadingEmbedArtifact[] embeds,
-        OutgoingLink[] records)
+    private bool StreamStep(ProjectionStream stream)
     {
-        if (_disposed || generation != _generation)
+        if (stream.Done)
         {
-            SettleSupersededWaiters(generation);
-            return;
+            return false;
         }
-        if (PublishFaultForTests?.Invoke() is { } fault)
+        if (_disposed || stream.Generation != _generation)
         {
+            EndStream(stream);
+            SettleSupersededWaiters(stream.Generation);
+            return false;
+        }
+        // The fault seam stands for a dispatcher step, as before: the
+        // synchronous loop for tests never consulted it.
+        if (!_synchronousForTests && PublishFaultForTests?.Invoke() is { } fault)
+        {
+            EndStream(stream);
             throw fault;
         }
-        int end = Math.Min(index + BuildChunkBlocks, renderLimit);
+        int index = stream.Index;
+        int end = Math.Min(index + BuildChunkBlocks, stream.RenderLimit);
+        stream.Index = end;
         AppendFragment(
-            model, index, end, context, codeBlocks, mathBlocks, diagramBlocks, embeds,
-            records);
-        if (end < renderLimit)
+            stream.Model, index, end, stream.Context, stream.CodeBlocks, stream.MathBlocks,
+            stream.DiagramBlocks, stream.Embeds, stream.Records);
+        if (stream.Done)
         {
-            _ = _dispatcher!.InvokeAsync(
-                () => RunPublishStep(
-                    generation,
-                    () => ContinueBuild(
-                        generation, model, end, renderLimit, key, degraded, context,
-                        codeBlocks, mathBlocks, diagramBlocks, embeds, records)),
-                DispatcherPriority.Background);
-            return;
+            return false;
         }
-        FinishPublish(key, degraded, renderLimit, streamed: true, generation, context);
+        if (end < stream.RenderLimit)
+        {
+            return true;
+        }
+        EndStream(stream);
+        FinishPublish(stream.Key, stream.Degraded, stream.RenderLimit, streamed: true, stream.Generation, stream.Context);
+        return false;
+    }
+
+    private void EndStream(ProjectionStream stream)
+    {
+        stream.Done = true;
+        if (ReferenceEquals(_stream, stream))
+        {
+            _stream = null;
+        }
     }
 
     private void AppendFragment(

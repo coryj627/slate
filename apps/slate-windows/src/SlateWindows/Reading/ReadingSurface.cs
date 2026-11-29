@@ -1474,7 +1474,7 @@ internal sealed class ReadingSurface : RichTextBox
     /// rebuild shows the callout: its title's visible start, or, when the
     /// caret was after the callout inside the same top-level block, the same
     /// offset past the callout's end.</summary>
-    private (string Key, int? AfterOffset)? _calloutCaret;
+    private (string Key, int? AfterOffset, bool Folds)? _calloutCaret;
 
     /// <summary>Plan 47 CB-26: Enter, Ctrl+Enter or Space at the caret on a
     /// foldable callout's title folds or unfolds it. False off one, so the
@@ -1506,7 +1506,8 @@ internal sealed class ReadingSurface : RichTextBox
         {
             return;
         }
-        _calloutCaret = (callout.Key, null);
+        bool folds = !CalloutFolded(callout);
+        _calloutCaret = (callout.Key, null, folds);
         // A title from an earlier build (an element a client still holds)
         // is out of this document: the caret goes to the callout's title.
         if (title.Parent is Section section
@@ -1517,7 +1518,7 @@ internal sealed class ReadingSurface : RichTextBox
             if (caret.CompareTo(section.ElementEnd) >= 0
                 && caret.CompareTo(top.ElementEnd) <= 0)
             {
-                _calloutCaret = (callout.Key, section.ElementEnd.GetOffsetToPosition(caret));
+                _calloutCaret = (callout.Key, section.ElementEnd.GetOffsetToPosition(caret), folds);
             }
             else if (caret.CompareTo(section.ElementStart) < 0 || caret.CompareTo(section.ElementEnd) >= 0)
             {
@@ -1563,6 +1564,14 @@ internal sealed class ReadingSurface : RichTextBox
                 || !string.Equals(callout.Key, plan.Key, StringComparison.Ordinal))
             {
                 continue;
+            }
+            if (callout.Folded != plan.Folds)
+            {
+                // Codex round 2: a build from before the fold (a refresh's
+                // later chunk, the fold queued behind it) shows the callout
+                // in its old state; the plan waits for the build that shows
+                // the fold.
+                return;
             }
             TextPointer? target = plan.AfterOffset is int offset && title.Parent is Section section
                 ? section.ElementEnd.GetPositionAtOffset(offset)
@@ -1693,6 +1702,25 @@ internal sealed class ReadingSurface : RichTextBox
     {
         TryResolveDeferredAnchor(final: true);
         ApplyCalloutCaret(final: true);
+    }
+
+    /// <summary>Plan 47 CB-26 (Codex round 2): a reader's key while a caret
+    /// waits for its chunk first finishes the streaming projection, so the
+    /// caret is back where it belongs (a fold's title past block 250) before
+    /// the key acts on it: a second Space unfolds, a Down moves from the
+    /// title. Whatever still waits after that ends, since the reader's own
+    /// key wins.</summary>
+    private void SettleWaitingCaret()
+    {
+        for (int pass = 0;
+             pass < 3
+             && (_deferredCaretAnchor is not null || _calloutCaret is not null)
+             && _model is { ProjectionComplete: false } model
+             && model.CompleteProjectionNow();
+             pass++)
+        {
+        }
+        DropWaitingCaret();
     }
 
     /// <summary>Plan 47 CB-26 (the red team's m1): a reader's own key or
@@ -2066,7 +2094,7 @@ internal sealed class ReadingSurface : RichTextBox
             _pointerHeld = false;
         }
         _caretInputs++;
-        DropWaitingCaret();
+        SettleWaitingCaret();
         _caretMovedAlongItsLine = e.Key is System.Windows.Input.Key.Left or System.Windows.Input.Key.Right
             || (e.Key is System.Windows.Input.Key.Home or System.Windows.Input.Key.End
                 && (System.Windows.Input.Keyboard.Modifiers & System.Windows.Input.ModifierKeys.Control) == 0);
@@ -2326,7 +2354,9 @@ internal sealed class ReadingSurface : RichTextBox
                     // left out of the parts, and the part after one carries
                     // on the same line.
                     AppendRichText(scratch, cursor, from, sameLine);
-                    sameLine = true;
+                    // Codex round 2: only while the line goes on after it (the
+                    // arrow, and a spacer that ends its title, end the line).
+                    sameLine = to.GetPointerContext(LogicalDirection.Forward) != TextPointerContext.ElementEnd;
                 }
                 else
                 {
@@ -2381,7 +2411,7 @@ internal sealed class ReadingSurface : RichTextBox
         using var package = new System.IO.MemoryStream();
         new TextRange(from, to).Save(package, DataFormats.XamlPackage);
         package.Position = 0;
-        if (sameLine && scratch.Blocks.LastBlock is Paragraph line)
+        if (sameLine && LastParagraphOf(scratch.Blocks) is { } line)
         {
             new TextRange(line.ContentEnd, line.ContentEnd).Load(package, DataFormats.XamlPackage);
             return;
@@ -2389,6 +2419,30 @@ internal sealed class ReadingSurface : RichTextBox
         var holder = new Paragraph();
         scratch.Blocks.Add(holder);
         new TextRange(holder.ContentStart, holder.ContentEnd).Load(package, DataFormats.XamlPackage);
+    }
+
+    /// <summary>The deepest last paragraph of <paramref name="blocks"/>: a
+    /// part that crossed a callout's section, or a list, loads as that
+    /// section or list, so the line it ends on is inside it.</summary>
+    private static Paragraph? LastParagraphOf(BlockCollection blocks)
+    {
+        Block? at = blocks.LastBlock;
+        while (true)
+        {
+            switch (at)
+            {
+                case Paragraph paragraph:
+                    return paragraph;
+                case Section section:
+                    at = section.Blocks.LastBlock;
+                    continue;
+                case System.Windows.Documents.List list:
+                    at = list.ListItems.LastListItem?.Blocks.LastBlock;
+                    continue;
+                default:
+                    return null;
+            }
+        }
     }
 
     /// <summary>A scratch run of several lines as one run per line, each
