@@ -358,6 +358,12 @@ internal sealed class CanvasOutlineView : UserControl
     private int _connectionCount;
     private bool _syncingSelection;
 
+    /// <summary>The document's outline the rows were last built from (plan 47
+    /// CB-37): during an apply, a seat written before the rows are rebuilt
+    /// from the new population is left to the rebuild, and one written after
+    /// applies at once.</summary>
+    private IReadOnlyList<CanvasOutlineRow>? _builtFrom;
+
     /// <summary>This VIEW's expansion memory (contract E15, IE-30):
     /// keyed by node id, session-scoped, pruned to the ids the current
     /// population knows (ED-4). Per-VIEW because per-surface — two
@@ -796,6 +802,19 @@ internal sealed class CanvasOutlineView : UserControl
     {
         if (e.PropertyName == nameof(CanvasSelection.Selected))
         {
+            // Plan 47 CB-37 (the diff red team's F1, Codex round 1): a seat
+            // an apply writes is always followed by the rows' republish, and
+            // the rebuild applies it to the rows it builds. Applied to the old
+            // rows first, it deselected the row that held the keys and removed
+            // the old seat's connection rows, the one holding the keys among
+            // them, before the reader's landing existed. Only until the rows
+            // are rebuilt from the apply's population: a seat made after that
+            // in the same apply (a delivery during the rebuild, or the
+            // surface's landing on the republish) applies at once.
+            if (Model is { IsApplying: true } model && !ReferenceEquals(_builtFrom, model.Outline))
+            {
+                return;
+            }
             ApplySelection();
         }
         else if (e.PropertyName == nameof(CanvasSelection.Marked))
@@ -830,6 +849,9 @@ internal sealed class CanvasOutlineView : UserControl
     /// which is the same shape rather than a special case.</summary>
     private void Rebuild(CanvasOperationCompletion? receipt = null)
     {
+        // Plan 47 CB-37: from here on a seat applies at once, during an apply
+        // included (see OnSelectionChanged).
+        _builtFrom = Model?.Outline;
         // WB-13 (#1260): where the keys are, and which row they belong to,
         // BEFORE the rows are torn down — the row may be gone from the next
         // ones, and its container with it.
@@ -992,13 +1014,39 @@ internal sealed class CanvasOutlineView : UserControl
     /// would be read under a palette still on screen, and the restore would
     /// stand down for it.
     /// </para>
+    /// <para>
+    /// Plan 47 CB-37 (find 5): when a mutation clears the selection and the
+    /// keys' row survives it, that row takes the keys back while the outline
+    /// holds them, and is seated silently.
+    /// </para>
     /// </remarks>
     private bool ReturnTheKeys(
         bool keysHere, string? keysRow, List<string> lastOrder, CanvasOperationCompletion? receipt)
     {
-        if (keysRow is null || _byNode.ContainsKey(keysRow) || _selectedRow is not null)
+        if (keysRow is null || _selectedRow is not null)
         {
             return false;
+        }
+        if (_byNode.ContainsKey(keysRow))
+        {
+            // Plan 47 CB-37 (find 5): a mutation cleared the selection and left
+            // the keys' row in place (Ungroup from a group row's context menu
+            // while the keys sat on a member). The rebuilt row takes the keys
+            // back, which seats it silently: in the outline the row that holds
+            // the keys is the selection. Without this the keys fell to the
+            // window. Only for a mutation's rows, with the keys here: a filter
+            // or a reload is selection-neutral. And only while nothing is
+            // selected (the diff red team's F3): a seat this outline does not
+            // show (a create a filter hides) is still the effect's seat.
+            if (!keysHere || receipt is null || Model?.Selection.Selected is not null)
+            {
+                return false;
+            }
+            if (DeliverFocus(keysRow) is not null)
+            {
+                _ = receipt.TryMarkFocusReturned();
+            }
+            return true;
         }
         string? successor = SuccessorOf(keysRow, lastOrder);
         if (keysHere)
@@ -1134,6 +1182,25 @@ internal sealed class CanvasOutlineView : UserControl
         if (model.Selection.Selected is not { } selected
             || !_byNode.TryGetValue(selected, out CanvasOutlineRowViewModel? line))
         {
+            // Plan 47 CB-37 (#1724): nothing selected, or a seat this outline
+            // does not show, leaves no row marked. A row left marked was
+            // selected again by the container WPF made for it later (the rows
+            // an edit rebuilt, an outline shown for the first time), and the
+            // TwoWay binding sent that back through OnTreeSelectionChanged as
+            // a move the reader never made, over their deselect. Cleared AFTER
+            // the connection rows above are removed: removing a connection row
+            // the tree had selected makes WPF select its host again (A11), and
+            // a clear made before that would leave the host marked. Inside the
+            // sync guard ApplySelection holds, so WPF's own deselection echo
+            // carries a null and is ignored, and the landing (FocusTree) then
+            // has no stale row to deliver. An apply's own seat never reaches
+            // here before its rows' republish (OnSelectionChanged leaves it to
+            // the rebuild, the diff red team's F1).
+            if (_selectedRow is { } stale)
+            {
+                stale.IsSelected = false;
+                _selectedRow = null;
+            }
             return;
         }
         if (!string.Equals(_connectionHost, selected, StringComparison.Ordinal))

@@ -18,7 +18,7 @@ namespace SlateWindows.Tests;
 /// and invokable to the endpoint D5's end-style table names. Hosted STA
 /// facts over a real <see cref="VaultSession"/> and real canvas bytes.
 /// </summary>
-public sealed class CanvasRendererPeerTests : IDisposable
+public sealed partial class CanvasRendererPeerTests : IDisposable
 {
     private const string Supports =
         "Text card \"Alpha\" connects to Text card \"Beta\", labelled \"supports\"";
@@ -522,12 +522,12 @@ public sealed class CanvasRendererPeerTests : IDisposable
                 _ = board.Surface.ViewportCommand(CanvasViewportVerb.ZoomToSelection);
                 break;
             case "nothing selected: realize, then zoom to selection":
-                // Nothing to fit, so nothing superseded. Follow Selection is
-                // off for this row: installing the pending edit brings the
-                // seat back (#1724), and a following board would reveal it —
-                // a newer request, which rightly drops the realization.
-                _ = board.Surface.ViewportCommand(CanvasViewportVerb.ToggleFollowSelection);
-                Assert.False(board.Renderer.Engine.CommittedViewport.FollowSelection, "premise: following is off.");
+                // Nothing to fit, so nothing superseded. The board follows
+                // the selection here: the deselect stands through the
+                // pending edit's install (#1724, plan 47 CB-37), so there is
+                // no seat for a following board to reveal over the
+                // realization.
+                Assert.True(board.Renderer.Engine.CommittedViewport.FollowSelection, "premise: following is on.");
                 board.Document.SelectNode(null, announce: false);
                 Assert.Null(board.Document.Selection.Selected);
                 far.Realize();
@@ -559,8 +559,13 @@ public sealed class CanvasRendererPeerTests : IDisposable
             case "select, then realize":
             case "realize, then toggle follow off":
             case "realize, then toggle follow on":
+                AssertInView(after, 20_000, 40, 500, 100);
+                break;
             case "nothing selected: realize, then zoom to selection":
                 AssertInView(after, 20_000, 40, 500, 100);
+                Assert.True(
+                    board.Document.Selection.Selected is null,
+                    $"the deselect did not stand through the edit's install: {board.Document.Selection.Selected} is seated (#1724).");
                 break;
             case "invoke, then zoom to selection":
                 Assert.Equal("b", board.Document.Selection.Selected);

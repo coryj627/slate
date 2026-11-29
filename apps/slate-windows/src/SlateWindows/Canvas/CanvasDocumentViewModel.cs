@@ -204,6 +204,15 @@ internal sealed class CanvasDocumentViewModel : PanelWorkScheduler
     private readonly CanvasFilterMachine _machine;
     private CanvasPublication? _applied;
     private bool _applying;
+
+    /// <summary>Plan 47 CB-37 (the diff red team's F1): whether a publication
+    /// is being applied. A selection the apply writes is always followed by
+    /// the rows' republish (<see cref="OutlinePublished"/>), so a projection
+    /// that clears its own selection on a null seat leaves that to its
+    /// rebuild: clearing the old rows first deselected the row or cell that
+    /// held the keys, before the rows the reader lands on existed.</summary>
+    internal bool IsApplying => _applying;
+
     private CanvasLoadState _state = CanvasLoadState.Loading;
     private string? _stateMessage;
     private IReadOnlyList<CanvasOutlineRow> _outline = [];
@@ -241,7 +250,8 @@ internal sealed class CanvasDocumentViewModel : PanelWorkScheduler
         CanvasAnnouncer announcer,
         bool synchronousForTests = false,
         string? retargetedFrom = null,
-        Func<CanvasVerbosity>? verbosity = null)
+        Func<CanvasVerbosity>? verbosity = null,
+        CanvasLoadProbeForTests? loadProbeForTests = null)
         : base(synchronousForTests)
     {
         _session = session;
@@ -272,7 +282,10 @@ internal sealed class CanvasDocumentViewModel : PanelWorkScheduler
             new SessionSource(this),
             // U9's load column, second half: the reseeded request the
             // acceptance minted goes to the machine for its job.
-            onReseeded: (request, needle) => _machine.StartReseeded(request, needle));
+            onReseeded: (request, needle) => _machine.StartReseeded(request, needle),
+            // Plan 47 CB-37: the pipeline's instrument, for the facts that
+            // barrier a mutation's refresh. Production never passes one.
+            probeForTests: loadProbeForTests);
         // The UI-originated intent publications — U11's fourth writer
         // family. The shared selection stays the surfaces' authority
         // for what they SHOW; what it publishes here is the INTENT the
@@ -1677,7 +1690,14 @@ internal sealed class CanvasDocumentViewModel : PanelWorkScheduler
                         intentRepublished: !string.Equals(
                             current.SelectedIntent,
                             was?.SelectedIntent,
-                            StringComparison.Ordinal));
+                            StringComparison.Ordinal),
+                        appliedIntent: current.SelectedIntent,
+                        // CD25 (plan 47 CB-37): a load mints and installs a
+                        // new lease (TryAccept); a mutation's refresh
+                        // republishes under the lease it already holds
+                        // (Republish). So a new lease names a load, and only
+                        // a load falls back to the first row.
+                        isLoad: !ReferenceEquals(loaded.Lease, was?.Loaded?.Lease));
                     break;
                 }
                 if (!ReferenceEquals(loaded.Unit, was?.Unit)
@@ -1796,7 +1816,9 @@ internal sealed class CanvasDocumentViewModel : PanelWorkScheduler
     private void PublishReady(
         CanvasPopulation population,
         CanvasProjectionUnit unit,
-        bool intentRepublished = false)
+        bool intentRepublished,
+        string? appliedIntent,
+        bool isLoad)
     {
         // §E TE-5b: every ready publish rebases the history domain to
         // the population's basis — a reload quarantines what no longer
@@ -1829,29 +1851,43 @@ internal sealed class CanvasDocumentViewModel : PanelWorkScheduler
         State = CanvasLoadState.Ready;
         // A reload keeps the selection when the node survived; a
         // selection pointing at a node that is gone would leave every
-        // selection-scoped verb acting on nothing (contract A12).
-        // Checked against the selection AS IT IS NOW, at apply time —
-        // the user may have moved between the swap and this apply, and
-        // the T3 review caught the rebase's answer clobbering that
-        // move. The rebase's resolution is the FALLBACK: when the
-        // current seat did not survive, the resolved intent is what
-        // comes back, else the first row. Silent seat either way (A12):
-        // the focus lands on the row and the screen reader reads it.
+        // selection-scoped verb acting on nothing (contract A12). Two
+        // arms, both silent (A12): the focus lands on the row and the
+        // screen reader reads it. Plan 47 CB-37 (#1724, CD25) rewrote
+        // them: the first seats the newest intent the reader made, and
+        // only a load falls back to the first row.
+        string? firstRow = population.Count > 0 ? population.Outline[0].NodeId : null;
         if (intentRepublished)
         {
-            // §E TE-5b (E4): the publication CARRIES a new intent —
-            // only deliberate publishes change it, and a user's own
-            // move publishes an intent equal to the seat it came
-            // from, so this arm fires exactly for the funnel's
-            // declared effects (select-created seats the new card,
-            // clear-selection seats nothing) and never for the T3
-            // mid-flight move the survivor rule protects.
-            Selection.Selected = unit.ResolvedSelection;
+            // §E TE-5b (E4), corrected by CB-37: the applied publication
+            // carries an intent the previous applied one did not. That is
+            // a funnel effect (a create seats what it made, a clear seats
+            // nothing, a kept seat resolved inside the refresh's publish),
+            // or a selection the reader made after a worker published and
+            // before its posted apply ran: the reader's intent-only
+            // publish lands on top of the worker's. Either way the applied
+            // publication's OWN intent is seated, resolved against these
+            // rows: the effect's created id or its cleared seat, or the
+            // reader's newer selection. The unit's resolution was made when
+            // the population was published and can be older than that
+            // intent; seating it reverted the reader's deselect or move.
+            // An intent that resolves to nothing here, a deselect included,
+            // seats nothing after a change and the first row after a load,
+            // which keeps the first-row seat (CD25).
+            Selection.Selected = population.Resolve(appliedIntent)
+                ?? (isLoad ? firstRow : null);
         }
         else if (Selection.Selected is not { } kept || !_rows.ContainsKey(kept))
         {
-            Selection.Selected = unit.ResolvedSelection
-                ?? (population.Count > 0 ? population.Outline[0].NodeId : null);
+            // The intent is unchanged, and the seat as it is NOW, at apply
+            // time, did not survive or there is none: the user may have
+            // moved between the swap and this apply, and the T3 review
+            // caught the rebase's answer clobbering that move, so the
+            // current seat wins whenever it survived. Otherwise the
+            // rebase's resolution comes back. Only a load falls back to the
+            // first row (CD25): a change made with nothing selected leaves
+            // nothing selected, as the Mac does.
+            Selection.Selected = unit.ResolvedSelection ?? (isLoad ? firstRow : null);
         }
         // A repair or a later damaged reload changes the capability even
         // when the readable state remains Ready. Notify it with the rows.
