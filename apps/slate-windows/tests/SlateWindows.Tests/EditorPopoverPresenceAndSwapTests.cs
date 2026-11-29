@@ -514,11 +514,11 @@ public sealed class EditorPopoverPresenceAndSwapTests
             hovered.WaitForTheHoverTimer(ticks + 1);
             Assert.True(hovered.Interactions.IsPopoverOpen, "the hover timer closed the popover while another window held the keys");
 
-            _ = hovered.Host.Shell.Activate();
+            ComeBackToTheShellOrSkip(hovered.Host.Shell, "whether the keys come back to a hovered popover from another window");
             EditorInteractionPopoverHost popover = PopoverHost(hovered.Host);
             Assert.True(
                 PumpedDispatcher.PumpUntil(
-                    () => hovered.Host.Shell.IsActive && Keyboard.FocusedElement is DependencyObject keys && popover.IsAncestorOf(keys),
+                    () => Keyboard.FocusedElement is DependencyObject keys && popover.IsAncestorOf(keys),
                     TimeSpan.FromSeconds(10)),
                 $"back in the shell the keys are on {Describe(Keyboard.FocusedElement)}, not in the popover");
             Assert.True(hovered.Interactions.IsPopoverOpen, "the popover closed as the keys came back");
@@ -768,13 +768,17 @@ public sealed class EditorPopoverPresenceAndSwapTests
 
         using var other = new AnotherApp();
         TakeTheForegroundOrSkip(other.Handle, () => { }, measured);
-        Assert.True(
-            PumpedDispatcher.PumpUntil(() => !host.Shell.IsActive && Keyboard.FocusedElement is null, TimeSpan.FromSeconds(10)),
-            $"premise: with another program in front the shell is active={host.Shell.IsActive}, its keys on {Describe(Keyboard.FocusedElement)}");
+        if (!PumpedDispatcher.PumpUntil(() => !host.Shell.IsActive && Keyboard.FocusedElement is null, TimeSpan.FromSeconds(10))
+            || AwayNative.GetFocus() != IntPtr.Zero)
+        {
+            SkipWhereTheDesktopRefuses(
+                $"the other program the shell's keys (the shell is active={host.Shell.IsActive}, its keys on {Describe(Keyboard.FocusedElement)})",
+                measured);
+        }
+
         Assert.True(
             ReferenceEquals(body, FocusManager.GetFocusedElement(host.Shell)),
             "premise: the shell does not remember the keys on the loading body");
-        Assert.True(AwayNative.GetFocus() == IntPtr.Zero, "premise: the shell's thread has a Win32 focus window with another program in front");
         int activated = 0;
         host.Shell.Activated += (_, _) => activated++;
         other.Sync();
@@ -800,7 +804,7 @@ public sealed class EditorPopoverPresenceAndSwapTests
         }
 
         TakeTheForegroundOrSkip(shell, () => host.Shell.Activate(), measured);
-        Assert.True(PumpedDispatcher.PumpUntil(() => host.Shell.IsActive, TimeSpan.FromSeconds(10)), "premise: the shell did not come back");
+        ComeBackToTheShellOrSkip(host.Shell, measured);
         host.Settle();
 
         UIElement first = Assert.IsAssignableFrom<UIElement>(FirstStopIn(loading.Preview));
@@ -855,8 +859,7 @@ public sealed class EditorPopoverPresenceAndSwapTests
                 ReferenceEquals(field, Keyboard.FocusedElement),
                 $"the resolve took the keys from the other window to {Describe(Keyboard.FocusedElement)}");
 
-            _ = host.Shell.Activate();
-            Assert.True(PumpedDispatcher.PumpUntil(() => host.Shell.IsActive, TimeSpan.FromSeconds(10)), "premise: the shell did not come back");
+            ComeBackToTheShellOrSkip(host.Shell, "where the keys land after a resolve while another window holds them");
             host.Settle();
 
             UIElement first = Assert.IsAssignableFrom<UIElement>(FirstStopIn(loading.Preview));
@@ -1251,6 +1254,13 @@ public sealed class EditorPopoverPresenceAndSwapTests
                 System.Windows.Automation.Peers.UIElementAutomationPeer.CreatePeerForElement(Editor);
             peer.SetFocus();
             Host.Settle();
+            if (Keyboard.FocusedElement is null || TheKeysAreInAnotherWindowThan(Host.Shell))
+            {
+                SkipWhereTheDesktopRefuses(
+                    $"the shell the keys back (they are on {Describe(Keyboard.FocusedElement)})",
+                    "where a hovered popover's keys come back to straight from away");
+            }
+
             Assert.True(
                 KeysFirstRecorder.TheKeysAreIn(Editor),
                 $"premise: back by UI Automation the keys are on {Describe(Keyboard.FocusedElement)}, not in the editor");
@@ -1434,6 +1444,24 @@ public sealed class EditorPopoverPresenceAndSwapTests
         Assert.Skip($"this desktop refused {refused} (#1680), so {unmeasured} was not measured on it");
         throw new System.Diagnostics.UnreachableException("Assert.Skip returned instead of ending the fact");
     }
+
+    /// <summary>The shell activated again after another window had the keys, or
+    /// the fact skips where the desktop refuses it the activation (#1680): it is
+    /// active again, and the keys, wherever its restore puts them, are no longer
+    /// in the other window.</summary>
+    private static void ComeBackToTheShellOrSkip(MainWindow shell, string measured)
+    {
+        _ = shell.Activate();
+        if (!PumpedDispatcher.PumpUntil(() => shell.IsActive && !TheKeysAreInAnotherWindowThan(shell), TimeSpan.FromSeconds(10)))
+        {
+            SkipWhereTheDesktopRefuses(
+                $"the shell the keys back (it is active={shell.IsActive}, the keys on {Describe(Keyboard.FocusedElement)})",
+                measured);
+        }
+    }
+
+    private static bool TheKeysAreInAnotherWindowThan(Window shell) =>
+        Keyboard.FocusedElement is DependencyObject keys && Window.GetWindow(keys) is { } window && !ReferenceEquals(window, shell);
 
     /// <summary>Gives <paramref name="window"/> the desktop's foreground, as the
     /// real-input facts take it (a tap of Control makes this process the last to
