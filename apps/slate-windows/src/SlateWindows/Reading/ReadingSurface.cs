@@ -254,6 +254,26 @@ internal sealed class ReadingSurface : RichTextBox
         // reload of the tab carries (WB-9, #1312) is not pending here: the
         // reload's end decides it.
         surface.WithdrawFocusLanding();
+        // Plan 47 CB-26 (AGENTS.md's republish rule): a rescan reload of the
+        // note this surface shows replaces its tab's model with one of the same
+        // note; the reader's caret goes with it, by its anchor. A navigation in
+        // place changes the tab's note first, so it carries nothing.
+        (int Block, int Offset)? reloadAnchor = null;
+        if (surface._model is { } outgoing
+            && e.NewValue is ReadingContentViewModel incoming
+            && ReferenceEquals(outgoing.Tab, incoming.Tab)
+            && surface._lastMergedPath is { } shownPath
+            && string.Equals(shownPath, incoming.Tab.Path, StringComparison.Ordinal))
+        {
+            try
+            {
+                reloadAnchor = CaretAnchorOf(surface.Document, surface.CaretPosition);
+            }
+            catch (InvalidOperationException)
+            {
+                reloadAnchor = null;
+            }
+        }
         if (surface._model is { } previous)
         {
             // Remember where the reader WAS (field, 2026-07-30: the
@@ -324,6 +344,7 @@ internal sealed class ReadingSurface : RichTextBox
             // An accessible placeholder stands in until the projection
             // (or its failure notice) arrives through PropertyChanged.
             surface.ClearForModelSwitch();
+            surface._deferredCaretAnchor = reloadAnchor;
             model.EnsureProjected();
         }
         surface.ModelChanged?.Invoke(surface, EventArgs.Empty);
@@ -361,6 +382,7 @@ internal sealed class ReadingSurface : RichTextBox
         _landmarks = Array.Empty<ReadingLandmark>();
         _navigator?.SetLandmarks(_landmarks);
         _lastMerged = null;
+        _lastMergedPath = null;
         // WB-11 (#1329): the cached children would otherwise serve the previous
         // note's lists and elements under the new tab until the incoming merge.
         InvalidateStructuralPeers();
@@ -425,6 +447,10 @@ internal sealed class ReadingSurface : RichTextBox
 
     private FlowDocument? _lastMerged;
 
+    /// <summary>Plan 47 CB-26: the note <see cref="_lastMerged"/> projected,
+    /// which tells a rescan reload of that note from a navigation.</summary>
+    private string? _lastMergedPath;
+
     /// <summary>DS-3: where formulas had scrolled to when a merge replaced them. A long
     /// note's later formulas arrive after the merge, so their places wait here until the
     /// refresh settles or the note changes.</summary>
@@ -462,6 +488,7 @@ internal sealed class ReadingSurface : RichTextBox
         {
             ApplyBuiltDocument(built);
             _lastMerged = built;
+            _lastMergedPath = model.Tab.Path;
             // No landing here: the apply path never claims focus. A landing
             // held for this projection is delivered by the settle of the
             // refresh that published it (ScheduleSettledLanding).
