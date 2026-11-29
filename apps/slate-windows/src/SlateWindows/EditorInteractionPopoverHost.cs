@@ -25,6 +25,7 @@ internal sealed class EditorInteractionPopoverHost : ContentControl
             new PropertyMetadata(null, InteractionSession_Changed));
 
     private EditorInteractionCoordinator? _attachedInteraction;
+    private ContextMenu? _menuHoldingTheKeys;
     internal int InitialFocusQueueCountForTests { get; private set; }
 
     /// <summary>
@@ -94,15 +95,13 @@ internal sealed class EditorInteractionPopoverHost : ContentControl
         {
             _attachedInteraction.PopoverFocusRequested += Interaction_PopoverFocusRequested;
             _attachedInteraction.PropertyChanged += Interaction_PropertyChanged;
-            if (HoldsTheKeys())
-            {
-                _attachedInteraction.PopoverKeysEntered();
-            }
+            ReadTheKeys();
         }
     }
 
     private void DetachInteraction()
     {
+        WatchTheMenu(null);
         if (_attachedInteraction is not null)
         {
             _attachedInteraction.PopoverFocusRequested -= Interaction_PopoverFocusRequested;
@@ -112,19 +111,28 @@ internal sealed class EditorInteractionPopoverHost : ContentControl
         }
     }
 
-    /// <summary>Plan 47 CB-38b (Design 8, Call 6): tells the session when the
-    /// keys enter the popover and when they leave it, so a hovered citation's
-    /// popover a reader has moved into is not closed under them by the hover's
-    /// timer. When the keys leave while the pointer rests on the popover's box,
-    /// the timer waits for the pointer's own leave to start it.</summary>
-    private void PopoverHost_IsKeyboardFocusWithinChanged(object sender, DependencyPropertyChangedEventArgs e)
+    private void PopoverHost_IsKeyboardFocusWithinChanged(object sender, DependencyPropertyChangedEventArgs e) =>
+        ReadTheKeys();
+
+    /// <summary>Plan 47 CB-38b (Design 8, Call 6): tells the session whether
+    /// the keys are in the popover, by <see cref="PopoverHolding(DependencyObject?, Window)"/>'s walk from
+    /// where they are now, so a hovered citation's popover a reader has moved
+    /// into is not closed under them by the hover's timer. When the keys leave
+    /// while the pointer rests on the popover's box, the timer waits for the
+    /// pointer's own leave to start it.</summary>
+    private void ReadTheKeys()
     {
         if (_attachedInteraction is not { } session)
         {
+            WatchTheMenu(null);
             return;
         }
 
-        if (HoldsTheKeys())
+        ContextMenu? menu = null;
+        bool holds = Window.GetWindow(this) is { } window
+            && ReferenceEquals(PopoverHolding(Keyboard.FocusedElement as DependencyObject, window, out menu), this);
+        WatchTheMenu(holds ? menu : null);
+        if (holds)
         {
             session.PopoverKeysEntered();
             return;
@@ -133,15 +141,42 @@ internal sealed class EditorInteractionPopoverHost : ContentControl
         session.PopoverKeysLeft(releaseTimer: !IsMouseOver);
     }
 
-    /// <summary>Whether the keys are in this popover, by
-    /// <see cref="PopoverHolding"/>'s walk from where they are now.</summary>
-    private bool HoldsTheKeys() =>
-        Window.GetWindow(this) is { } window
-        && ReferenceEquals(PopoverHolding(Keyboard.FocusedElement as DependencyObject, window), this);
+    /// <summary>Red team F3: while the keys are in a context menu opened on one
+    /// of this popover's fields, this host's IsKeyboardFocusWithin is false, so
+    /// it says nothing when they leave the menu for somewhere outside the
+    /// popover. The menu's own says when they leave it, and the keys are read
+    /// again once the move has settled. One menu at a time, let go of when the
+    /// keys are read anywhere else and when the host unloads.</summary>
+    private void WatchTheMenu(ContextMenu? menu)
+    {
+        if (ReferenceEquals(menu, _menuHoldingTheKeys))
+        {
+            return;
+        }
+
+        if (_menuHoldingTheKeys is not null)
+        {
+            _menuHoldingTheKeys.IsKeyboardFocusWithinChanged -= Menu_IsKeyboardFocusWithinChanged;
+        }
+
+        _menuHoldingTheKeys = menu;
+        if (menu is not null)
+        {
+            menu.IsKeyboardFocusWithinChanged += Menu_IsKeyboardFocusWithinChanged;
+        }
+    }
+
+    private void Menu_IsKeyboardFocusWithinChanged(object sender, DependencyPropertyChangedEventArgs e)
+    {
+        if (e.NewValue is false)
+        {
+            Dispatcher.BeginInvoke(DispatcherPriority.Background, ReadTheKeys);
+        }
+    }
 
     /// <summary>
     /// Plan 47 CB-38b: whether <paramref name="keys"/> are inside an open
-    /// editor popover of <paramref name="window"/>, by <see cref="PopoverHolding"/>'s
+    /// editor popover of <paramref name="window"/>, by <see cref="PopoverHolding(DependencyObject?, Window)"/>'s
     /// walk. The window's modal flag reads it, as each host's hover stand-down
     /// reads the walk.
     /// </summary>
@@ -158,22 +193,45 @@ internal sealed class EditorInteractionPopoverHost : ContentControl
     /// it was opened on, the way WPF routes the menu's keys. Only a host in
     /// <paramref name="window"/> answers.
     /// </summary>
-    internal static EditorInteractionPopoverHost? PopoverHolding(DependencyObject? keys, Window window)
+    internal static EditorInteractionPopoverHost? PopoverHolding(DependencyObject? keys, Window window) =>
+        PopoverHolding(keys, window, out _);
+
+    /// <summary><see cref="PopoverHolding(DependencyObject?, Window)"/>, with the
+    /// context menu the walk stepped out of on its way to the host, if
+    /// any.</summary>
+    private static EditorInteractionPopoverHost? PopoverHolding(DependencyObject? keys, Window window, out ContextMenu? menu)
     {
+        menu = null;
         if (keys is null || ReferenceEquals(keys, window))
         {
             keys = FocusManager.GetFocusedElement(window) as DependencyObject;
         }
 
-        for (DependencyObject? current = keys; current is not null;
-             current = current is ContextMenu { PlacementTarget: { } target } ? target : ParentOf(current))
+        DependencyObject? current = keys;
+        while (current is not null)
         {
             if (current is EditorInteractionPopoverHost host)
             {
-                return ReferenceEquals(Window.GetWindow(host), window) ? host : null;
+                if (ReferenceEquals(Window.GetWindow(host), window))
+                {
+                    return host;
+                }
+
+                break;
+            }
+
+            if (current is ContextMenu { PlacementTarget: { } target } opened)
+            {
+                menu ??= opened;
+                current = target;
+            }
+            else
+            {
+                current = ParentOf(current);
             }
         }
 
+        menu = null;
         return null;
     }
 

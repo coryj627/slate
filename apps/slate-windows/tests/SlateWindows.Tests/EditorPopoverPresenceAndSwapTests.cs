@@ -322,6 +322,52 @@ public sealed class EditorPopoverPresenceAndSwapTests
         Assert.Equal(ticks + 1, after.CitationCloseTicksForTests);
     });
 
+    /// <summary>Red team F3: the keys go from the popover into a context menu
+    /// opened on one of its fields, then leave the menu for the editor, outside
+    /// the popover. The popover hears that they left, and closes on the hover's
+    /// timer.</summary>
+    [Fact]
+    public void AHoveredPopoverClosesOnTheHoverTimerOnceTheKeysLeaveItFromAFieldsMenu() => RunSta(() =>
+    {
+        using var hovered = new HoveredCitation();
+        hovered.MoveTheKeysIn();
+        TextBox body = ShownShell.Descendants(PopoverHost(hovered.Host)).OfType<TextBox>()
+            .Single(box => AutomationProperties.GetName(box) == "Preview content");
+        var copy = new MenuItem { Header = "Copy" };
+        var menu = new ContextMenu();
+        _ = menu.Items.Add(copy);
+        body.ContextMenu = menu;
+        try
+        {
+            Assert.True(body.Focus(), "premise: the popover's field refused the keys");
+            menu.PlacementTarget = body;
+            menu.IsOpen = true;
+            hovered.Host.Settle();
+            _ = copy.Focus();
+            hovered.Host.Settle();
+            Assert.True(
+                ReferenceEquals(copy, Keyboard.FocusedElement),
+                $"premise: the keys are on {Describe(Keyboard.FocusedElement)}, not on the field's menu");
+
+            Assert.True(hovered.Editor.FocusInputOwner(), "premise: the keys did not leave the menu for the editor");
+            hovered.Host.Settle();
+            Assert.True(
+                KeysFirstRecorder.TheKeysAreIn(hovered.Editor),
+                $"premise: the keys are on {Describe(Keyboard.FocusedElement)}, not in the editor");
+            int ticks = hovered.Interactions.CitationCloseTicksForTests;
+
+            hovered.LeaveWithThePointer();
+            Assert.True(
+                PumpedDispatcher.PumpUntil(() => !hovered.Interactions.IsPopoverOpen, TimeSpan.FromSeconds(10)),
+                "the hover timer stood down after the keys left the popover from its field's menu");
+            Assert.True(hovered.Interactions.CitationCloseTicksForTests > ticks, "something other than the hover timer closed it");
+        }
+        finally
+        {
+            menu.IsOpen = false;
+        }
+    });
+
     // ---- The loading swap (Design 9, Call 8) --------------------------------------
 
     /// <summary>The keys on the loading body when the preview resolves: the body
