@@ -252,7 +252,8 @@ internal sealed class CanvasPublication
         CanvasLoaded? loaded,
         CanvasOperationId? committedUnpresented,
         ImmutableDictionary<string, long>? markEpochs = null,
-        long markClock = 0)
+        long markClock = 0,
+        long selectedIntentRevision = 0)
     {
         Retired = retired;
         LoadState = loadState;
@@ -267,6 +268,7 @@ internal sealed class CanvasPublication
         CommittedUnpresented = committedUnpresented;
         MarkEpochs = markEpochs ?? ImmutableDictionary<string, long>.Empty;
         MarkClock = markClock;
+        SelectedIntentRevision = selectedIntentRevision;
     }
 
     /// <summary>The first publication for a document: nothing loaded,
@@ -302,6 +304,14 @@ internal sealed class CanvasPublication
     /// resolution against a population arrives with the population, in
     /// task T2.</summary>
     internal string? SelectedIntent { get; }
+
+    /// <summary>Plan 47 CB-37 (the lead's ruling on Codex round 2): how many
+    /// times the selected intent has been written, moved only by
+    /// <see cref="WithSelectedIntent"/>. A mutation's refresh compares it with
+    /// the revision at its gesture, so a reader who chose again since, a
+    /// return to the gesture's own selection included, is told apart from
+    /// one who did not, which comparing the intent's value cannot do.</summary>
+    internal long SelectedIntentRevision { get; }
 
     internal ImmutableHashSet<string> MarkedIntent { get; }
 
@@ -360,7 +370,7 @@ internal sealed class CanvasPublication
         Copy(activeSurface: surface);
 
     internal CanvasPublication WithSelectedIntent(string? nodeId) =>
-        Copy(selectedIntent: nodeId, selectedIntentSet: true);
+        Copy(selectedIntent: nodeId, selectedIntentSet: true, selectedIntentRevision: SelectedIntentRevision + 1);
 
     internal CanvasPublication WithMarkedIntent(IEnumerable<string>? nodeIds) =>
         WithMarkedIntent(CanvasModelCopy.Ids(nodeIds));
@@ -489,7 +499,8 @@ internal sealed class CanvasPublication
         CanvasOperationId? committedUnpresented = null,
         bool committedUnpresentedSet = false,
         ImmutableDictionary<string, long>? markEpochs = null,
-        long? markClock = null) => new(
+        long? markClock = null,
+        long? selectedIntentRevision = null) => new(
             retired ?? Retired,
             loadState ?? LoadState,
             loadMessageSet ? loadMessage : LoadMessage,
@@ -502,5 +513,6 @@ internal sealed class CanvasPublication
             loadedSet ? loaded : Loaded,
             committedUnpresentedSet ? committedUnpresented : CommittedUnpresented,
             markEpochs ?? MarkEpochs,
-            markClock ?? MarkClock);
+            markClock ?? MarkClock,
+            selectedIntentRevision ?? SelectedIntentRevision);
 }
