@@ -765,6 +765,11 @@ public sealed class ModalPopoverTests
             ReleaseTreeWork();
             try
             {
+                // The folder loads and refreshes the gate held run now, and end before
+                // the sidebar's session work and the shell's session go (TestWaitCensus
+                // rule 3b).
+                PumpedDispatcher.PumpUntilDrained(Sidebar.ChildExpansionCompletion);
+                PumpedDispatcher.PumpUntilDrained(Sidebar.TreeRefreshCompletion);
                 _attached.Dispose();
             }
             finally
