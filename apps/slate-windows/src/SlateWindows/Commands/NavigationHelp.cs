@@ -24,7 +24,7 @@ internal static class NavigationHelp
         + $"Next diagram: {Spoken("windows.reading.nextD")}. "
         + $"Enter speaks either one, {Spoken("windows.reading.mathSource")} its source, "
         + $"and {Spoken("windows.reading.mathBraille")} a formula's braille. "
-        + $"Next callout: {Spoken("windows.reading.nextQ")}. Enter or Space folds one. "
+        + $"Next callout: {Spoken("windows.reading.nextO")}. Enter or Space folds one. "
         + "Tab moves through links and embedded controls. Enter activates.";
 
     /// <summary>WB-22 (#1112): the find bar's query — its own keys and the

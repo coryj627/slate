@@ -18,7 +18,7 @@ namespace SlateWindows.Tests;
 
 /// <summary>
 /// Plan 47 CB-26 (#1775, CD17): a callout is an element with its type and
-/// title, a reader moves to it with Ctrl+Alt+Q and folds one marked + or -
+/// title, a reader moves to it with Ctrl+Alt+O and folds one marked + or -
 /// with Enter or Space, the arrow's click, or its element's Expand,
 /// Collapse and Invoke, and hears "Collapsed." or "Expanded.". Fold state
 /// lives on the open tab.
@@ -1018,6 +1018,24 @@ public sealed class ReadingCalloutTests
 
     private static ReadingCalloutPeer[] CalloutPeers(ReadingSurface surface) =>
         UIElementAutomationPeer.CreatePeerForElement(surface).GetChildren().OfType<ReadingCalloutPeer>().ToArray();
+
+    /// <summary>The owner's answer of 2026-11-29 ("Replace Q with O"): the
+    /// reading view's callout chords are Ctrl+Alt+O and Ctrl+Alt+Shift+O, and
+    /// Ctrl+Alt+Q (taken as a global hotkey on the owner's machine) is no
+    /// chord of the view.</summary>
+    [Fact]
+    public void TheCalloutChordIsCtrlAltO()
+    {
+        RunSta(() =>
+        {
+            using var harness = Open("cb26-chord-o");
+            var navigator = new ReadingNavigator(harness.Surface, _ => { });
+            Assert.True(navigator.HandlesChord(Key.O, ModifierKeys.Control | ModifierKeys.Alt));
+            Assert.True(navigator.HandlesChord(Key.O, ModifierKeys.Control | ModifierKeys.Alt | ModifierKeys.Shift));
+            Assert.False(navigator.HandlesChord(Key.Q, ModifierKeys.Control | ModifierKeys.Alt));
+            Assert.False(navigator.HandlesChord(Key.Q, ModifierKeys.Control | ModifierKeys.Alt | ModifierKeys.Shift));
+        });
+    }
 
     [Fact]
     public void TheCalloutChordLandsTitleFirst()
