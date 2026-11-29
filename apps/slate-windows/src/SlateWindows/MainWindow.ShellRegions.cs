@@ -305,16 +305,13 @@ public partial class MainWindow : IShellRegionHost
     /// host appearing, going or changing its session (a reload replaces a tab's
     /// session under the keys with no change of the old one's open state). The
     /// host's event is static, so the window hears it from when it has a source
-    /// until it closes, and both subscriptions are removed as it closes.</summary>
+    /// until it closes. The slot needs no unsubscription: Window_Closed, wired
+    /// before this, disposes it, and a disposed slot hears no transition.</summary>
     private void ObserveEditorPopoverModality()
     {
         _editorLandings.KeysMoved += RecomputeModalPresentation;
         SourceInitialized += (_, _) => EditorInteractionPopoverHost.PresenceChanged += EditorPopoverPresence_Changed;
-        Closed += (_, _) =>
-        {
-            EditorInteractionPopoverHost.PresenceChanged -= EditorPopoverPresence_Changed;
-            _editorLandings.KeysMoved -= RecomputeModalPresentation;
-        };
+        Closed += (_, _) => EditorInteractionPopoverHost.PresenceChanged -= EditorPopoverPresence_Changed;
     }
 
     /// <summary>A host raises its presence on its own thread: one on another
@@ -322,6 +319,10 @@ public partial class MainWindow : IShellRegionHost
     /// nothing.</summary>
     private void EditorPopoverPresence_Changed(object? sender, EventArgs eventArgs)
     {
+        // The guard stays for the one stretch the unsubscription above leaves
+        // open: Window_Closed is wired before it and tears the workspace and the
+        // slot down first, so a presence a host raises during that teardown
+        // reaches a window already closed, which presents nothing.
         if (_windowClosed || !Dispatcher.CheckAccess())
         {
             return;
@@ -351,8 +352,9 @@ public partial class MainWindow : IShellRegionHost
     /// keys are in is the modal surface. Only the menu follows it (its trigger in
     /// <c>MainWindow.xaml</c>); the menu and F10 and Alt with it are off while the
     /// reader is in the popover, as under every sheet. While a surface over the
-    /// popover closes, the menu can read on for a render or two before the keys come
-    /// back (recorded, ModalPopoverTests).</summary>
+    /// popover closes, the menu can read on until the keys come back: the palette's
+    /// restore runs before an Input item queued at the edge where it turns on
+    /// (ModalPopoverTests).</summary>
     public bool IsEditorPopoverModal
     {
         get => (bool)GetValue(IsEditorPopoverModalProperty);
