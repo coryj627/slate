@@ -201,6 +201,37 @@ public sealed class ReadingRescanReloadTests
         });
     }
 
+    /// <summary>Codex round 3: a caret after a landed diagram inside a callout
+    /// stays on its line and character across a rescan reload, whose new
+    /// model builds the diagram pending (its long source shown) and then
+    /// lands it; an offset across the whole callout section landed inside
+    /// that source. Also past block 250.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ACaretAfterALandedDiagramInACalloutSurvivesARescanReload(bool far)
+    {
+        RunSta(() =>
+        {
+            string padding = string.Concat(Enumerable.Range(0, 40).Select(index => $"> %% padding comment {index}\n"));
+            string note = (far ? string.Concat(Enumerable.Range(0, 300).Select(index => $"Filler paragraph {index}.\n\n")) : string.Empty)
+                + "> [!note]+ Box\n> ```mermaid\n> flowchart LR\n" + padding + "> A --> B\n> ```\n>\n> Target paragraph here.\n\nAfter.\n";
+            using var harness = ReadingDiagramTests.StageHarness.Open(far ? "cb26-reload-callout-diagram-far" : "cb26-reload-callout-diagram", note, hosted: true);
+            ReadingSurface surface = harness.Surface;
+            harness.Land();
+            surface.CaretPosition = PositionAt(surface.Document, "paragraph here");
+            Paragraph line = surface.CaretPosition.Paragraph!;
+            int offset = line.ContentStart.GetOffsetToPosition(surface.CaretPosition);
+
+            Reload(harness);
+            harness.Land();
+
+            Paragraph? now = surface.CaretPosition.Paragraph;
+            Assert.True(now is not null && TextOf(now) == "Target paragraph here.", $"the caret is on \"{(now is null ? "-" : TextOf(now))}\"");
+            Assert.Equal(offset, now!.ContentStart.GetOffsetToPosition(surface.CaretPosition));
+        });
+    }
+
     /// <summary>Whether the caret is inside one of the Text pattern's visible
     /// ranges (CB-21's), the view a reader's review and Narrator's scan read.</summary>
     private static bool InView(ReadingSurface surface)

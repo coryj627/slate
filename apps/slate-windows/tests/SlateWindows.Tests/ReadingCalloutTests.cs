@@ -1668,6 +1668,34 @@ public sealed class ReadingCalloutTests
         });
     }
 
+    /// <summary>Codex round 3: a caret in a callout's later paragraph stays
+    /// on its line and character across a republish after an earlier
+    /// paragraph of the same callout grew (an edit elsewhere); a callout is
+    /// one top-level section, so an offset across the whole section moved
+    /// into the earlier paragraph. Also past block 250.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ACaretInACalloutsLaterParagraphSurvivesAnEarlierParagraphGrowing(bool far)
+    {
+        RunSta(() =>
+        {
+            string note = (far ? Filler(300, "Filler") : string.Empty) + "> [!note]+ Box\n> First.\n>\n> Target paragraph here.\n\nAfter.\n";
+            using var harness = Open(far ? "cb26-grew-far" : "cb26-grew", note);
+            ReadingSurface surface = harness.Surface;
+            Paragraph target = Paragraphs(surface.Document.Blocks).Single(paragraph => TextOf(paragraph) == "Target paragraph here.");
+            surface.CaretPosition = PositionIn(target, "paragraph here");
+            string text = harness.Tab.Text;
+            int at = text.IndexOf("First.", StringComparison.Ordinal);
+            harness.Tab.EditorDocument!.Replace(at, "First.".Length, "First, " + new string('x', 200) + ".");
+            harness.Model.Refresh();
+            PumpedDispatcher.Drain();
+            Assert.Contains(new string('x', 200), DocumentText(surface), StringComparison.Ordinal);
+            Assert.Equal("Target paragraph here.", TextOf(surface.CaretPosition.Paragraph!));
+            Assert.StartsWith("paragraph here", surface.CaretPosition.GetTextInRun(LogicalDirection.Forward), StringComparison.Ordinal);
+        });
+    }
+
     private static string RtfText(string rtf)
     {
         var recipient = new FlowDocument();
