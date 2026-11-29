@@ -453,7 +453,15 @@ final class ReadingInlineDifferentialCensus: XCTestCase {
 
             let old = legacyProjection(
                 block: block, citations: citations, recordSets: recordSets)
-            let new = shippedProjection(inline)
+            // Plan 47 CB-26: a callout's title line has no legacy twin (the
+            // retired view read the marker as quote text), so neither side
+            // maps it.
+            let new: Projection?
+            if case .callout = block.kind {
+                new = nil
+            } else {
+                new = shippedProjection(inline)
+            }
 
             // One side inline-mapped the block and the other did not —
             // always a finding: it means they disagree about whether this

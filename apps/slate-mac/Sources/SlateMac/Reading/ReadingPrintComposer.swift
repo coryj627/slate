@@ -152,6 +152,14 @@ enum ReadingPrintComposer {
                 color: PrintPalette.secondaryText,
                 paragraphStyle: indentedParagraphStyle(level: Int(max(depth, 1))))
 
+        case .callout(_, _, _, _, let depth, _, _):
+            // Plan 47 CB-26 (#1775): a callout's title line prints as a quote
+            // line holding its title (core's segment, the marker gone).
+            return styledInline(
+                inline, baseFont: bodyFont(),
+                color: PrintPalette.secondaryText,
+                paragraphStyle: indentedParagraphStyle(level: Int(max(depth, 1))))
+
         case .codeFence(let language, let interior):
             _ = language  // language label is not printed; the interior is
             // The authoritative code interior from the Rust parser (#869) —
