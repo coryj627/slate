@@ -16,24 +16,37 @@ namespace SlateWindows;
 /// are the view model's (<see cref="WorkspaceViewModel.ShellRegionHost"/>).</summary>
 public partial class MainWindow : IShellRegionHost
 {
-    bool IShellRegionHost.ModalSurfaceOpen =>
-        RingIsModal(CurrentModalSurfaceState, Keyboard.FocusedElement as DependencyObject);
+    bool IShellRegionHost.ModalSurfaceOpen => RingIsModal(CurrentModalSurfaceState);
 
     /// <summary>Whether an F6 press is a no-op (W7-6 §4): a shell modal
-    /// surface is open, or keyboard focus is inside an open editor
-    /// popover.</summary>
+    /// surface is open, the editor popover the keys are in included.</summary>
     /// <remarks>WB-5 (#1281): the editor's Ctrl+E popover is a dialog over
     /// the note, so a press from inside it is a no-op like one over a shell
-    /// sheet. Only focus inside it counts, not the popover merely being
-    /// open: a hovered citation's popover never takes focus, and focus can
-    /// leave an open Ctrl+E popover (a mouse click, Ctrl+Alt+F, the reading
-    /// toggle) — F6 from there keeps working. It is not a
-    /// <see cref="ModalSurface"/>: it paints inside the content pane, and
-    /// the admission tables, the menu, the rescan deferral and the watcher's
-    /// sentence keep their answers while it is open — only the ring asks
-    /// about it (#1665).</remarks>
-    private static bool RingIsModal(ModalSurfaceState state, DependencyObject? focused) =>
-        ModalSurfaces.TopmostOpen(state) is not null || FocusIsInAnOpenEditorPopover(focused);
+    /// sheet. Only the keys inside it count, not the popover merely being
+    /// open: a hovered citation's popover never takes focus, and the keys can
+    /// leave an open Ctrl+E popover (a pointer press, Ctrl+Alt+Left, the
+    /// reading toggle), and F6 from there keeps working. Plan 47 CB-38b
+    /// (#1665, the owner's CD27: rule A) made it a <see cref="ModalSurface"/>
+    /// on that same rule, so the ring's answer is the state's.</remarks>
+    private static bool RingIsModal(ModalSurfaceState state) =>
+        ModalSurfaces.TopmostOpen(state) is not null;
+
+    /// <summary>Plan 47 CB-38b (#1665, the owner's CD27: rule A): whether the
+    /// keys are inside an open editor popover. With the keys on nothing or on
+    /// the window itself (the window away, a box over it, WPF's restore not run
+    /// yet at Activated), the window's own memory of where they were decides,
+    /// as CB-39's late seat reads it: the reader is still in the popover, so a
+    /// return is not a rescan.</summary>
+    private bool KeysAreInAnOpenEditorPopover()
+    {
+        IInputElement? keys = Keyboard.FocusedElement;
+        if (keys is null || ReferenceEquals(keys, this))
+        {
+            keys = FocusManager.GetFocusedElement(this);
+        }
+
+        return FocusIsInAnOpenEditorPopover(keys as DependencyObject);
+    }
 
     /// <remarks>A context menu opened on a field in the popover (a TextBox's
     /// Shift+F10 menu) lives in a popup of its own, whose tree ends at the
@@ -255,27 +268,76 @@ public partial class MainWindow : IShellRegionHost
     /// its commit raised to the landing that route queued, and a route landing
     /// is never created while a modal is open (<see cref="LandEditorForRoute"/>).
     /// Every view model whose flag feeds <see cref="OpenModalSurface"/> reports
-    /// its changes here.</summary>
+    /// its changes here. Plan 47 CB-38b: the edge is a sheet's or an overlay's.
+    /// The editor popover counts only while the keys are in it, so it never
+    /// opens over a landing that waits for them, and the keys coming back into it
+    /// are the reader's own move, which the departure observer already reads.</summary>
     private void ModalSource_PropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs eventArgs)
     {
-        bool open = OpenModalSurface is not null;
+        bool open = IsASheetOrAnOverlay(OpenModalSurface);
         bool opened = open && !_modalSurfaceWasOpen;
-        bool changed = open != _modalSurfaceWasOpen;
         _modalSurfaceWasOpen = open;
         if (opened)
         {
             _editorLandings.ModalOpened();
         }
 
-        if (changed)
-        {
-            IsModalSurfaceOpen = open;
-            Canvas.CanvasSurfaceView.RaiseShellOverlayChanged();
-        }
+        RecomputeModalPresentation();
 
         // #1666, plan 47 CB-17b (red team F3): a surface that opened beneath another
         // takes the keys once it is the topmost.
         LandAnOpeningThatWaited();
+    }
+
+    /// <summary>Plan 47 CB-38b (#1665, the owner's CD27: rule A): the presentation
+    /// half of <see cref="ModalSource_PropertyChanged"/>, which also runs when the
+    /// keys move (the editor landing slot's <see cref="EditorLandingSlot.KeysMoved"/>)
+    /// and when an editor popover appears or goes. The popover's place in the state
+    /// follows both, and neither raises a property change. Nothing is withdrawn,
+    /// landed or opened here.</summary>
+    private void RecomputeModalPresentation()
+    {
+        ModalSurface? topmost = OpenModalSurface;
+        IsModalSurfaceOpen = IsASheetOrAnOverlay(topmost);
+        IsEditorPopoverModal = topmost == ModalSurface.EditorPopover;
+
+        // The canvas's overlay probe reads any surface, the popover included (W6-1
+        // contract C8): a graph or canvas tooltip in another group hides under it.
+        bool anything = topmost is not null;
+        if (anything != _anythingModalWasOpen)
+        {
+            _anythingModalWasOpen = anything;
+            Canvas.CanvasSurfaceView.RaiseShellOverlayChanged();
+        }
+    }
+
+    /// <summary>A sheet or an overlay: any surface but the editor popover, which
+    /// paints beneath them all.</summary>
+    private static bool IsASheetOrAnOverlay(ModalSurface? topmost) =>
+        topmost is { } surface && surface != ModalSurface.EditorPopover;
+
+    /// <summary>Plan 47 CB-38b: wires the presentation's sources that are no view
+    /// model: every keyboard focus change on this window's thread, through the
+    /// editor landing slot that already observes them; and every editor popover
+    /// host appearing, going or changing its session (a reload replaces a tab's
+    /// session under the keys with no change of the old one's open state). The
+    /// host's event is static, so the window hears it from when it has a source
+    /// until it closes.</summary>
+    private void ObserveEditorPopoverModality()
+    {
+        _editorLandings.KeysMoved += RecomputeModalPresentation;
+        SourceInitialized += (_, _) => EditorInteractionPopoverHost.PresenceChanged += EditorPopoverPresence_Changed;
+        Closed += (_, _) => EditorInteractionPopoverHost.PresenceChanged -= EditorPopoverPresence_Changed;
+    }
+
+    /// <summary>A host raises its presence on its own thread: one on another
+    /// thread is another thread's window's.</summary>
+    private void EditorPopoverPresence_Changed(object? sender, EventArgs eventArgs)
+    {
+        if (Dispatcher.CheckAccess())
+        {
+            RecomputeModalPresentation();
+        }
     }
 
     public static readonly DependencyProperty IsModalSurfaceOpenProperty = DependencyProperty.Register(
@@ -283,16 +345,37 @@ public partial class MainWindow : IShellRegionHost
 
     /// <summary>DS-6: what the scrim over the menu and status rows follows. The sheets'
     /// own layers are in the Grid between those rows, and a flat 30% black blends across
-    /// the three, so it reads as one scrim.</summary>
+    /// the three, so it reads as one scrim. Plan 47 CB-38b: a sheet or an overlay only,
+    /// never the editor popover, so a reader moving into or out of the popover flashes
+    /// no scrim and turns no title bar or status bar button off.</summary>
     public bool IsModalSurfaceOpen
     {
         get => (bool)GetValue(IsModalSurfaceOpenProperty);
         private set => SetValue(IsModalSurfaceOpenProperty, value);
     }
 
-    /// <summary>Whether a modal surface was open at the last report (the
+    public static readonly DependencyProperty IsEditorPopoverModalProperty = DependencyProperty.Register(
+        nameof(IsEditorPopoverModal), typeof(bool), typeof(MainWindow), new PropertyMetadata(false));
+
+    /// <summary>Plan 47 CB-38b (the lead's call 3): whether the editor popover the
+    /// keys are in is the modal surface. Only the menu follows it (its trigger in
+    /// <c>MainWindow.xaml</c>); the menu and F10 and Alt with it are off while the
+    /// reader is in the popover, as under every sheet. While a surface over the
+    /// popover closes, the menu can read on for a render or two before the keys come
+    /// back (recorded, ModalPopoverTests).</summary>
+    public bool IsEditorPopoverModal
+    {
+        get => (bool)GetValue(IsEditorPopoverModalProperty);
+        private set => SetValue(IsEditorPopoverModalProperty, value);
+    }
+
+    /// <summary>Whether a sheet or an overlay was open at the last report (the
     /// modal hook's edge).</summary>
     private bool _modalSurfaceWasOpen;
+
+    /// <summary>Plan 47 CB-38b: whether any surface, the editor popover included, was
+    /// open at the last recompute (the canvas overlay probe's edge).</summary>
+    private bool _anythingModalWasOpen;
 
     /// <summary>#1275's monitor reporting a modal loop over the shell — a
     /// message box the shell owns (the History alert, the Bases questions, the

@@ -29,10 +29,12 @@ public sealed partial class SheetOpeningTests
     private const string Note = "a.md";
     private const string Board = "board.canvas";
 
-    /// <summary>The three surfaces that are not sheets. Each takes the keys in the turn it
-    /// opens already (#1867); CommandPaletteTests holds them.</summary>
+    /// <summary>The four surfaces that are not sheets. The three overlays each take the keys
+    /// in the turn they open already (#1867); CommandPaletteTests holds them. The editor
+    /// popover (plan 47 CB-38b) is a surface only while the keys are in it, so it never
+    /// opens without them; ModalPopoverTests holds it.</summary>
     private static readonly ModalSurface[] Overlays =
-        [ModalSurface.QuickOpen, ModalSurface.SearchOverlay, ModalSurface.CommandPalette];
+        [ModalSurface.EditorPopover, ModalSurface.QuickOpen, ModalSurface.SearchOverlay, ModalSurface.CommandPalette];
 
     /// <summary>The menu, with the keys on its bar and on an item of its open Slate menu, as
     /// each sheet opens over it: the menu goes off only once the keys have left it. The menu
@@ -406,15 +408,15 @@ public sealed partial class SheetOpeningTests
             $"with the picker filled the keys are on {Describe(Keyboard.FocusedElement)}, not on a row of its list");
     });
 
-    /// <summary>Every member of <see cref="ModalSurface"/> is one of the three overlays or
-    /// has an opener, and every sheet has its rows in the theories above. The opener map has
-    /// no wildcard arm, so a fifteenth sheet without an opener is a build warning (CS8509)
-    /// and fails here; one with an opener and no rows fails here too.</summary>
+    /// <summary>Every member of <see cref="ModalSurface"/> is one of the four surfaces that
+    /// are not sheets or has an opener, and every sheet has its rows in the theories above.
+    /// The opener map has no wildcard arm, so a fifteenth sheet without an opener is a build
+    /// warning (CS8509) and fails here; one with an opener and no rows fails here too.</summary>
     [Fact]
     public void EverySheetHasAnOpenerAndItsRows()
     {
         ModalSurface[] members = Enum.GetValues<ModalSurface>();
-        Assert.Equal(17, members.Length);
+        Assert.Equal(18, members.Length);
         Assert.All(Overlays, overlay => Assert.Throws<ArgumentOutOfRangeException>(() => Opener(overlay)));
         Sheet[] sheets = Sheets();
         Assert.Equal(14, sheets.Length);
@@ -474,6 +476,8 @@ public sealed partial class SheetOpeningTests
 #pragma warning disable CS8524 // An unnamed value cast to the enum has no opener, and none would be right for it.
     private static Sheet Opener(ModalSurface surface) => surface switch
     {
+        ModalSurface.EditorPopover =>
+            throw new ArgumentOutOfRangeException(nameof(surface), surface, "not a sheet: the editor popover is a surface only while the keys are in it"),
         ModalSurface.QuickOpen or ModalSurface.SearchOverlay or ModalSurface.CommandPalette =>
             throw new ArgumentOutOfRangeException(nameof(surface), surface, "not a sheet: an overlay takes the keys in the turn it opens"),
         ModalSurface.AddProperty => new Sheet(

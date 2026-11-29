@@ -44,6 +44,9 @@ public partial class MainWindow
         palette.SealReleased += ExternalActivationHold_Ended;
         _sealReleaseSource = palette;
         _paletteResults = new CommandPaletteResultsPresenter(CommandPaletteResultsList, palette);
+        // Plan 47 CB-38b: the modal presentation's two sources that are no view model,
+        // wired with its first one (the editor landing slot exists by now).
+        ObserveEditorPopoverModality();
     }
 
     /// <summary>An overlay's landing: its field takes the keys with what it holds selected,
@@ -110,6 +113,12 @@ public partial class MainWindow
     /// next to the property it reads, so a wrong-property error is
     /// visible here rather than hidden in a switch. The ranking and the
     /// enum mapping are both pure and gated in <c>ModalSurfaceTests</c>.
+    /// Plan 47 CB-38b (#1665, the owner's CD27: rule A): the editor
+    /// popover's field is the one no view model holds. It reads where the
+    /// keys are (<see cref="KeysAreInAnOpenEditorPopover"/>), so this
+    /// changes as they move with no view model's notice: the window
+    /// recomputes its presentation then
+    /// (<see cref="ObserveEditorPopoverModality"/>).
     /// </remarks>
     private ModalSurfaceState CurrentModalSurfaceState
     {
@@ -133,7 +142,8 @@ public partial class MainWindow
                 CanvasCardEditor: workspace?.CanvasCardEditorSheet is not null,
                 CanvasCardPicker: workspace?.CanvasCardPickerSheet is not null,
                 CanvasPrompt: workspace?.CanvasPromptSheet is not null,
-                Settings: _viewModel.SettingsSheet is not null);
+                Settings: _viewModel.SettingsSheet is not null,
+                EditorPopover: KeysAreInAnOpenEditorPopover());
         }
     }
 
