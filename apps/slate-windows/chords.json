@@ -3771,6 +3771,32 @@
       "reason": "PR-3: structural navigation delivered by Reading/ReadingNavigator.cs while the reading surface has focus. No mac twin (mac uses VoiceOver rotor navigation); no command object."
     },
     {
+      "id": "windows.reading.nextQ",
+      "label": "Reading: next callout",
+      "section": "View",
+      "hint": null,
+      "macChord": null,
+      "mac": null,
+      "windows": "Ctrl+Alt+Q",
+      "windowsSpoken": "Control Alt Q",
+      "scope": "Reading",
+      "registered": false,
+      "reason": "PR-3: structural navigation delivered by Reading/ReadingNavigator.cs while the reading surface has focus. No mac twin (mac uses VoiceOver rotor navigation); no command object."
+    },
+    {
+      "id": "windows.reading.previousQ",
+      "label": "Reading: previous callout",
+      "section": "View",
+      "hint": null,
+      "macChord": null,
+      "mac": null,
+      "windows": "Ctrl+Alt+Shift+Q",
+      "windowsSpoken": "Control Alt Shift Q",
+      "scope": "Reading",
+      "registered": false,
+      "reason": "PR-3: structural navigation delivered by Reading/ReadingNavigator.cs while the reading surface has focus. No mac twin (mac uses VoiceOver rotor navigation); no command object."
+    },
+    {
       "id": "windows.reading.nextHeadingLevel1",
       "label": "Reading: next level-1 heading",
       "section": "View",

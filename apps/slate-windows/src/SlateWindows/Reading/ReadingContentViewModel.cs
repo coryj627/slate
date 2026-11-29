@@ -449,6 +449,54 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
         _ = _tab.ToggleTask(task, _announce);
     }
 
+    /// <summary>Plan 47 CB-26 (#1775): the published blocks and artifacts the
+    /// last publication built from, which a fold rebuilds from.</summary>
+    private PublishedProjection? _published;
+
+    private sealed record PublishedProjection(
+        List<(ReadingBlock, ReadingBlockInlines)> Model,
+        MemoKey Key,
+        CodeBlock[] CodeBlocks,
+        MathBlock[] MathBlocks,
+        ReadingEmbedArtifact[] Embeds,
+        OutgoingLink[] Records);
+
+    /// <summary>Plan 47 CB-26 (R10): whether a callout is folded now, from the
+    /// tab's store, the one source of truth; the authored marker when the
+    /// reader has made no choice.</summary>
+    internal bool CalloutFolded(ReadingCallout callout) =>
+        callout.Foldable && (_tab.CalloutFoldChoice(callout.Key) ?? callout.AuthoredFolded);
+
+    /// <summary>Plan 47 CB-26 (Design 4 and 5): folds or unfolds a callout.
+    /// The store is read and written at once, so two presses before the
+    /// rebuild lands fold and unfold; core's sentence is posted once; the
+    /// document is rebuilt from the published blocks through the republish
+    /// path.</summary>
+    internal void ToggleCallout(ReadingCallout callout)
+    {
+        if (!callout.Foldable)
+        {
+            return;
+        }
+        bool folded = !CalloutFolded(callout);
+        _tab.SetCalloutFold(callout.Key, folded);
+        _announce(new A11yEvent.ReadingCalloutToggled(folded));
+        RebuildForCallouts();
+    }
+
+    /// <summary>Plan 47 CB-26 (R10): rebuilds the projection from the
+    /// published blocks with the store's current folds. A refresh in flight
+    /// builds with them itself, so it is left to land.</summary>
+    internal void RebuildForCallouts()
+    {
+        if (_disposed || _published is not { } published || Document is null || LiveRefreshGeneration != -1)
+        {
+            return;
+        }
+        int generation = ++_generation;
+        BuildProjection(generation, published);
+    }
+
     private Func<string, bool>? _openExternalForTests;
 
     internal void SetExternalOpenerForTests(Func<string, bool> opener)
@@ -1688,6 +1736,24 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
             model.Add((fetched.Blocks[i], fetched.Inlines[i]));
         }
 
+        _publishedRecords = fetched.Records;
+        _publishedTasks = fetched.Tasks;
+        CollectEmbedDependencies(fetched.Embeds);
+        // Plan 47 CB-26 (R10): a callout's fold rebuilds from these published
+        // blocks, not by fetching them again.
+        _published = new PublishedProjection(
+            model, key, fetched.CodeBlocks, fetched.MathBlocks, fetched.Embeds, fetched.Records);
+        BuildProjection(generation, _published);
+    }
+
+    /// <summary>Builds and publishes one projection of the published blocks:
+    /// the first chunk now, the rest streamed (the fetch's publish, and plan
+    /// 47 CB-26's fold rebuild).</summary>
+    private void BuildProjection(int generation, PublishedProjection published)
+    {
+        List<(ReadingBlock, ReadingBlockInlines)> model = published.Model;
+        MemoKey key = published.Key;
+
         // §W3-1 item 9: the ceiling is ABSOLUTE — an all-list note must
         // not bypass it (adversarial input would otherwise render in
         // one synchronous pass). Chunk boundaries may fall anywhere:
@@ -1699,31 +1765,29 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
         var context = new ReadingListBuildContext
         {
             CodePreambleVerbosity = _codePreambleVerbosity?.Invoke() ?? CodePreambleVerbosity.PreambleOnly,
+            CalloutFoldChoice = _tab.CalloutFoldChoice,
         };
         int firstEnd = Math.Min(BuildChunkBlocks, renderLimit);
         // Excluded from the memo on purpose: CodeBlock carries arrays
         // (reference equality would defeat every memo hit), and its
         // content derives from the SAVED file - saved-state changes
         // arrive through the session-generation drift retry.
-        CodeBlock[] codeBlocks = fetched.CodeBlocks;
-        MathBlock[] mathBlocks = fetched.MathBlocks;
+        CodeBlock[] codeBlocks = published.CodeBlocks;
+        MathBlock[] mathBlocks = published.MathBlocks;
         // WB-20: a fence the last stage landed builds complete; any other
         // is left pending for this projection's own diagram stage.
         DiagramBlock[] diagramBlocks = Array.Empty<DiagramBlock>();
         context.LandedDiagrams = _landedDiagrams;
         context.DiagramsPending = true;
-        ReadingEmbedArtifact[] embeds = fetched.Embeds;
+        ReadingEmbedArtifact[] embeds = published.Embeds;
         // One decoded-pixel budget for every image (Codex on #1634): what the
         // worker's SVG decodes took is spent before the build places a raster.
         context.RemainingEmbedDecodedPixels -= embeds.Sum(embed => embed.ImageDecode?.ReservedPixels ?? 0);
-        OutgoingLink[] records = fetched.Records;
+        OutgoingLink[] records = published.Records;
         ReadingDocumentModel built = ReadingDocumentBuilder.Build(
             model.GetRange(0, firstEnd), context, codeBlocks, mathBlocks, diagramBlocks,
             embeds, records);
 
-        _publishedRecords = fetched.Records;
-        _publishedTasks = fetched.Tasks;
-        CollectEmbedDependencies(fetched.Embeds);
         _projectionComplete = false;
         PublishedFailureNotice = false;
         // Only the DOCUMENT is published. The built model's landmarks

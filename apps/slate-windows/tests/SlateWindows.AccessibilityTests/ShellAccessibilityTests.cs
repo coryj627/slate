@@ -1831,6 +1831,8 @@ public sealed partial class ShellAccessibilityTests
                 + "$$x^2 + 1$$\n\n"
                 + "```rust\nfn f() {}\n```\n\n"
                 + "```mermaid\nflowchart LR\nA --> B\n```\n\n"
+                // Plan 47 CB-26 (L3): a callout that folds, for its element.
+                + "> [!faq]+ Range callout\n> Callout body.\n\n"
                 + "![[target]]\n");
 
         Process? process = null;
@@ -1964,6 +1966,10 @@ public sealed partial class ShellAccessibilityTests
                 ("embed-jump",
                     e => string.Equals(e.Properties.AutomationId.ValueOrDefault, "ReadingBlockEmbed", StringComparison.Ordinal),
                     false, "Jump to source"),
+                // Plan 47 CB-26 (L3): a foldable callout's title element.
+                ("callout",
+                    e => string.Equals(e.Properties.LocalizedControlType.ValueOrDefault, "callout", StringComparison.Ordinal),
+                    false, "Range callout"),
             };
 
             // One CONSISTENT snapshot holding every census kind -

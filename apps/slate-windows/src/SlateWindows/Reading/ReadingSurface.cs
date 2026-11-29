@@ -5,6 +5,7 @@ using System.Runtime.CompilerServices;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
 using System.Windows.Controls;
 using System.Windows.Documents;
 using WpfList = System.Windows.Documents.List;
@@ -355,6 +356,8 @@ internal sealed class ReadingSurface : RichTextBox
         // would be "preserved" into the incoming note by the next
         // merge, skipping its focus-on-content path.
         CaretPosition = Document.ContentStart;
+        _deferredCaretAnchor = null;
+        _calloutCaret = null;
         _landmarks = Array.Empty<ReadingLandmark>();
         _navigator?.SetLandmarks(_landmarks);
         _lastMerged = null;
@@ -400,7 +403,22 @@ internal sealed class ReadingSurface : RichTextBox
         }
         _landmarks = ReadingDocumentBuilder.CollectLandmarks(Document);
         _navigator?.SetLandmarks(_landmarks);
-        // A chunk can append items to a list opened in an earlier one.
+        // Plan 47 CB-26 (R1, F4): a caret anchored in this chunk is put back.
+        if (_deferredCaretAnchor is { } deferred && deferred.Block < Document.Blocks.Count)
+        {
+            _deferredCaretAnchor = null;
+            try
+            {
+                RestoreCaret(PositionAt(Document, deferred));
+                MoveCaretPastHiddenSpeech(CaretPosition);
+            }
+            catch (InvalidOperationException)
+            {
+            }
+        }
+        ApplyCalloutCaret();
+        // A chunk can append items to a list opened in an earlier one (and,
+        // plan 47 CB-26, body blocks to a callout opened in one).
         InvalidateStructuralPeers();
         RaiseContentChanged(ReadingContentChange.Appended);
     }
@@ -520,7 +538,8 @@ internal sealed class ReadingSurface : RichTextBox
         {
             foreach ((string key, DiagramOutcome outcome) in outcomes)
             {
-                Paragraph? paragraph = Document.Blocks.OfType<Paragraph>().FirstOrDefault(
+                // Plan 47 CB-26 (R2): a callout's section can hold a diagram.
+                Paragraph? paragraph = ParagraphsIn(Document.Blocks).FirstOrDefault(
                     candidate => string.Equals(
                         ReadingSemantics.PendingDiagramKeyOf(candidate), key, StringComparison.Ordinal));
                 // #1708 (CB-20; the owner's answer to Call 1, "Before the
@@ -650,6 +669,26 @@ internal sealed class ReadingSurface : RichTextBox
         RaiseContentChanged(ReadingContentChange.CompletedInPlace);
     }
 
+    /// <summary>The paragraphs of <paramref name="blocks"/> and of the
+    /// sections among them, in document order (plan 47 CB-26, R2).</summary>
+    private static IEnumerable<Paragraph> ParagraphsIn(IEnumerable<Block> blocks)
+    {
+        foreach (Block block in blocks)
+        {
+            if (block is Paragraph paragraph)
+            {
+                yield return paragraph;
+            }
+            else if (block is Section section)
+            {
+                foreach (Paragraph inner in ParagraphsIn(section.Blocks))
+                {
+                    yield return inner;
+                }
+            }
+        }
+    }
+
     private static DiagramAnchor RecordDiagramAnchor(
         TextPointer pointer, Paragraph paragraph, Run? source, InlineUIContainer container)
     {
@@ -753,12 +792,15 @@ internal sealed class ReadingSurface : RichTextBox
         (int Block, int Offset)? caretAnchor;
         try
         {
-            caretAnchor = CaretAnchorOf(Document, CaretPosition);
+            // Plan 47 CB-26 (R1, F4): an anchor still waiting for its chunk
+            // outranks the caret, which has not been put back yet.
+            caretAnchor = _deferredCaretAnchor ?? CaretAnchorOf(Document, CaretPosition);
         }
         catch (InvalidOperationException)
         {
             caretAnchor = null;
         }
+        _deferredCaretAnchor = null;
         // #1708 (the delta judge's N2): a reader on a hidden letter is put
         // back on it; any other reader the restore lands in hidden speech
         // (a speech that grew, a block that moved) is moved past the element.
@@ -788,19 +830,32 @@ internal sealed class ReadingSurface : RichTextBox
 
         if (caretAnchor is { } anchor && anchor != (0, 0))
         {
-            try
+            if (anchor.Block >= Document.Blocks.Count)
             {
-                RestoreCaret(PositionAt(Document, anchor));
-                if (!readerInSpeech)
+                // Plan 47 CB-26 (R1, F4): the anchored block is in a chunk not
+                // yet appended (a long note's first chunk is 250 blocks), so
+                // the anchor waits for it instead of resolving to this
+                // chunk's end, which lost the caret after a fold or a task
+                // toggle past block 250.
+                _deferredCaretAnchor = anchor;
+            }
+            else
+            {
+                try
                 {
-                    MoveCaretPastHiddenSpeech(CaretPosition);
+                    RestoreCaret(PositionAt(Document, anchor));
+                    if (!readerInSpeech)
+                    {
+                        MoveCaretPastHiddenSpeech(CaretPosition);
+                    }
+                }
+                catch (InvalidOperationException)
+                {
+                    CaretPosition = Document.ContentStart;
                 }
             }
-            catch (InvalidOperationException)
-            {
-                CaretPosition = Document.ContentStart;
-            }
         }
+        ApplyCalloutCaret();
 
         // No focus claim here (W7-7 PR 8, R-10). This merge used to focus
         // the surface whenever it was shown and focus sat elsewhere — the
@@ -1350,6 +1405,116 @@ internal sealed class ReadingSurface : RichTextBox
     /// </summary>
     internal bool TryActivateAtCaret() => TryActivateAtCaret(brailleRequested: false);
 
+    /// <summary>Plan 47 CB-26 (R1): a caret anchor waiting for the chunk that
+    /// holds its block.</summary>
+    private (int Block, int Offset)? _deferredCaretAnchor;
+
+    /// <summary>Plan 47 CB-26 (R12): where the caret goes once a fold's
+    /// rebuild shows the callout: its title's visible start, or, when the
+    /// caret was after the callout inside the same top-level block, the same
+    /// offset past the callout's end.</summary>
+    private (string Key, int? AfterOffset)? _calloutCaret;
+
+    /// <summary>Plan 47 CB-26: Enter, Ctrl+Enter or Space at the caret on a
+    /// foldable callout's title folds or unfolds it. False off one, so the
+    /// key does what it does on text.</summary>
+    internal bool TryToggleCalloutAtCaret()
+    {
+        if (_model is null
+            || CaretPosition?.Paragraph is not { } title
+            || ReadingSemantics.CalloutOf(title) is not { Foldable: true } callout)
+        {
+            return false;
+        }
+        ToggleCallout(callout, title);
+        return true;
+    }
+
+    /// <summary>Plan 47 CB-26: whether a callout is folded now, from the tab's
+    /// store (what its element reports).</summary>
+    internal bool CalloutFolded(ReadingCallout callout) => _model?.CalloutFolded(callout) ?? callout.Folded;
+
+    /// <summary>Plan 47 CB-26: every route that folds (the keys, the arrow's
+    /// click, the element's Expand, Collapse and Invoke) comes here. A caret
+    /// on the title, or in the body the fold removes, goes to the title's
+    /// visible start after the rebuild (R12); a caret after the callout in
+    /// the same top-level block keeps its distance past the callout.</summary>
+    internal void ToggleCallout(ReadingCallout callout, Paragraph title)
+    {
+        if (_model is not { } model || !callout.Foldable)
+        {
+            return;
+        }
+        _calloutCaret = (callout.Key, null);
+        // A title from an earlier build (an element a client still holds)
+        // is out of this document: the caret goes to the callout's title.
+        if (title.Parent is Section section
+            && TopLevelBlockOf(section) is { Parent: FlowDocument owner } top
+            && ReferenceEquals(owner, Document)
+            && CaretPosition is { } caret)
+        {
+            if (caret.CompareTo(section.ElementEnd) >= 0
+                && caret.CompareTo(top.ElementEnd) <= 0)
+            {
+                _calloutCaret = (callout.Key, section.ElementEnd.GetOffsetToPosition(caret));
+            }
+            else if (caret.CompareTo(section.ElementStart) < 0 || caret.CompareTo(section.ElementEnd) >= 0)
+            {
+                // Elsewhere: the merge's own anchor keeps it, since a fold
+                // changes no other top-level block.
+                _calloutCaret = null;
+            }
+        }
+        model.ToggleCallout(callout);
+    }
+
+    private Block? TopLevelBlockOf(Block block)
+    {
+        DependencyObject? at = block;
+        while (at is Block current)
+        {
+            if (current.Parent is FlowDocument)
+            {
+                return current;
+            }
+            at = current.Parent;
+        }
+        return null;
+    }
+
+    /// <summary>Plan 47 CB-26 (R12): puts the caret where the fold that
+    /// rebuilt the document asked, once its callout is shown; it waits for
+    /// the chunk that holds the callout.</summary>
+    private void ApplyCalloutCaret()
+    {
+        if (_calloutCaret is not { } plan)
+        {
+            return;
+        }
+        foreach (ReadingLandmark landmark in _landmarks)
+        {
+            if (landmark.Kind != ReadingLandmarkKind.Callout
+                || landmark.Position.Paragraph is not { } title
+                || ReadingSemantics.CalloutOf(title) is not { } callout
+                || !string.Equals(callout.Key, plan.Key, StringComparison.Ordinal))
+            {
+                continue;
+            }
+            _calloutCaret = null;
+            _deferredCaretAnchor = null;
+            try
+            {
+                CaretPosition = plan.AfterOffset is int offset && title.Parent is Section section
+                    ? section.ElementEnd.GetPositionAtOffset(offset) ?? section.ElementEnd
+                    : landmark.Position;
+            }
+            catch (InvalidOperationException)
+            {
+            }
+            return;
+        }
+    }
+
     /// <summary>The end of the authored marker run that opens the caret's
     /// paragraph when the caret is at or inside it; otherwise the caret.</summary>
     private static TextPointer PastListMarker(TextPointer caret) =>
@@ -1388,6 +1553,13 @@ internal sealed class ReadingSurface : RichTextBox
                 model.Activate(kind);
                 return true;
             }
+        }
+        // Plan 47 CB-26 (the owner's answer 3): Enter (and Ctrl+Enter, R21)
+        // on a foldable callout's title folds or unfolds it, after the link
+        // arm, so Enter on a link in the title opens the link.
+        if (TryToggleCalloutAtCaret())
+        {
+            return true;
         }
         // No link at the caret: a task checkbox on the caret's LINE is
         // the other activatable thing. The caret can never rest inside
@@ -2420,6 +2592,11 @@ internal sealed class ReadingSurfacePeer : RichTextBoxAutomationPeer
     {
         switch (block)
         {
+            // Plan 47 CB-26 (Design 4): a foldable callout's title.
+            case Paragraph title when ReadingSemantics.CalloutOf(title) is { Foldable: true } callout:
+                children.Add(new ReadingCalloutPeer(title, callout));
+                break;
+
             case Paragraph paragraph
                 when ReadingSemantics.HeadingLevelOf(paragraph) is byte level and > 0:
                 children.Add(new ReadingHeadingPeer(paragraph, level));
@@ -2463,6 +2640,85 @@ internal sealed class ReadingStructureGeneration
     internal int Value { get; private set; }
 
     internal void Bump() => Value++;
+}
+
+/// <summary>
+/// Plan 47 CB-26 (#1775, Design 4): a foldable callout's title as a
+/// structural element: a Group whose type and name are core's (the name
+/// leaves the state out, since the pattern reports it), whose bounds are the
+/// title line's, with ExpandCollapse (its state from the tab's store) and
+/// Invoke, which toggles it (step 0's spike 2: with Invoke, NVDA's activate
+/// folds and the keys stay in the view). Every route posts core's sentence.
+/// A callout that does not fold has no element.
+/// </summary>
+internal sealed class ReadingCalloutPeer : TextElementAutomationPeer, IExpandCollapseProvider, IInvokeProvider
+{
+    private readonly Paragraph _title;
+    private readonly ReadingCallout _callout;
+
+    // The surface, found while the title is in its document, so an element a
+    // client still holds after a rebuild answers the store's state and folds.
+    private readonly ReadingSurface? _surface;
+
+    public ReadingCalloutPeer(Paragraph title, ReadingCallout callout) : base(title)
+    {
+        _title = title;
+        _callout = callout;
+        _surface = FindSurface(title);
+    }
+
+    protected override AutomationControlType GetAutomationControlTypeCore() => AutomationControlType.Group;
+
+    protected override string GetLocalizedControlTypeCore() => _callout.Words.PeerType;
+
+    protected override string GetNameCore() => _callout.Words.PeerName;
+
+    protected override bool IsControlElementCore() => true;
+
+    protected override bool IsContentElementCore() => true;
+
+    /// <summary>#1088: see <see cref="ReadingStructuralPeer"/>.</summary>
+    protected override List<AutomationPeer> GetChildrenCore() => ReadingStructuralPeer.NoChildren();
+
+    public override object GetPattern(PatternInterface patternInterface) =>
+        patternInterface is PatternInterface.ExpandCollapse or PatternInterface.Invoke
+            ? this
+            : base.GetPattern(patternInterface);
+
+    public ExpandCollapseState ExpandCollapseState =>
+        Surface() is { } surface && surface.CalloutFolded(_callout)
+            ? ExpandCollapseState.Collapsed
+            : ExpandCollapseState.Expanded;
+
+    public void Expand()
+    {
+        if (ExpandCollapseState == ExpandCollapseState.Collapsed)
+        {
+            Surface()?.ToggleCallout(_callout, _title);
+        }
+    }
+
+    public void Collapse()
+    {
+        if (ExpandCollapseState == ExpandCollapseState.Expanded)
+        {
+            Surface()?.ToggleCallout(_callout, _title);
+        }
+    }
+
+    public void Invoke() => Surface()?.ToggleCallout(_callout, _title);
+
+    private ReadingSurface? Surface() => _surface ?? FindSurface(_title);
+
+    private static ReadingSurface? FindSurface(DependencyObject title)
+    {
+        DependencyObject? at = title;
+        while (at is not null and not ReadingSurface)
+        {
+            at = LogicalTreeHelper.GetParent(at);
+        }
+        return at as ReadingSurface;
+    }
 }
 
 /// <summary>

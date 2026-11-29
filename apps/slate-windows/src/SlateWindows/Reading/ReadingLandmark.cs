@@ -21,6 +21,9 @@ internal enum ReadingLandmarkKind
     CodeBlock,
     Math,
     Diagram,
+
+    /// <summary>Plan 47 CB-26 (#1775): a callout's title line.</summary>
+    Callout,
 }
 
 /// <summary>

@@ -1662,6 +1662,8 @@ internal static class ChordTable
             ("M", "math block"),
             ("D", "diagram"),
             ("G", "diagram (alias for D)"),
+            // Plan 47 CB-26 (#1775): callouts.
+            ("Q", "callout"),
         ];
         foreach ((string key, string label) in landmarks)
         {
