@@ -717,7 +717,7 @@ mod tests {
         for leaf in ["cache.sqlite", "cache.sqlite-wal", "cache.sqlite-shm"] {
             assert!(first.join(leaf).is_file(), "{leaf} lands in the folder");
         }
-        let second = crate::db::open_connection(&path).unwrap();
+        let second = crate::db::open_connection(&path, crate::db::Access::ReadWrite).unwrap();
         let count: i64 = second
             .query_row("SELECT count(*) FROM t", [], |row| row.get(0))
             .unwrap();
@@ -726,7 +726,7 @@ mod tests {
 
         let moved = tmp.path().join("moved");
         std::fs::rename(&first, &moved).unwrap();
-        let third = crate::db::open_connection(&path).unwrap();
+        let third = crate::db::open_connection(&path, crate::db::Access::ReadWrite).unwrap();
         third.execute("INSERT INTO t VALUES (2)", []).unwrap();
         let count: i64 = third
             .query_row("SELECT count(*) FROM t", [], |row| row.get(0))
@@ -744,7 +744,7 @@ mod tests {
             "a diagnostic maps the path back"
         );
         drop(anchor);
-        let error = crate::db::open_connection(&path)
+        let error = crate::db::open_connection(&path, crate::db::Access::ReadWrite)
             .and_then(|conn| {
                 conn.query_row("SELECT count(*) FROM t", [], |row| row.get::<_, i64>(0))
             })
@@ -848,7 +848,7 @@ mod tests {
                     let start = Arc::clone(&start);
                     std::thread::spawn(move || {
                         start.wait();
-                        let conn = crate::db::open_connection(&path)?;
+                        let conn = crate::db::open_connection(&path, crate::db::Access::ReadWrite)?;
                         let readonly = conn.is_readonly(rusqlite::MAIN_DB)?;
                         let wrote = if write {
                             conn.execute("INSERT INTO t VALUES (1)", [])?
@@ -874,7 +874,7 @@ mod tests {
             let path = anchor.database_path("cache.sqlite");
             race(&path, round, false);
             {
-                let conn = crate::db::open_connection(&path).unwrap();
+                let conn = crate::db::open_connection(&path, crate::db::Access::ReadWrite).unwrap();
                 conn.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE t(x);")
                     .unwrap();
             }

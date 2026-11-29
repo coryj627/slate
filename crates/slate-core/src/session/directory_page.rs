@@ -314,7 +314,7 @@ pub(super) fn with_sqlite_cancellation<T>(
     unsafe {
         rusqlite::ffi::sqlite3_progress_handler(
             conn.handle(),
-            SQLITE_PROGRESS_OPS,
+            progress_ops(),
             Some(poll),
             std::ptr::from_ref(cancel).cast_mut().cast(),
         );
@@ -326,6 +326,36 @@ pub(super) fn with_sqlite_cancellation<T>(
         Err(VaultError::Cancelled)
     } else {
         result
+    }
+}
+
+/// How many VM steps the progress handler waits between polls:
+/// [`SQLITE_PROGRESS_OPS`], or a fact's interval on its thread.
+fn progress_ops() -> i32 {
+    #[cfg(test)]
+    if let Some(ops) = progress_interval_test_hook::get() {
+        return ops;
+    }
+    SQLITE_PROGRESS_OPS
+}
+
+/// Test seam (plan 47 CB-45b): the progress handler's interval on the
+/// calling thread. At 1 the handler polls at every VM step, so a statement
+/// run while it is registered meets it at once (CB-45b's fact 4).
+#[cfg(test)]
+pub(super) mod progress_interval_test_hook {
+    use std::cell::Cell;
+
+    thread_local! {
+        static OPS: Cell<Option<i32>> = const { Cell::new(None) };
+    }
+
+    pub(in crate::session) fn set(ops: Option<i32>) {
+        OPS.with(|slot| slot.set(ops));
+    }
+
+    pub(super) fn get() -> Option<i32> {
+        OPS.with(Cell::get)
     }
 }
 

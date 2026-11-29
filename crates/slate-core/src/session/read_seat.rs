@@ -1,0 +1,598 @@
+// Copyright (C) 2026 Cory Joseph
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! Plan 47 CB-45b (#1718; CB-45's design, `docs/plans/47_windows_core_closeout/
+//! specs/cb45_reads_do_not_wait_behind_a_scan.md`, §1 to §4): the read seat.
+//!
+//! A session serves its writes, and until this chunk every read, through one
+//! connection behind one mutex, and a scan holds that mutex from its first
+//! step to its last. A read on the read seat runs on a second connection to
+//! the same cache, opened read-only in WAL mode, so it does not wait behind
+//! a scan or a write: it sees the index as of the last commit.
+//!
+//! Every product read on the seat goes through [`VaultSession::read_indexed`],
+//! which holds two rules:
+//! - the read connection has no transaction open and no statement in
+//!   progress when it returns, on every way out (a snapshot left open stops
+//!   every checkpoint and grows `-wal`);
+//! - the seat and the session's connection are never held together.
+
+use super::{CancelToken, VaultError, VaultSession, db, directory_page};
+use rusqlite::Connection;
+use std::sync::{Mutex, MutexGuard, TryLockError};
+use std::time::{Duration, Instant};
+
+/// The longest a read waits for the seat before it runs on the session's
+/// connection (the design §4 step 2): the read connection's busy timeout.
+const SEAT_WAIT_BOUND: Duration = Duration::from_millis(250);
+
+/// How long after a failed open, or a retirement, the next open waits.
+const REOPEN_SPACING: Duration = Duration::from_secs(1);
+
+/// The slice a cancellable wait polls its token and the mutex at, as
+/// `lock_cancellable`'s does.
+const WAIT_SLICE: Duration = Duration::from_millis(20);
+
+/// The session's read connection, or why there is none (the design §1, §3).
+pub(super) struct ReadSeat {
+    state: SeatState,
+    /// The generation the last open took; each open takes the next, so a
+    /// value read on one open of the read connection can never be taken
+    /// for one read on another (the design §3).
+    generation: u64,
+    /// What the seat last logged: working or not. Each change of state logs
+    /// once (the design §3, the #507 rule: no path).
+    logged_working: Option<bool>,
+}
+
+enum SeatState {
+    /// Not opened yet: the first read that asks opens it.
+    Unopened,
+    /// Open, with the generation this open took.
+    Open { conn: Connection, generation: u64 },
+    /// The last open failed, or the connection was retired, at `at`; the
+    /// next open waits until a second has passed.
+    Retired { at: Instant },
+    /// This session has no read connection: the cache does not answer
+    /// `wal`, or the connection did not answer read-only.
+    Never,
+}
+
+/// Why a read ran on the session's connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Fallback {
+    /// The session has no read connection.
+    NoReadConnection,
+    /// The open was refused or failed just now.
+    OpenFailed,
+    /// An open failed, or the connection was retired, less than a second
+    /// ago.
+    OpenSpacing,
+    /// The seat was not free within its bound.
+    SeatBusy,
+    /// SQLite answered busy or locked on the read connection.
+    Busy,
+    /// SQLite failed the read on the read connection; it was retired.
+    ConnectionFailed,
+}
+
+/// Test seam (CB-45b): what each read on the seat did, in order.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ReadEvent {
+    Opened { generation: u64 },
+    OpenFailed,
+    NoReadConnection,
+    Retired { generation: u64 },
+    ServedByReader { generation: u64 },
+    ServedByMain(Fallback),
+}
+
+impl ReadSeat {
+    pub(super) fn unopened() -> Self {
+        Self {
+            state: SeatState::Unopened,
+            generation: 0,
+            // A session starts as working, so its first open logs nothing;
+            // the first failure does.
+            logged_working: Some(true),
+        }
+    }
+
+    /// The open read connection, if there is one.
+    pub(super) fn connection(&self) -> Option<&Connection> {
+        match &self.state {
+            SeatState::Open { conn, .. } => Some(conn),
+            _ => None,
+        }
+    }
+
+    /// Closes the read connection, if open, and spaces the next open.
+    fn retire(&mut self, at: Instant) -> Option<u64> {
+        let retired = match &self.state {
+            SeatState::Open { generation, .. } => Some(*generation),
+            _ => None,
+        };
+        if !matches!(self.state, SeatState::Never) {
+            self.state = SeatState::Retired { at };
+        }
+        retired
+    }
+
+    fn log_working(&mut self, working: bool) {
+        if self.logged_working == Some(working) {
+            return;
+        }
+        self.logged_working = Some(working);
+        if working {
+            log::warn!("the session's read connection is open; Quick Open reads on it");
+        } else {
+            log::warn!(
+                "the session's read connection is not open; reads use the session's connection"
+            );
+        }
+    }
+}
+
+/// What a read on the seat came to.
+enum SeatOutcome<T> {
+    /// The read's own answer: the rows, or an error that is the read's
+    /// (a cancellation, a refused argument, a write sent to the read
+    /// connection).
+    Answered(Result<T, VaultError>),
+    /// The read runs again on the session's connection.
+    Fallback(Fallback),
+}
+
+/// The SQLite failure a read returned, when it returned one as such (the
+/// design §3: the classifier sees only the errors a read returns as SQLite
+/// errors; a read that maps one to an answer of its own keeps it). Under
+/// rusqlite's `bundled` feature a prepare error with an offset arrives as
+/// `SqlInputError` and passes through as the read's own answer; Quick
+/// Open's statement is fixed, so it meets none.
+fn sqlite_failure(error: &VaultError) -> Option<&rusqlite::ffi::Error> {
+    match error {
+        VaultError::Db(db::DbError::Sqlite(rusqlite::Error::SqliteFailure(failure, _))) => {
+            Some(failure)
+        }
+        _ => None,
+    }
+}
+
+fn is_busy(failure: &rusqlite::ffi::Error) -> bool {
+    matches!(
+        failure.code,
+        rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+    )
+}
+
+/// Whether the connection is outside any transaction with no statement
+/// stepping: what a read must leave behind (the design §4's first rule).
+pub(super) fn idle(conn: &Connection) -> bool {
+    if !conn.is_autocommit() {
+        return false;
+    }
+    // SAFETY: the connection's own handle; `sqlite3_next_stmt` and
+    // `sqlite3_stmt_busy` walk its prepared statements without changing
+    // them, and the borrow of `conn` keeps the handle alive.
+    unsafe {
+        let db = conn.handle();
+        let mut statement = rusqlite::ffi::sqlite3_next_stmt(db, std::ptr::null_mut());
+        while !statement.is_null() {
+            if rusqlite::ffi::sqlite3_stmt_busy(statement) != 0 {
+                return false;
+            }
+            statement = rusqlite::ffi::sqlite3_next_stmt(db, statement);
+        }
+    }
+    true
+}
+
+/// Ends the read transaction a panic left open (the spec's red team, m2):
+/// armed after `BEGIN`, disarmed by the explicit end.
+struct EndOnUnwind<'a>(Option<&'a Connection>);
+
+impl Drop for EndOnUnwind<'_> {
+    fn drop(&mut self) {
+        if let Some(conn) = self.0.take()
+            && !conn.is_autocommit()
+        {
+            let _ = conn.execute_batch("ROLLBACK");
+        }
+    }
+}
+
+/// What one read transaction on the read connection came to.
+struct ReadTransaction<T> {
+    /// The read's answer, or the error that stopped it from beginning.
+    answer: Result<T, VaultError>,
+    /// Whether `BEGIN` itself failed.
+    begun: bool,
+    /// The error ending the transaction gave, if any.
+    end_error: Option<rusqlite::Error>,
+}
+
+/// One read transaction (the design §4 step 4). The progress handler is
+/// registered for the read and cleared before the end, and the statement
+/// that ends the transaction is never taken from the statement cache
+/// (`execute_batch`), so a cancelled token cannot interrupt the end and
+/// leave the snapshot open.
+fn read_transaction<T>(
+    conn: &Connection,
+    cancel: &CancelToken,
+    read: &impl Fn(&Connection) -> Result<T, VaultError>,
+) -> ReadTransaction<T> {
+    if let Err(error) = begin(conn) {
+        return ReadTransaction {
+            answer: Err(error.into()),
+            begun: false,
+            end_error: None,
+        };
+    }
+    let mut unwind = EndOnUnwind(Some(conn));
+    let answer = directory_page::with_sqlite_cancellation(conn, cancel, || {
+        #[cfg(test)]
+        if let Some(error) = read_seat_test_hook::fire(read_seat_test_hook::Point::Read) {
+            return Err(error.into());
+        }
+        read(conn)
+    });
+    let end_error = end(conn).err();
+    unwind.0 = None;
+    ReadTransaction {
+        answer,
+        begun: true,
+        end_error,
+    }
+}
+
+fn begin(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch("BEGIN")
+}
+
+fn end(conn: &Connection) -> rusqlite::Result<()> {
+    #[cfg(test)]
+    if let Some(error) = read_seat_test_hook::fire(read_seat_test_hook::Point::End) {
+        // The seam stands in for an end that failed: the transaction is
+        // left as it is.
+        return Err(error);
+    }
+    conn.execute_batch("COMMIT")
+}
+
+impl VaultSession {
+    /// Plan 47 CB-45b (#1718; CB-45's design §4): runs `read` in one read
+    /// transaction on the session's read connection, opened on first use;
+    /// or on the session's connection when there is none, the seat is not
+    /// free within 250 ms, or SQLite refuses the read in a way the session's
+    /// connection can answer (§3). `read` may run twice, once on each. It
+    /// registers no progress handler of its own: this function registers
+    /// one on whichever connection runs it. Every wait it makes ends within
+    /// one slice of `cancel`.
+    pub(super) fn read_indexed<T>(
+        &self,
+        cancel: &CancelToken,
+        read: impl Fn(&Connection) -> Result<T, VaultError>,
+    ) -> Result<T, VaultError> {
+        cancel.check()?;
+        let fallback = match self.take_read_seat(cancel)? {
+            Some(mut seat) => match self.read_on_seat(&mut seat, cancel, &read) {
+                SeatOutcome::Answered(answer) => return answer,
+                // The seat is released here, before the wait for the
+                // session's connection: the two are never held together.
+                SeatOutcome::Fallback(fallback) => fallback,
+            },
+            None => Fallback::SeatBusy,
+        };
+        self.read_on_main(cancel, &read, fallback)
+    }
+
+    /// The seat, within its bound (the design §4 step 2): cancellable, and a
+    /// seat poisoned by a panic inside a read is recovered, its connection
+    /// retired, and its poison cleared, so one panic does not send every
+    /// later read through the recovery (the spec's red team, m3).
+    fn take_read_seat(
+        &self,
+        cancel: &CancelToken,
+    ) -> Result<Option<MutexGuard<'_, ReadSeat>>, VaultError> {
+        let started = Instant::now();
+        loop {
+            cancel.check()?;
+            match self.read_seat.try_lock() {
+                Ok(seat) => {
+                    cancel.check()?;
+                    return Ok(Some(seat));
+                }
+                Err(TryLockError::Poisoned(poisoned)) => {
+                    let mut seat = poisoned.into_inner();
+                    let retired = seat.retire(self.read_now());
+                    self.read_seat.clear_poison();
+                    log::warn!("a read on the session's read connection panicked; it was closed");
+                    #[cfg(test)]
+                    if let Some(generation) = retired {
+                        self.log_read(ReadEvent::Retired { generation });
+                    }
+                    #[cfg(not(test))]
+                    let _ = retired;
+                    cancel.check()?;
+                    return Ok(Some(seat));
+                }
+                Err(TryLockError::WouldBlock) => {
+                    let waited = started.elapsed();
+                    if waited >= SEAT_WAIT_BOUND {
+                        return Ok(None);
+                    }
+                    std::thread::sleep(WAIT_SLICE.min(SEAT_WAIT_BOUND - waited));
+                }
+            }
+        }
+    }
+
+    fn read_on_seat<T>(
+        &self,
+        seat: &mut ReadSeat,
+        cancel: &CancelToken,
+        read: &impl Fn(&Connection) -> Result<T, VaultError>,
+    ) -> SeatOutcome<T> {
+        if let Err(fallback) = self.ensure_read_connection(seat) {
+            return SeatOutcome::Fallback(fallback);
+        }
+        let SeatState::Open { conn, generation } = &seat.state else {
+            unreachable!("ensure_read_connection leaves the seat open");
+        };
+        let generation = *generation;
+        let ran = read_transaction(conn, cancel, read);
+        let mut retire = false;
+        if let Some(error) = &ran.end_error {
+            // An end that failed keeps the connection only when it is
+            // confirmed outside its transaction with nothing stepping; a
+            // connection still inside its transaction would pin the log.
+            // The read's answer was already read, so nothing runs again.
+            retire = !idle(conn);
+            log::debug!("ending a read on the read connection failed: {error}");
+        }
+        let outcome = match ran.answer {
+            Ok(rows) => SeatOutcome::Answered(Ok(rows)),
+            Err(error) => match sqlite_failure(&error) {
+                // The read's own answer: a cancellation, a refused argument.
+                None => SeatOutcome::Answered(Err(error)),
+                Some(failure) if is_busy(failure) => SeatOutcome::Fallback(Fallback::Busy),
+                // The primary code alone: the read sent a write to the read
+                // connection. A defect in the read, not the connection; on
+                // the session's connection the write would succeed.
+                Some(failure)
+                    if ran.begun && failure.extended_code == rusqlite::ffi::SQLITE_READONLY =>
+                {
+                    SeatOutcome::Answered(Err(error))
+                }
+                Some(failure) => {
+                    log::debug!("a read on the read connection failed: {failure}");
+                    retire = true;
+                    SeatOutcome::Fallback(Fallback::ConnectionFailed)
+                }
+            },
+        };
+        if retire {
+            seat.retire(self.read_now());
+            log::warn!("the session's read connection (open {generation}) failed and was closed");
+            #[cfg(test)]
+            self.log_read(ReadEvent::Retired { generation });
+        }
+        #[cfg(test)]
+        if let SeatOutcome::Answered(_) = &outcome {
+            self.log_read(ReadEvent::ServedByReader { generation });
+        }
+        outcome
+    }
+
+    /// Opens the read connection when there is none and the rules allow an
+    /// attempt (the design §3).
+    fn ensure_read_connection(&self, seat: &mut ReadSeat) -> Result<(), Fallback> {
+        match &seat.state {
+            SeatState::Open { .. } => return Ok(()),
+            SeatState::Never => return Err(Fallback::NoReadConnection),
+            SeatState::Retired { at } if self.read_now().duration_since(*at) < REOPEN_SPACING => {
+                return Err(Fallback::OpenSpacing);
+            }
+            SeatState::Retired { .. } | SeatState::Unopened => {}
+        }
+        match self.open_read_connection() {
+            Ok(db::ReaderOpen::Opened(conn)) => {
+                seat.generation += 1;
+                seat.state = SeatState::Open {
+                    conn,
+                    generation: seat.generation,
+                };
+                seat.log_working(true);
+                #[cfg(test)]
+                self.log_read(ReadEvent::Opened {
+                    generation: seat.generation,
+                });
+                Ok(())
+            }
+            Ok(db::ReaderOpen::NotWal | db::ReaderOpen::NotReadOnly) => {
+                seat.state = SeatState::Never;
+                seat.log_working(false);
+                #[cfg(test)]
+                self.log_read(ReadEvent::NoReadConnection);
+                Err(Fallback::NoReadConnection)
+            }
+            Err(error) => {
+                seat.state = SeatState::Retired {
+                    at: self.read_now(),
+                };
+                seat.log_working(false);
+                log::debug!("the read connection did not open: {error}");
+                #[cfg(test)]
+                self.log_read(ReadEvent::OpenFailed);
+                Err(Fallback::OpenFailed)
+            }
+        }
+    }
+
+    fn open_read_connection(&self) -> Result<db::ReaderOpen, String> {
+        #[cfg(test)]
+        if let Some(error) = read_seat_test_hook::fire(read_seat_test_hook::Point::Open) {
+            return Err(error.to_string());
+        }
+        let path = self
+            .interior
+            .sqlite_path("cache.sqlite")
+            .map_err(|error| error.to_string())?;
+        db::open_reader(&path, self.config.max_db_cache_pages).map_err(|error| error.to_string())
+    }
+
+    /// The read on the session's connection (the design §4 step 5): the
+    /// wait for it is cancellable, a poisoned mutex is met as the session's
+    /// other reads meet it, and the read runs in autocommit, as it always
+    /// has, under the progress handler registered on that connection (the
+    /// spec's red team, m5).
+    fn read_on_main<T>(
+        &self,
+        cancel: &CancelToken,
+        read: &impl Fn(&Connection) -> Result<T, VaultError>,
+        fallback: Fallback,
+    ) -> Result<T, VaultError> {
+        log::debug!("a read runs on the session's connection: {fallback:?}");
+        #[cfg(test)]
+        self.log_read(ReadEvent::ServedByMain(fallback));
+        let conn = lock_main_cancellable(&self.conn, cancel)?;
+        directory_page::with_sqlite_cancellation(&conn, cancel, || read(&conn))
+    }
+
+    /// The read seat's clock: the time, plus a fact's step in tests.
+    fn read_now(&self) -> Instant {
+        let now = Instant::now();
+        #[cfg(test)]
+        let now = now
+            + Duration::from_millis(
+                self.read_clock_offset_ms
+                    .load(std::sync::atomic::Ordering::SeqCst),
+            );
+        now
+    }
+
+    #[cfg(test)]
+    fn log_read(&self, event: ReadEvent) {
+        self.read_log
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(event);
+    }
+
+    /// Test seam (CB-45b): what each read on the seat did since the last
+    /// call, in order.
+    #[cfg(test)]
+    pub(super) fn take_read_log_for_tests(&self) -> Vec<ReadEvent> {
+        std::mem::take(
+            &mut *self
+                .read_log
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
+    }
+
+    /// Test seam (CB-45b): moves the read seat's clock on.
+    #[cfg(test)]
+    pub(super) fn step_read_clock_for_tests(&self, by: Duration) {
+        self.read_clock_offset_ms.fetch_add(
+            u64::try_from(by.as_millis()).unwrap(),
+            std::sync::atomic::Ordering::SeqCst,
+        );
+    }
+
+    /// Test seam (CB-45b): runs `inspect` on the read connection, opening it
+    /// first if the rules allow; `None` when there is none.
+    #[cfg(test)]
+    pub(super) fn with_read_connection_for_tests<R>(
+        &self,
+        inspect: impl FnOnce(&Connection) -> R,
+    ) -> Option<R> {
+        let mut seat = self
+            .read_seat
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.ensure_read_connection(&mut seat).ok()?;
+        seat.connection().map(inspect)
+    }
+
+    /// Test seam (CB-45b): this session has no read connection from now on,
+    /// so every read runs on the session's connection.
+    #[cfg(test)]
+    pub(super) fn disable_read_connection_for_tests(&self) {
+        self.read_seat
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .state = SeatState::Never;
+    }
+
+    /// Test seam (CB-45b): holds the read seat, as a read in flight does.
+    #[cfg(test)]
+    pub(super) fn hold_read_seat_for_tests(&self) -> MutexGuard<'_, ReadSeat> {
+        self.read_seat
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+/// The session's connection for a read that fell back: cancellable, slice
+/// by slice, and a poisoned mutex met as the session's `.expect` meets it.
+/// Not `lock_cancellable`, whose answer to a poisoned mutex speaks of an
+/// interrupted structural operation.
+fn lock_main_cancellable<'a>(
+    mutex: &'a Mutex<Connection>,
+    cancel: &CancelToken,
+) -> Result<MutexGuard<'a, Connection>, VaultError> {
+    loop {
+        cancel.check()?;
+        match mutex.try_lock() {
+            Ok(conn) => {
+                cancel.check()?;
+                return Ok(conn);
+            }
+            Err(TryLockError::WouldBlock) => std::thread::sleep(WAIT_SLICE),
+            Err(TryLockError::Poisoned(poisoned)) => {
+                panic!("session connection mutex: {poisoned}")
+            }
+        }
+    }
+}
+
+/// Test seam (CB-45b): named points of a read on the seat, on the calling
+/// thread. A hook answers an error to stand in for SQLite's there (the
+/// open, the read inside its transaction, the end); it may also block, to
+/// hold the seat.
+#[cfg(test)]
+pub(super) mod read_seat_test_hook {
+    use std::cell::RefCell;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum Point {
+        Open,
+        Read,
+        End,
+    }
+
+    type PointHook = Box<dyn Fn(Point) -> Option<rusqlite::Error>>;
+
+    thread_local! {
+        static HOOK: RefCell<Option<PointHook>> = const { RefCell::new(None) };
+    }
+
+    pub(crate) fn install(hook: PointHook) {
+        HOOK.with(|slot| *slot.borrow_mut() = Some(hook));
+    }
+
+    pub(crate) fn clear() {
+        HOOK.with(|slot| *slot.borrow_mut() = None);
+    }
+
+    pub(super) fn fire(point: Point) -> Option<rusqlite::Error> {
+        HOOK.with(|slot| slot.borrow().as_ref().and_then(|hook| hook(point)))
+    }
+
+    /// A SQLite error with `code` as its extended code.
+    pub(crate) fn sqlite_error(code: std::os::raw::c_int) -> rusqlite::Error {
+        rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(code), None)
+    }
+}
