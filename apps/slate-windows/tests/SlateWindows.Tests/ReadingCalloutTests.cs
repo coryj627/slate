@@ -1585,7 +1585,8 @@ public sealed class ReadingCalloutTests
     /// fault in the fold's first chunk, from Space on the title, ends there:
     /// the key handler returns, the failure is recorded and stands, the
     /// content the reader had stays, and the retry the failure sentence asks
-    /// for (a refresh) builds the note with the fold.</summary>
+    /// for (a refresh) builds the note as it was shown, since the failed fold
+    /// put the reader's choice back (the delta red team's F2).</summary>
     [Fact]
     public void AFoldWhoseBuildThrowsEndsAtTheTerminalBoundary()
     {
@@ -1610,9 +1611,51 @@ public sealed class ReadingCalloutTests
 
             harness.Model.Refresh();
             PumpedDispatcher.Drain();
-            Assert.DoesNotContain("C3 body, open.", DocumentText(surface), StringComparison.Ordinal);
-            Assert.True(CalloutOf(surface, "C3 expanded").Folded);
+            Assert.Contains("C3 body, open.", DocumentText(surface), StringComparison.Ordinal);
+            Assert.False(CalloutOf(surface, "C3 expanded").Folded);
             Assert.False(harness.Model.LastRefreshFailed);
+        });
+    }
+
+    /// <summary>The merge judge's M1, its memo half: a fold whose first chunk
+    /// fails in the surface's merge, after the model published it, shows the
+    /// failure notice, and the retry the failure sentence asks for (a
+    /// refresh) builds the note again instead of matching the memo of the
+    /// projection the notice replaced.</summary>
+    [Fact]
+    public void AFoldWhoseMergeFailsShowsTheNoticeAndARefreshBuildsAgain()
+    {
+        RunSta(() =>
+        {
+            using var harness = Open("cb26-fold-merge-throws", hosted: true);
+            ReadingSurface surface = harness.Surface;
+            Action? probe = ReadingSurface.ApplyProbeForTests;
+            bool fail = true;
+            ReadingSurface.ApplyProbeForTests = () =>
+            {
+                probe?.Invoke();
+                if (fail)
+                {
+                    fail = false;
+                    throw new InvalidOperationException("the surface's merge fails on the fold's build");
+                }
+            };
+            try
+            {
+                surface.ToggleCallout(CalloutOf(surface, "C3 expanded"), Title(surface, "C3 expanded"));
+            }
+            finally
+            {
+                ReadingSurface.ApplyProbeForTests = probe;
+            }
+            PumpedDispatcher.Drain();
+            Assert.False(fail, "premise: the fold's merge failed");
+            Assert.True(harness.Model.PublishedFailureNotice, "premise: the failure notice replaced the content");
+
+            harness.Model.Refresh();
+            PumpedDispatcher.Drain();
+            Assert.False(harness.Model.PublishedFailureNotice, "the retry matched the memo of the projection the notice replaced");
+            Assert.Contains("C3 body, open.", DocumentText(surface), StringComparison.Ordinal);
         });
     }
 
@@ -1649,7 +1692,9 @@ public sealed class ReadingCalloutTests
     /// a reader's key then finishes a live stream, and it must not resume the
     /// failed one after the failure notice (which would then count as a
     /// complete projection, so the next refresh would keep it). The next
-    /// refresh builds the note again, with the fold.</summary>
+    /// refresh builds the note again, as it was before the fold, since the
+    /// failed fold put the reader's choice back (the delta red team's
+    /// F2).</summary>
     [Fact]
     public void AKeyAfterAFoldsRebuildFailedMidStreamLeavesTheNoticeAlone()
     {
@@ -1679,8 +1724,8 @@ public sealed class ReadingCalloutTests
             harness.Model.Refresh();
             PumpedDispatcher.Drain();
             Assert.Contains("Filler 599.", DocumentText(surface), StringComparison.Ordinal);
-            Assert.DoesNotContain("Long fold body.", DocumentText(surface), StringComparison.Ordinal);
-            Assert.True(CalloutOf(surface, "Long fold").Folded);
+            Assert.Contains("Long fold body.", DocumentText(surface), StringComparison.Ordinal);
+            Assert.False(CalloutOf(surface, "Long fold").Folded);
         });
     }
 
