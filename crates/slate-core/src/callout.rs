@@ -77,7 +77,8 @@ pub fn callout_marker_line(source: &str) -> &str {
 }
 
 /// Parse a marker line (after the quote chrome): `[!`, a type that starts
-/// right after it and holds no `]`, `]`, an optional `+` or `-` directly
+/// right after it and holds no `]` (Obsidian's metadata after a `|` is not
+/// part of it), `]`, an optional `+` or `-` directly
 /// after, then optional spaces and a title to the end of the line. Anything
 /// else is not a marker. A trailing `\r`, tabs and trailing spaces are
 /// tolerated.
@@ -91,7 +92,12 @@ pub fn parse_callout_marker(line: &str) -> Option<CalloutMarker> {
     if written.is_empty() || written.starts_with(char::is_whitespace) {
         return None;
     }
-    let type_name = written.trim_end();
+    // Obsidian's callout metadata follows a `|` (`[!infobox|left]`); the
+    // type is what stands before it.
+    let type_name = written.split('|').next().unwrap_or(written).trim_end();
+    if type_name.is_empty() {
+        return None;
+    }
     let after = &rest[close + 1..];
     let (fold, after) = if let Some(after) = after.strip_prefix('+') {
         (CalloutFold::Expanded, after)
@@ -315,6 +321,17 @@ mod tests {
             ),
             ("[!note]   ", marker("note", K::Note, F::None, None)),
             ("[!my-type]", marker("my-type", K::Custom, F::None, None)),
+            // Obsidian's callout metadata after a `|` is not the type (the
+            // red team's L4).
+            (
+                "[!infobox|left] Title",
+                marker("infobox", K::Custom, F::None, Some("Title")),
+            ),
+            (
+                "[!note|right]- Folded",
+                marker("note", K::Note, F::Collapsed, Some("Folded")),
+            ),
+            ("[!|meta]", None),
             // Not markers. A type must start right after `[!`: Obsidian's help
             // writes the marker `[!info]`, with no space (its own parser is
             // not open to read; the form with a space is pinned as text).

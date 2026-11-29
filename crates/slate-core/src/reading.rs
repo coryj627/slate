@@ -350,8 +350,8 @@ fn reading_blocks_walk(source: &str) -> Vec<(ReadingBlock, u8)> {
                         cut,
                         ReadingBlockKind::Callout {
                             kind: marker.kind,
+                            title_is_default: title_renders_empty(marker.title.as_deref()),
                             type_name: marker.type_name,
-                            title_is_default: marker.title.is_none(),
                             fold: marker.fold,
                             depth,
                             level,
@@ -558,6 +558,20 @@ fn callout_opening(
                 .any(|byte| !byte.is_ascii_whitespace())
         });
     Some((marker, second_line))
+}
+
+/// Whether a callout's authored title is absent or renders to nothing (an
+/// image with no alt text): then the callout shows its default title, so no
+/// landing or name reads an empty title (the red team's L3). Rendering here
+/// needs no citations or records: they change a run's kind, never whether a
+/// title has text.
+fn title_renders_empty(title: Option<&str>) -> bool {
+    title.is_none_or(|title| {
+        render_inlines(title, &CitationIndex::new(), &RecordSets::default())
+            .0
+            .trim_matches(is_inline_space_or_newline)
+            .is_empty()
+    })
 }
 
 /// A block container we can be nested inside during the walk.
@@ -1112,11 +1126,19 @@ fn block_inlines(
         // Plan 47 CB-26: a callout's title line carries its title's runs,
         // the marker and fold character gone, or the type in title case when
         // the line holds no title.
-        ReadingBlockKind::Callout { type_name, .. } => {
-            let title = crate::callout::parse_callout_marker(crate::callout::callout_marker_line(
-                &block.source,
-            ))
-            .and_then(|marker| marker.title)
+        ReadingBlockKind::Callout {
+            type_name,
+            title_is_default,
+            ..
+        } => {
+            let title = if *title_is_default {
+                None
+            } else {
+                crate::callout::parse_callout_marker(crate::callout::callout_marker_line(
+                    &block.source,
+                ))
+                .and_then(|marker| marker.title)
+            }
             .unwrap_or_else(|| crate::callout::callout_default_title(type_name));
             (title, None, None)
         }
@@ -3304,6 +3326,21 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    /// The red team's L3: a title that renders to nothing (an image with no
+    /// alt text) is the default title, so no landing reads ", note callout".
+    #[test]
+    fn a_title_that_renders_empty_falls_back_to_the_default() {
+        let src = "> [!note] ![](x.png)\n> body\n";
+        let ReadingBlockKind::Callout {
+            title_is_default, ..
+        } = &kinds(src)[0]
+        else {
+            panic!("{:?}", kinds(src)[0]);
+        };
+        assert!(*title_is_default);
+        assert_eq!(content_at(src, 0), "Note");
     }
 
     #[test]
