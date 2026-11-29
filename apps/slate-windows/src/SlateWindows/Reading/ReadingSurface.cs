@@ -260,6 +260,7 @@ internal sealed class ReadingSurface : RichTextBox
         // place changes the tab's note first, so it carries nothing.
         CaretAnchor? reloadAnchor = null;
         bool reloadInSpeech = false;
+        (string Key, int? AfterOffset, bool Folds)? reloadPlan = null;
         if (surface._model is { } outgoing
             && e.NewValue is ReadingContentViewModel incoming
             && ReferenceEquals(outgoing.Tab, incoming.Tab)
@@ -268,8 +269,20 @@ internal sealed class ReadingSurface : RichTextBox
         {
             try
             {
-                reloadAnchor = CaretAnchorOf(surface.Document, surface.CaretPosition);
-                reloadInSpeech = ReadingDocumentBuilder.VisibleCaretPast(surface.CaretPosition) is not null;
+                // Plan 47 CB-26 (Codex round 4): a caret still waiting for its
+                // chunk (a far fold's rebuild, a republish's far anchor) is where
+                // the reader is; the live caret rests on the first chunk meanwhile.
+                if (surface._deferredCaretAnchor is { } waiting)
+                {
+                    reloadAnchor = waiting;
+                    reloadInSpeech = surface._deferredReaderInSpeech;
+                }
+                else
+                {
+                    reloadAnchor = CaretAnchorOf(surface.Document, surface.CaretPosition);
+                    reloadInSpeech = ReadingDocumentBuilder.VisibleCaretPast(surface.CaretPosition) is not null;
+                }
+                reloadPlan = surface._calloutCaret;
             }
             catch (InvalidOperationException)
             {
@@ -351,6 +364,9 @@ internal sealed class ReadingSurface : RichTextBox
             surface._deferredCaretAnchor = reloadAnchor;
             surface._deferredReaderInSpeech = reloadInSpeech;
             surface._deferredFromReload = reloadAnchor is not null;
+            // A fold's caret plan goes with the reload too: the tab keeps the
+            // fold, so the incoming build shows it.
+            surface._calloutCaret = reloadPlan;
             model.EnsureProjected();
         }
         surface.ModelChanged?.Invoke(surface, EventArgs.Empty);
@@ -1570,6 +1586,7 @@ internal sealed class ReadingSurface : RichTextBox
         {
             return;
         }
+        (string Key, int? AfterOffset, bool Folds)? outstanding = _calloutCaret;
         bool folds = !CalloutFolded(callout);
         _calloutCaret = (callout.Key, null, folds);
         // A title from an earlier build (an element a client still holds)
@@ -1591,10 +1608,37 @@ internal sealed class ReadingSurface : RichTextBox
                 _calloutCaret = null;
             }
         }
+        // Codex round 4: a fold still waiting to land keeps its caret plan
+        // when this toggle does not touch the caret, and when this callout
+        // sits inside the callout that plan folds (the outer fold hides it).
+        if (outstanding is { } waiting
+            && !string.Equals(waiting.Key, callout.Key, StringComparison.Ordinal)
+            && (_calloutCaret is null || (waiting.Folds && Encloses(waiting.Key, title))))
+        {
+            _calloutCaret = waiting;
+        }
         if (!model.ToggleCallout(callout))
         {
             _calloutCaret = null;
         }
+    }
+
+    /// <summary>Whether <paramref name="title"/> sits inside the callout whose
+    /// key is <paramref name="key"/> in the shown document.</summary>
+    private bool Encloses(string key, Paragraph title)
+    {
+        foreach (ReadingLandmark landmark in _landmarks)
+        {
+            if (landmark.Kind == ReadingLandmarkKind.Callout
+                && landmark.Position.Paragraph is { Parent: Section outer } outerTitle
+                && ReadingSemantics.CalloutOf(outerTitle) is { } outerCallout
+                && string.Equals(outerCallout.Key, key, StringComparison.Ordinal))
+            {
+                return title.ContentStart.CompareTo(outer.ContentStart) >= 0
+                    && title.ContentEnd.CompareTo(outer.ContentEnd) <= 0;
+            }
+        }
+        return false;
     }
 
     private Block? TopLevelBlockOf(Block block)

@@ -511,7 +511,15 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
             _foldRebuildPending = true;
             return true;
         }
+        // Codex round 4: the rebuild shows content a failed refresh kept, so
+        // the failure stands for the new generation: a recovery rescan still
+        // re-projects the note, and a held landing is still refused.
+        bool failed = LastRefreshFailed;
         int generation = ++_generation;
+        if (failed)
+        {
+            _failedGeneration = generation;
+        }
         _silentGeneration = generation;
         BuildProjection(generation, published);
         return true;
@@ -677,8 +685,7 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
             catch (Exception exception)
             {
                 RecordTerminalFailure(exception);
-                bool shown = PublishTerminalFailure(generation);
-                SettlePublicationWaiters(generation, shown ? exception : null);
+                FailRefresh(generation, exception);
             }
             finally
             {
@@ -784,8 +791,7 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
                 _ = _dispatcher!.InvokeAsync(
                     () =>
                     {
-                        bool shown = PublishTerminalFailure(generation);
-                        SettlePublicationWaiters(generation, shown ? exception : null);
+                        FailRefresh(generation, exception);
                     });
             }
             finally
@@ -917,9 +923,9 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
         _rebindRecovery = false;
         if (preserve)
         {
-            // Plan 47 CB-26 (Codex round 2): a fold made while this refresh
-            // was in flight rebuilds the content kept on screen.
-            RunPendingFoldRebuild();
+            // Plan 47 CB-26 (Codex rounds 2 and 4): a fold made while this
+            // refresh was in flight rebuilds the content kept on screen, once
+            // the caller has settled this failure (FailRefresh).
             return true;
         }
         // The notice replaces the content, so a queued fold has nothing to
@@ -942,6 +948,18 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
         _pendingDiagrams = null;
         Document = document;
         return true;
+    }
+
+    /// <summary>Plan 47 CB-26 (Codex round 4): a terminal refresh failure
+    /// shown (or the content kept), its waiters settled with it, and only
+    /// then a fold queued behind the refresh rebuilds the kept content; run
+    /// first, the rebuild's own publication settled the failed refresh's
+    /// waiters as a success.</summary>
+    private void FailRefresh(int generation, Exception exception)
+    {
+        bool shown = PublishTerminalFailure(generation);
+        SettlePublicationWaiters(generation, failure: shown ? exception : null);
+        RunPendingFoldRebuild();
     }
 
     /// <summary>Tokens-only fault seam: exercises the degraded code
@@ -1959,8 +1977,7 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
         catch (Exception exception)
         {
             RecordTerminalFailure(exception);
-            bool shown = PublishTerminalFailure(generation);
-            SettlePublicationWaiters(generation, shown ? exception : null);
+            FailRefresh(generation, exception);
         }
     }
 
