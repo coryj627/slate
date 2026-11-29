@@ -69,7 +69,9 @@ internal sealed class EditorInteractionPopoverHost : ContentControl
     /// return, a surface opened over the popover closing), land here. The
     /// card's first stop, the element that replaced the one the reader was on
     /// (AGENTS.md's republish rule), else the card itself, else Close: inside
-    /// the popover, never this host and never out of it. Nothing asks for it
+    /// the popover and never this host while the popover is open and shown. If
+    /// not even Close can take the keys, this landing declines and the region
+    /// guard goes on to the scopes outside the popover. Nothing asks for it
     /// while the window holds no keys, so no focus call is made behind another
     /// program.
     /// </summary>

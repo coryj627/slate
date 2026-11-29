@@ -35,8 +35,9 @@ public partial class MainWindow : IShellRegionHost
     /// whether the keys are inside an open editor popover of this window, by the
     /// one walk the popover hosts read too
     /// (<see cref="EditorInteractionPopoverHost.PopoverHolding"/>). With the keys
-    /// on nothing or on this window (the window away, a box over it, WPF's
-    /// restore not run yet at Activated), or in another window of the app (on a
+    /// on nothing, or on this window while it is not active (the window away, a
+    /// box over it, WPF's restore not run yet at Activated), or in another window
+    /// of the app (on a
     /// return from it they are still there at this window's Activated: the
     /// merge judge's minor 1), the window's own memory of where they were
     /// decides, as CB-39's late seat reads it: the reader is still in the

@@ -569,9 +569,15 @@ public sealed class EditorPopoverPresenceAndSwapTests
         SettleShipped(host);
         IInputElement close = Keyboard.FocusedElement!;
         var atActivated = new List<string>();
-        void Activated(object? sender, EventArgs e) =>
-            atActivated.Add($"{host.Shell.OpenModalSurface?.ToString() ?? "nothing"} (the keys on {Describe(Keyboard.FocusedElement)}, "
+        Window? keysWindowAtActivated = null;
+        string keysAtActivated = "nothing";
+        void Activated(object? sender, EventArgs e)
+        {
+            keysWindowAtActivated = Keyboard.FocusedElement is DependencyObject keys ? Window.GetWindow(keys) : null;
+            keysAtActivated = Describe(Keyboard.FocusedElement);
+            atActivated.Add($"{host.Shell.OpenModalSurface?.ToString() ?? "nothing"} (the keys on {keysAtActivated}, "
                 + $"the route's modal answer {host.Lifecycle.ModalSurfaceOpen?.Invoke()})");
+        }
         Task before = host.Lifecycle.RescanCompletion;
         var field = new TextBox();
         var table = new Window
@@ -605,6 +611,16 @@ public sealed class EditorPopoverPresenceAndSwapTests
             SettleShipped(host);
 
             string at = Assert.Single(atActivated);
+
+            // The premise, measured (the last delta red team's G6): at the shell's
+            // Activated the keys are still in the other window. Where a desktop has
+            // already moved them, the return proves nothing about another window.
+            if (!ReferenceEquals(keysWindowAtActivated, table))
+            {
+                SkipWhereTheDesktopRefuses(
+                    $"the keys staying in the other window until the shell's Activated (they were on {keysAtActivated})", measured);
+            }
+
             Assert.StartsWith("EditorPopover ", at, StringComparison.Ordinal);
             Assert.EndsWith("the route's modal answer True)", at, StringComparison.Ordinal);
             Assert.True(ReferenceEquals(before, host.Lifecycle.RescanCompletion), $"the return rescanned under the popover ({at})");

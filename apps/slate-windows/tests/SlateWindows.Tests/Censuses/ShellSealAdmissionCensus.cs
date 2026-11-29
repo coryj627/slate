@@ -589,7 +589,9 @@ public sealed class ShellSealAdmissionCensus
     /// list, a focus move three calls deep in what the presentation reads, a focus move in
     /// the hosts' walk (PopoverHolding) and at the deepest point of the away rule it
     /// reads (TheKeysAreAway's WindowOf), a focus move in a setter the presentation
-    /// writes, and a second subscriber to the hosts'
+    /// writes, the same in a setter a tuple deconstruction writes (a position the
+    /// accessor classifier cannot prove a plain read, so it follows both accessors:
+    /// the last delta red team's G1), and a second subscriber to the hosts'
     /// PresenceChanged.</summary>
     [Theory]
     [InlineData("a second subscriber")]
@@ -598,6 +600,7 @@ public sealed class ShellSealAdmissionCensus
     [InlineData("a focus move in the host's walk")]
     [InlineData("a focus move in the walk's away rule")]
     [InlineData("a focus move in a setter the presentation writes")]
+    [InlineData("a focus move in a setter a tuple deconstruction writes")]
     [InlineData("a second presence subscriber")]
     public void TheKeysMovedCensusCatchesItsBypass(string bypass)
     {
@@ -617,6 +620,12 @@ public sealed class ShellSealAdmissionCensus
                 "EditorInteractionPopoverHost.cs",
                 "        DependencyObject? at = keys;\n",
                 "        Keyboard.ClearFocus();\n        DependencyObject? at = keys;\n"),
+            "a focus move in a setter a tuple deconstruction writes" => WithPlanted(
+                "internal static class PlantedWrite { internal static bool PlantedSetterMovesTheKeys { get => false; set => Keyboard.ClearFocus(); } }",
+                PlantInto(
+                    "EditorInteractionPopoverHost.cs",
+                    "        if (TheKeysAreAway(keys, window))\n",
+                    "        (PlantedWrite.PlantedSetterMovesTheKeys, _) = (true, 0);\n        if (TheKeysAreAway(keys, window))\n")),
             "a second presence subscriber" => WithPlanted(
                 "internal sealed class PlantedPresence { internal void Listen() => EditorInteractionPopoverHost.PresenceChanged += Heard; private void Heard(object? sender, System.EventArgs e) { } }"),
             "a callee outside the list" => PlantInto(
@@ -1383,11 +1392,15 @@ public sealed class ShellSealAdmissionCensus
         }
     }
 
-    /// <summary>What a use of a property runs, and so all the walk follows: the getter
-    /// for a read, the setter for a simple assignment, both for a compound assignment or
-    /// an increment. An expression-bodied property has a getter alone. A read never runs
-    /// the setter, so a setter that speaks (a group's ActiveTab activating the tab) is
-    /// not reached by reading the property.</summary>
+    /// <summary>What a use of a property runs, and so all the walk follows. Fail-safe:
+    /// the getter alone only where the use is provably a plain read
+    /// (<see cref="IsPlainRead"/>); every other position, and every use of a
+    /// ref-returning property, follows every accessor, so the walk never sees less than
+    /// the whole-property walk it replaced (the lead's ruling on the last delta red
+    /// team's G1: a tuple deconstruction, x?.P = v, a parenthesized target and a nested
+    /// initializer all follow both). An expression-bodied property has a getter alone. A
+    /// plain read never runs the setter, so a setter that speaks (a group's ActiveTab
+    /// activating the tab) is not reached by reading the property.</summary>
     private static IEnumerable<SyntaxNode> AccessorsTheUseRuns(PropertyDeclarationSyntax property, SyntaxNode use)
     {
         if (property.ExpressionBody is { } getter)
@@ -1395,17 +1408,61 @@ public sealed class ShellSealAdmissionCensus
             return [getter];
         }
 
-        SyntaxNode target = use.Parent is MemberAccessExpressionSyntax access && access.Name == use ? access : use;
-        bool assigned = target.Parent is AssignmentExpressionSyntax assignment && assignment.Left == target;
-        bool stepped = target.Parent is { } parent
-            && (parent.IsKind(SyntaxKind.PostIncrementExpression) || parent.IsKind(SyntaxKind.PostDecrementExpression)
-                || parent.IsKind(SyntaxKind.PreIncrementExpression) || parent.IsKind(SyntaxKind.PreDecrementExpression));
-        bool written = assigned || stepped;
-        bool read = !assigned || !target.Parent!.IsKind(SyntaxKind.SimpleAssignmentExpression);
+        bool getterAlone = property.Type is not RefTypeSyntax && IsPlainRead(use);
         return property.AccessorList?.Accessors
-            .Where(accessor => accessor.IsKind(SyntaxKind.GetAccessorDeclaration) ? read : written)
+            .Where(accessor => !getterAlone || accessor.IsKind(SyntaxKind.GetAccessorDeclaration))
             .Cast<SyntaxNode>()
             ?? [];
+    }
+
+    /// <summary>Whether a use of a property is provably a plain read: after climbing the
+    /// name it ends (a member access's name, a ?. binding, a ?. chain it ends,
+    /// parentheses), it stands where only a value is read: the receiver of a member
+    /// access, an element access, an invocation or a ?. chain; the right side of an
+    /// assignment; a by-value argument of a call or an indexer; a variable's or a
+    /// parameter's initializer; a return, an arrow body, a throw, an await, an
+    /// interpolation, a cast, an is-pattern, a binary or conditional operand, a switch's
+    /// subject, an if's or a while's condition; or a unary operand other than ++ or --.
+    /// Anything else (an assignment's left side, a tuple element, an initializer's
+    /// member, a ref or out argument, a position not listed) is not proved a read.</summary>
+    private static bool IsPlainRead(SyntaxNode use)
+    {
+        SyntaxNode target = use;
+        while (target.Parent is { } climbing)
+        {
+            if ((climbing is MemberAccessExpressionSyntax access && access.Name == target)
+                || (climbing is MemberBindingExpressionSyntax binding && binding.Name == target)
+                || (climbing is ConditionalAccessExpressionSyntax chain && chain.WhenNotNull == target)
+                || climbing is ParenthesizedExpressionSyntax)
+            {
+                target = climbing;
+                continue;
+            }
+
+            break;
+        }
+
+        return target.Parent switch
+        {
+            MemberAccessExpressionSyntax access => access.Expression == target,
+            ConditionalAccessExpressionSyntax chain => chain.Expression == target,
+            ElementAccessExpressionSyntax element => element.Expression == target,
+            InvocationExpressionSyntax invocation => invocation.Expression == target,
+            AssignmentExpressionSyntax assignment => assignment.Right == target,
+            ArgumentSyntax argument => argument.RefKindKeyword.IsKind(SyntaxKind.None)
+                && argument.Parent is ArgumentListSyntax or BracketedArgumentListSyntax,
+            PrefixUnaryExpressionSyntax unary => !unary.IsKind(SyntaxKind.PreIncrementExpression)
+                && !unary.IsKind(SyntaxKind.PreDecrementExpression),
+            EqualsValueClauseSyntax { Parent: VariableDeclaratorSyntax or ParameterSyntax } => true,
+            SwitchExpressionSyntax switching => switching.GoverningExpression == target,
+            SwitchStatementSyntax switching => switching.Expression == target,
+            IfStatementSyntax branch => branch.Condition == target,
+            WhileStatementSyntax loop => loop.Condition == target,
+            ReturnStatementSyntax or ArrowExpressionClauseSyntax or ThrowStatementSyntax or ThrowExpressionSyntax
+                or AwaitExpressionSyntax or InterpolationSyntax or CastExpressionSyntax or IsPatternExpressionSyntax
+                or BinaryExpressionSyntax or ConditionalExpressionSyntax => true,
+            _ => false,
+        };
     }
 
     /// <summary>What the presentation may not do: move the keys (a Focus or MoveFocus,
