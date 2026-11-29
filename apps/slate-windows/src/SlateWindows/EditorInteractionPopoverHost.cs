@@ -258,16 +258,28 @@ internal sealed class EditorInteractionPopoverHost : ContentControl
     private void Interaction_PropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (e.PropertyName != nameof(EditorInteractionCoordinator.HasPopoverEmbed)
-            || _attachedInteraction is not { HasPopoverEmbed: true }
-            || Keyboard.FocusedElement is not UIElement keys
-            || !IsAncestorOf(keys))
+            || _attachedInteraction is not { HasPopoverEmbed: true })
+        {
+            return;
+        }
+
+        // Red team F4: with the window away the keys are on nothing (or on the
+        // window), and the window remembers where they were.
+        Window? window = Window.GetWindow(this);
+        IInputElement? keys = Keyboard.FocusedElement;
+        if ((keys is null || ReferenceEquals(keys, window)) && window is not null)
+        {
+            keys = FocusManager.GetFocusedElement(window);
+        }
+
+        if (keys is not UIElement element || !IsAncestorOf(element))
         {
             return;
         }
 
         // After the swap's layout (Render) and before WPF re-evaluates the
         // keys on the collapsed body (Input).
-        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () => LandOnTheResolvedCard(keys));
+        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () => LandOnTheResolvedCard(element));
     }
 
     private void LandOnTheResolvedCard(UIElement keysAtTheSwap)
@@ -275,7 +287,6 @@ internal sealed class EditorInteractionPopoverHost : ContentControl
         if (!IsVisible
             || _attachedInteraction is not { HasPopoverEmbed: true }
             || keysAtTheSwap.IsVisible
-            || !(ReferenceEquals(Keyboard.FocusedElement, keysAtTheSwap) || ReferenceEquals(Keyboard.FocusedElement, this))
             || FindDescendant<EditorEmbedPreviewView>(this, preview => preview.IsVisible) is not { } card)
         {
             return;
@@ -284,6 +295,27 @@ internal sealed class EditorInteractionPopoverHost : ContentControl
         UIElement? first = FindDescendant<UIElement>(
             card,
             element => element.Focusable && element.IsVisible && element.IsEnabled && KeyboardNavigation.GetIsTabStop(element));
+        IInputElement? keys = Keyboard.FocusedElement;
+        if (keys is null || ReferenceEquals(keys, Window.GetWindow(this)))
+        {
+            // Red team F4: the window is away. Its memory of the keys still
+            // names the collapsed body, where its restore on return would fail
+            // and leave them on nothing, so the memory moves to the card and
+            // the restore lands there.
+            DependencyObject? scope = FocusManager.GetFocusScope(keysAtTheSwap);
+            if (scope is not null && ReferenceEquals(FocusManager.GetFocusedElement(scope), keysAtTheSwap))
+            {
+                FocusManager.SetFocusedElement(scope, first ?? card);
+            }
+
+            return;
+        }
+
+        if (!(ReferenceEquals(keys, keysAtTheSwap) || ReferenceEquals(keys, this)))
+        {
+            return;
+        }
+
         if (first is not null && SelectorFocus.LandOnStop(first))
         {
             return;

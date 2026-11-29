@@ -370,6 +370,35 @@ public sealed class EditorPopoverPresenceAndSwapTests
 
     // ---- The loading swap (Design 9, Call 8) --------------------------------------
 
+    /// <summary>Red team F4: the keys on the loading body, the window goes away,
+    /// and the preview resolves while it is away. The window's memory of the
+    /// keys moves to the card's first stop, so on return they land there, not
+    /// on nothing.</summary>
+    [Fact]
+    public void TheKeysOnTheLoadingBodyLandOnTheCardWhenItResolvesWhileTheWindowIsAway() => RunSta(() =>
+    {
+        using var host = new ShownShell(("source.md", SourceText), ("target.md", TargetText));
+        using var park = new ParkedResolve(host.Workspace);
+        var loading = new LoadingPreview(host, park);
+        TextBox body = loading.TabToTheLoadingBody();
+        WindowActivation.GoAway(host.Shell);
+        host.Settle();
+        Assert.True(Keyboard.FocusedElement is null, $"premise: the keys are on {Describe(Keyboard.FocusedElement)} with the window away");
+        Assert.True(
+            ReferenceEquals(body, FocusManager.GetFocusedElement(host.Shell)),
+            "premise: the window does not remember the keys on the loading body");
+
+        loading.Resolve();
+        Assert.True(loading.Interactions.HasPopoverEmbed, "premise: the preview did not resolve to a card");
+        WindowActivation.ComeBack(host.Shell);
+        host.Settle();
+
+        UIElement first = Assert.IsAssignableFrom<UIElement>(FirstStopIn(loading.Preview));
+        Assert.True(
+            ReferenceEquals(first, Keyboard.FocusedElement),
+            $"the keys came back to {Describe(Keyboard.FocusedElement)}, not to the card's first stop, {Describe(first)}");
+    });
+
     /// <summary>The keys on the loading body when the preview resolves: the body
     /// collapses and the card replaces it, and the keys land on the card's first
     /// stop, the element that took the place of the one the reader was on, not
