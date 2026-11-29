@@ -512,7 +512,10 @@ public sealed class ReadingCalloutTests
         });
     }
 
-    /// <summary>R13: a click on the arrow folds, as Enter does.</summary>
+    /// <summary>R13: a click on the arrow folds, as Enter does. The press is
+    /// the arrow's on every desktop; the fold needs the mouse capture, which
+    /// a hosted desktop may refuse (#1680), so the click is measured only
+    /// where this desktop grants an element in the window the capture.</summary>
     [Fact]
     public void AClickOnTheArrowFolds()
     {
@@ -520,18 +523,25 @@ public sealed class ReadingCalloutTests
         {
             using var harness = Open("cb26-arrow-click", hosted: true);
             ReadingSurface surface = harness.Surface;
+            bool captureGranted = ThisDesktopGrantsTheMouseCapture(surface);
             var arrow = (ReadingCalloutArrow)Title(surface, "C3 expanded").Inlines.OfType<InlineUIContainer>()
                 .Single(container => container.Child is ReadingCalloutArrow).Child;
             Assert.Equal("▾", arrow.Text);
             harness.Announced.Clear();
             // The red team's B1: the press goes through the routing, as a real
             // one does, bubbling from the arrow to the surface, whose text
-            // editor would take it; the arrow holds the capture, so the
-            // release comes to it.
-            arrow.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
+            // editor would take it; the arrow takes it, and holds the capture,
+            // so the release comes to it.
+            var press = new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
             {
                 RoutedEvent = Mouse.MouseDownEvent,
-            });
+            };
+            arrow.RaiseEvent(press);
+            Assert.True(press.Handled, "the arrow did not take the press, so the surface's text editor would");
+            if (!captureGranted)
+            {
+                Assert.Skip("this desktop refused the mouse capture (#1680), so the arrow's click was not measured on it");
+            }
             Assert.Same(arrow, Mouse.Captured);
             arrow.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
             {
@@ -545,6 +555,29 @@ public sealed class ReadingCalloutTests
                 .Single(container => container.Child is ReadingCalloutArrow).Child;
             Assert.Equal("▸", folded.Text);
         });
+    }
+
+    /// <summary>#1680: whether this desktop gives an element in the harness's
+    /// window the mouse capture at all, measured on a throwaway element hosted
+    /// in the surface's document as the arrow is, then released and
+    /// removed.</summary>
+    private static bool ThisDesktopGrantsTheMouseCapture(ReadingSurface surface)
+    {
+        var probe = new Border { Width = 8, Height = 8 };
+        var holder = new BlockUIContainer(probe);
+        surface.Document.Blocks.Add(holder);
+        try
+        {
+            surface.UpdateLayout();
+            bool granted = probe.CaptureMouse() && ReferenceEquals(Mouse.Captured, probe);
+            probe.ReleaseMouseCapture();
+            return granted;
+        }
+        finally
+        {
+            surface.Document.Blocks.Remove(holder);
+            surface.UpdateLayout();
+        }
     }
 
     /// <summary>Spike 2: folding the outer callout hides the inner one, and
