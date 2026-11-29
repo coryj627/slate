@@ -1715,9 +1715,10 @@ internal sealed class ReadingSurface : RichTextBox
     /// back a caret anchor that waited for its block, once that block holds
     /// its offset (a long list or callout straddling block 250 grows at each
     /// append), or, when the projection is complete, clamped to the block; an
-    /// anchor whose block never arrived (the note shrank) is dropped, so it
-    /// never overrides a later caret. The caret is brought into view, since
-    /// the first chunk's merge clamped the view.</summary>
+    /// anchor whose block never arrived (the note shrank) puts the caret at
+    /// the document's end (the merge judge's M3). Either way the anchor ends,
+    /// so it never overrides a later caret. The caret is brought into view,
+    /// since the first chunk's merge clamped the view.</summary>
     private void TryResolveDeferredAnchor(bool final)
     {
         if (_deferredCaretAnchor is not { } deferred)
@@ -1731,12 +1732,17 @@ internal sealed class ReadingSurface : RichTextBox
         }
         _deferredCaretAnchor = null;
         _deferredFromReload = false;
-        if (block is null)
-        {
-            return;
-        }
         try
         {
+            if (block is null)
+            {
+                // The merge judge's M3: the note shrank below the anchor's
+                // block, so the caret goes to the document's end, as the
+                // merge put it on main.
+                RestoreCaret(Document.ContentEnd);
+                BringCaretIntoViewSoon();
+                return;
+            }
             RestoreCaret(PositionAt(Document, deferred));
             if (!_deferredReaderInSpeech)
             {
@@ -1831,9 +1837,16 @@ internal sealed class ReadingSurface : RichTextBox
     }
 
     /// <summary>Plan 47 CB-26 (the red team's m1): a reader's own key or
-    /// press ends any caret put-back still waiting.</summary>
+    /// press ends any caret put-back still waiting, but for a rescan
+    /// reload's while the loading placeholder shows (the merge judge's M2):
+    /// the placeholder is no place a key or a press can choose, so the
+    /// reader's place waits for the incoming projection.</summary>
     private void DropWaitingCaret()
     {
+        if (_deferredFromReload && _lastMerged is null)
+        {
+            return;
+        }
         _deferredCaretAnchor = null;
         _deferredFromReload = false;
         _calloutCaret = null;
@@ -2201,12 +2214,25 @@ internal sealed class ReadingSurface : RichTextBox
             _pointerHeld = false;
         }
         _caretInputs++;
-        SettleWaitingCaret();
+        // The merge judge's M2: a modifier pressed alone (Ctrl, which stops a
+        // screen reader's speech; Shift; Alt; the Windows key) moves nothing,
+        // so a caret still waiting keeps waiting.
+        if (!IsModifierOnly(e))
+        {
+            SettleWaitingCaret();
+        }
         _caretMovedAlongItsLine = e.Key is System.Windows.Input.Key.Left or System.Windows.Input.Key.Right
             || (e.Key is System.Windows.Input.Key.Home or System.Windows.Input.Key.End
                 && (System.Windows.Input.Keyboard.Modifiers & System.Windows.Input.ModifierKeys.Control) == 0);
         base.OnPreviewKeyDown(e);
     }
+
+    private static bool IsModifierOnly(System.Windows.Input.KeyEventArgs e) =>
+        (e.Key == System.Windows.Input.Key.System ? e.SystemKey : e.Key)
+            is System.Windows.Input.Key.LeftCtrl or System.Windows.Input.Key.RightCtrl
+            or System.Windows.Input.Key.LeftShift or System.Windows.Input.Key.RightShift
+            or System.Windows.Input.Key.LeftAlt or System.Windows.Input.Key.RightAlt
+            or System.Windows.Input.Key.LWin or System.Windows.Input.Key.RWin;
 
     protected override void OnPreviewKeyUp(System.Windows.Input.KeyEventArgs e)
     {

@@ -80,6 +80,12 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
     // spoken here. -1 when the current refresh is not a rescan's.
     private int _silentGeneration = -1;
 
+    /// <summary>Plan 47 CB-26 (the merge judge's M6): a fold's rebuild, which
+    /// shows the degraded notice without saying it again; unlike
+    /// <see cref="_silentGeneration"/> it leaves a terminal failure
+    /// spoken.</summary>
+    private int _quietDegradedGeneration = -1;
+
     // Finding 4: every background fetch in flight, drained by a close
     // before the session is disposed.
     private readonly object _refreshWorkGate = new();
@@ -520,8 +526,17 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
         {
             _failedGeneration = generation;
         }
-        _silentGeneration = generation;
-        BuildProjection(generation, published);
+        // The merge judge's M6: the rebuild repeats no degraded notice, and a
+        // terminal failure during it is still spoken.
+        _quietDegradedGeneration = generation;
+        // The merge judge's M1: the build runs inside the terminal boundary
+        // every other build has, so a builder fault from a key, the arrow's
+        // click or the element's Invoke ends in the failure sentence, not in
+        // an exception out of an input handler. The memo goes first: the
+        // shown projection no longer matches a build with the store's folds,
+        // so the retry the failure sentence asks for builds again.
+        _memo = null;
+        RunPublishStep(generation, () => BuildProjection(generation, published));
         return true;
     }
 
@@ -905,6 +920,14 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
         if (_disposed || generation != _generation)
         {
             return false;
+        }
+        // Plan 47 CB-26 (found during the merge judge's fixes, beside M1): the
+        // failed projection's stream ends with it, so a reader's key that
+        // finishes a live stream (CompleteProjectionNow) never resumes it
+        // after the failure notice.
+        if (_stream is { } failedStream)
+        {
+            EndStream(failedStream);
         }
         ReadingSurface.CensusDiag($"reading refresh {generation} failed terminally");
         _failedGeneration = generation;
@@ -2146,8 +2169,9 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
         document.Blocks.Add(paragraph);
         BlocksAppended?.Invoke(document);
         // W7-7 PR 7 (round 2, finding 5): a rescan's re-projection shows
-        // the notice without speaking it.
-        if (generation != _silentGeneration)
+        // the notice without speaking it, and so does a fold's rebuild (plan
+        // 47 CB-26, m2).
+        if (generation != _silentGeneration && generation != _quietDegradedGeneration)
         {
             _announce(new A11yEvent.HostComposed(notice, A11yPriority.High));
         }
