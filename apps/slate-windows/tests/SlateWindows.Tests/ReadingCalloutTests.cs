@@ -1670,12 +1670,54 @@ public sealed class ReadingCalloutTests
             harness.Tab.EditorDocument!.Replace(cut, text.Length - cut, "Filler end.\n");
             harness.Model.Refresh();
             PumpedDispatcher.Drain();
+            // Where main's merge put it (measured on main's build): on the last
+            // line, after its last character.
             Paragraph? now = surface.CaretPosition.Paragraph;
             string where = now is null ? "-" : TextOf(now);
-            int fromEnd = now is null ? -1 : surface.CaretPosition.GetOffsetToPosition(now.ContentEnd);
+            string after = surface.CaretPosition.GetTextInRun(LogicalDirection.Forward);
             Assert.True(
-                where == "Filler end." && fromEnd == 0,
-                $"the caret is on \"{where}\", {fromEnd} symbols before its end, not at the document's end");
+                where == "Filler end." && after.Length == 0 && ReferenceEquals(now, surface.Document.Blocks.LastBlock),
+                $"the caret is on \"{where}\" before \"{after}\", not at the document's end");
+        });
+    }
+
+    /// <summary>The merge judge's M2, its modifier half: Ctrl or Shift
+    /// pressed alone while a fold waits behind a refresh's fetch is no
+    /// reader's move, so the fold's caret plan stands, and the caret, which
+    /// was in the folded body, lands at the start of the title's line.</summary>
+    [Theory]
+    [InlineData(Key.LeftCtrl)]
+    [InlineData(Key.LeftShift)]
+    public void AModifierAloneKeepsAWaitingFoldsCaret(Key modifier)
+    {
+        RunSta(() =>
+        {
+            using var harness = Open($"cb26-modifier-{modifier}", "> [!note]+ Alpha\n> Alpha body.\n\nAfter.\n", hosted: true);
+            ReadingSurface surface = harness.Surface;
+            Paragraph body = Paragraphs(surface.Document.Blocks).Single(paragraph => TextOf(paragraph) == "Alpha body.");
+            surface.CaretPosition = PositionIn(body, "body");
+            bool pressed = false;
+            harness.Model.FetchStageHookForTests = _ =>
+            {
+                if (!pressed)
+                {
+                    pressed = true;
+                    surface.ToggleCallout(CalloutOf(surface, "Alpha"), Title(surface, "Alpha"));
+                    surface.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(surface)!, 0, modifier)
+                    {
+                        RoutedEvent = Keyboard.PreviewKeyDownEvent,
+                    });
+                }
+            };
+            harness.Model.Refresh();
+            harness.Model.FetchStageHookForTests = null;
+            PumpedDispatcher.Drain();
+            Assert.True(pressed, "premise: the fold and the key came during the refresh");
+            Assert.True(CalloutOf(surface, "Alpha").Folded);
+            Paragraph? now = surface.CaretPosition.Paragraph;
+            Assert.True(
+                TitleStart(Title(surface, "Alpha")).CompareTo(surface.CaretPosition) == 0,
+                $"the caret is on \"{(now is null ? "-" : TextOf(now))}\" at {(now is null ? -1 : now.ContentStart.GetOffsetToPosition(surface.CaretPosition))}, not at the title's start");
         });
     }
 
