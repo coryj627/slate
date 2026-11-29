@@ -516,8 +516,9 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
     /// settles (the red team's M1: it may end in a memo hit, which builds
     /// nothing, and titles of chunks already built would keep their old
     /// state); a fold's own rebuild still streaming is superseded by the new
-    /// generation. The rebuild says nothing of its own (m2: a degraded note's
-    /// notice is not repeated after "Collapsed.").</summary>
+    /// generation. The rebuild repeats no degraded notice (m2: a degraded
+    /// note's notice is not said again after "Collapsed."), and its terminal
+    /// failure is spoken (the merge judge's M6).</summary>
     internal bool RebuildForCallouts()
     {
         if (_disposed || _published is not { } published || Document is null)
