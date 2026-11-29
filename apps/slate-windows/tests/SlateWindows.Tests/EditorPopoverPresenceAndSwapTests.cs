@@ -471,6 +471,91 @@ public sealed class EditorPopoverPresenceAndSwapTests
         }
     });
 
+    /// <summary>The second delta red team's E2: a hovered popover the keys are
+    /// in, and another window of the app, as the reading table's is, takes
+    /// them. They are away from the shell, not gone from the popover: the hover
+    /// timer still stands down, and back in the shell they are in the popover
+    /// again.</summary>
+    [Fact]
+    public void AHoveredPopoverTheKeysAreInOutlastsTheHoverTimerWhileAnotherWindowHoldsThem() => RunSta(() =>
+    {
+        using var hovered = new HoveredCitation();
+        hovered.MoveTheKeysIn();
+        int ticks = hovered.Interactions.CitationCloseTicksForTests;
+        hovered.LeaveWithThePointer();
+        hovered.WaitForTheHoverTimer(ticks + 1);
+        var field = new TextBox();
+        var table = new Window
+        {
+            Owner = hovered.Host.Shell,
+            Content = field,
+            Width = 320,
+            Height = 200,
+            Left = -20_000,
+            Top = -20_000,
+            WindowStartupLocation = WindowStartupLocation.Manual,
+            ShowInTaskbar = false,
+        };
+        try
+        {
+            table.Show();
+            _ = table.Activate();
+            _ = field.Focus();
+            hovered.Host.Settle();
+            if (!table.IsActive || !ReferenceEquals(field, Keyboard.FocusedElement))
+            {
+                SkipWhereTheDesktopRefuses(
+                    $"the second window the keys (they are on {Describe(Keyboard.FocusedElement)})",
+                    "whether a hovered popover outlasts its timer while another window holds the keys");
+            }
+
+            ticks = hovered.Interactions.CitationCloseTicksForTests;
+            hovered.LeaveWithThePointer();
+            hovered.WaitForTheHoverTimer(ticks + 1);
+            Assert.True(hovered.Interactions.IsPopoverOpen, "the hover timer closed the popover while another window held the keys");
+
+            _ = hovered.Host.Shell.Activate();
+            EditorInteractionPopoverHost popover = PopoverHost(hovered.Host);
+            Assert.True(
+                PumpedDispatcher.PumpUntil(
+                    () => hovered.Host.Shell.IsActive && Keyboard.FocusedElement is DependencyObject keys && popover.IsAncestorOf(keys),
+                    TimeSpan.FromSeconds(10)),
+                $"back in the shell the keys are on {Describe(Keyboard.FocusedElement)}, not in the popover");
+            Assert.True(hovered.Interactions.IsPopoverOpen, "the popover closed as the keys came back");
+        }
+        finally
+        {
+            table.Close();
+        }
+    });
+
+    /// <summary>The second delta red team's E3: a hovered popover the keys are
+    /// in, and the keys left on the active window itself. Stranded there, they
+    /// are not away: that is a leave, and the popover closes on the hover
+    /// timer.</summary>
+    [Fact]
+    public void AHoveredPopoverClosesOnTheHoverTimerWhenTheKeysAreLeftOnTheActiveWindow() => RunSta(() =>
+    {
+        using var hovered = new HoveredCitation();
+        hovered.MoveTheKeysIn();
+        int ticks = hovered.Interactions.CitationCloseTicksForTests;
+        hovered.LeaveWithThePointer();
+        hovered.WaitForTheHoverTimer(ticks + 1);
+
+        // The window hands keys given to it on to the element it remembers, so
+        // it remembers none first, as when that element has gone.
+        FocusManager.SetFocusedElement(hovered.Host.Shell, null);
+        _ = Keyboard.Focus(hovered.Host.Shell);
+        hovered.Host.Settle();
+        Assert.True(
+            ReferenceEquals(hovered.Host.Shell, Keyboard.FocusedElement) && hovered.Host.Shell.IsActive,
+            $"premise: the keys are on {Describe(Keyboard.FocusedElement)}, not on the active window");
+
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => !hovered.Interactions.IsPopoverOpen, TimeSpan.FromSeconds(10)),
+            "the hover timer stood down with the keys stranded on the active window");
+    });
+
     // ---- The shared walk (red team F13, Codex round 2) ---------------------------
 
     /// <summary>A popover host collapsed while its session still says the
@@ -727,6 +812,88 @@ public sealed class EditorPopoverPresenceAndSwapTests
             $"the palette's dismissal left the keys on {Describe(Keyboard.FocusedElement)}, not on the card's first stop, {Describe(first)}");
     });
 
+    /// <summary>The second delta red team's E1: the keys on the loading body,
+    /// Quick Open or Search opened over the popover by its chord, the preview
+    /// resolves beneath it, and Escape. The overlay goes before its restore
+    /// runs, and WPF leaves the keys on the active window, where they are
+    /// stranded, not away: no popover counts, so the restore runs and lands
+    /// them on the card's first stop. With the keys in the popover it counts
+    /// again, and no sheet or overlay is left open.</summary>
+    [Theory]
+    [InlineData("Quick Open")]
+    [InlineData("Search")]
+    public void TheKeysLandOnTheCardWhenItResolvesUnderAnOverlayAndEscapeClosesIt(string overlay) => RunSta(() =>
+    {
+        using var host = new CommandPaletteTests.ShippedShellHost(shown: true, seed: root =>
+        {
+            File.WriteAllText(Path.Combine(root, "source.md"), SourceText);
+            File.WriteAllText(Path.Combine(root, "target.md"), TargetText);
+        });
+        System.Runtime.CompilerServices.RuntimeHelpers.RunClassConstructor(typeof(Application).TypeHandle);
+        ResourceDictionary[] layers = ThemeManager.DictionariesFor(SlateTheme.Light, highContrast: false);
+        for (int index = 0; index < layers.Length; index++)
+        {
+            host.Shell.Resources.MergedDictionaries.Insert(index, layers[index]);
+        }
+
+        QuickSwitcherViewModel switcher = host.AttachQuickOpen();
+        // Quick Open's dismissal reaches the window through the lifecycle, which
+        // relays it as its workspace assembly wires it; a switcher attached
+        // through the setter has no relay otherwise (ShownShell.RelayFocusBoundaries'
+        // shape).
+        switcher.Dismissed += (EventHandler)Delegate.CreateDelegate(
+            typeof(EventHandler),
+            host.Lifecycle,
+            typeof(VaultLifecycleViewModel).GetMethod(
+                "QuickSwitcher_Dismissed", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)
+                ?? throw new InvalidOperationException("The lifecycle's Quick Open dismissal relay is gone"));
+        WorkspaceViewModel workspace = host.AttachWorkspace(_ => { }, "target.md");
+        workspace.ShellRegionHost = host.Shell;
+        void Settle()
+        {
+            for (int turn = 0; turn < 3; turn++)
+            {
+                host.Shell.UpdateLayout();
+                PumpedDispatcher.Drain();
+            }
+        }
+
+        bool Press(Key key, ModifierKeys modifiers = ModifierKeys.None)
+        {
+            IInputElement target = Keyboard.FocusedElement ?? host.Shell;
+            bool handled = target is UIElement element ? host.Press(element, key, modifiers) : host.Press(target, key, modifiers);
+            Settle();
+            return handled;
+        }
+
+        using var park = new ParkedResolve(workspace);
+        var loading = new LoadingPreview(
+            host.Shell, workspace, Settle, park, () => workspace.OpenPath("source.md", WorkspaceOpenTarget.NewTab));
+        _ = loading.TabToTheLoadingBody();
+        bool IsOpen() => overlay == "Quick Open" ? switcher.IsOpen : host.Lifecycle.Search.IsOpen;
+
+        _ = overlay == "Quick Open" ? Press(Key.O, ModifierKeys.Control) : Press(Key.F, ModifierKeys.Control | ModifierKeys.Shift);
+        Assert.True(
+            PumpedDispatcher.PumpUntil(
+                () => IsOpen() && Keyboard.FocusedElement is DependencyObject keys && !loading.Popover.IsAncestorOf(keys),
+                TimeSpan.FromSeconds(10)),
+            $"premise: {overlay} did not open over the popover with the keys (they are on {Describe(Keyboard.FocusedElement)})");
+        loading.Resolve();
+        Assert.True(loading.Interactions.HasPopoverEmbed, "premise: the preview did not resolve to a card");
+        Assert.True(IsOpen(), $"premise: {overlay} closed as the preview resolved");
+
+        _ = Press(Key.Escape);
+        Assert.True(PumpedDispatcher.PumpUntil(() => !IsOpen(), TimeSpan.FromSeconds(10)), $"premise: Escape did not close {overlay}");
+        Settle();
+
+        UIElement first = Assert.IsAssignableFrom<UIElement>(FirstStopIn(loading.Preview));
+        Assert.True(
+            ReferenceEquals(first, Keyboard.FocusedElement),
+            $"{overlay}'s Escape left the keys on {Describe(Keyboard.FocusedElement)}, not on the card's first stop, {Describe(first)}");
+        Assert.Equal(ModalSurface.EditorPopover, host.Shell.OpenModalSurface);
+        Assert.False(host.Shell.IsModalSurfaceOpen, $"a sheet or overlay is still open after {overlay}'s Escape");
+    });
+
     /// <summary>The keys on the loading body when the preview resolves: the body
     /// collapses and the card replaces it, and the keys land on the card's first
     /// stop, the element that took the place of the one the reader was on, not
@@ -844,6 +1011,10 @@ public sealed class EditorPopoverPresenceAndSwapTests
         EditorInteractionPopoverHost[] hosts = [.. ShownShell.Descendants(host.Shell).OfType<EditorInteractionPopoverHost>()];
         return Assert.Single(hosts);
     }
+
+    /// <summary>The host showing <paramref name="interactions"/>' popover.</summary>
+    private static EditorInteractionPopoverHost PopoverHost(MainWindow shell, EditorInteractionCoordinator interactions) =>
+        Assert.Single(ShownShell.Descendants(shell).OfType<EditorInteractionPopoverHost>(), host => ReferenceEquals(host.InteractionSession, interactions));
 
     private static int CitationOffset => SourceText.IndexOf("[@doe]", StringComparison.Ordinal) + 2;
 
@@ -1033,17 +1204,24 @@ public sealed class EditorPopoverPresenceAndSwapTests
     /// and its resolve stays parked until <see cref="Resolve"/>.</summary>
     private sealed class LoadingPreview
     {
-        private readonly ShownShell _host;
+        private readonly Action _settle;
         private readonly ParkedResolve _park;
 
         public LoadingPreview(ShownShell host, ParkedResolve park)
+            : this(host.Shell, host.Workspace, host.Settle, park, () => host.Workspace.OpenPath("source.md"))
         {
-            _host = host;
+        }
+
+        /// <summary>Over any shipped shell: <paramref name="open"/> opens the
+        /// note in a tab the workspace builds after the park stands.</summary>
+        public LoadingPreview(MainWindow shell, WorkspaceViewModel workspace, Action settle, ParkedResolve park, Action open)
+        {
+            _settle = settle;
             _park = park;
-            host.Shell.Activate();
-            host.Settle();
-            host.Workspace.OpenPath("source.md");
-            Interactions = Assert.IsType<EditorInteractionCoordinator>(host.Workspace.ActiveGroup.ActiveTab!.EditorInteractions);
+            shell.Activate();
+            settle();
+            open();
+            Interactions = Assert.IsType<EditorInteractionCoordinator>(workspace.ActiveGroup.ActiveTab!.EditorInteractions);
             // Asked before the dispatcher runs again, so before the note's links publish.
             Assert.True(Interactions.PreviewEmbedAt(EmbedOffset));
             Assert.False(Interactions.IsPopoverOpen, "premise: the preview did not wait for the note's links");
@@ -1055,13 +1233,17 @@ public sealed class EditorPopoverPresenceAndSwapTests
                         && AutomationProperties.GetAutomationId(button) == "EditorPopoverClose",
                     TimeSpan.FromSeconds(30)),
                 $"premise: the loading popover never opened with the keys on Close (they are on {Describe(Keyboard.FocusedElement)})");
-            host.Settle();
+            settle();
             Assert.StartsWith("Loading", Interactions.PopoverTitle, StringComparison.Ordinal);
-            Close = PopoverButton(host, "EditorPopoverClose");
+            Popover = PopoverHost(shell, Interactions);
+            Close = ShownShell.Descendants(Popover).OfType<Button>()
+                .Single(button => AutomationProperties.GetAutomationId(button) == "EditorPopoverClose");
             Assert.True(ReferenceEquals(Close, Keyboard.FocusedElement), $"premise: the keys are on {Describe(Keyboard.FocusedElement)}");
             // Collapsed while the card loads, so not yet in the visual tree.
-            Preview = LogicalDescendants(PopoverHost(host)).OfType<EditorEmbedPreviewView>().Single();
+            Preview = LogicalDescendants(Popover).OfType<EditorEmbedPreviewView>().Single();
         }
+
+        public EditorInteractionPopoverHost Popover { get; }
 
         public EditorInteractionCoordinator Interactions { get; }
 
@@ -1075,7 +1257,7 @@ public sealed class EditorPopoverPresenceAndSwapTests
         public TextBox TabToTheLoadingBody()
         {
             Assert.True(Close.MoveFocus(new TraversalRequest(FocusNavigationDirection.Next)), "premise: Tab from Close went nowhere");
-            _host.Settle();
+            _settle();
             TextBox body = Assert.IsType<TextBox>(Keyboard.FocusedElement);
             Assert.Equal("Preview content", AutomationProperties.GetName(body));
             Assert.StartsWith("Loading", Interactions.PopoverTitle, StringComparison.Ordinal);
@@ -1093,7 +1275,7 @@ public sealed class EditorPopoverPresenceAndSwapTests
                         && !Interactions.PopoverTitle.StartsWith("Loading", StringComparison.Ordinal),
                     TimeSpan.FromSeconds(20)),
                 "the preview never resolved");
-            _host.Settle();
+            _settle();
         }
     }
 

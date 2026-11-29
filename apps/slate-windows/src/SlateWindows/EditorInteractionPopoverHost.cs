@@ -164,12 +164,12 @@ internal sealed class EditorInteractionPopoverHost : ContentControl
             return;
         }
 
-        // Codex round 2: with the window away the keys are on nothing, or on
-        // the window itself. That is no leave: what the host knows and waits on
-        // stays as it was, a surface opened over the popover included, and the
-        // keys are read again when they move after the window's return.
+        // Codex round 2: the keys away from this window are no leave. What the
+        // host knows and waits on stays as it was, a surface opened over the
+        // popover included, and the keys are read again when they move after
+        // the return.
         Window? window = Window.GetWindow(this);
-        if (Keyboard.FocusedElement is null || ReferenceEquals(Keyboard.FocusedElement, window))
+        if (TheKeysAreAway(Keyboard.FocusedElement, window))
         {
             return;
         }
@@ -195,6 +195,31 @@ internal sealed class EditorInteractionPopoverHost : ContentControl
 
         WaitForTheKeysToLeave(null);
         session.PopoverKeysLeft(releaseTimer: !IsMouseOver);
+    }
+
+    /// <summary>Whether the keys are away from <paramref name="window"/> rather
+    /// than gone from the popover: on nothing; on the window itself while it is
+    /// not active (on the active window they are stranded, and that is a leave:
+    /// the second delta red team's E3); or in another window of the thread, as
+    /// the reading table's is (E2). A context menu's popup is no other
+    /// window.</summary>
+    private static bool TheKeysAreAway(IInputElement? keys, Window? window) =>
+        keys is null
+        || (window is not null && ReferenceEquals(keys, window) && !window.IsActive)
+        || (WindowOf(keys) is { } other && !ReferenceEquals(other, window));
+
+    /// <summary>The window whose presentation source holds
+    /// <paramref name="keys"/>, by its nearest visual; null for a popup's
+    /// root, which is no window.</summary>
+    private static Window? WindowOf(IInputElement keys)
+    {
+        DependencyObject? at = keys as DependencyObject;
+        while (at is not null and not Visual)
+        {
+            at = LogicalTreeHelper.GetParent(at);
+        }
+
+        return at is Visual visual ? PresentationSource.FromVisual(visual)?.RootVisual as Window : null;
     }
 
     /// <summary>The focus scope of the sheet or overlay that holds the keys,
@@ -263,9 +288,13 @@ internal sealed class EditorInteractionPopoverHost : ContentControl
 
     /// <summary>
     /// Plan 47 CB-38b: the one walk from where the keys are to the editor
-    /// popover host that holds them, or null. With the keys on nothing or on
-    /// <paramref name="window"/> itself (the window away, or WPF's restore not
-    /// run yet at its activation), the window's remembered focus decides. A
+    /// popover host that holds them, or null. With the keys on nothing, or on
+    /// <paramref name="window"/> itself while it is not active (the window
+    /// away, or WPF's restore not run yet at its activation), the window's
+    /// remembered focus decides. Keys on the active window itself are
+    /// stranded, not away (the second delta red team's E1): the remembered
+    /// element is not consulted, so no popover counts and each surface's
+    /// restore lands them. A
     /// context menu opened on a field in a popover lives in a popup of its own,
     /// whose tree ends at the popup's root, so the walk goes on from the field
     /// it was opened on, the way WPF routes the menu's keys. Only a host in
@@ -280,7 +309,7 @@ internal sealed class EditorInteractionPopoverHost : ContentControl
     private static EditorInteractionPopoverHost? PopoverHolding(DependencyObject? keys, Window window, out ContextMenu? menu)
     {
         menu = null;
-        if (keys is null || ReferenceEquals(keys, window))
+        if (keys is null || (ReferenceEquals(keys, window) && !window.IsActive))
         {
             keys = FocusManager.GetFocusedElement(window) as DependencyObject;
         }

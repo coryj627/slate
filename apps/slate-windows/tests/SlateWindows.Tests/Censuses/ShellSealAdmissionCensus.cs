@@ -603,8 +603,8 @@ public sealed class ShellSealAdmissionCensus
                 "internal sealed class PlantedListener { internal void Listen(EditorLandingSlot slot) => slot.KeysMoved += Heard; private void Heard() { } }"),
             "a focus move in the host's walk" => PlantInto(
                 "EditorInteractionPopoverHost.cs",
-                "        if (keys is null || ReferenceEquals(keys, window))\n",
-                "        Keyboard.ClearFocus();\n        if (keys is null || ReferenceEquals(keys, window))\n"),
+                "        if (keys is null || (ReferenceEquals(keys, window) && !window.IsActive))\n",
+                "        Keyboard.ClearFocus();\n        if (keys is null || (ReferenceEquals(keys, window) && !window.IsActive))\n"),
             "a second presence subscriber" => WithPlanted(
                 "internal sealed class PlantedPresence { internal void Listen() => EditorInteractionPopoverHost.PresenceChanged += Heard; private void Heard(object? sender, System.EventArgs e) { } }"),
             "a callee outside the list" => PlantInto(
@@ -1277,6 +1277,7 @@ public sealed class ShellSealAdmissionCensus
 
         return (found, compilation.GetSemanticModel(found.SyntaxTree));
     }
+
     /// <summary>The subscriber's body, and the bodies of the methods it calls that are
     /// declared beside it in <see cref="KeysMovedSubscriberFile"/> (the recompute).</summary>
     private static IEnumerable<(SyntaxNode Body, SemanticModel Model)> PresentationBodies(
