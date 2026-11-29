@@ -1684,6 +1684,46 @@ public sealed class ReadingCalloutTests
         });
     }
 
+    /// <summary>The delta red team's F2: a fold whose rebuild fails puts the
+    /// reader's choice back, so the tab's store, the element's state and the
+    /// shown title agree, and a later build does not fold into the same fault
+    /// again: with a fault on every build that folds the callout, the next
+    /// refresh reads the note. The reader hears "Collapsed." and then the
+    /// failure sentence, in that order.</summary>
+    [Fact]
+    public void AFoldWhoseRebuildFailsPutsTheReadersChoiceBack()
+    {
+        RunSta(() =>
+        {
+            using var harness = Open("cb26-fold-fails-put-back", hosted: true);
+            ReadingSurface surface = harness.Surface;
+            string key = CalloutOf(surface, "C3 expanded").Key;
+            harness.Model.BuildFaultForTests = _ => harness.Tab.CalloutFoldChoice(key) == true
+                ? new InvalidOperationException("the builder fails on every build that folds C3")
+                : null;
+            harness.Announced.Clear();
+            surface.ToggleCallout(CalloutOf(surface, "C3 expanded"), Title(surface, "C3 expanded"));
+            PumpedDispatcher.Drain();
+            Assert.True(harness.Model.LastRefreshFailed, "premise: the fold's rebuild failed");
+            Assert.Equal(
+                new[] { "Collapsed.", "Reading view could not load this note. Switch to the editor to keep working, then toggle reading mode to retry." },
+                harness.Announced.Select(Rendered).ToArray());
+            Assert.Contains("C3 body, open.", DocumentText(surface), StringComparison.Ordinal);
+            Assert.NotEqual<bool?>(true, harness.Tab.CalloutFoldChoice(key));
+            Assert.False(CalloutOf(surface, "C3 expanded").Folded);
+            ReadingCalloutPeer element = UIElementAutomationPeer.CreatePeerForElement(surface).GetChildren()
+                .OfType<ReadingCalloutPeer>()
+                .Single(peer => peer.GetName().Contains("C3 expanded", StringComparison.Ordinal));
+            Assert.Equal(ExpandCollapseState.Expanded, element.ExpandCollapseState);
+
+            harness.Model.Refresh();
+            PumpedDispatcher.Drain();
+            Assert.False(harness.Model.LastRefreshFailed, "the next refresh folded into the same fault");
+            Assert.Contains("C3 body, open.", DocumentText(surface), StringComparison.Ordinal);
+            harness.Model.BuildFaultForTests = null;
+        });
+    }
+
     /// <summary>The merge judge's M3 (a regression against main): a
     /// republish of a note that shrank below the caret's block puts the caret
     /// at the document's end, as main's merge did, in a short note, in one
