@@ -55,6 +55,8 @@ public sealed partial class ShellAccessibilityTests
             Assert.True(
                 SpinWait.SpinUntil(() => !appMenu.IsEnabled, TimeSpan.FromSeconds(10)),
                 "The menu bar's items read enabled with the keys in the popover.");
+            // The representative state: the popover open with the keys inside it.
+            AssertItemNamesAreSpeakable(process, "editor-popover-modal");
 
             // The palette opens over the popover, and its Escape gives the keys back.
             ReassertForegroundForAChord(window);
