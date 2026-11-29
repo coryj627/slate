@@ -166,6 +166,41 @@ public sealed class ReadingRescanReloadTests
         });
     }
 
+    /// <summary>The red team's M3: in a note over 250 blocks, the deferred
+    /// path (the caret's block arrives with a later chunk) keeps a reader on
+    /// a hidden letter of a formula's speech on that letter, and brings the
+    /// caret into view.</summary>
+    [Fact]
+    public void ARescanReloadOfALongNoteKeepsAHiddenLetterPastBlock250InView()
+    {
+        RunSta(() =>
+        {
+            string note = string.Concat(Enumerable.Range(0, 300).Select(index => $"Filler paragraph {index}.\n\n")) + "$$\nx^2\n$$\n\nThe end.\n";
+            using var harness = ReadingDiagramTests.StageHarness.Open("cb26-reload-long", note, hosted: true);
+            ReadingSurface surface = harness.Surface;
+            surface.CaretPosition = Speech(surface).ElementEnd;
+            surface.CaretPosition = Speech(surface).ContentStart.GetPositionAtOffset(2)!;
+            Paragraph line = surface.CaretPosition.Paragraph!;
+            line.BringIntoView();
+            surface.UpdateLayout();
+            PumpedDispatcher.Drain();
+            int offset = line.ContentStart.GetOffsetToPosition(surface.CaretPosition);
+
+            Reload(harness);
+
+            Paragraph now = surface.CaretPosition.Paragraph!;
+            Assert.True(ReadingSemantics.IsMathBlock(now), "the caret left the formula's line");
+            Assert.Equal(offset, now.ContentStart.GetOffsetToPosition(surface.CaretPosition));
+            Assert.True(
+                PumpedDispatcher.PumpUntil(() =>
+                {
+                    surface.UpdateLayout();
+                    return InView(surface);
+                }),
+                "the caret is out of view after the reload");
+        });
+    }
+
     /// <summary>Whether the caret is inside one of the Text pattern's visible
     /// ranges (CB-21's), the view a reader's review and Narrator's scan read.</summary>
     private static bool InView(ReadingSurface surface)

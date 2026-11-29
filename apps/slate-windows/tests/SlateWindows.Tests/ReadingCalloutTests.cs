@@ -306,22 +306,109 @@ public sealed class ReadingCalloutTests
     }
 
     /// <summary>R10: the store is the truth. Two presses made with the same
-    /// title's callout (its build's state now stale) fold and unfold.</summary>
+    /// title's callout (its build's state now stale) fold and unfold, the
+    /// second made while the first one's rebuild is still streaming its later
+    /// chunks (the red team's fact weakness): the document ends unfolded, once.</summary>
     [Fact]
     public void TwoQuickPressesFoldAndUnfold()
     {
         RunSta(() =>
         {
-            using var harness = Open("cb26-two-presses");
+            using var harness = Open("cb26-two-presses", "> [!faq]+ Pressed twice\n> Pressed body.\n\n" + Filler(300, "Filler"));
             ReadingSurface surface = harness.Surface;
-            Paragraph title = Title(surface, "C3 expanded");
+            Paragraph title = Title(surface, "Pressed twice");
             ReadingCallout callout = ReadingSemantics.CalloutOf(title)!;
             harness.Announced.Clear();
+            bool pressed = false;
+            void SecondPress(FlowDocument _)
+            {
+                if (!pressed)
+                {
+                    pressed = true;
+                    surface.ToggleCallout(callout, title);
+                }
+            }
+            harness.Model.BlocksAppended += SecondPress;
             surface.ToggleCallout(callout, title);
-            surface.ToggleCallout(callout, title);
+            harness.Model.BlocksAppended -= SecondPress;
             PumpedDispatcher.Drain();
+            Assert.True(pressed, "premise: the second press came while the first rebuild streamed");
             Assert.Equal(new[] { "Collapsed.", "Expanded." }, Toggles(harness));
-            Assert.Contains("C3 body, open.", DocumentText(surface), StringComparison.Ordinal);
+            string text = DocumentText(surface);
+            Assert.Contains("Pressed body.", text, StringComparison.Ordinal);
+            Assert.Single(Regex.Matches(text, "Filler 299\\."));
+        });
+    }
+
+    /// <summary>The red team's M1: a fold made while a refresh is in flight
+    /// that ends in a memo hit (it builds nothing) still folds the document.</summary>
+    [Fact]
+    public void AFoldDuringARefreshThatEndsInAMemoHitFolds()
+    {
+        RunSta(() =>
+        {
+            using var harness = Open("cb26-memo-fold");
+            ReadingSurface surface = harness.Surface;
+            bool folded = false;
+            harness.Model.FetchStageHookForTests = _ =>
+            {
+                if (!folded)
+                {
+                    folded = true;
+                    surface.ToggleCallout(CalloutOf(surface, "C3 expanded"), Title(surface, "C3 expanded"));
+                }
+            };
+            harness.Announced.Clear();
+            harness.Model.Refresh();
+            harness.Model.FetchStageHookForTests = null;
+            PumpedDispatcher.Drain();
+            Assert.True(folded, "premise: the fold came during the refresh");
+            Assert.Equal(new[] { "Collapsed." }, Toggles(harness));
+            Assert.DoesNotContain("C3 body, open.", DocumentText(surface), StringComparison.Ordinal);
+        });
+    }
+
+    /// <summary>The red team's M1: a fold of a callout in the first chunk,
+    /// made while a refresh streams its later chunks, folds the document.</summary>
+    [Fact]
+    public void AFoldOfAChunkOneCalloutWhileLaterChunksStreamFolds()
+    {
+        RunSta(() =>
+        {
+            using var harness = Open("cb26-stream-fold", "> [!faq]+ Early\n> Early body.\n\n" + Filler(300, "Filler"));
+            ReadingSurface surface = harness.Surface;
+            bool folded = false;
+            void Fold(FlowDocument _)
+            {
+                if (!folded)
+                {
+                    folded = true;
+                    surface.ToggleCallout(CalloutOf(surface, "Early"), Title(surface, "Early"));
+                }
+            }
+            harness.Model.BlocksAppended += Fold;
+            harness.Model.InvalidateForPrefsChange();
+            harness.Model.BlocksAppended -= Fold;
+            PumpedDispatcher.Drain();
+            Assert.True(folded, "premise: the fold came while the refresh streamed");
+            Assert.DoesNotContain("Early body.", DocumentText(surface), StringComparison.Ordinal);
+            Assert.True(CalloutOf(surface, "Early").Folded);
+        });
+    }
+
+    /// <summary>The red team's m2: a fold in a note past the 2,000-block
+    /// ceiling says "Collapsed." alone, not the degraded notice again.</summary>
+    [Fact]
+    public void AFoldInADegradedNoteSaysOnlyCollapsed()
+    {
+        RunSta(() =>
+        {
+            using var harness = Open("cb26-degraded-fold", "> [!faq]+ Degraded\n> Degraded body.\n\n" + Filler(2100, "Filler"));
+            ReadingSurface surface = harness.Surface;
+            harness.Announced.Clear();
+            surface.ToggleCallout(CalloutOf(surface, "Degraded"), Title(surface, "Degraded"));
+            PumpedDispatcher.Drain();
+            Assert.Equal(new[] { "Collapsed." }, harness.Announced.Select(Rendered).ToArray());
         });
     }
 
@@ -407,11 +494,21 @@ public sealed class ReadingCalloutTests
                 .Single(container => container.Child is ReadingCalloutArrow).Child;
             Assert.Equal("▾", arrow.Text);
             harness.Announced.Clear();
+            // The red team's B1: the press goes through the routing, as a real
+            // one does, bubbling from the arrow to the surface, whose text
+            // editor would take it; the arrow holds the capture, so the
+            // release comes to it.
             arrow.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
             {
-                RoutedEvent = UIElement.MouseLeftButtonUpEvent,
+                RoutedEvent = Mouse.MouseDownEvent,
+            });
+            Assert.Same(arrow, Mouse.Captured);
+            arrow.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
+            {
+                RoutedEvent = Mouse.MouseUpEvent,
             });
             PumpedDispatcher.Drain();
+            Assert.Null(Mouse.Captured);
             Assert.Equal(new[] { "Collapsed." }, Toggles(harness));
             Assert.DoesNotContain("C3 body, open.", DocumentText(surface), StringComparison.Ordinal);
             var folded = (ReadingCalloutArrow)Title(surface, "C3 expanded").Inlines.OfType<InlineUIContainer>()
@@ -1004,6 +1101,202 @@ public sealed class ReadingCalloutTests
         });
     }
 
+    /// <summary>The red team's M2: a task toggle on an item of a list that
+    /// starts before block 250 keeps the caret on that item; the list is in
+    /// the first chunk but partial, and still partial after the second (the
+    /// item is block 540, in the third).</summary>
+    [Fact]
+    public void ATaskToggleOnItem280OfAListThatStartsBeforeBlock250KeepsTheCaret()
+    {
+        RunSta(() =>
+        {
+            string items = string.Concat(Enumerable.Range(0, 400).Select(index => index == 300 ? "- [ ] the far task\n" : $"- item {index}\n"));
+            using var harness = Open("cb26-list-task", Filler(240, "Filler") + items + "\nAfter.\n");
+            ReadingSurface surface = harness.Surface;
+            ReadingContentViewModel model = harness.Model;
+            Paragraph task = Paragraphs(surface.Document.Blocks).Single(paragraph => TextOf(paragraph).Contains("the far task", StringComparison.Ordinal));
+            surface.CaretPosition = PositionIn(task, "far");
+            Assert.True(surface.TryToggleTaskAtCaret());
+            Assert.True(
+                PumpedDispatcher.PumpUntil(() => harness.Tab.Text.Contains("- [x] the far task", StringComparison.Ordinal), TimeSpan.FromSeconds(30)),
+                "the toggle never saved");
+            model.Refresh();
+            PumpedDispatcher.Drain();
+            Assert.Contains("the far task", TextOf(surface.CaretPosition.Paragraph!), StringComparison.Ordinal);
+            Assert.StartsWith("far", surface.CaretPosition.GetTextInRun(LogicalDirection.Forward), StringComparison.Ordinal);
+        });
+    }
+
+    /// <summary>The red team's M2: a caret in a callout's long list, the
+    /// callout straddling blocks 250 and 500, stays on its item across a
+    /// republish.</summary>
+    [Fact]
+    public void ACaretInACalloutsLongListAcrossBlock250SurvivesARepublish()
+    {
+        RunSta(() =>
+        {
+            string items = string.Concat(Enumerable.Range(0, 400).Select(index => $"> - long item {index}\n"));
+            using var harness = Open("cb26-callout-list", Filler(240, "Filler") + "> [!note]+ Long list\n" + items + "\nAfter.\n");
+            ReadingSurface surface = harness.Surface;
+            Paragraph item = Paragraphs(surface.Document.Blocks).Single(paragraph => TextOf(paragraph).EndsWith("long item 300", StringComparison.Ordinal));
+            surface.CaretPosition = PositionIn(item, "item 300");
+            harness.Model.InvalidateForPrefsChange();
+            PumpedDispatcher.Drain();
+            Assert.EndsWith("long item 300", TextOf(surface.CaretPosition.Paragraph!), StringComparison.Ordinal);
+            Assert.StartsWith("item 300", surface.CaretPosition.GetTextInRun(LogicalDirection.Forward), StringComparison.Ordinal);
+        });
+    }
+
+    /// <summary>The red team's M3: a fold past block 250, with the view
+    /// scrolled to the callout, keeps the title in the Text pattern's visible
+    /// ranges (CB-21's) once the rebuild's chunks have landed.</summary>
+    [Fact]
+    public void AFoldPastBlock250KeepsTheTitleInView()
+    {
+        RunSta(() =>
+        {
+            using var harness = Open("cb26-far-view", Filler(300, "Filler") + "> [!faq]+ Far in view\n> Far body.\n\nAfter.\n", hosted: true);
+            ReadingSurface surface = harness.Surface;
+            Paragraph title = Title(surface, "Far in view");
+            surface.CaretPosition = TitleStart(title);
+            title.BringIntoView();
+            surface.UpdateLayout();
+            PumpedDispatcher.Drain();
+            Assert.True(InView(surface), "premise: the title is in view");
+            surface.ToggleCallout(ReadingSemantics.CalloutOf(title)!, title);
+            Assert.True(
+                PumpedDispatcher.PumpUntil(() =>
+                {
+                    surface.UpdateLayout();
+                    return InView(surface);
+                }),
+                "the folded title is out of view");
+            Assert.Equal(0, TitleStart(Title(surface, "Far in view")).CompareTo(surface.CaretPosition));
+        });
+    }
+
+    private static bool InView(ReadingSurface surface)
+    {
+        var provider = (ITextProvider)UIElementAutomationPeer.CreatePeerForElement(surface).GetPattern(PatternInterface.Text);
+        ITextRangeProvider caret = provider.GetSelection()[0];
+        return provider.GetVisibleRanges().Any(range =>
+            range.CompareEndpoints(TextPatternRangeEndpoint.Start, caret, TextPatternRangeEndpoint.Start) <= 0
+            && range.CompareEndpoints(TextPatternRangeEndpoint.End, caret, TextPatternRangeEndpoint.End) >= 0);
+    }
+
+    /// <summary>The red team's m1: an anchor whose block never arrives (the
+    /// note shrank below it) is dropped at the settle, so a later caret is
+    /// not overridden by it.</summary>
+    [Fact]
+    public void AStaleWaitingAnchorIsDropped()
+    {
+        RunSta(() =>
+        {
+            using var harness = Open("cb26-stale-anchor", Filler(300, "Filler"));
+            ReadingSurface surface = harness.Surface;
+            Paragraph far = Paragraphs(surface.Document.Blocks).Single(paragraph => TextOf(paragraph) == "Filler 280.");
+            surface.CaretPosition = PositionIn(far, "280");
+            string text = harness.Tab.Text;
+            int cut = text.IndexOf("Filler 100.", StringComparison.Ordinal);
+            harness.Tab.EditorDocument!.Replace(cut, text.Length - cut, "Filler end.\n");
+            harness.Model.Refresh();
+            PumpedDispatcher.Drain();
+            Paragraph near = Paragraphs(surface.Document.Blocks).Single(paragraph => TextOf(paragraph) == "Filler 50.");
+            surface.CaretPosition = PositionIn(near, "50");
+            harness.Model.InvalidateForPrefsChange();
+            PumpedDispatcher.Drain();
+            Assert.Equal("Filler 50.", TextOf(surface.CaretPosition.Paragraph!));
+        });
+    }
+
+    /// <summary>The red team's L1: a callout element a client held across a
+    /// tab switch refuses, rather than folding through the other tab's store.</summary>
+    [Fact]
+    public void ACalloutElementHeldAcrossATabSwitchRefuses()
+    {
+        RunSta(() =>
+        {
+            using var harness = Open("cb26-held-peer", files: EmbedFiles);
+            ReadingSurface surface = harness.Surface;
+            string key = CalloutOf(surface, "C3 expanded").Key;
+            ReadingCalloutPeer peer = CalloutPeers(surface).Single(candidate => candidate.GetName() == "Faq callout, C3 expanded by default");
+            using var other = new WorkspaceTabViewModel(
+                harness.Session,
+                new WorkspaceTabState(Guid.NewGuid(), new WorkspaceItemState(WorkspaceItemKind.Markdown, "other.md")),
+                announce: harness.Announced.Add,
+                startInteractionBackgroundWork: false);
+            other.ToggleViewMode();
+            surface.Model = other.Reading;
+            PumpedDispatcher.Drain();
+            harness.Announced.Clear();
+            ((IExpandCollapseProvider)peer.GetPattern(PatternInterface.ExpandCollapse)).Collapse();
+            ((IInvokeProvider)peer.GetPattern(PatternInterface.Invoke)).Invoke();
+            PumpedDispatcher.Drain();
+            Assert.Null(other.CalloutFoldChoice(key));
+            Assert.Null(harness.Tab.CalloutFoldChoice(key));
+            Assert.Empty(harness.Announced);
+        });
+    }
+
+    /// <summary>The red team's fact weakness: F3 through the Windows build, a
+    /// quote's paragraph break leaves no empty line in the built paragraph.</summary>
+    [Fact]
+    public void AQuotesParagraphBreakLeavesNoEmptyLine()
+    {
+        RunSta(() =>
+        {
+            using var harness = Open("cb26-quote-break", "> first quoted\n>\n> second quoted\n");
+            Paragraph first = Paragraphs(harness.Surface.Document.Blocks).First(paragraph => TextOf(paragraph).StartsWith("first quoted", StringComparison.Ordinal));
+            Assert.Equal("first quoted", TextOf(first));
+        });
+    }
+
+    /// <summary>The red team's fact weakness: an authored title that does not
+    /// fold is the type word, the hidden words, the spacer, the space and the
+    /// title, with no arrow, and reads type then title.</summary>
+    [Fact]
+    public void AnAuthoredTitleThatDoesNotFoldHasNoArrow()
+    {
+        RunSta(() =>
+        {
+            using var harness = Open("cb26-plain-title", "> [!tip] Plain title\n> Plain body.\n", hosted: true);
+            ReadingSurface surface = harness.Surface;
+            Paragraph title = Title(surface, "Plain title");
+            string shape = string.Join(",", title.Inlines.Select(inline => inline switch
+            {
+                Run run when ReadingSemantics.IsHiddenSpeech(run) => $"hidden:{run.Text}",
+                Run run => $"run:{run.Text}",
+                InlineUIContainer { Child: ReadingCalloutSpacer } => "spacer",
+                InlineUIContainer { Child: ReadingCalloutArrow } => "arrow",
+                _ => inline.GetType().Name,
+            }));
+            Assert.Equal("run:Tip,hidden: callout, ,spacer,run: ,run:Plain title", shape);
+            surface.CaretPosition = TitleStart(title);
+            Assert.Equal("Tip callout, Plain title", Spoken(CaretLine(surface)));
+        });
+    }
+
+    /// <summary>The red team's fact weakness: a CRLF note through the Windows
+    /// build: the title line reads with no carriage return, and it folds.</summary>
+    [Fact]
+    public void ACrlfCalloutNoteBuildsAndFolds()
+    {
+        RunSta(() =>
+        {
+            using var harness = Open("cb26-crlf", "> [!faq]+ Crlf title\r\n> Crlf body.\r\n>\r\n> Crlf second.\r\n\r\nAfter.\r\n", hosted: true);
+            ReadingSurface surface = harness.Surface;
+            Paragraph title = Title(surface, "Crlf title");
+            surface.CaretPosition = TitleStart(title);
+            Assert.Equal("Faq callout, expanded, Crlf title", Spoken(CaretLine(surface)));
+            Assert.DoesNotContain("\r", TextOf(title), StringComparison.Ordinal);
+            Paragraph body = Paragraphs(surface.Document.Blocks).Single(paragraph => TextOf(paragraph).StartsWith("Crlf body", StringComparison.Ordinal));
+            Assert.Equal("Crlf body.", TextOf(body));
+            surface.ToggleCallout(ReadingSemantics.CalloutOf(title)!, title);
+            Assert.DoesNotContain("Crlf body.", DocumentText(surface), StringComparison.Ordinal);
+            Assert.Contains("After.", DocumentText(surface), StringComparison.Ordinal);
+        });
+    }
+
     /// <summary>Call 6: copying a title line carries its visible text, with no
     /// arrow and no hidden words.</summary>
     [Fact]
@@ -1016,7 +1309,7 @@ public sealed class ReadingCalloutTests
             Paragraph title = Title(surface, "Careful");
             surface.Selection.Select(title.ContentStart, title.ContentEnd);
             string copied = surface.CopyTextOf(surface.Selection.Start, surface.Selection.End) ?? string.Empty;
-            Assert.Equal("Warning Careful", Spoken(copied));
+            Assert.Equal("Warning Careful", copied);
             Assert.DoesNotContain("▾", copied, StringComparison.Ordinal);
             Assert.DoesNotContain("▸", copied, StringComparison.Ordinal);
             Assert.DoesNotContain("callout", copied, StringComparison.Ordinal);
