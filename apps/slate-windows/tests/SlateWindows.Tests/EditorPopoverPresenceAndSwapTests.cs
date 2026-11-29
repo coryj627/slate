@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Cory Joseph
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+using System.ComponentModel;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -16,7 +17,9 @@ namespace SlateWindows.Tests;
 /// session changes (Design 4), so the window can follow a popover the keys are
 /// in, including one whose session a reload replaced while the old session
 /// still says it is open. A hovered citation's popover a reader has moved into
-/// is not closed under them by the hover's timer (Design 8, Call 6).
+/// is not closed under them by the hover's timer (Design 8, Call 6). And when a
+/// preview resolves while the keys are on its loading body, they land on the
+/// card that replaced it, not on the host (Design 9, Call 8).
 /// </summary>
 public sealed class EditorPopoverPresenceAndSwapTests
 {
@@ -221,6 +224,105 @@ public sealed class EditorPopoverPresenceAndSwapTests
             $"the keys came back to {Describe(Keyboard.FocusedElement)}, not to Close");
     });
 
+    // ---- The loading swap (Design 9, Call 8) --------------------------------------
+
+    /// <summary>The keys on the loading body when the preview resolves: the body
+    /// collapses and the card replaces it, and the keys land on the card's first
+    /// stop, the element that took the place of the one the reader was on, not
+    /// on the popover's host.</summary>
+    [Fact]
+    public void TheKeysOnTheLoadingBodyLandOnTheResolvedPreviewsFirstStop() => RunSta(() =>
+    {
+        using var host = new ShownShell(("source.md", SourceText), ("target.md", TargetText));
+        using var park = new ParkedResolve(host.Workspace);
+        var loading = new LoadingPreview(host, park);
+        TextBox body = loading.TabToTheLoadingBody();
+
+        loading.Resolve();
+
+        Assert.True(loading.Interactions.HasPopoverEmbed, "premise: the preview did not resolve to a card");
+        Assert.False(body.IsVisible, "premise: the loading body is still drawn");
+        UIElement first = Assert.IsAssignableFrom<UIElement>(FirstStopIn(loading.Preview));
+        Assert.True(
+            ReferenceEquals(first, Keyboard.FocusedElement),
+            $"the keys are on {Describe(Keyboard.FocusedElement)}, not on the card's first stop, {Describe(first)}");
+    });
+
+    /// <summary>The keys on Close when the preview resolves stay on Close.</summary>
+    [Fact]
+    public void TheKeysOnCloseStayThereWhenThePreviewResolves() => RunSta(() =>
+    {
+        using var host = new ShownShell(("source.md", SourceText), ("target.md", TargetText));
+        using var park = new ParkedResolve(host.Workspace);
+        var loading = new LoadingPreview(host, park);
+
+        loading.Resolve();
+
+        Assert.True(loading.Interactions.HasPopoverEmbed, "premise: the preview did not resolve to a card");
+        Assert.True(
+            ReferenceEquals(loading.Close, Keyboard.FocusedElement),
+            $"the keys left Close for {Describe(Keyboard.FocusedElement)}");
+    });
+
+    /// <summary>A resolved card always has its header to stop on, so this one's
+    /// content is turned off as it arrives and offers none: the keys on the
+    /// loading body land on the preview itself, never on the host and never
+    /// outside the popover.</summary>
+    [Fact]
+    public void TheKeysOnTheLoadingBodyLandOnThePreviewWhenItOffersNoStop() => RunSta(() =>
+    {
+        using var host = new ShownShell(("source.md", SourceText), ("target.md", TargetText));
+        using var park = new ParkedResolve(host.Workspace);
+        var loading = new LoadingPreview(host, park);
+        _ = loading.TabToTheLoadingBody();
+        EditorEmbedPreviewView preview = loading.Preview;
+        void TurnTheCardOff(object? sender, PropertyChangedEventArgs change)
+        {
+            if (change.PropertyName == nameof(EditorInteractionCoordinator.HasPopoverEmbed)
+                && loading.Interactions.HasPopoverEmbed
+                && preview.Content is UIElement card)
+            {
+                card.IsEnabled = false;
+            }
+        }
+
+        loading.Interactions.PropertyChanged += TurnTheCardOff;
+        try
+        {
+            loading.Resolve();
+        }
+        finally
+        {
+            loading.Interactions.PropertyChanged -= TurnTheCardOff;
+        }
+
+        Assert.True(preview.Content is UIElement { IsEnabled: false }, "premise: the card's content was not turned off");
+        Assert.True(FirstStopIn(preview) is null, $"premise: the card still offers a stop, {Describe(FirstStopIn(preview))}");
+        Assert.True(
+            ReferenceEquals(preview, Keyboard.FocusedElement),
+            $"the keys are on {Describe(Keyboard.FocusedElement)}, not on the preview");
+    });
+
+    /// <summary>A preview that resolves to an unavailable card keeps the loading
+    /// body, with the card's sentence in it: the keys on it stay.</summary>
+    [Fact]
+    public void TheKeysOnTheLoadingBodyStayWhenThePreviewResolvesToAnUnavailableCard() => RunSta(() =>
+    {
+        using var host = new ShownShell(("source.md", SourceText), ("target.md", TargetText));
+        using var park = new ParkedResolve(host.Workspace, resolveFails: true);
+        var loading = new LoadingPreview(host, park);
+        TextBox body = loading.TabToTheLoadingBody();
+
+        loading.Resolve();
+
+        Assert.False(loading.Interactions.HasPopoverEmbed, "premise: the failed resolve showed a card");
+        Assert.StartsWith("Embed preview unavailable", loading.Interactions.PopoverTitle, StringComparison.Ordinal);
+        Assert.True(body.IsVisible, "premise: the unavailable card hid the body");
+        Assert.True(
+            ReferenceEquals(body, Keyboard.FocusedElement),
+            $"the keys left the body for {Describe(Keyboard.FocusedElement)}");
+    });
+
     // ---- Support ----------------------------------------------------------------
 
     private static void RunSta(Action body) =>
@@ -322,6 +424,131 @@ public sealed class EditorPopoverPresenceAndSwapTests
         }
 
         public void Dispose() => Host.Dispose();
+    }
+
+    private static IEnumerable<DependencyObject> LogicalDescendants(DependencyObject root)
+    {
+        foreach (DependencyObject child in LogicalTreeHelper.GetChildren(root).OfType<DependencyObject>())
+        {
+            yield return child;
+            foreach (DependencyObject nested in LogicalDescendants(child))
+            {
+                yield return nested;
+            }
+        }
+    }
+
+    /// <summary>The first element under <paramref name="root"/>, in the order
+    /// Tab visits them, that can take the keys.</summary>
+    private static UIElement? FirstStopIn(DependencyObject root) =>
+        ShownShell.Descendants(root).OfType<UIElement>().FirstOrDefault(element =>
+            element.Focusable && element.IsVisible && element.IsEnabled && KeyboardNavigation.GetIsTabStop(element));
+
+    /// <summary>The embed preview's resolve, parked in the workers' fault seam
+    /// for every tab the workspace builds from now on, until
+    /// <see cref="Release"/>; with <c>resolveFails</c> it then fails, and the
+    /// popover shows an unavailable card. The events are left to the collector
+    /// (#1673): a resolve still waking on the release must not meet a disposed
+    /// event.</summary>
+    private sealed class ParkedResolve : IDisposable
+    {
+        private readonly WorkspaceViewModel _workspace;
+
+        public ParkedResolve(WorkspaceViewModel workspace, bool resolveFails = false)
+        {
+            _workspace = workspace;
+            workspace.InteractionBackgroundFaultForTests = kind =>
+            {
+                if (kind != EditorInteractionWorkerKind.EmbedPreview)
+                {
+                    return null;
+                }
+
+                Parked.Set();
+                _ = Release.Wait(TimeSpan.FromSeconds(30));
+                return resolveFails ? new IOException("Injected embed preview fault.") : null;
+            };
+        }
+
+        internal ManualResetEventSlim Parked { get; } = new(false);
+
+        internal ManualResetEventSlim Release { get; } = new(false);
+
+        public void Dispose()
+        {
+            Release.Set();
+            _workspace.InteractionBackgroundFaultForTests = null;
+        }
+    }
+
+    /// <summary>CB-22's M6b shape in the shipped shell, active: Preview Embed
+    /// asked for in a note whose links have not loaded, so the popover opens
+    /// saying "Loading" when they publish, with the keys on its Close button,
+    /// and its resolve stays parked until <see cref="Resolve"/>.</summary>
+    private sealed class LoadingPreview
+    {
+        private readonly ShownShell _host;
+        private readonly ParkedResolve _park;
+
+        public LoadingPreview(ShownShell host, ParkedResolve park)
+        {
+            _host = host;
+            _park = park;
+            host.Shell.Activate();
+            host.Settle();
+            host.Workspace.OpenPath("source.md");
+            Interactions = Assert.IsType<EditorInteractionCoordinator>(host.Workspace.ActiveGroup.ActiveTab!.EditorInteractions);
+            // Asked before the dispatcher runs again, so before the note's links publish.
+            Assert.True(Interactions.PreviewEmbedAt(SourceText.IndexOf("![[target", StringComparison.Ordinal) + 4));
+            Assert.False(Interactions.IsPopoverOpen, "premise: the preview did not wait for the note's links");
+            Assert.True(
+                PumpedDispatcher.PumpUntil(
+                    () => park.Parked.IsSet
+                        && Interactions.IsPopoverOpen
+                        && Keyboard.FocusedElement is Button button
+                        && AutomationProperties.GetAutomationId(button) == "EditorPopoverClose",
+                    TimeSpan.FromSeconds(30)),
+                $"premise: the loading popover never opened with the keys on Close (they are on {Describe(Keyboard.FocusedElement)})");
+            host.Settle();
+            Assert.StartsWith("Loading", Interactions.PopoverTitle, StringComparison.Ordinal);
+            Close = PopoverButton(host, "EditorPopoverClose");
+            Assert.True(ReferenceEquals(Close, Keyboard.FocusedElement), $"premise: the keys are on {Describe(Keyboard.FocusedElement)}");
+            // Collapsed while the card loads, so not yet in the visual tree.
+            Preview = LogicalDescendants(PopoverHost(host)).OfType<EditorEmbedPreviewView>().Single();
+        }
+
+        public EditorInteractionCoordinator Interactions { get; }
+
+        public Button Close { get; }
+
+        /// <summary>The popover's card view, collapsed while it loads.</summary>
+        public EditorEmbedPreviewView Preview { get; }
+
+        /// <summary>Tab from Close: the keys go to the loading body, "Preview
+        /// content", the stop after Close while the card loads.</summary>
+        public TextBox TabToTheLoadingBody()
+        {
+            Assert.True(Close.MoveFocus(new TraversalRequest(FocusNavigationDirection.Next)), "premise: Tab from Close went nowhere");
+            _host.Settle();
+            TextBox body = Assert.IsType<TextBox>(Keyboard.FocusedElement);
+            Assert.Equal("Preview content", AutomationProperties.GetName(body));
+            Assert.StartsWith("Loading", Interactions.PopoverTitle, StringComparison.Ordinal);
+            return body;
+        }
+
+        /// <summary>The parked resolve let go, its outcome published, and what
+        /// it queued run.</summary>
+        public void Resolve()
+        {
+            _park.Release.Set();
+            Assert.True(
+                PumpedDispatcher.PumpUntil(
+                    () => Interactions.LiveWorkersForTests == 0
+                        && !Interactions.PopoverTitle.StartsWith("Loading", StringComparison.Ordinal),
+                    TimeSpan.FromSeconds(20)),
+                "the preview never resolved");
+            _host.Settle();
+        }
     }
 
     /// <summary>A vault on disk, a bare session over it and a Markdown tab on

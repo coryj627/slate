@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Cory Joseph
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+using System.ComponentModel;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -83,6 +84,7 @@ internal sealed class EditorInteractionPopoverHost : ContentControl
         if (_attachedInteraction is not null)
         {
             _attachedInteraction.PopoverFocusRequested += Interaction_PopoverFocusRequested;
+            _attachedInteraction.PropertyChanged += Interaction_PropertyChanged;
             if (HoldsTheKeys())
             {
                 _attachedInteraction.PopoverKeysEntered();
@@ -95,6 +97,7 @@ internal sealed class EditorInteractionPopoverHost : ContentControl
         if (_attachedInteraction is not null)
         {
             _attachedInteraction.PopoverFocusRequested -= Interaction_PopoverFocusRequested;
+            _attachedInteraction.PropertyChanged -= Interaction_PropertyChanged;
             _attachedInteraction.PopoverKeysLeft();
             _attachedInteraction = null;
         }
@@ -157,6 +160,52 @@ internal sealed class EditorInteractionPopoverHost : ContentControl
         {
             QueueInitialFocus();
         }
+    }
+
+    /// <summary>Plan 47 CB-38b (Design 9, Call 8): a preview that resolves to a
+    /// card collapses the loading body and puts the card in its place. When the
+    /// keys were on the loading body, they land on the card's first stop, the
+    /// element that replaced the one the reader was on (AGENTS.md's republish
+    /// rule), not on this host, where WPF's own re-evaluation drops them. Keys
+    /// anywhere else in the popover stay where they are, and an unavailable
+    /// card keeps the loading body, so nothing moves.</summary>
+    private void Interaction_PropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName != nameof(EditorInteractionCoordinator.HasPopoverEmbed)
+            || _attachedInteraction is not { HasPopoverEmbed: true }
+            || Keyboard.FocusedElement is not UIElement keys
+            || !IsAncestorOf(keys))
+        {
+            return;
+        }
+
+        // After the swap's layout (Render) and before WPF re-evaluates the
+        // keys on the collapsed body (Input).
+        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () => LandOnTheResolvedCard(keys));
+    }
+
+    private void LandOnTheResolvedCard(UIElement keysAtTheSwap)
+    {
+        if (!IsVisible
+            || _attachedInteraction is not { HasPopoverEmbed: true }
+            || keysAtTheSwap.IsVisible
+            || !(ReferenceEquals(Keyboard.FocusedElement, keysAtTheSwap) || ReferenceEquals(Keyboard.FocusedElement, this))
+            || FindDescendant<EditorEmbedPreviewView>(this, preview => preview.IsVisible) is not { } card)
+        {
+            return;
+        }
+
+        UIElement? first = FindDescendant<UIElement>(
+            card,
+            element => element.Focusable && element.IsVisible && element.IsEnabled && KeyboardNavigation.GetIsTabStop(element));
+        if (first is not null && SelectorFocus.LandOnStop(first))
+        {
+            return;
+        }
+
+        // A card that offers no stop: the keys go to the card's own view,
+        // still inside the popover.
+        _ = card.Focus();
     }
 
     private void QueueInitialFocus()
