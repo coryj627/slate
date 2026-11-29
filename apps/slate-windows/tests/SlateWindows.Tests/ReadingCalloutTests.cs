@@ -412,6 +412,36 @@ public sealed class ReadingCalloutTests
         });
     }
 
+    /// <summary>The red team's M1 at the degraded exit: a fold made while a
+    /// refresh of a note past the 2,000-block ceiling streams its later
+    /// chunks folds the document once the refresh settles.</summary>
+    [Fact]
+    public void AFoldDuringARefreshOfADegradedNoteFolds()
+    {
+        RunSta(() =>
+        {
+            using var harness = Open("cb26-degraded-stream-fold", "> [!faq]+ Degraded early\n> Degraded early body.\n\n" + Filler(2100, "Filler"));
+            ReadingSurface surface = harness.Surface;
+            bool folded = false;
+            void Fold(FlowDocument _)
+            {
+                if (!folded)
+                {
+                    folded = true;
+                    surface.ToggleCallout(CalloutOf(surface, "Degraded early"), Title(surface, "Degraded early"));
+                }
+            }
+            harness.Model.BlocksAppended += Fold;
+            harness.Model.InvalidateForPrefsChange();
+            harness.Model.BlocksAppended -= Fold;
+            PumpedDispatcher.Drain();
+            Assert.True(folded, "premise: the fold came while the refresh streamed");
+            Assert.DoesNotContain("Degraded early body.", DocumentText(surface), StringComparison.Ordinal);
+            Assert.True(CalloutOf(surface, "Degraded early").Folded);
+            Assert.Equal(new[] { "Collapsed." }, Toggles(harness));
+        });
+    }
+
     [Fact]
     public void EnterOnALinkInATitleOpensTheLink()
     {
@@ -1209,6 +1239,65 @@ public sealed class ReadingCalloutTests
         });
     }
 
+    /// <summary>The red team's m1, its input half: a reader's own key or mouse
+    /// press while a caret anchor still waits for its chunk ends the wait, so
+    /// the anchor does not pull the caret back when its chunk lands.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AKeyOrAPressWhileACaretWaitsKeepsTheReadersCaret(bool mouse)
+    {
+        RunSta(() =>
+        {
+            using var harness = Open(mouse ? "cb26-press-drops-anchor" : "cb26-key-drops-anchor", Filler(700, "Filler"), hosted: true);
+            ReadingSurface surface = harness.Surface;
+            Paragraph far = Paragraphs(surface.Document.Blocks).Single(paragraph => TextOf(paragraph) == "Filler 600.");
+            surface.CaretPosition = PositionIn(far, "600");
+            bool moved = false;
+            bool waiting = false;
+            void Move(FlowDocument _)
+            {
+                if (moved)
+                {
+                    return;
+                }
+                moved = true;
+                // Block 600 is in the third chunk, so the anchor still waits.
+                waiting = !DocumentText(surface).Contains("Filler 600.", StringComparison.Ordinal);
+                if (mouse)
+                {
+                    surface.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
+                    {
+                        RoutedEvent = Mouse.PreviewMouseDownEvent,
+                    });
+                }
+                else
+                {
+                    surface.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(surface)!, 0, Key.Down)
+                    {
+                        RoutedEvent = Keyboard.PreviewKeyDownEvent,
+                    });
+                }
+                Paragraph near = Paragraphs(surface.Document.Blocks).Single(paragraph => TextOf(paragraph) == "Filler 50.");
+                surface.CaretPosition = PositionIn(near, "50");
+                if (mouse)
+                {
+                    surface.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
+                    {
+                        RoutedEvent = Mouse.PreviewMouseUpEvent,
+                    });
+                }
+            }
+            harness.Model.BlocksAppended += Move;
+            harness.Model.InvalidateForPrefsChange();
+            PumpedDispatcher.Drain();
+            harness.Model.BlocksAppended -= Move;
+            Assert.True(moved && waiting, "premise: the reader moved while the anchor waited for a later chunk");
+            Assert.Contains("Filler 699.", DocumentText(surface), StringComparison.Ordinal);
+            Assert.Equal("Filler 50.", TextOf(surface.CaretPosition.Paragraph!));
+        });
+    }
+
     /// <summary>The red team's L1: a callout element a client held across a
     /// tab switch refuses, rather than folding through the other tab's store.</summary>
     [Fact]
@@ -1313,6 +1402,118 @@ public sealed class ReadingCalloutTests
             Assert.DoesNotContain("▾", copied, StringComparison.Ordinal);
             Assert.DoesNotContain("▸", copied, StringComparison.Ordinal);
             Assert.DoesNotContain("callout", copied, StringComparison.Ordinal);
+        });
+    }
+
+    /// <summary>Codex round 1: the rich text of a copied title line, and of a
+    /// drag, carries its visible text only, as its plain text does; the
+    /// spacer and the arrow add no spaces.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ACopiedTitleLinesRichTextCarriesOnlyItsVisibleText(bool drag)
+    {
+        RunSta(() =>
+        {
+            using var harness = Open(drag ? "cb26-drag-rtf" : "cb26-copy-rtf", "> [!warning]- Careful\n> Body.\n", hosted: true);
+            ReadingSurface surface = harness.Surface;
+            Paragraph title = Title(surface, "Careful");
+            surface.Selection.Select(title.ContentStart, title.ContentEnd);
+            IDataObject data;
+            if (drag)
+            {
+                using var saved = new System.IO.MemoryStream();
+                new TextRange(surface.Selection.Start, surface.Selection.End).Save(saved, DataFormats.Rtf);
+                data = new DataObject(DataFormats.Rtf, System.Text.Encoding.ASCII.GetString(saved.ToArray()));
+                surface.RaiseEvent(new DataObjectCopyingEventArgs(data, isDragDrop: true));
+            }
+            else
+            {
+                IDataObject? copied = null;
+                DataObject.AddCopyingHandler(surface, (_, e) =>
+                {
+                    copied = e.DataObject;
+                    e.CancelCommand();
+                });
+                surface.Copy();
+                data = copied ?? throw new InvalidOperationException("the copy raised no Copying event");
+            }
+            Assert.Equal("Warning Careful", (string)data.GetData(DataFormats.UnicodeText)!);
+            Assert.Equal("Warning Careful", RtfText((string)data.GetData(DataFormats.Rtf)!).TrimEnd('\r', '\n'));
+        });
+    }
+
+    private static string RtfText(string rtf)
+    {
+        var recipient = new FlowDocument();
+        var range = new TextRange(recipient.ContentStart, recipient.ContentEnd);
+        using var bytes = new System.IO.MemoryStream(System.Text.Encoding.ASCII.GetBytes(rtf));
+        range.Load(bytes, DataFormats.Rtf);
+        return range.Text;
+    }
+
+    /// <summary>Codex round 1: Find meets a phrase across a title's visible
+    /// type word and its title; the spacer and the arrow add nothing to the
+    /// searched text.</summary>
+    [Fact]
+    public void FindMeetsAPhraseAcrossATitlesTypeWordAndTitle()
+    {
+        RunSta(() =>
+        {
+            using var harness = Open("cb26-find-title", "> [!warning]- Careful\n> Body.\n\n> [!note]+\n> Note body.\n");
+            string index = ReadingTextIndex.Build(harness.Surface.Document).Text.Text;
+            Assert.Contains("Warning Careful", index, StringComparison.Ordinal);
+            Assert.DoesNotContain("\uFFFC", index, StringComparison.Ordinal);
+            Assert.DoesNotContain("callout", index, StringComparison.Ordinal);
+        });
+    }
+
+    /// <summary>Codex round 1: an unfold of a third-level callout whose body
+    /// streams past block 250, made with the caret after it in the same
+    /// top-level block, puts the caret back after it once the body lands; the
+    /// target waits while it lies among the closing tags a later chunk adds
+    /// blocks before.</summary>
+    [Fact]
+    public void AnUnfoldOfAThirdLevelCalloutThatStreamsKeepsTheCaretAfterIt()
+    {
+        RunSta(() =>
+        {
+            string inner = string.Concat(Enumerable.Range(0, 300).Select(index => $"> > > Inner {index}.\n> > >\n"));
+            using var harness = Open(
+                "cb26-third-level-fold",
+                Filler(246, "Filler") + "> [!note]+ Outer\n> > [!note]+ Middle\n> > > [!note]- Inner\n" + inner + "> >\n> > Z after inner.\n\nAfter.\n");
+            ReadingSurface surface = harness.Surface;
+            Paragraph z = Paragraphs(surface.Document.Blocks).Single(paragraph => TextOf(paragraph) == "Z after inner.");
+            surface.CaretPosition = PositionIn(z, "Z after");
+            Paragraph title = Title(surface, "Inner");
+            surface.ToggleCallout(ReadingSemantics.CalloutOf(title)!, title);
+            PumpedDispatcher.Drain();
+            Assert.Contains("Inner 299.", DocumentText(surface), StringComparison.Ordinal);
+            Assert.Equal("Z after inner.", TextOf(surface.CaretPosition.Paragraph!));
+            Assert.StartsWith("Z after", surface.CaretPosition.GetTextInRun(LogicalDirection.Forward), StringComparison.Ordinal);
+        });
+    }
+
+    /// <summary>Codex round 1's sibling: a caret on the first line that a
+    /// later chunk brings into a third-level callout stays there across a
+    /// republish; its anchor waits while the offset lies among the closing
+    /// tags of the open callouts.</summary>
+    [Fact]
+    public void ACaretOnALaterChunksFirstLineInsideAThirdLevelCalloutSurvivesARepublish()
+    {
+        RunSta(() =>
+        {
+            string inner = string.Concat(Enumerable.Range(0, 30).Select(index => $"> > > Inner {index}.\n> > >\n"));
+            using var harness = Open(
+                "cb26-third-level-anchor",
+                Filler(239, "Filler") + "> [!note]+ Outer\n> > [!note]+ Middle\n> > > [!note]+ Inner\n" + inner + "\nAfter.\n");
+            ReadingSurface surface = harness.Surface;
+            Paragraph line = Paragraphs(surface.Document.Blocks).Single(paragraph => TextOf(paragraph) == "Inner 8.");
+            surface.CaretPosition = PositionIn(line, "Inner 8");
+            harness.Model.InvalidateForPrefsChange();
+            PumpedDispatcher.Drain();
+            Assert.Equal("Inner 8.", TextOf(surface.CaretPosition.Paragraph!));
+            Assert.StartsWith("Inner 8", surface.CaretPosition.GetTextInRun(LogicalDirection.Forward), StringComparison.Ordinal);
         });
     }
 }
