@@ -258,7 +258,7 @@ internal sealed class ReadingSurface : RichTextBox
         // note this surface shows replaces its tab's model with one of the same
         // note; the reader's caret goes with it, by its anchor. A navigation in
         // place changes the tab's note first, so it carries nothing.
-        (int Block, int Offset)? reloadAnchor = null;
+        CaretAnchor? reloadAnchor = null;
         bool reloadInSpeech = false;
         if (surface._model is { } outgoing
             && e.NewValue is ReadingContentViewModel incoming
@@ -813,7 +813,7 @@ internal sealed class ReadingSurface : RichTextBox
         // UI state: any failure reading or restoring it degrades to the
         // document start and must never abort the content merge into a
         // terminal failure.
-        (int Block, int Offset)? caretAnchor;
+        CaretAnchor? caretAnchor;
         bool carried = false;
         bool fromReload = _deferredFromReload;
         try
@@ -860,10 +860,10 @@ internal sealed class ReadingSurface : RichTextBox
         _navigator?.SetLandmarks(_landmarks);
         InvalidateStructuralPeers();
 
-        if (caretAnchor is { } anchor && anchor != (0, 0))
+        if (caretAnchor is { } anchor && !anchor.AtDocumentStart)
         {
             if (anchor.Block >= Document.Blocks.Count
-                || !AnchorSettled(Document.Blocks.ElementAt(anchor.Block), anchor.Offset))
+                || !AnchorSettled(Document.Blocks.ElementAt(anchor.Block), anchor))
             {
                 // Plan 47 CB-26 (R1, F4): the anchored block is in a chunk not
                 // yet appended (a long note's first chunk is 250 blocks), so
@@ -944,33 +944,97 @@ internal sealed class ReadingSurface : RichTextBox
         }
     }
 
-    /// <summary>The caret as its top-level block's index and the offset
-    /// inside that block; a caret between blocks anchors to the next one's
-    /// start.</summary>
-    private static (int Block, int Offset)? CaretAnchorOf(FlowDocument document, TextPointer caret)
+    /// <summary>Plan 47 CB-26 (Codex round 3): where a caret rests, as its
+    /// top-level block's index, the paragraph inside that block (its index
+    /// among the block's paragraphs in document order, -1 when the caret is
+    /// in none) and the offset inside that paragraph (inside the block when
+    /// -1). A callout is one top-level section of many paragraphs, so an
+    /// offset across the whole block moved whenever an earlier paragraph of
+    /// it changed length (an edit, a diagram rebuilt pending).</summary>
+    private readonly record struct CaretAnchor(int Block, int Leaf, int Offset)
+    {
+        public bool AtDocumentStart => Block == 0 && Leaf <= 0 && Offset == 0;
+    }
+
+    /// <summary>The caret's anchor; a caret between blocks anchors to the
+    /// next one's start.</summary>
+    private static CaretAnchor? CaretAnchorOf(FlowDocument document, TextPointer caret)
     {
         int index = 0;
         foreach (Block block in document.Blocks)
         {
             if (caret.CompareTo(block.ElementEnd) <= 0)
             {
-                return (index, Math.Max(0, block.ContentStart.GetOffsetToPosition(caret)));
+                if (caret.Paragraph is { } paragraph
+                    && caret.CompareTo(block.ContentStart) >= 0
+                    && IndexOfParagraph(block, paragraph) is int leaf and >= 0)
+                {
+                    return new CaretAnchor(index, leaf, Math.Max(0, paragraph.ContentStart.GetOffsetToPosition(caret)));
+                }
+                return new CaretAnchor(index, -1, Math.Max(0, block.ContentStart.GetOffsetToPosition(caret)));
             }
             index++;
         }
         return null;
     }
 
-    /// <summary>The position an anchor names, clamped to its block; the
-    /// document end when the block is gone.</summary>
-    private static TextPointer PositionAt(FlowDocument document, (int Block, int Offset) anchor)
+    /// <summary>The paragraphs of a top-level block, in document order,
+    /// through sections, lists and tables.</summary>
+    private static IEnumerable<Paragraph> ParagraphsOf(Block block) => block switch
+    {
+        Paragraph paragraph => [paragraph],
+        Section section => section.Blocks.SelectMany(ParagraphsOf),
+        WpfList list => list.ListItems.SelectMany(item => item.Blocks).SelectMany(ParagraphsOf),
+        Table table => table.RowGroups.SelectMany(group => group.Rows).SelectMany(row => row.Cells)
+            .SelectMany(cell => cell.Blocks).SelectMany(ParagraphsOf),
+        _ => [],
+    };
+
+    private static int IndexOfParagraph(Block block, Paragraph paragraph)
+    {
+        int index = 0;
+        foreach (Paragraph candidate in ParagraphsOf(block))
+        {
+            if (ReferenceEquals(candidate, paragraph))
+            {
+                return index;
+            }
+            index++;
+        }
+        return -1;
+    }
+
+    /// <summary>The place an anchor names in its block, or null when the
+    /// block does not hold it yet (its paragraph not there, or the offset
+    /// past that paragraph's end).</summary>
+    private static TextPointer? PlaceOf(Block block, CaretAnchor anchor)
+    {
+        if (anchor.Leaf >= 0)
+        {
+            return ParagraphsOf(block).ElementAtOrDefault(anchor.Leaf) is { } paragraph
+                && anchor.Offset <= LengthOf(paragraph)
+                ? paragraph.ContentStart.GetPositionAtOffset(anchor.Offset)
+                : null;
+        }
+        return anchor.Offset <= LengthOf(block) ? block.ContentStart.GetPositionAtOffset(anchor.Offset) : null;
+    }
+
+    /// <summary>The position an anchor names, clamped to its paragraph (or
+    /// block); the block's end when the paragraph is gone, the document's
+    /// end when the block is.</summary>
+    private static TextPointer PositionAt(FlowDocument document, CaretAnchor anchor)
     {
         if (document.Blocks.ElementAtOrDefault(anchor.Block) is not { } block)
         {
             return document.ContentEnd;
         }
-        int length = block.ContentStart.GetOffsetToPosition(block.ContentEnd);
-        return block.ContentStart.GetPositionAtOffset(Math.Min(anchor.Offset, length))
+        if (anchor.Leaf >= 0)
+        {
+            return ParagraphsOf(block).ElementAtOrDefault(anchor.Leaf) is { } paragraph
+                ? paragraph.ContentStart.GetPositionAtOffset(Math.Min(anchor.Offset, LengthOf(paragraph))) ?? paragraph.ContentEnd
+                : block.ContentEnd;
+        }
+        return block.ContentStart.GetPositionAtOffset(Math.Min(anchor.Offset, LengthOf(block)))
             ?? block.ContentEnd;
     }
 
@@ -1446,7 +1510,7 @@ internal sealed class ReadingSurface : RichTextBox
 
     /// <summary>Plan 47 CB-26 (R1): a caret anchor waiting for the chunk that
     /// holds its block.</summary>
-    private (int Block, int Offset)? _deferredCaretAnchor;
+    private CaretAnchor? _deferredCaretAnchor;
 
     /// <summary>Plan 47 CB-26: whether the waiting anchor's reader was on a
     /// hidden letter (#1708: put back on it, not moved past the element).</summary>
@@ -1617,7 +1681,7 @@ internal sealed class ReadingSurface : RichTextBox
             return;
         }
         Block? block = Document.Blocks.ElementAtOrDefault(deferred.Block);
-        if (!final && (block is null || !AnchorSettled(block, deferred.Offset)))
+        if (!final && (block is null || !AnchorSettled(block, deferred)))
         {
             return;
         }
@@ -1643,15 +1707,14 @@ internal sealed class ReadingSurface : RichTextBox
 
     private static int LengthOf(Block block) => block.ContentStart.GetOffsetToPosition(block.ContentEnd);
 
-    /// <summary>Plan 47 CB-26 (the red team's M2, Codex round 1): whether an
-    /// anchor's offset in <paramref name="block"/> names its final place:
-    /// always once the projection is complete; while it streams, when the
-    /// block holds the offset and the place is settled.</summary>
-    private bool AnchorSettled(Block block, int offset) =>
-        _model is not { ProjectionComplete: false }
-        || (offset <= LengthOf(block)
-            && block.ContentStart.GetPositionAtOffset(offset) is { } position
-            && Settled(block, position));
+    /// <summary>Plan 47 CB-26 (the red team's M2, Codex rounds 1 and 3):
+    /// whether an anchor names its final place in <paramref name="block"/>:
+    /// always once the projection is complete; while it streams, once the
+    /// block holds the anchor's paragraph and offset. A place inside a
+    /// paragraph that has arrived never moves, since a later chunk adds
+    /// blocks only after it.</summary>
+    private bool AnchorSettled(Block block, CaretAnchor anchor) =>
+        _model is not { ProjectionComplete: false } || PlaceOf(block, anchor) is not null;
 
     /// <summary>Plan 47 CB-26 (Codex round 1): whether
     /// <paramref name="position"/> in the top-level block
