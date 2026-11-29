@@ -221,9 +221,8 @@ fn reading_blocks_walk(source: &str) -> Vec<(ReadingBlock, u8)> {
     let mut stack: Vec<Container> = Vec::new();
     let mut pending_container_start: Option<usize> = None;
     // One frame per open quote, innermost last (plan 47 CB-26): where the
-    // quote starts, whether it is still fresh (no cut made inside it yet),
-    // and the cut index of the callout it opened, whose `end` its
-    // `End(BlockQuote)` fills in.
+    // quote starts, and the cut index of the callout it opened, whose `end`
+    // its `End(BlockQuote)` fills in.
     let mut quotes: Vec<QuoteFrame> = Vec::new();
     // While inside a code block, `code_accum` is `Some((cut_index, interior))`:
     // the index of the just-pushed CodeFence/Diagram cut and the running
@@ -260,7 +259,6 @@ fn reading_blocks_walk(source: &str) -> Vec<(ReadingBlock, u8)> {
                 let cut = pending_container_start.take().unwrap_or(range.start);
                 push_cut(
                     &mut cuts,
-                    &mut quotes,
                     cut,
                     ReadingBlockKind::ListItem {
                         depth,
@@ -279,14 +277,8 @@ fn reading_blocks_walk(source: &str) -> Vec<(ReadingBlock, u8)> {
                     pending_container_start = Some(range.start);
                 }
                 stack.push(Container::Quote);
-                // Only the innermost freshly entered quote can open a
-                // callout: a quote nested in it ends its freshness.
-                if let Some(parent) = quotes.last_mut() {
-                    parent.fresh = false;
-                }
                 quotes.push(QuoteFrame {
                     start: range.start,
-                    fresh: true,
                     callout: None,
                 });
             }
@@ -314,7 +306,6 @@ fn reading_blocks_walk(source: &str) -> Vec<(ReadingBlock, u8)> {
                 let cut = pending_container_start.take().unwrap_or(range.start);
                 push_cut(
                     &mut cuts,
-                    &mut quotes,
                     cut,
                     ReadingBlockKind::Heading {
                         level: heading_level(level),
@@ -356,7 +347,6 @@ fn reading_blocks_walk(source: &str) -> Vec<(ReadingBlock, u8)> {
                         clamp_depth(quotes.iter().filter(|q| q.callout.is_some()).count() + 1);
                     let index = push_cut(
                         &mut cuts,
-                        &mut quotes,
                         cut,
                         ReadingBlockKind::Callout {
                             kind: marker.kind,
@@ -375,20 +365,13 @@ fn reading_blocks_walk(source: &str) -> Vec<(ReadingBlock, u8)> {
                     if let Some(second_line) = second_line {
                         push_cut(
                             &mut cuts,
-                            &mut quotes,
                             second_line,
                             ReadingBlockKind::BlockQuote { depth },
                             depth,
                         );
                     }
                 } else {
-                    push_cut(
-                        &mut cuts,
-                        &mut quotes,
-                        cut,
-                        kind,
-                        quote_depth(&stack).unwrap_or(0),
-                    );
+                    push_cut(&mut cuts, cut, kind, quote_depth(&stack).unwrap_or(0));
                 }
             }
             Event::Start(Tag::CodeBlock(kind)) => {
@@ -411,13 +394,7 @@ fn reading_blocks_walk(source: &str) -> Vec<(ReadingBlock, u8)> {
                     }
                 };
                 let cut = pending_container_start.take().unwrap_or(range.start);
-                push_cut(
-                    &mut cuts,
-                    &mut quotes,
-                    cut,
-                    block_kind,
-                    quote_depth(&stack).unwrap_or(0),
-                );
+                push_cut(&mut cuts, cut, block_kind, quote_depth(&stack).unwrap_or(0));
                 // Begin accumulating this block's authoritative interior into
                 // the cut we just pushed.
                 code_accum = Some((cuts.len() - 1, String::new()));
@@ -454,7 +431,6 @@ fn reading_blocks_walk(source: &str) -> Vec<(ReadingBlock, u8)> {
                 let cut = pending_container_start.take().unwrap_or(range.start);
                 push_cut(
                     &mut cuts,
-                    &mut quotes,
                     cut,
                     ReadingBlockKind::Table,
                     quote_depth(&stack).unwrap_or(0),
@@ -464,7 +440,6 @@ fn reading_blocks_walk(source: &str) -> Vec<(ReadingBlock, u8)> {
                 let cut = pending_container_start.take().unwrap_or(range.start);
                 push_cut(
                     &mut cuts,
-                    &mut quotes,
                     cut,
                     ReadingBlockKind::Html,
                     quote_depth(&stack).unwrap_or(0),
@@ -474,7 +449,6 @@ fn reading_blocks_walk(source: &str) -> Vec<(ReadingBlock, u8)> {
                 let cut = pending_container_start.take().unwrap_or(range.start);
                 push_cut(
                     &mut cuts,
-                    &mut quotes,
                     cut,
                     ReadingBlockKind::ThematicBreak,
                     quote_depth(&stack).unwrap_or(0),
@@ -537,24 +511,12 @@ struct Cut {
 struct QuoteFrame {
     /// Where the quote starts (body offset).
     start: usize,
-    /// True until a cut is made inside the quote or a quote nests in it:
-    /// only a fresh quote's first leaf can open a callout.
-    fresh: bool,
     /// The cut index of the callout this quote opened.
     callout: Option<usize>,
 }
 
-/// Record a cut; any cut ends the freshness of every open quote.
-fn push_cut(
-    cuts: &mut Vec<Cut>,
-    quotes: &mut [QuoteFrame],
-    start: usize,
-    kind: ReadingBlockKind,
-    quote_depth: u8,
-) -> usize {
-    for quote in quotes.iter_mut() {
-        quote.fresh = false;
-    }
+/// Record a cut and return its index.
+fn push_cut(cuts: &mut Vec<Cut>, start: usize, kind: ReadingBlockKind, quote_depth: u8) -> usize {
     cuts.push(Cut {
         start,
         kind,
@@ -564,17 +526,24 @@ fn push_cut(
 }
 
 /// The callout a quote leaf paragraph at `range` opens, if any: `frame` is
-/// the innermost open quote, which must still be fresh; the paragraph must
-/// start on the quote's first line (Obsidian reads a marker only on "the
-/// first line of a blockquote"); and its first line must parse as a marker.
-/// Returns the marker and, when the paragraph has more lines, where its
-/// second line starts (the body's first quote leaf).
+/// the innermost open quote; the paragraph must start on that quote's first
+/// line (Obsidian reads a marker only on "the first line of a blockquote");
+/// and its first line must parse as a marker. Returns the marker and, when
+/// the paragraph has more lines, where its second line starts (the body's
+/// first quote leaf).
+///
+/// The first-line rule is also the "only the innermost freshly entered quote"
+/// rule (R23): every block that can come before a paragraph inside the
+/// innermost quote takes its own line (a list item's paragraph is inside the
+/// item, and a quote inside an item is its own innermost frame), so a
+/// paragraph on the quote's first line is always its first leaf. A separate
+/// freshness flag held no case of its own (plan 47 CB-26's mutation run).
 fn callout_opening(
     body: &str,
     range: &std::ops::Range<usize>,
     frame: &QuoteFrame,
 ) -> Option<(crate::callout::CalloutMarker, Option<usize>)> {
-    if !frame.fresh || body[frame.start..range.start].contains('\n') {
+    if body[frame.start..range.start].contains('\n') {
         return None;
     }
     let paragraph = &body[range.clone()];
@@ -3245,7 +3214,8 @@ mod tests {
     }
 
     /// R23: only the innermost freshly entered quote opens a callout, and any
-    /// cut inside a quote, a list item's included, ends its freshness.
+    /// cut inside a quote, a list item's included, ends its freshness. A
+    /// guard: the first-line rule holds both shapes (`callout_opening`).
     #[test]
     fn only_the_innermost_fresh_quote_opens_a_callout() {
         let deep = "> > [!note] Deep\n";
