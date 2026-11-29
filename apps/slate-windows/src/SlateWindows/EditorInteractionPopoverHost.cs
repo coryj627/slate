@@ -26,6 +26,16 @@ internal sealed class EditorInteractionPopoverHost : ContentControl
     private EditorInteractionCoordinator? _attachedInteraction;
     internal int InitialFocusQueueCountForTests { get; private set; }
 
+    /// <summary>
+    /// Plan 47 CB-38b (Design 4): raised on the host's thread, with the host as
+    /// the sender, whenever the host's <see cref="UIElement.IsVisible"/> or its
+    /// <see cref="InteractionSession"/> changes, so the window can recompute
+    /// whether the keys are in an open popover. A reload replaces the tab's
+    /// session without an <see cref="EditorInteractionCoordinator.IsPopoverOpen"/>
+    /// change on the old one, so the session's own change is raised too.
+    /// </summary>
+    internal static event EventHandler? PresenceChanged;
+
     public EditorInteractionPopoverHost()
     {
         Loaded += PopoverHost_Loaded;
@@ -33,6 +43,7 @@ internal sealed class EditorInteractionPopoverHost : ContentControl
         PreviewKeyDown += PopoverHost_PreviewKeyDown;
         MouseEnter += (_, _) => InteractionSession?.HoldCitationPopoverOpen();
         MouseLeave += (_, _) => InteractionSession?.ReleaseCitationPopover();
+        IsVisibleChanged += (_, _) => RaisePresenceChanged();
     }
 
     public EditorInteractionCoordinator? InteractionSession
@@ -45,8 +56,12 @@ internal sealed class EditorInteractionPopoverHost : ContentControl
         DependencyObject dependencyObject,
         DependencyPropertyChangedEventArgs eventArgs)
     {
-        ((EditorInteractionPopoverHost)dependencyObject).AttachInteraction();
+        var host = (EditorInteractionPopoverHost)dependencyObject;
+        host.AttachInteraction();
+        host.RaisePresenceChanged();
     }
+
+    private void RaisePresenceChanged() => PresenceChanged?.Invoke(this, EventArgs.Empty);
 
     private void PopoverHost_Loaded(object sender, RoutedEventArgs e)
     {
