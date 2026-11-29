@@ -164,7 +164,16 @@ internal sealed class EditorInteractionPopoverHost : ContentControl
             return;
         }
 
+        // Codex round 2: with the window away the keys are on nothing, or on
+        // the window itself. That is no leave: what the host knows and waits on
+        // stays as it was, a surface opened over the popover included, and the
+        // keys are read again when they move after the window's return.
         Window? window = Window.GetWindow(this);
+        if (Keyboard.FocusedElement is null || ReferenceEquals(Keyboard.FocusedElement, window))
+        {
+            return;
+        }
+
         ContextMenu? menu = null;
         if (window is not null
             && ReferenceEquals(PopoverHolding(Keyboard.FocusedElement as DependencyObject, window, out menu), this))
@@ -237,10 +246,20 @@ internal sealed class EditorInteractionPopoverHost : ContentControl
     /// Plan 47 CB-38b: whether <paramref name="keys"/> are inside an open
     /// editor popover of <paramref name="window"/>, by <see cref="PopoverHolding(DependencyObject?, Window)"/>'s
     /// walk. The window's modal flag reads it, as each host's hover stand-down
-    /// reads the walk.
+    /// reads the walk. Only a loaded, shown host whose session is live and
+    /// open counts (Codex round 2): not a collapsed host, nor a session a
+    /// reload disposed, which still says its popover is open. The guard is the
+    /// host's, not the remembered element's: with the window away, that
+    /// element can be the collapsed loading body of a host that is shown and
+    /// open, and the reader is still in that popover.
     /// </summary>
     internal static bool KeysAreInAnOpenPopover(DependencyObject? keys, Window window) =>
-        PopoverHolding(keys, window) is { InteractionSession.IsPopoverOpen: true };
+        PopoverHolding(keys, window) is
+        {
+            IsLoaded: true,
+            IsVisible: true,
+            InteractionSession: { IsDisposed: false, IsPopoverOpen: true },
+        };
 
     /// <summary>
     /// Plan 47 CB-38b: the one walk from where the keys are to the editor

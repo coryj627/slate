@@ -412,6 +412,126 @@ public sealed class EditorPopoverPresenceAndSwapTests
         Assert.True(hovered.Interactions.IsPopoverOpen, "the hovered popover closed as the palette went");
     });
 
+    /// <summary>Codex round 2: the palette over a hovered popover the keys were
+    /// in, and the window goes away and comes back. Away is no leave, so when
+    /// the palette is cancelled the keys are back in the popover and its hover
+    /// timer still stands down.</summary>
+    [Fact]
+    public void AHoveredPopoverUnderThePaletteStillStandsDownWhenThePaletteIsCancelledAfterTheWindowComesBack() => RunSta(() =>
+    {
+        using var hovered = new HoveredCitation();
+        CommandPaletteViewModel palette = hovered.OpenThePaletteOverThePopoverAndGoAwayAndBack();
+
+        palette.Dismiss();
+        EditorInteractionPopoverHost popover = PopoverHost(hovered.Host);
+        Assert.True(
+            PumpedDispatcher.PumpUntil(
+                () => !palette.IsOpen && Keyboard.FocusedElement is DependencyObject keys && popover.IsAncestorOf(keys),
+                TimeSpan.FromSeconds(10)),
+            $"premise: the palette's cancellation left the keys on {Describe(Keyboard.FocusedElement)}, not in the popover");
+        int ticks = hovered.Interactions.CitationCloseTicksForTests;
+        hovered.LeaveWithThePointer();
+        hovered.WaitForTheHoverTimer(ticks + 1);
+
+        Assert.True(hovered.Interactions.IsPopoverOpen, "the hover timer closed the popover the keys came back into");
+        Assert.True(
+            Keyboard.FocusedElement is DependencyObject now && popover.IsAncestorOf(now),
+            $"the keys left the popover for {Describe(Keyboard.FocusedElement)}");
+    });
+
+    /// <summary>Codex round 2: the palette over a hovered popover the keys were
+    /// in, the window away and back, and then the keys move out of the palette
+    /// to somewhere outside the popover, as a command run from it moves them:
+    /// the palette closes and the editor takes the keys in the same turn. The
+    /// popover hears that they left: its hover timer resumes and it
+    /// closes.</summary>
+    [Fact]
+    public void AHoveredPopoverUnderThePaletteClosesOnTheHoverTimerWhenTheKeysMoveOutAfterTheWindowComesBack() => RunSta(() =>
+    {
+        using var hovered = new HoveredCitation();
+        CommandPaletteViewModel palette = hovered.OpenThePaletteOverThePopoverAndGoAwayAndBack();
+        try
+        {
+            int ticks = hovered.Interactions.CitationCloseTicksForTests;
+            palette.Dismiss();
+            Assert.True(hovered.Editor.FocusInputOwner(), "premise: the keys did not move from the palette to the editor");
+            hovered.Host.Settle();
+            Assert.True(
+                KeysFirstRecorder.TheKeysAreIn(hovered.Editor),
+                $"premise: the keys are on {Describe(Keyboard.FocusedElement)}, not in the editor");
+
+            Assert.True(
+                PumpedDispatcher.PumpUntil(() => !hovered.Interactions.IsPopoverOpen, TimeSpan.FromSeconds(10)),
+                "the hover timer stood down after the keys moved out of the palette, outside the popover");
+            Assert.True(hovered.Interactions.CitationCloseTicksForTests > ticks, "something other than the hover timer closed it");
+        }
+        finally
+        {
+            palette.Dismiss();
+        }
+    });
+
+    // ---- The shared walk (red team F13, Codex round 2) ---------------------------
+
+    /// <summary>A popover host collapsed while its session still says the
+    /// popover is open does not count: the keys are in no open popover.</summary>
+    [Fact]
+    public void ACollapsedHostDoesNotCountAsAnOpenPopover() => RunSta(() =>
+    {
+        using var plain = new PlainPopover();
+
+        plain.Host.Visibility = Visibility.Collapsed;
+        plain.Window.UpdateLayout();
+
+        Assert.False(plain.Host.IsVisible, "premise: the host is still drawn");
+        Assert.True(plain.Interactions.IsPopoverOpen, "premise: the session no longer says the popover is open");
+        Assert.False(
+            EditorInteractionPopoverHost.KeysAreInAnOpenPopover(plain.Inside, plain.Window),
+            "the keys counted as in an open popover whose host is collapsed");
+    });
+
+    /// <summary>A popover host whose session a reload disposed does not count,
+    /// though the disposed session still says the popover is open.</summary>
+    [Fact]
+    public void ADisposedSessionDoesNotCountAsAnOpenPopover() => RunSta(() =>
+    {
+        using var plain = new PlainPopover();
+
+        plain.Tab.ReplaceItem(plain.Tab.Item);
+
+        Assert.True(plain.Interactions.IsDisposed, "premise: the reload did not dispose the session");
+        Assert.True(plain.Interactions.IsPopoverOpen, "premise: the disposed session no longer says the popover is open");
+        Assert.Same(plain.Interactions, plain.Host.InteractionSession);
+        Assert.False(
+            EditorInteractionPopoverHost.KeysAreInAnOpenPopover(plain.Inside, plain.Window),
+            "the keys counted as in an open popover whose session is disposed");
+    });
+
+    /// <summary>The guard is the host's, not the remembered element's: with the
+    /// window away and the preview resolved, the element the window remembers is
+    /// the collapsed loading body, and its host is shown and open. The popover
+    /// still counts, so the window's return is still no rescan.</summary>
+    [Fact]
+    public void ThePopoverStillCountsWithTheWindowAwayAndTheLoadingBodyItRemembersGone() => RunSta(() =>
+    {
+        using var host = new ShownShell(("source.md", SourceText), ("target.md", TargetText));
+        using var park = new ParkedResolve(host.Workspace);
+        var loading = new LoadingPreview(host, park);
+        TextBox body = loading.TabToTheLoadingBody();
+        WindowActivation.GoAway(host.Shell);
+        host.Settle();
+        loading.Resolve();
+
+        Assert.True(Keyboard.FocusedElement is null, $"premise: the keys are on {Describe(Keyboard.FocusedElement)} with the window away");
+        Assert.True(ReferenceEquals(body, FocusManager.GetFocusedElement(host.Shell)), "premise: the window does not remember the loading body");
+        Assert.False(body.IsVisible, "premise: the loading body is still drawn");
+        Assert.True(PopoverHost(host).IsVisible && loading.Interactions.IsPopoverOpen, "premise: the popover is not shown and open");
+        Assert.True(
+            EditorInteractionPopoverHost.KeysAreInAnOpenPopover(null, host.Shell),
+            "the popover stopped counting when the loading body the window remembers went");
+        Assert.Equal(ModalSurface.EditorPopover, host.Shell.OpenModalSurface);
+    });
+
     // ---- The loading swap (Design 9, Call 8) --------------------------------------
 
     /// <summary>Red team F4 and delta D1, as WPF hears the window go: the keys on
@@ -816,6 +936,39 @@ public sealed class EditorPopoverPresenceAndSwapTests
             Host.Settle();
         }
 
+        /// <summary>The keys into the popover, the pointer away (the timer stands
+        /// down), the palette opened over it, and the window away and back: the
+        /// keys are back in the palette. Answers the palette.</summary>
+        public CommandPaletteViewModel OpenThePaletteOverThePopoverAndGoAwayAndBack()
+        {
+            MoveTheKeysIn();
+            int ticks = Interactions.CitationCloseTicksForTests;
+            LeaveWithThePointer();
+            WaitForTheHoverTimer(ticks + 1);
+            Assert.True(Interactions.IsPopoverOpen, "premise: the hover timer closed a popover the keys are in");
+            EditorInteractionPopoverHost popover = PopoverHost(Host);
+            CommandPaletteViewModel palette = Host.Lifecycle.Palette;
+            palette.Open();
+            Assert.True(
+                PumpedDispatcher.PumpUntil(
+                    () => palette.IsOpen && Keyboard.FocusedElement is DependencyObject keys && !popover.IsAncestorOf(keys),
+                    TimeSpan.FromSeconds(10)),
+                $"premise: the palette did not take the keys (they are on {Describe(Keyboard.FocusedElement)})");
+            Host.Settle();
+            IInputElement inThePalette = Keyboard.FocusedElement!;
+
+            WindowActivation.GoAway(Host.Shell);
+            Host.Settle();
+            Assert.True(Keyboard.FocusedElement is null, $"premise: the keys are on {Describe(Keyboard.FocusedElement)} with the window away");
+            WindowActivation.ComeBack(Host.Shell);
+            Host.Settle();
+            Assert.True(
+                palette.IsOpen && ReferenceEquals(inThePalette, Keyboard.FocusedElement),
+                $"premise: back from away, the keys are on {Describe(Keyboard.FocusedElement)}, not back in the palette");
+            Assert.True(Interactions.IsPopoverOpen, "premise: the popover closed while the window was away");
+            return palette;
+        }
+
         public void Dispose() => Host.Dispose();
     }
 
@@ -1124,6 +1277,57 @@ public sealed class EditorPopoverPresenceAndSwapTests
 
         [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "keybd_event")]
         private static extern void KeyboardEvent(byte key, byte scan, uint flags, UIntPtr extra);
+    }
+
+    /// <summary>A popover host in a plain window, shown and never activated, over
+    /// a bare tab's session, with a button inside it; the popover opened with
+    /// no focus request.</summary>
+    private sealed class PlainPopover : IDisposable
+    {
+        private readonly BareVault _vault = new();
+
+        public PlainPopover()
+        {
+            Tab = _vault.Tab();
+            Interactions = Assert.IsType<EditorInteractionCoordinator>(Tab.EditorInteractions);
+            Inside = new Button { Content = "Inside the popover" };
+            Host = new EditorInteractionPopoverHost { InteractionSession = Interactions, Content = Inside };
+            Window = new Window
+            {
+                Content = Host,
+                Width = 320,
+                Height = 200,
+                Left = -20_000,
+                Top = -20_000,
+                WindowStartupLocation = WindowStartupLocation.Manual,
+                ShowActivated = false,
+                ShowInTaskbar = false,
+            };
+            Window.Show();
+            Window.UpdateLayout();
+            PumpedDispatcher.Drain();
+            OpenWithoutTheKeys(Interactions);
+            Assert.True(
+                EditorInteractionPopoverHost.KeysAreInAnOpenPopover(Inside, Window),
+                "premise: the keys inside a shown, open popover do not count");
+        }
+
+        public WorkspaceTabViewModel Tab { get; }
+
+        public EditorInteractionCoordinator Interactions { get; }
+
+        public Button Inside { get; }
+
+        public EditorInteractionPopoverHost Host { get; }
+
+        public Window Window { get; }
+
+        public void Dispose()
+        {
+            Window.Close();
+            Tab.Dispose();
+            _vault.Dispose();
+        }
     }
 
     /// <summary>A vault on disk, a bare session over it and a Markdown tab on
