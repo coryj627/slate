@@ -556,6 +556,98 @@ public sealed class EditorPopoverPresenceAndSwapTests
             "the hover timer stood down with the keys stranded on the active window");
     });
 
+    /// <summary>Codex round 4: a hovered popover the keys are in, another window
+    /// of the app takes them, and the reader comes back by UI Automation
+    /// straight to the editor's text, not into the popover. The popover hears
+    /// the keys come back outside it: the hover timer runs again and closes
+    /// it.</summary>
+    [Fact]
+    public void AHoveredPopoverClosesOnTheHoverTimerWhenTheKeysComeBackFromAnotherWindowStraightToTheEditor() => RunSta(() =>
+    {
+        using var hovered = new HoveredCitation();
+        hovered.MoveTheKeysInAndLeaveWithThePointer();
+        Window table = hovered.AnotherWindowTakesTheKeys();
+        try
+        {
+            int ticks = hovered.Interactions.CitationCloseTicksForTests;
+            hovered.ComeBackStraightToTheEditor();
+            Assert.True(
+                PumpedDispatcher.PumpUntil(() => !hovered.Interactions.IsPopoverOpen, TimeSpan.FromSeconds(10)),
+                "the hover timer stood down after the keys came back from another window to the editor");
+            Assert.True(hovered.Interactions.CitationCloseTicksForTests > ticks, "something other than the hover timer closed it");
+        }
+        finally
+        {
+            table.Close();
+        }
+    });
+
+    /// <summary>Codex round 4: the same with the window away and the keys on
+    /// nothing, then straight back to the editor.</summary>
+    [Fact]
+    public void AHoveredPopoverClosesOnTheHoverTimerWhenTheKeysComeBackFromNothingStraightToTheEditor() => RunSta(() =>
+    {
+        using var hovered = new HoveredCitation();
+        hovered.MoveTheKeysInAndLeaveWithThePointer();
+        WindowActivation.GoAway(hovered.Host.Shell);
+        hovered.Host.Settle();
+        Assert.True(Keyboard.FocusedElement is null, $"premise: the keys are on {Describe(Keyboard.FocusedElement)} with the window away");
+        int ticks = hovered.Interactions.CitationCloseTicksForTests;
+
+        hovered.ComeBackStraightToTheEditor();
+
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => !hovered.Interactions.IsPopoverOpen, TimeSpan.FromSeconds(10)),
+            "the hover timer stood down after the keys came back from nothing to the editor");
+        Assert.True(hovered.Interactions.CitationCloseTicksForTests > ticks, "something other than the hover timer closed it");
+    });
+
+    /// <summary>Codex round 4: the keys from the popover into a context menu on
+    /// one of its fields, the window away, and then straight back to the
+    /// editor.</summary>
+    [Fact]
+    public void AHoveredPopoverClosesOnTheHoverTimerWhenTheKeysComeBackFromAFieldsMenuStraightToTheEditor() => RunSta(() =>
+    {
+        using var hovered = new HoveredCitation();
+        hovered.MoveTheKeysInAndLeaveWithThePointer();
+        TextBox body = ShownShell.Descendants(PopoverHost(hovered.Host)).OfType<TextBox>()
+            .Single(box => AutomationProperties.GetName(box) == "Preview content");
+        var copy = new MenuItem { Header = "Copy" };
+        var menu = new ContextMenu();
+        _ = menu.Items.Add(copy);
+        body.ContextMenu = menu;
+        try
+        {
+            Assert.True(body.Focus(), "premise: the popover's field refused the keys");
+            menu.PlacementTarget = body;
+            menu.IsOpen = true;
+            hovered.Host.Settle();
+            _ = copy.Focus();
+            hovered.Host.Settle();
+            if (!ReferenceEquals(copy, Keyboard.FocusedElement))
+            {
+                _ = KeysFirstRecorder.SkipWhereTheDesktopRefusesTheMenu(
+                    $"the field's menu left the keys on {Describe(Keyboard.FocusedElement)}");
+            }
+
+            WindowActivation.GoAway(hovered.Host.Shell);
+            hovered.Host.Settle();
+            Assert.True(Keyboard.FocusedElement is null, $"premise: the keys are on {Describe(Keyboard.FocusedElement)} with the window away");
+            int ticks = hovered.Interactions.CitationCloseTicksForTests;
+
+            hovered.ComeBackStraightToTheEditor();
+
+            Assert.True(
+                PumpedDispatcher.PumpUntil(() => !hovered.Interactions.IsPopoverOpen, TimeSpan.FromSeconds(10)),
+                "the hover timer stood down after the keys came back from a field's menu to the editor");
+            Assert.True(hovered.Interactions.CitationCloseTicksForTests > ticks, "something other than the hover timer closed it");
+        }
+        finally
+        {
+            menu.IsOpen = false;
+        }
+    });
+
     // ---- The shared walk (red team F13, Codex round 2) ---------------------------
 
     /// <summary>A popover host collapsed while its session still says the
@@ -1105,6 +1197,63 @@ public sealed class EditorPopoverPresenceAndSwapTests
                 PumpedDispatcher.PumpUntil(() => Interactions.CitationCloseTicksForTests >= ticks, TimeSpan.FromSeconds(10)),
                 "the hover's close timer never fired");
             Host.Settle();
+        }
+
+        /// <summary>The keys into the popover and the pointer away: the hover's
+        /// timer fires and stands down.</summary>
+        public void MoveTheKeysInAndLeaveWithThePointer()
+        {
+            MoveTheKeysIn();
+            int ticks = Interactions.CitationCloseTicksForTests;
+            LeaveWithThePointer();
+            WaitForTheHoverTimer(ticks + 1);
+            Assert.True(Interactions.IsPopoverOpen, "premise: the hover timer closed a popover the keys are in");
+        }
+
+        /// <summary>Another window of the app, as the reading table's is, takes
+        /// the keys; the fact skips where the desktop refuses it them (#1680).
+        /// The caller closes it.</summary>
+        public Window AnotherWindowTakesTheKeys()
+        {
+            var field = new TextBox();
+            var table = new Window
+            {
+                Owner = Host.Shell,
+                Content = field,
+                Width = 320,
+                Height = 200,
+                Left = -20_000,
+                Top = -20_000,
+                WindowStartupLocation = WindowStartupLocation.Manual,
+                ShowInTaskbar = false,
+            };
+            table.Show();
+            _ = table.Activate();
+            _ = field.Focus();
+            Host.Settle();
+            if (!table.IsActive || !ReferenceEquals(field, Keyboard.FocusedElement))
+            {
+                table.Close();
+                SkipWhereTheDesktopRefuses(
+                    $"the second window the keys (they are on {Describe(Keyboard.FocusedElement)})",
+                    "where a hovered popover's keys go and come back from another window");
+            }
+
+            return table;
+        }
+
+        /// <summary>The reader back by UI Automation straight to the editor's
+        /// text (its peer's SetFocus focuses the text area directly), past the
+        /// popover.</summary>
+        public void ComeBackStraightToTheEditor()
+        {
+            System.Windows.Automation.Peers.AutomationPeer peer =
+                System.Windows.Automation.Peers.UIElementAutomationPeer.CreatePeerForElement(Editor);
+            peer.SetFocus();
+            Host.Settle();
+            Assert.True(
+                KeysFirstRecorder.TheKeysAreIn(Editor),
+                $"premise: back by UI Automation the keys are on {Describe(Keyboard.FocusedElement)}, not in the editor");
         }
 
         /// <summary>The keys into the popover, the pointer away (the timer stands

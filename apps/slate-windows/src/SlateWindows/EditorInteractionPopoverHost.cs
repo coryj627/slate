@@ -25,6 +25,7 @@ internal sealed class EditorInteractionPopoverHost : ContentControl
 
     private EditorInteractionCoordinator? _attachedInteraction;
     private UIElement? _keysAwayIn;
+    private Window? _keysAwayFrom;
     internal int InitialFocusQueueCountForTests { get; private set; }
 
     /// <summary>
@@ -139,6 +140,7 @@ internal sealed class EditorInteractionPopoverHost : ContentControl
     private void DetachInteraction()
     {
         WaitForTheKeysToLeave(null);
+        WaitForTheKeysToComeBack(null);
         if (_attachedInteraction is not null)
         {
             _attachedInteraction.PopoverFocusRequested -= Interaction_PopoverFocusRequested;
@@ -161,19 +163,23 @@ internal sealed class EditorInteractionPopoverHost : ContentControl
         if (_attachedInteraction is not { } session)
         {
             WaitForTheKeysToLeave(null);
+            WaitForTheKeysToComeBack(null);
             return;
         }
 
         // Codex round 2: the keys away from this window are no leave. What the
         // host knows and waits on stays as it was, a surface opened over the
-        // popover included, and the keys are read again when they move after
-        // the return.
+        // popover included. Codex round 4: and the keys are read again when the
+        // window has them back, wherever they land; a reader can come back by
+        // UI Automation straight to the editor, past the popover.
         Window? window = Window.GetWindow(this);
         if (TheKeysAreAway(Keyboard.FocusedElement, window))
         {
+            WaitForTheKeysToComeBack(window);
             return;
         }
 
+        WaitForTheKeysToComeBack(null);
         ContextMenu? menu = null;
         if (window is not null
             && ReferenceEquals(PopoverHolding(Keyboard.FocusedElement as DependencyObject, window, out menu), this))
@@ -256,6 +262,37 @@ internal sealed class EditorInteractionPopoverHost : ContentControl
         if (holder is not null)
         {
             holder.IsKeyboardFocusWithinChanged += KeysAwayIn_IsKeyboardFocusWithinChanged;
+        }
+    }
+
+    /// <summary>Codex round 4: while the keys are away from the window, it says
+    /// when it has them again: its IsKeyboardFocusWithin turns on. The keys are
+    /// read again once the move has settled. Let go of when the keys are read
+    /// in the window and when the host unloads.</summary>
+    private void WaitForTheKeysToComeBack(Window? window)
+    {
+        if (ReferenceEquals(window, _keysAwayFrom))
+        {
+            return;
+        }
+
+        if (_keysAwayFrom is not null)
+        {
+            _keysAwayFrom.IsKeyboardFocusWithinChanged -= KeysAwayFrom_IsKeyboardFocusWithinChanged;
+        }
+
+        _keysAwayFrom = window;
+        if (window is not null)
+        {
+            window.IsKeyboardFocusWithinChanged += KeysAwayFrom_IsKeyboardFocusWithinChanged;
+        }
+    }
+
+    private void KeysAwayFrom_IsKeyboardFocusWithinChanged(object sender, DependencyPropertyChangedEventArgs e)
+    {
+        if (e.NewValue is true)
+        {
+            Dispatcher.BeginInvoke(DispatcherPriority.Background, ReadTheKeys);
         }
     }
 
