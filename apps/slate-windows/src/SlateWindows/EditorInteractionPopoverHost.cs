@@ -164,8 +164,9 @@ internal sealed class EditorInteractionPopoverHost : ContentControl
             return;
         }
 
+        Window? window = Window.GetWindow(this);
         ContextMenu? menu = null;
-        if (Window.GetWindow(this) is { } window
+        if (window is not null
             && ReferenceEquals(PopoverHolding(Keyboard.FocusedElement as DependencyObject, window, out menu), this))
         {
             WaitForTheKeysToLeave(menu);
@@ -173,16 +174,38 @@ internal sealed class EditorInteractionPopoverHost : ContentControl
             return;
         }
 
+        // Codex round 1: the keys went into a surface opened over the popover
+        // (the palette, a sheet), whose cancellation gives them back to it. The
+        // hover's timer goes on standing down, and the keys are read again once
+        // they leave that surface.
+        if (SurfaceOverThePopover(window) is { } surface)
+        {
+            WaitForTheKeysToLeave(surface);
+            return;
+        }
+
         WaitForTheKeysToLeave(null);
         session.PopoverKeysLeft(releaseTimer: !IsMouseOver);
     }
 
-    /// <summary>Red team F3: while the keys are in a context menu opened on one
-    /// of this popover's fields, this host's IsKeyboardFocusWithin is false, so
-    /// it says nothing when they leave the menu for somewhere outside the
-    /// popover. The menu's own says when they leave it, and the keys are read
-    /// again once the move has settled. One menu at a time, let go of when the
-    /// keys are read anywhere else and when the host unloads.</summary>
+    /// <summary>The focus scope of the sheet or overlay that holds the keys,
+    /// while one is open over the popover (every surface opens over it), else
+    /// null.</summary>
+    private static UIElement? SurfaceOverThePopover(Window? window) =>
+        window is MainWindow { OpenModalSurface: { } open }
+        && open != ModalSurface.EditorPopover
+        && Keyboard.FocusedElement is DependencyObject keys
+        && FocusManager.GetFocusScope(keys) is UIElement scope and not Window
+            ? scope
+            : null;
+
+    /// <summary>Red team F3 and Codex round 1: while the keys are in a context
+    /// menu opened on one of this popover's fields, or in a surface opened over
+    /// it, this host's IsKeyboardFocusWithin is false, so it says nothing when
+    /// they go on from there to somewhere outside the popover. The menu's or
+    /// the surface's own says when they leave it, and the keys are read again
+    /// once the move has settled. One at a time, let go of when the keys are
+    /// read anywhere else and when the host unloads.</summary>
     private void WaitForTheKeysToLeave(UIElement? holder)
     {
         if (ReferenceEquals(holder, _keysAwayIn))

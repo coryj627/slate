@@ -371,6 +371,47 @@ public sealed class EditorPopoverPresenceAndSwapTests
         }
     });
 
+    /// <summary>Codex round 1: a hovered popover the keys are in, the pointer
+    /// gone, and the palette opened over it. The keys are in the palette, whose
+    /// dismissal gives them back to the popover, so the hover's timer goes on
+    /// standing down beneath it; when the palette is dismissed, as Escape
+    /// dismisses it, the popover is still there and the keys are back in
+    /// it.</summary>
+    [Fact]
+    public void AHoveredPopoverTheKeysAreInOutlastsTheHoverTimerUnderASurfaceOpenedOverIt() => RunSta(() =>
+    {
+        using var hovered = new HoveredCitation();
+        hovered.MoveTheKeysIn();
+        int ticks = hovered.Interactions.CitationCloseTicksForTests;
+        hovered.LeaveWithThePointer();
+        hovered.WaitForTheHoverTimer(ticks + 1);
+        Assert.True(hovered.Interactions.IsPopoverOpen, "premise: the hover timer closed a popover the keys are in");
+        EditorInteractionPopoverHost popover = PopoverHost(hovered.Host);
+        CommandPaletteViewModel palette = hovered.Host.Lifecycle.Palette;
+
+        palette.Open();
+        Assert.True(
+            PumpedDispatcher.PumpUntil(
+                () => palette.IsOpen && Keyboard.FocusedElement is DependencyObject keys && !popover.IsAncestorOf(keys),
+                TimeSpan.FromSeconds(10)),
+            $"premise: the palette did not take the keys (they are on {Describe(Keyboard.FocusedElement)})");
+        hovered.Host.Settle();
+        Assert.Equal(ModalSurface.CommandPalette, hovered.Host.Shell.OpenModalSurface);
+        ticks = hovered.Interactions.CitationCloseTicksForTests;
+        hovered.LeaveWithThePointer();
+        hovered.WaitForTheHoverTimer(ticks + 1);
+        Assert.True(hovered.Interactions.IsPopoverOpen, "the hovered popover closed beneath the palette");
+
+        palette.Dismiss();
+        Assert.True(
+            PumpedDispatcher.PumpUntil(
+                () => !palette.IsOpen && Keyboard.FocusedElement is DependencyObject keys && popover.IsAncestorOf(keys),
+                TimeSpan.FromSeconds(10)),
+            $"the palette's dismissal left the keys on {Describe(Keyboard.FocusedElement)}, not in the popover");
+        hovered.Host.Settle();
+        Assert.True(hovered.Interactions.IsPopoverOpen, "the hovered popover closed as the palette went");
+    });
+
     // ---- The loading swap (Design 9, Call 8) --------------------------------------
 
     /// <summary>Red team F4 and delta D1, as WPF hears the window go: the keys on
