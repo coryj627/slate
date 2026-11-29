@@ -568,8 +568,11 @@ public sealed class ShellSealAdmissionCensus
     /// window's modal presentation (<see cref="KeysMovedSubscription"/> in
     /// <see cref="KeysMovedSubscriberFile"/>); its direct callees, and those of the
     /// recompute it hands the state to, are <see cref="PresentationCallees"/>; and nothing
-    /// it reaches <see cref="PresentationWalkDepth"/> calls deep moves the keys, runs a
-    /// command or speaks. It reads where the keys are, which no transition rule refuses.
+    /// it reaches <see cref="PresentationWalkDepth"/> calls deep, the hosts' own walk
+    /// included, moves the keys, runs a command or speaks. It reads where the keys are,
+    /// which no transition rule refuses. The hosts' PresenceChanged has one subscriber
+    /// too, the window's handler (<see cref="PresenceSubscription"/>), judged the same way
+    /// (the delta red team's D5).
     /// </summary>
     [Fact]
     public void OnlyTheWindowsPresentationHearsTheKeysMoveAndItMovesNothing()
@@ -583,17 +586,27 @@ public sealed class ShellSealAdmissionCensus
 
     /// <summary>The KeysMoved census catches each bypass it exists for, planted through the
     /// compilation where it binds: a second subscriber, a callee outside the presentation's
-    /// list, and a focus move three calls deep in what the presentation reads.</summary>
+    /// list, a focus move three calls deep in what the presentation reads, a focus move in
+    /// the hosts' walk (PopoverHolding), and a second subscriber to the hosts'
+    /// PresenceChanged.</summary>
     [Theory]
     [InlineData("a second subscriber")]
     [InlineData("a callee outside the list")]
     [InlineData("a focus move three calls deep")]
+    [InlineData("a focus move in the host's walk")]
+    [InlineData("a second presence subscriber")]
     public void TheKeysMovedCensusCatchesItsBypass(string bypass)
     {
         CSharpCompilation planted = bypass switch
         {
             "a second subscriber" => WithPlanted(
                 "internal sealed class PlantedListener { internal void Listen(EditorLandingSlot slot) => slot.KeysMoved += Heard; private void Heard() { } }"),
+            "a focus move in the host's walk" => PlantInto(
+                "EditorInteractionPopoverHost.cs",
+                "        if (keys is null || ReferenceEquals(keys, window))\n",
+                "        Keyboard.ClearFocus();\n        if (keys is null || ReferenceEquals(keys, window))\n"),
+            "a second presence subscriber" => WithPlanted(
+                "internal sealed class PlantedPresence { internal void Listen() => EditorInteractionPopoverHost.PresenceChanged += Heard; private void Heard(object? sender, System.EventArgs e) { } }"),
             "a callee outside the list" => PlantInto(
                 KeysMovedSubscriberFile,
                 "        IsEditorPopoverModal = topmost == ModalSurface.EditorPopover;\n",
@@ -1167,65 +1180,103 @@ public sealed class ShellSealAdmissionCensus
     private static readonly string[] PresentationCallees =
         ["OpenModalSurface", "ApplyModalPresentation", "IsASheetOrAnOverlay", "IsModalSurfaceOpen", "IsEditorPopoverModal", "RaiseShellOverlayChanged"];
 
-    /// <summary>How deep the presentation's walk reads: the subscriber is 0, and the
-    /// state's focus walk is 3.</summary>
-    private const int PresentationWalkDepth = 4;
+    /// <summary>Plan 47 CB-38b (the delta red team's D5): the one subscription to the
+    /// popover hosts' PresenceChanged, normalized: the window's handler, which recomputes
+    /// the same presentation.</summary>
+    private const string PresenceSubscription = "EditorInteractionPopoverHost.PresenceChanged+=EditorPopoverPresence_Changed";
 
-    /// <summary>Plan 47 CB-38b (F5): every subscription to the slot's KeysMoved, the
-    /// subscriber's and its recompute's direct callees, and anything the subscriber
-    /// reaches that moves the keys, runs a command or speaks.</summary>
+    /// <summary>What the presence handler names directly: the recompute alone.</summary>
+    private static readonly string[] PresenceCallees = ["RecomputeModalPresentation"];
+
+    /// <summary>How deep the presentation's walk reads, from each subscriber at 0: from
+    /// the KeysMoved subscriber, the state's focus read is 3, the host's
+    /// KeysAreInAnOpenPopover 4, and the host's walk, PopoverHolding, 5 and 6 (its two
+    /// overloads); the presence handler reaches each one call later.</summary>
+    private const int PresentationWalkDepth = 7;
+
+    /// <summary>Plan 47 CB-38b (F5, D5): one subscription each to the slot's KeysMoved and
+    /// to the hosts' PresenceChanged, both in <see cref="KeysMovedSubscriberFile"/>; each
+    /// handler's direct callees (and those of the recompute the KeysMoved subscriber hands
+    /// the state to); and anything either reaches that moves the keys, runs a command or
+    /// speaks.</summary>
     private static List<string> KeysMovedOffenders(CSharpCompilation compilation)
     {
         var offenders = new List<string>();
+        (MethodDeclarationSyntax Body, SemanticModel Model)? keysMoved = SubscriberOf(
+            compilation, "KeysMoved", "EditorLandingSlot", KeysMovedSubscription, parameters: 0, offenders);
+        (MethodDeclarationSyntax Body, SemanticModel Model)? presence = SubscriberOf(
+            compilation, "PresenceChanged", "EditorInteractionPopoverHost", PresenceSubscription, parameters: 2, offenders);
+
+        if (keysMoved is { } subscriber)
+        {
+            // Its direct callees, and those of the recompute it hands the state to.
+            foreach ((SyntaxNode body, SemanticModel model) in PresentationBodies(compilation, subscriber.Body, subscriber.Model))
+            {
+                foreach (string named in SourceMembersNamed(body, model).Where(named => !PresentationCallees.Contains(named, StringComparer.Ordinal)))
+                {
+                    offenders.Add($"the modal presentation's {(body as MethodDeclarationSyntax)?.Identifier.ValueText} names {named}, which is none of "
+                        + $"its reviewed callees ({string.Join(", ", PresentationCallees)})");
+                }
+            }
+
+            WalkPresentation(compilation, subscriber.Body, subscriber.Model, 0, subscriber.Body.Identifier.ValueText, new HashSet<ISymbol>(SymbolEqualityComparer.Default), offenders);
+        }
+
+        if (presence is { } handler)
+        {
+            foreach (string named in SourceMembersNamed(handler.Body, handler.Model).Where(named => !PresenceCallees.Contains(named, StringComparer.Ordinal)))
+            {
+                offenders.Add($"the presence handler {handler.Body.Identifier.ValueText} names {named}, which is none of its reviewed callees "
+                    + $"({string.Join(", ", PresenceCallees)})");
+            }
+
+            WalkPresentation(compilation, handler.Body, handler.Model, 0, handler.Body.Identifier.ValueText, new HashSet<ISymbol>(SymbolEqualityComparer.Default), offenders);
+        }
+
+        return offenders;
+    }
+
+    /// <summary>The one handler of <paramref name="eventName"/> on
+    /// <paramref name="owner"/> in the shell, bound: its declaration when the only
+    /// subscription is <paramref name="subscription"/> in
+    /// <see cref="KeysMovedSubscriberFile"/>, else an offender and null.</summary>
+    private static (MethodDeclarationSyntax Body, SemanticModel Model)? SubscriberOf(
+        CSharpCompilation compilation, string eventName, string owner, string subscription, int parameters, List<string> offenders)
+    {
         var sites = new List<string>();
-        MethodDeclarationSyntax? subscriber = null;
-        SemanticModel? subscriberModel = null;
+        MethodDeclarationSyntax? found = null;
         foreach (SyntaxTree tree in compilation.SyntaxTrees.Where(tree => !tree.FilePath.EndsWith(".g.cs", StringComparison.Ordinal)))
         {
             SemanticModel model = compilation.GetSemanticModel(tree);
-            foreach (AssignmentExpressionSyntax subscription in tree.GetRoot().DescendantNodes().OfType<AssignmentExpressionSyntax>()
+            foreach (AssignmentExpressionSyntax add in tree.GetRoot().DescendantNodes().OfType<AssignmentExpressionSyntax>()
                 .Where(assignment => assignment.IsKind(SyntaxKind.AddAssignmentExpression)))
             {
-                if (model.GetSymbolInfo(subscription.Left).Symbol is not IEventSymbol { Name: "KeysMoved", ContainingType.Name: "EditorLandingSlot" })
+                if (model.GetSymbolInfo(add.Left).Symbol is not IEventSymbol symbol || symbol.Name != eventName || symbol.ContainingType.Name != owner)
                 {
                     continue;
                 }
 
                 string file = Path.GetFileName(tree.FilePath);
-                sites.Add($"{file}:{Line(subscription)} {CSharpSource.Normalize(subscription)}");
+                sites.Add($"{file}:{Line(add)} {CSharpSource.Normalize(add)}");
                 if (file == KeysMovedSubscriberFile
-                    && CSharpSource.Normalize(subscription) == KeysMovedSubscription
-                    && model.GetSymbolInfo(subscription.Right) is var handler
-                    && (handler.Symbol ?? handler.CandidateSymbols.FirstOrDefault()) is IMethodSymbol method)
+                    && CSharpSource.Normalize(add) == subscription
+                    && model.GetSymbolInfo(add.Right) is var bound
+                    && (bound.Symbol ?? bound.CandidateSymbols.FirstOrDefault()) is IMethodSymbol method)
                 {
-                    subscriber = method.OriginalDefinition.DeclaringSyntaxReferences.Select(reference => reference.GetSyntax())
-                        .OfType<MethodDeclarationSyntax>().FirstOrDefault(declaration => declaration.ParameterList.Parameters.Count == 0);
-                    subscriberModel = subscriber is null ? null : compilation.GetSemanticModel(subscriber.SyntaxTree);
+                    found = method.OriginalDefinition.DeclaringSyntaxReferences.Select(reference => reference.GetSyntax())
+                        .OfType<MethodDeclarationSyntax>().FirstOrDefault(declaration => declaration.ParameterList.Parameters.Count == parameters);
                 }
             }
         }
 
-        if (sites.Count != 1 || subscriber is null || subscriberModel is null)
+        if (sites.Count != 1 || found is null)
         {
-            offenders.Add($"the slot's KeysMoved is subscribed at [{string.Join("; ", sites)}]: only {KeysMovedSubscriberFile}'s "
-                + $"{KeysMovedSubscription} may hear it");
-            return offenders;
+            offenders.Add($"{owner}.{eventName} is subscribed at [{string.Join("; ", sites)}]: only {KeysMovedSubscriberFile}'s {subscription} may hear it");
+            return null;
         }
 
-        // Its direct callees, and those of the recompute it hands the state to.
-        foreach ((SyntaxNode body, SemanticModel model) in PresentationBodies(compilation, subscriber, subscriberModel))
-        {
-            foreach (string named in SourceMembersNamed(body, model).Where(named => !PresentationCallees.Contains(named, StringComparer.Ordinal)))
-            {
-                offenders.Add($"the modal presentation's {(body as MethodDeclarationSyntax)?.Identifier.ValueText} names {named}, which is none of "
-                    + $"its reviewed callees ({string.Join(", ", PresentationCallees)})");
-            }
-        }
-
-        WalkPresentation(compilation, subscriber, subscriberModel, 0, subscriber.Identifier.ValueText, new HashSet<ISymbol>(SymbolEqualityComparer.Default), offenders);
-        return offenders;
+        return (found, compilation.GetSemanticModel(found.SyntaxTree));
     }
-
     /// <summary>The subscriber's body, and the bodies of the methods it calls that are
     /// declared beside it in <see cref="KeysMovedSubscriberFile"/> (the recompute).</summary>
     private static IEnumerable<(SyntaxNode Body, SemanticModel Model)> PresentationBodies(
