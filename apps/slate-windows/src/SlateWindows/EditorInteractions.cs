@@ -1229,8 +1229,16 @@ internal sealed class EditorInteractionCoordinator : BindableBase, IDisposable
 
     /// <summary>Plan 47 CB-38b (Design 8): the popover's host says the keys
     /// are inside the popover. The hover's close timer stands down while they
-    /// are.</summary>
-    internal void PopoverKeysEntered() => _popoverHoldsTheKeys = true;
+    /// are. A closed popover holds no keys (red team F2): a host given a new
+    /// session while the window remembers the keys in the old one's popover
+    /// says so for a session whose popover is closed.</summary>
+    internal void PopoverKeysEntered()
+    {
+        if (IsPopoverOpen)
+        {
+            _popoverHoldsTheKeys = true;
+        }
+    }
 
     /// <summary>Plan 47 CB-38b (Design 8): the popover's host says the keys
     /// have left the popover. A hovered citation's popover then closes on the
@@ -4295,6 +4303,15 @@ internal sealed class EditorInteractionCoordinator : BindableBase, IDisposable
     {
         _focusRequestGeneration++;
         _popoverFocusPending = requestFocus;
+        if (!IsPopoverOpen)
+        {
+            // Plan 47 CB-38b (red team F2): a popover that opens holds the keys
+            // only once its host says they are in it. One already open keeps
+            // what its host said: the keys stay where they are when its
+            // content is replaced.
+            _popoverHoldsTheKeys = false;
+        }
+
         IsPopoverOpen = true;
         if (requestFocus)
         {

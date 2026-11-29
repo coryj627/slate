@@ -275,6 +275,53 @@ public sealed class EditorPopoverPresenceAndSwapTests
             $"the keys came back to {Describe(Keyboard.FocusedElement)}, not to Close");
     });
 
+    /// <summary>Red team F2: the keys in a Ctrl+E popover, the window away, and a
+    /// reload replaces the session under them. The new session's popover is
+    /// closed, so it does not take the keys the window remembers, and a hovered
+    /// citation it opens later still closes on the hover's timer.</summary>
+    [Fact]
+    public void ASessionAReloadGivesWhileTheWindowIsAwayDoesNotHoldTheKeys() => RunSta(() =>
+    {
+        using var host = new ShownShell(("source.md", SourceText), ("target.md", TargetText));
+        host.Workspace.OpenPath("source.md");
+        host.Settle();
+        WorkspaceTabViewModel tab = host.Workspace.ActiveGroup.ActiveTab!;
+        EditorInteractionCoordinator before = LoadedInteractions(tab);
+        host.Shell.Activate();
+        host.Settle();
+        Assert.True(before.PreviewEmbedAt(EmbedOffset));
+        Assert.True(
+            PumpedDispatcher.PumpUntil(
+                () => before.IsPopoverOpen
+                    && !before.PopoverTitle.StartsWith("Loading", StringComparison.Ordinal)
+                    && Keyboard.FocusedElement is Button button
+                    && AutomationProperties.GetAutomationId(button) == "EditorPopoverClose",
+                TimeSpan.FromSeconds(20)),
+            $"premise: the Ctrl+E popover never opened with the keys on Close (they are on {Describe(Keyboard.FocusedElement)})");
+
+        WindowActivation.GoAway(host.Shell);
+        host.Settle();
+        tab.ReplaceItem(tab.Item);
+        host.Settle();
+        WindowActivation.ComeBack(host.Shell);
+        host.Settle();
+
+        EditorInteractionCoordinator after = LoadedInteractions(tab);
+        Assert.NotSame(before, after);
+        after.HoverAt(CitationOffset);
+        host.Settle();
+        Assert.True(after.IsPopoverOpen, "premise: resting on the citation opened no popover");
+        Assert.Equal("Citation", after.PopoverTitle);
+        Assert.False(PopoverHost(host).IsKeyboardFocusWithin, $"premise: the keys are in the hovered popover, on {Describe(Keyboard.FocusedElement)}");
+        int ticks = after.CitationCloseTicksForTests;
+
+        after.ClearCitationHover();
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => !after.IsPopoverOpen, TimeSpan.FromSeconds(10)),
+            "the hover timer stood down for a session whose popover never held the keys");
+        Assert.Equal(ticks + 1, after.CitationCloseTicksForTests);
+    });
+
     // ---- The loading swap (Design 9, Call 8) --------------------------------------
 
     /// <summary>The keys on the loading body when the preview resolves: the body
@@ -395,6 +442,26 @@ public sealed class EditorPopoverPresenceAndSwapTests
         return Assert.Single(hosts);
     }
 
+    private static int CitationOffset => SourceText.IndexOf("[@doe]", StringComparison.Ordinal) + 2;
+
+    private static int EmbedOffset => SourceText.IndexOf("![[target", StringComparison.Ordinal) + 4;
+
+    /// <summary>The tab's coordinator once its math, link, task and citation
+    /// caches have loaded.</summary>
+    private static EditorInteractionCoordinator LoadedInteractions(WorkspaceTabViewModel tab)
+    {
+        EditorInteractionCoordinator interactions = Assert.IsType<EditorInteractionCoordinator>(tab.EditorInteractions);
+        Assert.True(
+            PumpedDispatcher.PumpUntil(
+                () => interactions.MathRangesCurrentForTests
+                    && interactions.ArtifactCacheSourceCurrentForTests
+                    && interactions.CitationCacheLoadCountForTests > 0
+                    && interactions.IsBackgroundIdle,
+                TimeSpan.FromSeconds(30)),
+            "premise: the note's interaction caches never loaded");
+        return interactions;
+    }
+
     private static string Describe(IInputElement? element) => element switch
     {
         null => "nothing",
@@ -418,22 +485,14 @@ public sealed class EditorPopoverPresenceAndSwapTests
             Host = new ShownShell(("source.md", SourceText), ("target.md", TargetText));
             Host.Workspace.OpenPath("source.md");
             Host.Settle();
-            Interactions = Assert.IsType<EditorInteractionCoordinator>(Host.Workspace.ActiveGroup.ActiveTab!.EditorInteractions);
-            Assert.True(
-                PumpedDispatcher.PumpUntil(
-                    () => Interactions.MathRangesCurrentForTests
-                        && Interactions.ArtifactCacheSourceCurrentForTests
-                        && Interactions.CitationCacheLoadCountForTests > 0
-                        && Interactions.IsBackgroundIdle,
-                    TimeSpan.FromSeconds(30)),
-                "premise: the note's interaction caches never loaded");
+            Interactions = LoadedInteractions(Host.Workspace.ActiveGroup.ActiveTab!);
             Host.Shell.Activate();
             Host.Settle();
             Editor = ShownShell.Descendants(Host.Shell).OfType<SlateTextEditor>().Single();
             Assert.True(Editor.FocusInputOwner(), "premise: the editor did not take the keys");
             Host.Settle();
 
-            Interactions.HoverAt(SourceText.IndexOf("[@doe]", StringComparison.Ordinal) + 2);
+            Interactions.HoverAt(CitationOffset);
             Host.Settle();
             Assert.True(Interactions.IsPopoverOpen, "premise: resting on the citation opened no popover");
             Assert.Equal("Citation", Interactions.PopoverTitle);
@@ -550,7 +609,7 @@ public sealed class EditorPopoverPresenceAndSwapTests
             host.Workspace.OpenPath("source.md");
             Interactions = Assert.IsType<EditorInteractionCoordinator>(host.Workspace.ActiveGroup.ActiveTab!.EditorInteractions);
             // Asked before the dispatcher runs again, so before the note's links publish.
-            Assert.True(Interactions.PreviewEmbedAt(SourceText.IndexOf("![[target", StringComparison.Ordinal) + 4));
+            Assert.True(Interactions.PreviewEmbedAt(EmbedOffset));
             Assert.False(Interactions.IsPopoverOpen, "premise: the preview did not wait for the note's links");
             Assert.True(
                 PumpedDispatcher.PumpUntil(
