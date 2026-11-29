@@ -1547,6 +1547,138 @@ public sealed class ReadingCalloutTests
         });
     }
 
+    /// <summary>The merge judge's M1: a fold's rebuild runs inside the
+    /// projection's terminal boundary, as every other build does. A builder
+    /// fault in the fold's first chunk, from Space on the title, ends there:
+    /// the key handler returns, the failure is recorded and stands, the
+    /// content the reader had stays, and the retry the failure sentence asks
+    /// for (a refresh) builds the note with the fold.</summary>
+    [Fact]
+    public void AFoldWhoseBuildThrowsEndsAtTheTerminalBoundary()
+    {
+        RunSta(() =>
+        {
+            using var harness = Open("cb26-fold-build-throws", hosted: true);
+            ReadingSurface surface = harness.Surface;
+            Assert.True(surface.Focus(), "premise: the surface takes focus");
+            Assert.True(PumpedDispatcher.PumpUntil(() => surface.IsKeyboardFocused), "premise: the surface holds the keys");
+            surface.CaretPosition = TitleStart(Title(surface, "C3 expanded"));
+            var fault = new InvalidOperationException("the builder fails on the fold's first chunk");
+            int faults = 0;
+            harness.Model.BuildFaultForTests = start => start == 0 && faults++ == 0 ? fault : null;
+            Exception? escaped = Record.Exception(() => PressSpace(surface));
+            harness.Model.BuildFaultForTests = null;
+            PumpedDispatcher.Drain();
+            Assert.True(escaped is null, $"the fold's build fault escaped the key handler: {escaped?.GetType().Name}: {escaped?.Message}");
+            Assert.Equal(1, faults);
+            Assert.Same(fault, harness.Model.LastTerminalFailureForTests);
+            Assert.True(harness.Model.LastRefreshFailed, "the failure does not stand, so a recovery rescan would skip the note");
+            Assert.Contains("C3 body, open.", DocumentText(surface), StringComparison.Ordinal);
+
+            harness.Model.Refresh();
+            PumpedDispatcher.Drain();
+            Assert.DoesNotContain("C3 body, open.", DocumentText(surface), StringComparison.Ordinal);
+            Assert.True(CalloutOf(surface, "C3 expanded").Folded);
+            Assert.False(harness.Model.LastRefreshFailed);
+        });
+    }
+
+    /// <summary>The merge judge's M6: a fold's rebuild repeats no degraded
+    /// notice, but a terminal failure during it is still spoken: a builder
+    /// fault in a later chunk of a long note's fold replaces the content with
+    /// the failure notice and says so.</summary>
+    [Fact]
+    public void AFailureDuringAFoldsRebuildIsSpoken()
+    {
+        RunSta(() =>
+        {
+            using var harness = Open("cb26-fold-rebuild-fails", "> [!faq]+ Long fold\n> Long fold body.\n\n" + Filler(400, "Filler"));
+            ReadingSurface surface = harness.Surface;
+            int faults = 0;
+            harness.Model.BuildFaultForTests = start => start > 0 && faults++ == 0
+                ? new InvalidOperationException("the builder fails on a later chunk")
+                : null;
+            harness.Announced.Clear();
+            Exception? escaped = Record.Exception(() => surface.ToggleCallout(CalloutOf(surface, "Long fold"), Title(surface, "Long fold")));
+            harness.Model.BuildFaultForTests = null;
+            PumpedDispatcher.Drain();
+            Assert.True(escaped is null && faults == 1, $"premise: the fault was met in the fold's later chunk inside the boundary ({escaped?.GetType().Name}, {faults} faults)");
+            Assert.True(harness.Model.PublishedFailureNotice, "premise: the failure notice replaced the content");
+            Assert.Contains(
+                harness.Announced.OfType<A11yEvent.HostComposed>().Select(Rendered),
+                text => text.StartsWith("Reading view could not load this note.", StringComparison.Ordinal));
+        });
+    }
+
+    /// <summary>Found during the merge judge's fixes, beside M1: a projection
+    /// whose later chunk fails ends its stream with the failure. A reader's
+    /// key while the fold's caret plan waits finishes a live stream; it must
+    /// not resume the failed one after the failure notice (which would then
+    /// count as a complete projection, so the next refresh would keep it).
+    /// The next refresh builds the note again, with the fold.</summary>
+    [Fact]
+    public void AKeyAfterAFoldsRebuildFailedMidStreamLeavesTheNoticeAlone()
+    {
+        RunSta(() =>
+        {
+            using var harness = Open("cb26-failed-stream-key", "> [!faq]+ Long fold\n> Long fold body.\n\n" + Filler(600, "Filler"), hosted: true);
+            ReadingSurface surface = harness.Surface;
+            int faults = 0;
+            harness.Model.BuildFaultForTests = start => start > 0 && faults++ == 0
+                ? new InvalidOperationException("the builder fails on a later chunk")
+                : null;
+            Exception? escaped = Record.Exception(() => surface.ToggleCallout(CalloutOf(surface, "Long fold"), Title(surface, "Long fold")));
+            harness.Model.BuildFaultForTests = null;
+            PumpedDispatcher.Drain();
+            Assert.True(escaped is null && faults == 1 && harness.Model.PublishedFailureNotice, $"premise: the fold's later chunk failed inside the boundary and the notice is shown ({escaped?.GetType().Name}, {faults} faults)");
+
+            surface.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(surface)!, 0, Key.Down)
+            {
+                RoutedEvent = Keyboard.PreviewKeyDownEvent,
+            });
+            PumpedDispatcher.Drain();
+            Assert.DoesNotContain("Filler 550.", DocumentText(surface), StringComparison.Ordinal);
+            Assert.False(harness.Model.ProjectionComplete, "the notice and a resumed stream's chunks count as a complete projection");
+
+            harness.Model.Refresh();
+            PumpedDispatcher.Drain();
+            Assert.Contains("Filler 599.", DocumentText(surface), StringComparison.Ordinal);
+            Assert.DoesNotContain("Long fold body.", DocumentText(surface), StringComparison.Ordinal);
+            Assert.True(CalloutOf(surface, "Long fold").Folded);
+        });
+    }
+
+    /// <summary>The merge judge's M3 (a regression against main): a
+    /// republish of a note that shrank below the caret's block puts the caret
+    /// at the document's end, as main's merge did, in a short note, in one
+    /// that was past block 250 and now fits one chunk, and in one still past
+    /// it.</summary>
+    [Theory]
+    [InlineData(60, 20, 55)]
+    [InlineData(300, 100, 280)]
+    [InlineData(700, 400, 600)]
+    public void ARepublishOfANoteThatShrankBelowTheCaretPutsItAtTheEnd(int paragraphs, int kept, int at)
+    {
+        RunSta(() =>
+        {
+            using var harness = Open($"cb26-shrunk-{paragraphs}", Filler(paragraphs, "Filler"));
+            ReadingSurface surface = harness.Surface;
+            Paragraph far = Paragraphs(surface.Document.Blocks).Single(paragraph => TextOf(paragraph) == $"Filler {at}.");
+            surface.CaretPosition = PositionIn(far, at.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            string text = harness.Tab.Text;
+            int cut = text.IndexOf($"Filler {kept}.", StringComparison.Ordinal);
+            harness.Tab.EditorDocument!.Replace(cut, text.Length - cut, "Filler end.\n");
+            harness.Model.Refresh();
+            PumpedDispatcher.Drain();
+            Paragraph? now = surface.CaretPosition.Paragraph;
+            string where = now is null ? "-" : TextOf(now);
+            int fromEnd = now is null ? -1 : surface.CaretPosition.GetOffsetToPosition(now.ContentEnd);
+            Assert.True(
+                where == "Filler end." && fromEnd == 0,
+                $"the caret is on \"{where}\", {fromEnd} symbols before its end, not at the document's end");
+        });
+    }
+
     /// <summary>Codex round 2: a fold made while a refresh is in flight, then
     /// the reader leaves the reading view before it lands (the refresh is
     /// retired), shows folded when the reader comes back to the content the

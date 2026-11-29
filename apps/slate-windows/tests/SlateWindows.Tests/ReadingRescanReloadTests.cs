@@ -3,6 +3,7 @@
 
 using System.Windows;
 using System.Windows.Documents;
+using System.Windows.Input;
 using SlateWindows.Reading;
 
 namespace SlateWindows.Tests;
@@ -278,6 +279,67 @@ public sealed class ReadingRescanReloadTests
             Assert.True(reloaded, "premise: the reload came while the republish streamed");
             Paragraph? now = surface.CaretPosition.Paragraph;
             Assert.True(now is not null && TextOf(now) == lineText, $"the caret is on \"{(now is null ? "-" : TextOf(now))}\", not \"{lineText}\"");
+            Assert.Equal(offset, now!.ContentStart.GetOffsetToPosition(surface.CaretPosition));
+        });
+    }
+
+    /// <summary>The merge judge's M2: a key pressed while a rescan reload's
+    /// fetch is in flight, the loading placeholder shown, keeps the caret the
+    /// reload carries: Ctrl alone (a screen reader's stop-speech key), Shift
+    /// alone, and a real key, which has only the placeholder to move on. As
+    /// in the app, the surface takes the incoming model while its fetch
+    /// runs.</summary>
+    [Theory]
+    [InlineData("Ctrl")]
+    [InlineData("Shift")]
+    [InlineData("Down")]
+    public void AKeyDuringARescanReloadsFetchKeepsTheCarriedCaret(string key)
+    {
+        RunSta(() =>
+        {
+            using var harness = ReadingDiagramTests.StageHarness.Open($"cb26-reload-key-{key}", Note, hosted: true);
+            ReadingSurface surface = harness.Surface;
+            surface.CaretPosition = PositionAt(surface.Document, "paragraph line");
+            Paragraph line = surface.CaretPosition.Paragraph!;
+            string lineText = TextOf(line);
+            int offset = line.ContentStart.GetOffsetToPosition(surface.CaretPosition);
+            bool pressed = false;
+            bool onPlaceholder = false;
+            Action<ReadingContentViewModel>? created = harness.Tab.ReadingCreatedForTests;
+            harness.Tab.ReadingCreatedForTests = incoming =>
+            {
+                created?.Invoke(incoming);
+                incoming.FetchFaultForTests = () =>
+                {
+                    if (!pressed)
+                    {
+                        pressed = true;
+                        surface.Model = incoming;
+                        onPlaceholder = new TextRange(surface.Document.ContentStart, surface.Document.ContentEnd).Text
+                            .Contains("Loading reading view", StringComparison.Ordinal);
+                        Key pressedKey = key switch
+                        {
+                            "Ctrl" => Key.LeftCtrl,
+                            "Shift" => Key.LeftShift,
+                            _ => Key.Down,
+                        };
+                        surface.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(surface)!, 0, pressedKey)
+                        {
+                            RoutedEvent = Keyboard.PreviewKeyDownEvent,
+                        });
+                    }
+                    return null;
+                };
+            };
+            harness.Tab.ReplaceItem(harness.Tab.Item);
+            harness.Tab.ReadingCreatedForTests = created;
+            harness.Model.FetchFaultForTests = null;
+            PumpedDispatcher.Drain();
+            surface.UpdateLayout();
+            Assert.True(pressed && onPlaceholder, "premise: the key came while the reload's fetch ran, the placeholder shown");
+            Assert.Same(harness.Tab.Reading, surface.Model);
+            Paragraph? now = surface.CaretPosition.Paragraph;
+            Assert.True(now is not null && TextOf(now) == lineText, $"{key}: the caret is on \"{(now is null ? "-" : TextOf(now))}\", not \"{lineText}\"");
             Assert.Equal(offset, now!.ContentStart.GetOffsetToPosition(surface.CaretPosition));
         });
     }

@@ -862,6 +862,12 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
     /// seam for tests.</summary>
     internal Func<Exception?>? PublishFaultForTests { get; set; }
 
+    /// <summary>Plan 47 CB-26 (the merge judge's M1 and M6): a fault in the
+    /// document builder, for tests, asked with the first block of the chunk
+    /// about to build (0 for a projection's first chunk); null builds. It
+    /// stands where the builder runs, in sync mode too.</summary>
+    internal Func<int, Exception?>? BuildFaultForTests { get; set; }
+
     /// <summary>The exception behind the most recent terminal failure —
     /// the log stores only the type (W1-RT-01), tests need the stack.</summary>
     internal Exception? LastTerminalFailureForTests { get; private set; }
@@ -1847,6 +1853,10 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
         // worker's SVG decodes took is spent before the build places a raster.
         context.RemainingEmbedDecodedPixels -= embeds.Sum(embed => embed.ImageDecode?.ReservedPixels ?? 0);
         OutgoingLink[] records = published.Records;
+        if (BuildFaultForTests?.Invoke(0) is { } buildFault)
+        {
+            throw buildFault;
+        }
         ReadingDocumentModel built = ReadingDocumentBuilder.Build(
             model.GetRange(0, firstEnd), context, codeBlocks, mathBlocks, diagramBlocks,
             embeds, records);
@@ -2061,12 +2071,18 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
         MathBlock[] mathBlocks,
         DiagramBlock[] diagramBlocks,
         ReadingEmbedArtifact[] embeds,
-        OutgoingLink[] records) =>
+        OutgoingLink[] records)
+    {
+        if (BuildFaultForTests?.Invoke(index) is { } fault)
+        {
+            throw fault;
+        }
         BlocksAppended?.Invoke(
             ReadingDocumentBuilder.Build(
                 model.GetRange(index, end - index), context, codeBlocks, mathBlocks,
                 diagramBlocks, embeds, records)
                 .Document);
+    }
 
     private void FinishPublish(
         MemoKey key,
