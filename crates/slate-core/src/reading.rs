@@ -95,6 +95,27 @@ pub enum ReadingBlockKind {
     /// One blockquote leaf block. `depth` is 1 for a top-level quote
     /// and increments per nesting level (`>` → 1, `> >` → 2).
     BlockQuote { depth: u8 },
+    /// An Obsidian callout's title line (plan 47 CB-26, #1775): the first
+    /// line of a quote whose first paragraph opens with a marker
+    /// ([`crate::callout::parse_callout_marker`]). The rest of that paragraph
+    /// follows as a `BlockQuote`, and the callout's body is every following
+    /// block whose `byte_start` is below `end`.
+    ///
+    /// `type_name` is the type as written; `kind` folds Obsidian's aliases
+    /// for styling; `title_is_default` is true when the line holds no title
+    /// (the inline segment then carries the type in title case); `fold` is
+    /// the `+`/`-` marker; `depth` is the quote depth (as `BlockQuote`'s);
+    /// `level` is 1 plus the number of callouts it sits inside; `end` is the
+    /// callout's byte end in whole-source coordinates (its quote's end).
+    Callout {
+        kind: crate::callout::CalloutKind,
+        type_name: String,
+        title_is_default: bool,
+        fold: crate::callout::CalloutFold,
+        depth: u8,
+        level: u8,
+        end: u64,
+    },
     /// A fenced or indented code block. `language` is the trimmed fence
     /// tag, or `""` for an untagged fence / indented block. `mermaid`
     /// fences are [`ReadingBlockKind::Diagram`] instead, never here.
@@ -151,6 +172,16 @@ pub struct ReadingBlock {
 /// This is the U3-2 live-buffer entry point: reading mode renders the
 /// editor's in-memory body directly, with no disk round-trip.
 pub fn reading_blocks_source(source: &str) -> Vec<ReadingBlock> {
+    reading_blocks_walk(source)
+        .into_iter()
+        .map(|(block, _)| block)
+        .collect()
+}
+
+/// The block walk, each block paired with the quote depth it sits at (0
+/// outside any quote). The content step reads the depth to strip a quoted
+/// list item's chrome (plan 47 CB-26, F2), which its kind does not carry.
+fn reading_blocks_walk(source: &str) -> Vec<(ReadingBlock, u8)> {
     let body = crate::frontmatter::body_after_frontmatter(source);
     // Frontmatter offset: the body slice is a suffix of `source`, so the
     // number of bytes ahead of it is exactly the rebase amount. Every
@@ -189,6 +220,11 @@ pub fn reading_blocks_source(source: &str) -> Vec<ReadingBlock> {
     let mut cuts: Vec<Cut> = Vec::new();
     let mut stack: Vec<Container> = Vec::new();
     let mut pending_container_start: Option<usize> = None;
+    // One frame per open quote, innermost last (plan 47 CB-26): where the
+    // quote starts, whether it is still fresh (no cut made inside it yet),
+    // and the cut index of the callout it opened, whose `end` its
+    // `End(BlockQuote)` fills in.
+    let mut quotes: Vec<QuoteFrame> = Vec::new();
     // While inside a code block, `code_accum` is `Some((cut_index, interior))`:
     // the index of the just-pushed CodeFence/Diagram cut and the running
     // interior. pulldown emits the code content as `Event::Text` payloads
@@ -222,14 +258,17 @@ pub fn reading_blocks_source(source: &str) -> Vec<ReadingBlock> {
                 let ordered = innermost_list_ordered(&stack);
                 let task = crate::tasks::task_status_char(first_line(&body[range.clone()]));
                 let cut = pending_container_start.take().unwrap_or(range.start);
-                cuts.push(Cut {
-                    start: cut,
-                    kind: ReadingBlockKind::ListItem {
+                push_cut(
+                    &mut cuts,
+                    &mut quotes,
+                    cut,
+                    ReadingBlockKind::ListItem {
                         depth,
                         ordered,
                         task,
                     },
-                });
+                    quote_depth(&stack).unwrap_or(0),
+                );
                 stack.push(Container::Item);
             }
             Event::End(TagEnd::Item) => {
@@ -240,20 +279,48 @@ pub fn reading_blocks_source(source: &str) -> Vec<ReadingBlock> {
                     pending_container_start = Some(range.start);
                 }
                 stack.push(Container::Quote);
+                // Only the innermost freshly entered quote can open a
+                // callout: a quote nested in it ends its freshness.
+                if let Some(parent) = quotes.last_mut() {
+                    parent.fresh = false;
+                }
+                quotes.push(QuoteFrame {
+                    start: range.start,
+                    fresh: true,
+                    callout: None,
+                });
             }
             Event::End(TagEnd::BlockQuote(_)) => {
                 stack.pop();
+                if let Some(QuoteFrame {
+                    callout: Some(index),
+                    ..
+                }) = quotes.pop()
+                {
+                    // The callout ends where its quote does, trailing blank
+                    // bytes trimmed, in whole-source coordinates.
+                    let mut end = range.end;
+                    while end > range.start && body.as_bytes()[end - 1].is_ascii_whitespace() {
+                        end -= 1;
+                    }
+                    if let ReadingBlockKind::Callout { end: slot, .. } = &mut cuts[index].kind {
+                        *slot = (end + fm_offset) as u64;
+                    }
+                }
             }
 
             // --- Leaves -----------------------------------------------
             Event::Start(Tag::Heading { level, .. }) => {
                 let cut = pending_container_start.take().unwrap_or(range.start);
-                cuts.push(Cut {
-                    start: cut,
-                    kind: ReadingBlockKind::Heading {
+                push_cut(
+                    &mut cuts,
+                    &mut quotes,
+                    cut,
+                    ReadingBlockKind::Heading {
                         level: heading_level(level),
                     },
-                });
+                    quote_depth(&stack).unwrap_or(0),
+                );
             }
             Event::Start(Tag::Paragraph) => {
                 // Inside a list item, the paragraph is the item's own
@@ -276,7 +343,53 @@ pub fn reading_blocks_source(source: &str) -> Vec<ReadingBlock> {
                     ReadingBlockKind::Paragraph
                 };
                 let cut = pending_container_start.take().unwrap_or(range.start);
-                cuts.push(Cut { start: cut, kind });
+                if let ReadingBlockKind::BlockQuote { depth } = kind
+                    && let Some(frame) = quotes.last()
+                    && let Some((marker, second_line)) = callout_opening(body, &range, frame)
+                {
+                    // Plan 47 CB-26: the quote's first leaf opens with a
+                    // callout marker on the quote's first line, so the
+                    // title line is its own block and the rest of the
+                    // paragraph a quote leaf. The level counts the open
+                    // callouts this one sits inside.
+                    let level =
+                        clamp_depth(quotes.iter().filter(|q| q.callout.is_some()).count() + 1);
+                    let index = push_cut(
+                        &mut cuts,
+                        &mut quotes,
+                        cut,
+                        ReadingBlockKind::Callout {
+                            kind: marker.kind,
+                            type_name: marker.type_name,
+                            title_is_default: marker.title.is_none(),
+                            fold: marker.fold,
+                            depth,
+                            level,
+                            end: 0,
+                        },
+                        depth,
+                    );
+                    if let Some(frame) = quotes.last_mut() {
+                        frame.callout = Some(index);
+                    }
+                    if let Some(second_line) = second_line {
+                        push_cut(
+                            &mut cuts,
+                            &mut quotes,
+                            second_line,
+                            ReadingBlockKind::BlockQuote { depth },
+                            depth,
+                        );
+                    }
+                } else {
+                    push_cut(
+                        &mut cuts,
+                        &mut quotes,
+                        cut,
+                        kind,
+                        quote_depth(&stack).unwrap_or(0),
+                    );
+                }
             }
             Event::Start(Tag::CodeBlock(kind)) => {
                 let language = match &kind {
@@ -298,10 +411,13 @@ pub fn reading_blocks_source(source: &str) -> Vec<ReadingBlock> {
                     }
                 };
                 let cut = pending_container_start.take().unwrap_or(range.start);
-                cuts.push(Cut {
-                    start: cut,
-                    kind: block_kind,
-                });
+                push_cut(
+                    &mut cuts,
+                    &mut quotes,
+                    cut,
+                    block_kind,
+                    quote_depth(&stack).unwrap_or(0),
+                );
                 // Begin accumulating this block's authoritative interior into
                 // the cut we just pushed.
                 code_accum = Some((cuts.len() - 1, String::new()));
@@ -336,24 +452,33 @@ pub fn reading_blocks_source(source: &str) -> Vec<ReadingBlock> {
             }
             Event::Start(Tag::Table(_)) => {
                 let cut = pending_container_start.take().unwrap_or(range.start);
-                cuts.push(Cut {
-                    start: cut,
-                    kind: ReadingBlockKind::Table,
-                });
+                push_cut(
+                    &mut cuts,
+                    &mut quotes,
+                    cut,
+                    ReadingBlockKind::Table,
+                    quote_depth(&stack).unwrap_or(0),
+                );
             }
             Event::Start(Tag::HtmlBlock) => {
                 let cut = pending_container_start.take().unwrap_or(range.start);
-                cuts.push(Cut {
-                    start: cut,
-                    kind: ReadingBlockKind::Html,
-                });
+                push_cut(
+                    &mut cuts,
+                    &mut quotes,
+                    cut,
+                    ReadingBlockKind::Html,
+                    quote_depth(&stack).unwrap_or(0),
+                );
             }
             Event::Rule => {
                 let cut = pending_container_start.take().unwrap_or(range.start);
-                cuts.push(Cut {
-                    start: cut,
-                    kind: ReadingBlockKind::ThematicBreak,
-                });
+                push_cut(
+                    &mut cuts,
+                    &mut quotes,
+                    cut,
+                    ReadingBlockKind::ThematicBreak,
+                    quote_depth(&stack).unwrap_or(0),
+                );
             }
             _ => {}
         }
@@ -366,7 +491,7 @@ pub fn reading_blocks_source(source: &str) -> Vec<ReadingBlock> {
     // pending container start is always >= the previous cut). Defensive
     // dedup: if two cuts share a start (shouldn't happen), keep the first
     // so a zero-width block never ships.
-    let mut out: Vec<ReadingBlock> = Vec::with_capacity(cuts.len());
+    let mut out: Vec<(ReadingBlock, u8)> = Vec::with_capacity(cuts.len());
     for (i, cut) in cuts.iter().enumerate() {
         let next = cuts.get(i + 1).map(|c| c.start).unwrap_or(body.len());
         let start = cut.start;
@@ -385,22 +510,85 @@ pub fn reading_blocks_source(source: &str) -> Vec<ReadingBlock> {
         if end <= start {
             continue;
         }
-        out.push(ReadingBlock {
-            kind: cut.kind.clone(),
-            byte_start: (start + fm_offset) as u64,
-            byte_end: (end + fm_offset) as u64,
-            source: body[start..end].to_string(),
-        });
+        out.push((
+            ReadingBlock {
+                kind: cut.kind.clone(),
+                byte_start: (start + fm_offset) as u64,
+                byte_end: (end + fm_offset) as u64,
+                source: body[start..end].to_string(),
+            },
+            cut.quote_depth,
+        ));
     }
 
     out
 }
 
 /// One recorded block boundary: where the block starts (byte offset into
-/// the body) and what kind it is. The block's end is derived in pass 2.
+/// the body), what kind it is, and the quote depth it sits at. The block's
+/// end is derived in pass 2.
 struct Cut {
     start: usize,
     kind: ReadingBlockKind,
+    quote_depth: u8,
+}
+
+/// One open quote during the walk (plan 47 CB-26).
+struct QuoteFrame {
+    /// Where the quote starts (body offset).
+    start: usize,
+    /// True until a cut is made inside the quote or a quote nests in it:
+    /// only a fresh quote's first leaf can open a callout.
+    fresh: bool,
+    /// The cut index of the callout this quote opened.
+    callout: Option<usize>,
+}
+
+/// Record a cut; any cut ends the freshness of every open quote.
+fn push_cut(
+    cuts: &mut Vec<Cut>,
+    quotes: &mut [QuoteFrame],
+    start: usize,
+    kind: ReadingBlockKind,
+    quote_depth: u8,
+) -> usize {
+    for quote in quotes.iter_mut() {
+        quote.fresh = false;
+    }
+    cuts.push(Cut {
+        start,
+        kind,
+        quote_depth,
+    });
+    cuts.len() - 1
+}
+
+/// The callout a quote leaf paragraph at `range` opens, if any: `frame` is
+/// the innermost open quote, which must still be fresh; the paragraph must
+/// start on the quote's first line (Obsidian reads a marker only on "the
+/// first line of a blockquote"); and its first line must parse as a marker.
+/// Returns the marker and, when the paragraph has more lines, where its
+/// second line starts (the body's first quote leaf).
+fn callout_opening(
+    body: &str,
+    range: &std::ops::Range<usize>,
+    frame: &QuoteFrame,
+) -> Option<(crate::callout::CalloutMarker, Option<usize>)> {
+    if !frame.fresh || body[frame.start..range.start].contains('\n') {
+        return None;
+    }
+    let paragraph = &body[range.clone()];
+    let first_end = paragraph.find('\n');
+    let first = &paragraph[..first_end.unwrap_or(paragraph.len())];
+    let marker = crate::callout::parse_callout_marker(crate::callout::callout_marker_line(first))?;
+    let second_line = first_end
+        .map(|newline| range.start + newline + 1)
+        .filter(|&start| {
+            body[start..range.end]
+                .bytes()
+                .any(|byte| !byte.is_ascii_whitespace())
+        });
+    Some((marker, second_line))
 }
 
 /// A block container we can be nested inside during the walk.
@@ -575,7 +763,8 @@ pub struct ReadingTableCells {
 /// side falling back) gets `None` rather than a panic. Any blocks trailing the
 /// table are ignored (they can't occur from a segmented Table block's slice).
 pub fn reading_table_cells(source: &str) -> Option<ReadingTableCells> {
-    let mut parser = Parser::new_ext(source, READING_PARSE_OPTIONS);
+    let unquoted = table_without_quote_chrome(source);
+    let mut parser = Parser::new_ext(&unquoted, READING_PARSE_OPTIONS);
 
     // The API is defensive: only a leading Table drives extraction. Scan to
     // the first block-level Start; if it is not a Table, bail.
@@ -632,6 +821,35 @@ pub fn reading_table_cells(source: &str) -> Option<ReadingTableCells> {
     }
 
     Some(ReadingTableCells { header, rows })
+}
+
+/// A table block's source without the quote chrome of the quote it sits in
+/// (plan 47 CB-26, F5, the red team's R25). The delimiter row (the second
+/// line) carries exactly the quote's depth of `>` markers, since a row with
+/// more would open a nested quote and end the table; every line sheds up to
+/// that many. The first line carries them only when the table is the quote's
+/// first leaf. A table outside a quote has none on its delimiter row, so its
+/// source is parsed as it is.
+fn table_without_quote_chrome(source: &str) -> std::borrow::Cow<'_, str> {
+    let depth = source.split('\n').nth(1).map_or(0, |delimiter| {
+        let mut view = delimiter;
+        let mut count = 0usize;
+        loop {
+            let lead = view.trim_start_matches([' ', '\t']);
+            match lead.strip_prefix('>') {
+                Some(rest) => {
+                    count += 1;
+                    view = rest;
+                }
+                None => break count,
+            }
+        }
+    });
+    if depth == 0 {
+        std::borrow::Cow::Borrowed(source)
+    } else {
+        std::borrow::Cow::Owned(quote_content(source, clamp_depth(depth)))
+    }
 }
 
 /// Flatten the current `TableCell`'s inline events into plain text, draining
@@ -813,9 +1031,9 @@ pub fn reading_inline_segments_source(
 ) -> Vec<ReadingBlockInlines> {
     let sets = RecordSets::from_records(records);
     let citations = citation_index(citations);
-    reading_blocks_source(source)
+    reading_blocks_walk(source)
         .iter()
-        .map(|block| block_inlines(block, &citations, &sets))
+        .map(|(block, quote_depth)| block_inlines(block, *quote_depth, &citations, &sets))
         .collect()
 }
 
@@ -882,6 +1100,7 @@ fn citation_index(citations: &[crate::RenderedCitation]) -> CitationIndex<'_> {
 
 fn block_inlines(
     block: &ReadingBlock,
+    quote_depth: u8,
     citations: &CitationIndex<'_>,
     sets: &RecordSets,
 ) -> ReadingBlockInlines {
@@ -896,16 +1115,41 @@ fn block_inlines(
         ReadingBlockKind::Heading { .. } => (heading_text(&block.source), None, None),
         ReadingBlockKind::Paragraph => (block.source.clone(), None, None),
         ReadingBlockKind::ListItem { task, .. } => {
-            let parts = list_item_parts(&block.source, task.is_some());
+            // Plan 47 CB-26, F2: an item inside a quote sheds the quote
+            // chrome of every line (its own `> - ` when the list is the
+            // quote's first leaf, a continuation line's `>`, the next line's
+            // lone `>`) before the marker split, so it reads as its top-level
+            // twin does.
+            let source = if quote_depth > 0 {
+                drop_trailing_empty_lines(quote_content(&block.source, quote_depth))
+            } else {
+                block.source.clone()
+            };
+            let parts = list_item_parts(&source, task.is_some());
             let completed = task.map(|c| c == 'x' || c == 'X');
             match parts {
                 Some(parts) => (parts.content, completed, Some(parts.marker)),
                 // Degradation contract: no marker found ⇒ verbatim slice.
-                None => (block.source.clone(), completed, None),
+                None => (source, completed, None),
             }
         }
-        ReadingBlockKind::BlockQuote { depth } => {
-            (quote_content(&block.source, *depth), None, None)
+        // Plan 47 CB-26, F3: the separator `>` line of a paragraph break
+        // (and the next leaf's chrome) is no trailing empty line.
+        ReadingBlockKind::BlockQuote { depth } => (
+            drop_trailing_empty_lines(quote_content(&block.source, *depth)),
+            None,
+            None,
+        ),
+        // Plan 47 CB-26: a callout's title line carries its title's runs,
+        // the marker and fold character gone, or the type in title case when
+        // the line holds no title.
+        ReadingBlockKind::Callout { type_name, .. } => {
+            let title = crate::callout::parse_callout_marker(crate::callout::callout_marker_line(
+                &block.source,
+            ))
+            .and_then(|marker| marker.title)
+            .unwrap_or_else(|| crate::callout::callout_default_title(type_name));
+            (title, None, None)
         }
         // No inline content: the block's own artifact carries the bytes.
         ReadingBlockKind::CodeFence { .. }
@@ -1058,6 +1302,25 @@ fn list_item_parts(source: &str, strip_task_box: bool) -> Option<ListItemParts> 
         content.push_str(rest);
     }
     Some(ListItemParts { marker, content })
+}
+
+/// Drop the trailing lines that hold nothing once the quote chrome is gone,
+/// each with the line ending before it (`\n` or `\r\n`) (plan 47 CB-26, F2
+/// and F3). The first line always stays.
+fn drop_trailing_empty_lines(mut content: String) -> String {
+    while let Some(newline) = content.rfind('\n') {
+        if !content[newline + 1..]
+            .chars()
+            .all(|c| is_inline_space(c) || c == '\r')
+        {
+            break;
+        }
+        content.truncate(newline);
+        if content.ends_with('\r') {
+            content.pop();
+        }
+    }
+    content
 }
 
 /// Strip up to `depth` `>` markers (each with one optional following
@@ -2658,6 +2921,441 @@ mod tests {
         assert_slices_match(src);
     }
 
+    // --- plan 47 CB-26: the quote walk's own defects (L1, R9, R25) ---
+
+    /// The first segment's content of the block at `index`.
+    fn content_at(source: &str, index: usize) -> String {
+        reading_inline_segments_source(source, &[], &[])[index].segments[0]
+            .content
+            .clone()
+    }
+
+    /// F2 as a class (the red team's R9): a list item inside a quote keeps
+    /// no quote chrome, whether the chrome is the next line's lone `>`, a
+    /// continuation line's `>`, or the item's own `> - ` when the list is
+    /// the quote's first leaf; LF and CRLF alike. Each case reads as its
+    /// top-level twin does.
+    #[test]
+    fn a_list_item_in_a_quote_carries_no_quote_chrome() {
+        let mut wrong = Vec::new();
+        for (quoted, index, twin) in [
+            ("> intro\n>\n> - a\n> - b\n", 1, "- a\n"),
+            ("> intro\n>\n> - a\n>   more\n", 1, "- a\n  more\n"),
+            ("> - a\n", 0, "- a\n"),
+            ("> intro\r\n>\r\n> - a\r\n> - b\r\n", 1, "- a\r\n"),
+            (
+                "> intro\r\n>\r\n> - a\r\n>   more\r\n",
+                1,
+                "- a\r\n  more\r\n",
+            ),
+            ("> - a\r\n", 0, "- a\r\n"),
+        ] {
+            let inlines = reading_inline_segments_source(quoted, &[], &[]);
+            let content = &inlines[index].segments[0].content;
+            let marker = inlines[index].list_marker.as_deref();
+            let expected = content_at(twin, 0);
+            if content.contains('>') || content != &expected || marker != Some("-") {
+                wrong.push(format!(
+                    "{quoted:?}: content {content:?} marker {marker:?}, \
+                     its top-level twin reads {expected:?} marker Some(\"-\")"
+                ));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// F3: a paragraph break inside a quote leaves no trailing empty line
+    /// on the paragraph before it (NVDA read it as a second "blank").
+    #[test]
+    fn a_quotes_paragraph_break_leaves_no_trailing_empty_line() {
+        assert_eq!(content_at("> first\n>\n> second\n", 0), "first");
+        assert_eq!(content_at("> first\n>\n> second\n", 1), "second");
+        assert_eq!(content_at("> first\r\n>\r\n> second\r\n", 0), "first");
+    }
+
+    /// F5 (the red team's R25): a table inside a quote parses as a table,
+    /// whether it is the quote's first leaf (its source starts with the
+    /// chrome) or a later one (only its later lines carry it), at any depth.
+    #[test]
+    fn a_table_inside_a_quote_parses_as_a_table() {
+        let expected = ReadingTableCells {
+            header: vec!["a".into(), "b".into()],
+            rows: vec![vec!["1".into(), "2".into()]],
+        };
+        let mut wrong = Vec::new();
+        for source in [
+            "> | a | b |\n> |---|---|\n> | 1 | 2 |\n",
+            "> intro\n>\n> | a | b |\n> |---|---|\n> | 1 | 2 |\n>\n> after\n",
+            "> > | a | b |\n> > |---|---|\n> > | 1 | 2 |\n",
+            "> | a | b |\r\n> |---|---|\r\n> | 1 | 2 |\r\n",
+        ] {
+            let table = reading_blocks_source(source)
+                .into_iter()
+                .find(|block| block.kind == ReadingBlockKind::Table)
+                .unwrap_or_else(|| panic!("{source:?}: no table block"));
+            let cells = reading_table_cells(&table.source);
+            if cells.as_ref() != Some(&expected) {
+                wrong.push(format!("{source:?}: the table's cells are {cells:?}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// Guard: core parses Obsidian's callout marker itself; GFM's own
+    /// blockquote tags stay off, since they know five types, no title and no
+    /// fold marker, and the option set also feeds table cells.
+    #[test]
+    fn gfm_blockquote_tags_stay_off() {
+        assert!(!READING_PARSE_OPTIONS.contains(Options::ENABLE_GFM));
+    }
+
+    /// Guard (R6): a marker off the quote's first line stays text, as
+    /// Obsidian reads one only on a quote's first line: on a later line of
+    /// the first paragraph (C9), after a blank quote line, and in a later
+    /// paragraph.
+    #[test]
+    fn a_marker_off_the_quotes_first_line_stays_text() {
+        let c9 = "> C9 plain quote line.\n> [!note] C9 marker on the second line\n";
+        assert_eq!(kinds(c9), vec![ReadingBlockKind::BlockQuote { depth: 1 }]);
+        assert!(content_at(c9, 0).contains("[!note] C9 marker"));
+        assert_eq!(
+            kinds(">\n> [!note] After a blank quote line\n"),
+            vec![ReadingBlockKind::BlockQuote { depth: 1 }]
+        );
+        assert_eq!(
+            kinds("> first\n>\n> [!note] later\n"),
+            vec![
+                ReadingBlockKind::BlockQuote { depth: 1 },
+                ReadingBlockKind::BlockQuote { depth: 1 },
+            ]
+        );
+    }
+
+    // --- plan 47 CB-26: a callout's title line is its own block ---
+
+    use crate::callout::{CalloutFold, CalloutKind, callout_marker_line};
+
+    /// The byte just past the first `needle` in `source`.
+    fn end_of(source: &str, needle: &str) -> u64 {
+        (source.find(needle).expect("needle") + needle.len()) as u64
+    }
+
+    fn callout(
+        kind: CalloutKind,
+        type_name: &str,
+        title_is_default: bool,
+        fold: CalloutFold,
+        depth: u8,
+        level: u8,
+        end: u64,
+    ) -> ReadingBlockKind {
+        ReadingBlockKind::Callout {
+            kind,
+            type_name: type_name.to_owned(),
+            title_is_default,
+            fold,
+            depth,
+            level,
+            end,
+        }
+    }
+
+    #[test]
+    fn a_callouts_title_line_is_its_own_block() {
+        let src = "> [!warning]- Careful\n> Body.\n";
+        let blocks = reading_blocks_source(src);
+        assert_eq!(
+            blocks.iter().map(|b| b.kind.clone()).collect::<Vec<_>>(),
+            vec![
+                callout(
+                    CalloutKind::Warning,
+                    "warning",
+                    false,
+                    CalloutFold::Collapsed,
+                    1,
+                    1,
+                    end_of(src, "Body.")
+                ),
+                ReadingBlockKind::BlockQuote { depth: 1 },
+            ]
+        );
+        assert_eq!(blocks[0].source, "> [!warning]- Careful");
+        assert_eq!(blocks[1].source, "> Body.");
+        assert_eq!(content_at(src, 0), "Careful");
+        assert_eq!(content_at(src, 1), "Body.");
+        assert_slices_match(src);
+    }
+
+    /// R5: one helper takes the marker line, so a separator `>` line or a CR
+    /// after the title never reaches the title or the fold store's key.
+    #[test]
+    fn a_separator_line_and_a_cr_stay_out_of_the_title() {
+        for src in [
+            "> [!note] Title\n>\n> Body\n",
+            "> [!note] Title\r\n>\r\n> Body\r\n",
+        ] {
+            let blocks = reading_blocks_source(src);
+            assert!(
+                matches!(blocks[0].kind, ReadingBlockKind::Callout { .. }),
+                "{src:?}: {:?}",
+                blocks[0].kind
+            );
+            assert_eq!(content_at(src, 0), "Title", "{src:?}");
+            let line = callout_marker_line(&blocks[0].source);
+            assert_eq!(line, "[!note] Title", "{src:?}");
+            assert!(!line.contains(['\n', '\r', '>']), "{src:?}: {line:?}");
+            assert_eq!(content_at(src, 1), "Body", "{src:?}");
+        }
+    }
+
+    #[test]
+    fn a_title_only_callout_is_one_block() {
+        let src = "> [!info] Only a title\n";
+        assert_eq!(
+            kinds(src),
+            vec![callout(
+                CalloutKind::Info,
+                "info",
+                false,
+                CalloutFold::None,
+                1,
+                1,
+                end_of(src, "a title")
+            )]
+        );
+        assert_eq!(content_at(src, 0), "Only a title");
+        let untitled = "> [!faq]+\n> body\n";
+        assert_eq!(
+            kinds(untitled)[0],
+            callout(
+                CalloutKind::Question,
+                "faq",
+                true,
+                CalloutFold::Expanded,
+                1,
+                1,
+                end_of(untitled, "body")
+            )
+        );
+        assert_eq!(content_at(untitled, 0), "Faq");
+    }
+
+    #[test]
+    fn a_callouts_end_covers_its_paragraphs_lists_code_and_nested_callouts() {
+        let src = "> [!example] Ex\n> First.\n>\n> - item one\n> - item two\n>\n\
+                   > ```rust\n> fn x() {}\n> ```\n>\n> | a |\n> |---|\n> | 1 |\n>\n\
+                   > > [!note] Inner\n> > Inner body.\n\nAfter.\n";
+        let end = end_of(src, "Inner body.");
+        let blocks = reading_blocks_source(src);
+        let ReadingBlockKind::Callout {
+            end: outer_end,
+            level: 1,
+            depth: 1,
+            ..
+        } = blocks[0].kind
+        else {
+            panic!("the first block is the outer callout: {:?}", blocks[0].kind);
+        };
+        assert_eq!(outer_end, end);
+        let after = blocks.last().expect("blocks");
+        assert_eq!(after.kind, ReadingBlockKind::Paragraph);
+        assert!(after.byte_start >= end);
+        let body: Vec<&ReadingBlock> = blocks[1..blocks.len() - 1].iter().collect();
+        assert!(body.iter().all(|b| b.byte_start < end), "{body:#?}");
+        assert!(
+            body.iter()
+                .any(|b| matches!(b.kind, ReadingBlockKind::ListItem { .. }))
+        );
+        assert!(
+            body.iter()
+                .any(|b| matches!(b.kind, ReadingBlockKind::CodeFence { .. }))
+        );
+        assert!(body.iter().any(|b| b.kind == ReadingBlockKind::Table));
+        let inner = body
+            .iter()
+            .find(|b| matches!(b.kind, ReadingBlockKind::Callout { .. }))
+            .expect("the inner callout");
+        assert_eq!(
+            inner.kind,
+            callout(
+                CalloutKind::Note,
+                "note",
+                false,
+                CalloutFold::None,
+                2,
+                2,
+                end
+            )
+        );
+        assert_slices_match(src);
+    }
+
+    #[test]
+    fn a_nested_callout_is_level_two_at_quote_depth_two() {
+        let src = "> [!question] Outer\n> Outer body.\n>\n> > [!note]- Inner\n> > Inner body.\n";
+        let end = end_of(src, "Inner body.");
+        assert_eq!(
+            kinds(src),
+            vec![
+                callout(
+                    CalloutKind::Question,
+                    "question",
+                    false,
+                    CalloutFold::None,
+                    1,
+                    1,
+                    end
+                ),
+                ReadingBlockKind::BlockQuote { depth: 1 },
+                callout(
+                    CalloutKind::Note,
+                    "note",
+                    false,
+                    CalloutFold::Collapsed,
+                    2,
+                    2,
+                    end
+                ),
+                ReadingBlockKind::BlockQuote { depth: 2 },
+            ]
+        );
+        assert_eq!(content_at(src, 1), "Outer body.");
+        assert_eq!(content_at(src, 2), "Inner");
+        assert_eq!(content_at(src, 3), "Inner body.");
+    }
+
+    #[test]
+    fn a_callout_inside_a_plain_quote_is_level_one_at_depth_two() {
+        let src = "> plain\n>\n> > [!note] Inner\n";
+        assert_eq!(
+            kinds(src),
+            vec![
+                ReadingBlockKind::BlockQuote { depth: 1 },
+                callout(
+                    CalloutKind::Note,
+                    "note",
+                    false,
+                    CalloutFold::None,
+                    2,
+                    1,
+                    end_of(src, "Inner")
+                ),
+            ]
+        );
+    }
+
+    /// R23: only the innermost freshly entered quote opens a callout, and any
+    /// cut inside a quote, a list item's included, ends its freshness.
+    #[test]
+    fn only_the_innermost_fresh_quote_opens_a_callout() {
+        let deep = "> > [!note] Deep\n";
+        assert_eq!(
+            kinds(deep),
+            vec![callout(
+                CalloutKind::Note,
+                "note",
+                false,
+                CalloutFold::None,
+                2,
+                1,
+                end_of(deep, "Deep")
+            )]
+        );
+        // The outer quote's first leaf is the list item, so it opens no
+        // callout; the quote inside the item is freshly entered and does.
+        let listed = "> - > [!note] In a list\n";
+        assert_eq!(
+            kinds(listed),
+            vec![
+                ReadingBlockKind::ListItem {
+                    depth: 0,
+                    ordered: false,
+                    task: None
+                },
+                callout(
+                    CalloutKind::Note,
+                    "note",
+                    false,
+                    CalloutFold::None,
+                    2,
+                    1,
+                    end_of(listed, "In a list")
+                ),
+            ]
+        );
+        assert_slices_match(listed);
+    }
+
+    #[test]
+    fn a_callouts_end_is_right_under_frontmatter() {
+        let src = "---\ntitle: x\n---\n> [!note] T\n> Body\n\nAfter\n";
+        let blocks = reading_blocks_source(src);
+        let ReadingBlockKind::Callout { end, .. } = blocks[0].kind else {
+            panic!("{:?}", blocks[0].kind);
+        };
+        assert_eq!(end, end_of(src, "Body"));
+        assert!(src[..end as usize].ends_with("> Body"));
+        assert_eq!(blocks[2].kind, ReadingBlockKind::Paragraph);
+        assert!(blocks[2].byte_start > end);
+    }
+
+    #[test]
+    fn a_plain_quote_right_after_a_callout_is_its_own_quote() {
+        let src = "> [!note] T\n> Body\n\n> Plain quote\n";
+        let blocks = reading_blocks_source(src);
+        let ReadingBlockKind::Callout { end, .. } = blocks[0].kind else {
+            panic!("{:?}", blocks[0].kind);
+        };
+        assert_eq!(end, end_of(src, "Body"));
+        assert_eq!(blocks[2].kind, ReadingBlockKind::BlockQuote { depth: 1 });
+        assert!(blocks[2].byte_start >= end);
+
+        let two = "> [!note] T\n\n> [!tip] U\n";
+        assert_eq!(
+            kinds(two),
+            vec![
+                callout(
+                    CalloutKind::Note,
+                    "note",
+                    false,
+                    CalloutFold::None,
+                    1,
+                    1,
+                    end_of(two, "T")
+                ),
+                callout(
+                    CalloutKind::Tip,
+                    "tip",
+                    false,
+                    CalloutFold::None,
+                    1,
+                    1,
+                    end_of(two, "U")
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_titles_runs_keep_their_markup() {
+        let src = "> [!tip] C2 title with **bold** and a [[Markdown features]] link\n> body\n";
+        let inlines = reading_inline_segments_source(src, &[], &[]);
+        let title = &inlines[0].segments[0];
+        assert_eq!(
+            title.content,
+            "C2 title with bold and a Markdown features link"
+        );
+        assert!(title.runs.iter().any(|run| {
+            &title.content[run.start as usize..run.end as usize] == "bold"
+                && run.styles == vec![ReadingInlineStyle::Strong]
+        }));
+        assert!(title.runs.iter().any(|run| {
+            &title.content[run.start as usize..run.end as usize] == "Markdown features"
+                && matches!(run.kind, ReadingInlineRunKind::Wikilink { .. })
+        }));
+        assert_partitions(title);
+    }
+
     // --- code fences, mermaid, dashes-inside-fence ---
 
     #[test]
@@ -4022,13 +4720,13 @@ final para
             only_segment("> # not a heading\n").content,
             "> # not a heading"
         );
-        // Same degradation on the list path: the block is a ListItem
-        // (innermost container names the leaf) but its source starts with
-        // the quote marker, so no list marker is found and the content is
-        // the verbatim slice — authored bytes are never dropped.
+        // The list path no longer degrades (plan 47 CB-26, F2): the block
+        // is a ListItem whose source starts with the quote marker, and the
+        // content step strips the quote chrome at the item's quote depth
+        // before the marker split, so the item reads as its top-level twin.
         let inlines = reading_inline_segments_source("> - bullet\n", &[], &[]);
-        assert_eq!(inlines[0].list_marker, None);
-        assert_eq!(inlines[0].segments[0].content, "> - bullet");
+        assert_eq!(inlines[0].list_marker.as_deref(), Some("-"));
+        assert_eq!(inlines[0].segments[0].content, "bullet");
     }
 
     /// An EXTERNAL record must never answer an internal activation.

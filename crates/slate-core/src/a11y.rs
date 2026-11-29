@@ -94,6 +94,10 @@ pub enum ReadingNavTarget {
     Math,
     /// W3-3: diagram blocks (the `D` chord).
     Diagram,
+    /// Plan 47 CB-26 (#1775): callouts (the `Q` chord). The landing text is
+    /// core's own landing words ([`crate::callout::callout_words`]), taken
+    /// whole.
+    Callout,
 }
 
 impl ReadingNavTarget {
@@ -109,6 +113,7 @@ impl ReadingNavTarget {
             CodeBlock => "code block".to_owned(),
             Math => "math".to_owned(),
             Diagram => "diagram".to_owned(),
+            Callout => "callout".to_owned(),
         }
     }
 }
@@ -1653,6 +1658,13 @@ pub enum A11yEvent {
     DiagramSourceSpoken {
         source: Option<String>,
     },
+    /// A callout in the reading view folded or unfolded (plan 47 CB-26,
+    /// #1775, the owner's answer 5): "Collapsed." or "Expanded.". The keys
+    /// stay on the text, not on the callout, so a reader hears nothing of
+    /// the fold without it (step 0, S2 and S3).
+    ReadingCalloutToggled {
+        collapsed: bool,
+    },
 
     // --- Accessible data grid (W4-1, the #969 grid announce family) ---
     /// A grid column sort was applied (keyboard or header click).
@@ -2922,9 +2934,11 @@ impl A11yEvent {
                         }
                         None => String::new(),
                     }
-                } else if matches!(target, ReadingNavTarget::Embed) {
+                } else if matches!(target, ReadingNavTarget::Embed | ReadingNavTarget::Callout) {
                     // Embed card names already carry their kind
-                    // ("Embedded note X"); a suffix would stutter.
+                    // ("Embedded note X"), and a callout's landing is core's
+                    // own words ("Careful, warning callout, collapsed",
+                    // plan 47 CB-26); a suffix would stutter.
                     format!("{text}.")
                 } else {
                     format!("{text}, {}.", target.spoken())
@@ -2936,6 +2950,13 @@ impl A11yEvent {
                 match source.as_deref().map(str::trim) {
                     Some(source) if !source.is_empty() => format!("Source: {source}."),
                     _ => "Source not available.".to_owned(),
+                }
+            }
+            ReadingCalloutToggled { collapsed } => {
+                if *collapsed {
+                    "Collapsed.".to_owned()
+                } else {
+                    "Expanded.".to_owned()
                 }
             }
 
@@ -5648,6 +5669,22 @@ pub fn corpus() -> Vec<A11yEvent> {
             source: Some("  ".into()),
         },
         DiagramSourceSpoken { source: None },
+        // Plan 47 CB-26 (#1775, CD17): the callout chord's miss both ways,
+        // its landing on core's own landing words, and a fold both ways.
+        ReadingNavNoTarget {
+            target: ReadingNavTarget::Callout,
+            forward: true,
+        },
+        ReadingNavNoTarget {
+            target: ReadingNavTarget::Callout,
+            forward: false,
+        },
+        ReadingNavLanded {
+            target: ReadingNavTarget::Callout,
+            text: "Careful, warning callout, collapsed".into(),
+        },
+        ReadingCalloutToggled { collapsed: true },
+        ReadingCalloutToggled { collapsed: false },
         GridSorted {
             column: "Status".into(),
             ascending: true,
@@ -8488,6 +8525,11 @@ mod tests {
             (Medium, "Source: flowchart LR\nA --> B\nB --> C."),
             (Medium, "Source not available."),
             (Medium, "Source not available."),
+            (Medium, "No next callout."),
+            (Medium, "No previous callout."),
+            (Medium, "Careful, warning callout, collapsed."),
+            (Medium, "Collapsed."),
+            (Medium, "Expanded."),
             (Medium, "Sorted by Status, ascending"),
             (Medium, "Sorted by Due, descending"),
             (Medium, "Ship the plan. Status: Open. Due: Friday"),
@@ -10131,8 +10173,10 @@ mod tests {
             // is still running, WorkStillRunning, 240; plan 47 CB-16 (#1830,
             // CD10) the import's summary and its cancel, ImportFinished and
             // ImportCancelling, 242; plan 47 CB-20b (CD12(d)) the reading
-            // view's on-request diagram source, DiagramSourceSpoken, 243.
-            243,
+            // view's on-request diagram source, DiagramSourceSpoken, 243;
+            // plan 47 CB-26 (#1775, CD17) a callout's fold,
+            // ReadingCalloutToggled, 244.
+            244,
             "A11yEvent's top-level variant count moved; uniffi caps an enum at 256"
         );
     }

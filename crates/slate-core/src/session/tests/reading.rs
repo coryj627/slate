@@ -90,6 +90,7 @@ enum BlockGen {
     BlockQuote,
     NestedQuote,
     QuoteWithList,
+    Callout,
     CodeFence,
     CodeFenceWithDashes,
     MermaidFence,
@@ -112,6 +113,8 @@ const BLOCK_PALETTE: &[BlockGen] = &[
     BlockGen::BlockQuote,
     BlockGen::NestedQuote,
     BlockGen::QuoteWithList,
+    BlockGen::Callout,
+    BlockGen::Callout,
     BlockGen::CodeFence,
     BlockGen::CodeFenceWithDashes,
     BlockGen::MermaidFence,
@@ -207,6 +210,34 @@ fn render_block(g: BlockGen, rng: &mut SplitMix64) -> String {
                 inline(rng)
             )
         }
+        // Plan 47 CB-26: callouts, with a fold marker, a title or none, a
+        // separator line, nesting, a list body and CRLF line endings.
+        BlockGen::Callout => match rng.below(7) {
+            0 => format!("> [!note]\n> {}", inline(rng)),
+            1 => format!("> [!faq]+ {}\n> {}", inline(rng), inline(rng)),
+            2 => format!("> [!warning]- {}\n>\n> {}", inline(rng), inline(rng)),
+            3 => format!(
+                "> [!question] {}\n> {}\n>\n> > [!note]- {}\n> > {}",
+                inline(rng),
+                inline(rng),
+                inline(rng),
+                inline(rng)
+            ),
+            4 => format!(
+                "> [!tip] {}\r\n> {}\r\n>\r\n> {}",
+                inline(rng),
+                inline(rng),
+                inline(rng)
+            ),
+            5 => format!("> [!info] {}", inline(rng)),
+            _ => format!(
+                "> [!example]+ {}\n> - {}\n> - {}\n>   {}",
+                inline(rng),
+                inline(rng),
+                inline(rng),
+                inline(rng)
+            ),
+        },
         BlockGen::CodeFence => {
             let lang = ["rust", "python", "js", "", "text", "toml"][rng.below(6)];
             format!("```{lang}\nlet x = 1;\nsome code {}\n```", inline(rng))
@@ -416,12 +447,18 @@ fn reading_blocks_edge_case_shapes_satisfy_invariants() {
         "\u{FEFF}---\nk: v\n---\n# bom body", // BOM + frontmatter
         "- a\n  - b\n    - c\n      - d\n",   // deep nesting
         "> > > deeply quoted\n",
-        "```\n---\n```\n",              // fence with only a dashes line
-        "$$\n$$\n",                     // empty-ish display math delimiters
-        "text $x$ and $$block$$ mix\n", // inline + something dollar
-        "a\nb\nc\n\n- x\n- y\n",        // adjacency then list
-        "見出し\n=====\n\n本文\n",      // unicode setext
-        "| a |\n|---|\n| 🎉 |\n",       // unicode table cell
+        "```\n---\n```\n",                          // fence with only a dashes line
+        "$$\n$$\n",                                 // empty-ish display math delimiters
+        "text $x$ and $$block$$ mix\n",             // inline + something dollar
+        "a\nb\nc\n\n- x\n- y\n",                    // adjacency then list
+        "見出し\n=====\n\n本文\n",                  // unicode setext
+        "| a |\n|---|\n| 🎉 |\n",                   // unicode table cell
+        "> [!note]\n",                              // a callout with no title
+        "> [!note] T\n>\n> body\n",                 // a separator line after the title
+        "> [!note] T\r\n> body\r\n",                // CRLF
+        "> > [!note]- deep\n> > body\n",            // the innermost fresh quote
+        "> - > [!note] listed\n",                   // a callout in a list in a quote
+        "> [!note] T\n> | a |\n> |---|\n> | 1 |\n", // a table in a callout
     ];
     for (i, case) in cases.iter().enumerate() {
         assert_invariants(1_000_000 + i as u64, case);
@@ -467,6 +504,7 @@ fn assert_inline_invariants(seed: u64, source: &str) {
                 | crate::reading::ReadingBlockKind::Paragraph
                 | crate::reading::ReadingBlockKind::ListItem { .. }
                 | crate::reading::ReadingBlockKind::BlockQuote { .. }
+                | crate::reading::ReadingBlockKind::Callout { .. }
         );
         assert_eq!(
             inline.segments.len(),
@@ -656,6 +694,9 @@ fn reading_inline_edge_case_shapes_satisfy_invariants() {
         "見出し\n=====\n\n本文 [[リンク]] 🎉\n",
         "| a |\n|---|\n| [[x]] |\n",
         "$$\n[[x]]\n$$\n",
+        "> [!tip] A **bold** [[link]] title\n> body\n",
+        "> [!faq]+\n>\n> body\r\n",
+        "> [!question] Outer\n>\n> > [!note]- Inner\n> > - item\n",
     ];
     for (i, case) in cases.iter().enumerate() {
         let seed = 2_000_000 + i as u64;
