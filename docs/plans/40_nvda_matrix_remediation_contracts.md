@@ -1057,6 +1057,8 @@ The frozen R-9 row above is unchanged.
   - **Not kept, added:**
     - an element that held the keys and was rebuilt, rebound, recycled, discarded or hidden falls back to the region. That includes the reader's own scrolling in a virtualized list, the reader collapsing the group that holds it, and the note header collapsing its folders. Keys on another item of that region then read as still in place, and the seat lands;
     - a Reveal asked from inside a throwing seat's own open is the waiting Reveal when the throw is caught, so it ends with it.
+- **Correction of 2026-11-29** (the delta merge judge's nit 1, from its read of c41c9934 on 2026-11-28; #1955 comment 7247345922), recorded by plan 47's documents change for waves C14 and C15:
+  - **A seat or a walk step that throws.** This replaces the 2026-11-28 line "A seat or a walk step that throws is logged, the folder whose load it ran in stays listed, and the waiting Reveal ends." A seat or a walk step that throws in a folder's own load publication is logged, that folder stays listed, and the waiting Reveal ends. The whole-tree publication and Expand loaded folders have no catch of their own for it: a throw in the whole-tree publication's step reaches the refresh's failure path, which says "Could not load files." although the tree published, and ends the wait; a throw in Expand loaded folders' step says "Could not expand loaded folders." and leaves the wait to the run's last step, and a second throw from that step escapes the run.
 
 The frozen rows above are unchanged.
 
