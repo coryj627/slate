@@ -443,15 +443,39 @@ public sealed class ReadingCalloutTests
         });
     }
 
-    /// <summary>The republish rule (AGENTS.md) and the owner's answer 7: a
-    /// fold survives a republish, a rescan reload of the tab, and a switch to
-    /// the editor and back.</summary>
+    /// <summary>The note with an embed whose target can change, for the
+    /// dependency refresh (a republish with no text change).</summary>
+    private const string EmbedNote = CalloutNote + "\n![[target]]\n";
+
+    private static readonly IReadOnlyDictionary<string, byte[]> EmbedFiles = new Dictionary<string, byte[]>
+    {
+        ["target.md"] = Encoding.UTF8.GetBytes("# Target\n\nOriginal target body.\n"),
+        ["other.md"] = Encoding.UTF8.GetBytes("# Other\n\nOther note.\n"),
+    };
+
+    /// <summary>Changes the note's text elsewhere (the line before C1) and
+    /// re-projects, as the text observer's debounce does in the app.</summary>
+    private static void EditElsewhere(ReadingDiagramTests.StageHarness harness, string mark)
+    {
+        string text = harness.Tab.Text;
+        int at = text.IndexOf("Line before C1.", StringComparison.Ordinal) + "Line before C1".Length;
+        harness.Tab.EditorDocument!.Replace(at, 0, mark);
+        harness.Model.Refresh();
+        PumpedDispatcher.Drain();
+        Assert.Contains(mark, DocumentText(harness.Surface), StringComparison.Ordinal);
+    }
+
+    /// <summary>The republish rule (AGENTS.md: a surface a watcher can
+    /// republish) and the owner's answer 7: a fold survives every route that
+    /// republishes the reading view: an edit elsewhere, a save, a dependency
+    /// refresh (an embed's target changing, no text change), a prefs
+    /// republish, and a rescan reload of the tab.</summary>
     [Fact]
     public void FoldStateSurvivesARepublish()
     {
         RunSta(() =>
         {
-            using var harness = Open("cb26-republish");
+            using var harness = Open("cb26-republish", EmbedNote, files: EmbedFiles);
             ReadingSurface surface = harness.Surface;
             surface.ToggleCallout(CalloutOf(surface, "C3 expanded"), Title(surface, "C3 expanded"));
             surface.ToggleCallout(CalloutOf(surface, "C4 collapsed"), Title(surface, "C4 collapsed"));
@@ -462,20 +486,188 @@ public sealed class ReadingCalloutTests
                 Assert.True(text.Contains("C4 body, folded.", StringComparison.Ordinal), $"{after}: C4 folded again");
             }
 
+            EditElsewhere(harness, ", edited");
+            AssertKept("an edit elsewhere");
+
+            Assert.True(harness.Tab.Save(), "premise: the edit saves");
+            harness.Model.Refresh();
+            PumpedDispatcher.Drain();
+            AssertKept("a save");
+
+            File.WriteAllText(Path.Combine(harness.Root, "target.md"), "# Target\n\nChanged target body.\n");
+            harness.Model.NotifyVaultFileChanged(FileChangeKind.Modified, "target.md");
+            PumpedDispatcher.Drain();
+            Assert.Contains("Changed target body.", DocumentText(surface), StringComparison.Ordinal);
+            AssertKept("a dependency refresh");
+
             harness.Model.InvalidateForPrefsChange();
             PumpedDispatcher.Drain();
-            AssertKept("a republish");
+            AssertKept("a prefs republish");
 
             harness.Tab.ReplaceItem(harness.Tab.Item);
             surface.Model = harness.Tab.Reading;
             PumpedDispatcher.Drain();
             AssertKept("a rescan reload");
+        });
+    }
+
+    /// <summary>The owner's answer 7: a fold and the tab's store survive a
+    /// switch to the editor and back and a switch to another tab and back.</summary>
+    [Fact]
+    public void FoldStateSurvivesAModeSwitchAndATabSwitch()
+    {
+        RunSta(() =>
+        {
+            using var harness = Open("cb26-mode-tab", files: EmbedFiles);
+            ReadingSurface surface = harness.Surface;
+            ReadingCallout c3 = CalloutOf(surface, "C3 expanded");
+            surface.ToggleCallout(c3, Title(surface, "C3 expanded"));
+            void AssertKept(string after)
+            {
+                Assert.True(harness.Tab.CalloutFoldChoice(c3.Key) == true, $"{after}: the store lost the fold");
+                Assert.True(!DocumentText(surface).Contains("C3 body, open.", StringComparison.Ordinal), $"{after}: C3 unfolded");
+            }
 
             harness.Tab.ToggleViewMode();
             harness.Tab.ToggleViewMode();
             surface.Model = harness.Tab.Reading;
             PumpedDispatcher.Drain();
             AssertKept("a mode switch");
+
+            using var other = new WorkspaceTabViewModel(
+                harness.Session,
+                new WorkspaceTabState(Guid.NewGuid(), new WorkspaceItemState(WorkspaceItemKind.Markdown, "other.md")),
+                announce: _ => { },
+                startInteractionBackgroundWork: false);
+            other.ToggleViewMode();
+            surface.Model = other.Reading;
+            PumpedDispatcher.Drain();
+            Assert.Contains("Other note.", DocumentText(surface), StringComparison.Ordinal);
+            surface.Model = harness.Tab.Reading;
+            PumpedDispatcher.Drain();
+            AssertKept("a tab switch");
+        });
+    }
+
+    /// <summary>The republish rule (AGENTS.md): a caret on a callout's title
+    /// line stays on that line, on the same character, and on that callout's
+    /// element across an edit elsewhere, a save and a rescan reload of the
+    /// tab.</summary>
+    [Fact]
+    public void ACaretOnATitleSurvivesARepublish()
+    {
+        RunSta(() =>
+        {
+            using var harness = Open("cb26-caret-republish", hosted: true);
+            ReadingSurface surface = harness.Surface;
+            string key = CalloutOf(surface, "C4 collapsed").Key;
+            surface.CaretPosition = PositionIn(Title(surface, "C4 collapsed"), "collapsed by default");
+            void AssertKept(string after)
+            {
+                Paragraph? line = surface.CaretPosition.Paragraph;
+                Assert.True(
+                    line is not null && ReadingSemantics.CalloutOf(line)?.Key == key,
+                    $"{after}: the caret left C4's title line (it is on \"{(line is null ? "-" : TextOf(line))}\")");
+                Assert.StartsWith(
+                    "collapsed by default", surface.CaretPosition.GetTextInRun(LogicalDirection.Forward), StringComparison.Ordinal);
+                Assert.Contains(CalloutPeers(surface), peer => ReferenceEquals(peer.Owner, line));
+            }
+
+            EditElsewhere(harness, ", edited");
+            AssertKept("an edit elsewhere");
+
+            Assert.True(harness.Tab.Save(), "premise: the edit saves");
+            harness.Model.Refresh();
+            PumpedDispatcher.Drain();
+            AssertKept("a save");
+
+            harness.Tab.ReplaceItem(harness.Tab.Item);
+            surface.Model = harness.Tab.Reading;
+            PumpedDispatcher.Drain();
+            AssertKept("a rescan reload");
+        });
+    }
+
+    private const string LinkedTitleNote =
+        "Before.\n\n> [!tip]+ [site](https://example.com/callout) starts the title\n> Body line.\n\nAfter.\n";
+
+    /// <summary>R19 (Principal R's question): on a foldable callout whose
+    /// title starts with a link, Enter at each lead position (the line's
+    /// start, after the type word, after the hidden words, after the spacer,
+    /// the space's start) folds, and Enter just before the link (the space's
+    /// end) opens the link, as it does before any link; Space at every
+    /// position of the title line, the link included, folds.</summary>
+    [Fact]
+    public void EnterAtEveryLeadPositionOfALinkedTitleFoldsOrOpensTheLink()
+    {
+        RunSta(() =>
+        {
+            using var harness = Open("cb26-r19", LinkedTitleNote, hosted: true);
+            ReadingSurface surface = harness.Surface;
+            var opened = new List<string>();
+            harness.Model.SetExternalOpenerForTests(url =>
+            {
+                opened.Add(url);
+                return true;
+            });
+            Assert.True(surface.Focus());
+            Assert.True(PumpedDispatcher.PumpUntil(() => surface.IsKeyboardFocused));
+
+            Paragraph Line() => Title(surface, "starts the title");
+            var positions = new (string Name, Func<Paragraph, TextPointer> At)[]
+            {
+                ("the line's start", title => TitleStart(title)),
+                ("after the type word", title => title.Inlines.OfType<Run>().First().ContentEnd),
+                ("after the hidden words", title => title.Inlines.OfType<Run>().First(ReadingSemantics.IsHiddenSpeech).ContentEnd),
+                ("after the spacer", title => title.Inlines.OfType<InlineUIContainer>().First(container => container.Child is ReadingCalloutSpacer).ElementEnd),
+                ("the space's start", title => title.Inlines.OfType<Run>().Single(run => run.Text == " ").ContentStart),
+                ("just before the link", title => title.Inlines.OfType<Run>().Single(run => run.Text == " ").ContentEnd),
+                ("inside the link", title => title.Inlines.OfType<Hyperlink>().Single().ContentStart.GetPositionAtOffset(2)!),
+                ("inside the title text", title => PositionIn(title, "the title")),
+                ("the line's end", title => title.ContentEnd),
+            };
+            var wrong = new List<string>();
+            foreach ((string name, Func<Paragraph, TextPointer> at) in positions)
+            {
+                bool lead = name is not ("just before the link" or "inside the link" or "inside the title text" or "the line's end");
+                if (lead || name == "just before the link")
+                {
+                    surface.CaretPosition = at(Line());
+                    harness.Announced.Clear();
+                    opened.Clear();
+                    surface.TryActivateAtCaret();
+                    PumpedDispatcher.Drain();
+                    string did = Toggles(harness).Count == 1 ? "folds" : opened.Count == 1 ? "opens the link" : "does nothing";
+                    string expected = lead ? "folds" : "opens the link";
+                    if (did != expected)
+                    {
+                        wrong.Add($"Enter at {name} {did}, not {expected}");
+                    }
+                    Unfold();
+                }
+
+                surface.CaretPosition = at(Line());
+                harness.Announced.Clear();
+                opened.Clear();
+                PressSpace(surface);
+                PumpedDispatcher.Drain();
+                if (Toggles(harness).Count != 1 || opened.Count != 0)
+                {
+                    wrong.Add($"Space at {name}: {Toggles(harness).Count} folds, {opened.Count} links opened");
+                }
+                Unfold();
+            }
+            Assert.True(wrong.Count == 0, string.Join("\n", wrong));
+
+            void Unfold()
+            {
+                Paragraph title = Line();
+                if (ReadingSemantics.CalloutOf(title) is { Folded: true } callout)
+                {
+                    surface.ToggleCallout(callout, title);
+                    PumpedDispatcher.Drain();
+                }
+            }
         });
     }
 
