@@ -33,9 +33,18 @@ internal sealed class EditorInteractionPopoverHost : ContentControl
     /// <see cref="InteractionSession"/> changes, so the window can recompute
     /// whether the keys are in an open popover. A reload replaces the tab's
     /// session without an <see cref="EditorInteractionCoordinator.IsPopoverOpen"/>
-    /// change on the old one, so the session's own change is raised too.
+    /// change on the old one, so the session's own change is raised too. Per
+    /// thread (red team F11, as <c>CanvasSurfaceView.ShellOverlayChanged</c>
+    /// is for #1790): a window hears only its own thread's hosts.
     /// </summary>
-    internal static event EventHandler? PresenceChanged;
+    internal static event EventHandler? PresenceChanged
+    {
+        add => t_presenceChanged += value;
+        remove => t_presenceChanged -= value;
+    }
+
+    [ThreadStatic]
+    private static EventHandler? t_presenceChanged;
 
     public EditorInteractionPopoverHost()
     {
@@ -63,7 +72,7 @@ internal sealed class EditorInteractionPopoverHost : ContentControl
         host.RaisePresenceChanged();
     }
 
-    private void RaisePresenceChanged() => PresenceChanged?.Invoke(this, EventArgs.Empty);
+    private void RaisePresenceChanged() => t_presenceChanged?.Invoke(this, EventArgs.Empty);
 
     private void PopoverHost_Loaded(object sender, RoutedEventArgs e)
     {

@@ -132,6 +132,57 @@ public sealed class EditorPopoverPresenceAndSwapTests
         Assert.Same(after, heard[^1]);
     });
 
+    /// <summary>Red team F11: a host is heard on its own thread only, as a
+    /// window and its hosts share one. A handler on this thread does not hear a
+    /// host on another thread, which a handler on that thread does hear.</summary>
+    [Fact]
+    public void TheHostIsHeardOnItsOwnThreadOnly() => RunSta(() =>
+    {
+        var heardHere = new List<object?>();
+        void HeardHere(object? sender, EventArgs e) => heardHere.Add(sender);
+        EditorInteractionPopoverHost.PresenceChanged += HeardHere;
+        object? hostThere = null;
+        int heardThere = 0;
+        try
+        {
+            StaThread.Run(
+                () =>
+                {
+                    void HeardThere(object? sender, EventArgs e)
+                    {
+                        if (ReferenceEquals(sender, hostThere))
+                        {
+                            heardThere++;
+                        }
+                    }
+
+                    EditorInteractionPopoverHost.PresenceChanged += HeardThere;
+                    try
+                    {
+                        using var vault = new BareVault();
+                        using WorkspaceTabViewModel tab = vault.Tab();
+                        var popover = new EditorInteractionPopoverHost();
+                        hostThere = popover;
+                        popover.InteractionSession = tab.EditorInteractions;
+                    }
+                    finally
+                    {
+                        EditorInteractionPopoverHost.PresenceChanged -= HeardThere;
+                    }
+                },
+                TimeSpan.FromSeconds(60),
+                "the other thread's host timed out.");
+        }
+        finally
+        {
+            EditorInteractionPopoverHost.PresenceChanged -= HeardHere;
+        }
+
+        Assert.NotNull(hostThere);
+        Assert.True(heardThere == 1, $"premise: the host's own thread heard it {heardThere} times");
+        Assert.DoesNotContain(hostThere, heardHere);
+    });
+
     // ---- A hovered popover the keys are in (Design 8, Call 6) ---------------------
 
     /// <summary>A hovered citation's popover that a screen reader's focus has
