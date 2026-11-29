@@ -329,15 +329,21 @@ public sealed partial class CanvasRendererPeerTests
     [InlineData("outline")]
     [InlineData("outline, the keys on a connection row of the seat")]
     [InlineData("table")]
+    [InlineData("table, a reload that removes the focused row")]
     public void ADeleteDeselectsNothingTheKeysHoldBeforeTheRowsRebuild(string surface) => RunSta(() =>
     {
         WriteSeatCanvas();
         using Board board = Open("seat.canvas");
         CanvasDocumentViewModel document = board.Document;
-        bool table = surface == "table";
+        bool table = surface.StartsWith("table", StringComparison.Ordinal);
+        bool reload = surface.Contains("reload", StringComparison.Ordinal);
+        // The card the keys sit on: Alpha, deleted; or Beta, which a reload
+        // removes while the load falls back to the first row (Codex round 2,
+        // a non-null seat written during the apply).
+        string focusedId = reload ? "b" : "a";
         document.ShowSurface(table ? CanvasSurfaceKind.Table : CanvasSurfaceKind.Outline, announce: false);
         SettleEverything(board);
-        document.SeatSelectionSilently("a");
+        document.SeatSelectionSilently(focusedId);
         SettleEverything(board);
         Assert.True(board.Surface.FocusProjection(), "premise: the projection took the keys.");
         SettleEverything(board);
@@ -348,14 +354,14 @@ public sealed partial class CanvasRendererPeerTests
             // apply's null seat removed the seat's connection rows, the one
             // holding the keys among them, before the rows rebuilt.
             TreeView tree = board.Surface.OutlineForTests.TreeForTests;
-            CanvasOutlineRowViewModel seat = board.Surface.OutlineForTests.RootsForTests.Single(row => row.Id == "a");
+            CanvasOutlineRowViewModel seat = board.Surface.OutlineForTests.RootsForTests.Single(row => row.Id == focusedId);
             CanvasOutlineRowViewModel connection = seat.Children.First(row => row.IsConnection);
             var seatItem = Assert.IsAssignableFrom<TreeViewItem>(tree.ItemContainerGenerator.ContainerFromItem(seat));
             var connectionItem = Assert.IsAssignableFrom<TreeViewItem>(seatItem.ItemContainerGenerator.ContainerFromItem(connection));
             Assert.True(connectionItem.Focus(), "premise: the connection row took the keys.");
             SettleEverything(board);
             Assert.Same(connection, (Keyboard.FocusedElement as FrameworkElement)?.DataContext);
-            Assert.Equal("a", document.Selection.Selected);
+            Assert.Equal(focusedId, document.Selection.Selected);
             seat.Children.CollectionChanged += (_, changed) =>
             {
                 if (changed.Action == System.Collections.Specialized.NotifyCollectionChangedAction.Remove
@@ -368,12 +374,12 @@ public sealed partial class CanvasRendererPeerTests
         else if (table)
         {
             AccessibleDataGrid grid = board.Surface.TableForTests.GridForTests;
-            Assert.Equal("a", FocusedTableRowId());
+            Assert.Equal(focusedId, FocusedTableRowId());
             grid.Grid.SelectedCellsChanged += (_, changed) =>
             {
                 foreach (DataGridCellInfo cell in changed.RemovedCells)
                 {
-                    if (cell.Item is CanvasTableRow { NodeId: "a" } row && grid.Grid.Items.Contains(row))
+                    if (cell.Item is CanvasTableRow row && row.NodeId == focusedId && grid.Grid.Items.Contains(row))
                     {
                         early.Add("the focused row's cell lost its selection while its row was still bound");
                     }
@@ -382,8 +388,8 @@ public sealed partial class CanvasRendererPeerTests
         }
         else
         {
-            Assert.Equal("a", FocusedOutlineRowId());
-            CanvasOutlineRowViewModel focused = board.Surface.OutlineForTests.RootsForTests.Single(row => row.Id == "a");
+            Assert.Equal(focusedId, FocusedOutlineRowId());
+            CanvasOutlineRowViewModel focused = board.Surface.OutlineForTests.RootsForTests.Single(row => row.Id == focusedId);
             focused.PropertyChanged += (_, changed) =>
             {
                 if (changed.PropertyName == nameof(CanvasOutlineRowViewModel.IsSelected)
@@ -395,10 +401,26 @@ public sealed partial class CanvasRendererPeerTests
             };
         }
 
-        document.CanvasDeleteSelection();
+        if (reload)
+        {
+            WriteCanvas(
+                "seat.canvas",
+                [
+                    Card("near", "Near", 40, 40),
+                    Card("a", "Alpha", 400, 40),
+                    Group("g", "Zone", 40, 400, 600, 300),
+                    Card("c", "Gamma", 80, 460),
+                ],
+                [Edge("e2", "near", "near", "loops")]);
+            document.Load();
+        }
+        else
+        {
+            document.CanvasDeleteSelection();
+        }
         SettleEverything(board);
 
-        Assert.DoesNotContain(document.Outline, row => row.NodeId == "a");
+        Assert.DoesNotContain(document.Outline, row => row.NodeId == focusedId);
         Assert.True(early.Count == 0, string.Join("; ", early));
     });
 
@@ -434,6 +456,63 @@ public sealed partial class CanvasRendererPeerTests
             $"the keys fell to {Keyboard.FocusedElement?.GetType().Name ?? "nothing"} after the ungroup.");
         Assert.Equal("c", FocusedOutlineRowId());
         Assert.Equal("c", document.Selection.Selected);
+    });
+
+    /// <summary>A guard for the deferral above: a landing the surface
+    /// delivers during an apply, after the outline has rebuilt its rows,
+    /// still gets the A11 treatment, its connection rows listed under it and
+    /// none left under the apply's own seat. A reload is in flight while a
+    /// focus request names Zeta, a card the reload adds, so the outline
+    /// cannot deliver it until its rows are rebuilt: the surface delivers it
+    /// on the republish, inside the apply, after the reload has seated its
+    /// first row.</summary>
+    [Fact]
+    public void ALandingDeliveredDuringAnApplyListsItsConnections() => RunSta(() =>
+    {
+        WriteSeatCanvas();
+        using Board board = Open("seat.canvas");
+        CanvasDocumentViewModel document = board.Document;
+        document.ShowSurface(CanvasSurfaceKind.Outline, announce: false);
+        SettleEverything(board);
+        var owner = new object();
+        board.Surface.DataContext = owner;
+        document.SelectNode(null, announce: false);
+        SettleEverything(board);
+        document.PropertyChanged += (_, changed) =>
+        {
+            if (changed.PropertyName == nameof(CanvasDocumentViewModel.State)
+                && document.State == CanvasLoadState.Loading)
+            {
+                document.RequestFocusLanding(owner, "z");
+            }
+        };
+        WriteCanvas(
+            "seat.canvas",
+            [
+                Card("near", "Near", 40, 40),
+                Card("a", "Alpha", 400, 40),
+                Card("b", "Beta", 700, 40),
+                Group("g", "Zone", 40, 400, 600, 300),
+                Card("c", "Gamma", 80, 460),
+                Card("z", "Zeta", 1000, 40),
+            ],
+            [Edge("e1", "b", "a", "far"), Edge("e2", "near", "near", "loops"), Edge("e3", "near", "b", "reaches"), Edge("e4", "z", "a", "points")]);
+
+        document.Load();
+        SettleEverything(board);
+
+        Assert.Null(document.FocusRequest);
+        Assert.Equal("z", document.Selection.Selected);
+        IReadOnlyList<CanvasOutlineRowViewModel> roots = board.Surface.OutlineForTests.RootsForTests;
+        CanvasOutlineRowViewModel zeta = roots.Single(row => row.Id == "z");
+        Assert.True(zeta.IsSelected, "the landed row does not read selected.");
+        Assert.True(
+            zeta.Children.Any(row => row.IsConnection),
+            "the landed row lists no connection rows (A11): the seat it made during the apply was dropped.");
+        CanvasOutlineRowViewModel near = roots.Single(row => row.Id == "near");
+        Assert.False(
+            near.Children.Any(row => row.IsConnection),
+            "the reload's own seat still lists its connection rows under the landed seat.");
     });
 
     /// <summary>The diff red team's F3: Design 1c returns the keys to their

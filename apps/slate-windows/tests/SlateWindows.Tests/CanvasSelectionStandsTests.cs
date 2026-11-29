@@ -182,13 +182,25 @@ public sealed class CanvasSelectionStandsTests : IDisposable
     /// declared. The probe point holds the refresh after its rows are built;
     /// the reader moves to Beta or deselects; the refresh goes on. The verb's
     /// clear or its created seat applies only when the reader has not chosen
-    /// since the gesture.</summary>
+    /// since the gesture. A return to the gesture's own selection (Alpha,
+    /// Beta, Alpha; nothing, Beta, nothing) is a choice too, told by the
+    /// publication's intent revision rather than its value (the lead's
+    /// ruling on Codex round 2). Delete has no return row: the card it
+    /// removes is the gesture's selection, so a return to it resolves to
+    /// nothing, the clear's own outcome.</summary>
+    /// <param name="start">The selection at the gesture, "-" for nothing.</param>
+    /// <param name="moves">The reader's changes while the refresh is held,
+    /// comma separated, "-" for a deselect; the last one is owed.</param>
     [Theory]
-    [InlineData("delete", "b")]
-    [InlineData("new card", "b")]
-    [InlineData("new card", null)]
-    public void ASelectionChangeWhileAClearOrCreateRefreshRunsStands(string verb, string? newer) => StaThread.RunPumped(() =>
+    [InlineData("delete", "a", "b")]
+    [InlineData("new card", "a", "b")]
+    [InlineData("new card", "a", "-")]
+    [InlineData("new card", "a", "b,a")]
+    [InlineData("new card", "-", "b,-")]
+    public void ASelectionChangeWhileAClearOrCreateRefreshRunsStands(string verb, string start, string moves) => StaThread.RunPumped(() =>
     {
+        string?[] changes = [.. moves.Split(',').Select(static move => move == "-" ? null : move)];
+        string? newer = changes[^1];
         WriteNewestCanvas();
         var reached = new ManualResetEventSlim();
         var release = new ManualResetEventSlim();
@@ -207,7 +219,7 @@ public sealed class CanvasSelectionStandsTests : IDisposable
         try
         {
             LoadAndSettle(document);
-            document.SeatSelectionSilently("a");
+            document.SeatSelectionSilently(start == "-" ? null : start);
             CanvasPopulation? applied = document.AppliedPopulation;
             if (verb == "delete")
             {
@@ -219,8 +231,11 @@ public sealed class CanvasSelectionStandsTests : IDisposable
             }
             Assert.True(reached.Wait(Bound), "premise: the refresh reached its probe point.");
 
-            document.SelectNode(newer, announce: false);
-            Assert.Equal(newer, document.AppliedPublication!.SelectedIntent);
+            foreach (string? change in changes)
+            {
+                document.SelectNode(change, announce: false);
+                Assert.Equal(change, document.AppliedPublication!.SelectedIntent);
+            }
             release.Set();
             Assert.True(document.DrainForTests().Wait(Bound), "premise: the worker finished.");
             Assert.True(PumpedDispatcher.PumpUntil(() => !ReferenceEquals(applied, document.AppliedPopulation)));

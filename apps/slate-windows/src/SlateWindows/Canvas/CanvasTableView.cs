@@ -42,6 +42,11 @@ internal sealed class CanvasTableView : UserControl
     /// A12 idiom).</summary>
     private bool _syncingSelection;
 
+    /// <summary>The document's table rows this grid last bound (plan 47
+    /// CB-37): during an apply, a seat written before the rebind is left to
+    /// it.</summary>
+    private IReadOnlyList<CanvasTableRow>? _boundFrom;
+
     public CanvasTableView()
     {
         _grid = new AccessibleDataGrid
@@ -296,6 +301,16 @@ internal sealed class CanvasTableView : UserControl
     {
         if (e.PropertyName == nameof(CanvasSelection.Selected))
         {
+            // Plan 47 CB-37 (the diff red team's F1, Codex round 2): a seat an
+            // apply writes before this table has bound the apply's rows waits
+            // for that rebind, which applies it. Applied to the old rows, a
+            // null seat deselected the cell that held the keys and a moved
+            // seat moved currency off it, while the focused row was still
+            // bound. A seat written after the rebind applies at once.
+            if (Model is { IsApplying: true } model && !ReferenceEquals(_boundFrom, model.TableRows))
+            {
+                return;
+            }
             ApplySelection();
         }
     }
@@ -317,6 +332,7 @@ internal sealed class CanvasTableView : UserControl
         // summary, which is the one bound by *displayed rows == announced
         // count* (contract C10, VA-1's recorded carve-out).
         IReadOnlyList<CanvasTableRow> whole = Model?.TableRows ?? [];
+        _boundFrom = Model?.TableRows;
         int cards = 0;
         foreach (CanvasTableRow row in whole)
         {
@@ -387,7 +403,7 @@ internal sealed class CanvasTableView : UserControl
         // be yanked onto a row — the W4-6 background-publish focus-steal
         // defect, reintroduced. `ARepublishNeverYanksTheReaderOffTheSummaryRegion`
         // now guards that, and fails if this ever grows a focus re-seat.
-        ApplySelection(fromRebuild: true);
+        ApplySelection();
     }
 
     /// <summary>
@@ -398,10 +414,7 @@ internal sealed class CanvasTableView : UserControl
     /// through <see cref="OnCurrentRowChanged"/> as a fresh user
     /// selection (the A12 echo, one surface over).
     /// </summary>
-    /// <param name="fromRebuild">Whether the rows were just bound: the
-    /// rebind's position restore selects its current cell again, which a
-    /// null seat clears here, during an apply included.</param>
-    private void ApplySelection(bool fromRebuild = false)
+    private void ApplySelection()
     {
         if (Model is not { } model)
         {
@@ -420,14 +433,10 @@ internal sealed class CanvasTableView : UserControl
                 // selected here. The selected cell is the row's highlight
                 // and its UI Automation selection state, and it named the
                 // card just deselected. The current cell stays, so keys on
-                // a cell stay where they are. A null seat an apply writes
-                // waits for the rebind that follows it (the diff red team's
-                // F1): clearing the old rows first deselected the cell that
-                // held the keys before the rows the reader lands on existed.
-                if (fromRebuild || !model.IsApplying)
-                {
-                    _grid.Grid.SelectedCells.Clear();
-                }
+                // a cell stay where they are. A seat an apply writes reaches
+                // here only after this table's rebind (OnSelectionChanged),
+                // so the clear meets the rows the reader lands on.
+                _grid.Grid.SelectedCells.Clear();
                 return;
             }
             // Silent and focus-free: another pane's move must not speak

@@ -187,13 +187,13 @@ internal sealed class CanvasLoadPipeline
     /// effect's required target is missing from it, and republishes
     /// through the transfer's wall, which asks the caller for the seat
     /// INSIDE the publish (plan 47 CB-37): <paramref name="resolveSeat"/>
-    /// takes the population and the selected intent of the snapshot the
-    /// publish replaces.</summary>
+    /// takes the population and the snapshot the publish replaces, whose
+    /// selected intent and its revision it reads.</summary>
     internal CanvasRefreshOutcome RefreshAfterMutation(
         CanvasHandleLease lease,
         string basis,
         Func<CanvasPopulation, bool> isRequiredTargetMissing,
-        Func<CanvasPopulation, string?, string?> resolveSeat,
+        Func<CanvasPopulation, CanvasPublication, string?> resolveSeat,
         Func<CanvasPublication, System.Collections.Immutable.ImmutableHashSet<string>>? resolveMarks = null)
     {
         ArgumentNullException.ThrowIfNull(lease);
@@ -245,7 +245,7 @@ internal sealed class CanvasLoadPipeline
             _slot,
             lease,
             population,
-            snapshot => resolveSeat(population, snapshot.SelectedIntent),
+            snapshot => resolveSeat(population, snapshot),
             resolveMarks);
         if (!outcome.Installed)
         {

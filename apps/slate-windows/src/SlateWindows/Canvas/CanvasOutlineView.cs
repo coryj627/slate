@@ -358,10 +358,11 @@ internal sealed class CanvasOutlineView : UserControl
     private int _connectionCount;
     private bool _syncingSelection;
 
-    /// <summary>Whether the rows are being rebuilt (plan 47 CB-37): a seat an
-    /// apply writes before its rows' republish is left to the rebuild, and a
-    /// seat made during the rebuild applies at once.</summary>
-    private bool _rebuilding;
+    /// <summary>The document's outline the rows were last built from (plan 47
+    /// CB-37): during an apply, a seat written before the rows are rebuilt
+    /// from the new population is left to the rebuild, and one written after
+    /// applies at once.</summary>
+    private IReadOnlyList<CanvasOutlineRow>? _builtFrom;
 
     /// <summary>This VIEW's expansion memory (contract E15, IE-30):
     /// keyed by node id, session-scoped, pruned to the ids the current
@@ -806,9 +807,11 @@ internal sealed class CanvasOutlineView : UserControl
             // the rebuild applies it to the rows it builds. Applied to the old
             // rows first, it deselected the row that held the keys and removed
             // the old seat's connection rows, the one holding the keys among
-            // them, before the reader's landing existed. A seat this outline
-            // makes during its own rebuild (a delivery) still applies.
-            if (Model is { IsApplying: true } && !_rebuilding)
+            // them, before the reader's landing existed. Only until the rows
+            // are rebuilt from the apply's population: a seat made after that
+            // in the same apply (a delivery during the rebuild, or the
+            // surface's landing on the republish) applies at once.
+            if (Model is { IsApplying: true } model && !ReferenceEquals(_builtFrom, model.Outline))
             {
                 return;
             }
@@ -846,23 +849,9 @@ internal sealed class CanvasOutlineView : UserControl
     /// which is the same shape rather than a special case.</summary>
     private void Rebuild(CanvasOperationCompletion? receipt = null)
     {
-        // Plan 47 CB-37: a seat made while the rows rebuild (a delivery, the
-        // keys' return) applies at once, during an apply included (see
-        // OnSelectionChanged).
-        bool outer = _rebuilding;
-        _rebuilding = true;
-        try
-        {
-            RebuildRows(receipt);
-        }
-        finally
-        {
-            _rebuilding = outer;
-        }
-    }
-
-    private void RebuildRows(CanvasOperationCompletion? receipt)
-    {
+        // Plan 47 CB-37: from here on a seat applies at once, during an apply
+        // included (see OnSelectionChanged).
+        _builtFrom = Model?.Outline;
         // WB-13 (#1260): where the keys are, and which row they belong to,
         // BEFORE the rows are torn down — the row may be gone from the next
         // ones, and its container with it.
