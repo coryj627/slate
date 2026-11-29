@@ -16913,17 +16913,6 @@ mod tests {
         );
     }
 
-    /// The FFI mirror must carry EVERY core variant.
-    ///
-    /// `From<A11yEvent> for core::a11y::A11yEvent` is exhaustive, so the
-    /// compiler already proves mirror SUBSET-OF core and always has. Nothing
-    /// proved the other direction, and that gap is silent in the worst
-    /// way: a variant added to core alone builds clean here, builds
-    /// clean for the C# host (whose code does not name the new case
-    /// yet), and only fails when a host finally writes
-    /// `.someNewCase` and the generated bindings do not have it. That
-    /// is a full CI round-trip to learn about a one-line omission,
-    /// and #969 has five more families to convert.
     /// Plan 47 CB-26 (#1775): a callout block crosses the FFI field for
     /// field, every kind and fold by its own name, the chord target maps to
     /// core's, and `callout_words` hands a host core's words unchanged.
@@ -17004,6 +16993,17 @@ mod tests {
         );
     }
 
+    /// The FFI mirror must carry EVERY core variant.
+    ///
+    /// `From<A11yEvent> for core::a11y::A11yEvent` is exhaustive, so the
+    /// compiler already proves mirror SUBSET-OF core and always has. Nothing
+    /// proved the other direction, and that gap is silent in the worst
+    /// way: a variant added to core alone builds clean here, builds
+    /// clean for the C# host (whose code does not name the new case
+    /// yet), and only fails when a host finally writes
+    /// `.someNewCase` and the generated bindings do not have it. That
+    /// is a full CI round-trip to learn about a one-line omission,
+    /// and #969 has five more families to convert.
     #[test]
     fn the_ffi_mirror_covers_every_core_a11y_variant() {
         fn enum_body_of(source: &str, enum_name: &str) -> String {
