@@ -13,18 +13,39 @@ namespace SlateWindows.Tests;
 
 public sealed class OverlayElevationTests
 {
+    /// <summary>Plan 47 CB-38b: the surfaces that draw their own frame inside the content
+    /// pane, so neither the window's scrim nor a shadow on a sibling. The editor popover's
+    /// layer is in the tab's template, its border is its own, and it dims nothing: a reader
+    /// whose keys leave it sees the window as it was.</summary>
+    internal static readonly ModalSurface[] DrawsItsOwnFrame = [ModalSurface.EditorPopover];
+
     /// <summary>Driven by the enum, through the table its paint order is checked against,
     /// so a new surface can't be forgotten.</summary>
     private static IEnumerable<(ModalSurface Surface, XElement Landmark)> Overlays()
     {
         XElement[] elements = XDocument.Load(Path.Combine(SourceText.ShellSourceRoot(), "MainWindow.xaml")).Descendants().ToArray();
-        foreach ((ModalSurface surface, string id) in ModalSurfaceTests.SurfaceAutomationIds)
+        foreach ((ModalSurface surface, string id) in ModalSurfaceTests.SurfaceAutomationIds.Where(entry => !DrawsItsOwnFrame.Contains(entry.Surface)))
         {
             yield return (surface, elements.Single(element => (string?)element.Attribute("AutomationProperties.AutomationId") == id));
         }
     }
 
-    public static TheoryData<string> Surfaces() => new(Enum.GetNames<ModalSurface>());
+    public static TheoryData<string> Surfaces() =>
+        new(Enum.GetValues<ModalSurface>().Where(surface => !DrawsItsOwnFrame.Contains(surface)).Select(surface => surface.ToString()).ToArray());
+
+    /// <summary>Plan 47 CB-38b: the exemption is the editor popover's alone, and it holds:
+    /// its layer is in the tab's template, not among the window's overlays.</summary>
+    [Fact]
+    public void OnlyTheEditorPopoverDrawsItsOwnFrame()
+    {
+        Assert.Equal([ModalSurface.EditorPopover], DrawsItsOwnFrame);
+        XElement[] window = XDocument.Load(Path.Combine(SourceText.ShellSourceRoot(), "MainWindow.xaml")).Descendants().ToArray();
+        Assert.DoesNotContain(window, element => (string?)element.Attribute("AutomationProperties.AutomationId") == "EditorInteractionPopover");
+        XElement layer = Assert.Single(
+            XDocument.Load(Path.Combine(SourceText.ShellSourceRoot(), ModalSurfaceTests.PopoverXaml)).Descendants(),
+            element => (string?)element.Attribute("AutomationProperties.AutomationId") == "EditorInteractionPopover");
+        Assert.DoesNotContain(layer.Descendants(), element => element.Name.LocalName.EndsWith(".Effect", StringComparison.Ordinal));
+    }
 
     [Theory]
     [MemberData(nameof(Surfaces))]

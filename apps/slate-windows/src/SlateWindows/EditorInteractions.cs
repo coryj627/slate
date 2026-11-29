@@ -633,6 +633,7 @@ internal sealed class EditorInteractionCoordinator : BindableBase, IDisposable
     private int _pendingEmbedPreviewGeneration;
     private PendingEmbedPreview? _pendingEmbedPreview;
     private readonly DispatcherTimer _citationCloseTimer;
+    private bool _popoverHoldsTheKeys;
 
     public EditorInteractionCoordinator(
         VaultSession session,
@@ -696,6 +697,7 @@ internal sealed class EditorInteractionCoordinator : BindableBase, IDisposable
                 if (!value)
                 {
                     _hoveredCitationByteOffset = null;
+                    _popoverHoldsTheKeys = false;
                     RetireEmbedRequest();
                     _popoverFocusPending = false;
                     PopoverEmbedRoot = null;
@@ -1205,10 +1207,57 @@ internal sealed class EditorInteractionCoordinator : BindableBase, IDisposable
     private void CitationCloseTimer_Tick(object? sender, EventArgs e)
     {
         _citationCloseTimer.Stop();
+        CitationCloseTicksForTests++;
+        // Plan 47 CB-38b (Design 8, Call 6): a hovered citation's popover the
+        // keys have moved into (a screen reader's focus) is not closed under
+        // them. It closes when they leave it, on this timer again
+        // (PopoverKeysLeft), or on Escape, as a Ctrl+E popover does.
+        if (_popoverHoldsTheKeys)
+        {
+            return;
+        }
+
         CloseHoveredCitation();
     }
 
+    /// <summary>Plan 47 CB-38b test seam: how many times the hovered
+    /// citation's close timer has fired, so a fact sees the timer run without
+    /// a fixed wait.</summary>
+    internal int CitationCloseTicksForTests { get; private set; }
+
     internal void HoldCitationPopoverOpen() => _citationCloseTimer.Stop();
+
+    /// <summary>Plan 47 CB-38b (Design 8): the popover's host says the keys
+    /// are inside the popover. The hover's close timer stands down while they
+    /// are. A closed popover holds no keys (red team F2): a host given a new
+    /// session while the window remembers the keys in the old one's popover
+    /// says so for a session whose popover is closed.</summary>
+    internal void PopoverKeysEntered()
+    {
+        if (IsPopoverOpen)
+        {
+            _popoverHoldsTheKeys = true;
+        }
+    }
+
+    /// <summary>Plan 47 CB-38b (Design 8): the popover's host says the keys
+    /// have left the popover. A hovered citation's popover then closes on the
+    /// hover's timer, started again here, as when the pointer leaves it; not
+    /// when <paramref name="releaseTimer"/> is false because the pointer rests
+    /// on the popover, whose own leave starts the timer.</summary>
+    internal void PopoverKeysLeft(bool releaseTimer = true)
+    {
+        if (_disposed || !_popoverHoldsTheKeys)
+        {
+            return;
+        }
+
+        _popoverHoldsTheKeys = false;
+        if (releaseTimer)
+        {
+            ReleaseCitationPopover();
+        }
+    }
 
     internal void ReleaseCitationPopover()
     {

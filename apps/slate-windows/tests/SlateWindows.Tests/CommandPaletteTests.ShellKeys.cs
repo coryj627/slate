@@ -1201,7 +1201,9 @@ public sealed partial class CommandPaletteTests
             return args;
         }
 
-        private static KeyEventArgs KeyArgs(PresentationSource source, Key key, bool system, RoutedEvent routed)
+        /// <summary>A key's arguments from <paramref name="source"/>, a system key marked as the input
+        /// manager marks one (Alt and a letter, F10, Alt alone); ModalPopoverTests' Alt reuses it.</summary>
+        internal static KeyEventArgs KeyArgs(PresentationSource source, Key key, bool system, RoutedEvent routed)
         {
             var args = new KeyEventArgs(Keyboard.PrimaryDevice, source, Environment.TickCount, key)
             {
