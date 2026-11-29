@@ -253,42 +253,128 @@ public sealed partial class CanvasRendererPeerTests
         Assert.False(HasSelectedCellOn(grid, "a"), "the row the reader left kept a selected cell after the landing.");
     });
 
-    /// <summary>Design 1b's other half: the keys on a member's cell, a
-    /// group row's Ungroup clears the selection. The keys stay on the cell
-    /// and the grid's current row stays theirs, and no cell reads selected:
-    /// the republish's position restore selected the current cell again,
-    /// which left its highlight and its UI Automation selection state on a
-    /// card while nothing is selected.</summary>
-    [Fact]
-    public void TheTableKeepsNoSelectedCellWhileNothingIsSelected() => RunSta(() =>
+    /// <summary>Design 1b's other half: a republish while nothing is selected
+    /// leaves no cell reading selected. The grid's position restore selects
+    /// its current cell again, which left a highlight and a UI Automation
+    /// selection state on a card while nothing is selected. Two routes: a
+    /// change made on the board after a deselect there, with the table
+    /// keeping the deselected card current and then shown by the switcher
+    /// (the keys staying where they were); and a group's Ungroup, by name,
+    /// while the keys sit on a member's cell. The second is no route a
+    /// reader takes from the table itself (its menu seats the row it acts on
+    /// first, and every pane of one canvas shows the same surface); it pins
+    /// the clear with the keys on the cell, which stay there.</summary>
+    [Theory]
+    [InlineData("a board change after a board deselect, then the table shown")]
+    [InlineData("the keys on a member's cell, a group's Ungroup by name")]
+    public void TheTableKeepsNoSelectedCellWhileNothingIsSelected(string route) => RunSta(() =>
     {
         WriteSeatCanvas();
         using Board board = Open("seat.canvas");
         CanvasDocumentViewModel document = board.Document;
         AccessibleDataGrid grid = board.Surface.TableForTests.GridForTests;
-        document.ShowSurface(CanvasSurfaceKind.Table, announce: false);
-        SettleEverything(board);
-        document.SeatSelectionSilently("c");
-        SettleEverything(board);
-        Assert.True(board.Surface.FocusProjection(), "premise: the table took the keys.");
-        SettleEverything(board);
-        Assert.Equal("c", FocusedTableRowId());
-        Assert.True(HasSelectedCellOn(grid, "c"), "premise: the seated row's cell reads selected.");
+        string current;
+        if (route.StartsWith("a board change", StringComparison.Ordinal))
+        {
+            board.ZoomTo(1);
+            SeatOnTheBoard(board, "a");
+            Assert.True(board.Renderer.Focus(), "premise: the board took the keys.");
+            CardSelectionItem(board, "a").RemoveFromSelection();
+            SettleEverything(board);
+            _ = document.CanvasEditConnection("e2", "circles", CanvasConnectionDirection.ToTarget);
+            SettleEverything(board);
+            Assert.Null(document.Selection.Selected);
+            document.ShowSurface(CanvasSurfaceKind.Table, announce: false);
+            SettleEverything(board);
+            current = "a";
+        }
+        else
+        {
+            document.ShowSurface(CanvasSurfaceKind.Table, announce: false);
+            SettleEverything(board);
+            document.SeatSelectionSilently("c");
+            SettleEverything(board);
+            Assert.True(board.Surface.FocusProjection(), "premise: the table took the keys.");
+            SettleEverything(board);
+            Assert.Equal("c", FocusedTableRowId());
+            Assert.True(HasSelectedCellOn(grid, "c"), "premise: the seated row's cell reads selected.");
 
-        CanvasContextDispatch.Execute(
-            document,
-            new CanvasContextTarget.Node("g", "group", InGroup: false),
-            CanvasContextVerb.Ungroup,
-            owner: null,
-            activate: static () => { });
-        SettleEverything(board);
+            CanvasContextDispatch.Execute(
+                document,
+                new CanvasContextTarget.Node("g", "group", InGroup: false),
+                CanvasContextVerb.Ungroup,
+                owner: null,
+                activate: static () => { });
+            SettleEverything(board);
 
-        Assert.DoesNotContain(document.Outline, row => row.NodeId == "g");
-        Assert.Null(document.Selection.Selected);
-        Assert.Equal("c", FocusedTableRowId());
-        Assert.Equal("c", (grid.Grid.CurrentCell.Item as CanvasTableRow)?.NodeId);
+            Assert.DoesNotContain(document.Outline, row => row.NodeId == "g");
+            Assert.Null(document.Selection.Selected);
+            Assert.Equal("c", FocusedTableRowId());
+            current = "c";
+        }
+
+        Assert.Equal(current, (grid.Grid.CurrentCell.Item as CanvasTableRow)?.NodeId);
         string[] selected = [.. grid.Grid.SelectedCells.Select(cell => (cell.Item as CanvasTableRow)?.NodeId ?? "?")];
         Assert.True(selected.Length == 0, $"with nothing selected the table still selects {string.Join(", ", selected)}.");
+    });
+
+    /// <summary>The diff red team's F1: a Delete with the keys on the selected
+    /// card's outline row or table cell deselects nothing the keys hold
+    /// before the rows rebuild. The apply's null seat is followed by the
+    /// rows' republish, which clears against the new rows; a clear of the
+    /// old ones changed the focused element's selection state first, which
+    /// a screen reader may speak before it reads where the keys land.</summary>
+    [Theory]
+    [InlineData("outline")]
+    [InlineData("table")]
+    public void ADeleteDeselectsNothingTheKeysHoldBeforeTheRowsRebuild(string surface) => RunSta(() =>
+    {
+        WriteSeatCanvas();
+        using Board board = Open("seat.canvas");
+        CanvasDocumentViewModel document = board.Document;
+        bool table = surface == "table";
+        document.ShowSurface(table ? CanvasSurfaceKind.Table : CanvasSurfaceKind.Outline, announce: false);
+        SettleEverything(board);
+        document.SeatSelectionSilently("a");
+        SettleEverything(board);
+        Assert.True(board.Surface.FocusProjection(), "premise: the projection took the keys.");
+        SettleEverything(board);
+        var early = new List<string>();
+        if (table)
+        {
+            AccessibleDataGrid grid = board.Surface.TableForTests.GridForTests;
+            Assert.Equal("a", FocusedTableRowId());
+            grid.Grid.SelectedCellsChanged += (_, changed) =>
+            {
+                foreach (DataGridCellInfo cell in changed.RemovedCells)
+                {
+                    if (cell.Item is CanvasTableRow { NodeId: "a" } row && grid.Grid.Items.Contains(row))
+                    {
+                        early.Add("the focused row's cell lost its selection while its row was still bound");
+                    }
+                }
+            };
+        }
+        else
+        {
+            Assert.Equal("a", FocusedOutlineRowId());
+            CanvasOutlineRowViewModel focused = board.Surface.OutlineForTests.RootsForTests.Single(row => row.Id == "a");
+            focused.PropertyChanged += (_, changed) =>
+            {
+                if (changed.PropertyName == nameof(CanvasOutlineRowViewModel.IsSelected)
+                    && !focused.IsSelected
+                    && board.Surface.OutlineForTests.RootsForTests.Contains(focused))
+                {
+                    early.Add("the focused row read not selected while it was still a row");
+                }
+            };
+        }
+
+        document.CanvasDeleteSelection();
+        SettleEverything(board);
+
+        Assert.DoesNotContain(document.Outline, row => row.NodeId == "a");
+        Assert.True(early.Count == 0, string.Join("; ", early));
     });
 
     /// <summary>Design 1c: the keys on a member's row, a group row's context
@@ -323,6 +409,73 @@ public sealed partial class CanvasRendererPeerTests
             $"the keys fell to {Keyboard.FocusedElement?.GetType().Name ?? "nothing"} after the ungroup.");
         Assert.Equal("c", FocusedOutlineRowId());
         Assert.Equal("c", document.Selection.Selected);
+    });
+
+    /// <summary>The diff red team's F3: Design 1c returns the keys to their
+    /// row only while nothing is selected. A New Card made with the keys on
+    /// Alpha's outline row and a filter that hides the new card leaves the
+    /// new card seated when its transaction returns, though the outline
+    /// cannot show the seat: the rebuild gives Alpha's row no keys over
+    /// it.</summary>
+    [Fact]
+    public void ACreateTheFilterHidesKeepsItsSeatOverTheKeysRow() => RunSta(() =>
+    {
+        WriteSeatCanvas();
+        using Board board = Open("seat.canvas");
+        CanvasDocumentViewModel document = board.Document;
+        document.ShowSurface(CanvasSurfaceKind.Outline, announce: false);
+        document.FilterText = "Alpha";
+        SettleEverything(board);
+        document.SeatSelectionSilently("a");
+        SettleEverything(board);
+        Assert.True(board.Surface.FocusProjection(), "premise: the outline took the keys.");
+        SettleEverything(board);
+        Assert.Equal("a", FocusedOutlineRowId());
+        var before = document.Outline.Select(row => row.NodeId).ToHashSet(StringComparer.Ordinal);
+
+        // Read when the synchronous transaction returns: its apply and the
+        // outline's rebuild, where Design 1c runs, are done. What the keys
+        // do after that, once they fall from the removed row, is the region
+        // guard's landing (R-5: a seat the outline cannot show gives way to
+        // its first row), a later and separate rule.
+        document.CanvasNewCard();
+        string? seated = document.Selection.Selected;
+        string created = Assert.Single(document.Outline.Select(row => row.NodeId), id => !before.Contains(id));
+        SettleEverything(board);
+
+        Assert.DoesNotContain(document.FilteredOutline, row => row.NodeId == created);
+        Assert.Equal(created, seated);
+    });
+
+    /// <summary>The diff red team's F4: a table landing whose first shown row
+    /// cannot take the keys yet (the grid is not laid out) still seats that
+    /// row silently, as the outline's delivery seats before it realizes, so
+    /// the canvas selection and the table's current row agree.</summary>
+    [Fact]
+    public void ATableLandingThatCannotTakeTheKeysYetSeatsTheFirstShownRow() => RunSta(() =>
+    {
+        WriteSeatCanvas();
+        var announcer = new CanvasAnnouncer(_announced.Add, TimeSpan.FromMinutes(1));
+        var document = new CanvasDocumentViewModel(_session, "seat.canvas", announcer, synchronousForTests: true);
+        try
+        {
+            document.Load();
+            // Never hosted: the generator has made no containers, so no row
+            // can take the keys.
+            var table = new CanvasTableView { Model = document };
+            AccessibleDataGrid grid = table.GridForTests;
+            document.SelectNode(null, announce: false);
+            string firstShown = Assert.IsType<CanvasTableRow>(grid.Grid.Items[0]).NodeId;
+
+            Assert.False(table.FocusGrid(), "premise: no row could take the keys.");
+
+            Assert.Equal(firstShown, (grid.Grid.CurrentCell.Item as CanvasTableRow)?.NodeId);
+            Assert.Equal(firstShown, document.Selection.Selected);
+        }
+        finally
+        {
+            document.Shutdown();
+        }
     });
 
     /// <summary>CD25: with nothing selected, a change a reader makes on the

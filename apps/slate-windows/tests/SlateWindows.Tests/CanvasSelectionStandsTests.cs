@@ -44,7 +44,10 @@ public sealed class CanvasSelectionStandsTests : IDisposable
     /// <summary>Design 2: a worker has published an edit's refresh, or a
     /// reload, with its seat resolved against Alpha; the reader deselects or
     /// moves to Beta before the posted apply runs. The apply seats what the
-    /// reader chose, and the applied intent says the same.</summary>
+    /// reader chose, and the applied intent says the same, except that a
+    /// load keeps the first-row seat (CD25, the diff red team's F2): a
+    /// deselect made before a reload's apply seats the first row, as one
+    /// made before the reload's worker published does.</summary>
     [Theory]
     [InlineData("edit", null)]
     [InlineData("edit", "b")]
@@ -76,10 +79,12 @@ public sealed class CanvasSelectionStandsTests : IDisposable
             PumpedDispatcher.Drain();
 
             Assert.NotSame(applied, document.AppliedPopulation);
+            string? expected = change == "reload" && newer is null ? document.Outline[0].NodeId : newer;
+            Assert.NotEqual("a", expected);
             Assert.True(
-                document.Selection.Selected == newer,
-                $"the {change}'s apply seated {document.Selection.Selected ?? "nothing"} over the reader's {newer ?? "deselect"}.");
-            Assert.Equal(newer, document.AppliedPublication!.SelectedIntent);
+                document.Selection.Selected == expected,
+                $"the {change}'s apply seated {document.Selection.Selected ?? "nothing"} where {expected ?? "nothing"} was owed after the reader's {newer ?? "deselect"}.");
+            Assert.Equal(expected, document.AppliedPublication!.SelectedIntent);
         }
         finally
         {

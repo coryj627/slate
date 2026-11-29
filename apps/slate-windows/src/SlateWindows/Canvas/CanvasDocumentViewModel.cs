@@ -204,6 +204,15 @@ internal sealed class CanvasDocumentViewModel : PanelWorkScheduler
     private readonly CanvasFilterMachine _machine;
     private CanvasPublication? _applied;
     private bool _applying;
+
+    /// <summary>Plan 47 CB-37 (the diff red team's F1): whether a publication
+    /// is being applied. A selection the apply writes is always followed by
+    /// the rows' republish (<see cref="OutlinePublished"/>), so a projection
+    /// that clears its own selection on a null seat leaves that to its
+    /// rebuild: clearing the old rows first deselected the row or cell that
+    /// held the keys, before the rows the reader lands on existed.</summary>
+    internal bool IsApplying => _applying;
+
     private CanvasLoadState _state = CanvasLoadState.Loading;
     private string? _stateMessage;
     private IReadOnlyList<CanvasOutlineRow> _outline = [];
@@ -1857,15 +1866,16 @@ internal sealed class CanvasDocumentViewModel : PanelWorkScheduler
             // or a selection the reader made after a worker published and
             // before its posted apply ran: the reader's intent-only
             // publish lands on top of the worker's. Either way the applied
-            // publication's OWN intent is the newest the reader made, so
-            // it is seated, resolved against these rows. The unit's
-            // resolution was made when the population was published and
-            // can be older than that intent; seating it reverted the
-            // reader's deselect or move. An intent these rows no longer
-            // have seats nothing after a change and the first row after a
-            // load (CD25).
+            // publication's OWN intent is seated, resolved against these
+            // rows: the effect's created id or its cleared seat, or the
+            // reader's newer selection. The unit's resolution was made when
+            // the population was published and can be older than that
+            // intent; seating it reverted the reader's deselect or move.
+            // An intent that resolves to nothing here, a deselect included,
+            // seats nothing after a change and the first row after a load,
+            // which keeps the first-row seat (CD25).
             Selection.Selected = population.Resolve(appliedIntent)
-                ?? (isLoad && appliedIntent is not null ? firstRow : null);
+                ?? (isLoad ? firstRow : null);
         }
         else if (Selection.Selected is not { } kept || !_rows.ContainsKey(kept))
         {

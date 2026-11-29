@@ -1013,8 +1013,10 @@ internal sealed class CanvasOutlineView : UserControl
             // back, which seats it silently: in the outline the row that holds
             // the keys is the selection. Without this the keys fell to the
             // window. Only for a mutation's rows, with the keys here: a filter
-            // or a reload is selection-neutral.
-            if (!keysHere || receipt is null)
+            // or a reload is selection-neutral. And only while nothing is
+            // selected (the diff red team's F3): a seat this outline does not
+            // show (a create a filter hides) is still the effect's seat.
+            if (!keysHere || receipt is null || Model?.Selection.Selected is not null)
             {
                 return false;
             }
@@ -1169,8 +1171,11 @@ internal sealed class CanvasOutlineView : UserControl
             // a clear made before that would leave the host marked. Inside the
             // sync guard ApplySelection holds, so WPF's own deselection echo
             // carries a null and is ignored, and the landing (FocusTree) then
-            // has no stale row to deliver.
-            if (_selectedRow is { } stale)
+            // has no stale row to deliver. Not during an apply (the diff red
+            // team's F1): the rows' republish follows it and drops the old
+            // rows, so clearing one first only deselected the row that held
+            // the keys before the reader's landing existed.
+            if (!model.IsApplying && _selectedRow is { } stale)
             {
                 stale.IsSelected = false;
                 _selectedRow = null;
