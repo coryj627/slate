@@ -10885,7 +10885,7 @@ pub enum ReadingNavTarget {
     CodeBlock,
     Math,
     Diagram,
-    /// Plan 47 CB-26 (#1775): callouts (the `Q` chord).
+    /// Plan 47 CB-26 (#1775): callouts (the `O` chord).
     Callout,
 }
 

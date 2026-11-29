@@ -94,7 +94,7 @@ pub enum ReadingNavTarget {
     Math,
     /// W3-3: diagram blocks (the `D` chord).
     Diagram,
-    /// Plan 47 CB-26 (#1775): callouts (the `Q` chord). The landing text is
+    /// Plan 47 CB-26 (#1775): callouts (the `O` chord). The landing text is
     /// core's own landing words ([`crate::callout::callout_words`]), taken
     /// whole.
     Callout,
