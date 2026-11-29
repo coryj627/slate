@@ -173,7 +173,7 @@ internal sealed class EditorInteractionPopoverHost : ContentControl
         // window has them back, wherever they land; a reader can come back by
         // UI Automation straight to the editor, past the popover.
         Window? window = Window.GetWindow(this);
-        if (TheKeysAreAway(Keyboard.FocusedElement, window))
+        if (TheKeysAreAway(Keyboard.FocusedElement as DependencyObject, window))
         {
             WaitForTheKeysToComeBack(window);
             return;
@@ -207,9 +207,13 @@ internal sealed class EditorInteractionPopoverHost : ContentControl
     /// than gone from the popover: on nothing; on the window itself while it is
     /// not active (on the active window they are stranded, and that is a leave:
     /// the second delta red team's E3); or in another window of the thread, as
-    /// the reading table's is (E2). A context menu's popup is no other
-    /// window.</summary>
-    private static bool TheKeysAreAway(IInputElement? keys, Window? window) =>
+    /// the reading table's is (E2), whether or not this window is active (the
+    /// merge judge's minor 1: at a return from that window, this one is active
+    /// at its Activated while the keys are still in the other). A context
+    /// menu's popup is no other window. The hover's stand-down and
+    /// <see cref="PopoverHolding(DependencyObject?, Window)"/>'s walk read this
+    /// one rule.</summary>
+    private static bool TheKeysAreAway(DependencyObject? keys, Window? window) =>
         keys is null
         || (window is not null && ReferenceEquals(keys, window) && !window.IsActive)
         || (WindowOf(keys) is { } other && !ReferenceEquals(other, window));
@@ -217,9 +221,9 @@ internal sealed class EditorInteractionPopoverHost : ContentControl
     /// <summary>The window whose presentation source holds
     /// <paramref name="keys"/>, by its nearest visual; null for a popup's
     /// root, which is no window.</summary>
-    private static Window? WindowOf(IInputElement keys)
+    private static Window? WindowOf(DependencyObject keys)
     {
-        DependencyObject? at = keys as DependencyObject;
+        DependencyObject? at = keys;
         while (at is not null and not Visual)
         {
             at = LogicalTreeHelper.GetParent(at);
@@ -325,10 +329,13 @@ internal sealed class EditorInteractionPopoverHost : ContentControl
 
     /// <summary>
     /// Plan 47 CB-38b: the one walk from where the keys are to the editor
-    /// popover host that holds them, or null. With the keys on nothing, or on
-    /// <paramref name="window"/> itself while it is not active (the window
-    /// away, or WPF's restore not run yet at its activation), the window's
-    /// remembered focus decides. Keys on the active window itself are
+    /// popover host that holds them, or null. With the keys away from
+    /// <paramref name="window"/> by <see cref="TheKeysAreAway(DependencyObject?, Window?)"/>,
+    /// the hover's own rule (on nothing; on the window itself while it is not
+    /// active, the window away or WPF's restore not run yet at its activation;
+    /// or in another window of the thread, which at a return from it still has
+    /// them at this window's Activated: the merge judge's minor 1), the
+    /// window's remembered focus decides. Keys on the active window itself are
     /// stranded, not away (the second delta red team's E1): the remembered
     /// element is not consulted, so no popover counts and each surface's
     /// restore lands them. A
@@ -346,7 +353,7 @@ internal sealed class EditorInteractionPopoverHost : ContentControl
     private static EditorInteractionPopoverHost? PopoverHolding(DependencyObject? keys, Window window, out ContextMenu? menu)
     {
         menu = null;
-        if (keys is null || (ReferenceEquals(keys, window) && !window.IsActive))
+        if (TheKeysAreAway(keys, window))
         {
             keys = FocusManager.GetFocusedElement(window) as DependencyObject;
         }

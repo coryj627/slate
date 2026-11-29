@@ -36,8 +36,10 @@ public partial class MainWindow : IShellRegionHost
     /// one walk the popover hosts read too
     /// (<see cref="EditorInteractionPopoverHost.PopoverHolding"/>). With the keys
     /// on nothing or on this window (the window away, a box over it, WPF's
-    /// restore not run yet at Activated), the window's own memory of where they
-    /// were decides, as CB-39's late seat reads it: the reader is still in the
+    /// restore not run yet at Activated), or in another window of the app (on a
+    /// return from it they are still there at this window's Activated: the
+    /// merge judge's minor 1), the window's own memory of where they were
+    /// decides, as CB-39's late seat reads it: the reader is still in the
     /// popover, so a return is not a rescan. A context menu on a popover field
     /// counts as the field it was opened on, and a popover in another window
     /// locks nothing here.</summary>

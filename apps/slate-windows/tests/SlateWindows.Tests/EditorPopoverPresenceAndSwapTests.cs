@@ -529,6 +529,97 @@ public sealed class EditorPopoverPresenceAndSwapTests
         }
     });
 
+    /// <summary>The merge judge's minor 1: the keys go from the popover's Close to
+    /// another window of the app on the shell's thread, as the reading view's
+    /// Table window takes them, and a real activation brings the shell back more
+    /// than two seconds later. At the shell's Activated the keys are still on the
+    /// other window's element, with the shell already active; they are away, not
+    /// gone, so the popover counts and the foreground route declines: no rescan,
+    /// the popover stays open, and the keys come back to its Close. Skips where
+    /// the desktop refuses the shell, the other window or the return the
+    /// foreground (#1680).</summary>
+    [Fact]
+    public void AReturnFromAnotherWindowOfTheAppDoesNotRescanWhileTheKeysAreInThePopover() => RunSta(() =>
+    {
+        const string measured = "whether a return from another window of the app rescans under the popover";
+        using CommandPaletteTests.ShippedShellHost host = NewShippedShell();
+        WorkspaceViewModel workspace = host.AttachWorkspace(_ => { }, "source.md");
+        workspace.ShellRegionHost = host.Shell;
+        SettleShipped(host);
+        EditorInteractionCoordinator interactions = Assert.IsType<EditorInteractionCoordinator>(workspace.ActiveGroup.ActiveTab!.EditorInteractions);
+        interactions.RefreshMathRangesForTests();
+        interactions.RefreshArtifactCacheForTests();
+        SettleShipped(host);
+        // The window's first activation, which never rescans.
+        _ = host.Shell.Activate();
+        if (!PumpedDispatcher.PumpUntil(() => host.Shell.IsActive, TimeSpan.FromSeconds(10)))
+        {
+            SkipWhereTheDesktopRefuses("the shell the foreground", measured);
+        }
+
+        Assert.True(interactions.PreviewEmbedAt(EmbedOffset));
+        Assert.True(
+            PumpedDispatcher.PumpUntil(
+                () => interactions.IsPopoverOpen
+                    && !interactions.PopoverTitle.StartsWith("Loading", StringComparison.Ordinal)
+                    && Keyboard.FocusedElement is Button button
+                    && AutomationProperties.GetAutomationId(button) == "EditorPopoverClose",
+                TimeSpan.FromSeconds(20)),
+            $"premise: the preview never opened with the keys on its Close (they are on {Describe(Keyboard.FocusedElement)})");
+        SettleShipped(host);
+        IInputElement close = Keyboard.FocusedElement!;
+        var atActivated = new List<string>();
+        void Activated(object? sender, EventArgs e) =>
+            atActivated.Add($"{host.Shell.OpenModalSurface?.ToString() ?? "nothing"} (the keys on {Describe(Keyboard.FocusedElement)}, "
+                + $"the route's modal answer {host.Lifecycle.ModalSurfaceOpen?.Invoke()})");
+        Task before = host.Lifecycle.RescanCompletion;
+        var field = new TextBox();
+        var table = new Window
+        {
+            Owner = host.Shell,
+            Title = "Table",
+            Content = field,
+            Width = 320,
+            Height = 200,
+            Left = -20_000,
+            Top = -20_000,
+            WindowStartupLocation = WindowStartupLocation.Manual,
+            ShowInTaskbar = false,
+        };
+        host.Shell.Activated += Activated;
+        try
+        {
+            table.Show();
+            _ = table.Activate();
+            _ = field.Focus();
+            SettleShipped(host);
+            if (!table.IsActive || !ReferenceEquals(field, Keyboard.FocusedElement))
+            {
+                SkipWhereTheDesktopRefuses(
+                    $"the second window the keys (they are on {Describe(Keyboard.FocusedElement)})", measured);
+            }
+
+            // The scenario: the route forwards a rescan only after two seconds away.
+            _ = PumpedDispatcher.PumpUntil(() => false, ForegroundRescanRoute.MinimumAway + TimeSpan.FromMilliseconds(300));
+            ComeBackToTheShellOrSkip(host.Shell, measured);
+            SettleShipped(host);
+
+            string at = Assert.Single(atActivated);
+            Assert.StartsWith("EditorPopover ", at, StringComparison.Ordinal);
+            Assert.EndsWith("the route's modal answer True)", at, StringComparison.Ordinal);
+            Assert.True(ReferenceEquals(before, host.Lifecycle.RescanCompletion), $"the return rescanned under the popover ({at})");
+            Assert.True(interactions.IsPopoverOpen, "the return closed the popover");
+            Assert.True(
+                ReferenceEquals(close, Keyboard.FocusedElement),
+                $"the keys came back to {Describe(Keyboard.FocusedElement)}, not to the popover's Close");
+        }
+        finally
+        {
+            host.Shell.Activated -= Activated;
+            table.Close();
+        }
+    });
+
     /// <summary>The second delta red team's E3: a hovered popover the keys are
     /// in, and the keys left on the active window itself. Stranded there, they
     /// are not away: that is a leave, and the popover closes on the hover
@@ -919,18 +1010,7 @@ public sealed class EditorPopoverPresenceAndSwapTests
     [InlineData("Search")]
     public void TheKeysLandOnTheCardWhenItResolvesUnderAnOverlayAndEscapeClosesIt(string overlay) => RunSta(() =>
     {
-        using var host = new CommandPaletteTests.ShippedShellHost(shown: true, seed: root =>
-        {
-            File.WriteAllText(Path.Combine(root, "source.md"), SourceText);
-            File.WriteAllText(Path.Combine(root, "target.md"), TargetText);
-        });
-        System.Runtime.CompilerServices.RuntimeHelpers.RunClassConstructor(typeof(Application).TypeHandle);
-        ResourceDictionary[] layers = ThemeManager.DictionariesFor(SlateTheme.Light, highContrast: false);
-        for (int index = 0; index < layers.Length; index++)
-        {
-            host.Shell.Resources.MergedDictionaries.Insert(index, layers[index]);
-        }
-
+        using CommandPaletteTests.ShippedShellHost host = NewShippedShell();
         QuickSwitcherViewModel switcher = host.AttachQuickOpen();
         // Quick Open's dismissal reaches the window through the lifecycle, which
         // relays it as its workspace assembly wires it; a switcher attached
@@ -1443,6 +1523,35 @@ public sealed class EditorPopoverPresenceAndSwapTests
     {
         Assert.Skip($"this desktop refused {refused} (#1680), so {unmeasured} was not measured on it");
         throw new System.Diagnostics.UnreachableException("Assert.Skip returned instead of ending the fact");
+    }
+
+    /// <summary>The shipped shell over the vault, with its lifecycle's own
+    /// routes (the foreground rescan's included) and the theme's application
+    /// layers beneath its dictionaries.</summary>
+    private static CommandPaletteTests.ShippedShellHost NewShippedShell()
+    {
+        var host = new CommandPaletteTests.ShippedShellHost(shown: true, seed: root =>
+        {
+            File.WriteAllText(Path.Combine(root, "source.md"), SourceText);
+            File.WriteAllText(Path.Combine(root, "target.md"), TargetText);
+        });
+        System.Runtime.CompilerServices.RuntimeHelpers.RunClassConstructor(typeof(Application).TypeHandle);
+        ResourceDictionary[] layers = ThemeManager.DictionariesFor(SlateTheme.Light, highContrast: false);
+        for (int index = 0; index < layers.Length; index++)
+        {
+            host.Shell.Resources.MergedDictionaries.Insert(index, layers[index]);
+        }
+
+        return host;
+    }
+
+    private static void SettleShipped(CommandPaletteTests.ShippedShellHost host)
+    {
+        for (int turn = 0; turn < 3; turn++)
+        {
+            host.Shell.UpdateLayout();
+            PumpedDispatcher.Drain();
+        }
     }
 
     /// <summary>The shell activated again after another window had the keys, or

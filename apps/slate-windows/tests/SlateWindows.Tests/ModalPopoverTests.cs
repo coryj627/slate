@@ -186,6 +186,15 @@ public sealed class ModalPopoverTests
             Assert.False(handled, "Alt+E inside the popover was taken");
         }
 
+        if (chord == "Alt")
+        {
+            // The merge judge's nit 4: where the desktop refuses the menu the keys
+            // (#1680), that they did not reach it proves nothing, main passing too.
+            // The menu is off behind the popover, and a disabled menu takes the keys
+            // on no desktop.
+            Assert.False(bench.Shell.MainMenu.IsEnabled, "the menu Alt alone enters is still on behind the popover");
+        }
+
         Assert.False(KeysFirstRecorder.TheKeysAreIn(bench.Shell.MainMenu), $"{chord} put the keys in the menu behind the popover");
         Assert.True(ReferenceEquals(Keyboard.FocusedElement, close), $"{chord} (handled {handled}) took the keys out of the popover to {bench.Where}");
         Assert.True(bench.Interactions.IsPopoverOpen, $"{chord} closed the popover");
