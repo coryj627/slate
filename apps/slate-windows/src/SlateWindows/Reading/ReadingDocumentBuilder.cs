@@ -2541,9 +2541,37 @@ internal sealed class ReadingCalloutArrow : TextBlock
 {
     protected override AutomationPeer? OnCreateAutomationPeer() => null;
 
+    /// <summary>The red team's B1: the press is the arrow's, or WPF's text
+    /// editor takes it for the surface and captures the mouse, and the release
+    /// never reaches the arrow. The arrow captures it and folds on the release
+    /// it holds.</summary>
+    protected override void OnMouseLeftButtonDown(System.Windows.Input.MouseButtonEventArgs e)
+    {
+        base.OnMouseLeftButtonDown(e);
+        if (Target() is not null)
+        {
+            e.Handled = true;
+            _ = CaptureMouse();
+        }
+    }
+
     protected override void OnMouseLeftButtonUp(System.Windows.Input.MouseButtonEventArgs e)
     {
         base.OnMouseLeftButtonUp(e);
+        if (!IsMouseCaptured)
+        {
+            return;
+        }
+        ReleaseMouseCapture();
+        if (Target() is { } target)
+        {
+            target.Surface.ToggleCallout(target.Callout, target.Title);
+            e.Handled = true;
+        }
+    }
+
+    private (ReadingSurface Surface, Paragraph Title, ReadingCallout Callout)? Target()
+    {
         DependencyObject? at = this;
         Paragraph? title = null;
         while (at is not null and not ReadingSurface)
@@ -2551,12 +2579,10 @@ internal sealed class ReadingCalloutArrow : TextBlock
             title ??= at as Paragraph;
             at = LogicalTreeHelper.GetParent(at);
         }
-        if (at is ReadingSurface surface
+        return at is ReadingSurface surface
             && title is not null
-            && ReadingSemantics.CalloutOf(title) is { Foldable: true } callout)
-        {
-            surface.ToggleCallout(callout, title);
-            e.Handled = true;
-        }
+            && ReadingSemantics.CalloutOf(title) is { Foldable: true } callout
+                ? (surface, title, callout)
+                : null;
     }
 }

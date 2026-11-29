@@ -289,6 +289,7 @@ internal sealed class ReadingSurface : RichTextBox
             previous.BlocksAppended -= surface.Model_BlocksAppended;
             previous.TornDown -= surface.Model_TornDown;
             previous.DiagramsCompleted -= surface.Model_DiagramsCompleted;
+            previous.ProjectionCompleted -= surface.Model_ProjectionCompleted;
             previous.Tab.ReadingRescanReloadBegan -= surface.OnReadingRescanReloadBegan;
             // Kill the outgoing model's stream BEFORE anything else:
             // its chunk continuations hold list objects that live in
@@ -304,6 +305,7 @@ internal sealed class ReadingSurface : RichTextBox
             model.BlocksAppended += surface.Model_BlocksAppended;
             model.TornDown += surface.Model_TornDown;
             model.DiagramsCompleted += surface.Model_DiagramsCompleted;
+            model.ProjectionCompleted += surface.Model_ProjectionCompleted;
             model.Tab.ReadingRescanReloadBegan += surface.OnReadingRescanReloadBegan;
             if (ReferenceEquals(surface._lastMerged, model.Document)
                 && model.Document is not null
@@ -432,28 +434,8 @@ internal sealed class ReadingSurface : RichTextBox
         _landmarks = ReadingDocumentBuilder.CollectLandmarks(Document);
         _navigator?.SetLandmarks(_landmarks);
         // Plan 47 CB-26 (R1, F4): a caret anchored in this chunk is put back.
-        if (_deferredCaretAnchor is { } deferred && deferred.Block < Document.Blocks.Count)
-        {
-            _deferredCaretAnchor = null;
-            bool fromReload = _deferredFromReload;
-            _deferredFromReload = false;
-            try
-            {
-                RestoreCaret(PositionAt(Document, deferred));
-                if (!_deferredReaderInSpeech)
-                {
-                    MoveCaretPastHiddenSpeech(CaretPosition);
-                }
-                if (fromReload)
-                {
-                    BringCaretIntoViewSoon();
-                }
-            }
-            catch (InvalidOperationException)
-            {
-            }
-        }
-        ApplyCalloutCaret();
+        TryResolveDeferredAnchor(final: false);
+        ApplyCalloutCaret(final: false);
         // A chunk can append items to a list opened in an earlier one (and,
         // plan 47 CB-26, body blocks to a callout opened in one).
         InvalidateStructuralPeers();
@@ -880,7 +862,9 @@ internal sealed class ReadingSurface : RichTextBox
 
         if (caretAnchor is { } anchor && anchor != (0, 0))
         {
-            if (anchor.Block >= Document.Blocks.Count)
+            if (anchor.Block >= Document.Blocks.Count
+                || (_model is { ProjectionComplete: false }
+                    && anchor.Offset > LengthOf(Document.Blocks.ElementAt(anchor.Block))))
             {
                 // Plan 47 CB-26 (R1, F4): the anchored block is in a chunk not
                 // yet appended (a long note's first chunk is 250 blocks), so
@@ -911,7 +895,7 @@ internal sealed class ReadingSurface : RichTextBox
                 }
             }
         }
-        ApplyCalloutCaret();
+        ApplyCalloutCaret(final: false);
 
         // No focus claim here (W7-7 PR 8, R-10). This merge used to focus
         // the surface whenever it was shown and focus sat elsewhere — the
@@ -1543,7 +1527,10 @@ internal sealed class ReadingSurface : RichTextBox
                 _calloutCaret = null;
             }
         }
-        model.ToggleCallout(callout);
+        if (!model.ToggleCallout(callout))
+        {
+            _calloutCaret = null;
+        }
     }
 
     private Block? TopLevelBlockOf(Block block)
@@ -1563,7 +1550,7 @@ internal sealed class ReadingSurface : RichTextBox
     /// <summary>Plan 47 CB-26 (R12): puts the caret where the fold that
     /// rebuilt the document asked, once its callout is shown; it waits for
     /// the chunk that holds the callout.</summary>
-    private void ApplyCalloutCaret()
+    private void ApplyCalloutCaret(bool final)
     {
         if (_calloutCaret is not { } plan)
         {
@@ -1578,20 +1565,93 @@ internal sealed class ReadingSurface : RichTextBox
             {
                 continue;
             }
+            TextPointer? target = plan.AfterOffset is int offset && title.Parent is Section section
+                ? section.ElementEnd.GetPositionAtOffset(offset)
+                : landmark.Position;
+            if (target is null && !final)
+            {
+                // The red team's M2: the caret's block is still streaming.
+                return;
+            }
             _calloutCaret = null;
             _deferredCaretAnchor = null;
             try
             {
-                CaretPosition = plan.AfterOffset is int offset && title.Parent is Section section
-                    ? section.ElementEnd.GetPositionAtOffset(offset) ?? section.ElementEnd
-                    : landmark.Position;
+                CaretPosition = target ?? ((Section)title.Parent).ElementEnd;
             }
             catch (InvalidOperationException)
             {
             }
             return;
         }
+        if (final)
+        {
+            // m1: the callout never arrived; the plan goes.
+            _calloutCaret = null;
+        }
     }
+
+    /// <summary>Plan 47 CB-26 (R1, F4 and the red team's M2 and m1): puts
+    /// back a caret anchor that waited for its block, once that block holds
+    /// its offset (a long list or callout straddling block 250 grows at each
+    /// append), or, when the projection is complete, clamped to the block; an
+    /// anchor whose block never arrived (the note shrank) is dropped, so it
+    /// never overrides a later caret. The caret is brought into view, since
+    /// the first chunk's merge clamped the view.</summary>
+    private void TryResolveDeferredAnchor(bool final)
+    {
+        if (_deferredCaretAnchor is not { } deferred)
+        {
+            return;
+        }
+        Block? block = Document.Blocks.ElementAtOrDefault(deferred.Block);
+        if (!final && (block is null || deferred.Offset > LengthOf(block)))
+        {
+            return;
+        }
+        _deferredCaretAnchor = null;
+        _deferredFromReload = false;
+        if (block is null)
+        {
+            return;
+        }
+        try
+        {
+            RestoreCaret(PositionAt(Document, deferred));
+            if (!_deferredReaderInSpeech)
+            {
+                MoveCaretPastHiddenSpeech(CaretPosition);
+            }
+            BringCaretIntoViewSoon();
+        }
+        catch (InvalidOperationException)
+        {
+        }
+    }
+
+    private static int LengthOf(Block block) => block.ContentStart.GetOffsetToPosition(block.ContentEnd);
+
+    /// <summary>Plan 47 CB-26: the projection is complete; a caret still
+    /// waiting is resolved or dropped.</summary>
+    private void Model_ProjectionCompleted()
+    {
+        TryResolveDeferredAnchor(final: true);
+        ApplyCalloutCaret(final: true);
+    }
+
+    /// <summary>Plan 47 CB-26 (the red team's m1): a reader's own key or
+    /// press ends any caret put-back still waiting.</summary>
+    private void DropWaitingCaret()
+    {
+        _deferredCaretAnchor = null;
+        _deferredFromReload = false;
+        _calloutCaret = null;
+    }
+
+    /// <summary>Plan 47 CB-26 (the red team's L1): the model a callout element
+    /// was made for, so one a client held across a tab switch does not fold
+    /// through the other tab's store.</summary>
+    internal ReadingContentViewModel? CurrentModel => _model;
 
     /// <summary>The end of the authored marker run that opens the caret's
     /// paragraph when the caret is at or inside it; otherwise the caret.</summary>
@@ -1950,6 +2010,7 @@ internal sealed class ReadingSurface : RichTextBox
             _pointerHeld = false;
         }
         _caretInputs++;
+        DropWaitingCaret();
         _caretMovedAlongItsLine = e.Key is System.Windows.Input.Key.Left or System.Windows.Input.Key.Right
             || (e.Key is System.Windows.Input.Key.Home or System.Windows.Input.Key.End
                 && (System.Windows.Input.Keyboard.Modifiers & System.Windows.Input.ModifierKeys.Control) == 0);
@@ -1967,6 +2028,7 @@ internal sealed class ReadingSurface : RichTextBox
     {
         _caretMovedAlongItsLine = false;
         _caretInputs++;
+        DropWaitingCaret();
         // Only the left button places WPF's caret (the delta judge's N1).
         if (e.ChangedButton == System.Windows.Input.MouseButton.Left)
         {
@@ -2364,6 +2426,16 @@ internal sealed class ReadingSurface : RichTextBox
                             changes.Add((hidden.ElementStart, hidden.ElementEnd, string.Empty));
                         }
                     }
+                    // Plan 47 CB-26 (the red team's L2): a callout title's
+                    // spacer and arrow show nothing a reader copies.
+                    foreach (InlineUIContainer chrome in paragraph.Inlines.OfType<InlineUIContainer>()
+                                 .Where(container => container.Child is ReadingCalloutSpacer or ReadingCalloutArrow))
+                    {
+                        if (chrome.ElementEnd.CompareTo(start) > 0 && chrome.ElementStart.CompareTo(end) < 0)
+                        {
+                            changes.Add((chrome.ElementStart, chrome.ElementEnd, string.Empty));
+                        }
+                    }
                     break;
                 case Section section:
                     CollectCopyChanges(section.Blocks, start, end, changes);
@@ -2738,11 +2810,15 @@ internal sealed class ReadingCalloutPeer : TextElementAutomationPeer, IExpandCol
     // client still holds after a rebuild answers the store's state and folds.
     private readonly ReadingSurface? _surface;
 
+    // The model the element was made for (the red team's L1).
+    private readonly ReadingContentViewModel? _owner;
+
     public ReadingCalloutPeer(Paragraph title, ReadingCallout callout) : base(title)
     {
         _title = title;
         _callout = callout;
         _surface = FindSurface(title);
+        _owner = _surface?.CurrentModel;
     }
 
     protected override AutomationControlType GetAutomationControlTypeCore() => AutomationControlType.Group;
@@ -2764,7 +2840,7 @@ internal sealed class ReadingCalloutPeer : TextElementAutomationPeer, IExpandCol
             : base.GetPattern(patternInterface);
 
     public ExpandCollapseState ExpandCollapseState =>
-        Surface() is { } surface && surface.CalloutFolded(_callout)
+        _owner?.CalloutFolded(_callout) == true
             ? ExpandCollapseState.Collapsed
             : ExpandCollapseState.Expanded;
 
@@ -2786,7 +2862,12 @@ internal sealed class ReadingCalloutPeer : TextElementAutomationPeer, IExpandCol
 
     public void Invoke() => Surface()?.ToggleCallout(_callout, _title);
 
-    private ReadingSurface? Surface() => _surface ?? FindSurface(_title);
+    /// <summary>The surface, while it still shows the model this element was
+    /// made for; null (the route refuses) once it shows another.</summary>
+    private ReadingSurface? Surface() =>
+        (_surface ?? FindSurface(_title)) is { } surface && ReferenceEquals(surface.CurrentModel, _owner)
+            ? surface
+            : null;
 
     private static ReadingSurface? FindSurface(DependencyObject title)
     {

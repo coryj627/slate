@@ -472,29 +472,59 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
     /// rebuild lands fold and unfold; core's sentence is posted once; the
     /// document is rebuilt from the published blocks through the republish
     /// path.</summary>
-    internal void ToggleCallout(ReadingCallout callout)
+    internal bool ToggleCallout(ReadingCallout callout)
     {
         if (!callout.Foldable)
         {
-            return;
+            return false;
         }
         bool folded = !CalloutFolded(callout);
         _tab.SetCalloutFold(callout.Key, folded);
         _announce(new A11yEvent.ReadingCalloutToggled(folded));
-        RebuildForCallouts();
+        return RebuildForCallouts();
     }
 
     /// <summary>Plan 47 CB-26 (R10): rebuilds the projection from the
-    /// published blocks with the store's current folds. A refresh in flight
-    /// builds with them itself, so it is left to land.</summary>
-    internal void RebuildForCallouts()
+    /// published blocks with the store's current folds; false when there is
+    /// nothing to rebuild. A refresh in flight gets the rebuild once it
+    /// settles (the red team's M1: it may end in a memo hit, which builds
+    /// nothing, and titles of chunks already built would keep their old
+    /// state); a fold's own rebuild still streaming is superseded by the new
+    /// generation. The rebuild says nothing of its own (m2: a degraded note's
+    /// notice is not repeated after "Collapsed.").</summary>
+    internal bool RebuildForCallouts()
     {
-        if (_disposed || _published is not { } published || Document is null || LiveRefreshGeneration != -1)
+        if (_disposed || _published is not { } published || Document is null)
         {
-            return;
+            return false;
+        }
+        if (LiveRefreshGeneration != -1)
+        {
+            _foldRebuildPending = true;
+            return true;
         }
         int generation = ++_generation;
+        _silentGeneration = generation;
         BuildProjection(generation, published);
+        return true;
+    }
+
+    /// <summary>Plan 47 CB-26 (M1): a fold made while a refresh was in
+    /// flight.</summary>
+    private bool _foldRebuildPending;
+
+    /// <summary>Plan 47 CB-26: raised once a projection is complete, its last
+    /// chunk appended, so the surface resolves or drops a caret anchor still
+    /// waiting for its block (the red team's M2 and m1).</summary>
+    internal event Action? ProjectionCompleted;
+
+    private void RunPendingFoldRebuild()
+    {
+        if (_foldRebuildPending && LiveRefreshGeneration == -1)
+        {
+            _foldRebuildPending = false;
+            RebuildForCallouts();
+        }
     }
 
     private Func<string, bool>? _openExternalForTests;
@@ -1727,6 +1757,7 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
             ReadingSurface.CensusDiag($"reading publish {generation} memo hit");
             LiveRefreshGeneration = -1;
             SettlePublicationWaiters(generation, failure: null);
+            RunPendingFoldRebuild();
             return;
         }
 
@@ -1981,6 +2012,8 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
         if (!degraded)
         {
             SettlePublicationWaiters(generation, failure: null);
+            ProjectionCompleted?.Invoke();
+            RunPendingFoldRebuild();
             return;
         }
         string rendered = renderedBlocks.ToString(
@@ -2005,6 +2038,8 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
         }
 
         SettlePublicationWaiters(generation, failure: null);
+        ProjectionCompleted?.Invoke();
+        RunPendingFoldRebuild();
     }
 
     /// <summary>A superseded or dead generation publishes nothing (round 3,
