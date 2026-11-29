@@ -4303,15 +4303,6 @@ internal sealed class EditorInteractionCoordinator : BindableBase, IDisposable
     {
         _focusRequestGeneration++;
         _popoverFocusPending = requestFocus;
-        if (!IsPopoverOpen)
-        {
-            // Plan 47 CB-38b (red team F2): a popover that opens holds the keys
-            // only once its host says they are in it. One already open keeps
-            // what its host said: the keys stay where they are when its
-            // content is replaced.
-            _popoverHoldsTheKeys = false;
-        }
-
         IsPopoverOpen = true;
         if (requestFocus)
         {
