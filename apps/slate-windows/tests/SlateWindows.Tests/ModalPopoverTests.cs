@@ -6,6 +6,7 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Threading;
 
 namespace SlateWindows.Tests;
 
@@ -60,6 +61,35 @@ public sealed class ModalPopoverTests
         Assert.True(bench.Shell.MainMenu.IsEnabled, "the menu stayed off with the keys out of the popover");
         _ = bench.Press(Key.F6);
         Assert.Equal(ShellRegionKind.TabBar, ((IShellRegionHost)bench.Shell).FocusedRegion());
+    });
+
+    /// <summary>A citation's popover a resting pointer opened changes nothing while the keys
+    /// stay in the editor: no surface is open, the menu is on and F6 moves on. A programmatic
+    /// focus into it, as a screen reader moves the keys, makes it the modal surface, and the
+    /// menu goes off.</summary>
+    [Fact]
+    public void AHoveredPopoverChangesNothingUntilTheKeysEnterIt() => RunSta(() =>
+    {
+        using var bench = new Bench();
+        bench.FocusTheEditor();
+        bench.Interactions.HoverAt(SourceText.IndexOf("[@doe]", StringComparison.Ordinal) + 2);
+        bench.Settle();
+        Assert.True(bench.Interactions.IsPopoverOpen, "premise: resting on the citation opened no popover");
+        Assert.False(bench.KeysInPopover, $"premise: the hovered popover took the keys ({bench.Where})");
+
+        Assert.Null(bench.Shell.OpenModalSurface);
+        Assert.True(bench.Shell.MainMenu.IsEnabled, "a hovered popover the keys are not in turned the menu off");
+        Assert.Equal(ShellRegionKind.Editor, ((IShellRegionHost)bench.Shell).FocusedRegion());
+        _ = bench.Press(Key.F6);
+        ShellRegionKind? region = ((IShellRegionHost)bench.Shell).FocusedRegion();
+        Assert.True(region is not null and not ShellRegionKind.Editor, $"F6 with a hovered popover did not move on from the editor (the keys are on {bench.Where})");
+        Assert.True(bench.Interactions.IsPopoverOpen, "premise: F6 closed the hovered popover");
+
+        Button close = bench.Close;
+        Assert.True(close.Focus(), "premise: the popover's Close refused a programmatic focus");
+        bench.Settle();
+        Assert.Equal(ModalSurface.EditorPopover, bench.Shell.OpenModalSurface);
+        Assert.False(bench.Shell.MainMenu.IsEnabled, "the menu stayed on with the keys in the hovered popover");
     });
 
     /// <summary>The control for the refusals above: with no popover, F10 is the menu's.
@@ -120,9 +150,13 @@ public sealed class ModalPopoverTests
 
     /// <summary>The chords every sheet refuses do nothing from inside the popover: the keys
     /// stay on its Close, it stays open, the tab stays, no find bar and no menu opens. On
-    /// main they acted behind it, and Ctrl+W left the keys on an unnamed element.</summary>
+    /// main they acted behind it, and Ctrl+W left the keys on an unnamed element. Alt+E is
+    /// not taken at all (the window's menu key route refuses a disabled menu), and Alt alone
+    /// goes through the input manager, as step 0 drove it, where WPF's menu mode starts on
+    /// its release.</summary>
     [Theory]
     [InlineData("Alt+E")]
+    [InlineData("Alt")]
     [InlineData("Ctrl+Alt+F")]
     [InlineData("Ctrl+F")]
     [InlineData("Ctrl+W")]
@@ -137,6 +171,7 @@ public sealed class ModalPopoverTests
         bool handled = chord switch
         {
             "Alt+E" => bench.PressSystem(Key.E, ModifierKeys.Alt),
+            "Alt" => bench.AltAlone(),
             "Ctrl+Alt+F" => bench.Press(Key.F, ModifierKeys.Control | ModifierKeys.Alt),
             "Ctrl+F" => bench.Press(Key.F, ModifierKeys.Control),
             "Ctrl+W" => bench.Press(Key.W, ModifierKeys.Control),
@@ -144,6 +179,12 @@ public sealed class ModalPopoverTests
         };
         bench.Wait(300);
 
+        if (chord == "Alt+E")
+        {
+            Assert.False(handled, "Alt+E inside the popover was taken");
+        }
+
+        Assert.False(KeysFirstRecorder.TheKeysAreIn(bench.Shell.MainMenu), $"{chord} put the keys in the menu behind the popover");
         Assert.True(ReferenceEquals(Keyboard.FocusedElement, close), $"{chord} (handled {handled}) took the keys out of the popover to {bench.Where}");
         Assert.True(bench.Interactions.IsPopoverOpen, $"{chord} closed the popover");
         Assert.Equal(tabs, bench.Workspace.ActiveGroup.Tabs.Count);
@@ -204,79 +245,54 @@ public sealed class ModalPopoverTests
         }
     });
 
-    /// <summary>The lead's ruling on call 3: a surface over the popover closing leaves the
-    /// menu on until the keys come back to the popover, and it goes off again then; the
-    /// span is pinned so a regression to more is seen. The keys come back in the palette's
-    /// restore, which runs at Input priority after the render passes its close has made due:
-    /// measured one render (step 0c) or two (three runs here read two, two and one). More
-    /// than two is a regression this fact sees.</summary>
+    /// <summary>The lead's ruling on call 3, by cause: a surface over the popover closing
+    /// turns the menu on until the keys come back to the popover, and the palette gives them
+    /// back in the restore it queues at Input priority as it closes. A probe queued at Input
+    /// priority at the edge where the menu turns on runs after that restore, first in first
+    /// out, and by then the menu is off again and the keys are on the popover's Close. A
+    /// restore delayed past it leaves the probe reading the menu on. Nothing latches the
+    /// menu off meanwhile.</summary>
     [Fact]
-    public void TheMenuReadsEnabledForAtMostTwoRendersWhileASurfaceOverThePopoverCloses() => RunSta(() =>
+    public void TheMenuIsOffAgainByTheInputItemAfterASurfaceOverThePopoverCloses() => RunSta(() =>
     {
         using var bench = new Bench();
         bench.OpenTheEmbedPreview();
         Assert.False(bench.Shell.MainMenu.IsEnabled, "premise: the menu is on with the keys in the popover");
+        Button close = bench.Close;
+        _ = bench.Press(Key.P, ModifierKeys.Control | ModifierKeys.Shift);
+        Assert.True(PumpedDispatcher.PumpUntil(() => bench.Host.Palette.IsOpen, TimeSpan.FromSeconds(5)), "premise: the palette did not open over the popover");
+        bench.Wait(300);
 
-        // Renders counted from before the palette opens, so the first one the
-        // subscription itself asks for is not counted against the close.
-        int frames = 0;
-        var changes = new List<(bool Enabled, int Frame)>();
-        var trail = new List<string>();
-        void Rendered(object? sender, EventArgs e) => frames++;
+        int edges = 0;
+        string? probed = null;
         void Changed(object sender, DependencyPropertyChangedEventArgs e)
         {
-            changes.Add(((bool)e.NewValue, frames));
-            trail.Add($"menu {((bool)e.NewValue ? "on" : "off")}@{frames}");
-        }
-
-        void Moved(object sender, KeyboardFocusChangedEventArgs e) => trail.Add($"keys to {Bench.Describe(e.NewFocus)}@{frames}");
-        void PaletteChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
-        {
-            if (e.PropertyName == nameof(CommandPaletteViewModel.IsOpen))
+            if (e.NewValue is true && edges++ == 0)
             {
-                trail.Add($"palette open {bench.Host.Palette.IsOpen}@{frames}");
+                _ = bench.Shell.Dispatcher.BeginInvoke(
+                    DispatcherPriority.Input,
+                    () => probed = $"menu {(bench.Shell.MainMenu.IsEnabled ? "on" : "off")}, the keys on {Bench.Describe(Keyboard.FocusedElement)}");
             }
         }
 
-        CompositionTarget.Rendering += Rendered;
+        bench.Shell.MainMenu.IsEnabledChanged += Changed;
         try
         {
-            _ = bench.Press(Key.P, ModifierKeys.Control | ModifierKeys.Shift);
-            Assert.True(PumpedDispatcher.PumpUntil(() => bench.Host.Palette.IsOpen, TimeSpan.FromSeconds(5)), "premise: the palette did not open over the popover");
-            bench.Wait(300);
-            bench.Shell.MainMenu.IsEnabledChanged += Changed;
-            Keyboard.AddGotKeyboardFocusHandler(bench.Shell, Moved);
-            bench.Host.Palette.PropertyChanged += PaletteChanged;
             _ = bench.Press(Key.Escape);
-            Assert.True(
-                PumpedDispatcher.PumpUntil(() => ReferenceEquals(Keyboard.FocusedElement, bench.Close), TimeSpan.FromSeconds(5)),
-                $"after the palette's Escape the keys are on {bench.Where}, not on the popover's Close");
+            Assert.True(PumpedDispatcher.PumpUntil(() => probed is not null, TimeSpan.FromSeconds(5)), "the menu never turned on as the palette closed, so the probe was never queued");
             bench.Wait(300);
         }
         finally
         {
-            bench.Host.Palette.PropertyChanged -= PaletteChanged;
-            Keyboard.RemoveGotKeyboardFocusHandler(bench.Shell, Moved);
             bench.Shell.MainMenu.IsEnabledChanged -= Changed;
-            CompositionTarget.Rendering -= Rendered;
         }
 
+        _output.WriteLine($"the Input item after the menu turned on read: {probed}");
+        Assert.Equal(1, edges);
+        Assert.Equal($"menu off, the keys on {Bench.Describe(close)}", probed);
+        Assert.Same(close, Keyboard.FocusedElement);
         Assert.False(bench.Shell.MainMenu.IsEnabled, "the menu stayed on with the keys back in the popover");
-        int enabledFor = 0;
-        for (int index = 0; index < changes.Count; index++)
-        {
-            if (changes[index].Enabled)
-            {
-                int off = index + 1 < changes.Count ? changes[index + 1].Frame : frames;
-                enabledFor += off - changes[index].Frame;
-            }
-        }
-
-        string measured = $"the menu read enabled for {enabledFor} renders while the palette over the popover closed: " + string.Join(", ", trail);
-        _output.WriteLine(measured);
-        Assert.True(enabledFor <= 2, measured);
     });
-
     /// <summary>A same-item reload (a rescan's reload of a note changed outside Slate)
     /// replaces the tab's editor session while the keys are in its popover, with no change
     /// of the old session's open state. The presentation follows in the same turn: the
@@ -552,6 +568,34 @@ public sealed class ModalPopoverTests
             return handled;
         }
 
+        /// <summary>Alt pressed and released alone through the input manager, as step 0 drove
+        /// it, so WPF's menu mode, which starts on the release, runs as for a real key. The
+        /// key is marked a system key as the input manager marks Alt (the shipped shell host's
+        /// own system keys are marked the same way).</summary>
+        public bool AltAlone()
+        {
+            PresentationSource source = PresentationSource.FromVisual(Shell)!;
+            bool down = false;
+            CommandPaletteTests.ThreadModifiers.Hold(ModifierKeys.Alt, () => down = InputManager.Current.ProcessInput(SystemAlt(source, Keyboard.PreviewKeyDownEvent)));
+            Settle();
+            bool up = InputManager.Current.ProcessInput(SystemAlt(source, Keyboard.PreviewKeyUpEvent));
+            Settle();
+            return down || up;
+        }
+
+        private static KeyEventArgs SystemAlt(PresentationSource source, RoutedEvent routed)
+        {
+            var args = new KeyEventArgs(Keyboard.PrimaryDevice, source, Environment.TickCount, Key.LeftAlt)
+            {
+                RoutedEvent = routed,
+                Source = (object?)Keyboard.FocusedElement ?? source.RootVisual,
+            };
+            _ = (typeof(KeyEventArgs).GetMethod("MarkSystem", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)
+                    ?? throw new InvalidOperationException("KeyEventArgs.MarkSystem is gone"))
+                .Invoke(args, null);
+            return args;
+        }
+
         public void Settle()
         {
             for (int turn = 0; turn < 3; turn++)
@@ -594,11 +638,13 @@ public sealed class ModalPopoverTests
     }
 
     /// <summary>CB-39's late-seat shape (RevealInFilesTests' RevealShell) over the popover's
-    /// note: the shipped shell with the Files sidebar attached through the lifecycle's own
-    /// setter, its folder loads run through a gate a fact can hold, and the workspace's
-    /// Reveal handed to the sidebar as the lifecycle hands it.</summary>
+    /// note: the shipped shell with the Files sidebar attached as every shown shell's facts
+    /// attach it (<see cref="ShownShellSidebar"/>), its folder loads run through a gate a
+    /// fact can hold, and the workspace's Reveal handed to the sidebar as the lifecycle
+    /// hands it.</summary>
     private sealed class RevealBench : IDisposable
     {
+        private readonly ShownShellSidebar _attached;
         private TaskCompletionSource? _treeGate;
 
         public RevealBench()
@@ -610,14 +656,8 @@ public sealed class ModalPopoverTests
                 ("docs/n.md", "# N\n"),
                 ("docs/other.md", "# Other\n"));
             Host.Workspace.IsRightPaneVisible = false;
-            Sidebar = new FilesSidebarViewModel(
-                Host.Session,
-                _ => { },
-                vaultRoot: Host.Root,
-                localAppDataRoot: Path.Combine(Host.Root, "device-state"),
-                treeWorker: RunTreeWork);
-            PumpedDispatcher.PumpUntilDrained(Sidebar.TreeRefreshCompletion);
-            SetFileSidebar(Sidebar);
+            _attached = new ShownShellSidebar(Host, RunTreeWork);
+            Sidebar = _attached.Sidebar;
             Host.Workspace.GraphRevealInSidebar = Sidebar.SelectPathFromSurface;
             Sidebar.OpenTargetRequested += (_, request) =>
             {
@@ -712,18 +752,12 @@ public sealed class ModalPopoverTests
             await Task.Run(work, token).ConfigureAwait(false);
         }
 
-        private void SetFileSidebar(FilesSidebarViewModel? sidebar) =>
-            (typeof(VaultLifecycleViewModel).GetProperty(nameof(VaultLifecycleViewModel.FileSidebar), System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance)
-                ?? throw new InvalidOperationException("FileSidebar is gone"))
-            .SetValue(Host.Lifecycle, sidebar);
-
         public void Dispose()
         {
             ReleaseTreeWork();
             try
             {
-                SetFileSidebar(null);
-                PumpedDispatcher.PumpUntilDrained(Sidebar.BeginSessionShutdownAndCaptureWork().SessionWork);
+                _attached.Dispose();
             }
             finally
             {

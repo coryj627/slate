@@ -434,8 +434,11 @@ public sealed class ModalSurfaceTests
 
         // Plan 47 CB-38b: one surface, and only one, reads where the keys are
         // rather than a property; a second exception is a second surface whose
-        // flag nothing pairs with its own property.
+        // flag nothing pairs with its own property. Red team F14: which surfaces
+        // read no property named after them is read from the live assignments,
+        // and must be exactly the pinned one.
         _ = Assert.Single(FocusWalkStateExpressions);
+        var unnamed = new List<string>();
 
         foreach (ModalSurface surface in Enum.GetValues<ModalSurface>())
         {
@@ -448,9 +451,10 @@ public sealed class ModalSurfaceTests
             // a well-named bool cannot hide a wrong property behind it.
             ExpressionSyntax effective = CSharpSource.Resolve(argument!, scope);
 
-            if (FocusWalkStateExpressions.TryGetValue(surface, out string? walk))
+            if (!OverlayStateExpressions.ContainsKey(surface)
+                && !CSharpSource.MemberNames(effective).Intersect([surface.ToString(), surface + "Sheet"]).Any())
             {
-                Assert.Equal(walk, CSharpSource.Normalize(effective));
+                unnamed.Add($"{surface}: {CSharpSource.Normalize(effective)}");
                 continue;
             }
 
@@ -477,6 +481,14 @@ public sealed class ModalSurfaceTests
                 + "reports the wrong surface open and lets the palette render "
                 + "beneath a live sheet.");
         }
+
+        string[] pinned = [.. FocusWalkStateExpressions.Select(entry => $"{entry.Key}: {entry.Value}")];
+        Assert.True(
+            unnamed.SequenceEqual(pinned),
+            $"the live state reads no property named after [{string.Join("; ", unnamed)}], and only "
+            + $"[{string.Join("; ", pinned)}] may: a crossed assignment reports the wrong surface open and "
+            + "lets the palette render beneath a live sheet, and a second focus read is a surface nothing pairs "
+            + "with its own property.");
     }
 
     /// <summary>
