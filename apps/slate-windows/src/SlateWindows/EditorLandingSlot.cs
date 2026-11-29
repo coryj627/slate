@@ -97,6 +97,14 @@ internal sealed class EditorLandingSlot : IDisposable
         (t_slots ??= []).Add(this);
     }
 
+    /// <summary>Plan 47 CB-38b (#1665, the owner's CD27: rule A): raised after this
+    /// slot has read a keyboard focus transition on its thread, so the window hears
+    /// each change of where its keys are with no handler of its own. The window's
+    /// modal presentation reads that (the editor popover is a modal surface while
+    /// the keys are in it); a handler moves no focus, runs no command and speaks
+    /// nothing.</summary>
+    internal event Action? KeysMoved;
+
     /// <summary>The landing this window holds, or null. A landing its arm has
     /// ended (seated, refused, or let go of by its surface) is let go of here.</summary>
     internal HeldEditorLanding? Held
@@ -289,6 +297,7 @@ internal sealed class EditorLandingSlot : IDisposable
         foreach (EditorLandingSlot slot in slots.ToArray())
         {
             slot.OnTransition(from, to);
+            slot.KeysMoved?.Invoke();
         }
     }
 

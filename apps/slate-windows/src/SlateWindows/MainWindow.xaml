@@ -170,7 +170,8 @@
                  were listed here, so Workspace ▸ Search Vault… (and,
                  pre-existing since W1, File ▸ Quick Open…) opened its
                  overlay INVISIBLY beneath any of the seven sheets. One
-                 trigger per ModalSurface member, in paint order; the
+                 trigger per ModalSurface member, the overlays and sheets
+                 in paint order, then the editor popover's (CB-38b); the
                  sheets are object properties (open == non-null), so
                  they route through IsNotNullConverter. Gated by
                  ModalSurfaceTests.TheMenuDisablesUnderEveryModalSurface,
@@ -228,6 +229,15 @@
                             <Setter Property="IsEnabled" Value="False" />
                         </DataTrigger>
                         <DataTrigger Binding="{Binding SettingsSheet, Converter={StaticResource IsNotNullConverter}}" Value="True">
+                            <Setter Property="IsEnabled" Value="False" />
+                        </DataTrigger>
+                        <!-- Plan 47 CB-38b (#1665, the owner's CD27: rule A): the editor popover,
+                             the first surface in paint order, while the keys are in it. Its flag is
+                             the window's (where the keys are is the window's to know), and the menu
+                             alone follows it: the scrims and the title bar's and status bar's buttons
+                             follow IsModalSurfaceOpen, the sheets and overlays only. Before the last
+                             trigger, which keeps the menu on while it holds the keys. -->
+                        <DataTrigger Binding="{Binding IsEditorPopoverModal, RelativeSource={RelativeSource AncestorType=Window}}" Value="True">
                             <Setter Property="IsEnabled" Value="False" />
                         </DataTrigger>
                         <!-- #1690, plan 47 CB-17b (#1866): last, so it wins over every surface's

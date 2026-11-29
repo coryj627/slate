@@ -26,6 +26,8 @@ public sealed class SheetChordAdmissionTests
 
     [Theory]
     [InlineData(null, PaletteOpenDecision.Open)]
+    // Plan 47 CB-38b (the lead's call 2): every surface opens over the editor popover.
+    [InlineData(ModalSurface.EditorPopover, PaletteOpenDecision.Open)]
     [InlineData(ModalSurface.QuickOpen, PaletteOpenDecision.DismissQuickOpenThenOpen)]
     [InlineData(ModalSurface.SearchOverlay, PaletteOpenDecision.DismissSearchThenOpen)]
     [InlineData(ModalSurface.CommandPalette, PaletteOpenDecision.DismissPaletteThenOpen)]
@@ -57,6 +59,8 @@ public sealed class SheetChordAdmissionTests
     /// re-opening over itself as a refresh; every other sheet refuses.</summary>
     [Theory]
     [InlineData(null, PaletteOpenDecision.Open)]
+    // Plan 47 CB-38b (the lead's call 2): every surface opens over the editor popover.
+    [InlineData(ModalSurface.EditorPopover, PaletteOpenDecision.Open)]
     [InlineData(ModalSurface.QuickOpen, PaletteOpenDecision.DismissQuickOpenThenOpen)]
     [InlineData(ModalSurface.SearchOverlay, PaletteOpenDecision.DismissSearchThenOpen)]
     [InlineData(ModalSurface.CommandPalette, PaletteOpenDecision.DismissPaletteThenOpen)]

@@ -11,12 +11,14 @@ namespace SlateWindows;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Ten surfaces are declared as siblings in one <c>Grid</c> cell of
+/// The overlays are declared as siblings in one <c>Grid</c> cell of
 /// <c>MainWindow.xaml</c> with no <c>Panel.ZIndex</c> anywhere, so which
 /// one paints on top is decided by XAML declaration order. This enum
 /// makes that order explicit data instead of an accident of line
 /// numbering, and gives the shell something to ask "is anything modal
-/// open, and which?".
+/// open, and which?". The editor popover, first, is the one surface that
+/// cell does not hold: it paints inside the content pane, under all of
+/// them (plan 47 CB-38b).
 /// </para>
 /// <para>
 /// Written as the W5-1 design pass after the red-team protocol's
@@ -37,6 +39,15 @@ namespace SlateWindows;
 /// </remarks>
 internal enum ModalSurface
 {
+    /// <summary>Plan 47 CB-38b (#1665; the owner's CD27, answered rule A on
+    /// 2026-11-28): the editor's popover (Ctrl+E's embed preview, Ctrl+Enter's
+    /// citation popover, or a hovered citation's popover a reader moved into),
+    /// while the keys are inside it. A popover the keys are not in is not open
+    /// here. Declared first: it paints inside the content pane, under every
+    /// overlay <c>MainWindow.xaml</c> declares, so every surface opens over
+    /// it.</summary>
+    EditorPopover,
+
     QuickOpen,
     SearchOverlay,
     CommandPalette,
@@ -139,7 +150,8 @@ internal enum PaletteOpenDecision
 /// is pure. Named fields rather than a lambda so a wrong-property error
 /// is visible at the assignment site — <c>AddProperty</c> next to
 /// <c>AddPropertySheet</c> — instead of buried in a switch nothing
-/// exercises.
+/// exercises. <c>EditorPopover</c> is the one field filled from where the
+/// keys are rather than a view model (plan 47 CB-38b, rule A).
 /// </remarks>
 internal readonly record struct ModalSurfaceState(
     bool QuickOpen,
@@ -158,7 +170,8 @@ internal readonly record struct ModalSurfaceState(
     bool CanvasCardEditor,
     bool CanvasCardPicker = false,
     bool CanvasPrompt = false,
-    bool Settings = false);
+    bool Settings = false,
+    bool EditorPopover = false);
 
 /// <summary>
 /// The modal-surface precedence rules, as pure functions.
@@ -214,6 +227,10 @@ internal static class ModalSurfaces
         topmost switch
         {
             null => PaletteOpenDecision.Open,
+
+            // Plan 47 CB-38b (the lead's call 2): every surface opens over the
+            // editor popover the keys are in, and its cancel gives them back.
+            ModalSurface.EditorPopover => PaletteOpenDecision.Open,
             ModalSurface.QuickOpen => PaletteOpenDecision.Open,
             ModalSurface.SearchOverlay => PaletteOpenDecision.Open,
             _ => PaletteOpenDecision.Refuse,
@@ -251,6 +268,7 @@ internal static class ModalSurfaces
     internal static bool IsOpen(ModalSurface surface, ModalSurfaceState state) =>
         surface switch
         {
+            ModalSurface.EditorPopover => state.EditorPopover,
             ModalSurface.QuickOpen => state.QuickOpen,
             ModalSurface.SearchOverlay => state.SearchOverlay,
             ModalSurface.CommandPalette => state.CommandPalette,
@@ -285,6 +303,10 @@ internal static class ModalSurfaces
         topmost switch
         {
             null => PaletteOpenDecision.Open,
+
+            // Plan 47 CB-38b (the lead's call 2): every surface opens over the
+            // editor popover the keys are in, and its cancel gives them back.
+            ModalSurface.EditorPopover => PaletteOpenDecision.Open,
 
             // PD-2: re-opening while open is allowed and clears the query.
             ModalSurface.CommandPalette => PaletteOpenDecision.Open,
@@ -328,6 +350,10 @@ internal static class ModalSurfaces
         {
             null => PaletteOpenDecision.Open,
 
+            // Plan 47 CB-38b (the lead's call 2): every surface opens over the
+            // editor popover the keys are in, and its cancel gives them back.
+            ModalSurface.EditorPopover => PaletteOpenDecision.Open,
+
             ModalSurface.SearchOverlay => PaletteOpenDecision.Open,
 
             ModalSurface.QuickOpen => PaletteOpenDecision.DismissQuickOpenThenOpen,
@@ -360,6 +386,10 @@ internal static class ModalSurfaces
         {
             null => PaletteOpenDecision.Open,
 
+            // Plan 47 CB-38b (the lead's call 2): every surface opens over the
+            // editor popover the keys are in, and its cancel gives them back.
+            ModalSurface.EditorPopover => PaletteOpenDecision.Open,
+
             ModalSurface.QuickOpen => PaletteOpenDecision.DismissQuickOpenThenOpen,
 
             ModalSurface.SearchOverlay => PaletteOpenDecision.DismissSearchThenOpen,
@@ -382,6 +412,10 @@ internal static class ModalSurfaces
         topmost switch
         {
             null => PaletteOpenDecision.Open,
+
+            // Plan 47 CB-38b (the lead's call 2): every surface opens over the
+            // editor popover the keys are in, and its cancel gives them back.
+            ModalSurface.EditorPopover => PaletteOpenDecision.Open,
 
             ModalSurface.QuickOpen => PaletteOpenDecision.DismissQuickOpenThenOpen,
 
@@ -411,6 +445,10 @@ internal static class ModalSurfaces
         {
             null => PaletteOpenDecision.Open,
 
+            // Plan 47 CB-38b (the lead's call 2): every surface opens over the
+            // editor popover the keys are in, and its cancel gives them back.
+            ModalSurface.EditorPopover => PaletteOpenDecision.Open,
+
             ModalSurface.QuickOpen => PaletteOpenDecision.DismissQuickOpenThenOpen,
 
             ModalSurface.SearchOverlay => PaletteOpenDecision.DismissSearchThenOpen,
@@ -430,6 +468,10 @@ internal static class ModalSurfaces
         topmost switch
         {
             null => PaletteOpenDecision.Open,
+
+            // Plan 47 CB-38b (the lead's call 2): every surface opens over the
+            // editor popover the keys are in, and its cancel gives them back.
+            ModalSurface.EditorPopover => PaletteOpenDecision.Open,
 
             ModalSurface.QuickOpen => PaletteOpenDecision.DismissQuickOpenThenOpen,
 
@@ -457,6 +499,10 @@ internal static class ModalSurfaces
         topmost switch
         {
             null => PaletteOpenDecision.Open,
+
+            // Plan 47 CB-38b (the lead's call 2): every surface opens over the
+            // editor popover the keys are in, and its cancel gives them back.
+            ModalSurface.EditorPopover => PaletteOpenDecision.Open,
 
             ModalSurface.CitationDetails => PaletteOpenDecision.Open,
 

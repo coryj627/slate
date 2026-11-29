@@ -22,9 +22,17 @@ namespace SlateWindows.Tests;
 /// </remarks>
 public sealed class ModalSurfaceTests
 {
-    /// <summary>Each surface and its overlay's id, in the order they paint.</summary>
+    /// <summary>Plan 47 CB-38b: the file that declares the editor popover's layer, the one
+    /// surface <c>MainWindow.xaml</c> does not declare.</summary>
+    internal const string PopoverXaml = "WorkspaceTemplates.xaml";
+
+    /// <summary>Each surface and its overlay's id, in the order they paint. The editor
+    /// popover (plan 47 CB-38b) is first: it paints inside the content pane, under every
+    /// overlay <c>MainWindow.xaml</c> declares, and it is declared in
+    /// <see cref="PopoverXaml"/>.</summary>
     internal static readonly (ModalSurface Surface, string AutomationId)[] SurfaceAutomationIds =
     [
+        (ModalSurface.EditorPopover, "EditorInteractionPopover"),
         (ModalSurface.QuickOpen, "QuickSwitcher"),
         (ModalSurface.SearchOverlay, "SearchOverlay"),
         (ModalSurface.CommandPalette, "CommandPalette"),
@@ -305,6 +313,7 @@ public sealed class ModalSurfaceTests
     {
         ModalSurface[] covered =
         [
+            ModalSurface.EditorPopover,
             ModalSurface.QuickOpen,
             ModalSurface.SearchOverlay,
             ModalSurface.CommandPalette,
@@ -423,6 +432,14 @@ public sealed class ModalSurfaceTests
 
         Assert.Equal(Enum.GetValues<ModalSurface>().Length, seen.Count);
 
+        // Plan 47 CB-38b: one surface, and only one, reads where the keys are
+        // rather than a property; a second exception is a second surface whose
+        // flag nothing pairs with its own property. Red team F14: which surfaces
+        // read no property named after them is read from the live assignments,
+        // and must be exactly the pinned one.
+        _ = Assert.Single(FocusWalkStateExpressions);
+        var unnamed = new List<string>();
+
         foreach (ModalSurface surface in Enum.GetValues<ModalSurface>())
         {
             Assert.True(
@@ -433,6 +450,13 @@ public sealed class ModalSurfaceTests
             // Resolved through any local alias, so extracting the read into
             // a well-named bool cannot hide a wrong property behind it.
             ExpressionSyntax effective = CSharpSource.Resolve(argument!, scope);
+
+            if (!OverlayStateExpressions.ContainsKey(surface)
+                && !CSharpSource.MemberNames(effective).Intersect([surface.ToString(), surface + "Sheet"]).Any())
+            {
+                unnamed.Add($"{surface}: {CSharpSource.Normalize(effective)}");
+                continue;
+            }
 
             if (OverlayStateExpressions.TryGetValue(surface, out string? expected))
             {
@@ -457,6 +481,14 @@ public sealed class ModalSurfaceTests
                 + "reports the wrong surface open and lets the palette render "
                 + "beneath a live sheet.");
         }
+
+        string[] pinned = [.. FocusWalkStateExpressions.Select(entry => $"{entry.Key}: {entry.Value}")];
+        Assert.True(
+            unnamed.SequenceEqual(pinned),
+            $"the live state reads no property named after [{string.Join("; ", unnamed)}], and only "
+            + $"[{string.Join("; ", pinned)}] may: a crossed assignment reports the wrong surface open and "
+            + "lets the palette render beneath a live sheet, and a second focus read is a surface nothing pairs "
+            + "with its own property.");
     }
 
     /// <summary>
@@ -471,8 +503,22 @@ public sealed class ModalSurfaceTests
             [ModalSurface.CommandPalette] = "_viewModel.Palette.IsOpen",
         };
 
+    /// <summary>
+    /// Plan 47 CB-38b (#1665; the owner's CD27 answer, rule A): the one surface whose live
+    /// flag is no view-model property but where the keys are. The editor popover counts
+    /// while the keys are inside an open one, read by the window's focus walk (with the
+    /// window's logical focus when the keys are on nothing or on the window). One row:
+    /// <see cref="EveryLiveStateFieldReadsThePropertyNamedAfterIt"/> fails on a second.
+    /// </summary>
+    private static readonly Dictionary<ModalSurface, string> FocusWalkStateExpressions =
+        new()
+        {
+            [ModalSurface.EditorPopover] = "KeysAreInAnOpenEditorPopover()",
+        };
+
     private static ModalSurfaceState StateWithOnly(ModalSurface surface) =>
         new(
+            EditorPopover: surface == ModalSurface.EditorPopover,
             QuickOpen: surface == ModalSurface.QuickOpen,
             SearchOverlay: surface == ModalSurface.SearchOverlay,
             CommandPalette: surface == ModalSurface.CommandPalette,
@@ -650,8 +696,19 @@ public sealed class ModalSurfaceTests
             Enum.GetValues<ModalSurface>().OrderBy(surface => surface),
             expected.Select(entry => entry.Surface).OrderBy(surface => surface));
 
+        // Plan 47 CB-38b: the editor popover is declared first and paints under every
+        // overlay this window declares, inside the content pane. Its layer lives in the
+        // tab's template, where a ZIndex keeps it over the note; the rule above is the
+        // overlays' shared cell's and is not asked of that file.
+        Assert.Equal(ModalSurface.EditorPopover, Enum.GetValues<ModalSurface>()[0]);
+        (ModalSurface popover, string popoverId) = expected[0];
+        Assert.Equal(ModalSurface.EditorPopover, popover);
+        string popoverMarkup = $"AutomationProperties.AutomationId=\"{popoverId}\"";
+        Assert.Contains(popoverMarkup, File.ReadAllText(Path.Combine(SourceRoot(), PopoverXaml)), StringComparison.Ordinal);
+        Assert.DoesNotContain(popoverMarkup, xaml, StringComparison.Ordinal);
+
         int previous = -1;
-        foreach ((ModalSurface surface, string automationId) in expected)
+        foreach ((ModalSurface surface, string automationId) in expected.Skip(1))
         {
             int at = xaml.IndexOf(
                 $"AutomationProperties.AutomationId=\"{automationId}\"",
@@ -675,6 +732,7 @@ public sealed class ModalSurfaceTests
     private static readonly Dictionary<ModalSurface, string> MenuDisableBindings =
         new()
         {
+            [ModalSurface.EditorPopover] = "IsEditorPopoverModal",
             [ModalSurface.QuickOpen] = "QuickSwitcher.IsOpen",
             [ModalSurface.SearchOverlay] = "Search.IsOpen",
             [ModalSurface.CommandPalette] = "Palette.IsOpen",
@@ -693,6 +751,15 @@ public sealed class ModalSurfaceTests
             [ModalSurface.CanvasPrompt] = "Workspace.CanvasPromptSheet",
             [ModalSurface.Settings] = "SettingsSheet",
         };
+
+    /// <summary>
+    /// Plan 47 CB-38b: the menu's disable paths read from the window, not its view model
+    /// (the trigger binds with <c>RelativeSource AncestorType=Window</c>), each a bool. The
+    /// editor popover's flag reads where the keys are, which only the window knows, and it
+    /// is its own flag rather than <c>IsModalSurfaceOpen</c>, so the scrims and the title
+    /// bar's and status bar's buttons keep following the sheets and overlays alone.
+    /// </summary>
+    private static readonly string[] WindowMenuDisablePaths = ["IsEditorPopoverModal"];
 
     /// <summary>
     /// Every path in <see cref="MenuDisableBindings"/> resolves against
@@ -882,6 +949,95 @@ public sealed class ModalSurfaceTests
         Assert.True(
             CSharpSource.Invokes(helper, "SearchOverlaySearchTextBox.Focus"),
             "TryFocusSearchIfTopmost no longer focuses the search box.");
+    }
+
+    /// <summary>
+    /// Plan 47 CB-38b (Codex round 2): the restores that land an element saved as their
+    /// surface opened land it through <c>LandToken</c>: the element itself, else the scopes it
+    /// was in. An element the surface outlived (a row a publication replaced, the loading body
+    /// of an editor popover whose card replaced it) then lands in its own region, the popover's
+    /// on its card, not in the restore's fallback. Move To's return tried
+    /// <c>TryFocus</c> alone and sent an editor popover's keys to the Files tree. Every
+    /// Restore*Focus* method in the shell's partials is in this list or the next.
+    /// </summary>
+    /// <remarks>What the census does not prove: that a guard ahead of the call never returns
+    /// first for such an element, or that the element passed is the one saved. Those are the
+    /// surfaces' facts (<c>ModalPopoverTests.MoveTosCancelLandsOnTheCardThatReplacedTheLoadingBody</c>,
+    /// <c>EditorPopoverPresenceAndSwapTests.TheKeysLandOnTheCardWhenItResolvesUnderThePaletteAndThePaletteIsDismissed</c>).</remarks>
+    private static readonly (string File, string Method)[] TokenRestoreSites =
+    [
+        ("MainWindow.Properties.cs", "RestoreFocusAfterSheet"),
+        ("MainWindow.Citations.cs", "RestoreFocusTo"),
+        ("MainWindow.Bases.cs", "RestoreBasesOverlayFocus"),
+        ("MainWindow.Palette.cs", "RestoreFocusAfterPalette"),
+        ("MainWindow.Templates.cs", "RestoreFocusAfterTemplates"),
+        ("MainWindow.MoveTo.cs", "RestoreFocusAfterMoveTo"),
+        ("MainWindow.Settings.cs", "RestoreFocusAfterSettings"),
+        ("MainWindow.Search.cs", "RestoreFocusAfterSearch"),
+        ("MainWindow.xaml.cs", "RestoreFocusAfterQuickOpen"),
+        ("MainWindow.xaml.cs", "RestoreFocusAfterActivation"),
+    ];
+
+    private static readonly Dictionary<(string File, string Method), string> RestoresThatSaveNoElement =
+        new()
+        {
+            [("MainWindow.Citations.cs", "RestoreCitationFocus")] =
+                "saves no element: after a republish it lands the citations list's restored row, "
+                + "and only when the list held the keys before the publish.",
+        };
+
+    public static TheoryData<string, string> TokenRestores()
+    {
+        var rows = new TheoryData<string, string>();
+        foreach ((string file, string method) in TokenRestoreSites)
+        {
+            rows.Add(file, method);
+        }
+
+        return rows;
+    }
+
+    [Theory]
+    [MemberData(nameof(TokenRestores))]
+    public void ARestoreLandsItsSavedElementThroughTheScopesItWasIn(string file, string method)
+    {
+        MethodDeclarationSyntax restore = CSharpSource.Load(file).Method(method);
+        Assert.True(
+            CSharpSource.Invokes(restore, "LandToken"),
+            $"{file}.{method} does not land its saved element through LandToken: an element the "
+            + "surface outlived, an editor popover's loading body among them, falls to the "
+            + "restore's fallback instead of the scopes it was in.");
+        Assert.False(
+            CSharpSource.Invokes(restore, "TryFocus"),
+            $"{file}.{method} tries its saved element with TryFocus alone: when that fails, the "
+            + "scopes it was in are never asked (Move To's return sent an editor popover's keys "
+            + "to the Files tree).");
+    }
+
+    [Fact]
+    public void EveryFocusRestoreSaysWhetherItSavesAnElement()
+    {
+        string root = SourceText.ShellSourceRoot();
+        foreach (string path in System.IO.Directory.GetFiles(root, "MainWindow*.cs"))
+        {
+            string file = System.IO.Path.GetFileName(path);
+            foreach (MethodDeclarationSyntax method in CSharpSource.Load(file).Root.DescendantNodes().OfType<MethodDeclarationSyntax>())
+            {
+                string name = method.Identifier.ValueText;
+                if (!name.StartsWith("Restore", StringComparison.Ordinal) || !name.Contains("Focus", StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                bool token = TokenRestoreSites.Contains((file, name));
+                bool none = RestoresThatSaveNoElement.ContainsKey((file, name));
+                Assert.True(
+                    token ^ none,
+                    $"{file}.{name} is a focus restore in neither the list of restores that land a "
+                    + "saved element nor the list of those that save none: an element its surface "
+                    + "outlived could fall to its fallback unseen.");
+            }
+        }
     }
 
     /// <summary>
@@ -1667,6 +1823,7 @@ public sealed class ModalSurfaceTests
     private static ModalSurfaceState StateWith(
         ModalSurface first, ModalSurface second) =>
         new(
+            EditorPopover: first is ModalSurface.EditorPopover || second is ModalSurface.EditorPopover,
             QuickOpen: first is ModalSurface.QuickOpen || second is ModalSurface.QuickOpen,
             SearchOverlay: first is ModalSurface.SearchOverlay || second is ModalSurface.SearchOverlay,
             CommandPalette: first is ModalSurface.CommandPalette || second is ModalSurface.CommandPalette,
@@ -1706,12 +1863,70 @@ public sealed class ModalSurfaceTests
         Assert.Equal(PaletteOpenDecision.Refuse, ModalSurfaces.DecideSearchOpen(ModalSurface.Settings));
     }
 
+    /// <summary>
+    /// Plan 47 CB-38b (#1665; the owner's CD27 answer, rule A; the lead's call 2): the
+    /// editor popover, while the keys are in it, is the lowest modal surface. Alone it is
+    /// the topmost; with any other surface open, the other is; and each of the eight
+    /// admission tables answers Open over it, so every surface opens over the popover as
+    /// it did before the popover joined the set, and its cancel gives the keys back to it
+    /// (ModalPopoverTests).
+    /// </summary>
+    [Fact]
+    public void ThePopoverIsTheLowestSurfaceAndEverySurfaceOpensOverIt()
+    {
+        Assert.Equal(ModalSurface.EditorPopover, ModalSurfaces.TopmostOpen(StateWithOnly(ModalSurface.EditorPopover)));
+        foreach (ModalSurface other in Enum.GetValues<ModalSurface>().Where(surface => surface != ModalSurface.EditorPopover))
+        {
+            Assert.Equal(other, ModalSurfaces.TopmostOpen(StateWith(ModalSurface.EditorPopover, other)));
+        }
+
+        (string Name, Func<ModalSurface?, PaletteOpenDecision> Decide)[] tables =
+        [
+            (nameof(ModalSurfaces.DecideQuickOpenOpen), ModalSurfaces.DecideQuickOpenOpen),
+            (nameof(ModalSurfaces.DecidePaletteOpen), ModalSurfaces.DecidePaletteOpen),
+            (nameof(ModalSurfaces.DecideSearchOpen), ModalSurfaces.DecideSearchOpen),
+            (nameof(ModalSurfaces.DecideTemplateOpen), ModalSurfaces.DecideTemplateOpen),
+            (nameof(ModalSurfaces.DecideMoveToOpen), ModalSurfaces.DecideMoveToOpen),
+            (nameof(ModalSurfaces.DecideBulkRenameOpen), ModalSurfaces.DecideBulkRenameOpen),
+            (nameof(ModalSurfaces.DecideSettingsOpen), ModalSurfaces.DecideSettingsOpen),
+            (nameof(ModalSurfaces.DecideCitationSummaryOpen), ModalSurfaces.DecideCitationSummaryOpen),
+        ];
+
+        // Every admission table there is, so a ninth is asked too.
+        Assert.Equal(
+            typeof(ModalSurfaces)
+                .GetMethods(System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public)
+                .Where(method => method.Name.StartsWith("Decide", StringComparison.Ordinal) && method.Name.EndsWith("Open", StringComparison.Ordinal))
+                .Select(method => method.Name)
+                .Order(StringComparer.Ordinal),
+            tables.Select(table => table.Name).Order(StringComparer.Ordinal));
+
+        string[] refusing =
+        [
+            .. tables
+                .Where(table => table.Decide(ModalSurface.EditorPopover) != PaletteOpenDecision.Open)
+                .Select(table => $"{table.Name} answers {table.Decide(ModalSurface.EditorPopover)}"),
+        ];
+        Assert.True(
+            refusing.Length == 0,
+            "a surface no longer opens over the editor popover the keys are in: " + string.Join("; ", refusing));
+    }
+
     [Fact]
     public void EveryMenuDisablePathResolvesAgainstTheLiveViewModels()
     {
         foreach ((ModalSurface surface, string path) in MenuDisableBindings)
         {
-            System.Type owner = typeof(VaultLifecycleViewModel);
+            bool fromTheWindow = WindowMenuDisablePaths.Contains(path, StringComparer.Ordinal);
+            System.Type owner = fromTheWindow ? typeof(MainWindow) : typeof(VaultLifecycleViewModel);
+            if (fromTheWindow)
+            {
+                // One segment, a bool the trigger compares with True.
+                Assert.Equal(
+                    typeof(bool),
+                    owner.GetProperty(path, System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance)?.PropertyType);
+            }
+
             foreach (string segment in path.Split('.'))
             {
                 System.Reflection.PropertyInfo? property = owner.GetProperty(
@@ -1786,7 +2001,16 @@ public sealed class ModalSurfaceTests
                 + "round-1 finding).");
 
             Assert.Equal("True", trigger!.Attribute("Value")?.Value);
-            if (!path!.EndsWith(".IsOpen", StringComparison.Ordinal))
+            if (WindowMenuDisablePaths.Contains(path!, StringComparer.Ordinal))
+            {
+                // Plan 47 CB-38b: read from the window, and a bool, so no converter.
+                Assert.Contains(
+                    "RelativeSource={RelativeSource AncestorType=Window}",
+                    trigger.Attribute("Binding")!.Value,
+                    StringComparison.Ordinal);
+                Assert.DoesNotContain("Converter", trigger.Attribute("Binding")!.Value, StringComparison.Ordinal);
+            }
+            else if (!path!.EndsWith(".IsOpen", StringComparison.Ordinal))
             {
                 // Object-typed sheet properties: without the converter
                 // the trigger compares a view model to the string

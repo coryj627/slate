@@ -274,8 +274,10 @@ public sealed partial class ShellAccessibilityTests
     /// <summary>WB-5 (#1281; W7-6 §4): F6 and Shift+F6 from inside the
     /// editor's Ctrl+E popover are a no-op. Focus stays on the popover's
     /// Close button, and the desktop listener hears nothing from Slate. With
-    /// focus moved out of the still-open popover (Ctrl+Alt+F, the Files
-    /// filter), F6 walks the ring again, to the tab bar.</summary>
+    /// focus moved out of the still-open popover (UI Automation's SetFocus on
+    /// the Files filter, as a screen reader moves it; plan 47 CB-38b refuses
+    /// Ctrl+Alt+F inside the popover, as every sheet does), F6 walks the ring
+    /// again, to the tab bar.</summary>
     [Fact]
     public void EditorPopover_F6AndShiftF6StayInsideIt()
     {
@@ -332,10 +334,9 @@ public sealed partial class ShellAccessibilityTests
                 log);
 
             // Focus leaves the popover without closing it: the ring works again.
-            PressChord(VirtualKeyShort.CONTROL, VirtualKeyShort.ALT, VirtualKeyShort.KEY_F);
-            AssertEventuallyFocused(
-                WaitForElement(window, "SidebarFilter", TimeSpan.FromSeconds(10)),
-                "Ctrl+Alt+F did not move focus to the Files filter.");
+            AutomationElement filter = WaitForElement(window, "SidebarFilter", TimeSpan.FromSeconds(10));
+            filter.Focus();
+            AssertEventuallyFocused(filter, "UI Automation's SetFocus did not move focus to the Files filter.");
             Assert.NotNull(window.FindFirstDescendant(automation.ConditionFactory.ByAutomationId("EditorInteractionPopover")));
             PressKey(VirtualKeyShort.F6);
             AutomationElement tabs = WaitForElement(window, "WorkspaceTabs", TimeSpan.FromSeconds(10));

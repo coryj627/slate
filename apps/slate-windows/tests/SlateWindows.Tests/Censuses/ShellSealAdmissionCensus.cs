@@ -137,8 +137,9 @@ public sealed class ShellSealAdmissionCensus
     /// <summary>W7-7 PR 8's one departure observer (contract 40 OD-12).</summary>
     private const string FocusDepartureObserver =
         "a focus-change notification, raised by a focus move — never by a key, text or pointer reaching a "
-        + "handler; the observer only lets go of the window's held editor landing or notes its entry: it runs "
-        + "no command, moves no focus and speaks nothing";
+        + "handler; the observer only lets go of the window's held editor landing or notes its entry, and tells "
+        + "its window the keys moved, which the modal presentation reads (the editor popover is a modal surface "
+        + "while the keys are in it, CB-38b): it runs no command, moves no focus and speaks nothing";
 
     private sealed record Unit(string Name, CompilationUnitSyntax Root);
 
@@ -559,6 +560,103 @@ public sealed class ShellSealAdmissionCensus
             offenders.Count == 0,
             "the departure observer's transition does more than withdraw or note the held landing (OD-12):\n  "
             + string.Join("\n  ", offenders));
+    }
+
+    /// <summary>
+    /// Plan 47 CB-38b (the diff red team's F5): the observer tells each slot's window the
+    /// keys moved, and what hears it is judged too. One subscription in the shell, the
+    /// window's modal presentation (<see cref="KeysMovedSubscription"/> in
+    /// <see cref="KeysMovedSubscriberFile"/>); its direct callees, and those of the
+    /// recompute it hands the state to, are <see cref="PresentationCallees"/>; and nothing
+    /// it reaches <see cref="PresentationWalkDepth"/> calls deep, the hosts' own walk
+    /// included, moves the keys, runs a command or speaks. It reads where the keys are,
+    /// which no transition rule refuses. The hosts' PresenceChanged has one subscriber
+    /// too, the window's handler (<see cref="PresenceSubscription"/>), judged the same way
+    /// (the delta red team's D5).
+    /// </summary>
+    [Fact]
+    public void OnlyTheWindowsPresentationHearsTheKeysMoveAndItMovesNothing()
+    {
+        List<string> offenders = KeysMovedOffenders(ShellCompilation.Compilation);
+        Assert.True(
+            offenders.Count == 0,
+            "what hears the departure observer's KeysMoved does more than present the window's modal state:\n  "
+            + string.Join("\n  ", offenders));
+    }
+
+    /// <summary>The KeysMoved census catches each bypass it exists for, planted through the
+    /// compilation where it binds: a second subscriber, a callee outside the presentation's
+    /// list, a focus move three calls deep in what the presentation reads, a focus move in
+    /// the hosts' walk (PopoverHolding) and at the deepest point of the away rule it
+    /// reads (TheKeysAreAway's WindowOf), a focus move in a setter the presentation
+    /// writes, the same in a setter a tuple deconstruction writes (a position the
+    /// accessor classifier cannot prove a plain read, so it follows both accessors:
+    /// the last delta red team's G1), and a second subscriber to the hosts'
+    /// PresenceChanged.</summary>
+    [Theory]
+    [InlineData("a second subscriber")]
+    [InlineData("a callee outside the list")]
+    [InlineData("a focus move three calls deep")]
+    [InlineData("a focus move in the host's walk")]
+    [InlineData("a focus move in the walk's away rule")]
+    [InlineData("a focus move in a setter the presentation writes")]
+    [InlineData("a focus move in a setter a tuple deconstruction writes")]
+    [InlineData("a second presence subscriber")]
+    public void TheKeysMovedCensusCatchesItsBypass(string bypass)
+    {
+        CSharpCompilation planted = bypass switch
+        {
+            "a second subscriber" => WithPlanted(
+                "internal sealed class PlantedListener { internal void Listen(EditorLandingSlot slot) => slot.KeysMoved += Heard; private void Heard() { } }"),
+            "a focus move in the host's walk" => PlantInto(
+                "EditorInteractionPopoverHost.cs",
+                "        if (TheKeysAreAway(keys, window))\n",
+                "        Keyboard.ClearFocus();\n        if (TheKeysAreAway(keys, window))\n"),
+            "a focus move in a setter the presentation writes" => PlantInto(
+                KeysMovedSubscriberFile,
+                "        private set => SetValue(IsEditorPopoverModalProperty, value);\n",
+                "        private set { Keyboard.ClearFocus(); SetValue(IsEditorPopoverModalProperty, value); }\n"),
+            "a focus move in the walk's away rule" => PlantInto(
+                "EditorInteractionPopoverHost.cs",
+                "        DependencyObject? at = keys;\n",
+                "        Keyboard.ClearFocus();\n        DependencyObject? at = keys;\n"),
+            "a focus move in a setter a tuple deconstruction writes" => WithPlanted(
+                "internal static class PlantedWrite { internal static bool PlantedSetterMovesTheKeys { get => false; set => Keyboard.ClearFocus(); } }",
+                PlantInto(
+                    "EditorInteractionPopoverHost.cs",
+                    "        if (TheKeysAreAway(keys, window))\n",
+                    "        (PlantedWrite.PlantedSetterMovesTheKeys, _) = (true, 0);\n        if (TheKeysAreAway(keys, window))\n")),
+            "a second presence subscriber" => WithPlanted(
+                "internal sealed class PlantedPresence { internal void Listen() => EditorInteractionPopoverHost.PresenceChanged += Heard; private void Heard(object? sender, System.EventArgs e) { } }"),
+            "a callee outside the list" => PlantInto(
+                KeysMovedSubscriberFile,
+                "        IsEditorPopoverModal = topmost == ModalSurface.EditorPopover;\n",
+                "        IsEditorPopoverModal = topmost == ModalSurface.EditorPopover;\n        FocusActiveEditorPane();\n"),
+            _ => PlantInto(
+                KeysMovedSubscriberFile,
+                "    private bool KeysAreInAnOpenEditorPopover() =>\n        EditorInteractionPopoverHost.KeysAreInAnOpenPopover(Keyboard.FocusedElement as DependencyObject, this);\n",
+                "    private bool KeysAreInAnOpenEditorPopover()\n    {\n        Keyboard.ClearFocus();\n        return EditorInteractionPopoverHost.KeysAreInAnOpenPopover(Keyboard.FocusedElement as DependencyObject, this);\n    }\n"),
+        };
+        Assert.True(KeysMovedOffenders(planted).Count > 0, $"the census admitted {bypass} behind KeysMoved");
+    }
+
+    /// <summary>A use of a property runs its getter for a read and its setter for a
+    /// write, and the walk follows only what the use runs: a read on the presentation's
+    /// path of a property whose setter moves the keys is admitted, as the window title's
+    /// read of a group's ActiveTab is, whose setter activates the tab and speaks.</summary>
+    [Fact]
+    public void TheKeysMovedCensusAdmitsAReadOfAPropertyWhoseSetterMovesTheKeys()
+    {
+        CSharpCompilation planted = WithPlanted(
+            "internal static class PlantedRead { internal static bool PlantedSetterMovesTheKeys { get => false; set => Keyboard.ClearFocus(); } }",
+            PlantInto(
+                "EditorInteractionPopoverHost.cs",
+                "        if (TheKeysAreAway(keys, window))\n",
+                "        _ = PlantedRead.PlantedSetterMovesTheKeys;\n        if (TheKeysAreAway(keys, window))\n"));
+        List<string> offenders = KeysMovedOffenders(planted);
+        Assert.False(
+            offenders.Any(offender => offender.Contains("PlantedSetterMovesTheKeys", StringComparison.Ordinal)),
+            "the census reads a property's setter where the presentation only reads the property:\n  " + string.Join("\n  ", offenders));
     }
 
     /// <summary>WB-15 (#1313): a raw HWND hook sees every window message
@@ -1094,17 +1192,313 @@ public sealed class ShellSealAdmissionCensus
     }
 
     /// <summary>The slots' half of the transition, whole: the observer hands
-    /// it to each slot, and a slot withdraws or notes its held landing
-    /// (OD-12). Instance methods, so pinned apart from the callbacks.</summary>
+    /// it to each slot, a slot withdraws or notes its held landing (OD-12),
+    /// and each slot tells its window the keys moved (CB-38b: the modal
+    /// presentation reads where the keys are). Instance methods, so pinned
+    /// apart from the callbacks.</summary>
     private static readonly Dictionary<string, string> FocusObserverTransition = new()
     {
         ["Transition"] = "{if(t_slotsisnot{Count:>0}slots){return;}"
-            + "foreach(EditorLandingSlotslotinslots.ToArray()){slot.OnTransition(from,to);}}",
+            + "foreach(EditorLandingSlotslotinslots.ToArray()){slot.OnTransition(from,to);slot.KeysMoved?.Invoke();}}",
         ["OnTransition"] = "{if(Heldisnot{}held){return;}"
             + "if(t_parking>0||(fromisnull?_restoringActivation:!CanHoldKeys(from))){return;}"
             + "if(held.Target()is{}target&&IsWithin(toasDependencyObject,target)&&(!held.Entered||IsTerminalSeatInto(target)))"
             + "{held.Entered=true;return;}_=Withdraw();}",
     };
+
+    /// <summary>Plan 47 CB-38b (F5): the file that holds the one subscription to the
+    /// slot's KeysMoved.</summary>
+    private const string KeysMovedSubscriberFile = "MainWindow.ShellRegions.cs";
+
+    /// <summary>The one subscription, normalized: the window's modal presentation.</summary>
+    private const string KeysMovedSubscription = "_editorLandings.KeysMoved+=RecomputeModalPresentation";
+
+    /// <summary>What the presentation names directly, in its subscriber and in the
+    /// recompute the subscriber hands the state to: the state's topmost surface, the
+    /// recompute, the sheet-or-overlay test, its two flags and the canvas overlay probe's
+    /// raise.</summary>
+    private static readonly string[] PresentationCallees =
+        ["OpenModalSurface", "ApplyModalPresentation", "IsASheetOrAnOverlay", "IsModalSurfaceOpen", "IsEditorPopoverModal", "RaiseShellOverlayChanged"];
+
+    /// <summary>Plan 47 CB-38b (the delta red team's D5): the one subscription to the
+    /// popover hosts' PresenceChanged, normalized: the window's handler, which recomputes
+    /// the same presentation.</summary>
+    private const string PresenceSubscription = "EditorInteractionPopoverHost.PresenceChanged+=EditorPopoverPresence_Changed";
+
+    /// <summary>What the presence handler names directly: the recompute alone.</summary>
+    private static readonly string[] PresenceCallees = ["RecomputeModalPresentation"];
+
+    /// <summary>How deep the presentation's walk reads, from each subscriber at 0: from
+    /// the KeysMoved subscriber, the state's focus read is 3, the host's
+    /// KeysAreInAnOpenPopover 4, the host's walk, PopoverHolding, 5 and 6 (its two
+    /// overloads), and the away rule it reads, TheKeysAreAway 7 and its WindowOf 8;
+    /// the presence handler reaches each one call later.</summary>
+    private const int PresentationWalkDepth = 9;
+
+    /// <summary>Plan 47 CB-38b (F5, D5): one subscription each to the slot's KeysMoved and
+    /// to the hosts' PresenceChanged, both in <see cref="KeysMovedSubscriberFile"/>; each
+    /// handler's direct callees (and those of the recompute the KeysMoved subscriber hands
+    /// the state to); and anything either reaches that moves the keys, runs a command or
+    /// speaks.</summary>
+    private static List<string> KeysMovedOffenders(CSharpCompilation compilation)
+    {
+        var offenders = new List<string>();
+        (MethodDeclarationSyntax Body, SemanticModel Model)? keysMoved = SubscriberOf(
+            compilation, "KeysMoved", "EditorLandingSlot", KeysMovedSubscription, parameters: 0, offenders);
+        (MethodDeclarationSyntax Body, SemanticModel Model)? presence = SubscriberOf(
+            compilation, "PresenceChanged", "EditorInteractionPopoverHost", PresenceSubscription, parameters: 2, offenders);
+
+        if (keysMoved is { } subscriber)
+        {
+            // Its direct callees, and those of the recompute it hands the state to.
+            foreach ((SyntaxNode body, SemanticModel model) in PresentationBodies(compilation, subscriber.Body, subscriber.Model))
+            {
+                foreach (string named in SourceMembersNamed(body, model).Where(named => !PresentationCallees.Contains(named, StringComparer.Ordinal)))
+                {
+                    offenders.Add($"the modal presentation's {(body as MethodDeclarationSyntax)?.Identifier.ValueText} names {named}, which is none of "
+                        + $"its reviewed callees ({string.Join(", ", PresentationCallees)})");
+                }
+            }
+
+            WalkPresentation(compilation, subscriber.Body, subscriber.Model, 0, subscriber.Body.Identifier.ValueText, [], offenders);
+        }
+
+        if (presence is { } handler)
+        {
+            foreach (string named in SourceMembersNamed(handler.Body, handler.Model).Where(named => !PresenceCallees.Contains(named, StringComparer.Ordinal)))
+            {
+                offenders.Add($"the presence handler {handler.Body.Identifier.ValueText} names {named}, which is none of its reviewed callees "
+                    + $"({string.Join(", ", PresenceCallees)})");
+            }
+
+            WalkPresentation(compilation, handler.Body, handler.Model, 0, handler.Body.Identifier.ValueText, [], offenders);
+        }
+
+        return offenders;
+    }
+
+    /// <summary>The one handler of <paramref name="eventName"/> on
+    /// <paramref name="owner"/> in the shell, bound: its declaration when the only
+    /// subscription is <paramref name="subscription"/> in
+    /// <see cref="KeysMovedSubscriberFile"/>, else an offender and null.</summary>
+    private static (MethodDeclarationSyntax Body, SemanticModel Model)? SubscriberOf(
+        CSharpCompilation compilation, string eventName, string owner, string subscription, int parameters, List<string> offenders)
+    {
+        var sites = new List<string>();
+        MethodDeclarationSyntax? found = null;
+        foreach (SyntaxTree tree in compilation.SyntaxTrees.Where(tree => !tree.FilePath.EndsWith(".g.cs", StringComparison.Ordinal)))
+        {
+            SemanticModel model = compilation.GetSemanticModel(tree);
+            foreach (AssignmentExpressionSyntax add in tree.GetRoot().DescendantNodes().OfType<AssignmentExpressionSyntax>()
+                .Where(assignment => assignment.IsKind(SyntaxKind.AddAssignmentExpression)))
+            {
+                if (model.GetSymbolInfo(add.Left).Symbol is not IEventSymbol symbol || symbol.Name != eventName || symbol.ContainingType.Name != owner)
+                {
+                    continue;
+                }
+
+                string file = Path.GetFileName(tree.FilePath);
+                sites.Add($"{file}:{Line(add)} {CSharpSource.Normalize(add)}");
+                if (file == KeysMovedSubscriberFile
+                    && CSharpSource.Normalize(add) == subscription
+                    && model.GetSymbolInfo(add.Right) is var bound
+                    && (bound.Symbol ?? bound.CandidateSymbols.FirstOrDefault()) is IMethodSymbol method)
+                {
+                    found = method.OriginalDefinition.DeclaringSyntaxReferences.Select(reference => reference.GetSyntax())
+                        .OfType<MethodDeclarationSyntax>().FirstOrDefault(declaration => declaration.ParameterList.Parameters.Count == parameters);
+                }
+            }
+        }
+
+        if (sites.Count != 1 || found is null)
+        {
+            offenders.Add($"{owner}.{eventName} is subscribed at [{string.Join("; ", sites)}]: only {KeysMovedSubscriberFile}'s {subscription} may hear it");
+            return null;
+        }
+
+        return (found, compilation.GetSemanticModel(found.SyntaxTree));
+    }
+
+    /// <summary>The subscriber's body, and the bodies of the methods it calls that are
+    /// declared beside it in <see cref="KeysMovedSubscriberFile"/> (the recompute).</summary>
+    private static IEnumerable<(SyntaxNode Body, SemanticModel Model)> PresentationBodies(
+        CSharpCompilation compilation, MethodDeclarationSyntax subscriber, SemanticModel model)
+    {
+        yield return (subscriber, model);
+        foreach (InvocationExpressionSyntax call in subscriber.DescendantNodes().OfType<InvocationExpressionSyntax>())
+        {
+            if (model.GetSymbolInfo(call).Symbol is IMethodSymbol callee)
+            {
+                foreach (MethodDeclarationSyntax declaration in callee.OriginalDefinition.DeclaringSyntaxReferences
+                    .Select(reference => reference.GetSyntax()).OfType<MethodDeclarationSyntax>()
+                    .Where(declaration => Path.GetFileName(declaration.SyntaxTree.FilePath) == KeysMovedSubscriberFile))
+                {
+                    yield return (declaration, compilation.GetSemanticModel(declaration.SyntaxTree));
+                }
+            }
+        }
+    }
+
+    /// <summary>The methods and properties declared in source that <paramref name="body"/>
+    /// names: a call, a method group or a property read or written.</summary>
+    private static IEnumerable<string> SourceMembersNamed(SyntaxNode body, SemanticModel model) =>
+        body.DescendantNodes().OfType<SimpleNameSyntax>()
+            .Select(name => model.GetSymbolInfo(name).Symbol)
+            .Where(symbol => symbol is IMethodSymbol { DeclaringSyntaxReferences.Length: > 0 } or IPropertySymbol { DeclaringSyntaxReferences.Length: > 0 })
+            .Select(symbol => symbol!.Name)
+            .Where(name => body is not MethodDeclarationSyntax declaration || name != declaration.Identifier.ValueText)
+            .Distinct(StringComparer.Ordinal);
+
+    /// <summary>Everything the presentation reaches, <see cref="PresentationWalkDepth"/>
+    /// calls deep through the methods and the property accessors declared in source:
+    /// none moves the keys, runs a command or speaks. A use of a property reaches only
+    /// the accessors it runs (<see cref="AccessorsTheUseRuns"/>), and each method or
+    /// accessor is read once.</summary>
+    private static void WalkPresentation(
+        CSharpCompilation compilation, SyntaxNode body, SemanticModel model, int depth, string path, HashSet<(SyntaxTree Tree, Microsoft.CodeAnalysis.Text.TextSpan Span)> visited, List<string> offenders)
+    {
+        foreach (SyntaxNode node in body.DescendantNodes())
+        {
+            if (PresentationEffect(node, model) is { } effect)
+            {
+                offenders.Add($"{path} reaches {effect}: the modal presentation moves no keys, runs no command and speaks nothing");
+            }
+
+            // A call, or a property read or written; a method group handed on (a
+            // subscription a lazy getter wires) runs nothing here.
+            if (depth >= PresentationWalkDepth
+                || model.GetSymbolInfo(node).Symbol is not { } symbol
+                || !(node is InvocationExpressionSyntax && symbol is IMethodSymbol || node is SimpleNameSyntax && symbol is IPropertySymbol))
+            {
+                continue;
+            }
+
+            foreach (SyntaxReference reference in symbol.OriginalDefinition.DeclaringSyntaxReferences)
+            {
+                SyntaxNode declaration = reference.GetSyntax();
+                IEnumerable<SyntaxNode> runs = declaration switch
+                {
+                    MethodDeclarationSyntax or LocalFunctionStatementSyntax => [declaration],
+                    PropertyDeclarationSyntax property => AccessorsTheUseRuns(property, node),
+                    _ => [],
+                };
+                foreach (SyntaxNode run in runs.Where(run => visited.Add((run.SyntaxTree, run.Span))))
+                {
+                    WalkPresentation(
+                        compilation, run, compilation.GetSemanticModel(reference.SyntaxTree),
+                        depth + 1, $"{path} → {symbol.Name}", visited, offenders);
+                }
+            }
+        }
+    }
+
+    /// <summary>What a use of a property runs, and so all the walk follows. Fail-safe:
+    /// the getter alone only where the use is provably a plain read
+    /// (<see cref="IsPlainRead"/>); every other position, and every use of a
+    /// ref-returning property, follows every accessor, so the walk never sees less than
+    /// the whole-property walk it replaced (the lead's ruling on the last delta red
+    /// team's G1: a tuple deconstruction, x?.P = v, a parenthesized target and a nested
+    /// initializer all follow both). An expression-bodied property has a getter alone. A
+    /// plain read never runs the setter, so a setter that speaks (a group's ActiveTab
+    /// activating the tab) is not reached by reading the property.</summary>
+    private static IEnumerable<SyntaxNode> AccessorsTheUseRuns(PropertyDeclarationSyntax property, SyntaxNode use)
+    {
+        if (property.ExpressionBody is { } getter)
+        {
+            return [getter];
+        }
+
+        bool getterAlone = property.Type is not RefTypeSyntax && IsPlainRead(use);
+        return property.AccessorList?.Accessors
+            .Where(accessor => !getterAlone || accessor.IsKind(SyntaxKind.GetAccessorDeclaration))
+            .Cast<SyntaxNode>()
+            ?? [];
+    }
+
+    /// <summary>Whether a use of a property is provably a plain read: after climbing the
+    /// name it ends (a member access's name, a ?. binding, a ?. chain it ends,
+    /// parentheses), it stands where only a value is read: the receiver of a member
+    /// access, an element access, an invocation or a ?. chain; the right side of an
+    /// assignment; a by-value argument of a call or an indexer; a variable's or a
+    /// parameter's initializer; a return, an arrow body, a throw, an await, an
+    /// interpolation, a cast, an is-pattern, a binary or conditional operand, a switch's
+    /// subject, an if's or a while's condition; or a unary operand other than ++ or --.
+    /// Anything else (an assignment's left side, a tuple element, an initializer's
+    /// member, a ref or out argument, a position not listed) is not proved a read.</summary>
+    private static bool IsPlainRead(SyntaxNode use)
+    {
+        SyntaxNode target = use;
+        while (target.Parent is { } climbing)
+        {
+            if ((climbing is MemberAccessExpressionSyntax access && access.Name == target)
+                || (climbing is MemberBindingExpressionSyntax binding && binding.Name == target)
+                || (climbing is ConditionalAccessExpressionSyntax chain && chain.WhenNotNull == target)
+                || climbing is ParenthesizedExpressionSyntax)
+            {
+                target = climbing;
+                continue;
+            }
+
+            break;
+        }
+
+        return target.Parent switch
+        {
+            MemberAccessExpressionSyntax access => access.Expression == target,
+            ConditionalAccessExpressionSyntax chain => chain.Expression == target,
+            ElementAccessExpressionSyntax element => element.Expression == target,
+            InvocationExpressionSyntax invocation => invocation.Expression == target,
+            AssignmentExpressionSyntax assignment => assignment.Right == target,
+            ArgumentSyntax argument => argument.RefKindKeyword.IsKind(SyntaxKind.None)
+                && argument.Parent is ArgumentListSyntax or BracketedArgumentListSyntax,
+            PrefixUnaryExpressionSyntax unary => !unary.IsKind(SyntaxKind.PreIncrementExpression)
+                && !unary.IsKind(SyntaxKind.PreDecrementExpression),
+            EqualsValueClauseSyntax { Parent: VariableDeclaratorSyntax or ParameterSyntax } => true,
+            SwitchExpressionSyntax switching => switching.GoverningExpression == target,
+            SwitchStatementSyntax switching => switching.Expression == target,
+            IfStatementSyntax branch => branch.Condition == target,
+            WhileStatementSyntax loop => loop.Condition == target,
+            ReturnStatementSyntax or ArrowExpressionClauseSyntax or ThrowStatementSyntax or ThrowExpressionSyntax
+                or AwaitExpressionSyntax or InterpolationSyntax or CastExpressionSyntax or IsPatternExpressionSyntax
+                or BinaryExpressionSyntax or ConditionalExpressionSyntax => true,
+            _ => false,
+        };
+    }
+
+    /// <summary>What the presentation may not do: move the keys (a Focus or MoveFocus,
+    /// Keyboard's Focus or ClearFocus, FocusManager's SetFocusedElement), run a command,
+    /// or speak (a Post, an Announce, a call of the announce funnel, an A11yEvent). Reading
+    /// where the keys are is what it is for, and a funnel handed to a constructor speaks
+    /// nothing.</summary>
+    private static string? PresentationEffect(SyntaxNode node, SemanticModel model)
+    {
+        switch (node)
+        {
+            case InvocationExpressionSyntax funnel when funnel.Expression is IdentifierNameSyntax { Identifier.ValueText: "_announce" }
+                || funnel.Expression is MemberAccessExpressionSyntax { Expression: IdentifierNameSyntax { Identifier.ValueText: "_announce" or "_announcer" } }
+                || funnel.Parent is ConditionalAccessExpressionSyntax { Expression: IdentifierNameSyntax { Identifier.ValueText: "_announce" or "_announcer" } }:
+                return "a call of the announce funnel";
+            case BaseObjectCreationExpressionSyntax creation when IsA11yEvent(model.GetTypeInfo(creation).Type):
+                return "an A11yEvent";
+            case InvocationExpressionSyntax call when model.GetSymbolInfo(call).Symbol is IMethodSymbol method:
+                if (method.Name is "Focus" or "MoveFocus" or "ClearFocus" or "SetFocusedElement")
+                {
+                    return $"{method.ContainingType.Name}.{method.Name}";
+                }
+
+                if (method.Name == "Execute"
+                    && (method.ContainingType.Name == "ICommand" || method.ContainingType.AllInterfaces.Any(face => face.Name == "ICommand")))
+                {
+                    return "an ICommand's Execute";
+                }
+
+                return method.Name == "Post" || method.Name.StartsWith("Announce", StringComparison.Ordinal)
+                    ? $"{method.ContainingType.Name}.{method.Name}"
+                    : null;
+            default:
+                return null;
+        }
+    }
 
     /// <summary>What <c>OnTransition</c> may call: the held landing's
     /// withdrawal and target, and the reads that decide between them.</summary>
@@ -2264,13 +2658,13 @@ public sealed class ShellSealAdmissionCensus
     /// <summary>The shell's compilation with <paramref name="source"/> added
     /// as <c>Planted.cs</c>, which must bind without an error, so a planted
     /// row is judged as the shell's own code would be.</summary>
-    private static CSharpCompilation WithPlanted(string source)
+    private static CSharpCompilation WithPlanted(string source, CSharpCompilation? into = null)
     {
         SyntaxTree planted = CSharpSyntaxTree.ParseText(
             "using System.Windows;\nusing System.Windows.Controls;\nusing System.Windows.Input;\nnamespace SlateWindows;\n" + source,
             (CSharpParseOptions)ShellCompilation.Compilation.SyntaxTrees.First().Options,
             path: "Planted.cs");
-        CSharpCompilation compilation = ShellCompilation.Compilation.AddSyntaxTrees(planted);
+        CSharpCompilation compilation = (into ?? ShellCompilation.Compilation).AddSyntaxTrees(planted);
         Diagnostic[] errors = [.. compilation.GetSemanticModel(planted).GetDiagnostics().Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error)];
         Assert.True(errors.Length == 0, "the planted source does not bind:\n  " + string.Join("\n  ", errors.Select(error => error.ToString())));
         return compilation;

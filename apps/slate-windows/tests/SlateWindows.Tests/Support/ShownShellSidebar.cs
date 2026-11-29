@@ -15,7 +15,9 @@ internal sealed class ShownShellSidebar : IDisposable
 {
     private readonly ShownShell _host;
 
-    public ShownShellSidebar(ShownShell host)
+    /// <param name="treeWorker">Runs the sidebar's tree work, for a fact that holds a
+    /// folder's load (plan 47 CB-38b's late Reveal); null runs it on the pool.</param>
+    public ShownShellSidebar(ShownShell host, Func<Action, CancellationToken, Task>? treeWorker = null)
     {
         _host = host;
         string root = host.Root;
@@ -23,7 +25,8 @@ internal sealed class ShownShellSidebar : IDisposable
             host.Session,
             _ => { },
             vaultRoot: root,
-            localAppDataRoot: Path.Combine(root, "device-state"));
+            localAppDataRoot: Path.Combine(root, "device-state"),
+            treeWorker: treeWorker);
         PumpedDispatcher.PumpUntilDrained(Sidebar.TreeRefreshCompletion);
         SetFileSidebar(host, Sidebar);
         host.Settle();
