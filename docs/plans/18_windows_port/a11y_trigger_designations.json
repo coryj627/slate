@@ -273,6 +273,11 @@
         "decision": "docs/plans/39_at_navigation_contracts.md",
         "status": "recorded"
       },
+      "ReadingCalloutToggled": {
+        "reason": "Plan 47 CB-26 (#1775, CD17, the owner's answer 5): the Windows reading view folds a callout marked + or - with Enter or Space on its title line, a click on its arrow, or its element's Expand, Collapse and Invoke, and says \"Collapsed.\" or \"Expanded.\", since the keys stay on the text and a reader hears nothing of the fold otherwise. The Mac shows a callout's title on a quote row and folds nothing until plan 43 adopts the callout (#1954); no Mac construction site.",
+        "decision": "docs/plans/47_windows_core_closeout_plan.md",
+        "status": "recorded"
+      },
       "RecentSearchFocused": {
         "reason": "#1412: on Mac, keyboard focus moves onto the recent-search row and VoiceOver reads the row's own label (Recent search: {query}) on every move; posting RecentSearchFocused as well spoke the row twice or cut the read short (VoiceOver pass 2026-10-16).",
         "decision": "docs/plans/29_search_overlay_contracts.md",
