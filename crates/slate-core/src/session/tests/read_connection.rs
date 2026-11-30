@@ -25,6 +25,13 @@ pub(super) const ANSWER_DEADLINE: Duration = Duration::from_millis(1_000);
 /// One step past the read seat's one-second spacing.
 const PAST_THE_SPACING: Duration = Duration::from_millis(1_001);
 
+/// How long a fact waits, once it has cancelled a rank that waits for the
+/// seat or for the session's connection, for the rank to answer. The waits
+/// poll their token every 20 ms; the bound leaves room for a loaded runner
+/// to schedule the rank's thread, and a wait that does not watch its token
+/// still never answers within it (the merge judge's minor 1).
+const CANCELLED_ANSWER_BOUND: Duration = Duration::from_millis(1_000);
+
 fn note(index: usize) -> String {
     format!(
         "# Note {index}\n\nBody of note {index} with #tag{}.\n",
@@ -743,7 +750,7 @@ fn a_held_open_sends_a_second_rank_to_the_session_connection() {
 }
 
 /// CB-45b fact 9: a rank waiting for the seat returns `Cancelled` within
-/// 200 ms of its token (the session's connection is held too, so the
+/// [`CANCELLED_ANSWER_BOUND`] of its token (the session's connection is held too, so the
 /// seat's bound cannot answer for it). The token is cancelled only once the
 /// rank has logged its wait for the seat, and the log holds that wait alone:
 /// the rank was cancelled in the seat's wait, before either connection
@@ -771,7 +778,7 @@ fn a_rank_waiting_for_the_seat_is_cancelled_within_its_bound() {
             std::thread::sleep(Duration::from_millis(2));
         }
         cancel.cancel();
-        let answered = answer_rx.recv_timeout(Duration::from_millis(200));
+        let answered = answer_rx.recv_timeout(CANCELLED_ANSWER_BOUND);
         drop(conn);
         drop(seat);
         log.extend(session.take_read_log_for_tests());
@@ -791,7 +798,8 @@ fn a_rank_waiting_for_the_seat_is_cancelled_within_its_bound() {
 
 /// Runs a rank on another thread while this thread holds the session's
 /// connection; once the rank has logged `reached` (or after `wait_for`),
-/// cancels its token and answers what came within 200 ms of the cancel,
+/// cancels its token and answers what came within [`CANCELLED_ANSWER_BOUND`]
+/// of the cancel,
 /// what the log held, and how long the rank took to log `reached`.
 fn rank_cancelled_once_it_logs(
     session: &VaultSession,
@@ -821,7 +829,7 @@ fn rank_cancelled_once_it_logs(
         }
         let took = started.elapsed();
         cancel.cancel();
-        let answered = answer_rx.recv_timeout(Duration::from_millis(200));
+        let answered = answer_rx.recv_timeout(CANCELLED_ANSWER_BOUND);
         release(&held);
         drop(held);
         (answered, log, took)
@@ -829,7 +837,7 @@ fn rank_cancelled_once_it_logs(
 }
 
 /// CB-45b fact 9, its second part: a rank that waits for the session's
-/// connection returns `Cancelled` within 200 ms of its token. The token is
+/// connection returns `Cancelled` within [`CANCELLED_ANSWER_BOUND`] of its token. The token is
 /// cancelled only once the rank has logged that it runs on the session's
 /// connection, which it logs before it waits for it, so a rank that starts
 /// late still meets the wait (Codex round 1).

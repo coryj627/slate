@@ -735,6 +735,24 @@ mod tests {
             count, 2,
             "the new connection reached the moved folder's database"
         );
+        // Plan 47 CB-45b (the merge judge's minor 2): a session's read
+        // connection opens read-only through the same token after the move,
+        // while a writer holds the database open, as a rank finds it.
+        match crate::db::open_reader(&path, 64).unwrap() {
+            crate::db::ReaderOpen::Opened(reader) => {
+                assert!(reader.is_readonly(rusqlite::MAIN_DB).unwrap());
+                let count: i64 = reader
+                    .query_row("SELECT count(*) FROM t", [], |row| row.get(0))
+                    .unwrap();
+                assert_eq!(
+                    count, 2,
+                    "the read connection reached the moved folder's database"
+                );
+            }
+            crate::db::ReaderOpen::NotWal | crate::db::ReaderOpen::NotReadOnly => {
+                panic!("the read connection did not open read-only in WAL after the move")
+            }
+        }
         drop(third);
         assert!(!first.exists(), "nothing is recreated at the old path");
         assert!(moved.join("cache.sqlite").is_file());
