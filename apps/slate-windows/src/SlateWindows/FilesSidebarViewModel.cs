@@ -989,6 +989,12 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
     /// re-run anchors it beside the selection. Null without a window.</summary>
     internal Func<FileTreeNodeViewModel?>? ResultsMarkProbe { get; set; }
 
+    /// <summary>Plan 47 CB-40 (#1669; the delta judge's Minor 1): the
+    /// window's mark of a result in the results list, for a note a run lists
+    /// again after a failed run took it out: its new row is the selection,
+    /// and the list shows it selected. Null without a window.</summary>
+    internal Action<FileTreeNodeViewModel>? ResultsMarkSetter { get; set; }
+
     /// <summary>WB-6 (S1): at most one tree node holds the tree's selection.
     /// A tree row taking it — through the setter (which
     /// <c>SelectOnBothHalves</c> goes through) or <c>SelectSilently</c> —

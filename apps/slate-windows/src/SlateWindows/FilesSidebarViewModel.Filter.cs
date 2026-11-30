@@ -29,6 +29,11 @@ internal sealed partial class FilesSidebarViewModel
     private string _filterText = string.Empty;
     private string? _scopeTag;
 
+    /// <summary>Plan 47 CB-40 (#1669; the delta judge's Minor 1): the
+    /// reader's result a failed run took out of the list without deciding
+    /// anything, judged by its path at the next run that decides.</summary>
+    private FileTreeNodeViewModel? _detachedResult;
+
     /// <summary>The last spoken count, de-duplicated on (query, scope,
     /// total) — mac's (key, total) with its <c>tagScopeAnnounceKey</c>: the
     /// same request published again with the same total (a refresh) is not
@@ -593,11 +598,29 @@ internal sealed partial class FilesSidebarViewModel
         // of yet (its lookup failed, CB40-5, or a typed run published first),
         // where the tree's next publication lets go of the row. When the run
         // empties the list, the keys that were on the result land on its empty
-        // notice. A failed run decides nothing and hands nothing off.
-        bool dropsTheSelection = decidesMatching
-            && SelectedNode is { } picked
-            && FilterResults.Contains(picked)
-            && !kept.Contains(picked);
+        // notice. A failed run decides nothing and hands nothing off: it
+        // leaves the reader's result detached, and the next run that decides
+        // judges it by its path (the delta judge's Minor 1), dropping it as
+        // above, or, when it lists the note again, making the note's new row
+        // the selection, silently, marked in the list.
+        FileTreeNodeViewModel? pickedResult = SelectedNode is { } picked
+            && (FilterResults.Contains(picked) || ReferenceEquals(picked, _detachedResult))
+                ? picked
+                : null;
+        FileTreeNodeViewModel? listedAgain = pickedResult is null
+            ? null
+            : desired.FirstOrDefault(row => string.Equals(row.Path, pickedResult.Path, StringComparison.Ordinal));
+        bool dropsTheSelection = decidesMatching && pickedResult is not null && listedAgain is null;
+        bool comesBack = decidesMatching && pickedResult is not null && listedAgain is not null && !ReferenceEquals(listedAgain, pickedResult);
+        if (!decidesMatching && pickedResult is not null)
+        {
+            _detachedResult = pickedResult;
+        }
+        else if (decidesMatching)
+        {
+            _detachedResult = null;
+        }
+
         for (int index = FilterResults.Count - 1; index >= 0; index--)
         {
             if (!kept.Contains(FilterResults[index]))
@@ -647,6 +670,18 @@ internal sealed partial class FilesSidebarViewModel
         if (dropsTheSelection)
         {
             HandAnUnshownSelectionToTheTree(pickedRowOnly: true);
+        }
+        else if (comesBack && listedAgain is not null)
+        {
+            // The same note, listed again: its new row is the selection, as
+            // the pick was, and the list marks it; the setter would open it
+            // and say it again, so the seat is silent.
+            if (SetField(ref _selectedNode, listedAgain, nameof(SelectedNode)))
+            {
+                RaiseCommandStates();
+            }
+
+            ResultsMarkSetter?.Invoke(listedAgain);
         }
     }
 

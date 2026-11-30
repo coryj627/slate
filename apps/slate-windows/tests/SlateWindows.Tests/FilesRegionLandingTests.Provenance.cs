@@ -1367,6 +1367,96 @@ public sealed partial class FilesRegionLandingTests
         AssertNothingOpenedOrSaid(host, opened, "the failed run");
     });
 
+    /// <summary>The delta judge's Minor 1: a refused query between the pick
+    /// and the drop. The failed run empties the list and moves nothing, so
+    /// the selection is a result row no list holds; the next run that
+    /// decides lists other notes. The picked result is judged by its path,
+    /// so that run drops it as any run does: its note's own shown tree row
+    /// takes the selection, else it lets go, with no row selected anywhere.
+    /// Before, the drop test asked whether the row was still in the list,
+    /// so the selection stayed on the detached row, with the File actions on
+    /// it.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ARefusedQueryBetweenThePickAndTheDropStillDropsThePick(bool shown) => RunSta(() =>
+    {
+        using var host = new Host();
+        string picked = shown ? "alpha a.md" : "docs/alpha a.md";
+        SeedNotes(host, ("m.md", DateTime.Now), ("alpha b.md", DateTime.Now), (picked, DateTime.Now), ("docs/inside.md", DateTime.Now));
+        File.WriteAllText(Path.Combine(host.Root, "alpha b.md"), "# alpha b\n\n#todo\n");
+        host.Initialize();
+        List<string> opened = TrackOpens(host);
+        FileTreeNodeViewModel m = host.Sidebar.RootNodes.Single(node => node.Path == "m.md");
+        SelectAndLand(host, m);
+        FilterFor(host, "alpha", 2);
+        FileTreeNodeViewModel result = PickInList(host, "SidebarFilterResults", host.Sidebar.FilterResults, picked);
+        ResetLog(host, opened);
+
+        host.Sidebar.FilterText = "alpha #";
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => host.Sidebar.FilterCompletion.IsCompleted && host.Sidebar.FilterResults.Count == 0 && host.Sidebar.Status == "Filter could not be applied."),
+            $"premise: the run did not fail (status '{host.Sidebar.Status}', {host.Sidebar.FilterResults.Count} results)");
+        Assert.True(ReferenceEquals(result, host.Sidebar.SelectedNode), "premise: the failed run moved the selection");
+        host.Sidebar.FilterText = "alpha #todo";
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => host.Sidebar.FilterCompletion.IsCompleted && host.Sidebar.FilterResults.Count == 1 && host.Sidebar.FilterResults[0].Path == "alpha b.md"),
+            $"premise: the run did not list alpha b.md alone ({string.Join(", ", host.Sidebar.FilterResults.Select(row => row.Path))})");
+        Settle(host);
+
+        if (shown)
+        {
+            FileTreeNodeViewModel note = host.Sidebar.RootNodes.Single(node => node.Path == picked);
+            Assert.True(ReferenceEquals(note, host.Sidebar.SelectedNode), $"the selection is {host.Sidebar.SelectedNode?.Path} ({(ReferenceEquals(host.Sidebar.SelectedNode, result) ? "the detached result row" : "another row")}), not the tree's row of {picked}");
+            Assert.Single(EveryRow(host.Sidebar.RootNodes), node => node.IsSelected);
+        }
+        else
+        {
+            Assert.True(host.Sidebar.SelectedNode is null, $"the selection is {host.Sidebar.SelectedNode?.Path} ({(ReferenceEquals(host.Sidebar.SelectedNode, result) ? "the detached result row" : "another row")}), which no list and no shown tree row holds");
+            Assert.DoesNotContain(EveryRow(host.Sidebar.RootNodes), node => node.IsSelected);
+        }
+
+        AssertNothingOpenedOrSaid(host, opened, "the runs");
+    });
+
+    /// <summary>The delta judge's Minor 1, the other way: after the refused
+    /// query, the reader types back to a query that lists the picked note
+    /// again. Judged by its path, the pick is still a result: its new row
+    /// becomes the selection, silently, and the list marks it. Nothing
+    /// opens and nothing is said, and the tree's own row stays as it was.
+    /// Before, the note came back as an unmarked row while the selection
+    /// stayed on the detached one.</summary>
+    [Fact]
+    public void ANoteARefusedQueryDetachedComesBackAsTheSelection() => RunSta(() =>
+    {
+        using var host = new Host();
+        SeedNotes(host, ("m.md", DateTime.Now), ("alpha a.md", DateTime.Now), ("alpha b.md", DateTime.Now));
+        host.Initialize();
+        List<string> opened = TrackOpens(host);
+        FileTreeNodeViewModel m = host.Sidebar.RootNodes.Single(node => node.Path == "m.md");
+        SelectAndLand(host, m);
+        FilterFor(host, "alpha", 2);
+        ListBox list = host.ElementWithId<ListBox>("SidebarFilterResults");
+        FileTreeNodeViewModel result = PickInList(host, "SidebarFilterResults", host.Sidebar.FilterResults, "alpha a.md");
+        ResetLog(host, opened);
+
+        host.Sidebar.FilterText = "alpha #";
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => host.Sidebar.FilterCompletion.IsCompleted && host.Sidebar.FilterResults.Count == 0 && host.Sidebar.Status == "Filter could not be applied."),
+            $"premise: the run did not fail (status '{host.Sidebar.Status}', {host.Sidebar.FilterResults.Count} results)");
+        host.Sidebar.FilterText = "alpha";
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => host.Sidebar.FilterCompletion.IsCompleted && host.Sidebar.FilterResults.Count == 2),
+            "premise: the run did not list both notes again");
+        Settle(host);
+
+        FileTreeNodeViewModel back = host.Sidebar.FilterResults.Single(row => row.Path == "alpha a.md");
+        Assert.True(ReferenceEquals(back, host.Sidebar.SelectedNode), $"the selection is {(ReferenceEquals(host.Sidebar.SelectedNode, result) ? "the detached result row" : host.Sidebar.SelectedNode?.Path ?? "nothing")}, not the note's listed row");
+        Assert.Same(back, list.SelectedItem);
+        Assert.True(m.IsSelected, "the tree's own row let go of m.md");
+        AssertNothingOpenedOrSaid(host, opened, "the runs");
+    });
+
     // ---- helpers --------------------------------------------------------
 
     private sealed record Held(Dictionary<string, TreeViewItem> Containers, Dictionary<string, AutomationPeer> Peers, AutomationPeer Tree);
