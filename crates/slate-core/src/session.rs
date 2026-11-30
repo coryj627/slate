@@ -41,6 +41,13 @@ use trash_cancellation::{begin_fenced_cancellable, lock_cancellable};
 mod directory_page;
 pub use directory_page::DirListingPage;
 
+// Plan 47 CB-45b (#1718): the read seat, the session's read-only second
+// connection, and the one function every read on it runs through.
+mod read_seat;
+#[cfg(test)]
+use read_seat::ReadEvent;
+use read_seat::ReadSeat;
+
 // Plan 43 PR 20a (#1267): the vault watcher's coalescer and
 // `start_watching` / `stop_watching`.
 mod watch;
@@ -1297,6 +1304,20 @@ impl DiagramCompletedCache {
 
 pub struct VaultSession {
     provider: Arc<dyn VaultProvider>,
+    /// Plan 47 CB-45b (#1718; CB-45's design §1, §3, §7): the read seat,
+    /// the session's read-only second connection, opened by the first read
+    /// that asks for it, or why there is none. Declared before `conn` so it
+    /// closes first: a read-only connection cannot checkpoint, so the main
+    /// connection (or the compactor's) must close last and remove `-wal`
+    /// and `-shm`, as before. Never held together with `conn`.
+    read_seat: Mutex<ReadSeat>,
+    /// Test seam (CB-45b): what each read on the read seat did.
+    #[cfg(test)]
+    read_log: Mutex<Vec<ReadEvent>>,
+    /// Test seam (CB-45b): milliseconds added to the read seat's clock, so
+    /// a fact steps the one-second rule instead of sleeping.
+    #[cfg(test)]
+    read_clock_offset_ms: AtomicU64,
     conn: Mutex<Connection>,
     /// Plan 44 WB-31 (#1484): the oplog compactor's connection, opened on
     /// its first need as before. It lives here rather than in the worker's
@@ -1482,6 +1503,8 @@ pub struct VaultSession {
 pub struct DbCacheStatus {
     pub main: db::DbCacheCounters,
     pub worker: Option<db::DbCacheCounters>,
+    /// Plan 47 CB-45b: the read connection's, once it has opened.
+    pub reader: Option<db::DbCacheCounters>,
 }
 
 /// One annotation on a version row (O-3 #541): `kind` is the stable
@@ -1628,7 +1651,10 @@ struct OpenBaseState {
 fn open_worker_connection(cache_dir: &CacheDir) -> Result<Connection, VaultError> {
     // Through the session's own anchor, the same held `.slate` (plan 43 PR
     // 22a, #940), never the cache directory's pathname.
-    let conn = crate::db::open_connection(&cache_dir.sqlite_path("cache.sqlite")?)?;
+    let conn = crate::db::open_connection(
+        &cache_dir.sqlite_path("cache.sqlite")?,
+        crate::db::Access::ReadWrite,
+    )?;
     crate::db::register_connection_functions(&conn)?;
     conn.busy_timeout(std::time::Duration::from_secs(5))?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
@@ -2248,10 +2274,13 @@ impl VaultSession {
     }
 
     /// Plan 44 WB-31 (#1484): the page-cache counters of this session's
-    /// main connection and, once it has opened, the oplog compactor's. Each
-    /// connection is locked only for its own read, the main one released
-    /// before the worker's is taken, so a reading never holds both. For the
-    /// two-session bench and its facts; no production caller.
+    /// main connection and, once it has opened, the oplog compactor's and
+    /// (plan 47 CB-45b) the read connection's. Each connection is locked
+    /// only for its own read, one released before the next is taken, so a
+    /// reading never holds two. A read seat poisoned by a panic inside a
+    /// read is read through its poison, which only a read clears, so this
+    /// call never panics for it. For the two-session bench and its facts;
+    /// no production caller.
     #[doc(hidden)]
     pub fn db_cache_status(&self) -> DbCacheStatus {
         let main = {
@@ -2264,7 +2293,17 @@ impl VaultSession {
             .expect("compaction worker connection mutex")
             .as_ref()
             .map(db::connection_cache_counters);
-        DbCacheStatus { main, worker }
+        let reader = self
+            .read_seat
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .connection()
+            .map(db::connection_cache_counters);
+        DbCacheStatus {
+            main,
+            worker,
+            reader,
+        }
     }
 
     /// Test seam (WB-31): opens the compactor's connection into its shared
@@ -2810,6 +2849,11 @@ impl VaultSession {
 
         let session = Self {
             provider,
+            read_seat: Mutex::new(ReadSeat::unopened()),
+            #[cfg(test)]
+            read_log: Mutex::new(Vec::new()),
+            #[cfg(test)]
+            read_clock_offset_ms: AtomicU64::new(0),
             conn: Mutex::new(conn),
             worker_conn,
             directory_cursor_nonce,
@@ -4977,7 +5021,10 @@ impl VaultSession {
         if let Some(trigger) = std::env::var_os("SLATE_TEST_COMMIT_AFTER_INTENT")
             && path.contains(trigger.to_string_lossy().as_ref())
             && let Some(db_path) = conn.path()
-            && let Ok(other) = crate::db::open_connection(std::path::Path::new(db_path))
+            && let Ok(other) = crate::db::open_connection(
+                std::path::Path::new(db_path),
+                crate::db::Access::ReadWrite,
+            )
         {
             let _ = other.execute_batch(&format!(
                 "BEGIN IMMEDIATE;
@@ -6947,6 +6994,12 @@ impl VaultSession {
     /// scoring pass. The token is checked before the read, polled inside
     /// the statement and per row, read and scored; a cancellation is
     /// `Cancelled`, never a page.
+    ///
+    /// Plan 47 CB-45b (#1718): the rows are copied on the session's read
+    /// connection ([`Self::read_indexed`]), so a rank does not wait behind a
+    /// scan or a write that holds the session's connection; it sees the
+    /// index as of the last commit. With no read connection it runs on the
+    /// session's connection, as before, and its wait for it is cancellable.
     pub fn switcher_rank_top_indexed(
         &self,
         query: &str,
@@ -6960,28 +7013,24 @@ impl VaultSession {
             });
         }
         cancel.check()?;
-        let files = {
-            let conn = self.conn.lock().expect("session connection mutex");
-            cancel.check()?;
-            directory_page::with_sqlite_cancellation(&conn, cancel, || {
-                let mut stmt = conn.prepare_cached(&format!(
-                    "SELECT path, name FROM files WHERE {} ORDER BY path COLLATE BINARY ASC",
-                    file_filter_where(FileFilter::OpenableDocuments)
-                ))?;
-                let rows = stmt.query_map([], |row| {
-                    Ok(crate::switcher::SwitcherFile {
-                        path: row.get(0)?,
-                        name: row.get(1)?,
-                    })
-                })?;
-                let mut files = Vec::new();
-                for row in rows {
-                    files.push(row?);
-                    cancel.check()?;
-                }
-                Ok(files)
-            })?
-        };
+        let files = self.read_indexed(cancel, |conn| {
+            let mut stmt = conn.prepare_cached(&format!(
+                "SELECT path, name FROM files WHERE {} ORDER BY path COLLATE BINARY ASC",
+                file_filter_where(FileFilter::OpenableDocuments)
+            ))?;
+            let rows = stmt.query_map([], |row| {
+                Ok(crate::switcher::SwitcherFile {
+                    path: row.get(0)?,
+                    name: row.get(1)?,
+                })
+            })?;
+            let mut files = Vec::new();
+            for row in rows {
+                files.push(row?);
+                cancel.check()?;
+            }
+            Ok(files)
+        })?;
         let stream = files.into_iter().map(|file| -> Result<_, VaultError> {
             cancel.check()?;
             Ok(file)
@@ -9035,7 +9084,10 @@ impl VaultSession {
         if let Some(trigger) = std::env::var_os("SLATE_TEST_SECOND_WRITER_BEFORE_QUARANTINE")
             && path.contains(trigger.to_string_lossy().as_ref())
             && let Some(db_path) = conn.path()
-            && let Ok(other) = crate::db::open_connection(std::path::Path::new(db_path))
+            && let Ok(other) = crate::db::open_connection(
+                std::path::Path::new(db_path),
+                crate::db::Access::ReadWrite,
+            )
         {
             let _ = other.execute(
                 "UPDATE files SET index_epoch = index_epoch + 1 WHERE path = ?1",
@@ -23474,6 +23526,8 @@ mod tests {
     mod structural_identity;
     mod trash_confirmation;
     mod trash_handoff;
+    // Plan 47 CB-45b (#1718): Quick Open's rank on the read connection.
+    mod read_connection;
     #[cfg(windows)]
     #[path = "windows_long_paths.rs"]
     mod windows_long_paths;

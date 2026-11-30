@@ -673,7 +673,7 @@ mod tests {
                     let start = Arc::clone(&start);
                     std::thread::spawn(move || {
                         start.wait();
-                        let conn = crate::db::open_connection(&path)?;
+                        let conn = crate::db::open_connection(&path, crate::db::Access::ReadWrite)?;
                         let readonly = conn.is_readonly(rusqlite::MAIN_DB)?;
                         let wrote = if write {
                             conn.execute("INSERT INTO t VALUES (1)", [])?
@@ -699,7 +699,7 @@ mod tests {
             let path = held.sqlite_path("cache.sqlite").unwrap();
             race(&path, round, false);
             {
-                let conn = crate::db::open_connection(&path).unwrap();
+                let conn = crate::db::open_connection(&path, crate::db::Access::ReadWrite).unwrap();
                 conn.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE t(x);")
                     .unwrap();
             }

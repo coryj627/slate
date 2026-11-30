@@ -678,6 +678,7 @@ jobs:
             'a_vault_on_a_fat32_or_exfat_volume_opens_with_the_identity_its_file_system_answers'
             'a_case_only_rename_on_a_fat32_or_exfat_vault_leaves_the_index_and_the_volume_agreeing'
             'a_vault_on_a_volume_without_a_drive_letter_opens_scans_saves_and_renames'
+            'a_quick_open_rank_on_a_fat32_or_exfat_vault_answers_behind_a_held_scan_where_the_cache_reads_wal'
           )
           $listed = cargo test -p slate-core --profile ci --locked --lib held_root_windows -- --ignored --list
           if ($LASTEXITCODE -ne 0) { throw "listing the session facts failed ($LASTEXITCODE)" }
