@@ -526,7 +526,7 @@ public sealed class ChordTableTests
     {
         // PR-3: w3_spec.md claims the reading chords are "registered in
         // chords.json". They were not, before W5-1.
-        string[] letters = ["H", "K", "L", "U", "T", "E", "C", "M", "D", "G"];
+        string[] letters = ["H", "K", "L", "U", "T", "E", "C", "M", "D", "G", "O"];
         foreach (string letter in letters)
         {
             Assert.NotNull(ChordTable.Find($"windows.reading.next{letter}"));
@@ -541,9 +541,17 @@ public sealed class ChordTableTests
         Assert.Equal("Ctrl+Alt+U", ChordTable.Find("windows.reading.nextU")!.WindowsChord);
         Assert.Equal("Ctrl+Alt+G", ChordTable.Find("windows.reading.nextG")!.WindowsChord);
 
-        // 32, and plan 45 XB-9's math braille and source chords (#1591).
+        // Plan 47 CB-26: the callout pair is Ctrl+Alt+O (the owner's answer of
+        // 2026-11-29); Ctrl+Alt+Q, taken on the owner's machine, is gone.
+        Assert.Equal("Ctrl+Alt+O", ChordTable.Find("windows.reading.nextO")!.WindowsChord);
+        Assert.Equal("Ctrl+Alt+Shift+O", ChordTable.Find("windows.reading.previousO")!.WindowsChord);
+        Assert.Null(ChordTable.Find("windows.reading.nextQ"));
+        Assert.Null(ChordTable.Find("windows.reading.previousQ"));
+
+        // 32, plan 45 XB-9's math braille and source chords (#1591), and plan
+        // 47 CB-26's callout pair (#1775).
         Assert.Equal(
-            34,
+            36,
             ChordTable.Entries.Count(row => row.Scope == ChordScope.Reading));
     }
 
@@ -1623,7 +1631,8 @@ public sealed class ChordTableTests
             chords.Add($"Ctrl+Alt+{shift}{access.Name.Identifier.ValueText}");
         }
 
-        Assert.Equal(20, chords.Count);
+        // Plan 47 CB-26: the callout pair, Ctrl+Alt+O and Ctrl+Alt+Shift+O.
+        Assert.Equal(22, chords.Count);
         return chords;
 
     }

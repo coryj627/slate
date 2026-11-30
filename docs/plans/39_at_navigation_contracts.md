@@ -178,6 +178,33 @@ cells and W5 checklist gain the new composed help and spoken-chord checks.
   or unmatched diagram). Census:
   `ReadingEmbeddedElementCensus` (no embedded element carries HelpText).
 
+- **A-13 (2026-11-29, plan 47 CB-26, #1775; CD17 and the owner's eight
+  answers of 2026-11-28, each adopted as recommended, with the owner's
+  "Replace Q with O" of 2026-11-29, and the lead's rulings on the chunk's
+  calls):** a callout is an element a reader moves to and folds. Ctrl+Alt+O
+  moves to the next callout and Ctrl+Alt+Shift+O to the previous one
+  (`windows.reading.nextO`, `windows.reading.previousO`); a landing speaks
+  core's landing words, title first ("Careful, warning callout,
+  collapsed."), and the ends say "No next callout." and "No previous
+  callout.". Enter or Space with the caret on a foldable callout's title
+  line folds or unfolds it and says "Collapsed." or "Expanded."; Enter just
+  before a title's link opens the link, as before any link. A foldable
+  callout's element is a Group with ExpandCollapse and Invoke, its state read
+  from the tab's store; Expand, Collapse and Invoke fold it and say the same
+  words. The arrow at the end of the title row is a pointer route only: it
+  has no peer, and a click on it folds as Enter does. The reading help (A-8)
+  gains one sentence, built as `NavigationHelp.cs:27` builds it, each chord
+  from its row. Before: "… Next diagram: Control Alt D. Enter speaks either
+  one, Control Shift Enter its source, and Control Enter a formula's
+  braille. Tab moves through links and embedded controls. Enter activates."
+  After: "… Next diagram: Control Alt D. Enter speaks either one, Control
+  Shift Enter its source, and Control Enter a formula's braille. Next
+  callout: Control Alt O. Enter or Space folds one. Tab moves through links
+  and embedded controls. Enter activates." Census:
+  `ReadingEmbeddedElementCensus` (the arrow, and the spacer after a title's
+  hidden words, have no peer, and their line holds core's words for the
+  callout).
+
 ## Review record
 
 Contract/map round 1 reviewed fixed remote `88ec8440` against `541f7ceb`.

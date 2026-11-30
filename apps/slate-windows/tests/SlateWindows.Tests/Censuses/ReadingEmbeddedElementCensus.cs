@@ -38,6 +38,9 @@ public sealed class ReadingEmbeddedElementCensus
     /// embed and one wide enough to fill a line.</summary>
     internal const string Note =
         "# Census\n\nA paragraph with a [[elsewhere]] link.\n\n- [ ] a task to do\n\n> A quote.\n\n"
+        // Plan 47 CB-26: two callouts that fold and two that do not.
+        + "> [!warning]- Careful\n> Warning body.\n\n> [!faq]+ Open one\n> Faq body.\n\n"
+        + "> [!note]\n> Note body.\n\n> [!tip] Tip title\n> Tip body.\n\n"
         + "```rust\nfn f() {}\n```\n\n$$\\nabla^2 f$$\n\n$$\\mathbb{R}$$\n\n"
         + "```mermaid\nflowchart LR\nA --> B\nB --> C\n```\n\n```mermaid\nweirdDiagram\nstuff\n```\n\n"
         + "| a | b |\n| --- | --- |\n| 1 | 2 |\n\n---\n\n<div>html</div>\n\n"
@@ -85,6 +88,14 @@ public sealed class ReadingEmbeddedElementCensus
         /// <summary>An embed card's image: no peer, and its line holds the
         /// card's name (the owner's answer to CB-20's Call 4).</summary>
         EmbedImage,
+
+        /// <summary>Plan 47 CB-26: the spacer after a callout title's hidden
+        /// words: no peer, and its line holds core's words for the callout.</summary>
+        CalloutSpacer,
+
+        /// <summary>Plan 47 CB-26: a foldable callout's arrow: no peer, and
+        /// its line holds core's words for the callout.</summary>
+        CalloutArrow,
     }
 
     private static Row? RowOf(UIElement child, Paragraph? host) => child switch
@@ -97,6 +108,8 @@ public sealed class ReadingEmbeddedElementCensus
         CheckBox => Row.Task,
         Separator => Row.Rule,
         ReadingDiagramImage => Row.EmbedImage,
+        ReadingCalloutSpacer => Row.CalloutSpacer,
+        ReadingCalloutArrow => Row.CalloutArrow,
         _ => null,
     };
 
@@ -207,6 +220,8 @@ public sealed class ReadingEmbeddedElementCensus
         (new("ReadingDocumentBuilder.ContainerOf", "ReadingDiagramElement"), [Row.DiagramRendered, Row.DiagramFailed]),
         (new("ReadingDocumentBuilder.AppendEmbedImage", "ReadingDiagramImage"), [Row.EmbedImage]),
         (new("ReadingDocumentBuilder.InlineParagraph", "CheckBox"), [Row.Task]),
+        (new("ReadingDocumentBuilder.CalloutTitle", "ReadingCalloutSpacer"), [Row.CalloutSpacer]),
+        (new("ReadingDocumentBuilder.CalloutTitle", "ReadingCalloutArrow"), [Row.CalloutArrow]),
     ];
 
     internal sealed record Site(string Member, string Placed);
@@ -394,6 +409,18 @@ public sealed class ReadingEmbeddedElementCensus
                     if (line.Length == 0 || line.Contains(name, StringComparison.Ordinal))
                     {
                         wrong.Add($"{where}: its line reads \"{line}\"");
+                    }
+                    break;
+                case Row.CalloutSpacer:
+                case Row.CalloutArrow:
+                    string role = host is not null && ReadingSemantics.CalloutOf(host) is { } callout ? callout.Words.Role : string.Empty;
+                    if (UIElementAutomationPeer.CreatePeerForElement(child) is not null)
+                    {
+                        wrong.Add($"{where}: it has a peer");
+                    }
+                    if (role.Length == 0 || !line.Contains(role, StringComparison.Ordinal))
+                    {
+                        wrong.Add($"{where}: its line reads \"{line}\", not its callout's words \"{role}\"");
                     }
                     break;
                 default:

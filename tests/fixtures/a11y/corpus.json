@@ -1720,6 +1720,31 @@
     "text": "Source not available."
   },
   {
+    "event": "ReadingNavNoTarget { target: Callout, forward: true }",
+    "priority": "medium",
+    "text": "No next callout."
+  },
+  {
+    "event": "ReadingNavNoTarget { target: Callout, forward: false }",
+    "priority": "medium",
+    "text": "No previous callout."
+  },
+  {
+    "event": "ReadingNavLanded { target: Callout, text: \"Careful, warning callout, collapsed\" }",
+    "priority": "medium",
+    "text": "Careful, warning callout, collapsed."
+  },
+  {
+    "event": "ReadingCalloutToggled { collapsed: true }",
+    "priority": "medium",
+    "text": "Collapsed."
+  },
+  {
+    "event": "ReadingCalloutToggled { collapsed: false }",
+    "priority": "medium",
+    "text": "Expanded."
+  },
+  {
     "event": "GridSorted { column: \"Status\", ascending: true }",
     "priority": "medium",
     "text": "Sorted by Status, ascending"

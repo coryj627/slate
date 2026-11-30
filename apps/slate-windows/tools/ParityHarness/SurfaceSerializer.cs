@@ -1137,6 +1137,8 @@ public static class SurfaceSerializer
         ReadingBlockKind.ListItem l =>
             $"list_item:{l.Depth}:{(l.Ordered ? "ordered" : "unordered")}:{l.Task ?? "-"}",
         ReadingBlockKind.BlockQuote q => $"block_quote:{q.Depth}",
+        // Plan 47 CB-26: the Mac's ParityHarnessTests.blockKindName gives the same name.
+        ReadingBlockKind.Callout c => $"callout:{c.TypeName}:{CalloutFoldName(c.Fold)}:{c.Depth}:{c.Level}:{c.End}",
         ReadingBlockKind.CodeFence c => $"code_fence:{c.Language}",
         ReadingBlockKind.MathBlock => "math_block",
         ReadingBlockKind.Diagram d => $"diagram:{d.Dialect}",
@@ -1144,6 +1146,14 @@ public static class SurfaceSerializer
         ReadingBlockKind.ThematicBreak => "thematic_break",
         ReadingBlockKind.Html => "html",
         _ => throw new InvalidOperationException($"unmapped ReadingBlockKind {kind}"),
+    };
+
+    private static string CalloutFoldName(CalloutFold fold) => fold switch
+    {
+        CalloutFold.None => "none",
+        CalloutFold.Expanded => "expanded",
+        CalloutFold.Collapsed => "collapsed",
+        _ => throw new InvalidOperationException($"unmapped CalloutFold {fold}"),
     };
 
     private static string Slash(string path) => path.Replace('\\', '/');
