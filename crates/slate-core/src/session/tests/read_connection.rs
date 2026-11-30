@@ -731,11 +731,14 @@ fn a_held_open_sends_a_second_rank_to_the_session_connection() {
 
 /// CB-45b fact 9: a rank waiting for the seat returns `Cancelled` within
 /// 200 ms of its token (the session's connection is held too, so the
-/// seat's bound cannot answer for it).
+/// seat's bound cannot answer for it). The served-by log stays empty: the
+/// rank was cancelled in the seat's wait, before either connection served
+/// it (a rank sent to the session's connection logs that first).
 #[test]
 fn a_rank_waiting_for_the_seat_is_cancelled_within_its_bound() {
     let (_tmp, session) = scanned_vault(5);
     rank(&session).unwrap();
+    session.take_read_log_for_tests();
     let cancel = CancelToken::new();
     let (answer_tx, answer_rx) = mpsc::channel();
     let answered = std::thread::scope(|scope| {
@@ -757,6 +760,11 @@ fn a_rank_waiting_for_the_seat_is_cancelled_within_its_bound() {
         matches!(answered, Ok(Err(VaultError::Cancelled))),
         "{:?}",
         answered.map(|answer| answer.map(|page| page.total))
+    );
+    let log = session.take_read_log_for_tests();
+    assert!(
+        log.is_empty(),
+        "the rank waited on the seat and was served by neither connection: {log:?}"
     );
 }
 

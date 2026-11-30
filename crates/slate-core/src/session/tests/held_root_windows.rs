@@ -1195,15 +1195,16 @@ fn a_vault_on_a_fat32_or_exfat_volume_opens_with_the_identity_its_file_system_an
 /// connection, never tries to open one again, and the rank answers once
 /// the scan is released. Its name holds no `weak_volume`, so the job's
 /// provider step, which counts those, is unmoved; the job's session step
-/// runs it by name.
+/// runs it by name. Each volume runs to its end and prints its outcome
+/// before the fact fails, so a red run shows both volumes (on the
+/// throwaway draft #2112, FAT32's panic kept exFAT's case from running).
 #[test]
 #[ignore = "needs SLATE_WEAK_VOLUME_FAT32 or SLATE_WEAK_VOLUME_EXFAT (WB-27's volume procedure)"]
 #[allow(clippy::disallowed_macros)]
 fn a_quick_open_rank_on_a_fat32_or_exfat_vault_answers_behind_a_held_scan_where_the_cache_reads_wal()
  {
-    use super::read_connection::{ANSWER_DEADLINE, rank_while_a_rescan_is_parked};
-    use crate::vault::fs_root::sys::identity_reads_for_tests;
     let mut ran = Vec::new();
+    let mut failures = Vec::new();
     for (variable, file_system) in [
         ("SLATE_WEAK_VOLUME_FAT32", "FAT32"),
         ("SLATE_WEAK_VOLUME_EXFAT", "exFAT"),
@@ -1211,93 +1212,124 @@ fn a_quick_open_rank_on_a_fat32_or_exfat_vault_answers_behind_a_held_scan_where_
         let Some(scratch) = std::env::var_os(variable) else {
             continue;
         };
-        let vault = tempfile::tempdir_in(std::path::PathBuf::from(scratch)).unwrap();
-        let (_, name, _) = identity_reads_for_tests(vault.path()).unwrap();
-        assert_eq!(
-            name.as_deref().ok(),
-            Some(file_system),
-            "{variable}: the vault is on a volume that names itself {file_system}"
-        );
-        for index in 0..20 {
-            std::fs::write(
-                vault.path().join(format!("note{index:02}.md")),
-                format!("# Note {index}\n"),
-            )
-            .unwrap();
-        }
-        let session = session_at(vault.path()).unwrap();
-        scanned(&session);
-        for index in 0..5 {
-            std::fs::write(
-                vault.path().join(format!("outside{index}.md")),
-                "# Outside\n",
-            )
-            .unwrap();
-        }
-        let mode: String = session
-            .conn
-            .lock()
-            .unwrap()
-            .pragma_query_value(None, "journal_mode", |row| row.get(0))
-            .unwrap();
-        session.take_read_log_for_tests();
-
-        let ranked = rank_while_a_rescan_is_parked(&session, "file", "", ANSWER_DEADLINE);
-
-        let log = session.take_read_log_for_tests();
-        println!(
-            "{variable} ({file_system}): the session's connection reads journal mode {mode}; \
-             the rank answered while the scan was held: {}; {log:?}",
-            ranked.answered_while_parked
-        );
-        let page = ranked.answer.expect("the rank");
-        if mode.eq_ignore_ascii_case("wal") {
-            assert!(
-                ranked.answered_while_parked,
-                "{variable}: in WAL the rank answers within {ANSWER_DEADLINE:?} while the scan holds the writer"
-            );
-            assert_eq!(page.total, 20, "{variable}: the index before the scan");
-            assert_eq!(
-                log,
-                [
-                    ReadEvent::Opened { generation: 1 },
-                    ReadEvent::ServedByReader { generation: 1 },
-                ],
-                "{variable}: served by the read connection"
-            );
-        } else {
-            assert!(
-                !ranked.answered_while_parked,
-                "{variable}: out of WAL the rank waits for the scan"
-            );
-            assert_eq!(page.total, 25, "{variable}: the scan's result");
-            assert_eq!(
-                log,
-                [
-                    ReadEvent::NoReadConnection,
-                    ReadEvent::ServedByMain(crate::session::read_seat::Fallback::NoReadConnection),
-                ],
-                "{variable}: no read connection"
-            );
-            session
-                .switcher_rank_top_indexed("", &[], 50, &CancelToken::new())
-                .unwrap();
-            assert_eq!(
-                session.take_read_log_for_tests(),
-                [ReadEvent::ServedByMain(
-                    crate::session::read_seat::Fallback::NoReadConnection
-                )],
-                "{variable}: no open is tried again"
-            );
-        }
-        assert_eq!(ranked.report.files_seen, 25);
-        drop(session);
         ran.push(variable);
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            a_quick_open_rank_on_one_weak_volume(variable, file_system, scratch)
+        }));
+        match outcome {
+            Ok(()) => println!("{variable} ({file_system}): passed"),
+            Err(payload) => {
+                let message = payload
+                    .downcast_ref::<String>()
+                    .cloned()
+                    .or_else(|| payload.downcast_ref::<&str>().map(|text| text.to_string()))
+                    .unwrap_or_else(|| "a panic without a message".to_owned());
+                println!("{variable} ({file_system}): FAILED: {message}");
+                failures.push(format!("{variable} ({file_system}): {message}"));
+            }
+        }
     }
     assert!(
         !ran.is_empty(),
         "neither SLATE_WEAK_VOLUME_FAT32 nor SLATE_WEAK_VOLUME_EXFAT is set: a named run never passes without a volume"
     );
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Fact 12 on one volume: `variable` names a scratch folder on a volume
+/// that names itself `file_system`.
+#[allow(clippy::disallowed_macros)]
+fn a_quick_open_rank_on_one_weak_volume(
+    variable: &str,
+    file_system: &str,
+    scratch: std::ffi::OsString,
+) {
+    use super::read_connection::{ANSWER_DEADLINE, rank_while_a_rescan_is_parked};
+    use crate::vault::fs_root::sys::identity_reads_for_tests;
+    let vault = tempfile::tempdir_in(std::path::PathBuf::from(scratch)).unwrap();
+    let (_, name, _) = identity_reads_for_tests(vault.path()).unwrap();
+    assert_eq!(
+        name.as_deref().ok(),
+        Some(file_system),
+        "{variable}: the vault is on a volume that names itself {file_system}"
+    );
+    for index in 0..20 {
+        std::fs::write(
+            vault.path().join(format!("note{index:02}.md")),
+            format!("# Note {index}\n"),
+        )
+        .unwrap();
+    }
+    let session = session_at(vault.path()).unwrap();
+    scanned(&session);
+    for index in 0..5 {
+        std::fs::write(
+            vault.path().join(format!("outside{index}.md")),
+            "# Outside\n",
+        )
+        .unwrap();
+    }
+    let mode: String = session
+        .conn
+        .lock()
+        .unwrap()
+        .pragma_query_value(None, "journal_mode", |row| row.get(0))
+        .unwrap();
+    session.take_read_log_for_tests();
+
+    let ranked = rank_while_a_rescan_is_parked(&session, "file", "", ANSWER_DEADLINE);
+
+    let log = session.take_read_log_for_tests();
+    println!(
+        "{variable} ({file_system}): the session's connection reads journal mode {mode}; \
+             the rank answered while the scan was held: {}; {log:?}",
+        ranked.answered_while_parked
+    );
+    let page = ranked.answer.expect("the rank");
+    if mode.eq_ignore_ascii_case("wal") {
+        assert!(
+            ranked.answered_while_parked,
+            "{variable}: in WAL the rank answers within {ANSWER_DEADLINE:?} while the scan holds the writer"
+        );
+        assert_eq!(page.total, 20, "{variable}: the index before the scan");
+        assert_eq!(
+            log,
+            [
+                ReadEvent::Opened { generation: 1 },
+                ReadEvent::ServedByReader { generation: 1 },
+            ],
+            "{variable}: served by the read connection"
+        );
+    } else {
+        assert!(
+            !ranked.answered_while_parked,
+            "{variable}: out of WAL the rank waits for the scan"
+        );
+        assert_eq!(page.total, 25, "{variable}: the scan's result");
+        assert_eq!(
+            log,
+            [
+                ReadEvent::NoReadConnection,
+                ReadEvent::ServedByMain(crate::session::read_seat::Fallback::NoReadConnection),
+            ],
+            "{variable}: no read connection"
+        );
+        session
+            .switcher_rank_top_indexed("", &[], 50, &CancelToken::new())
+            .unwrap();
+        assert_eq!(
+            session.take_read_log_for_tests(),
+            [ReadEvent::ServedByMain(
+                crate::session::read_seat::Fallback::NoReadConnection
+            )],
+            "{variable}: no open is tried again"
+        );
+    }
+    assert_eq!(
+        ranked.report.files_seen, 25,
+        "{variable}: the scan saw every note"
+    );
+    drop(session);
 }
 
 /// The owner's sentence for a case-only rename the volume did not apply
