@@ -1556,6 +1556,167 @@ function Expand-UnattendTemplate {
     return $text
 }
 
+# #1903 and #1614: what build-golden.ps1 reads from the sealed disk, and its
+# checks, apart from the disk so Golden.Tests.ps1 runs them: the gather on a
+# seeded registry and folder (Windows), the checks on data (anywhere). Host
+# only; every result is a hashtable (Set-StrictMode, above).
+
+function Get-GoldenWerKeys {
+    # The WER LocalDumps keys of a SOFTWARE hive (the sealed disk's, loaded
+    # under a temporary name) for each executable, and DontShowUI, each value
+    # with its registry kind (<Name>Kind): WER reads the numbers as DWORDs and
+    # the folder as an expandable string. A missing key is $null, a missing
+    # value $null with a $null kind.
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$SoftwareRoot, [Parameter(Mandatory)][string[]]$Executables)
+    $ErrorActionPreference = 'Stop'
+    $wer = Join-Path $SoftwareRoot 'Microsoft\Windows\Windows Error Reporting'
+    $settings = Get-GoldenRegistryValues -Path $wer -Names 'DontShowUI'
+    $dontShowUi = $null
+    $dontShowUiKind = $null
+    if ($settings) { $dontShowUi = $settings['DontShowUI']; $dontShowUiKind = $settings['DontShowUIKind'] }
+    $dumps = @{}
+    foreach ($exe in $Executables) {
+        $dumps[$exe] = Get-GoldenRegistryValues -Path (Join-Path $wer "LocalDumps\$exe") -Names 'DumpFolder', 'DumpType', 'DumpCount'
+    }
+    return @{ DontShowUI = $dontShowUi; DontShowUIKind = $dontShowUiKind; Dumps = $dumps }
+}
+
+function Get-GoldenRegistryValues([string]$Path, [string[]]$Names) {
+    # A key's named values and their kinds, as <Name> and <Name>Kind, or $null
+    # for a missing key. The key is closed before this returns: an open handle
+    # would keep a loaded hive from unloading.
+    $ErrorActionPreference = 'Stop'
+    $key = Get-Item -LiteralPath $Path -ErrorAction SilentlyContinue
+    if (-not $key) { return $null }
+    try {
+        $present = @($key.GetValueNames())
+        $values = @{}
+        foreach ($name in $Names) {
+            $values[$name] = $null
+            $values["${name}Kind"] = $null
+            if ($present -contains $name) {
+                $values[$name] = $key.GetValue($name)
+                $values["${name}Kind"] = [string]$key.GetValueKind($name)
+            }
+        }
+        return $values
+    } finally {
+        $key.Dispose()
+    }
+}
+
+function Get-GoldenRunnerSid {
+    # runner's SID, from the profile list of a SOFTWARE hive: the one profile
+    # whose path ends in \runner. The account is the image's, so the host
+    # cannot translate its name.
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$SoftwareRoot)
+    $ErrorActionPreference = 'Stop'
+    $list = Join-Path $SoftwareRoot 'Microsoft\Windows NT\CurrentVersion\ProfileList'
+    $found = @()
+    foreach ($key in @(Get-ChildItem -LiteralPath $list -ErrorAction Stop)) {
+        try {
+            $path = $key.GetValue('ProfileImagePath')
+            if ($path -and ([string]$path) -match '\\runner$') { $found += $key.PSChildName }
+        } finally {
+            # An open key would keep the hive from unloading.
+            $key.Dispose()
+        }
+    }
+    if ($found.Count -ne 1) { throw "the image's profile list has $($found.Count) profiles whose path ends in \runner ($($found -join ', ')), not one: runner's SID cannot be read" }
+    return $found[0]
+}
+
+function Get-GoldenFolderAccess {
+    # A folder's access as SIDs, never as the host's names for them: whether
+    # its rules are protected from inheritance, each rule's rights and flags,
+    # and its children, hidden and system ones included.
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Path)
+    $ErrorActionPreference = 'Stop'
+    if (-not (Test-Path -LiteralPath $Path -PathType Container)) { return @{ Exists = $false; Protected = $false; Aces = @(); Children = @() } }
+    $acl = Get-Acl -LiteralPath $Path
+    $aces = @()
+    foreach ($rule in $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])) {
+        $aces += , @{
+            Sid              = $rule.IdentityReference.Value
+            Allow            = ($rule.AccessControlType -eq [System.Security.AccessControl.AccessControlType]::Allow)
+            Rights           = [long]$rule.FileSystemRights
+            ContainerInherit = (($rule.InheritanceFlags -band [System.Security.AccessControl.InheritanceFlags]::ContainerInherit) -ne 0)
+            ObjectInherit    = (($rule.InheritanceFlags -band [System.Security.AccessControl.InheritanceFlags]::ObjectInherit) -ne 0)
+            InheritOnly      = (($rule.PropagationFlags -band [System.Security.AccessControl.PropagationFlags]::InheritOnly) -ne 0)
+        }
+    }
+    $children = @(Get-ChildItem -LiteralPath $Path -Force | ForEach-Object { $_.Name })
+    return @{ Exists = $true; Protected = $acl.AreAccessRulesProtected; Aces = $aces; Children = $children }
+}
+
+function Get-GoldenDotnetState {
+    # The SDKs and the two shared runtimes under a volume's dotnet folder.
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$VolumeRoot)
+    $ErrorActionPreference = 'Stop'
+    $state = @{}
+    $folders = @{ Sdks = 'dotnet\sdk'; NetCore = 'dotnet\shared\Microsoft.NETCore.App'; WindowsDesktop = 'dotnet\shared\Microsoft.WindowsDesktop.App' }
+    foreach ($name in $folders.Keys) {
+        $state[$name] = @(Get-ChildItem -LiteralPath (Join-Path $VolumeRoot $folders[$name]) -Directory -Force -ErrorAction SilentlyContinue | ForEach-Object { $_.Name } | Sort-Object)
+    }
+    return $state
+}
+
+function Assert-GoldenWerDumps {
+    # Throws unless the image arms WER for each executable as provisioning
+    # does, shows no WER window, and the folder is empty, protected, writable
+    # by runner and by nobody else but Administrators and SYSTEM.
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string[]]$Executables,
+        [Parameter(Mandatory)][string]$Folder,
+        [Parameter(Mandatory)][hashtable]$State,
+        [Parameter(Mandatory)][string]$RunnerSid,
+        [Parameter(Mandatory)][hashtable]$Access
+    )
+    if ($State['DontShowUI'] -ne 1) { throw "Windows Error Reporting\DontShowUI is $($State['DontShowUI']), not 1: a WER window would take the shell gate's keystrokes on a job VM's desktop" }
+    if ($State['DontShowUIKind'] -ne 'DWord') { throw "Windows Error Reporting\DontShowUI is a $($State['DontShowUIKind']), not a DWORD, which WER does not read" }
+    foreach ($exe in $Executables) {
+        $key = $State['Dumps'][$exe]
+        if ($null -eq $key) { throw "Windows Error Reporting\LocalDumps\$exe is missing: a test process that fails fast leaves no dump (#1903)" }
+        if ([string]$key['DumpFolder'] -ne $Folder) { throw "LocalDumps\$exe has DumpFolder '$($key['DumpFolder'])', not $Folder" }
+        if ($key['DumpFolderKind'] -ne 'ExpandString') { throw "LocalDumps\$exe has DumpFolder as a $($key['DumpFolderKind']), not the expandable string WER reads" }
+        if ($key['DumpType'] -ne 2) { throw "LocalDumps\$exe has DumpType '$($key['DumpType'])', not 2 (a full dump)" }
+        if ($key['DumpTypeKind'] -ne 'DWord') { throw "LocalDumps\$exe has DumpType as a $($key['DumpTypeKind']), not the DWORD WER reads" }
+        if ($key['DumpCount'] -ne 4) { throw "LocalDumps\$exe has DumpCount '$($key['DumpCount'])', not 4" }
+        if ($key['DumpCountKind'] -ne 'DWord') { throw "LocalDumps\$exe has DumpCount as a $($key['DumpCountKind']), not the DWORD WER reads" }
+    }
+    if (-not $Access['Exists']) { throw "$Folder does not exist in the image: WER has nowhere to write a dump" }
+    if (-not $Access['Protected']) { throw "$Folder inherits its parent's rules: provisioning's icacls /inheritance:r did not hold" }
+    $deny = @($Access['Aces'] | Where-Object { -not $_['Allow'] })
+    if ($deny.Count -ne 0) { throw "$Folder has a deny entry ($(@($deny | ForEach-Object { $_['Sid'] }) -join ', ')), which can refuse runner's write" }
+    # icacls's M; inherit-only would give runner nothing on the folder itself.
+    $modify = 0x301BF
+    $runner = @($Access['Aces'] | Where-Object { $_['Sid'] -eq $RunnerSid -and (($_['Rights'] -band $modify) -eq $modify) -and $_['ContainerInherit'] -and $_['ObjectInherit'] -and -not $_['InheritOnly'] })
+    if ($runner.Count -eq 0) { throw "$Folder gives runner ($RunnerSid) no Modify entry that applies to the folder and what it holds: WER cannot write runner's dump there" }
+    # Write data, append, write extended attributes, delete child, write
+    # attributes, delete, write DAC, write owner, generic all, generic write.
+    $write = 0x500D0156
+    $writers = @($Access['Aces'] | Where-Object { ($_['Rights'] -band $write) -ne 0 -and @('S-1-5-32-544', 'S-1-5-18', $RunnerSid) -notcontains $_['Sid'] })
+    if ($writers.Count -ne 0) { throw "$Folder lets $(@($writers | ForEach-Object { $_['Sid'] }) -join ', ') write, beyond Administrators, SYSTEM and runner" }
+    $children = @($Access['Children'])
+    if ($children.Count -ne 0) { throw "$Folder holds $($children -join ', ') in the image: every job would collect it as its own" }
+}
+
+function Assert-GoldenDotnetSdk {
+    # Throws unless the image holds exactly the pinned SDK (#1614): without it
+    # every home job downloads the pin, and an SDK beside it is an install no
+    # pin names, inside its cooldown if it is newer. (rollForward: patch still
+    # picks the pin beside a newer one.)
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][AllowEmptyCollection()][string[]]$Sdks, [Parameter(Mandatory)][string]$Pin)
+    $held = @($Sdks)
+    if ($held.Count -ne 1 -or $held[0] -ne $Pin) { throw "C:\dotnet\sdk holds $(if ($held.Count) { $held -join ', ' } else { 'no SDK' }), not exactly the pinned $Pin" }
+}
+
 function Add-SidToUserRight {
     # secedit INF surgery: make sure "*<sid>" is listed under <right> in
     # [Privilege Rights]. Pure so it can be tested; Set-LocalUserRights
@@ -1635,4 +1796,5 @@ Export-ModuleMember -Function Get-LaneFromLabels, New-RunnerName, Split-KvpChunk
     Get-FreeSlots, Remove-ActiveVm, Test-SiblingRunning, Complete-ActiveVm, Update-ActiveVm, Invoke-Admission, Invoke-OrchestratorTick, Invoke-StartupSweep, Select-SlateKvpItems,
     Get-PublishedState, Publish-HomeState, Get-RunRepository, Get-RunRefusal, Test-TrustedRun, Get-OrchestratorLogDate, Get-OrchestratorLogName, Get-ExpiredLogNames, Invoke-LogPrune, Register-GoldenAcceptance, Test-GoldenPrevRemovable,
     Get-CiHostPaths, Read-JournalSnapshot, Remove-SealedFile,
-    New-RandomPassword, Expand-UnattendTemplate, Add-SidToUserRight, Set-LocalUserRights
+    New-RandomPassword, Expand-UnattendTemplate, Add-SidToUserRight, Set-LocalUserRights,
+    Get-GoldenWerKeys, Get-GoldenRunnerSid, Get-GoldenFolderAccess, Get-GoldenDotnetState, Assert-GoldenWerDumps, Assert-GoldenDotnetSdk

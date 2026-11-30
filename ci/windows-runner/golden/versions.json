@@ -3,7 +3,7 @@
   "runnerSha256": "a1f17aa987fc8158bc7521d284912267a0d01b7c2c4684b33c86783b5e8221cc",
   "rustToolchain": "1.99.1",
   "bindgenTag": "v0.12.0+v0.32.0",
-  "dotnetChannel": "10.0",
+  "dotnetVersion": "10.0.402",
   "pythonVersion": "3.13.16",
   "pythonToolcacheUrl": "https://github.com/actions/python-versions/releases/download/3.13.16-36805956071/python-3.13.16-win32-x64.zip",
   "pythonToolcacheSha256": "80566a71bdc2f5e446daceb1c832e0f52d56cee8ff0e40de1d54131d5c68c487",
