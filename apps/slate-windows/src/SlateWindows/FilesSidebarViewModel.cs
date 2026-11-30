@@ -892,22 +892,33 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
         FilterResults.Contains(row) || DualPaneFiles.Contains(row);
 
     /// <summary>Plan 47 CB-40 (#1669, D7): when the reader hides a list (the
-    /// filter cleared, the dual pane turned off), or a filter run drops the
-    /// selected result, and the selection is a row no list shows any more,
-    /// the tree takes it, silently, on both halves: its row of the same path
-    /// when it shows one (the owner's C, 2026-11-29: "The row you picked"),
-    /// else its own selected row when it shows that, so the tree and the File
-    /// actions agree; else nothing is selected, so a hand-off never makes a
-    /// hidden selection. No note opens and nothing is said. No keys move
-    /// while the tree does not hold them, which is so on every route that
-    /// runs this: the field, the Clear filter button, the palette and the
-    /// files toolbar's menu hold the keys, and the tree is hidden while the
-    /// filter is on; with the keys in the tree, WPF would take them to the
-    /// row the hand-off selects. It never runs in a tree publication (which
-    /// keeps a list's selection, D2) and never in a Reveal's own filter
-    /// clear, whose seat selects, opens and says the row itself (CB-39's
-    /// S1e).</summary>
-    private void HandAnUnshownSelectionToTheTree()
+    /// filter cleared, the dual pane turned off) and the selection is a row no
+    /// list shows any more, the tree takes it, silently, on both halves: its
+    /// row of the same path when it shows one (the owner's C, 2026-11-29: "The
+    /// row you picked"), else its own selected row when it shows that, so the
+    /// tree and the File actions agree. When a filter run publishes without
+    /// the selected result (<paramref name="pickedRowOnly"/>; the lead's
+    /// ruling on the delta red team's Minor 1), the tree is hidden under the
+    /// filter, so only the picked note's own shown row takes it, and the File
+    /// actions keep acting on the note the reader picked and heard. Else
+    /// nothing is selected, on either half: a hand-off never makes a hidden
+    /// selection, and a hidden row left selected would come back selected,
+    /// open and say itself when its group opened (the delta red team's Minor
+    /// 3). No note opens and nothing is said. No keys move while the tree
+    /// does not hold them, which is so on every route that runs this: the
+    /// field, the Clear filter button, the palette and the files toolbar's
+    /// menu hold the keys, and the tree is hidden while the filter is on;
+    /// with the keys in the tree, WPF would take them to the row the hand-off
+    /// selects. It never runs in a tree publication (which keeps a list's
+    /// selection, D2): the filter run that drops a result is posted after the
+    /// publication that started it. Only a sidebar built with no
+    /// synchronization context, as some view-model tests build it, applies
+    /// an automatic run inline inside that publication. It never runs in a
+    /// Reveal's own filter clear either, whose seat selects, opens and says
+    /// the row itself (CB-39's S1e).</summary>
+    /// <param name="pickedRowOnly">A filter run's route: take only the picked
+    /// note's own shown row, never the tree's own row.</param>
+    private void HandAnUnshownSelectionToTheTree(bool pickedRowOnly)
     {
         if (SelectedNode is not { } selected
             || (IsDualPaneEnabled && DualPaneFiles.Contains(selected))
@@ -917,11 +928,18 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
             return;
         }
 
-        if ((ShownTreeRowAt(selected.Path) ?? FirstShownTreeRow(row => row.IsSelected)) is { } seat)
+        if ((ShownTreeRowAt(selected.Path) ?? (pickedRowOnly ? null : FirstShownTreeRow(row => row.IsSelected))) is { } seat)
         {
             SelectSilently(seat);
+            return;
         }
-        else if (SetField(ref _selectedNode, null, nameof(SelectedNode)))
+
+        foreach (FileTreeNodeViewModel row in Flatten(RootNodes).Where(row => row.IsSelected).ToList())
+        {
+            row.IsSelected = false;
+        }
+
+        if (SetField(ref _selectedNode, null, nameof(SelectedNode)))
         {
             RaiseCommandStates();
         }
@@ -1142,7 +1160,7 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
             {
                 // Plan 47 CB-40 (#1669, D7): the dual pane's row no list
                 // shows any more goes back to the tree.
-                HandAnUnshownSelectionToTheTree();
+                HandAnUnshownSelectionToTheTree(pickedRowOnly: false);
             }
         }
     }

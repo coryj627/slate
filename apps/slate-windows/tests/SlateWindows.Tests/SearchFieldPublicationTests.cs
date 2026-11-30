@@ -408,12 +408,14 @@ public sealed class SearchFieldPublicationTests
     /// <summary>Plan 47 CB-40 (#1669, D7; the merge judge's Minor 1): the clear with a
     /// result picked. Escape runs the Clear filter command, as the button and the palette
     /// do, and the command hands the picked result to the tree: the tree's row of the same
-    /// note takes the selection, on both halves, and the File actions name it. That
-    /// hand-off lands before the clear's publication lays the swap out, as the emptied
-    /// field's does: the selection is the tree's row when the publication is raised, and
-    /// nothing is pending as the operation ends.</summary>
+    /// note takes the selection, on both halves. That hand-off lands before the clear's
+    /// publication lays the swap out, as the emptied field's does. The proof is the
+    /// selection read when the publication is raised: it is already the tree's row. The
+    /// pending-layout read at the operation's end is a guard: here the seat's path is the
+    /// pick's, so the hand-off writes no name field, and it saw nothing pending on the old
+    /// order either.</summary>
     [Fact]
-    public void FilesFilterClearThatHandsAPickedResultToTheTreeLeavesNothingPending() => Sta(() =>
+    public void FilesFilterClearHandsAPickedResultToTheTreeBeforeItsPublication() => Sta(() =>
     {
         using var host = new ShownShell(Topics(60));
         WindowActivation.Activate(host.Shell);

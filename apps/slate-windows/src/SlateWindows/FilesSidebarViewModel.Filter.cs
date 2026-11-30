@@ -100,7 +100,7 @@ internal sealed partial class FilesSidebarViewModel
                     // the field emptied or left with only spaces, hands a
                     // result no list shows any more to the tree, as the
                     // command does (the diff red team's Minor 2).
-                    HandAnUnshownSelectionToTheTree();
+                    HandAnUnshownSelectionToTheTree(pickedRowOnly: false);
                 }
 
                 // CB-35: the swap, the clear and the status line, at the true end of the setter.
@@ -185,7 +185,7 @@ internal sealed partial class FilesSidebarViewModel
         ShowAndSpeakFilterCleared();
         if (handOff)
         {
-            HandAnUnshownSelectionToTheTree();
+            HandAnUnshownSelectionToTheTree(pickedRowOnly: false);
         }
 
         // CB-35: the field's Escape and Clear swap back to the tree as typing does.
@@ -543,10 +543,14 @@ internal sealed partial class FilesSidebarViewModel
     /// the filter, or a keystroke that leaves the reader's result a result,
     /// keeps the list's selection and the keys on it; every run rebuilt every
     /// row before, and the list's keeper landed the keys again. A run that
-    /// drops the selected result hands the selection to the tree, silently,
-    /// by the owner's C, before the run's publication raises
-    /// <see cref="FilterRowsPublished"/>.</summary>
-    private void PublishFilterResults(IReadOnlyList<FileSummary> files)
+    /// publishes without the selected result hands it to the picked note's
+    /// own tree row, or lets it go, silently, before the run's publication
+    /// raises <see cref="FilterRowsPublished"/>
+    /// (<see cref="HandAnUnshownSelectionToTheTree"/>).</summary>
+    /// <param name="files">The run's results, in core's order.</param>
+    /// <param name="decidesMatching">False for a failed run, whose empty list
+    /// says nothing about what matches (the delta red team's Minor 2).</param>
+    private void PublishFilterResults(IReadOnlyList<FileSummary> files, bool decidesMatching)
     {
         var current = new Dictionary<string, FileTreeNodeViewModel>(StringComparer.Ordinal);
         foreach (FileTreeNodeViewModel row in FilterResults)
@@ -579,12 +583,19 @@ internal sealed partial class FilesSidebarViewModel
             }
         }
 
-        // The merge judge's Minor 2: a run that drops the selected result
-        // (its file still there, it no longer matches) leaves the selection
-        // on a row no list shows, so the owner's C hands it to the tree as a
-        // clear does. A result whose file is gone was let go by the tree's
-        // publication before this run (D2).
-        bool dropsTheSelection = SelectedNode is { } picked
+        // The merge judge's Minor 2: a run that publishes without the
+        // selected result leaves the selection on a row no list shows, so it
+        // goes to the picked note's own tree row, or lets go (the lead's
+        // ruling on the delta red team's Minor 1). The usual cause is a
+        // result that no longer matches, its file still there. The same holds
+        // for a result pushed past the run's 500-row page while it still
+        // matches, and for a gone file the tree's publication has not let go
+        // of yet (its lookup failed, CB40-5, or a typed run published first),
+        // where the tree's next publication lets go of the row. When the run
+        // empties the list, the keys that were on the result land on its empty
+        // notice. A failed run decides nothing and hands nothing off.
+        bool dropsTheSelection = decidesMatching
+            && SelectedNode is { } picked
             && FilterResults.Contains(picked)
             && !kept.Contains(picked);
         for (int index = FilterResults.Count - 1; index >= 0; index--)
@@ -635,7 +646,7 @@ internal sealed partial class FilesSidebarViewModel
 
         if (dropsTheSelection)
         {
-            HandAnUnshownSelectionToTheTree();
+            HandAnUnshownSelectionToTheTree(pickedRowOnly: true);
         }
     }
 
@@ -677,7 +688,7 @@ internal sealed partial class FilesSidebarViewModel
 
     private void ApplyFilterOutcome(string query, string? scopeTag, FilterOutcome outcome, bool automatic)
     {
-        PublishFilterResults(outcome.Files);
+        PublishFilterResults(outcome.Files, decidesMatching: outcome.Error is null);
 
         if (outcome.Error is not null)
         {
