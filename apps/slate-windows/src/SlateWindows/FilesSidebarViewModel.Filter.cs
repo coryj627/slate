@@ -92,6 +92,9 @@ internal sealed partial class FilesSidebarViewModel
                     // The field emptied by typing is the same clear as the
                     // command: seen and heard once (codex PR 2 round 2).
                     ShowAndSpeakFilterCleared();
+                    // Plan 47 CB-40 (#1669, D7): and it hands a result no list
+                    // shows any more to the tree, as the command does.
+                    HandAnUnshownSelectionToTheTree();
                 }
 
                 // CB-35: the swap, the clear and the status line, at the true end of the setter.

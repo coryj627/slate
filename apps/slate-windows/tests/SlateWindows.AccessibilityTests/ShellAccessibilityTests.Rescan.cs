@@ -586,6 +586,76 @@ public sealed partial class ShellAccessibilityTests
             surface: "rescan-watcher-date-group",
             firstRow: "Today");
 
+    /// <summary>
+    /// Plan 47 CB-40 (#1669): the shared journey with the dual pane on (Sort
+    /// and group's toggle, which lists the root's files with a file
+    /// selected), the dual pane's note.md selected, and the keys back on the
+    /// tree's own selected row, beta.md; then a watcher run for a note
+    /// created outside Slate. Every held row is the element the tree shows,
+    /// beta.md keeps the keys with no focus change, no tab changes, and the
+    /// dual pane's note.md is still selected. Until CB-40 the run replaced
+    /// the tree while a list's row held the selection, and moved that
+    /// selection, and the keys, onto the tree's note.md.
+    /// </summary>
+    [Fact]
+    public void ExternalFiles_AWatcherRunKeepsTheTreesRowsWhileADualPaneRowIsSelected() =>
+        AssertAWatcherRunKeepsTheReadersRow(
+            journey: "watched-dual-pane",
+            seed: vault =>
+            {
+                File.WriteAllText(Path.Combine(vault, "alpha.md"), "# Alpha\n");
+                File.WriteAllText(Path.Combine(vault, "beta.md"), "# Beta\n");
+                File.WriteAllText(Path.Combine(vault, "note.md"), "# Note\n");
+            },
+            openFolders: [],
+            reader: "beta.md",
+            held: [("alpha.md", "alpha.md"), ("note.md", "note.md")],
+            change: vault => File.WriteAllText(Path.Combine(vault, "0-top.md"), "# Top\n"),
+            arrival: "0-top.md",
+            surface: "rescan-watcher-dual-pane",
+            readerSetUp: (window, automation, tree) =>
+            {
+                ToggleSortAndGroupRow(window, automation, "SidebarDualPaneToggle");
+                AutomationElement dualPane = WaitForElement(window, "SidebarDualPane", TimeSpan.FromSeconds(10));
+                DualPaneRow(dualPane, automation, "note.md").Patterns.SelectionItem.Pattern.Select();
+                _ = WaitForEditor(window, automation, "note.md editor", TimeSpan.FromSeconds(10));
+                // The toggle's menu took the keys; they go back to the reader's row.
+                WaitForTreeItemStartingWith(tree, automation, "beta.md").Focus();
+                AssertFocusStaysOnRow(automation, tree, "beta.md", "The beta.md row did not take the keys back after the dual pane's pick.");
+            },
+            afterRun: (window, automation) =>
+            {
+                AutomationElement dualPane = WaitForElement(window, "SidebarDualPane", TimeSpan.FromSeconds(10));
+                Assert.True(
+                    DualPaneRow(dualPane, automation, "note.md").Patterns.SelectionItem.Pattern.IsSelected.Value,
+                    "the watcher run took the dual pane's note.md out of its selection.");
+            });
+
+    /// <summary>Plan 47 CB-40: the dual pane's row named
+    /// <paramref name="prefix"/>.</summary>
+    private static AutomationElement DualPaneRow(AutomationElement dualPane, UIA3Automation automation, string prefix)
+    {
+        AutomationElement? row = null;
+        Assert.True(
+            SpinWait.SpinUntil(
+                () =>
+                {
+                    try
+                    {
+                        row = dualPane.FindAllChildren(automation.ConditionFactory.ByControlType(ControlType.ListItem))
+                            .FirstOrDefault(item => (item.Properties.Name.ValueOrDefault ?? string.Empty).StartsWith(prefix, StringComparison.Ordinal));
+                        return row is not null;
+                    }
+                    catch (Exception exception) when (IsTransientUiaFault(exception))
+                    {
+                        return false;
+                    }
+                },
+                TimeSpan.FromSeconds(10)),
+            $"the dual pane has no {prefix} row.");
+        return row!;
+    }
+
     /// <summary>The vault's own sidebar settings, grouped by date and newest
     /// first, written before the launch reads them.</summary>
     private static void SeedDateGroupedSidebar(string vault)
@@ -781,6 +851,11 @@ public sealed partial class ShellAccessibilityTests
     /// require every held element to be the one the tree shows, the reader's
     /// with the keys and no focus change since the change, and scan the
     /// window as <paramref name="surface"/>.</summary>
+    /// <param name="readerSetUp">Plan 47 CB-40 (#1669): runs once the
+    /// reader's row has the keys, before anything is held, and leaves the keys
+    /// on that row again.</param>
+    /// <param name="afterRun">Plan 47 CB-40: more assertions after the
+    /// run's.</param>
     private static void AssertAWatcherRunKeepsTheReadersRow(
         string journey,
         Action<string> seed,
@@ -790,7 +865,9 @@ public sealed partial class ShellAccessibilityTests
         Action<string> change,
         string arrival,
         string surface,
-        string firstRow = "alpha.md")
+        string firstRow = "alpha.md",
+        Action<Window, UIA3Automation, AutomationElement>? readerSetUp = null,
+        Action<Window, UIA3Automation>? afterRun = null)
     {
         string testRoot = Path.Combine(Path.GetTempPath(), $"slate-{journey}-{Guid.NewGuid():N}");
         string vaultRoot = Path.Combine(testRoot, "Watched Vault");
@@ -848,6 +925,7 @@ public sealed partial class ShellAccessibilityTests
             WaitForTreeItemStartingWith(tree, automation, reader).Focus();
             _ = WaitForEditor(window, automation, $"{reader} editor", TimeSpan.FromSeconds(10));
             AssertFocusStaysOnRow(automation, tree, reader, $"The {reader} row did not keep the keys before the change.");
+            readerSetUp?.Invoke(window, automation, tree);
             AutomationElement readerRow = WaitForTreeItemStartingWith(tree, automation, reader);
             string readerName = readerRow.Name;
             AutomationElement tabStrip = WaitForElement(window, "WorkspaceTabs", TimeSpan.FromSeconds(10));
@@ -918,6 +996,7 @@ public sealed partial class ShellAccessibilityTests
             // with the same tab active (WB-6).
             Assert.Equal(tabsBefore, TabNames(tabStrip, automation));
             Assert.Equal(activeBefore, ActiveTabName(tabStrip, automation));
+            afterRun?.Invoke(window, automation);
 
             // Right after the reconcile, the item-name census included.
             AssertAxeClean(process, surface);

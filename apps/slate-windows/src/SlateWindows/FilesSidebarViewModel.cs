@@ -614,8 +614,16 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
         // W7-7 (R-3): Clear covers the tag scope too — text and scope in
         // one change — and is available exactly while a filter or tag scope
         // is active: the Clear filter button's enabled state and Escape's
-        // route both read it (codex PR 2 round 4).
-        ClearFilterCommand = new RelayCommand(_ => InThePane(ClearFilter), _ => IsFilterActive);
+        // route both read it (codex PR 2 round 4). Plan 47 CB-40 (#1669,
+        // D7): the reader's clear hands a selection no list shows any more to
+        // the tree; a Reveal's own clear (ClearFilter) does not.
+        ClearFilterCommand = new RelayCommand(
+            _ => InThePane(() =>
+            {
+                ClearFilter();
+                HandAnUnshownSelectionToTheTree();
+            }),
+            _ => IsFilterActive);
         ToggleTagsCommand = new RelayCommand(_ => InThePane(() => ShowTags = !ShowTags), _ => true);
         ToggleDualPaneCommand = new RelayCommand(_ => InThePane(() => IsDualPaneEnabled = !IsDualPaneEnabled), _ => true);
         AddTagCommand = new RelayCommand(_ => EditTag(add: true), _ => !IsImportRunning && !IsTrashing && BatchSelectionCount > 0 && TagInput.Length > 0);
@@ -886,6 +894,63 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
     private bool IsListRow(FileTreeNodeViewModel row) =>
         FilterResults.Contains(row) || DualPaneFiles.Contains(row);
 
+    /// <summary>Plan 47 CB-40 (#1669, D7): when the reader hides a list (the
+    /// filter cleared, the dual pane turned off) and the selection is a row no
+    /// list shows any more, the tree takes it, silently, on both halves: its
+    /// row of the same path when it shows one (the owner's C, 2026-11-29: "The
+    /// row you picked"), else its own selected row, so the tree and the File
+    /// actions agree; else nothing is selected. No note opens, nothing is
+    /// said, and no keys move. It runs only in the reader's own routes, never
+    /// in a publication (which keeps a list's selection, D2) and never in a
+    /// Reveal's own filter clear, whose seat selects, opens and says the row
+    /// itself (CB-39's S1e).</summary>
+    private void HandAnUnshownSelectionToTheTree()
+    {
+        if (SelectedNode is not { } selected
+            || (IsDualPaneEnabled && DualPaneFiles.Contains(selected))
+            || (IsFilterActive && FilterResults.Contains(selected))
+            || InTree(selected))
+        {
+            return;
+        }
+
+        if ((ShownTreeRowAt(selected.Path) ?? Flatten(RootNodes).FirstOrDefault(row => row.IsSelected)) is { } seat)
+        {
+            SelectSilently(seat);
+        }
+        else if (SetField(ref _selectedNode, null, nameof(SelectedNode)))
+        {
+            RaiseCommandStates();
+        }
+    }
+
+    /// <summary>The tree's row at <paramref name="path"/> when the tree shows
+    /// it: every folder and group above it open. A row under a collapsed one
+    /// does not count, so a hand-off never makes a hidden selection.</summary>
+    private FileTreeNodeViewModel? ShownTreeRowAt(string path)
+    {
+        return Find(RootNodes);
+
+        FileTreeNodeViewModel? Find(IEnumerable<FileTreeNodeViewModel> level)
+        {
+            foreach (FileTreeNodeViewModel row in level)
+            {
+                if (row is { IsPlaceholder: false, IsGroupHeader: false }
+                    && string.Equals(row.Path, path, StringComparison.Ordinal))
+                {
+                    return row;
+                }
+
+                if (row.IsExpanded && Find(row.Children) is { } found)
+                {
+                    return found;
+                }
+            }
+
+            return null;
+        }
+    }
+
     /// <summary>WB-6 (S1): at most one tree node holds the tree's selection.
     /// A tree row taking it — through the setter (which
     /// <c>SelectOnBothHalves</c> goes through) or <c>SelectSilently</c> —
@@ -1044,9 +1109,20 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
         get => _isDualPaneEnabled;
         set
         {
-            if (SetField(ref _isDualPaneEnabled, value) && value)
+            if (!SetField(ref _isDualPaneEnabled, value))
+            {
+                return;
+            }
+
+            if (value)
             {
                 LoadDualPane(SelectedNode?.IsDirectory == true ? SelectedNode.Path : string.Empty);
+            }
+            else
+            {
+                // Plan 47 CB-40 (#1669, D7): the dual pane's row no list
+                // shows any more goes back to the tree.
+                HandAnUnshownSelectionToTheTree();
             }
         }
     }

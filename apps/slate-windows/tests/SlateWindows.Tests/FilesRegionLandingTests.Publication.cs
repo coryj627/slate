@@ -563,68 +563,6 @@ public sealed partial class FilesRegionLandingTests
         Assert.DoesNotContain(host.Announced, item => item is A11yEvent.RowSelected or A11yEvent.TreeFolderSelected);
     });
 
-    /// <summary>Codex round 2, under the design pass's S2: the tree's
-    /// selected row deleted outside Slate while a list's row — another note,
-    /// which survives — holds the selection, with the keys on the tree's row.
-    /// The publication replaces the tree and re-binds the list's selection by
-    /// path on both halves, as main did, and the keys follow it in one move;
-    /// nothing opens or is announced. Landing them on the tree row's own
-    /// survivor instead is the filed follow-up.</summary>
-    [Fact]
-    public void ARemovedTreeRowBesideASurvivingListSelectionFollowsTheReboundSelection() => RunSta(() =>
-    {
-        using var host = new Host();
-        SeedNotes(host, ("a.md", DateTime.Now), ("c.md", DateTime.Now), ("z.md", DateTime.Now));
-        host.Initialize();
-        var opened = new List<string>();
-        FileTreeNodeViewModel treeRow = LandOnSelected(host, "a.md", opened);
-        HoldAListSelection(host, "z.md");
-        Assert.True(treeRow.IsSelected, "premise: the tree's row let go of its selection");
-        Assert.Same(treeRow, FocusedNode());
-        opened.Clear();
-        host.Announced.Clear();
-        host.ForgetFocusChanges();
-
-        File.Delete(Path.Combine(host.Root, "a.md"));
-        RescanAndRefresh(host);
-
-        FileTreeNodeViewModel rebound = host.Sidebar.RootNodes.Single(node => node.Path == "z.md");
-        Assert.Same(rebound, host.Sidebar.SelectedNode);
-        Assert.True(rebound.IsSelected, "the re-bound selection does not hold the tree's selection");
-        Assert.Same(ContainerOf(host, rebound), Assert.Single(host.FocusChanges));
-        Assert.Empty(opened);
-        Assert.DoesNotContain(host.Announced, item => item is A11yEvent.RowSelected or A11yEvent.TreeFolderSelected);
-    });
-
-    /// <summary>Codex round 2, under the design pass's S2: the tree's
-    /// selected row rebuilt — its date group changed — while a list's row
-    /// holds the selection, with the keys on the tree's row. The publication
-    /// replaces the tree and re-binds the list's selection on both halves, as
-    /// main did; nothing opens or is announced, and exactly one tree row
-    /// holds the selection.</summary>
-    [Fact]
-    public void ARebuiltTreeRowBesideAListSelectionFollowsTheReboundSelection() => RunSta(() =>
-    {
-        using var host = new Host();
-        SeedNotes(host, ("t.md", DateTime.Today.AddMinutes(1)), ("n.md", DaysBack(60)), ("o.md", DaysBack(61)));
-        host.Initialize();
-        UseDateGroups(host);
-        var opened = new List<string>();
-        _ = LandOnRow(host, RowIn(GroupHeader(host, "Older"), "n.md"), opened);
-        HoldAListSelection(host, "t.md");
-        opened.Clear();
-        host.Announced.Clear();
-
-        RewriteOutsideSlate(host, "n.md", DateTime.Now);
-        RescanAndRefresh(host);
-
-        FileTreeNodeViewModel rebound = RowIn(GroupHeader(host, "Today"), "t.md");
-        Assert.Same(rebound, host.Sidebar.SelectedNode);
-        Assert.Same(rebound, Assert.Single(EveryRow(host.Sidebar.RootNodes), node => node.IsSelected));
-        Assert.Empty(opened);
-        Assert.DoesNotContain(host.Announced, item => item is A11yEvent.RowSelected or A11yEvent.TreeFolderSelected);
-    });
-
     /// <summary>Codex round 1 (high): the reader's selected note deleted
     /// through the sidebar. The delete lets go of the selection before its
     /// refresh, so the tree's own selected row is what leaves: it is
@@ -694,14 +632,16 @@ public sealed partial class FilesRegionLandingTests
         Assert.DoesNotContain(host.Announced, item => item is A11yEvent.RowSelected or A11yEvent.TreeFolderSelected);
     });
 
-    /// <summary>The red team's M1, under the design pass's S2: the tree's
-    /// selected row is not the sidebar's selection — a list's row holds it
-    /// (a dual-pane row of its own listing) — and the tree's row is edited
-    /// outside Slate so that the sort moves it. While a list's row holds the
-    /// selection the publication replaces the tree, as main did, so no
-    /// selected container leaves in place: WPF selects no first row, nothing
-    /// opens or is announced, and the keys land on the tree row's rebuilt
-    /// row, unselected.</summary>
+    /// <summary>The red team's M1: the tree's selected row is not the
+    /// sidebar's selection — a dual-pane row holds it, picked in the dual
+    /// pane's own list — and the tree's row is edited outside Slate so that
+    /// the sort would move it. Plan 47 CB-40 (#1669): the publication keeps
+    /// the tree's rows while a list's row is selected, and the tree's own
+    /// selected row anchors its level: it keeps its container, still
+    /// selected, with the keys on it, and the rows the sort moves past it get
+    /// new ones. WPF selects no first row, and nothing opens or is announced.
+    /// (WB-6 replaced the tree here and landed the keys on the row's rebuilt
+    /// row, unselected.)</summary>
     [Fact]
     public void AListSelectionBesideTheTreesRowPublishesWithoutOpeningAnything() => RunSta(() =>
     {
@@ -713,25 +653,37 @@ public sealed partial class FilesRegionLandingTests
         Assert.Equal(["d.md", "c.md", "b.md", "a.md"], host.Sidebar.RootNodes.Select(node => node.Path));
         var opened = new List<string>();
         FileTreeNodeViewModel treeRow = LandOnSelected(host, "b.md", opened);
-        HoldAListSelection(host, "elsewhere.md");
+        host.Sidebar.IsDualPaneEnabled = true;
+        FileTreeNodeViewModel listRow = PickInList(host, "SidebarDualPane", host.Sidebar.DualPaneFiles, "d.md");
         Assert.True(treeRow.IsSelected, "premise: the tree's row let go of its selection");
+        Assert.Same(treeRow, FocusedNode());
+        TreeViewItem container = ContainerOf(host, treeRow);
         opened.Clear();
         host.Announced.Clear();
+        host.ForgetFocusChanges();
 
         RewriteOutsideSlate(host, "b.md", DateTime.Today.AddMinutes(5));
         RescanAndRefresh(host);
 
-        Assert.Null(host.Tree.SelectedItem);
-        AssertKeysOnUnselected(host.Sidebar.RootNodes.Single(node => node.Path == "b.md"));
+        Assert.Equal(["b.md", "d.md", "c.md", "a.md"], host.Sidebar.RootNodes.Select(node => node.Path));
+        Assert.Same(container, ContainerOf(host, treeRow));
+        Assert.Same(treeRow, host.Tree.SelectedItem);
+        Assert.True(container.IsSelected, "the tree's row's container is not selected");
+        Assert.Same(listRow, host.Sidebar.SelectedNode);
+        Assert.Same(treeRow, FocusedNode());
+        Assert.Empty(host.FocusChanges);
         Assert.Empty(opened);
         Assert.DoesNotContain(host.Announced, item => item is A11yEvent.RowSelected or A11yEvent.TreeFolderSelected);
     });
 
     /// <summary>Codex round 3 (high): two publications beside a list's
-    /// selection. The first re-binds the list's selection by path — on both
-    /// halves, as main did — and the second edits the tree's former row so
-    /// the sort moves it. Neither publication lets a selected container
-    /// leave, so nothing opens and no selection is announced.</summary>
+    /// selection, the second editing the tree's own selected row so the sort
+    /// would move it. Plan 47 CB-40 (#1669): no publication moves a list's
+    /// selection onto the tree (WB-6's first publication re-bound it by path,
+    /// on both halves), so the second still reads the tree's row as the
+    /// tree's own selection and anchors it. Neither publication lets a
+    /// selected container leave, so nothing opens and no selection is
+    /// announced.</summary>
     [Fact]
     public void TwoPublicationsBesideAListSelectionNeverOpenAnything() => RunSta(() =>
     {
@@ -758,10 +710,11 @@ public sealed partial class FilesRegionLandingTests
     });
 
     /// <summary>Codex round 3: a note a publication moved into a collapsed
-    /// group holds the hidden selection; the reader selects a list's row,
-    /// then a visible tree row. The tree row taking the selection clears
-    /// every other selected tree node — the hidden one too — so the group
-    /// opened later shows the note unselected and nothing reopens.</summary>
+    /// group holds the hidden selection; the reader selects a list's row (a
+    /// note of the dual pane's own listing, picked in its list), then a
+    /// visible tree row. The tree row taking the selection clears every other
+    /// selected tree node — the hidden one too — so the group opened later
+    /// shows the note unselected and nothing reopens.</summary>
     [Fact]
     public void AHiddenSelectionLetsGoWhenATreeRowTakesItAfterAListRow() => RunSta(() =>
     {
@@ -779,7 +732,8 @@ public sealed partial class FilesRegionLandingTests
         FileTreeNodeViewModel hidden = RowIn(older, "n.md");
         Assert.True(hidden.IsSelected, "premise: the moved note does not hold the hidden selection");
 
-        HoldAListSelection(host, "elsewhere.md");
+        host.Sidebar.IsDualPaneEnabled = true;
+        _ = PickInList(host, "SidebarDualPane", host.Sidebar.DualPaneFiles, "o.md");
         Assert.True(hidden.IsSelected, "a list's row took the tree's own selection");
         var later = new List<string>();
         FileTreeNodeViewModel other = LandOnRow(host, RowIn(GroupHeader(host, "Today"), "m.md"), later);
@@ -992,10 +946,12 @@ public sealed partial class FilesRegionLandingTests
 
     /// <summary>A delete through the dual pane lets go of the sidebar's
     /// selection before its refresh, and the tree's own row stays selected.
-    /// A later edit outside Slate makes the sort move that row. With nothing
-    /// selected the publication keeps rows (S2), and the tree's selected row
-    /// is anchored like the reader's row (S3): its container stays, so WPF
-    /// selects no first row and nothing opens or is announced.</summary>
+    /// A later edit outside Slate makes the sort move that row. The
+    /// publication keeps rows (Plan 47 CB-40: whatever holds the selection;
+    /// WB-6's S2 kept them here because nothing was selected), and the tree's
+    /// selected row is anchored like the reader's row (S3): its container
+    /// stays, so WPF selects no first row and nothing opens or is
+    /// announced.</summary>
     [Fact]
     public void AfterADualPaneDeleteTheTreesSelectedRowStaysWhereTheSortWouldMoveIt() => RunSta(() =>
     {

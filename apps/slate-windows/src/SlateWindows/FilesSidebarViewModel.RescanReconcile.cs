@@ -59,7 +59,8 @@ namespace SlateWindows;
 /// path alike — and a date group's header is a kept row like a folder's,
 /// keyed within its level by its label (<see cref="LevelKey"/>), its
 /// expansion the published row's. Only a publication that keeps no root row
-/// replaces the tree.
+/// replaces the tree; plan 47 CB-40 (#1669) made that hold whatever holds the
+/// selection, a list's row (a dual-pane row, a filter result) included.
 /// </para>
 /// <para>
 /// A selected row the reconcile cannot keep lets go of the selection, both
@@ -89,12 +90,13 @@ internal sealed partial class FilesSidebarViewModel
         // published tree as it was.
         var kept = new Dictionary<FileTreeNodeViewModel, FileTreeNodeViewModel>(ReferenceEqualityComparer.Instance);
         PlanLevel(RootNodes, fresh, kept);
-        // WB-6 (S2): the keep path needs the sidebar's selection to be a tree
-        // row, or nothing. While a list's row holds it (the filter results,
-        // the dual pane), the publication replaces the tree as main did:
-        // re-binding a list's selection onto kept rows made later
-        // publications mistake it for a tree row (Codex round 3).
-        if (kept.Count == 0 || (SelectedNode is { } selected && !InTree(selected)))
+        // Plan 47 CB-40 (#1669, D1): only a publication that keeps no root
+        // row replaces the tree, whatever holds the selection. WB-6's S2
+        // replaced it while a list's row held the selection and re-bound that
+        // selection onto the tree by path, which later publications then read
+        // as a tree row (Codex round 3); a publication no longer moves a
+        // list's selection (D2), so the keep path needs no tree selection.
+        if (kept.Count == 0)
         {
             RootNodes = fresh;
             return;
@@ -125,6 +127,11 @@ internal sealed partial class FilesSidebarViewModel
     /// selected. Where the selection and the keys land is the publication's
     /// last step (<c>ReconcileSelectionAfterPublication</c>), after a
     /// mutation's named successor is seated.</summary>
+    /// <remarks>Plan 47 CB-40 (#1669, D2 (a)): the sidebar's half lets go here
+    /// only when it is a tree row. A list's row (a dual-pane row, a filter
+    /// result) is never one the reconcile keeps, and is not the tree's to let
+    /// go of: it keeps the selection unless its file is gone
+    /// (<c>ReconcileSelectionAfterPublication</c>).</remarks>
     private void DeselectBeforeRemoval(Dictionary<FileTreeNodeViewModel, FileTreeNodeViewModel> kept)
     {
         foreach (FileTreeNodeViewModel row in Flatten(RootNodes).Where(row => row.IsSelected && !kept.ContainsKey(row)).ToList())
@@ -134,6 +141,7 @@ internal sealed partial class FilesSidebarViewModel
 
         if (SelectedNode is { } selected
             && !kept.ContainsKey(selected)
+            && InTree(selected)
             && SetField(ref _selectedNode, null, nameof(SelectedNode)))
         {
             RaiseCommandStates();

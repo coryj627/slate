@@ -783,23 +783,40 @@ internal sealed partial class FilesSidebarViewModel
     /// selection before its refresh, or the dual pane holds it. Gone, that
     /// row hands the keys to its nearest survivor, and the selection is left
     /// as it is.</param>
-    private void ReconcileSelectionAfterPublication(SelectionPlace? place, SelectionPlace? treeRow)
+    /// <param name="listRowFile">Plan 47 CB-40 (#1669, D2 (c)): whether the
+    /// index holds the file of the list's row that held the selection when
+    /// the refresh was asked for.</param>
+    private void ReconcileSelectionAfterPublication(
+        SelectionPlace? place,
+        SelectionPlace? treeRow,
+        ListRowFile? listRowFile = null)
     {
         if (place is not null && !(SelectedNode is { } current && InTree(current)))
         {
-            if (RowWithKey(RootNodes, place.SelectedKey, string.Empty) is { } replacement)
+            if (!place.InTree)
             {
-                // WB-6 (S2): a list's selection (the publication replaced the
-                // tree for it) is re-bound by path on both halves, exactly as
-                // main did. WPF focuses the container it selects while the
-                // keys are in the tree, so they follow it, as on main, and the
-                // tree's own row records no second landing.
-                SelectSilently(replacement, reseatOf: place.SelectedPath);
-                if (place.InTree)
+                // Plan 47 CB-40 (#1669, D2): a list's selection (a dual-pane
+                // row, a filter result) keeps its provenance: the publication
+                // never moves it onto the tree, on either half, so neither the
+                // tree's selection, the keys nor what the File actions act on
+                // moves with it. WB-6's S2 re-bound it by path, and the next
+                // publication read it as a tree row (Codex round 3). It lets
+                // go, silently, only when its file is gone.
+                if (ReferenceEquals(SelectedNode, place.Row)
+                    && listRowFile is { Indexed: false } file
+                    && string.Equals(file.Path, place.SelectedPath, StringComparison.Ordinal)
+                    && SetField(ref _selectedNode, null, nameof(SelectedNode)))
                 {
-                    RecordSelectionLanding(ShownRowHolding(replacement, RootNodes));
+                    RaiseCommandStates();
                 }
-
+            }
+            else if (RowWithKey(RootNodes, place.SelectedKey, string.Empty) is { } replacement)
+            {
+                // A row of the same key the publication rebuilt is re-seated
+                // silently, and the keys land on it: WPF focuses the container
+                // it selects while the keys are in the tree.
+                SelectSilently(replacement, reseatOf: place.SelectedPath);
+                RecordSelectionLanding(ShownRowHolding(replacement, RootNodes));
                 return;
             }
             else
@@ -809,21 +826,19 @@ internal sealed partial class FilesSidebarViewModel
                     RaiseCommandStates();
                 }
 
-                if (place.InTree)
+                FileTreeNodeViewModel? survivor = NearestSurvivor(place);
+                if (survivor is not null || treeRow is null)
                 {
-                    FileTreeNodeViewModel? survivor = NearestSurvivor(place);
-                    if (survivor is not null || treeRow is null)
-                    {
-                        RecordSelectionLanding(survivor);
-                        return;
-                    }
+                    RecordSelectionLanding(survivor);
+                    return;
                 }
             }
         }
 
         // The tree's own row, when it was not the selection: a row of the
         // same key the publication rebuilt takes the keys (unselected — the
-        // selection is the list's), else its nearest survivor does.
+        // selection is the list's; the owner's A, 2026-11-29: "Leave it
+        // unselected"), else its nearest survivor does.
         if (treeRow is not null && !InTree(treeRow.Row))
         {
             RecordSelectionLanding(

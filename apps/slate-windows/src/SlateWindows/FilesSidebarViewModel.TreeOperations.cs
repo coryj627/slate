@@ -277,6 +277,13 @@ internal sealed partial class FilesSidebarViewModel
         DirectoryOrdering ordering = CaptureDirectoryOrdering();
         var expandedPaths = _expandedPaths.ToHashSet(StringComparer.Ordinal);
         int tagGeneration = _tagGeneration;
+        // Plan 47 CB-40 (#1669, D2 (c)): a list's selection's file, which the
+        // refresh's worker looks up, so the publication can let go of it if
+        // it is gone.
+        string? listRowPath = SelectedNode is { IsPlaceholder: false, IsGroupHeader: false, IsDirectory: false } selected
+            && !InTree(selected)
+                ? selected.Path
+                : null;
         if (_treeUiContext is null)
         {
             using CancellationTokenSource? synchronousLink = inheritedLink;
@@ -295,6 +302,7 @@ internal sealed partial class FilesSidebarViewModel
                         ordering,
                         expandedPaths,
                         tagGeneration,
+                        listRowPath,
                         external);
                 }
 
@@ -360,6 +368,7 @@ internal sealed partial class FilesSidebarViewModel
             ordering,
             expandedPaths,
             tagGeneration,
+            listRowPath,
             reportCount,
             silent,
             cancellation,
@@ -388,6 +397,7 @@ internal sealed partial class FilesSidebarViewModel
         DirectoryOrdering ordering,
         IReadOnlySet<string> expandedPaths,
         int tagGeneration,
+        string? listRowPath,
         bool reportCount,
         bool silent,
         CancellationTokenSource cancellation,
@@ -417,6 +427,7 @@ internal sealed partial class FilesSidebarViewModel
                     ordering,
                     expandedPaths,
                     tagGeneration,
+                    listRowPath,
                     token),
                 token).ConfigureAwait(false);
             if (!admitted)
@@ -589,6 +600,7 @@ internal sealed partial class FilesSidebarViewModel
         DirectoryOrdering ordering,
         IReadOnlySet<string> expandedPaths,
         int tagGeneration,
+        string? listRowPath,
         CancellationToken cancellationToken)
     {
         DirectoryLevel level = LoadDirectoryLevel(
@@ -613,7 +625,26 @@ internal sealed partial class FilesSidebarViewModel
             level,
             restoredOverflowPath,
             tags,
-            tagGeneration);
+            tagGeneration,
+            listRowPath is null ? null : new ListRowFile(listRowPath, IndexHolds(listRowPath)));
+    }
+
+    /// <summary>Plan 47 CB-40 (#1669, D2 (c)): whether the index holds the
+    /// file at <paramref name="path"/>, by its exact path; null when the
+    /// lookup failed, which decides nothing. A list's row is a file (the dual
+    /// pane lists files only, and every filter result is one), whose folder
+    /// the tree need not have listed: the dual pane's folder is selected, not
+    /// opened, in its usual use.</summary>
+    private bool? IndexHolds(string path)
+    {
+        try
+        {
+            return _session.GetFileSummary(path) is not null;
+        }
+        catch (VaultException)
+        {
+            return null;
+        }
     }
 
     private string? RestoreExpansionsForRefresh(
@@ -696,7 +727,7 @@ internal sealed partial class FilesSidebarViewModel
         // listing step for it, which seats it, opens the next folder on its
         // path, or ends a wait for a row this publication shows is not there.
         AdvanceWaitingReveal();
-        ReconcileSelectionAfterPublication(place, treeRow);
+        ReconcileSelectionAfterPublication(place, treeRow, outcome.ListRowFile);
 
         // Project the AUTHORITATIVE checked set onto the published
         // nodes (codex rounds 4-5): a fresh node whose path is
@@ -1103,5 +1134,11 @@ internal sealed partial class FilesSidebarViewModel
         DirectoryLevel Level,
         string? RestoredOverflowPath,
         TagLoadOutcome Tags,
-        int TagGeneration);
+        int TagGeneration,
+        ListRowFile? ListRowFile);
+
+    /// <summary>Plan 47 CB-40 (#1669, D2 (c)): the file of the list's row that
+    /// held the selection when the refresh was asked for, and whether the
+    /// index holds it (null: the lookup failed).</summary>
+    private sealed record ListRowFile(string Path, bool? Indexed);
 }
