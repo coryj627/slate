@@ -93,6 +93,17 @@ internal sealed class ReadingNavigator
         // documented alias, the U-for-L precedent.
         AddChord(Key.G, shift: false, () => Move(ReadingLandmarkKind.Diagram, forward: true));
         AddChord(Key.G, shift: true, () => Move(ReadingLandmarkKind.Diagram, forward: false));
+        // Plan 47 CB-26 (#1775): callouts, on O. The owner's answer 2 of
+        // 2026-11-28 chose Q (the letter NVDA uses for block quotes on the
+        // web); measured 2026-11-29, Ctrl+Alt+Q is the G18 machine-local
+        // chord-theft class again: on the owner's machine another process
+        // holds it as a global hotkey (RegisterHotKey reports it taken, and an
+        // NVDA pass heard the chord's key echo with no landing while
+        // Ctrl+Alt+Shift+Q answered). The owner's answer of 2026-11-29,
+        // "Replace Q with O", put the pair on O, free there with and without
+        // Shift, beside the L/U and D/G cases.
+        AddChord(Key.O, shift: false, () => Move(ReadingLandmarkKind.Callout, forward: true));
+        AddChord(Key.O, shift: true, () => Move(ReadingLandmarkKind.Callout, forward: false));
 
         for (byte level = 1; level <= 6; level++)
         {
@@ -194,6 +205,16 @@ internal sealed class ReadingNavigator
             if (key == Key.Return
                 && Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift)
                 && _surface.TrySpeakSourceAtCaret())
+            {
+                e.Handled = true;
+                return;
+            }
+            // Plan 47 CB-26 (the owner's answer 3): Space on a foldable
+            // callout's title folds or unfolds it, ahead of the task arm (a
+            // title line is never a task line).
+            if (key == Key.Space
+                && Keyboard.Modifiers is ModifierKeys.None
+                && _surface.TryToggleCalloutAtCaret())
             {
                 e.Handled = true;
                 return;
@@ -346,6 +367,7 @@ internal sealed class ReadingNavigator
             ReadingLandmarkKind.Embed => new ReadingNavTarget.Embed(),
             ReadingLandmarkKind.Math => new ReadingNavTarget.Math(),
             ReadingLandmarkKind.Diagram => new ReadingNavTarget.Diagram(),
+            ReadingLandmarkKind.Callout => new ReadingNavTarget.Callout(),
             _ => new ReadingNavTarget.CodeBlock(),
         };
 
@@ -363,6 +385,7 @@ internal sealed class ReadingNavigator
             ReadingLandmarkKind.Embed => new ReadingNavTarget.Embed(),
             ReadingLandmarkKind.Math => new ReadingNavTarget.Math(),
             ReadingLandmarkKind.Diagram => new ReadingNavTarget.Diagram(),
+            ReadingLandmarkKind.Callout => new ReadingNavTarget.Callout(),
             _ => new ReadingNavTarget.CodeBlock(),
         };
         return new A11yEvent.ReadingNavNoTarget(target, forward);

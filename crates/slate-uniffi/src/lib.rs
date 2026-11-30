@@ -8004,6 +8004,17 @@ pub enum ReadingBlockKind {
     BlockQuote {
         depth: u8,
     },
+    /// Plan 47 CB-26 (#1775): a callout's title line. A host takes every
+    /// following block whose `byte_start` is below `end` as its body.
+    Callout {
+        kind: CalloutKind,
+        type_name: String,
+        title_is_default: bool,
+        fold: CalloutFold,
+        depth: u8,
+        level: u8,
+        end: u64,
+    },
     CodeFence {
         language: String,
         interior: String,
@@ -8016,6 +8027,133 @@ pub enum ReadingBlockKind {
     Table,
     ThematicBreak,
     Html,
+}
+
+/// FFI mirror of [`core::callout::CalloutKind`] (plan 47 CB-26): Obsidian's
+/// kinds with their aliases folded in, for host styling; speech uses the
+/// type as written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum CalloutKind {
+    Note,
+    Abstract,
+    Info,
+    Todo,
+    Tip,
+    Success,
+    Question,
+    Warning,
+    Failure,
+    Danger,
+    Bug,
+    Example,
+    Quote,
+    Custom,
+}
+
+impl From<core::callout::CalloutKind> for CalloutKind {
+    fn from(kind: core::callout::CalloutKind) -> Self {
+        use core::callout::CalloutKind as K;
+        match kind {
+            K::Note => Self::Note,
+            K::Abstract => Self::Abstract,
+            K::Info => Self::Info,
+            K::Todo => Self::Todo,
+            K::Tip => Self::Tip,
+            K::Success => Self::Success,
+            K::Question => Self::Question,
+            K::Warning => Self::Warning,
+            K::Failure => Self::Failure,
+            K::Danger => Self::Danger,
+            K::Bug => Self::Bug,
+            K::Example => Self::Example,
+            K::Quote => Self::Quote,
+            K::Custom => Self::Custom,
+        }
+    }
+}
+
+/// FFI mirror of [`core::callout::CalloutFold`] (plan 47 CB-26): `None` does
+/// not fold, `Expanded` is `+`, `Collapsed` is `-`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum CalloutFold {
+    None,
+    Expanded,
+    Collapsed,
+}
+
+impl From<core::callout::CalloutFold> for CalloutFold {
+    fn from(fold: core::callout::CalloutFold) -> Self {
+        use core::callout::CalloutFold as F;
+        match fold {
+            F::None => Self::None,
+            F::Expanded => Self::Expanded,
+            F::Collapsed => Self::Collapsed,
+        }
+    }
+}
+
+/// FFI mirror of [`core::callout::CalloutLinePart`] (plan 47 CB-26): one
+/// part of a callout's title line, in the order a reader meets it.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum CalloutLinePart {
+    VisibleType { text: String },
+    Hidden { text: String },
+    Spacer,
+    Space,
+    Title,
+    Arrow,
+}
+
+impl From<core::callout::CalloutLinePart> for CalloutLinePart {
+    fn from(part: core::callout::CalloutLinePart) -> Self {
+        use core::callout::CalloutLinePart as P;
+        match part {
+            P::VisibleType { text } => Self::VisibleType { text },
+            P::Hidden { text } => Self::Hidden { text },
+            P::Spacer => Self::Spacer,
+            P::Space => Self::Space,
+            P::Title => Self::Title,
+            P::Arrow => Self::Arrow,
+        }
+    }
+}
+
+/// FFI mirror of [`core::callout::CalloutWords`] (plan 47 CB-26): every word
+/// a host says about one callout.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct CalloutWords {
+    pub line: Vec<CalloutLinePart>,
+    pub role: String,
+    pub landing: String,
+    pub peer_name: String,
+    pub peer_type: String,
+}
+
+impl From<core::callout::CalloutWords> for CalloutWords {
+    fn from(words: core::callout::CalloutWords) -> Self {
+        Self {
+            line: words.line.into_iter().map(Into::into).collect(),
+            role: words.role,
+            landing: words.landing,
+            peer_name: words.peer_name,
+            peer_type: words.peer_type,
+        }
+    }
+}
+
+/// Plan 47 CB-26 (#1775): the words for one callout, composed in core so no
+/// host composes a fragment. `title_plain` is the title segment's content;
+/// `level` is the block's level; `folded` is `None` for a callout that does
+/// not fold, else whether it is folded now.
+#[uniffi::export]
+pub fn callout_words(
+    type_name: String,
+    title_plain: String,
+    title_is_default: bool,
+    level: u8,
+    folded: Option<bool>,
+) -> CalloutWords {
+    core::callout::callout_words(&type_name, &title_plain, title_is_default, level, folded).into()
 }
 
 impl From<core::reading::ReadingBlockKind> for ReadingBlockKind {
@@ -8034,6 +8172,23 @@ impl From<core::reading::ReadingBlockKind> for ReadingBlockKind {
                 task: task.map(|c| c.to_string()),
             },
             K::BlockQuote { depth } => ReadingBlockKind::BlockQuote { depth },
+            K::Callout {
+                kind,
+                type_name,
+                title_is_default,
+                fold,
+                depth,
+                level,
+                end,
+            } => ReadingBlockKind::Callout {
+                kind: kind.into(),
+                type_name,
+                title_is_default,
+                fold: fold.into(),
+                depth,
+                level,
+                end,
+            },
             K::CodeFence { language, interior } => {
                 ReadingBlockKind::CodeFence { language, interior }
             }
@@ -10654,6 +10809,10 @@ pub enum A11yEvent {
     DiagramSourceSpoken {
         source: Option<String>,
     },
+    /// Plan 47 CB-26 (#1775): a callout folded or unfolded.
+    ReadingCalloutToggled {
+        collapsed: bool,
+    },
     GridSorted {
         column: String,
         ascending: bool,
@@ -10716,7 +10875,9 @@ pub enum A11yEvent {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum ReadingNavTarget {
     Heading,
-    HeadingLevel { level: u8 },
+    HeadingLevel {
+        level: u8,
+    },
     Link,
     List,
     Table,
@@ -10724,6 +10885,8 @@ pub enum ReadingNavTarget {
     CodeBlock,
     Math,
     Diagram,
+    /// Plan 47 CB-26 (#1775): callouts (the `O` chord).
+    Callout,
 }
 
 impl From<ReadingNavTarget> for core::a11y::ReadingNavTarget {
@@ -10740,6 +10903,7 @@ impl From<ReadingNavTarget> for core::a11y::ReadingNavTarget {
             F::CodeBlock => C::CodeBlock,
             F::Math => C::Math,
             F::Diagram => C::Diagram,
+            F::Callout => C::Callout,
         }
     }
 }
@@ -12450,6 +12614,7 @@ impl From<A11yEvent> for core::a11y::A11yEvent {
             },
             F::MathSourceSpoken { source } => C::MathSourceSpoken { source },
             F::DiagramSourceSpoken { source } => C::DiagramSourceSpoken { source },
+            F::ReadingCalloutToggled { collapsed } => C::ReadingCalloutToggled { collapsed },
             F::GridSorted { column, ascending } => C::GridSorted { column, ascending },
             F::GridRowMoved {
                 description,
@@ -16745,6 +16910,86 @@ mod tests {
             windows, pinned,
             "the Windows graph coalescing switch and the class list core pins (0a-9) \
              disagree. Left is Graph/GraphAnnouncer.cs, right is the a11y.rs doc comment."
+        );
+    }
+
+    /// Plan 47 CB-26 (#1775): a callout block crosses the FFI field for
+    /// field, every kind and fold by its own name, the chord target maps to
+    /// core's, and `callout_words` hands a host core's words unchanged.
+    #[test]
+    fn the_reading_block_kind_mirror_carries_a_callout() {
+        use slate_core::callout::{CalloutFold as CF, CalloutKind as CK};
+        let kinds = [
+            (CK::Note, CalloutKind::Note),
+            (CK::Abstract, CalloutKind::Abstract),
+            (CK::Info, CalloutKind::Info),
+            (CK::Todo, CalloutKind::Todo),
+            (CK::Tip, CalloutKind::Tip),
+            (CK::Success, CalloutKind::Success),
+            (CK::Question, CalloutKind::Question),
+            (CK::Warning, CalloutKind::Warning),
+            (CK::Failure, CalloutKind::Failure),
+            (CK::Danger, CalloutKind::Danger),
+            (CK::Bug, CalloutKind::Bug),
+            (CK::Example, CalloutKind::Example),
+            (CK::Quote, CalloutKind::Quote),
+            (CK::Custom, CalloutKind::Custom),
+        ];
+        let folds = [
+            (CF::None, CalloutFold::None),
+            (CF::Expanded, CalloutFold::Expanded),
+            (CF::Collapsed, CalloutFold::Collapsed),
+        ];
+        for (core_kind, ffi_kind) in kinds {
+            for (core_fold, ffi_fold) in folds {
+                let mirrored = ReadingBlockKind::from(core::reading::ReadingBlockKind::Callout {
+                    kind: core_kind,
+                    type_name: "Faq".into(),
+                    title_is_default: true,
+                    fold: core_fold,
+                    depth: 3,
+                    level: 2,
+                    end: 4242,
+                });
+                assert_eq!(
+                    mirrored,
+                    ReadingBlockKind::Callout {
+                        kind: ffi_kind,
+                        type_name: "Faq".into(),
+                        title_is_default: true,
+                        fold: ffi_fold,
+                        depth: 3,
+                        level: 2,
+                        end: 4242,
+                    }
+                );
+            }
+        }
+        assert_eq!(
+            core::a11y::ReadingNavTarget::from(ReadingNavTarget::Callout),
+            core::a11y::ReadingNavTarget::Callout
+        );
+
+        let words = callout_words("warning".into(), "Careful".into(), false, 1, Some(true));
+        let core_words = core::callout::callout_words("warning", "Careful", false, 1, Some(true));
+        assert_eq!(words.landing, core_words.landing);
+        assert_eq!(words.peer_name, core_words.peer_name);
+        assert_eq!(words.peer_type, core_words.peer_type);
+        assert_eq!(words.role, core_words.role);
+        assert_eq!(
+            words.line,
+            vec![
+                CalloutLinePart::VisibleType {
+                    text: "Warning".into()
+                },
+                CalloutLinePart::Hidden {
+                    text: " callout, collapsed, ".into()
+                },
+                CalloutLinePart::Spacer,
+                CalloutLinePart::Space,
+                CalloutLinePart::Title,
+                CalloutLinePart::Arrow,
+            ]
         );
     }
 

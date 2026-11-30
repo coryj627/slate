@@ -38,6 +38,7 @@ pub mod bases;
 pub mod bases_db;
 pub mod blocks;
 pub mod blocks_db;
+pub mod callout;
 pub mod canvas;
 pub mod canvas_db;
 pub mod change_feed;

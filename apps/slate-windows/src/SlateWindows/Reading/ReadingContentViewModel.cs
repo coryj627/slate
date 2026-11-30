@@ -80,6 +80,12 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
     // spoken here. -1 when the current refresh is not a rescan's.
     private int _silentGeneration = -1;
 
+    /// <summary>Plan 47 CB-26 (the merge judge's M6): a fold's rebuild, which
+    /// shows the degraded notice without saying it again; unlike
+    /// <see cref="_silentGeneration"/> it leaves a terminal failure
+    /// spoken.</summary>
+    private int _quietDegradedGeneration = -1;
+
     // Finding 4: every background fetch in flight, drained by a close
     // before the session is disposed.
     private readonly object _refreshWorkGate = new();
@@ -362,6 +368,14 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
         // resumes it (_pendingDiagrams is kept).
         RetireDiagramStage();
         _memo = null;
+        // Plan 47 CB-26 (Codex round 2): a fold queued behind the refresh
+        // this detach retired never rebuilt the content the rebind fast path
+        // shows again, so that path re-fetches it, as for a moved dependency.
+        if (_foldRebuildPending)
+        {
+            _foldRebuildPending = false;
+            HasPendingDependencyRefresh = true;
+        }
         // _projectionComplete is deliberately untouched: it is already
         // false for any in-flight stream (the case detach must poison),
         // and a COMPLETED projection stays valid — its blocks remain
@@ -447,6 +461,113 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
             return;
         }
         _ = _tab.ToggleTask(task, _announce);
+    }
+
+    /// <summary>Plan 47 CB-26 (#1775): the published blocks and artifacts the
+    /// last publication built from, which a fold rebuilds from.</summary>
+    private PublishedProjection? _published;
+
+    private sealed record PublishedProjection(
+        List<(ReadingBlock, ReadingBlockInlines)> Model,
+        MemoKey Key,
+        CodeBlock[] CodeBlocks,
+        MathBlock[] MathBlocks,
+        ReadingEmbedArtifact[] Embeds,
+        OutgoingLink[] Records);
+
+    /// <summary>Plan 47 CB-26 (R10): whether a callout is folded now, from the
+    /// tab's store, the one source of truth; the authored marker when the
+    /// reader has made no choice.</summary>
+    internal bool CalloutFolded(ReadingCallout callout) =>
+        callout.Foldable && (_tab.CalloutFoldChoice(callout.Key) ?? callout.AuthoredFolded);
+
+    /// <summary>Plan 47 CB-26 (Design 4 and 5): folds or unfolds a callout.
+    /// The store is read and written at once, so two presses before the
+    /// rebuild lands fold and unfold; core's sentence is posted once; the
+    /// document is rebuilt from the published blocks through the republish
+    /// path.</summary>
+    internal bool ToggleCallout(ReadingCallout callout)
+    {
+        if (!callout.Foldable)
+        {
+            return false;
+        }
+        bool folded = !CalloutFolded(callout);
+        bool? choice = _tab.CalloutFoldChoice(callout.Key);
+        _tab.SetCalloutFold(callout.Key, folded);
+        _announce(new A11yEvent.ReadingCalloutToggled(folded));
+        if (RebuildForCallouts())
+        {
+            return true;
+        }
+        // The delta red team's F2: a rebuild that did not build (its failure
+        // shown and spoken) leaves the content as it was, so the reader's
+        // choice goes back with it: the store, the element's state and the
+        // shown title agree, and a later build does not fold into the same
+        // fault again. False drops the surface's caret plan.
+        _tab.PutCalloutFoldBack(callout.Key, choice);
+        return false;
+    }
+
+    /// <summary>Plan 47 CB-26 (R10): rebuilds the projection from the
+    /// published blocks with the store's current folds; false when there is
+    /// nothing to rebuild or its build failed (the delta red team's F2). A
+    /// refresh in flight gets the rebuild once it
+    /// settles (the red team's M1: it may end in a memo hit, which builds
+    /// nothing, and titles of chunks already built would keep their old
+    /// state); a fold's own rebuild still streaming is superseded by the new
+    /// generation. The rebuild repeats no degraded notice (m2: a degraded
+    /// note's notice is not said again after "Collapsed."), and its terminal
+    /// failure is spoken (the merge judge's M6).</summary>
+    internal bool RebuildForCallouts()
+    {
+        if (_disposed || _published is not { } published || Document is null)
+        {
+            return false;
+        }
+        if (LiveRefreshGeneration != -1)
+        {
+            _foldRebuildPending = true;
+            return true;
+        }
+        // Codex round 4: the rebuild shows content a failed refresh kept, so
+        // the failure stands for the new generation: a recovery rescan still
+        // re-projects the note, and a held landing is still refused.
+        bool failed = LastRefreshFailed;
+        int generation = ++_generation;
+        if (failed)
+        {
+            _failedGeneration = generation;
+        }
+        // The merge judge's M6: the rebuild repeats no degraded notice, and a
+        // terminal failure during it is still spoken.
+        _quietDegradedGeneration = generation;
+        // The merge judge's M1: the build runs inside the terminal boundary
+        // every other build has, so a builder fault from a key, the arrow's
+        // click or the element's Invoke ends in the failure sentence, not in
+        // an exception out of an input handler. The memo goes first: the
+        // shown projection no longer matches a build with the store's folds,
+        // so the retry the failure sentence asks for builds again.
+        _memo = null;
+        return RunPublishStep(generation, () => BuildProjection(generation, published));
+    }
+
+    /// <summary>Plan 47 CB-26 (M1): a fold made while a refresh was in
+    /// flight.</summary>
+    private bool _foldRebuildPending;
+
+    /// <summary>Plan 47 CB-26: raised once a projection is complete, its last
+    /// chunk appended, so the surface resolves or drops a caret anchor still
+    /// waiting for its block (the red team's M2 and m1).</summary>
+    internal event Action? ProjectionCompleted;
+
+    private void RunPendingFoldRebuild()
+    {
+        if (_foldRebuildPending && LiveRefreshGeneration == -1)
+        {
+            _foldRebuildPending = false;
+            RebuildForCallouts();
+        }
     }
 
     private Func<string, bool>? _openExternalForTests;
@@ -591,8 +712,7 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
             catch (Exception exception)
             {
                 RecordTerminalFailure(exception);
-                bool shown = PublishTerminalFailure(generation);
-                SettlePublicationWaiters(generation, shown ? exception : null);
+                FailRefresh(generation, exception);
             }
             finally
             {
@@ -698,8 +818,7 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
                 _ = _dispatcher!.InvokeAsync(
                     () =>
                     {
-                        bool shown = PublishTerminalFailure(generation);
-                        SettlePublicationWaiters(generation, shown ? exception : null);
+                        FailRefresh(generation, exception);
                     });
             }
             finally
@@ -770,6 +889,12 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
     /// seam for tests.</summary>
     internal Func<Exception?>? PublishFaultForTests { get; set; }
 
+    /// <summary>Plan 47 CB-26 (the merge judge's M1 and M6): a fault in the
+    /// document builder, for tests, asked with the first block of the chunk
+    /// about to build (0 for a projection's first chunk); null builds. It
+    /// stands where the builder runs, in sync mode too.</summary>
+    internal Func<int, Exception?>? BuildFaultForTests { get; set; }
+
     /// <summary>The exception behind the most recent terminal failure —
     /// the log stores only the type (W1-RT-01), tests need the stack.</summary>
     internal Exception? LastTerminalFailureForTests { get; private set; }
@@ -808,6 +933,14 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
         {
             return false;
         }
+        // Plan 47 CB-26 (found during the merge judge's fixes, beside M1): the
+        // failed projection's stream ends with it, so a reader's key that
+        // finishes a live stream (CompleteProjectionNow) never resumes it
+        // after the failure notice.
+        if (_stream is { } failedStream)
+        {
+            EndStream(failedStream);
+        }
         ReadingSurface.CensusDiag($"reading refresh {generation} failed terminally");
         _failedGeneration = generation;
         LiveRefreshGeneration = -1;
@@ -831,8 +964,14 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
         _rebindRecovery = false;
         if (preserve)
         {
+            // Plan 47 CB-26 (Codex rounds 2 and 4): a fold made while this
+            // refresh was in flight rebuilds the content kept on screen, once
+            // the caller has settled this failure (FailRefresh).
             return true;
         }
+        // The notice replaces the content, so a queued fold has nothing to
+        // rebuild; the store keeps the reader's choice for the next build.
+        _foldRebuildPending = false;
         var document = new FlowDocument();
         var paragraph = new Paragraph(new Run(
             "Reading view could not load this note. Switch to the editor to "
@@ -850,6 +989,18 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
         _pendingDiagrams = null;
         Document = document;
         return true;
+    }
+
+    /// <summary>Plan 47 CB-26 (Codex round 4): a terminal refresh failure
+    /// shown (or the content kept), its waiters settled with it, and only
+    /// then a fold queued behind the refresh rebuilds the kept content; run
+    /// first, the rebuild's own publication settled the failed refresh's
+    /// waiters as a success.</summary>
+    private void FailRefresh(int generation, Exception exception)
+    {
+        bool shown = PublishTerminalFailure(generation);
+        SettlePublicationWaiters(generation, failure: shown ? exception : null);
+        RunPendingFoldRebuild();
     }
 
     /// <summary>Tokens-only fault seam: exercises the degraded code
@@ -1679,6 +1830,7 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
             ReadingSurface.CensusDiag($"reading publish {generation} memo hit");
             LiveRefreshGeneration = -1;
             SettlePublicationWaiters(generation, failure: null);
+            RunPendingFoldRebuild();
             return;
         }
 
@@ -1687,6 +1839,24 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
         {
             model.Add((fetched.Blocks[i], fetched.Inlines[i]));
         }
+
+        _publishedRecords = fetched.Records;
+        _publishedTasks = fetched.Tasks;
+        CollectEmbedDependencies(fetched.Embeds);
+        // Plan 47 CB-26 (R10): a callout's fold rebuilds from these published
+        // blocks, not by fetching them again.
+        _published = new PublishedProjection(
+            model, key, fetched.CodeBlocks, fetched.MathBlocks, fetched.Embeds, fetched.Records);
+        BuildProjection(generation, _published);
+    }
+
+    /// <summary>Builds and publishes one projection of the published blocks:
+    /// the first chunk now, the rest streamed (the fetch's publish, and plan
+    /// 47 CB-26's fold rebuild).</summary>
+    private void BuildProjection(int generation, PublishedProjection published)
+    {
+        List<(ReadingBlock, ReadingBlockInlines)> model = published.Model;
+        MemoKey key = published.Key;
 
         // §W3-1 item 9: the ceiling is ABSOLUTE — an all-list note must
         // not bypass it (adversarial input would otherwise render in
@@ -1699,32 +1869,35 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
         var context = new ReadingListBuildContext
         {
             CodePreambleVerbosity = _codePreambleVerbosity?.Invoke() ?? CodePreambleVerbosity.PreambleOnly,
+            CalloutFoldChoice = _tab.CalloutFoldChoice,
         };
         int firstEnd = Math.Min(BuildChunkBlocks, renderLimit);
         // Excluded from the memo on purpose: CodeBlock carries arrays
         // (reference equality would defeat every memo hit), and its
         // content derives from the SAVED file - saved-state changes
         // arrive through the session-generation drift retry.
-        CodeBlock[] codeBlocks = fetched.CodeBlocks;
-        MathBlock[] mathBlocks = fetched.MathBlocks;
+        CodeBlock[] codeBlocks = published.CodeBlocks;
+        MathBlock[] mathBlocks = published.MathBlocks;
         // WB-20: a fence the last stage landed builds complete; any other
         // is left pending for this projection's own diagram stage.
         DiagramBlock[] diagramBlocks = Array.Empty<DiagramBlock>();
         context.LandedDiagrams = _landedDiagrams;
         context.DiagramsPending = true;
-        ReadingEmbedArtifact[] embeds = fetched.Embeds;
+        ReadingEmbedArtifact[] embeds = published.Embeds;
         // One decoded-pixel budget for every image (Codex on #1634): what the
         // worker's SVG decodes took is spent before the build places a raster.
         context.RemainingEmbedDecodedPixels -= embeds.Sum(embed => embed.ImageDecode?.ReservedPixels ?? 0);
-        OutgoingLink[] records = fetched.Records;
+        OutgoingLink[] records = published.Records;
+        if (BuildFaultForTests?.Invoke(0) is { } buildFault)
+        {
+            throw buildFault;
+        }
         ReadingDocumentModel built = ReadingDocumentBuilder.Build(
             model.GetRange(0, firstEnd), context, codeBlocks, mathBlocks, diagramBlocks,
             embeds, records);
 
-        _publishedRecords = fetched.Records;
-        _publishedTasks = fetched.Tasks;
-        CollectEmbedDependencies(fetched.Embeds);
         _projectionComplete = false;
+        _stream = null;
         PublishedFailureNotice = false;
         // Only the DOCUMENT is published. The built model's landmarks
         // point into a container the surface's merge empties — the
@@ -1745,28 +1918,86 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
         // The memo is set only when the stream COMPLETES — a memo hit
         // on a half-built document would freeze the truncation forever.
         _memo = null;
+        var stream = new ProjectionStream(
+            generation, model, renderLimit, key, degraded, context, codeBlocks, mathBlocks,
+            diagramBlocks, embeds, records)
+        {
+            Index = firstEnd,
+        };
+        _stream = stream;
         if (_synchronousForTests)
         {
-            int index = firstEnd;
-            while (index < renderLimit)
+            while (StreamStep(stream))
             {
-                int end = Math.Min(index + BuildChunkBlocks, renderLimit);
-                AppendFragment(
-                    model, index, end, context, codeBlocks, mathBlocks, diagramBlocks,
-                    embeds, records);
-                index = end;
             }
-            FinishPublish(key, degraded, renderLimit, streamed: true, generation, context);
             return;
         }
+        QueueStreamStep(stream);
+    }
+
+    /// <summary>Plan 47 CB-26 (Codex round 2): a projection streaming its
+    /// later chunks, kept so a reader's key can finish it at once
+    /// (<see cref="CompleteProjectionNow"/>).</summary>
+    private sealed class ProjectionStream(
+        int generation,
+        List<(ReadingBlock, ReadingBlockInlines)> model,
+        int renderLimit,
+        MemoKey key,
+        bool degraded,
+        ReadingListBuildContext context,
+        CodeBlock[] codeBlocks,
+        MathBlock[] mathBlocks,
+        DiagramBlock[] diagramBlocks,
+        ReadingEmbedArtifact[] embeds,
+        OutgoingLink[] records)
+    {
+        public int Generation { get; } = generation;
+        public List<(ReadingBlock, ReadingBlockInlines)> Model { get; } = model;
+        public int RenderLimit { get; } = renderLimit;
+        public MemoKey Key { get; } = key;
+        public bool Degraded { get; } = degraded;
+        public ReadingListBuildContext Context { get; } = context;
+        public CodeBlock[] CodeBlocks { get; } = codeBlocks;
+        public MathBlock[] MathBlocks { get; } = mathBlocks;
+        public DiagramBlock[] DiagramBlocks { get; } = diagramBlocks;
+        public ReadingEmbedArtifact[] Embeds { get; } = embeds;
+        public OutgoingLink[] Records { get; } = records;
+        public int Index { get; set; }
+        public bool Done { get; set; }
+    }
+
+    private ProjectionStream? _stream;
+
+    /// <summary>Plan 47 CB-26 (Codex round 2): builds the rest of the
+    /// streaming projection now, for a reader's key while a caret waits for
+    /// its chunk; true when a stream was running.</summary>
+    internal bool CompleteProjectionNow()
+    {
+        if (_stream is not { Done: false } stream)
+        {
+            return false;
+        }
+        _ = RunPublishStep(stream.Generation, () =>
+        {
+            while (StreamStep(stream))
+            {
+            }
+        });
+        return true;
+    }
+
+    private void QueueStreamStep(ProjectionStream stream) =>
         _ = _dispatcher!.InvokeAsync(
             () => RunPublishStep(
-                generation,
-                () => ContinueBuild(
-                    generation, model, firstEnd, renderLimit, key, degraded, context,
-                    codeBlocks, mathBlocks, diagramBlocks, embeds, records)),
+                stream.Generation,
+                () =>
+                {
+                    if (StreamStep(stream))
+                    {
+                        QueueStreamStep(stream);
+                    }
+                }),
             DispatcherPriority.Background);
-    }
 
     /// <summary>
     /// Terminal boundary for DISPATCHER-side projection work. The
@@ -1782,17 +2013,21 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
     /// last chunk's <see cref="FinishPublish"/>, a memo hit, a superseded
     /// generation nothing else will settle); a failure settles at the step
     /// that failed.</remarks>
-    private void RunPublishStep(int generation, Action step)
+    /// <returns>Whether the step ran without a terminal failure (plan 47
+    /// CB-26, the delta red team's F2: a fold puts the reader's choice back
+    /// when its rebuild failed).</returns>
+    private bool RunPublishStep(int generation, Action step)
     {
         try
         {
             step();
+            return true;
         }
         catch (Exception exception)
         {
             RecordTerminalFailure(exception);
-            bool shown = PublishTerminalFailure(generation);
-            SettlePublicationWaiters(generation, shown ? exception : null);
+            FailRefresh(generation, exception);
+            return false;
         }
     }
 
@@ -1815,47 +2050,56 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
 
     /// <summary>
     /// One streamed chunk per dispatcher pass; a newer refresh bumps
-    /// the generation and the orphaned stream stops silently.
+    /// the generation and the orphaned stream stops silently. True when
+    /// the stream has more chunks. The index moves before the chunk is
+    /// appended, so a reader's key heard during the append
+    /// (<see cref="CompleteProjectionNow"/>) carries on from the next one.
     /// </summary>
-    private void ContinueBuild(
-        int generation,
-        List<(ReadingBlock, ReadingBlockInlines)> model,
-        int index,
-        int renderLimit,
-        MemoKey key,
-        bool degraded,
-        ReadingListBuildContext context,
-        CodeBlock[] codeBlocks,
-        MathBlock[] mathBlocks,
-        DiagramBlock[] diagramBlocks,
-        ReadingEmbedArtifact[] embeds,
-        OutgoingLink[] records)
+    private bool StreamStep(ProjectionStream stream)
     {
-        if (_disposed || generation != _generation)
+        if (stream.Done)
         {
-            SettleSupersededWaiters(generation);
-            return;
+            return false;
         }
-        if (PublishFaultForTests?.Invoke() is { } fault)
+        if (_disposed || stream.Generation != _generation)
         {
+            EndStream(stream);
+            SettleSupersededWaiters(stream.Generation);
+            return false;
+        }
+        // The fault seam stands for a dispatcher step, as before: the
+        // synchronous loop for tests never consulted it.
+        if (!_synchronousForTests && PublishFaultForTests?.Invoke() is { } fault)
+        {
+            EndStream(stream);
             throw fault;
         }
-        int end = Math.Min(index + BuildChunkBlocks, renderLimit);
+        int index = stream.Index;
+        int end = Math.Min(index + BuildChunkBlocks, stream.RenderLimit);
+        stream.Index = end;
         AppendFragment(
-            model, index, end, context, codeBlocks, mathBlocks, diagramBlocks, embeds,
-            records);
-        if (end < renderLimit)
+            stream.Model, index, end, stream.Context, stream.CodeBlocks, stream.MathBlocks,
+            stream.DiagramBlocks, stream.Embeds, stream.Records);
+        if (stream.Done)
         {
-            _ = _dispatcher!.InvokeAsync(
-                () => RunPublishStep(
-                    generation,
-                    () => ContinueBuild(
-                        generation, model, end, renderLimit, key, degraded, context,
-                        codeBlocks, mathBlocks, diagramBlocks, embeds, records)),
-                DispatcherPriority.Background);
-            return;
+            return false;
         }
-        FinishPublish(key, degraded, renderLimit, streamed: true, generation, context);
+        if (end < stream.RenderLimit)
+        {
+            return true;
+        }
+        EndStream(stream);
+        FinishPublish(stream.Key, stream.Degraded, stream.RenderLimit, streamed: true, stream.Generation, stream.Context);
+        return false;
+    }
+
+    private void EndStream(ProjectionStream stream)
+    {
+        stream.Done = true;
+        if (ReferenceEquals(_stream, stream))
+        {
+            _stream = null;
+        }
     }
 
     private void AppendFragment(
@@ -1867,12 +2111,18 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
         MathBlock[] mathBlocks,
         DiagramBlock[] diagramBlocks,
         ReadingEmbedArtifact[] embeds,
-        OutgoingLink[] records) =>
+        OutgoingLink[] records)
+    {
+        if (BuildFaultForTests?.Invoke(index) is { } fault)
+        {
+            throw fault;
+        }
         BlocksAppended?.Invoke(
             ReadingDocumentBuilder.Build(
                 model.GetRange(index, end - index), context, codeBlocks, mathBlocks,
                 diagramBlocks, embeds, records)
                 .Document);
+    }
 
     private void FinishPublish(
         MemoKey key,
@@ -1917,6 +2167,8 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
         if (!degraded)
         {
             SettlePublicationWaiters(generation, failure: null);
+            ProjectionCompleted?.Invoke();
+            RunPendingFoldRebuild();
             return;
         }
         string rendered = renderedBlocks.ToString(
@@ -1934,13 +2186,16 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
         document.Blocks.Add(paragraph);
         BlocksAppended?.Invoke(document);
         // W7-7 PR 7 (round 2, finding 5): a rescan's re-projection shows
-        // the notice without speaking it.
-        if (generation != _silentGeneration)
+        // the notice without speaking it, and so does a fold's rebuild (plan
+        // 47 CB-26, m2).
+        if (generation != _silentGeneration && generation != _quietDegradedGeneration)
         {
             _announce(new A11yEvent.HostComposed(notice, A11yPriority.High));
         }
 
         SettlePublicationWaiters(generation, failure: null);
+        ProjectionCompleted?.Invoke();
+        RunPendingFoldRebuild();
     }
 
     /// <summary>A superseded or dead generation publishes nothing (round 3,

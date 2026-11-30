@@ -1236,6 +1236,15 @@ final class ParityHarnessTests: XCTestCase {
         case .listItem(let depth, let ordered, let task):
             return "list_item:\(depth):\(ordered ? "ordered" : "unordered"):\(task ?? "-")"
         case .blockQuote(let depth): return "block_quote:\(depth)"
+        // Plan 47 CB-26: the name the Windows SurfaceSerializer gives.
+        case .callout(_, let typeName, _, let fold, let depth, let level, let end):
+            let foldName: String
+            switch fold {
+            case .none: foldName = "none"
+            case .expanded: foldName = "expanded"
+            case .collapsed: foldName = "collapsed"
+            }
+            return "callout:\(typeName):\(foldName):\(depth):\(level):\(end)"
         case .codeFence(let language, _): return "code_fence:\(language)"
         case .mathBlock: return "math_block"
         case .diagram(let dialect, _): return "diagram:\(dialect)"

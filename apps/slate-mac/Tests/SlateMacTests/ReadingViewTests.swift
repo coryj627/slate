@@ -35,6 +35,9 @@ final class ReadingViewTests: XCTestCase {
         > quoted line
         > > deeper quote
 
+        > [!warning]- Careful
+        > A callout's body.
+
         ```rust
         fn main() {}
         ```
@@ -68,6 +71,7 @@ final class ReadingViewTests: XCTestCase {
         case .paragraph: return "paragraph"
         case .listItem: return "listItem"
         case .blockQuote: return "blockQuote"
+        case .callout: return "callout"
         case .codeFence: return "codeFence"
         case .mathBlock: return "mathBlock"
         case .diagram: return "diagram"
@@ -112,7 +116,7 @@ final class ReadingViewTests: XCTestCase {
         XCTAssertEqual(
             kinds,
             [
-                "heading", "paragraph", "listItem", "blockQuote", "codeFence",
+                "heading", "paragraph", "listItem", "blockQuote", "callout", "codeFence",
                 "mathBlock", "diagram", "table", "thematicBreak", "html",
             ],
             "every ReadingBlockKind must appear in the fixture")

@@ -99,8 +99,12 @@ enum Coarse {
 fn coarse(kind: &ReadingBlockKind) -> Coarse {
     match kind {
         ReadingBlockKind::Heading { .. } => Coarse::Heading,
+        // Plan 47 CB-26 (Design 9): a callout's title line is a paragraph
+        // here; a coarse kind of its own would need its own noun, summary
+        // class and an FFI variant.
         ReadingBlockKind::Paragraph
         | ReadingBlockKind::BlockQuote { .. }
+        | ReadingBlockKind::Callout { .. }
         | ReadingBlockKind::Html => Coarse::Paragraph,
         ReadingBlockKind::ListItem { .. } => Coarse::ListItem,
         ReadingBlockKind::CodeFence { .. } => Coarse::Code,
@@ -870,6 +874,37 @@ mod tests {
         assert_eq!(
             d.operations[0].semantic_description,
             "Removed heading 'Gone' at line 1"
+        );
+    }
+
+    /// Plan 47 CB-26 (Design 9): a callout's title line and its first body
+    /// line are two reading blocks, so an edit to each is a paragraph edit at
+    /// its own line, where one quote paragraph held both before.
+    #[test]
+    fn a_callout_title_edit_and_a_body_edit_are_two_paragraph_edits() {
+        let d = diff(
+            "> [!note] A shared title about goats\n> a shared body line about goats\n",
+            "> [!note] A shared title about stoats\n> a shared body line about stoats\n",
+        );
+        let ops: Vec<(DiffOpClass, u32, &str)> = d
+            .operations
+            .iter()
+            .map(|op| (op.kind, op.line, op.semantic_description.as_str()))
+            .collect();
+        assert_eq!(
+            ops,
+            vec![
+                (
+                    DiffOpClass::ParagraphEdited,
+                    1,
+                    "Edited paragraph at line 1"
+                ),
+                (
+                    DiffOpClass::ParagraphEdited,
+                    2,
+                    "Edited paragraph at line 2"
+                ),
+            ]
         );
     }
 
