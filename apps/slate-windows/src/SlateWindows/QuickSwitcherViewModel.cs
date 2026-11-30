@@ -33,9 +33,21 @@ internal sealed class QuickSwitcherViewModel : BindableBase, IDisposable
     private readonly Func<CancellationToken, Task> _rankDelay;
     private CancellationTokenSource? _rankCancellation;
     private int _rankGeneration;
-    // Whether the rank in flight is a silent one: a silent re-rank never
-    // downgrades a keystroke's rank still pending (red team).
-    private bool _pendingRankSilent;
+    // Plan 47 CB-45b: who started the rank in flight. A re-rank that
+    // supersedes it runs under the louder of the two, so a silent re-rank
+    // never downgrades a keystroke's rank still pending (red team).
+    private RankOrigin _pendingOrigin;
+    // Plan 47 CB-45b: the selected path, and whether it was the reader's,
+    // captured for the rank in flight when a write's re-rank cleared the
+    // rows; a re-rank that supersedes it takes it over.
+    private SelectionCapture? _pendingCapture;
+    // Plan 47 CB-45b (the owner's answer to CB-45's Call 9, and the lead's
+    // rulings on CB-45b's Calls A and E): whether the reader placed the
+    // selected row (the arrows, the pointer, UIA) or heard it named after a
+    // re-rank moved it. A row a publication selects by default is not the
+    // reader's. It decides only whether a re-rank that loses the row names
+    // the new selection; a surviving row is kept either way.
+    private bool _selectionIsTheReaders;
     private IReadOnlyList<string> _recents = [];
     private string _query = string.Empty;
     private QuickSwitcherRowViewModel? _selectedRow;
@@ -126,7 +138,17 @@ internal sealed class QuickSwitcherViewModel : BindableBase, IDisposable
         get => _selectedRow;
         set
         {
-            if (SetField(ref _selectedRow, value) && value is not null)
+            if (!SetField(ref _selectedRow, value))
+            {
+                return;
+            }
+
+            // CB-45b: a row set here is the reader's, or one a re-rank names
+            // to them (ApplyRanked); no row is no one's. The list's binding
+            // writes null here while a publication clears it, so a
+            // publication reads the flag before its rows change.
+            _selectionIsTheReaders = value is not null;
+            if (value is not null)
             {
                 // R-4 (#1246; codex PR 3 round 5): the row the arrow reached,
                 // named as the list names it — namesakes read apart here too.
@@ -295,7 +317,10 @@ internal sealed class QuickSwitcherViewModel : BindableBase, IDisposable
         AppliedChangeBatchesForTests++;
         if (IsOpen)
         {
-            ScheduleRefresh();
+            // CB-45b: a write's re-rank speaks its count, keeps a selected
+            // row that survives it, and names the new selection when the
+            // reader's row is gone.
+            ScheduleRefresh(RankOrigin.Write);
             // CB-35: last. The refresh's start cleared the rows and the selection and put
             // the summary on ranking; laid out here, in the funnel's operation. What the
             // funnel's later dependents change in that operation is the residual (#1955).
@@ -376,7 +401,7 @@ internal sealed class QuickSwitcherViewModel : BindableBase, IDisposable
                 TaskScheduler.Default);
         }
 
-        ScheduleRefresh(silent: true);
+        ScheduleRefresh(RankOrigin.Resync);
         // CB-35: the start's summary line, laid out as the last thing Quick Open does in the
         // operation that starts it. A change-feed page's operation ends at its caller's await;
         // a rescan's goes on to start the workspace's re-sync, which is the residual (#1955).
@@ -447,12 +472,39 @@ internal sealed class QuickSwitcherViewModel : BindableBase, IDisposable
         }
     }
 
-    /// <summary>Re-rank the current query. <paramref name="silent"/> — a
-    /// rescan's replacement (v2 §7) — keeps the published rows until the
-    /// new ones replace them, keeps the selected path when it survives, and
-    /// speaks neither the count nor a ranking failure: the rescan's one
-    /// sentence speaks for the run.</summary>
-    private void ScheduleRefresh(bool silent = false)
+    /// <summary>Plan 47 CB-45b: who started a re-rank, which decides what its
+    /// publication says and does with the selection. Declared loudest first:
+    /// a re-rank that supersedes a pending one runs under the louder of the
+    /// two.</summary>
+    private enum RankOrigin
+    {
+        /// <summary>The reader: a keystroke, the open, Clear Recents. The
+        /// first row is selected and the count is spoken.</summary>
+        Reader,
+
+        /// <summary>A Slate-owned write's event. The count is spoken; a
+        /// selected row that survives is kept, and a reader's row that is
+        /// gone is followed by the new selection's name.</summary>
+        Write,
+
+        /// <summary>R-9's rescan re-sync, or a change-feed page. As a write,
+        /// with no count: the rescan's one sentence speaks for the run.</summary>
+        Resync,
+    }
+
+    /// <summary>Plan 47 CB-45b: a selected row's path, and whether the reader
+    /// placed it.</summary>
+    private readonly record struct SelectionCapture(string Path, bool ReadersOwn);
+
+    private SelectionCapture? CaptureSelection() =>
+        _selectedRow is { } row ? new SelectionCapture(row.Path, _selectionIsTheReaders) : null;
+
+    /// <summary>Re-rank the current query, under <paramref name="origin"/>. A
+    /// re-sync (v2 §7) keeps the published rows until the new ones replace
+    /// them, and speaks neither the count nor a ranking failure: the rescan's
+    /// one sentence speaks for the run. A reader's and a write's clear the
+    /// rows at once, a write's after it captures the selection (CB-45b).</summary>
+    private void ScheduleRefresh(RankOrigin origin = RankOrigin.Reader)
     {
         if (!IsOpen)
         {
@@ -467,38 +519,66 @@ internal sealed class QuickSwitcherViewModel : BindableBase, IDisposable
                 _rankTop(Query, [.. _recents], inlineCancel),
                 Query,
                 inline,
-                silent);
+                origin,
+                origin == RankOrigin.Write ? CaptureSelection() : null);
             return;
         }
 
-        // A silent re-rank that supersedes a keystroke's pending rank runs
-        // as that keystroke's: its count is still spoken.
-        silent &= !(IsRanking && !_pendingRankSilent);
+        // A re-rank that supersedes a pending one runs under the louder
+        // origin: one that supersedes a keystroke's runs as that keystroke's,
+        // its count still spoken. A pending write's re-rank already cleared
+        // the rows and the selection, so its capture is taken over
+        // (CB-45b); a write that supersedes anything else captures the live
+        // selection before it clears.
+        SelectionCapture? capture = null;
+        if (IsRanking)
+        {
+            origin = (RankOrigin)Math.Min((int)origin, (int)_pendingOrigin);
+            if (_pendingOrigin == RankOrigin.Write)
+            {
+                capture = _pendingCapture;
+            }
+        }
+
+        if (origin == RankOrigin.Write && capture is null)
+        {
+            capture = CaptureSelection();
+        }
+
+        if (origin != RankOrigin.Write)
+        {
+            // A reader's rank keeps no selection; a re-sync captures its
+            // own as it publishes, over the rows still on screen.
+            capture = null;
+        }
+
         CancelRanking();
         var cancellation = new CancellationTokenSource();
         _rankCancellation = cancellation;
-        _pendingRankSilent = silent;
+        _pendingOrigin = origin;
+        _pendingCapture = capture;
         int generation = ++_rankGeneration;
         string query = Query;
         string[] recents = [.. _recents];
         IsRanking = true;
         _rankingError = null;
         OnPropertyChanged(nameof(ResultSummary));
-        if (!silent)
+        if (origin != RankOrigin.Resync)
         {
             Results.Clear();
             SelectedRow = null;
         }
 
         RaiseCommandStates();
-        RankCompletion = RankAsync(query, recents, generation, silent, cancellation.Token);
+        RankCompletion = RankAsync(query, recents, generation, origin, capture, cancellation.Token);
     }
 
     private async Task RankAsync(
         string query,
         string[] recents,
         int generation,
-        bool silent,
+        RankOrigin origin,
+        SelectionCapture? capture,
         CancellationToken cancellationToken)
     {
         try
@@ -524,7 +604,7 @@ internal sealed class QuickSwitcherViewModel : BindableBase, IDisposable
                         && IsOpen
                         && string.Equals(Query, query, StringComparison.Ordinal))
                     {
-                        RowsPublishedEventArgs published = ApplyRanked(ranked, query, generation, silent);
+                        RowsPublishedEventArgs published = ApplyRanked(ranked, query, generation, origin, capture);
                         // CB-35: last in the posted operation, after ApplyRanked's selection,
                         // count and waiters.
                         RowsPublished?.Invoke(this, published);
@@ -547,7 +627,7 @@ internal sealed class QuickSwitcherViewModel : BindableBase, IDisposable
                         IsRanking = false;
                         _rankingError = "Quick Open could not rank files.";
                         OnPropertyChanged(nameof(ResultSummary));
-                        if (!silent)
+                        if (origin != RankOrigin.Resync)
                         {
                             // W0.5-3 residue: Windows Quick Open engine failure copy.
                             _announce(new A11yEvent.HostComposed(
@@ -567,16 +647,37 @@ internal sealed class QuickSwitcherViewModel : BindableBase, IDisposable
     }
 
     /// <summary>Publishes a rank, and answers whether it chose the selection (CB-35). A rank
-    /// a keystroke started chooses it. A silent re-rank chooses it only when the reader's row
-    /// does not stay where it was: nothing was selected, the selected path is gone, or it now
-    /// sits at another row. One that keeps the row in its place keeps the reader's view, so a
-    /// reader who scrolled away from it is not pulled back (spec Design 2, M-I).</summary>
-    private RowsPublishedEventArgs ApplyRanked(SwitcherRankPage ranked, string query, int generation, bool silent)
+    /// a keystroke started chooses it. A re-sync chooses it only when the selected row does
+    /// not stay where it was: nothing was selected, the selected path is gone, or it now sits
+    /// at another row. One that keeps the row in its place keeps the reader's view, so a
+    /// reader who scrolled away from it is not pulled back (spec Design 2, M-I). A write's
+    /// re-rank cleared its rows as it started, so whatever it selects it shows.
+    ///
+    /// Plan 47 CB-45b (the owner's answer to CB-45's Call 9, "Speak new selection"; the lead's
+    /// rulings on CB-45b's Calls A and E; doc 40's R-9 addendum): a re-rank the reader did not
+    /// start keeps a selected row whose path survives it, whoever selected it. When the path
+    /// is gone and the reader had placed it (or heard it named), the first row is selected and
+    /// named with the sentence an arrow move speaks, through the setter, after a write's
+    /// count; a default selection that is gone moves to the first row and is not named. With
+    /// no row left nothing is selected and nothing more is said.</summary>
+    private RowsPublishedEventArgs ApplyRanked(
+        SwitcherRankPage ranked,
+        string query,
+        int generation,
+        RankOrigin origin,
+        SelectionCapture? capture)
     {
         IsRanking = false;
         _rankingError = null;
-        string? keptPath = silent ? _selectedRow?.Path : null;
-        int keptIndex = keptPath is null ? -1 : Results.IndexOf(_selectedRow!);
+        bool silent = origin == RankOrigin.Resync;
+        // A re-sync kept its rows on screen until now, so it reads the
+        // selection here, as before; a write captured it before it cleared.
+        if (silent)
+        {
+            capture = CaptureSelection();
+        }
+
+        int keptIndex = silent && _selectedRow is { } shown ? Results.IndexOf(shown) : -1;
 
         TotalResults = ClampTotal(ranked.Total);
         Results.Clear();
@@ -590,11 +691,21 @@ internal sealed class QuickSwitcherViewModel : BindableBase, IDisposable
                 row.DisplayNameMatchSpans));
         }
 
-        _selectedRow = (keptPath is null
-                ? null
-                : Results.FirstOrDefault(row => string.Equals(row.Path, keptPath, StringComparison.Ordinal)))
-            ?? Results.FirstOrDefault();
-        OnPropertyChanged(nameof(SelectedRow));
+        QuickSwitcherRowViewModel? kept = capture is { } held
+            ? Results.FirstOrDefault(row => string.Equals(row.Path, held.Path, StringComparison.Ordinal))
+            : null;
+        QuickSwitcherRowViewModel? named = kept is null && capture is { ReadersOwn: true }
+            ? Results.FirstOrDefault()
+            : null;
+        if (named is null)
+        {
+            _selectedRow = kept ?? Results.FirstOrDefault();
+            // The flag is decided here, whatever the list's binding wrote into
+            // the setter while the rows were cleared.
+            _selectionIsTheReaders = kept is not null && capture!.Value.ReadersOwn;
+            OnPropertyChanged(nameof(SelectedRow));
+        }
+
         if (!silent)
         {
             _announce(new A11yEvent.QuickSwitcherCount(
@@ -602,11 +713,19 @@ internal sealed class QuickSwitcherViewModel : BindableBase, IDisposable
                 query.Length == 0 ? null : query));
         }
 
+        if (named is not null)
+        {
+            // The reader's row is gone: the first row, named as an arrow move
+            // names it, after a write's count. Through the setter, its one
+            // construction site; the row differs from whatever the clear left.
+            SelectedRow = named;
+        }
+
         RaiseCommandStates();
         SettleRescanRankWaiters(generation, failure: null);
-        bool keptInPlace = keptPath is not null
-            && _selectedRow is { } kept
-            && string.Equals(kept.Path, keptPath, StringComparison.Ordinal)
+        bool keptInPlace = silent
+            && kept is not null
+            && ReferenceEquals(_selectedRow, kept)
             && Results.IndexOf(kept) == keptIndex;
         return RowsPublishedEventArgs.Of(_selectedRow is not null && !keptInPlace);
     }
