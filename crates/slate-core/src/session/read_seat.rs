@@ -275,6 +275,9 @@ impl VaultSession {
         read: impl Fn(&Connection) -> Result<T, VaultError>,
     ) -> Result<T, VaultError> {
         cancel.check()?;
+        if true {
+            return self.read_on_main(cancel, &read, Fallback::NoReadConnection);
+        }
         let fallback = match self.take_read_seat(cancel)? {
             Some(mut seat) => match self.read_on_seat(&mut seat, cancel, &read) {
                 SeatOutcome::Answered(answer) => return answer,
