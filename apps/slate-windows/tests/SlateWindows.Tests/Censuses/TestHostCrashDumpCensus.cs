@@ -181,7 +181,7 @@ public sealed class TestHostCrashDumpCensus
         Assert.Contains("DOTNET_DbgEnableMiniDump: '1'", Live(DeviceStateCensus.Job(workflow, job)), StringComparison.Ordinal);
         // Every checkout the job runs, whatever its name or quoting, keeps no
         // token, and no local action could run another out of this guard's sight.
-        Assert.NotEmpty(Steps(workflow, job).Where(step => step.Any(line => Uses(line).StartsWith("actions/checkout@", StringComparison.Ordinal))));
+        Assert.Contains(Steps(workflow, job), step => step.Any(line => Uses(line).StartsWith("actions/checkout@", StringComparison.Ordinal)));
         Assert.Empty(CredentialRisks(workflow, job));
         string[] found = SecretsReaching(workflow, job);
         Assert.True(
