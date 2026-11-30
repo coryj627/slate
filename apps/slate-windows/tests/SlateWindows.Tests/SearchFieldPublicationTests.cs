@@ -370,8 +370,10 @@ public sealed class SearchFieldPublicationTests
         var swap = (FrameworkElement)VisualTreeHelper.GetParent(list);
         TextBox field = host.Shell.SidebarFilterTextBox;
         var findings = new Findings();
+        // Plan 47 CB-40 (#1669, D9): a run reconciles the list in place, so a narrowed query
+        // only removes rows; any change of the list is the run's publication.
         bool added = false;
-        sidebar.FilterResults.CollectionChanged += (_, e) => added |= e.Action == NotifyCollectionChangedAction.Add;
+        sidebar.FilterResults.CollectionChanged += (_, _) => added = true;
         Assert.True(field.Focus(), "premise: the filter refused the keys");
         host.Settle();
 
@@ -401,6 +403,68 @@ public sealed class SearchFieldPublicationTests
         findings.NothingPending("Escape: the clear", swap);
 
         findings.AssertNone("The Files filter's publications left layout pending as they ended");
+    });
+
+    /// <summary>Plan 47 CB-40 (#1669, D7; the merge judge's Minor 1): the clear with a
+    /// result picked. Escape runs the Clear filter command, as the button and the palette
+    /// do, and the command hands the picked result to the tree: the tree's row of the same
+    /// note takes the selection, on both halves. That hand-off lands before the clear's
+    /// publication lays the swap out, as the emptied field's does. The proof is the
+    /// selection read when the publication is raised: it is already the tree's row. The
+    /// pending-layout read at the operation's end is a guard: here the seat's path is the
+    /// pick's, so the hand-off writes no name field, and it saw nothing pending on the old
+    /// order either.</summary>
+    [Fact]
+    public void FilesFilterClearHandsAPickedResultToTheTreeBeforeItsPublication() => Sta(() =>
+    {
+        using var host = new ShownShell(Topics(60));
+        WindowActivation.Activate(host.Shell);
+        using var files = new FilesSidebar(host);
+        FilesSidebarViewModel sidebar = files.Model;
+        ListBox list = host.Shell.FilterResultsList;
+        var swap = (FrameworkElement)VisualTreeHelper.GetParent(list);
+        TextBox field = host.Shell.SidebarFilterTextBox;
+        var findings = new Findings();
+        Assert.True(field.Focus(), "premise: the filter refused the keys");
+        host.Settle();
+        field.Text = "topic-3";
+        SettleUntil(host, () => !sidebar.IsFiltering && sidebar.FilterResults.Count > 0, "premise: the filter of 'topic-3' listed nothing");
+        FileTreeNodeViewModel picked = sidebar.FilterResults[0];
+        list.SelectedItem = picked;
+        host.Settle();
+        Assert.Same(picked, sidebar.SelectedNode);
+        Assert.True(field.Focus(), "premise: the filter refused the keys back");
+        host.Settle();
+
+        FileTreeNodeViewModel? atThePublication = null;
+        int publications = 0;
+        EventHandler<RowsPublishedEventArgs> raised = (_, _) =>
+        {
+            publications++;
+            atThePublication = sidebar.SelectedNode;
+        };
+        sidebar.FilterRowsPublished += raised;
+        try
+        {
+            Clean(host);
+            Press(field, Key.Escape);
+        }
+        finally
+        {
+            sidebar.FilterRowsPublished -= raised;
+        }
+
+        findings.Expect(!sidebar.IsFilterActive, "premise: Escape did not clear the filter");
+        findings.Expect(
+            sidebar.SelectedNode is { } seat && !ReferenceEquals(seat, picked) && seat.Path == picked.Path && seat.IsSelected,
+            $"premise: the clear handed the tree no row of {picked.Path} (the selection is {sidebar.SelectedNode?.Path})");
+        findings.Expect(publications == 1, $"premise: the clear raised {publications} publications");
+        findings.Expect(
+            atThePublication is not null && ReferenceEquals(atThePublication, sidebar.SelectedNode),
+            $"the clear raised its publication before its hand-off: the selection was then {(ReferenceEquals(atThePublication, picked) ? "the picked result's row" : atThePublication?.Path ?? "nothing")}, not the tree's row");
+        findings.NothingPending("Escape with a result picked: the clear and its hand-off", swap);
+
+        findings.AssertNone("The Files filter's clear left layout pending as it handed the picked result to the tree");
     });
 
     /// <summary>A tag activation writes the Files filter: the field's text and scope, the

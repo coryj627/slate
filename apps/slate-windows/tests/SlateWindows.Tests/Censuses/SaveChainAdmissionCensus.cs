@@ -260,7 +260,7 @@ public sealed class SaveChainAdmissionCensus
                 "CanvasWhereAmI", "CaptureBatchMoveIdentities", "CaptureStructuralIdentity", "ChangeFeedHead", "ChangeFeedPage",
                 "ChangeFeedWindow", "ChangesSinceLastOpen", "CitationsPrefs", "ClassifyHotExitEntries", "DetectSync",
                 "DiffVersions", "FilterFiles", "FullTextSearch", "GetBibliographyEntries", "GetDashboard", "GetDiagramBlocks",
-                "GetFileMetadata", "GetMathBlocks", "GetSavedQuery", "GetSyntaxTokens", "GraphConnectionsTreeCancellable",
+                "GetFileMetadata", "GetFileSummary", "GetMathBlocks", "GetSavedQuery", "GetSyntaxTokens", "GraphConnectionsTreeCancellable",
                 "GraphGeneration", "GraphSnapshotCancellable", "GraphTableRowsCancellable", "GraphTopologyCancellable",
                 "HotExitKey", "IndexedContentHashes", "InteractionGeneration", "ListCitationsInFile", "ListDashboards",
                 "ListDeletedFiles", "ListDirChildrenPage", "ListDirFilesPage", "ListFiles", "ListFilesCiting",

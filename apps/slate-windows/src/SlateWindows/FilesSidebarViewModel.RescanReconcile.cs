@@ -43,7 +43,10 @@ namespace SlateWindows;
 /// that stay are the longest run already in that order, through the selected
 /// row, the tree's own selected row and the folders they are in: a row that
 /// moves gets a new container, which the keys would not follow, so the
-/// reader's row never moves.
+/// reader's row never moves. Plan 47 CB-40 (#1669): the row the keys are on,
+/// selected or not, and the folders it is in anchor their levels too, after
+/// the selection's rows; one that cannot keep the order with them moves, and
+/// the keys land on it again.
 /// </para>
 /// <para>
 /// The tree keeps a kept row's container through the publication's first
@@ -59,7 +62,8 @@ namespace SlateWindows;
 /// path alike — and a date group's header is a kept row like a folder's,
 /// keyed within its level by its label (<see cref="LevelKey"/>), its
 /// expansion the published row's. Only a publication that keeps no root row
-/// replaces the tree.
+/// replaces the tree; plan 47 CB-40 (#1669) made that hold whatever holds the
+/// selection, a list's row (a dual-pane row, a filter result) included.
 /// </para>
 /// <para>
 /// A selected row the reconcile cannot keep lets go of the selection, both
@@ -83,35 +87,50 @@ internal sealed partial class FilesSidebarViewModel
 
     /// <summary>Publish <paramref name="fresh"/> over the published tree,
     /// keeping every row it still shows (see the remarks).</summary>
-    private void PublishKeepingUnchangedRows(ObservableCollection<FileTreeNodeViewModel> fresh)
+    /// <param name="keysRow">Plan 47 CB-40 (#1669, D4): the published row the
+    /// keys are on, read before anything moves; null when they are not on a
+    /// tree row.</param>
+    /// <returns>Plan 47 CB-40: the kept rows the reconcile moved, each of
+    /// which left its container; empty when the publication replaced the
+    /// tree.</returns>
+    private HashSet<FileTreeNodeViewModel> PublishKeepingUnchangedRows(
+        ObservableCollection<FileTreeNodeViewModel> fresh,
+        FileTreeNodeViewModel? keysRow)
     {
         // Decided before anything moves: the replacing path must find the
         // published tree as it was.
         var kept = new Dictionary<FileTreeNodeViewModel, FileTreeNodeViewModel>(ReferenceEqualityComparer.Instance);
         PlanLevel(RootNodes, fresh, kept);
-        // WB-6 (S2): the keep path needs the sidebar's selection to be a tree
-        // row, or nothing. While a list's row holds it (the filter results,
-        // the dual pane), the publication replaces the tree as main did:
-        // re-binding a list's selection onto kept rows made later
-        // publications mistake it for a tree row (Codex round 3).
-        if (kept.Count == 0 || (SelectedNode is { } selected && !InTree(selected)))
+        var moved = new HashSet<FileTreeNodeViewModel>(ReferenceEqualityComparer.Instance);
+        // Plan 47 CB-40 (#1669, D1): only a publication that keeps no root
+        // row replaces the tree, whatever holds the selection. WB-6's S2
+        // replaced it while a list's row held the selection and re-bound that
+        // selection onto the tree by path, which later publications then read
+        // as a tree row (Codex round 3); a publication no longer moves a
+        // list's selection (D2), so the keep path needs no tree selection.
+        if (kept.Count == 0)
         {
             RootNodes = fresh;
-            return;
+            return moved;
         }
 
         // The selected row and the folders it is in anchor their levels:
-        // read while the selection still names them.
+        // read while the selection still names them. Plan 47 CB-40 (D4): the
+        // row the keys are on, and the folders it is in, anchor theirs after
+        // them.
         HashSet<FileTreeNodeViewModel> readerRows = ReaderRows();
+        HashSet<FileTreeNodeViewModel> keysRows = RowAndFoldersOf(keysRow);
         DeselectBeforeRemoval(kept);
 
         bool? selectedHadFolderNote = SelectedNode?.HasFolderNote;
-        ReconcileLevel(RootNodes, fresh, kept, readerRows, RootNodes);
+        ReconcileLevel(RootNodes, fresh, kept, readerRows, keysRows, moved, RootNodes);
         if (SelectedNode?.HasFolderNote != selectedHadFolderNote)
         {
             // The folder-note verbs read the selected row's state.
             RaiseCommandStates();
         }
+
+        return moved;
     }
 
     /// <summary>WB-6 (#1515 case 3): every selected row the reconcile could
@@ -125,6 +144,11 @@ internal sealed partial class FilesSidebarViewModel
     /// selected. Where the selection and the keys land is the publication's
     /// last step (<c>ReconcileSelectionAfterPublication</c>), after a
     /// mutation's named successor is seated.</summary>
+    /// <remarks>Plan 47 CB-40 (#1669, D2 (a)): the sidebar's half lets go here
+    /// only when it is a tree row. A list's row (a dual-pane row, a filter
+    /// result) is never one the reconcile keeps, and is not the tree's to let
+    /// go of: it keeps the selection unless its file is gone
+    /// (<c>ReconcileSelectionAfterPublication</c>).</remarks>
     private void DeselectBeforeRemoval(Dictionary<FileTreeNodeViewModel, FileTreeNodeViewModel> kept)
     {
         foreach (FileTreeNodeViewModel row in Flatten(RootNodes).Where(row => row.IsSelected && !kept.ContainsKey(row)).ToList())
@@ -134,6 +158,7 @@ internal sealed partial class FilesSidebarViewModel
 
         if (SelectedNode is { } selected
             && !kept.ContainsKey(selected)
+            && InTree(selected)
             && SetField(ref _selectedNode, null, nameof(SelectedNode)))
         {
             RaiseCommandStates();
@@ -212,12 +237,18 @@ internal sealed partial class FilesSidebarViewModel
     /// level <paramref name="fresh"/>: every kept row stays, updated in place
     /// and, an open folder, reconciled in turn; the rest leave (released) or
     /// arrive (attached to <paramref name="tree"/>); and a kept row moves only
-    /// when its place changed — never one of <paramref name="readerRows"/>.</summary>
+    /// when its place changed — never one of <paramref name="readerRows"/>,
+    /// and one of <paramref name="keysRows"/> only when it cannot keep the
+    /// order with them.</summary>
+    /// <param name="moved">Plan 47 CB-40 (#1669): gathers every kept row that
+    /// moved, so left its container.</param>
     private static void ReconcileLevel(
         ObservableCollection<FileTreeNodeViewModel> rows,
         IReadOnlyList<FileTreeNodeViewModel> fresh,
         Dictionary<FileTreeNodeViewModel, FileTreeNodeViewModel> kept,
         HashSet<FileTreeNodeViewModel> readerRows,
+        HashSet<FileTreeNodeViewModel> keysRows,
+        HashSet<FileTreeNodeViewModel> moved,
         object tree)
     {
         var rowFor = new Dictionary<FileTreeNodeViewModel, FileTreeNodeViewModel>(ReferenceEqualityComparer.Instance);
@@ -251,7 +282,7 @@ internal sealed partial class FilesSidebarViewModel
             }
             else if (ListsItsRowsAgain(row))
             {
-                ReconcileLevel(row.Children, candidate.Children, kept, readerRows, tree);
+                ReconcileLevel(row.Children, candidate.Children, kept, readerRows, keysRows, moved, tree);
                 row.TakeChildLoadStateOf(candidate);
             }
         }
@@ -268,11 +299,12 @@ internal sealed partial class FilesSidebarViewModel
 
         // A kept row whose place changed leaves here and is put back below:
         // either way WPF gives it a new container.
-        HashSet<FileTreeNodeViewModel> staying = RowsThatStay(rows, desired, readerRows);
+        HashSet<FileTreeNodeViewModel> staying = RowsThatStay(rows, desired, readerRows, keysRows);
         for (int index = rows.Count - 1; index >= 0; index--)
         {
             if (!staying.Contains(rows[index]))
             {
+                _ = moved.Add(rows[index]);
                 rows.RemoveAt(index);
             }
         }
@@ -294,16 +326,27 @@ internal sealed partial class FilesSidebarViewModel
         }
     }
 
-    /// <summary>The kept rows of one level that need not move: the longest
-    /// run of them already in the fresh order — through the reader's row, or
-    /// the folder it is in, when that is one of them.</summary>
+    /// <summary>The kept rows of one level that need not move: the reader's
+    /// rows of the level that can keep their order (the anchors), and in each
+    /// gap between two anchors, and before the first and after the last, the
+    /// longest run of rows already in the fresh order there.</summary>
+    /// <remarks>Plan 47 CB-40 (#1669, D4 (c)): every reader row anchors, not
+    /// only the first in published order. The selection's rows come first (a
+    /// selected container that leaves makes WPF select, and open, the first
+    /// row); then the row the keys are on, or the folder it is in, when its
+    /// fresh place keeps the order with the anchors already taken. Anchoring
+    /// only the first let a selected row below the keys' row move (the red
+    /// team's Minor 6).</remarks>
     /// <param name="rows">The level's kept rows, in their published order.</param>
     /// <param name="desired">The level in its fresh order.</param>
     /// <param name="readerRows">The selected row and every folder it is in.</param>
+    /// <param name="keysRows">The row the keys are on and every folder it is
+    /// in.</param>
     private static HashSet<FileTreeNodeViewModel> RowsThatStay(
         IReadOnlyList<FileTreeNodeViewModel> rows,
         IReadOnlyList<FileTreeNodeViewModel> desired,
-        HashSet<FileTreeNodeViewModel> readerRows)
+        IReadOnlySet<FileTreeNodeViewModel> readerRows,
+        IReadOnlySet<FileTreeNodeViewModel> keysRows)
     {
         var place = new Dictionary<FileTreeNodeViewModel, int>(ReferenceEqualityComparer.Instance);
         for (int index = 0; index < desired.Count; index++)
@@ -311,25 +354,36 @@ internal sealed partial class FilesSidebarViewModel
             place[desired[index]] = index;
         }
 
-        int anchor = -1;
-        for (int index = 0; index < rows.Count && anchor < 0; index++)
+        var anchors = new List<int>();
+        foreach (IReadOnlySet<FileTreeNodeViewModel> reader in new[] { readerRows, keysRows })
         {
-            if (readerRows.Contains(rows[index]))
+            for (int index = 0; index < rows.Count; index++)
             {
-                anchor = index;
+                if (reader.Contains(rows[index]) && !anchors.Contains(index) && KeepsTheOrder(index))
+                {
+                    anchors.Add(index);
+                }
             }
         }
 
-        if (anchor < 0)
+        anchors.Sort();
+        var staying = new HashSet<FileTreeNodeViewModel>(ReferenceEqualityComparer.Instance);
+        int from = 0;
+        int after = int.MinValue;
+        foreach (int anchor in anchors)
         {
-            return LongestRisingRun(rows, place, int.MinValue, int.MaxValue);
+            int pivot = place[rows[anchor]];
+            staying.UnionWith(LongestRisingRun(rows.Skip(from).Take(anchor - from), place, after, pivot));
+            _ = staying.Add(rows[anchor]);
+            from = anchor + 1;
+            after = pivot;
         }
 
-        int pivot = place[rows[anchor]];
-        HashSet<FileTreeNodeViewModel> staying = LongestRisingRun(rows.Take(anchor), place, int.MinValue, pivot);
-        staying.UnionWith(LongestRisingRun(rows.Skip(anchor + 1), place, pivot, int.MaxValue));
-        _ = staying.Add(rows[anchor]);
+        staying.UnionWith(LongestRisingRun(rows.Skip(from), place, after, int.MaxValue));
         return staying;
+
+        bool KeepsTheOrder(int index) =>
+            anchors.TrueForAll(anchor => (anchor < index) == (place[rows[anchor]] < place[rows[index]]));
     }
 
     /// <summary>The longest run of <paramref name="rows"/>, in their order,
@@ -396,32 +450,49 @@ internal sealed partial class FilesSidebarViewModel
         var rows = new HashSet<FileTreeNodeViewModel>(ReferenceEqualityComparer.Instance);
         if (SelectedNode is { } selected)
         {
-            _ = Collect(RootNodes, selected, rows);
+            _ = CollectRowAndFolders(RootNodes, selected, rows);
         }
 
         foreach (FileTreeNodeViewModel row in Flatten(RootNodes).Where(row => row.IsSelected).ToList())
         {
-            _ = Collect(RootNodes, row, rows);
+            _ = CollectRowAndFolders(RootNodes, row, rows);
         }
 
         return rows;
+    }
 
-        static bool Collect(
-            IEnumerable<FileTreeNodeViewModel> level,
-            FileTreeNodeViewModel target,
-            HashSet<FileTreeNodeViewModel> rows)
+    /// <summary>Plan 47 CB-40 (#1669, D4 (c)): <paramref name="row"/> and every
+    /// folder it is in, in the published tree; empty for null or a row the
+    /// tree does not hold.</summary>
+    private HashSet<FileTreeNodeViewModel> RowAndFoldersOf(FileTreeNodeViewModel? row)
+    {
+        var rows = new HashSet<FileTreeNodeViewModel>(ReferenceEqualityComparer.Instance);
+        if (row is not null)
         {
-            foreach (FileTreeNodeViewModel row in level)
-            {
-                if (ReferenceEquals(row, target) || Collect(row.Children, target, rows))
-                {
-                    _ = rows.Add(row);
-                    return true;
-                }
-            }
-
-            return false;
+            _ = CollectRowAndFolders(RootNodes, row, rows);
         }
+
+        return rows;
+    }
+
+    /// <summary>Adds <paramref name="target"/> and every folder above it in
+    /// <paramref name="level"/> to <paramref name="rows"/>; answers whether
+    /// the level holds it.</summary>
+    private static bool CollectRowAndFolders(
+        IEnumerable<FileTreeNodeViewModel> level,
+        FileTreeNodeViewModel target,
+        HashSet<FileTreeNodeViewModel> rows)
+    {
+        foreach (FileTreeNodeViewModel row in level)
+        {
+            if (ReferenceEquals(row, target) || CollectRowAndFolders(row.Children, target, rows))
+            {
+                _ = rows.Add(row);
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>Two collapsed folders list alike when neither holds a real
