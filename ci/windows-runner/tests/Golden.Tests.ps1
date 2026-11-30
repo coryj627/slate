@@ -495,6 +495,36 @@ Describe 'golden scripts' {
         # The teeth: a file that names the folder, by any path, is seen.
         Get-FilesNaming @{ 'quiet.yml' = "jobs:`n  a:`n    steps: []"; 'loud.yml' = "          path: 'C:\slate-dumps\**\*'" } 'slate-dumps' | Should -Be @('loud.yml')
     }
+    It 'only the app job and the model shards of windows.yml arm or collect WER dumps, in every workflow and action that runs on a home VM' {
+        # The two jobs TestHostCrashDumpCensus holds to the secret guard. A third job that calls the script or names
+        # the key would publish full dumps of its own processes unguarded; a composite action could do it for any job.
+        function Get-ArmingJobs([string]$File, [string]$Text) {
+            $lines = @($Text -split "`n" | ForEach-Object { $_.TrimEnd("`r") })
+            $job = if ($File -like '*action.yml') { '(action)' } else { '(top level)' }
+            $found = @()
+            # A workflow's jobs only (its path filters may name the script); an action's whole file.
+            $inJobs = $File -like '*action.yml'
+            foreach ($line in $lines) {
+                if (-not $inJobs) { $inJobs = ($line -eq 'jobs:'); continue }
+                # A composite action runs inside whatever job uses it: the whole file is one unit.
+                if ($File -notlike '*action.yml' -and $line -match '^  ([A-Za-z0-9_-]+):\s*$') { $job = $Matches[1]; continue }
+                if ($line -match '^\s*#') { continue }
+                if ($line.Contains('wer-dumps.ps1') -or $line.Contains('Windows Error Reporting\LocalDumps')) { $found += "${File}:$job" }
+            }
+            @($found | Select-Object -Unique)
+        }
+        $lane = Get-Content -Raw (Join-Path $repoRoot '.github' 'workflows' 'windows-runner-tests.yml')
+        $listed = @([regex]::Matches($lane, "(?m)^      - '(\.github/[^'*]+\.ya?ml)'[ \t]*\r?$") | ForEach-Object { $_.Groups[1].Value })
+        $listed | Should -Contain '.github/workflows/nightly.yml'
+        $arming = @(foreach ($path in $listed) { Get-ArmingJobs $path (Get-Content -Raw -LiteralPath (Join-Path $repoRoot $path)) })
+        $arming | Sort-Object | Should -Be @('.github/workflows/windows.yml:windows', '.github/workflows/windows.yml:windows-model-shard')
+        # The teeth: a job that calls the script, a composite action that names the key, and a comment that names both.
+        $planted = @(
+            Get-ArmingJobs 'nightly.yml' "jobs:`n  stress:`n    steps:`n      - run: pwsh -NoProfile -File scripts/windows/wer-dumps.ps1 -Action Collect -Results x`n  quiet:`n    steps:`n      # wer-dumps.ps1 and Windows Error Reporting\LocalDumps are not used here`n      - run: echo"
+            Get-ArmingJobs 'action.yml' "runs:`n  using: composite`n  steps:`n    - run: New-Item 'HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\a.exe'"
+        )
+        $planted | Should -Be @('nightly.yml:stress', 'action.yml:(action)')
+    }
     It 'the job script and the build read the LocalDumps key the image writes, the key WER reads' {
         # #1903: a script that writes or reads another key arms nothing WER reads, and every log line still looks
         # right. The image's key, from provisioning's loop, is the reference.
@@ -550,14 +580,32 @@ Describe 'golden scripts' {
         $verify = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Invoke-GoldenVerify' }, $true))
         $verify.Count | Should -Be 1
         @($verify[0].FindAll({ param($n) $n -is [System.Management.Automation.Language.ReturnStatementAst] -or $n -is [System.Management.Automation.Language.ExitStatementAst] }, $true)) | Should -BeNullOrEmpty
+        # The commands a block runs as its own statements: a pipeline's commands, or those of an assignment whose
+        # right side is a pipeline. Anything under an if, a loop, a switch or another statement is not counted, so
+        # `$null = if ($false) { Assert-... }` hides nothing. A command that names -ErrorAction is not counted
+        # either: it could turn the check's failure into nothing.
         function Get-StatementCommands($Block) {
-            @($Block.Statements | Where-Object { $_ -is [System.Management.Automation.Language.PipelineAst] -or $_ -is [System.Management.Automation.Language.AssignmentStatementAst] } |
-                    ForEach-Object { $_.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] }, $false) } |
-                    Where-Object { $_ } | ForEach-Object { $_.GetCommandName() })
+            @(foreach ($statement in $Block.Statements) {
+                    $pipeline = $null
+                    if ($statement -is [System.Management.Automation.Language.PipelineAst]) { $pipeline = $statement }
+                    elseif ($statement -is [System.Management.Automation.Language.AssignmentStatementAst] -and $statement.Right -is [System.Management.Automation.Language.PipelineAst]) { $pipeline = $statement.Right }
+                    if ($pipeline) {
+                        foreach ($element in $pipeline.PipelineElements) {
+                            if ($element -is [System.Management.Automation.Language.CommandAst] -and
+                                -not @($element.CommandElements | Where-Object { $_ -is [System.Management.Automation.Language.CommandParameterAst] -and $_.ParameterName -in 'ErrorAction', 'EA' })) {
+                                $element.GetCommandName()
+                            }
+                        }
+                    }
+                })
         }
+        # Nothing catches a check's failure: no catch on the verify's try, no trap anywhere, and the script stops on errors.
+        @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.TrapStatementAst] }, $true)) | Should -BeNullOrEmpty
+        @($ast.EndBlock.Statements | Where-Object { $_ -is [System.Management.Automation.Language.AssignmentStatementAst] -and $_.Extent.Text -eq "`$ErrorActionPreference = 'Stop'" }).Count | Should -Be 1
         # The verify's try block: its own statements, not inside an if, a loop or another block.
         $try = @($verify[0].Body.EndBlock.Statements | Where-Object { $_ -is [System.Management.Automation.Language.TryStatementAst] })
         $try.Count | Should -Be 1
+        @($try[0].CatchClauses).Count | Should -Be 0 -Because 'a catch would let the disk be sealed after a check failed'
         @($try[0].Body.Statements | Where-Object { $_ -is [System.Management.Automation.Language.ThrowStatementAst] }) | Should -BeNullOrEmpty -Because 'an unconditional throw would skip what follows it'
         $direct = Get-StatementCommands $try[0].Body
         foreach ($call in 'Use-GoldenHive', 'Get-GoldenFolderAccess', 'Get-GoldenDotnetState', 'Assert-GoldenWerDumps', 'Assert-GoldenDotnetSdk') { $direct | Should -Contain $call -Because "$call runs whenever the verify runs" }

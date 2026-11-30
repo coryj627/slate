@@ -179,12 +179,10 @@ public sealed class TestHostCrashDumpCensus
         // The guard is about a job that dumps: one that stopped setting the
         // variable has left this theory's data without saying so.
         Assert.Contains("DOTNET_DbgEnableMiniDump: '1'", Live(DeviceStateCensus.Job(workflow, job)), StringComparison.Ordinal);
-        // Every checkout the job runs, whatever its name, and no local action
-        // that could run another out of this guard's sight.
-        string[][] checkouts = [.. Steps(workflow, job).Where(step => step.Any(line => line.StartsWith("uses: actions/checkout@", StringComparison.Ordinal)))];
-        Assert.NotEmpty(checkouts);
-        Assert.All(checkouts, step => Assert.Contains("persist-credentials: false", step));
-        Assert.DoesNotContain(Steps(workflow, job).SelectMany(step => step), line => line.StartsWith("uses: ./", StringComparison.Ordinal));
+        // Every checkout the job runs, whatever its name or quoting, keeps no
+        // token, and no local action could run another out of this guard's sight.
+        Assert.NotEmpty(Steps(workflow, job).Where(step => step.Any(line => Uses(line).StartsWith("actions/checkout@", StringComparison.Ordinal))));
+        Assert.Empty(CredentialRisks(workflow, job));
         string[] found = SecretsReaching(workflow, job);
         Assert.True(
             found.Length == 0,
@@ -240,6 +238,43 @@ public sealed class TestHostCrashDumpCensus
             + "  calls:\n    runs-on: y\n    steps:\n      - run: pwsh -NoProfile -File scripts/windows/wer-dumps.ps1 -Action Arm -Results x\n"
             + "  writes:\n    runs-on: z\n    steps:\n      - run: New-Item 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\Windows Error Reporting\\LocalDumps\\a.exe'\n";
         Assert.Equal(["calls", "writes"], ArmingJobs(workflow));
+    }
+
+    /// <summary>The checkout guard's teeth: a checkout that keeps its token,
+    /// however its <c>uses:</c> is quoted or whatever its name, and a local
+    /// action, are seen; a checkout that keeps none, quoted or not, is not.</summary>
+    [Theory]
+    [InlineData("      - uses: 'actions/checkout@abc'\n", 1)]
+    [InlineData("      - name: Second\n        uses: \"actions/checkout@abc\"  # v7\n        with:\n          persist-credentials: true\n", 1)]
+    [InlineData("      - uses: actions/checkout@abc\n        with:\n          persist-credentials: 'false'\n", 0)]
+    [InlineData("      - uses: \"actions/checkout@abc\"\n        with:\n          persist-credentials: false  # no token\n", 0)]
+    [InlineData("      - uses: './.github/actions/build'\n", 1)]
+    [InlineData("      - name: Local\n        uses: ./.github/actions/build\n", 1)]
+    public void TheCheckoutGuardSeesEachSpellingOfACheckoutThatKeepsItsToken(string step, int risks)
+    {
+        string workflow = "name: x\njobs:\n  windows:\n    runs-on: x\n    steps:\n" + step + "  other:\n    runs-on: y\n";
+        Assert.Equal(risks, CredentialRisks(workflow, "windows").Length);
+    }
+
+    /// <summary>The steps of a job that could put a token on disk or run
+    /// steps this guard cannot see: a checkout without
+    /// <c>persist-credentials: false</c>, and a local action.</summary>
+    private static string[] CredentialRisks(string workflow, string job) =>
+    [
+        .. Steps(workflow, job)
+            .Where(step =>
+                (step.Any(line => Uses(line).StartsWith("actions/checkout@", StringComparison.Ordinal))
+                    && !step.Any(line => System.Text.RegularExpressions.Regex.IsMatch(line, "^persist-credentials:\\s*['\"]?false['\"]?\\s*(#.*)?$")))
+                || step.Any(line => Uses(line).StartsWith("./", StringComparison.Ordinal)))
+            .Select(step => step[0]),
+    ];
+
+    /// <summary>A step line's <c>uses:</c> value, unquoted and without a
+    /// trailing comment, or the empty string.</summary>
+    private static string Uses(string line)
+    {
+        System.Text.RegularExpressions.Match match = System.Text.RegularExpressions.Regex.Match(line, "^uses:\\s*['\"]?([^'\"\\s#]+)");
+        return match.Success ? match.Groups[1].Value : string.Empty;
     }
 
     /// <summary>The jobs whose own lines call the script or name the keys,

@@ -421,14 +421,29 @@ class WerDumpsTests(unittest.TestCase):
         self.assertTrue(held.exists())
 
     # Either action.
-    def test_a_fault_outside_the_loops_warns_and_exits_0(self) -> None:
-        # A file where the results folder's parent should be: the folder cannot be made.
+    def test_arm_warns_when_it_cannot_make_the_results_folder_and_collect_needs_it_only_for_a_dump(self) -> None:
+        # A file where the results folder's parent should be: the folder cannot be made. Arm needs it and says so;
+        # Collect, which never armed here and has no dump, has nothing to warn of.
         blocker = self.dump(self.t, "blocker", 1)
         self.results = blocker / "slate-app-results"
-        for action in ("Arm", "Collect"):
-            lines = self.run_script(action)
-            self.assertEqual(len(lines), 1, lines)
-            self.assertTrue(lines[0].startswith(f"::warning::WER dumps: {action} stopped: "), lines)
+        lines = self.run_script("Arm")
+        self.assertEqual(len(lines), 1, lines)
+        self.assertTrue(lines[0].startswith("::warning::WER dumps: Arm stopped: "), lines)
+        lines = self.run_script("Collect")
+        self.assertEqual(self.warnings(lines), [], lines)
+
+    def test_collect_warns_for_a_window_dump_it_cannot_move_when_the_results_folder_cannot_be_made(self) -> None:
+        image = self.folder("slate-dumps")
+        for exe in EXECUTABLES:
+            self.write_key(exe, image)
+        self.stamp(time.time() - 60)
+        self.results.write_bytes(b"not a folder")
+        kept = self.dump(image, "SlateWindows.Tests.exe.4242.dmp", 11)
+        lines = self.run_script("Collect")
+        warned = self.warnings(lines)
+        self.assertEqual(len(warned), 1, lines)
+        self.assertTrue(warned[0].startswith(f"::warning::cannot move {kept} into the results: the results folder {self.results} could not be made"), warned)
+        self.assertTrue(kept.exists())
 
 
 if __name__ == "__main__":

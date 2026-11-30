@@ -70,12 +70,17 @@ try {
     $folder = [IO.Path]::GetFullPath($Results).TrimEnd('\')
     # Beside the results folder, so no upload of it carries the stamp.
     $stamp = "$folder.wer-armed-at"
-    New-Item -ItemType Directory -Force -Path $folder | Out-Null
-    # New-Item -Force neither throws nor makes the folder when a file stands
-    # in its path, and a move into a missing folder would rename the dump.
-    if (-not (Test-Path -LiteralPath $folder -PathType Container)) { throw "the results folder $folder could not be made" }
+    # Arm needs the folder at once; Collect only when it has a dump to move,
+    # so a run that never armed has nothing to warn of here.
+    function Confirm-ResultsFolder {
+        New-Item -ItemType Directory -Force -Path $folder | Out-Null
+        # New-Item -Force neither throws nor makes the folder when a file stands
+        # in its path, and a move into a missing folder would rename the dump.
+        if (-not (Test-Path -LiteralPath $folder -PathType Container)) { throw "the results folder $folder could not be made" }
+    }
 
     if ($Action -eq 'Arm') {
+        Confirm-ResultsFolder
         Set-Content -LiteralPath $stamp -Value ([DateTime]::UtcNow.ToString('o', [Globalization.CultureInfo]::InvariantCulture)) -NoNewline
         foreach ($exe in $Executables) {
             $key = Join-Path $KeyRoot $exe
@@ -160,6 +165,7 @@ try {
                         continue
                     }
                     try {
+                        Confirm-ResultsFolder
                         $length = $dump.Length
                         Move-Item -LiteralPath $dump.FullName -Destination (Join-Path $folder $dump.Name) -ErrorAction Stop
                         Write-Host "moved $($dump.Name) ($length bytes) from $dumpFolder"
