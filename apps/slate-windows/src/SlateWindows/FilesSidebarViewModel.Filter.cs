@@ -515,6 +515,91 @@ internal sealed partial class FilesSidebarViewModel
         }
     }
 
+    /// <summary>Plan 47 CB-40 (#1669, D9): a filter run's results, published
+    /// over the list's rows. A row whose path and name are still a result's
+    /// stays the same row, its container and UI Automation element with it,
+    /// and takes the result's summary in place
+    /// (<see cref="FileTreeNodeViewModel.TakeRowStateOf"/>); a row no longer a
+    /// result leaves, and a new result arrives in its place in core's order. A
+    /// kept row moves only when its place changed, by the tree's rule
+    /// (<see cref="RowsThatStay"/>), with the reader's rows as anchors: the
+    /// selected result and the result holding the keys. So a refresh under
+    /// the filter, or a keystroke that leaves the reader's result a result,
+    /// keeps the list's selection and the keys on it; every run rebuilt every
+    /// row before, and the list's keeper landed the keys again.</summary>
+    private void PublishFilterResults(IReadOnlyList<FileSummary> files)
+    {
+        var current = new Dictionary<string, FileTreeNodeViewModel>(StringComparer.Ordinal);
+        foreach (FileTreeNodeViewModel row in FilterResults)
+        {
+            _ = current.TryAdd(row.Path, row);
+        }
+
+        var kept = new HashSet<FileTreeNodeViewModel>(ReferenceEqualityComparer.Instance);
+        var desired = new List<FileTreeNodeViewModel>(files.Count);
+        foreach (FileSummary summary in files)
+        {
+            var fresh = new FileTreeNodeViewModel(
+                this,
+                summary.Path,
+                summary.Name,
+                isDirectory: false,
+                level: 1,
+                hasChildren: false,
+                summary: summary);
+            if (current.Remove(summary.Path, out FileTreeNodeViewModel? row)
+                && string.Equals(row.Name, fresh.Name, StringComparison.Ordinal))
+            {
+                row.TakeRowStateOf(fresh);
+                _ = kept.Add(row);
+                desired.Add(row);
+            }
+            else
+            {
+                desired.Add(fresh);
+            }
+        }
+
+        for (int index = FilterResults.Count - 1; index >= 0; index--)
+        {
+            if (!kept.Contains(FilterResults[index]))
+            {
+                FilterResults.RemoveAt(index);
+            }
+        }
+
+        var selected = new HashSet<FileTreeNodeViewModel>(ReferenceEqualityComparer.Instance);
+        if (SelectedNode is { } selection && kept.Contains(selection))
+        {
+            _ = selected.Add(selection);
+        }
+
+        var keys = new HashSet<FileTreeNodeViewModel>(ReferenceEqualityComparer.Instance);
+        if (KeysRowProbe?.Invoke() is { } focused && kept.Contains(focused))
+        {
+            _ = keys.Add(focused);
+        }
+
+        HashSet<FileTreeNodeViewModel> staying = RowsThatStay([.. FilterResults], desired, selected, keys);
+        for (int index = FilterResults.Count - 1; index >= 0; index--)
+        {
+            if (!staying.Contains(FilterResults[index]))
+            {
+                FilterResults.RemoveAt(index);
+            }
+        }
+
+        for (int index = 0; index < desired.Count; index++)
+        {
+            if (index < FilterResults.Count && ReferenceEquals(FilterResults[index], desired[index]))
+            {
+                continue;
+            }
+
+            FilterResults.Insert(index, desired[index]);
+        }
+    }
+
     private FilterOutcome RunFilterQuery(string query, string? scopeTag, CancellationToken cancellationToken)
     {
         try
@@ -553,18 +638,7 @@ internal sealed partial class FilesSidebarViewModel
 
     private void ApplyFilterOutcome(string query, string? scopeTag, FilterOutcome outcome, bool automatic)
     {
-        FilterResults.Clear();
-        foreach (FileSummary summary in outcome.Files)
-        {
-            FilterResults.Add(new FileTreeNodeViewModel(
-                this,
-                summary.Path,
-                summary.Name,
-                isDirectory: false,
-                level: 1,
-                hasChildren: false,
-                summary: summary));
-        }
+        PublishFilterResults(outcome.Files);
 
         if (outcome.Error is not null)
         {

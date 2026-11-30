@@ -15,7 +15,8 @@ namespace SlateWindows.Tests;
 /// and the row the keys are on is followed: moved, rebuilt or gone, the keys
 /// land on it, its rebuilt row or its nearest survivor, in one focus change,
 /// with nothing opened or said. A list that stops showing the selection hands
-/// it to the tree.
+/// it to the tree, and the filter's results list keeps its rows through a
+/// re-run.
 /// </summary>
 public sealed partial class FilesRegionLandingTests
 {
@@ -855,6 +856,129 @@ public sealed partial class FilesRegionLandingTests
         Assert.Same(ContainerOf(host, rebuilt), Keyboard.FocusedElement);
         Assert.Same(ContainerOf(host, rebuilt), Assert.Single(host.FocusChanges));
         AssertNothingOpenedOrSaid(host, opened, "the publication");
+    });
+
+    // ---- D9: the results list keeps its rows --------------------------------
+
+    /// <summary>The filter on, the reader's result selected with the keys on
+    /// it; two publications each add a matching note, so the filter re-runs.
+    /// Every result that stays keeps its row and container, the reader's
+    /// result stays selected with the keys, and nothing is said again. Main
+    /// rebuilt every row, dropped the selection and re-landed the
+    /// keys.</summary>
+    [Fact]
+    public void AFilterReRunKeepsEveryResultRowAndTheSelectedResult() => RunSta(() =>
+    {
+        using var host = new Host();
+        SeedNotes(host, ("alpha.md", DateTime.Now), ("alpha two.md", DateTime.Now), ("c.md", DateTime.Now));
+        host.Initialize();
+        List<string> opened = TrackOpens(host);
+        SelectAndLand(host, host.Sidebar.RootNodes.Single(node => node.Path == "c.md"));
+        FilterFor(host, "alpha", 2);
+        ListBox list = host.ElementWithId<ListBox>("SidebarFilterResults");
+        FileTreeNodeViewModel result = PickInList(host, "SidebarFilterResults", host.Sidebar.FilterResults, "alpha.md");
+        Assert.True(SelectorFocus.FocusItem(list, result), "premise: the result did not take the keys");
+        PumpedDispatcher.Drain();
+        FileTreeNodeViewModel other = host.Sidebar.FilterResults.Single(node => node.Path == "alpha two.md");
+        var containers = new Dictionary<FileTreeNodeViewModel, object>(ReferenceEqualityComparer.Instance)
+        {
+            [result] = list.ItemContainerGenerator.ContainerFromItem(result),
+            [other] = list.ItemContainerGenerator.ContainerFromItem(other),
+        };
+        ResetLog(host, opened);
+
+        for (int publication = 1; publication <= 2; publication++)
+        {
+            int expected = 2 + publication;
+            long otherModified = other.Summary!.MtimeMs;
+            SeedNote(host, $"alpha n{publication}.md", DateTime.Now);
+            // A kept result whose file changed reads its new summary.
+            RewriteOutsideSlate(host, "alpha two.md", DateTime.Now.AddMinutes(-publication));
+            RescanAndRefresh(host);
+            Assert.True(PumpedDispatcher.PumpUntil(() => host.Sidebar.FilterCompletion.IsCompleted && host.Sidebar.FilterResults.Count == expected), $"publication {publication}: the filter never listed the new note");
+            Settle(host);
+            foreach ((FileTreeNodeViewModel row, object container) in containers)
+            {
+                Assert.True(host.Sidebar.FilterResults.Contains(row), $"publication {publication}: {row.Path}'s result row was replaced");
+                Assert.True(ReferenceEquals(container, list.ItemContainerGenerator.ContainerFromItem(row)), $"publication {publication}: {row.Path}'s result has a new container");
+            }
+
+            Assert.True(other.Summary!.MtimeMs != otherModified, $"publication {publication}: the kept alpha two.md row did not take its new summary");
+
+            Assert.Same(result, list.SelectedItem);
+            Assert.Same(result, host.Sidebar.SelectedNode);
+            Assert.Same(containers[result], Keyboard.FocusedElement);
+            Assert.Empty(host.FocusChanges);
+            AssertNothingOpenedOrSaid(host, opened, $"publication {publication}");
+        }
+    });
+
+    /// <summary>A re-run that moves the reader's own result: its title
+    /// changed outside Slate, and results order by the effective name, so it
+    /// goes from last to first. The reader's result anchors the list: it keeps
+    /// its row, its container, its selection and the keys, and the results it
+    /// moved past get new rows. Unanchored, the longest run of results in
+    /// order would keep the other two and move it, and its selection with
+    /// it.</summary>
+    [Fact]
+    public void TheReadersResultTheReRunMovesKeepsItsRow() => RunSta(() =>
+    {
+        using var host = new Host();
+        SeedNotes(host, ("alpha a.md", DateTime.Now), ("alpha b.md", DateTime.Now), ("alpha c.md", DateTime.Now), ("m.md", DateTime.Now));
+        host.Initialize();
+        List<string> opened = TrackOpens(host);
+        SelectAndLand(host, host.Sidebar.RootNodes.Single(node => node.Path == "m.md"));
+        FilterFor(host, "alpha", 3);
+        ListBox list = host.ElementWithId<ListBox>("SidebarFilterResults");
+        FileTreeNodeViewModel result = PickInList(host, "SidebarFilterResults", host.Sidebar.FilterResults, "alpha c.md");
+        Assert.True(SelectorFocus.FocusItem(list, result), "premise: the result did not take the keys");
+        PumpedDispatcher.Drain();
+        object container = list.ItemContainerGenerator.ContainerFromItem(result);
+        ResetLog(host, opened);
+
+        File.WriteAllText(Path.Combine(host.Root, "alpha c.md"), "---\ntitle: alpha 0\n---\n# alpha c\n");
+        RescanAndRefresh(host);
+        Assert.True(PumpedDispatcher.PumpUntil(() => host.Sidebar.FilterCompletion.IsCompleted && host.Sidebar.FilterResults[0].Path == "alpha c.md"), "premise: the re-run did not move alpha c.md first");
+        Settle(host);
+
+        Assert.Same(result, host.Sidebar.FilterResults[0]);
+        Assert.Same(result, list.SelectedItem);
+        Assert.Same(result, host.Sidebar.SelectedNode);
+        Assert.Same(container, list.ItemContainerGenerator.ContainerFromItem(result));
+        Assert.Same(container, Keyboard.FocusedElement);
+        Assert.Empty(host.FocusChanges);
+        AssertNothingOpenedOrSaid(host, opened, "the re-run");
+    });
+
+    /// <summary>A guard: the reader's result no longer matches (renamed
+    /// outside Slate). It leaves the list, the list selects nothing, the
+    /// selection lets go of the gone file, and the keys land on a result as
+    /// the list's keeper lands them today.</summary>
+    [Fact]
+    public void AResultTheReRunDropsLandsTheKeysAsToday() => RunSta(() =>
+    {
+        using var host = new Host();
+        SeedNotes(host, ("alpha a.md", DateTime.Now), ("alpha b.md", DateTime.Now), ("m.md", DateTime.Now));
+        host.Initialize();
+        List<string> opened = TrackOpens(host);
+        SelectAndLand(host, host.Sidebar.RootNodes.Single(node => node.Path == "m.md"));
+        FilterFor(host, "alpha", 2);
+        ListBox list = host.ElementWithId<ListBox>("SidebarFilterResults");
+        FileTreeNodeViewModel result = PickInList(host, "SidebarFilterResults", host.Sidebar.FilterResults, "alpha b.md");
+        Assert.True(SelectorFocus.FocusItem(list, result), "premise: the result did not take the keys");
+        PumpedDispatcher.Drain();
+        ResetLog(host, opened);
+
+        File.Move(Path.Combine(host.Root, "alpha b.md"), Path.Combine(host.Root, "beta b.md"));
+        RescanAndRefresh(host);
+        Assert.True(PumpedDispatcher.PumpUntil(() => host.Sidebar.FilterCompletion.IsCompleted && host.Sidebar.FilterResults.Count == 1), "premise: the re-run kept alpha b.md");
+        Settle(host);
+
+        Assert.DoesNotContain(host.Sidebar.FilterResults, row => ReferenceEquals(row, result));
+        Assert.Null(list.SelectedItem);
+        Assert.Null(host.Sidebar.SelectedNode);
+        Assert.True(Keyboard.FocusedElement is ListBoxItem item && ReferenceEquals(ItemsControl.ItemsControlFromItemContainer(item), list), $"the keys are on {Keyboard.FocusedElement}, not on a result");
+        Assert.Empty(opened);
     });
 
     // ---- helpers --------------------------------------------------------

@@ -36,6 +36,12 @@ public partial class MainWindow : Window
     /// before the unsaved-changes prompt.</summary>
     private bool _windowClosing;
 
+    /// <summary>Plan 47 CB-40 (#1669, D9): set once a list box holding its
+    /// realized containers declines its panel's cleanup
+    /// (<see cref="RealizedRowHold"/>); only the filter's results list ever
+    /// holds.</summary>
+    private static int _listBoxHoldRegistered;
+
     public MainWindow()
         : this(paletteRecentsStore: null, paletteLane: null)
     {
@@ -63,6 +69,17 @@ public partial class MainWindow : Window
         // R-5 (#1247, OD-11c): a click on a populated list's empty area lands
         // on a row.
         SelectorFocus.RegisterClickRule();
+        // Plan 47 CB-40 (#1669, D9): a filter run keeps its results' rows, so
+        // the list holds its realized containers through the layout after a
+        // change, as the Files tree does: a result inserted above kept ones
+        // would otherwise have its recycling panel give them new containers.
+        if (Interlocked.Exchange(ref _listBoxHoldRegistered, 1) == 0)
+        {
+            RealizedRowHold.Register(typeof(ListBox));
+        }
+
+        ((System.Collections.Specialized.INotifyCollectionChanged)FilterResultsList.Items).CollectionChanged +=
+            (_, e) => RealizedRowHold.HoldThroughTheNextLayout(FilterResultsList, e);
         // #1783, #1836: every combo box's rows say their place in both places UI
         // Automation publishes them, the open list's own window included.
         ComboBoxRowPlaces.Register();
