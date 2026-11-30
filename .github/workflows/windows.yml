@@ -913,9 +913,10 @@ jobs:
       # administrator (probe: run 43070686612), so the script writes them,
       # into the uploaded folder. A home VM's runner is a limited user, so
       # there the golden image arms them into a folder of its own and the
-      # script reads that back (#1903); the collect step before the upload moves
-      # what WER wrote in the test window. It warns when neither armed a
-      # full dump, and never fails the job (scripts/tests/test_wer_dumps.py).
+      # script reads that back (#1903); the collect step before the upload
+      # moves what WER wrote in the test window. It warns when neither
+      # armed a full dump, and never fails the job
+      # (scripts/tests/test_wer_dumps.py).
       - name: Arm Windows Error Reporting dumps for the test processes (#1826)
         run: pwsh -NoProfile -File scripts/windows/wer-dumps.ps1 -Action Arm -Results '${{ runner.temp }}\slate-app-results'
 
@@ -928,10 +929,11 @@ jobs:
       # a process fails fast; WER's dumps (the arm step above) cover a
       # fail-fast the runtime does not raise. The repository is public, so
       # anyone can fetch the artifact: a dump is safe to publish only because
-      # this job holds no secret for the test process to have read. It references no
-      # `secrets.`, no GITHUB_TOKEN (a run step gets the token only when it
-      # is mapped in) and no id-token permission, and StaThread's timeout
-      # dumps of this same process have shipped in this folder since #1641.
+      # this job holds no secret for the test process to have read. It
+      # references no `secrets.`, no GITHUB_TOKEN (a run step gets the token
+      # only when it is mapped in) and no id-token permission, its checkout
+      # keeps no token on disk, and StaThread's timeout dumps of this same
+      # process have shipped in this folder since #1641.
       # TestHostCrashDumpCensus pins these settings and fails if the job ever
       # gains a secret, a token or an id-token grant.
       # #1945: the census tier runs only the tests tagged tier=census, the
