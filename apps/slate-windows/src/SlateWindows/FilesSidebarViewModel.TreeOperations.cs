@@ -708,8 +708,14 @@ internal sealed partial class FilesSidebarViewModel
             && !ReferenceEquals(selectedRow, SelectedNode)
                 ? SnapshotSelectionPlace(selectedRow)
                 : null;
+        // Plan 47 CB-40 (#1669, D4): the tree row the keys are on, selected
+        // or not, read with the selection before anything moves.
+        SelectionPlace? keysRow = KeysRowProbe?.Invoke() is { } focused
+            && SnapshotSelectionPlace(focused) is { InTree: true } keysPlace
+                ? keysPlace
+                : null;
         _ = TakeVanishedSelection();
-        PublishKeepingUnchangedRows(outcome.RootNodes);
+        HashSet<FileTreeNodeViewModel> moved = PublishKeepingUnchangedRows(outcome.RootNodes, keysRow?.Row);
         if (outcome.TagGeneration == _tagGeneration)
         {
             ApplyTags(outcome.Tags, announce: !silent);
@@ -727,7 +733,7 @@ internal sealed partial class FilesSidebarViewModel
         // listing step for it, which seats it, opens the next folder on its
         // path, or ends a wait for a row this publication shows is not there.
         AdvanceWaitingReveal();
-        ReconcileSelectionAfterPublication(place, treeRow, outcome.ListRowFile);
+        ReconcileSelectionAfterPublication(place, treeRow, keysRow, outcome.ListRowFile, moved);
 
         // Project the AUTHORITATIVE checked set onto the published
         // nodes (codex rounds 4-5): a fresh node whose path is

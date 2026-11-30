@@ -579,6 +579,7 @@ public partial class MainWindow : Window
             _observedFileSidebar.FilterRowsPublished -= FileSidebar_FilterRowsPublished;
             _observedFileSidebar.MoveToOpenAdmission = null;
             _observedFileSidebar.MoveToOwnsModal = null;
+            _observedFileSidebar.KeysRowProbe = null;
         }
 
         _observedFileSidebar = sidebar;
@@ -600,6 +601,9 @@ public partial class MainWindow : Window
             sidebar.PropertyChanged += FileSidebar_MoveToSheetChanged;
             sidebar.PropertyChanged += ModalSource_PropertyChanged;
             sidebar.FilterRowsPublished += FileSidebar_FilterRowsPublished;
+            // Plan 47 CB-40 (#1669, D4 (a)): a publication follows the row the
+            // keys are on.
+            sidebar.KeysRowProbe = FilesRowHoldingTheKeys;
         }
 
         // CB-35: the Move-To sheet observed is the shown sidebar's, or none.
@@ -612,6 +616,30 @@ public partial class MainWindow : Window
         {
             _focusBeforeMoveTo = null;
         }
+    }
+
+    /// <summary>Plan 47 CB-40 (#1669, D4 (a)): the Files row that holds the
+    /// keys, by keyboard focus alone: the row of the Files tree's
+    /// <see cref="TreeViewItem"/>, or of the filter results'
+    /// <see cref="ListBoxItem"/>, that is focused or holds the focused
+    /// element; else null.</summary>
+    private FileTreeNodeViewModel? FilesRowHoldingTheKeys()
+    {
+        ItemsControl? owner = FilesTree.IsKeyboardFocusWithin ? FilesTree
+            : FilterResultsList.IsKeyboardFocusWithin ? FilterResultsList
+            : null;
+        for (DependencyObject? element = owner is null ? null : Keyboard.FocusedElement as DependencyObject;
+            element is not null && !ReferenceEquals(element, owner);
+            element = (element is Visual ? VisualTreeHelper.GetParent(element) : null) ?? LogicalTreeHelper.GetParent(element))
+        {
+            if (element is TreeViewItem or ListBoxItem
+                && element is FrameworkElement { DataContext: FileTreeNodeViewModel row })
+            {
+                return row;
+            }
+        }
+
+        return null;
     }
 
     /// <summary>Plan 47 CB-35 (#1837): the Files filter's list, and the tree it swaps with,

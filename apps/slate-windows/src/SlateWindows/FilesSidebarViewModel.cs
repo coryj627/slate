@@ -951,6 +951,12 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
         }
     }
 
+    /// <summary>Plan 47 CB-40 (#1669, D4 (a)): the window's answer to which
+    /// Files row holds the keys, keyboard focus only: a Files tree row, or a
+    /// filter result. Null without a window, which leaves a publication's
+    /// landings as they were.</summary>
+    internal Func<FileTreeNodeViewModel?>? KeysRowProbe { get; set; }
+
     /// <summary>WB-6 (S1): at most one tree node holds the tree's selection.
     /// A tree row taking it — through the setter (which
     /// <c>SelectOnBothHalves</c> goes through) or <c>SelectSilently</c> —

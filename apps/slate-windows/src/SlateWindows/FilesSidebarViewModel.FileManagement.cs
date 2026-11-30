@@ -783,14 +783,32 @@ internal sealed partial class FilesSidebarViewModel
     /// selection before its refresh, or the dual pane holds it. Gone, that
     /// row hands the keys to its nearest survivor, and the selection is left
     /// as it is.</param>
-    /// <param name="listRowFile">Plan 47 CB-40 (#1669, D2 (c)): whether the
-    /// index holds the file of the list's row that held the selection when
-    /// the refresh was asked for.</param>
+    /// <param name="keysRow">Plan 47 CB-40 (#1669, D4): the place of the tree
+    /// row the keys were on, selected or not; null when they were not on one.
+    /// When it is neither the selection nor the tree's own row, and it moved,
+    /// was rebuilt or is gone, the keys land on it, its rebuilt row (or the
+    /// collapsed row holding it) or its nearest survivor, in place of the
+    /// selection's landing. A rebuilt selection's re-seat is still the
+    /// publication's one landing (the owner's B, 2026-11-29: "Follow the
+    /// selected note").</param>
+    /// <param name="listRowFile">Plan 47 CB-40 (D2 (c)): whether the index
+    /// holds the file of the list's row that held the selection when the
+    /// refresh was asked for.</param>
+    /// <param name="moved">Plan 47 CB-40: the kept rows the publication
+    /// moved.</param>
     private void ReconcileSelectionAfterPublication(
         SelectionPlace? place,
         SelectionPlace? treeRow,
-        ListRowFile? listRowFile = null)
+        SelectionPlace? keysRow = null,
+        ListRowFile? listRowFile = null,
+        IReadOnlySet<FileTreeNodeViewModel>? moved = null)
     {
+        (bool Lands, FileTreeNodeViewModel? Row) keysLanding =
+            keysRow is not null
+            && !ReferenceEquals(keysRow.Row, place?.Row)
+            && !ReferenceEquals(keysRow.Row, treeRow?.Row)
+                ? LandingForTheKeysRow(keysRow, moved)
+                : default;
         if (place is not null && !(SelectedNode is { } current && InTree(current)))
         {
             if (!place.InTree)
@@ -813,8 +831,9 @@ internal sealed partial class FilesSidebarViewModel
             else if (RowWithKey(RootNodes, place.SelectedKey, string.Empty) is { } replacement)
             {
                 // A row of the same key the publication rebuilt is re-seated
-                // silently, and the keys land on it: WPF focuses the container
-                // it selects while the keys are in the tree.
+                // silently, and is the publication's one landing (CB-40, D4
+                // (d) 1): WPF focuses the container it selects while the keys
+                // are in the tree, from whichever row they were on.
                 SelectSilently(replacement, reseatOf: place.SelectedPath);
                 RecordSelectionLanding(ShownRowHolding(replacement, RootNodes));
                 return;
@@ -826,13 +845,22 @@ internal sealed partial class FilesSidebarViewModel
                     RaiseCommandStates();
                 }
 
-                FileTreeNodeViewModel? survivor = NearestSurvivor(place);
-                if (survivor is not null || treeRow is null)
+                if (!keysLanding.Lands)
                 {
-                    RecordSelectionLanding(survivor);
-                    return;
+                    FileTreeNodeViewModel? survivor = NearestSurvivor(place);
+                    if (survivor is not null || treeRow is null)
+                    {
+                        RecordSelectionLanding(survivor);
+                        return;
+                    }
                 }
             }
+        }
+
+        if (keysLanding.Lands)
+        {
+            RecordSelectionLanding(keysLanding.Row);
+            return;
         }
 
         // The tree's own row, when it was not the selection: a row of the
@@ -846,6 +874,31 @@ internal sealed partial class FilesSidebarViewModel
                     ? ShownRowHolding(rebuilt, RootNodes)
                     : NearestSurvivor(treeRow));
         }
+    }
+
+    /// <summary>Plan 47 CB-40 (#1669, D4 (d)): where the keys land when the
+    /// row they were on is neither selection. A row the publication kept in
+    /// place lands nothing (<c>Lands</c> false): its container, and the keys
+    /// on it, stayed. One it kept but moved, or that sits in a folder it moved,
+    /// lands them on itself; one it rebuilt, on its rebuilt row or the
+    /// collapsed row holding it; one that is gone, on its nearest survivor,
+    /// else (null) the tree's own landing. The window lands them only while
+    /// they are on a row the publication removed, so a named successor or a
+    /// Reveal's seat that took them earlier in the publication wins.</summary>
+    private (bool Lands, FileTreeNodeViewModel? Row) LandingForTheKeysRow(
+        SelectionPlace keysRow,
+        IReadOnlySet<FileTreeNodeViewModel>? moved)
+    {
+        if (InTree(keysRow.Row))
+        {
+            return moved is not null && RowAndFoldersOf(keysRow.Row).Overlaps(moved)
+                ? (true, ShownRowHolding(keysRow.Row, RootNodes))
+                : default;
+        }
+
+        return RowWithKey(RootNodes, keysRow.SelectedKey, string.Empty) is { } rebuilt
+            ? (true, ShownRowHolding(rebuilt, RootNodes))
+            : (true, NearestSurvivor(keysRow));
     }
 
     private bool InTree(FileTreeNodeViewModel row) =>

@@ -677,7 +677,9 @@ public sealed partial class ShellAccessibilityTests
     /// publication that removed the selected row replaced the whole tree,
     /// because WPF's tree selects its first row — and opens its note — when
     /// the selected container leaves in place: every row then had a new
-    /// element.
+    /// element. Plan 47 CB-40 (#1669) adds a second step: c.md, where the
+    /// keys now are unselected, deleted outside Slate in turn, lands them on
+    /// d.md's held element, unselected, in one move.
     /// </summary>
     [Fact]
     public void ExternalFiles_TheReadersRowRemovedUnderThemLandsTheKeysBeside()
@@ -689,6 +691,7 @@ public sealed partial class ShellAccessibilityTests
         File.WriteAllText(Path.Combine(vaultRoot, "alpha.md"), "# Alpha\n");
         File.WriteAllText(Path.Combine(vaultRoot, "b.md"), "# B\n");
         File.WriteAllText(Path.Combine(vaultRoot, "c.md"), "# C\n");
+        File.WriteAllText(Path.Combine(vaultRoot, "d.md"), "# D\n");
         string logFile = Path.Combine(logDirectory, "slate-windows.log");
 
         Process? process = null;
@@ -799,6 +802,75 @@ public sealed partial class ShellAccessibilityTests
             Assert.StartsWith(activeBefore ?? "<none>", ActiveTabName(tabs, automation) ?? "<none>", StringComparison.Ordinal);
             // Right after the landing, the item-name census included.
             AssertAxeClean(process, "rescan-watcher-removed-reader");
+
+            // Plan 47 CB-40 (#1669): the row the keys landed on, unselected,
+            // deleted outside Slate in turn. The keys land on its nearest
+            // survivor, d.md's held element, unselected, in one move. Until
+            // CB-40 they fell to the tree's own landing, its first row.
+            AutomationElement survivorRow = WaitForTreeItemStartingWith(tree, automation, "d.md");
+            int[] survivorId = survivorRow.Properties.RuntimeId.Value;
+            focusMoves.Clear();
+            recorder = automation.RegisterFocusChangedEvent(element =>
+            {
+                try
+                {
+                    if (element.Properties.ProcessId.ValueOrDefault == slate)
+                    {
+                        focusMoves.Enqueue($"{element.Properties.ControlType.ValueOrDefault} '{element.Properties.Name.ValueOrDefault}'");
+                    }
+                }
+                catch (Exception exception) when (IsTransientUiaFault(exception))
+                {
+                    focusMoves.Enqueue("<unreadable>");
+                }
+            });
+            try
+            {
+                Thread.Sleep(TimeSpan.FromMilliseconds(500));
+                focusMoves.Clear();
+                File.Delete(Path.Combine(vaultRoot, "c.md"));
+                Assert.True(
+                    SpinWait.SpinUntil(() => !TreeListedItemStartingWith(tree, automation, "c.md"), TimeSpan.FromSeconds(30)),
+                    "the second deletion never reached the files tree without a Refresh.");
+                Assert.True(
+                    SpinWait.SpinUntil(
+                        () =>
+                        {
+                            // The keys move through a removed row's element on
+                            // the way, which a focus read can meet.
+                            try
+                            {
+                                return automation.FocusedElement() is { } focused
+                                    && (focused.Properties.Name.ValueOrDefault ?? string.Empty).StartsWith("d.md", StringComparison.Ordinal);
+                            }
+                            catch (Exception exception) when (IsTransientUiaFault(exception))
+                            {
+                                return false;
+                            }
+                        },
+                        TimeSpan.FromSeconds(10)),
+                    $"the keys did not land on d.md's row, c.md's nearest survivor; they are on {DescribeFocus(automation)}.");
+                _ = SpinWait.SpinUntil(
+                    () => focusMoves.Any(move => move.Contains("'d.md", StringComparison.Ordinal)), TimeSpan.FromSeconds(10));
+                Thread.Sleep(FocusSettle);
+            }
+            finally
+            {
+                automation.UnregisterFocusChangedEvent(recorder);
+            }
+
+            moves = [.. focusMoves];
+            Assert.True(
+                moves.Length == 1 && moves[0].Contains("'d.md", StringComparison.Ordinal),
+                $"the keys did not move once, straight to d.md: {string.Join(" → ", moves)}");
+            landed = automation.FocusedElement();
+            Assert.True(
+                landed.Properties.RuntimeId.Value.SequenceEqual(survivorId),
+                "the keys landed on a new d.md element: the publication replaced the tree.");
+            Assert.False(landed.Patterns.SelectionItem.Pattern.IsSelected.Value, "the landing selected d.md's row.");
+            Assert.Empty(tree.Patterns.Selection.Pattern.Selection.Value);
+            AssertTheTreeShowsTheHeldRow(tree, automation, alphaRow, alphaId, "alpha.md");
+            AssertAxeClean(process, "rescan-watcher-removed-landing");
         }
         catch (Exception)
         {

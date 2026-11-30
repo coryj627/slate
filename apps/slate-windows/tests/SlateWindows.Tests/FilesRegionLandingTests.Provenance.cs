@@ -10,9 +10,12 @@ namespace SlateWindows.Tests;
 
 /// <summary>
 /// Plan 47 CB-40 (#1669): every publication of the Files tree keeps the rows
-/// it did not change whatever holds the selection, and a list's selection (a
-/// dual-pane row, a filter result) keeps its provenance across publications.
-/// A list that stops showing the selection hands it to the tree.
+/// it did not change whatever holds the selection, a list's selection (a
+/// dual-pane row, a filter result) keeps its provenance across publications,
+/// and the row the keys are on is followed: moved, rebuilt or gone, the keys
+/// land on it, its rebuilt row or its nearest survivor, in one focus change,
+/// with nothing opened or said. A list that stops showing the selection hands
+/// it to the tree.
 /// </summary>
 public sealed partial class FilesRegionLandingTests
 {
@@ -555,6 +558,303 @@ public sealed partial class FilesRegionLandingTests
         {
             Assert.True(host.Sidebar.SelectedNode?.Path != "docs/a.md", "the selection still names the moved file's old path");
         }
+    });
+
+    // ---- Case 2: the row the keys are on -----------------------------------
+
+    /// <summary>B1: a removal landing leaves the keys on c.md, unselected;
+    /// c.md is then deleted outside Slate. The keys land on its nearest
+    /// survivor, d.md's held container, once; a third publication moves
+    /// nothing. Main sent them to the tree's first row.</summary>
+    [Fact]
+    public void AReaderOnAnUnselectedRowLandsOnItsNearestSurvivor() => RunSta(() =>
+    {
+        using var host = new Host();
+        SeedNotes(host, ("a.md", DateTime.Now), ("b.md", DateTime.Now), ("c.md", DateTime.Now), ("d.md", DateTime.Now), ("z.md", DateTime.Now));
+        host.Initialize();
+        List<string> opened = TrackOpens(host);
+        SelectAndLand(host, host.Sidebar.RootNodes.Single(node => node.Path == "b.md"));
+        File.Delete(Path.Combine(host.Root, "b.md"));
+        RescanAndRefresh(host);
+        AssertKeysOnUnselected(host.Sidebar.RootNodes.Single(node => node.Path == "c.md"));
+        FileTreeNodeViewModel d = host.Sidebar.RootNodes.Single(node => node.Path == "d.md");
+        TreeViewItem survivor = ContainerOf(host, d);
+        ResetLog(host, opened);
+
+        File.Delete(Path.Combine(host.Root, "c.md"));
+        RescanAndRefresh(host);
+
+        AssertKeysOnUnselected(d);
+        Assert.Same(survivor, Assert.Single(host.FocusChanges));
+        AssertNothingOpenedOrSaid(host, opened, "the second removal");
+
+        ResetLog(host, opened);
+        RewriteOutsideSlate(host, "z.md", DateTime.Now);
+        RescanAndRefresh(host);
+        Assert.Empty(host.FocusChanges);
+        AssertKeysOnUnselected(d);
+    });
+
+    /// <summary>B2: the reader's unselected note moves to another date group
+    /// outside Slate. The keys land on its rebuilt row, once, unselected; with
+    /// that group collapsed, on the group's header. Main sent them to the
+    /// first row.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AReaderOnAnUnselectedRowARebuildMovesLandsOnItsRebuiltRow(bool olderOpen) => RunSta(() =>
+    {
+        using var host = new Host();
+        SeedNotes(host, ("a.md", DateTime.Today.AddMinutes(4)), ("b.md", DateTime.Today.AddMinutes(3)), ("c.md", DateTime.Today.AddMinutes(2)), ("d.md", DateTime.Today.AddMinutes(1)), ("o.md", DaysBack(60)));
+        host.Initialize();
+        UseDateGroups(host);
+        List<string> opened = TrackOpens(host);
+        SelectAndLand(host, RowIn(GroupHeader(host, "Today"), "b.md"));
+        File.Delete(Path.Combine(host.Root, "b.md"));
+        RescanAndRefresh(host);
+        AssertKeysOnUnselected(RowIn(GroupHeader(host, "Today"), "c.md"));
+        if (!olderOpen)
+        {
+            GroupHeader(host, "Older").IsExpanded = false;
+            Settle(host);
+            AssertKeysOnUnselected(RowIn(GroupHeader(host, "Today"), "c.md"));
+        }
+
+        ResetLog(host, opened);
+        RewriteOutsideSlate(host, "c.md", DaysBack(61));
+        RescanAndRefresh(host);
+
+        FileTreeNodeViewModel older = GroupHeader(host, "Older");
+        FileTreeNodeViewModel landing = olderOpen ? RowIn(older, "c.md") : older;
+        AssertKeysOnUnselected(landing);
+        Assert.Same(ContainerOf(host, landing), Assert.Single(host.FocusChanges));
+        AssertNothingOpenedOrSaid(host, opened, "the rebuild");
+    });
+
+    /// <summary>B3k: the sort moves the reader's unselected row out of the
+    /// longest run of rows already in order. The keys' row anchors its level,
+    /// so its container stays and the keys with it: no focus change. Main
+    /// replaced its container and the keys fell to the first row.</summary>
+    [Fact]
+    public void AReaderOnAnUnselectedRowTheSortMovesKeepsTheKeysOnIt() => RunSta(() =>
+    {
+        using var host = new Host();
+        SeedNotes(host, ("e.md", DateTime.Today.AddMinutes(5)), ("d.md", DateTime.Today.AddMinutes(4)), ("c.md", DateTime.Today.AddMinutes(3)), ("b.md", DateTime.Today.AddMinutes(2)), ("a.md", DateTime.Today.AddMinutes(1)));
+        host.Initialize();
+        host.Sidebar.SortMode = SidebarSortMode.ModifiedNewest;
+        Settle(host);
+        List<string> opened = TrackOpens(host);
+        SelectAndLand(host, host.Sidebar.RootNodes.Single(node => node.Path == "b.md"));
+        File.Delete(Path.Combine(host.Root, "b.md"));
+        RescanAndRefresh(host);
+        FileTreeNodeViewModel a = host.Sidebar.RootNodes.Single(node => node.Path == "a.md");
+        AssertKeysOnUnselected(a);
+        TreeViewItem container = ContainerOf(host, a);
+        ResetLog(host, opened);
+
+        RewriteOutsideSlate(host, "a.md", DateTime.Today.AddMinutes(4).AddSeconds(30));
+        RescanAndRefresh(host);
+
+        Assert.Equal(["e.md", "a.md", "d.md", "c.md"], host.Sidebar.RootNodes.Select(node => node.Path));
+        Assert.Same(container, ContainerOf(host, a));
+        AssertKeysOnUnselected(a);
+        Assert.Empty(host.FocusChanges);
+        AssertNothingOpenedOrSaid(host, opened, "the move");
+    });
+
+    /// <summary>B5 (a landing's state, set with the landing's own focus): the
+    /// keys on d.md unselected while a.md is selected; d.md is deleted outside
+    /// Slate. The keys land on e.md, d.md's nearest survivor, once; a.md stays
+    /// selected. Main sent them to the selected row.</summary>
+    [Fact]
+    public void AReaderOnAnUnselectedRowBesideAKeptSelectionLandsOnItsNearestSurvivor() => RunSta(() =>
+    {
+        using var host = new Host();
+        SeedNotes(host, ("a.md", DateTime.Now), ("b.md", DateTime.Now), ("c.md", DateTime.Now), ("d.md", DateTime.Now), ("e.md", DateTime.Now));
+        host.Initialize();
+        List<string> opened = TrackOpens(host);
+        FileTreeNodeViewModel a = host.Sidebar.RootNodes.Single(node => node.Path == "a.md");
+        SelectAndLand(host, a);
+        Assert.True(SelectorFocus.FocusRowUnselected(host.Tree, [host.Sidebar.RootNodes.Single(node => node.Path == "d.md")]), "premise: d.md did not take the keys");
+        PumpedDispatcher.Drain();
+        FileTreeNodeViewModel e = host.Sidebar.RootNodes.Single(node => node.Path == "e.md");
+        TreeViewItem survivor = ContainerOf(host, e);
+        ResetLog(host, opened);
+
+        File.Delete(Path.Combine(host.Root, "d.md"));
+        RescanAndRefresh(host);
+
+        AssertKeysOnUnselected(e);
+        Assert.Same(survivor, Assert.Single(host.FocusChanges));
+        Assert.Same(a, host.Sidebar.SelectedNode);
+        Assert.True(ContainerOf(host, a).IsSelected, "a.md let go of its selection");
+        AssertNothingOpenedOrSaid(host, opened, "the removal");
+    });
+
+    /// <summary>B4, a guard: nothing selected, the tree's landing puts the
+    /// keys on its first row; that row is deleted. The keys land on b.md,
+    /// unselected, once (its nearest survivor, and the tree's own landing
+    /// too).</summary>
+    [Fact]
+    public void ALandingOnTheFirstRowStillLandsWhenThatRowGoes() => RunSta(() =>
+    {
+        using var host = new Host();
+        SeedNotes(host, ("a.md", DateTime.Now), ("b.md", DateTime.Now), ("c.md", DateTime.Now));
+        host.Initialize();
+        List<string> opened = TrackOpens(host);
+        Assert.True(host.Shell.LandOnFilesTree());
+        PumpedDispatcher.Drain();
+        AssertKeysOnUnselected(host.Sidebar.RootNodes[0]);
+        ResetLog(host, opened);
+
+        File.Delete(Path.Combine(host.Root, "a.md"));
+        RescanAndRefresh(host);
+
+        FileTreeNodeViewModel b = host.Sidebar.RootNodes.Single(node => node.Path == "b.md");
+        AssertKeysOnUnselected(b);
+        Assert.Same(ContainerOf(host, b), Assert.Single(host.FocusChanges));
+        AssertNothingOpenedOrSaid(host, opened, "the removal");
+    });
+
+    /// <summary>A guard for CB-39's order: in one publication the reader's
+    /// unselected row is deleted, and (i) a Reveal asked in a whole-tree
+    /// refresh's own turn seats at it, or (ii) a mutation's named successor
+    /// (synthetic: no keyboard route duplicates the selected row while the
+    /// keys sit on another) seats and takes the keys. One focus change, to
+    /// the seated row: the reader's own landing finds the keys on a live row
+    /// and lands nothing.</summary>
+    [Theory]
+    [InlineData("reveal")]
+    [InlineData("duplicate")]
+    public void ASeatOrASuccessorThatTookTheKeysWinsOverTheReadersLanding(string arm) => RunSta(() =>
+    {
+        using var host = new Host();
+        SeedNotes(host, ("a.md", DateTime.Now), ("b.md", DateTime.Now), ("c.md", DateTime.Now), ("d.md", DateTime.Now), ("e.md", DateTime.Now), ("docs/n.md", DateTime.Now));
+        host.Initialize();
+        List<string> opened = TrackOpens(host);
+        SelectAndLand(host, host.Sidebar.RootNodes.Single(node => node.Path == "a.md"));
+        Assert.True(SelectorFocus.FocusRowUnselected(host.Tree, [host.Sidebar.RootNodes.Single(node => node.Path == "d.md")]), "premise: d.md did not take the keys");
+        PumpedDispatcher.Drain();
+        File.Delete(Path.Combine(host.Root, "d.md"));
+        using (var scan = new CancelToken())
+        {
+            _ = host.Session.Rescan(scan);
+        }
+
+        ResetLog(host, opened);
+        string seated;
+        if (arm == "reveal")
+        {
+            host.Sidebar.SelectPathFromSurface("docs/n.md");
+            host.Sidebar.Refresh();
+            seated = "docs/n.md";
+        }
+        else
+        {
+            host.Sidebar.DuplicateCommand.Execute(null);
+            seated = "a copy.md";
+        }
+
+        Settle(host);
+        PumpedDispatcher.Drain();
+
+        FileTreeNodeViewModel row = EveryRow(host.Sidebar.RootNodes).Single(node => node.Path == seated);
+        Assert.DoesNotContain(host.Sidebar.RootNodes, node => node.Path == "d.md");
+        Assert.Same(row, host.Sidebar.SelectedNode);
+        Assert.Same(ContainerOf(host, row), Keyboard.FocusedElement);
+        Assert.Same(ContainerOf(host, row), Assert.Single(host.FocusChanges));
+    });
+
+    /// <summary>B6 (the owner's B, 2026-11-29: "Follow the selected note"), a
+    /// guard: the selected note moves to another date group while the keys
+    /// are on another, unselected row. The re-seated note takes the keys,
+    /// selected, in one focus change.</summary>
+    [Fact]
+    public void TheRebuiltSelectionTakesTheKeysFromAnUnselectedReader() => RunSta(() =>
+    {
+        using var host = new Host();
+        SeedNotes(host, ("a.md", DateTime.Today.AddMinutes(4)), ("b.md", DateTime.Today.AddMinutes(3)), ("c.md", DateTime.Today.AddMinutes(2)), ("d.md", DateTime.Today.AddMinutes(1)), ("o.md", DaysBack(60)));
+        host.Initialize();
+        UseDateGroups(host);
+        List<string> opened = TrackOpens(host);
+        FileTreeNodeViewModel today = GroupHeader(host, "Today");
+        SelectAndLand(host, RowIn(today, "a.md"));
+        Assert.True(SelectorFocus.FocusRowUnselected(host.Tree, [today, RowIn(today, "c.md")]), "premise: c.md did not take the keys");
+        PumpedDispatcher.Drain();
+        ResetLog(host, opened);
+
+        RewriteOutsideSlate(host, "a.md", DaysBack(62));
+        RescanAndRefresh(host);
+
+        FileTreeNodeViewModel rebuilt = RowIn(GroupHeader(host, "Older"), "a.md");
+        Assert.Same(rebuilt, host.Sidebar.SelectedNode);
+        Assert.Same(ContainerOf(host, rebuilt), Keyboard.FocusedElement);
+        Assert.Same(ContainerOf(host, rebuilt), Assert.Single(host.FocusChanges));
+        AssertNothingOpenedOrSaid(host, opened, "the rebuild");
+    });
+
+    /// <summary>The red team's Minor 6: a selected row the sort moves past
+    /// the keys' unselected row above it. The selected row is anchored first,
+    /// so it keeps its container and its selection; the keys' row cannot keep
+    /// the order, moves, and the keys land on it once. Anchoring the first
+    /// reader row in published order would move the selected container, and
+    /// WPF would select and open the first row.</summary>
+    [Fact]
+    public void ASelectedRowTheSortMovesPastTheKeysRowKeepsItsContainer() => RunSta(() =>
+    {
+        using var host = new Host();
+        SeedNotes(host, ("e.md", DateTime.Today.AddMinutes(5)), ("d.md", DateTime.Today.AddMinutes(4)), ("c.md", DateTime.Today.AddMinutes(3)), ("b.md", DateTime.Today.AddMinutes(2)), ("a.md", DateTime.Today.AddMinutes(1)));
+        host.Initialize();
+        host.Sidebar.SortMode = SidebarSortMode.ModifiedNewest;
+        Settle(host);
+        List<string> opened = TrackOpens(host);
+        FileTreeNodeViewModel b = host.Sidebar.RootNodes.Single(node => node.Path == "b.md");
+        FileTreeNodeViewModel d = host.Sidebar.RootNodes.Single(node => node.Path == "d.md");
+        SelectAndLand(host, b);
+        Assert.True(SelectorFocus.FocusRowUnselected(host.Tree, [d]), "premise: d.md did not take the keys");
+        PumpedDispatcher.Drain();
+        TreeViewItem selected = ContainerOf(host, b);
+        ResetLog(host, opened);
+
+        RewriteOutsideSlate(host, "b.md", DateTime.Today.AddMinutes(9));
+        RescanAndRefresh(host);
+
+        Assert.Equal(["b.md", "e.md", "d.md", "c.md", "a.md"], host.Sidebar.RootNodes.Select(node => node.Path));
+        Assert.Same(selected, ContainerOf(host, b));
+        Assert.True(selected.IsSelected, "the selected row's container is not selected");
+        Assert.Same(b, host.Tree.SelectedItem);
+        AssertKeysOnUnselected(d);
+        Assert.Same(ContainerOf(host, d), Assert.Single(host.FocusChanges));
+        AssertNothingOpenedOrSaid(host, opened, "the move");
+    });
+
+    /// <summary>The red team's Minor 3: in one publication the selected note
+    /// moves to another date group and the keys' unselected row is deleted.
+    /// The re-seated note is the publication's one landing: one focus change,
+    /// to it, selected.</summary>
+    [Fact]
+    public void TheReseatedSelectionIsThePublicationsOneLanding() => RunSta(() =>
+    {
+        using var host = new Host();
+        SeedNotes(host, ("a.md", DateTime.Today.AddMinutes(4)), ("b.md", DateTime.Today.AddMinutes(3)), ("c.md", DateTime.Today.AddMinutes(2)), ("d.md", DateTime.Today.AddMinutes(1)), ("o.md", DaysBack(60)));
+        host.Initialize();
+        UseDateGroups(host);
+        List<string> opened = TrackOpens(host);
+        FileTreeNodeViewModel today = GroupHeader(host, "Today");
+        SelectAndLand(host, RowIn(today, "a.md"));
+        Assert.True(SelectorFocus.FocusRowUnselected(host.Tree, [today, RowIn(today, "c.md")]), "premise: c.md did not take the keys");
+        PumpedDispatcher.Drain();
+        ResetLog(host, opened);
+
+        RewriteOutsideSlate(host, "a.md", DaysBack(62));
+        File.Delete(Path.Combine(host.Root, "c.md"));
+        RescanAndRefresh(host);
+
+        FileTreeNodeViewModel rebuilt = RowIn(GroupHeader(host, "Older"), "a.md");
+        Assert.Same(rebuilt, host.Sidebar.SelectedNode);
+        Assert.Same(ContainerOf(host, rebuilt), Keyboard.FocusedElement);
+        Assert.Same(ContainerOf(host, rebuilt), Assert.Single(host.FocusChanges));
+        AssertNothingOpenedOrSaid(host, opened, "the publication");
     });
 
     // ---- helpers --------------------------------------------------------
