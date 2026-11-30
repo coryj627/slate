@@ -20,7 +20,13 @@ internal sealed record EditorEmbedPreviewNode(
     string? SourcePath,
     bool IsDisclosure,
     bool InitiallyExpanded,
-    bool IsWarning);
+    bool IsWarning)
+{
+    /// <summary>Plan 47 CB-38c (Call 8): a nested card's target as its embed
+    /// wrote it (core's <c>NestedEmbed.RawTarget</c>), so its Jump to source
+    /// can say what is gone; null for a card that is not nested.</summary>
+    public string? NestedTarget { get; init; }
+}
 
 /// <summary>
 /// Recursive native disclosure renderer for the core EmbedResolution tree.
@@ -63,8 +69,53 @@ internal sealed class EditorEmbedPreviewView : ContentControl
         DependencyPropertyChangedEventArgs eventArgs) =>
         ((EditorEmbedPreviewView)dependencyObject).Rebuild();
 
-    private void Rebuild() =>
+    /// <remarks>Plan 47 CB-38c (option B): a card rebuilt because its target
+    /// changed keeps each expander the reader opened or closed in the same
+    /// state at the same place in the card.</remarks>
+    private void Rebuild()
+    {
+        var expanded = new Dictionary<string, bool>(StringComparer.Ordinal);
+        if (Content is DependencyObject old)
+        {
+            Walk(old, string.Empty, (path, expander) => expanded[path] = expander.IsExpanded);
+        }
+
         Content = Root is null ? null : BuildNode(Root);
+        if (Content is DependencyObject now && expanded.Count > 0)
+        {
+            Walk(now, string.Empty, (path, expander) =>
+            {
+                if (expanded.TryGetValue(path, out bool state))
+                {
+                    expander.IsExpanded = state;
+                }
+            });
+        }
+    }
+
+    /// <summary>Each expander of a built card with its place: the path of
+    /// panel child indices and expander contents from the card's root.</summary>
+    private static void Walk(DependencyObject element, string path, Action<string, Expander> visit)
+    {
+        switch (element)
+        {
+            case Expander expander:
+                visit(path, expander);
+                if (expander.Content is DependencyObject inner)
+                {
+                    Walk(inner, path + "/e", visit);
+                }
+
+                break;
+            case Panel panel:
+                for (int index = 0; index < panel.Children.Count; index++)
+                {
+                    Walk(panel.Children[index], $"{path}/{index}", visit);
+                }
+
+                break;
+        }
+    }
 
     private FrameworkElement BuildNode(EditorEmbedPreviewNode node)
     {
@@ -178,11 +229,12 @@ internal sealed class EditorEmbedPreviewView : ContentControl
             };
             TakesItsPresentersColour((TextBlock)open.Content);
             AutomationProperties.SetName(open, $"Jump to source: {sourcePath}");
+            string? nestedTarget = node.NestedTarget;
             open.Click += (_, _) =>
             {
                 if (InteractionSession is { } session)
                 {
-                    session.OpenEmbedSource(sourcePath);
+                    session.OpenEmbedSource(sourcePath, nestedTarget);
                 }
                 else
                 {

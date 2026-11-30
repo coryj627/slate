@@ -56,6 +56,9 @@ internal sealed class EditorInteractionPopoverHost : ContentControl
         MouseLeave += (_, _) => InteractionSession?.ReleaseCitationPopover();
         IsVisibleChanged += (_, _) => RaisePresenceChanged();
         IsKeyboardFocusWithinChanged += PopoverHost_IsKeyboardFocusWithinChanged;
+        // Plan 47 CB-38c (option B): every move of the keys inside the popover
+        // is read for whether they are inside the embed card.
+        GotKeyboardFocus += (_, _) => ReadTheCardKeys();
         RegionFocusGuard.SetLanding(this, LandInside);
     }
 
@@ -136,6 +139,7 @@ internal sealed class EditorInteractionPopoverHost : ContentControl
         {
             _attachedInteraction.PopoverFocusRequested += Interaction_PopoverFocusRequested;
             ReadTheKeys();
+            ReadTheCardKeys();
         }
     }
 
@@ -151,8 +155,54 @@ internal sealed class EditorInteractionPopoverHost : ContentControl
         }
     }
 
-    private void PopoverHost_IsKeyboardFocusWithinChanged(object sender, DependencyPropertyChangedEventArgs e) =>
+    private void PopoverHost_IsKeyboardFocusWithinChanged(object sender, DependencyPropertyChangedEventArgs e)
+    {
         ReadTheKeys();
+        ReadTheCardKeys();
+    }
+
+    /// <summary>Plan 47 CB-38c (option B, the owner's answer to Call 1): tells
+    /// the session whether the keys are inside the embed card, so a refresh
+    /// after an outside change waits until they leave it rather than rebuild
+    /// the card under them. It builds on CB-38b's one rule: the keys are in the
+    /// card only when <see cref="PopoverHolding(DependencyObject?, Window)"/>'s
+    /// walk finds this host, and the walk passed a card on its way. With the
+    /// keys away from the window, what the session knows stays as it
+    /// was.</summary>
+    private void ReadTheCardKeys()
+    {
+        if (_attachedInteraction is not { } session)
+        {
+            return;
+        }
+
+        Window? window = Window.GetWindow(this);
+        DependencyObject? keys = Keyboard.FocusedElement as DependencyObject;
+        if (window is null || TheKeysAreAway(keys, window))
+        {
+            return;
+        }
+
+        session.PopoverCardKeys(
+            ReferenceEquals(PopoverHolding(keys, window), this) && InsideACard(keys!));
+    }
+
+    /// <summary>Whether the walk from <paramref name="keys"/> to this host
+    /// passes an embed card, a context menu opened in it included.</summary>
+    private bool InsideACard(DependencyObject keys)
+    {
+        for (DependencyObject? at = keys;
+            at is not null && !ReferenceEquals(at, this);
+            at = at is ContextMenu { PlacementTarget: { } target } ? target : ParentOf(at))
+        {
+            if (at is EditorEmbedPreviewView)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     /// <summary>Plan 47 CB-38b (Design 8, Call 6): tells the session whether
     /// the keys are in the popover, by <see cref="PopoverHolding(DependencyObject?, Window)"/>'s walk from

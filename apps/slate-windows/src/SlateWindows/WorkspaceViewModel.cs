@@ -706,6 +706,11 @@ internal sealed partial class WorkspaceTabViewModel : BindableBase, IDisposable
         // the fault moves to the new document with the item, and every gate
         // still refuses.
         bool carriesFault = LastSaveFaulted && item == Item;
+        // Plan 47 CB-38c (Design 3): the rescan's same-item reload and a
+        // missing tab's re-seat carry an open popover the keys are in to the
+        // new coordinator, which has it before the host sees that coordinator.
+        EditorInteractionCoordinator.PopoverCarry? popoverCarry =
+            (_reloadingForRescan || _reseatingInPlace) && item == Item ? _editorInteractions?.CarryForReload() : null;
         // WB-22 (#1112): the find bar belongs to the note it searched; an
         // in-place change of item (navigation, a Base or canvas opened here)
         // closes it without moving focus. A same-item reload keeps it open
@@ -769,6 +774,10 @@ internal sealed partial class WorkspaceTabViewModel : BindableBase, IDisposable
         NotifyItemChanged();
         Load();
         InitializeEditorSession();
+        if (popoverCarry is not null)
+        {
+            _editorInteractions?.AdoptCarriedPopover(popoverCarry);
+        }
 
         // Navigation replaces the tab's item IN PLACE; a reading-mode tab
         // must re-project or the surface keeps showing the previous
@@ -2396,6 +2405,26 @@ internal sealed partial class WorkspaceTabViewModel : BindableBase, IDisposable
     // W7-7 PR 7 (codex PR 7 round 4, finding 3): set while a rescan replaces
     // this tab in place.
     private bool _reloadingForRescan;
+
+    // Plan 47 CB-38c (Design 3): set while a Slate-owned Created or Renamed
+    // re-seats this missing tab in place (ReseatMissingTabs).
+    private bool _reseatingInPlace;
+
+    /// <summary>Plan 47 CB-38c: the funnel's re-seat of this missing tab, a
+    /// same-item replace that carries an open popover the keys are in.</summary>
+    internal void ReseatInPlace()
+    {
+        _reseatingInPlace = true;
+        try
+        {
+            ReplaceItem(Item);
+        }
+        finally
+        {
+            _reseatingInPlace = false;
+        }
+    }
+
     private CancellationToken _rescanReload;
 
     /// <summary>The last rescan reload's reading projection — completing at
@@ -3853,7 +3882,7 @@ internal sealed partial class WorkspaceViewModel : BindableBase, IDisposable
             {
                 tab.RetargetPath(stored);
             }
-            tab.ReplaceItem(tab.Item);
+            tab.ReseatInPlace();
         }
     }
 

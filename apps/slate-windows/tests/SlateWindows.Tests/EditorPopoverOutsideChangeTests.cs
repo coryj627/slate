@@ -1179,9 +1179,9 @@ public sealed class EditorPopoverOutsideChangeTests
 
             Settle();
             Workspace.InteractionBackgroundFaultForTests = null;
+            // The gates are released above and left to the collector: a parked
+            // worker may still be waking on one (TestWaitCensus).
             Welcome.Dispose();
-            _parked.Dispose();
-            _release.Dispose();
         }
 
         private void PressCtrlEOnTheEmbed()
