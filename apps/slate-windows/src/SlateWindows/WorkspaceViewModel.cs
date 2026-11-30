@@ -713,6 +713,9 @@ internal sealed partial class WorkspaceTabViewModel : BindableBase, IDisposable
         if (item != Item)
         {
             FindInNote.CloseForModeSwitch();
+            // Plan 47 CB-26 (the owner's answer 7, R24): a callout's fold
+            // belongs to the note it was made in; a same-item reload keeps it.
+            ClearCalloutFolds();
         }
         BumpContentGeneration();
         _saveEpoch++;

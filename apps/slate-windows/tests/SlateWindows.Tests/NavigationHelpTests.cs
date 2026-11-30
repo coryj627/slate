@@ -66,7 +66,7 @@ public sealed class NavigationHelpTests
             var surface = new ReadingSurface();
             string help = AutomationProperties.GetHelpText(surface);
             Assert.Equal(NavigationHelp.Reading, help);
-            foreach (string id in new[] { "nextH", "previousH", "nextK", "nextL", "nextT", "nextM", "nextD", "mathBraille", "mathSource" })
+            foreach (string id in new[] { "nextH", "previousH", "nextK", "nextL", "nextT", "nextM", "nextD", "mathBraille", "mathSource", "nextO" })
             {
                 Assert.Contains(ChordTable.WindowsSpokenFor("windows.reading." + id)!, help);
             }
@@ -75,6 +75,11 @@ public sealed class NavigationHelpTests
                 $"Next math: {Spoken("nextM")}. Next diagram: {Spoken("nextD")}. "
                 + $"Enter speaks either one, {Spoken("mathSource")} its source, "
                 + $"and {Spoken("mathBraille")} a formula's braille. ",
+                help);
+            // Plan 47 CB-26 (the lead's ruling on Call 5): the callout chord
+            // and its fold keys, before the Tab sentence.
+            Assert.Contains(
+                $"a formula's braille. Next callout: {Spoken("nextO")}. Enter or Space folds one. Tab moves",
                 help);
 
             static string Spoken(string id) => ChordTable.WindowsSpokenFor("windows.reading." + id)!;

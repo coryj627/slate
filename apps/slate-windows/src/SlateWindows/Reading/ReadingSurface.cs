@@ -5,6 +5,7 @@ using System.Runtime.CompilerServices;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
 using System.Windows.Controls;
 using System.Windows.Documents;
 using WpfList = System.Windows.Documents.List;
@@ -253,6 +254,41 @@ internal sealed class ReadingSurface : RichTextBox
         // reload of the tab carries (WB-9, #1312) is not pending here: the
         // reload's end decides it.
         surface.WithdrawFocusLanding();
+        // Plan 47 CB-26 (AGENTS.md's republish rule): a rescan reload of the
+        // note this surface shows replaces its tab's model with one of the same
+        // note; the reader's caret goes with it, by its anchor. A navigation in
+        // place changes the tab's note first, so it carries nothing.
+        CaretAnchor? reloadAnchor = null;
+        bool reloadInSpeech = false;
+        (string Key, int? AfterOffset, bool Folds)? reloadPlan = null;
+        if (surface._model is { } outgoing
+            && e.NewValue is ReadingContentViewModel incoming
+            && ReferenceEquals(outgoing.Tab, incoming.Tab)
+            && surface._lastMergedPath is { } shownPath
+            && string.Equals(shownPath, incoming.Tab.Path, StringComparison.Ordinal))
+        {
+            try
+            {
+                // Plan 47 CB-26 (Codex round 4): a caret still waiting for its
+                // chunk (a far fold's rebuild, a republish's far anchor) is where
+                // the reader is; the live caret rests on the first chunk meanwhile.
+                if (surface._deferredCaretAnchor is { } waiting)
+                {
+                    reloadAnchor = waiting;
+                    reloadInSpeech = surface._deferredReaderInSpeech;
+                }
+                else
+                {
+                    reloadAnchor = CaretAnchorOf(surface.Document, surface.CaretPosition);
+                    reloadInSpeech = ReadingDocumentBuilder.VisibleCaretPast(surface.CaretPosition) is not null;
+                }
+                reloadPlan = surface._calloutCaret;
+            }
+            catch (InvalidOperationException)
+            {
+                reloadAnchor = null;
+            }
+        }
         if (surface._model is { } previous)
         {
             // Remember where the reader WAS (field, 2026-07-30: the
@@ -266,6 +302,7 @@ internal sealed class ReadingSurface : RichTextBox
             previous.BlocksAppended -= surface.Model_BlocksAppended;
             previous.TornDown -= surface.Model_TornDown;
             previous.DiagramsCompleted -= surface.Model_DiagramsCompleted;
+            previous.ProjectionCompleted -= surface.Model_ProjectionCompleted;
             previous.Tab.ReadingRescanReloadBegan -= surface.OnReadingRescanReloadBegan;
             // Kill the outgoing model's stream BEFORE anything else:
             // its chunk continuations hold list objects that live in
@@ -281,6 +318,7 @@ internal sealed class ReadingSurface : RichTextBox
             model.BlocksAppended += surface.Model_BlocksAppended;
             model.TornDown += surface.Model_TornDown;
             model.DiagramsCompleted += surface.Model_DiagramsCompleted;
+            model.ProjectionCompleted += surface.Model_ProjectionCompleted;
             model.Tab.ReadingRescanReloadBegan += surface.OnReadingRescanReloadBegan;
             if (ReferenceEquals(surface._lastMerged, model.Document)
                 && model.Document is not null
@@ -323,6 +361,12 @@ internal sealed class ReadingSurface : RichTextBox
             // An accessible placeholder stands in until the projection
             // (or its failure notice) arrives through PropertyChanged.
             surface.ClearForModelSwitch();
+            surface._deferredCaretAnchor = reloadAnchor;
+            surface._deferredReaderInSpeech = reloadInSpeech;
+            surface._deferredFromReload = reloadAnchor is not null;
+            // A fold's caret plan goes with the reload too: the tab keeps the
+            // fold, so the incoming build shows it.
+            surface._calloutCaret = reloadPlan;
             model.EnsureProjected();
         }
         surface.ModelChanged?.Invoke(surface, EventArgs.Empty);
@@ -355,9 +399,14 @@ internal sealed class ReadingSurface : RichTextBox
         // would be "preserved" into the incoming note by the next
         // merge, skipping its focus-on-content path.
         CaretPosition = Document.ContentStart;
+        _deferredCaretAnchor = null;
+        _deferredReaderInSpeech = false;
+        _deferredFromReload = false;
+        _calloutCaret = null;
         _landmarks = Array.Empty<ReadingLandmark>();
         _navigator?.SetLandmarks(_landmarks);
         _lastMerged = null;
+        _lastMergedPath = null;
         // WB-11 (#1329): the cached children would otherwise serve the previous
         // note's lists and elements under the new tab until the incoming merge.
         InvalidateStructuralPeers();
@@ -400,12 +449,20 @@ internal sealed class ReadingSurface : RichTextBox
         }
         _landmarks = ReadingDocumentBuilder.CollectLandmarks(Document);
         _navigator?.SetLandmarks(_landmarks);
-        // A chunk can append items to a list opened in an earlier one.
+        // Plan 47 CB-26 (R1, F4): a caret anchored in this chunk is put back.
+        TryResolveDeferredAnchor(final: false);
+        ApplyCalloutCaret(final: false);
+        // A chunk can append items to a list opened in an earlier one (and,
+        // plan 47 CB-26, body blocks to a callout opened in one).
         InvalidateStructuralPeers();
         RaiseContentChanged(ReadingContentChange.Appended);
     }
 
     private FlowDocument? _lastMerged;
+
+    /// <summary>Plan 47 CB-26: the note <see cref="_lastMerged"/> projected,
+    /// which tells a rescan reload of that note from a navigation.</summary>
+    private string? _lastMergedPath;
 
     /// <summary>DS-3: where formulas had scrolled to when a merge replaced them. A long
     /// note's later formulas arrive after the merge, so their places wait here until the
@@ -444,6 +501,7 @@ internal sealed class ReadingSurface : RichTextBox
         {
             ApplyBuiltDocument(built);
             _lastMerged = built;
+            _lastMergedPath = model.Tab.Path;
             // No landing here: the apply path never claims focus. A landing
             // held for this projection is delivered by the settle of the
             // refresh that published it (ScheduleSettledLanding).
@@ -520,7 +578,8 @@ internal sealed class ReadingSurface : RichTextBox
         {
             foreach ((string key, DiagramOutcome outcome) in outcomes)
             {
-                Paragraph? paragraph = Document.Blocks.OfType<Paragraph>().FirstOrDefault(
+                // Plan 47 CB-26 (R2): a callout's section can hold a diagram.
+                Paragraph? paragraph = ParagraphsIn(Document.Blocks).FirstOrDefault(
                     candidate => string.Equals(
                         ReadingSemantics.PendingDiagramKeyOf(candidate), key, StringComparison.Ordinal));
                 // #1708 (CB-20; the owner's answer to Call 1, "Before the
@@ -650,6 +709,26 @@ internal sealed class ReadingSurface : RichTextBox
         RaiseContentChanged(ReadingContentChange.CompletedInPlace);
     }
 
+    /// <summary>The paragraphs of <paramref name="blocks"/> and of the
+    /// sections among them, in document order (plan 47 CB-26, R2).</summary>
+    private static IEnumerable<Paragraph> ParagraphsIn(IEnumerable<Block> blocks)
+    {
+        foreach (Block block in blocks)
+        {
+            if (block is Paragraph paragraph)
+            {
+                yield return paragraph;
+            }
+            else if (block is Section section)
+            {
+                foreach (Paragraph inner in ParagraphsIn(section.Blocks))
+                {
+                    yield return inner;
+                }
+            }
+        }
+    }
+
     private static DiagramAnchor RecordDiagramAnchor(
         TextPointer pointer, Paragraph paragraph, Run? source, InlineUIContainer container)
     {
@@ -750,19 +829,30 @@ internal sealed class ReadingSurface : RichTextBox
         // UI state: any failure reading or restoring it degrades to the
         // document start and must never abort the content merge into a
         // terminal failure.
-        (int Block, int Offset)? caretAnchor;
+        CaretAnchor? caretAnchor;
+        bool carried = false;
+        bool fromReload = _deferredFromReload;
         try
         {
-            caretAnchor = CaretAnchorOf(Document, CaretPosition);
+            // Plan 47 CB-26 (R1, F4): an anchor still waiting for its chunk
+            // outranks the caret, which has not been put back yet.
+            caretAnchor = _deferredCaretAnchor ?? CaretAnchorOf(Document, CaretPosition);
+            carried = _deferredCaretAnchor is not null;
         }
         catch (InvalidOperationException)
         {
             caretAnchor = null;
         }
+        _deferredCaretAnchor = null;
+        _deferredFromReload = false;
         // #1708 (the delta judge's N2): a reader on a hidden letter is put
         // back on it; any other reader the restore lands in hidden speech
         // (a speech that grew, a block that moved) is moved past the element.
-        bool readerInSpeech = ReadingDocumentBuilder.VisibleCaretPast(CaretPosition) is not null;
+        // Plan 47 CB-26: a carried anchor carries where its reader was, since
+        // the caret now rests on a placeholder or the previous document.
+        bool readerInSpeech = carried
+            ? _deferredReaderInSpeech
+            : ReadingDocumentBuilder.VisibleCaretPast(CaretPosition) is not null;
 
         // DS-3: a formula's sideways scroll lives in the element this merge replaces.
         // The new one has to know before it joins the document, which lays it out at once.
@@ -786,21 +876,41 @@ internal sealed class ReadingSurface : RichTextBox
         _navigator?.SetLandmarks(_landmarks);
         InvalidateStructuralPeers();
 
-        if (caretAnchor is { } anchor && anchor != (0, 0))
+        if (caretAnchor is { } anchor && !anchor.AtDocumentStart)
         {
-            try
+            if (anchor.Block >= Document.Blocks.Count
+                || !AnchorSettled(Document.Blocks.ElementAt(anchor.Block), anchor))
             {
-                RestoreCaret(PositionAt(Document, anchor));
-                if (!readerInSpeech)
+                // Plan 47 CB-26 (R1, F4): the anchored block is in a chunk not
+                // yet appended (a long note's first chunk is 250 blocks), so
+                // the anchor waits for it instead of resolving to this
+                // chunk's end, which lost the caret after a fold or a task
+                // toggle past block 250.
+                _deferredCaretAnchor = anchor;
+                _deferredReaderInSpeech = readerInSpeech;
+                _deferredFromReload = fromReload;
+            }
+            else
+            {
+                try
                 {
-                    MoveCaretPastHiddenSpeech(CaretPosition);
+                    RestoreCaret(PositionAt(Document, anchor));
+                    if (!readerInSpeech)
+                    {
+                        MoveCaretPastHiddenSpeech(CaretPosition);
+                    }
+                    if (fromReload)
+                    {
+                        BringCaretIntoViewSoon();
+                    }
+                }
+                catch (InvalidOperationException)
+                {
+                    CaretPosition = Document.ContentStart;
                 }
             }
-            catch (InvalidOperationException)
-            {
-                CaretPosition = Document.ContentStart;
-            }
         }
+        ApplyCalloutCaret(final: false);
 
         // No focus claim here (W7-7 PR 8, R-10). This merge used to focus
         // the surface whenever it was shown and focus sat elsewhere — the
@@ -850,33 +960,97 @@ internal sealed class ReadingSurface : RichTextBox
         }
     }
 
-    /// <summary>The caret as its top-level block's index and the offset
-    /// inside that block; a caret between blocks anchors to the next one's
-    /// start.</summary>
-    private static (int Block, int Offset)? CaretAnchorOf(FlowDocument document, TextPointer caret)
+    /// <summary>Plan 47 CB-26 (Codex round 3): where a caret rests, as its
+    /// top-level block's index, the paragraph inside that block (its index
+    /// among the block's paragraphs in document order, -1 when the caret is
+    /// in none) and the offset inside that paragraph (inside the block when
+    /// -1). A callout is one top-level section of many paragraphs, so an
+    /// offset across the whole block moved whenever an earlier paragraph of
+    /// it changed length (an edit, a diagram rebuilt pending).</summary>
+    private readonly record struct CaretAnchor(int Block, int Leaf, int Offset)
+    {
+        public bool AtDocumentStart => Block == 0 && Leaf <= 0 && Offset == 0;
+    }
+
+    /// <summary>The caret's anchor; a caret between blocks anchors to the
+    /// next one's start.</summary>
+    private static CaretAnchor? CaretAnchorOf(FlowDocument document, TextPointer caret)
     {
         int index = 0;
         foreach (Block block in document.Blocks)
         {
             if (caret.CompareTo(block.ElementEnd) <= 0)
             {
-                return (index, Math.Max(0, block.ContentStart.GetOffsetToPosition(caret)));
+                if (caret.Paragraph is { } paragraph
+                    && caret.CompareTo(block.ContentStart) >= 0
+                    && IndexOfParagraph(block, paragraph) is int leaf and >= 0)
+                {
+                    return new CaretAnchor(index, leaf, Math.Max(0, paragraph.ContentStart.GetOffsetToPosition(caret)));
+                }
+                return new CaretAnchor(index, -1, Math.Max(0, block.ContentStart.GetOffsetToPosition(caret)));
             }
             index++;
         }
         return null;
     }
 
-    /// <summary>The position an anchor names, clamped to its block; the
-    /// document end when the block is gone.</summary>
-    private static TextPointer PositionAt(FlowDocument document, (int Block, int Offset) anchor)
+    /// <summary>The paragraphs of a top-level block, in document order,
+    /// through sections, lists and tables.</summary>
+    private static IEnumerable<Paragraph> ParagraphsOf(Block block) => block switch
+    {
+        Paragraph paragraph => [paragraph],
+        Section section => section.Blocks.SelectMany(ParagraphsOf),
+        WpfList list => list.ListItems.SelectMany(item => item.Blocks).SelectMany(ParagraphsOf),
+        Table table => table.RowGroups.SelectMany(group => group.Rows).SelectMany(row => row.Cells)
+            .SelectMany(cell => cell.Blocks).SelectMany(ParagraphsOf),
+        _ => [],
+    };
+
+    private static int IndexOfParagraph(Block block, Paragraph paragraph)
+    {
+        int index = 0;
+        foreach (Paragraph candidate in ParagraphsOf(block))
+        {
+            if (ReferenceEquals(candidate, paragraph))
+            {
+                return index;
+            }
+            index++;
+        }
+        return -1;
+    }
+
+    /// <summary>The place an anchor names in its block, or null when the
+    /// block does not hold it yet (its paragraph not there, or the offset
+    /// past that paragraph's end).</summary>
+    private static TextPointer? PlaceOf(Block block, CaretAnchor anchor)
+    {
+        if (anchor.Leaf >= 0)
+        {
+            return ParagraphsOf(block).ElementAtOrDefault(anchor.Leaf) is { } paragraph
+                && anchor.Offset <= LengthOf(paragraph)
+                ? paragraph.ContentStart.GetPositionAtOffset(anchor.Offset)
+                : null;
+        }
+        return anchor.Offset <= LengthOf(block) ? block.ContentStart.GetPositionAtOffset(anchor.Offset) : null;
+    }
+
+    /// <summary>The position an anchor names, clamped to its paragraph (or
+    /// block); the block's end when the paragraph is gone, the document's
+    /// end when the block is.</summary>
+    private static TextPointer PositionAt(FlowDocument document, CaretAnchor anchor)
     {
         if (document.Blocks.ElementAtOrDefault(anchor.Block) is not { } block)
         {
             return document.ContentEnd;
         }
-        int length = block.ContentStart.GetOffsetToPosition(block.ContentEnd);
-        return block.ContentStart.GetPositionAtOffset(Math.Min(anchor.Offset, length))
+        if (anchor.Leaf >= 0)
+        {
+            return ParagraphsOf(block).ElementAtOrDefault(anchor.Leaf) is { } paragraph
+                ? paragraph.ContentStart.GetPositionAtOffset(Math.Min(anchor.Offset, LengthOf(paragraph))) ?? paragraph.ContentEnd
+                : block.ContentEnd;
+        }
+        return block.ContentStart.GetPositionAtOffset(Math.Min(anchor.Offset, LengthOf(block)))
             ?? block.ContentEnd;
     }
 
@@ -1350,6 +1524,339 @@ internal sealed class ReadingSurface : RichTextBox
     /// </summary>
     internal bool TryActivateAtCaret() => TryActivateAtCaret(brailleRequested: false);
 
+    /// <summary>Plan 47 CB-26 (R1): a caret anchor waiting for the chunk that
+    /// holds its block.</summary>
+    private CaretAnchor? _deferredCaretAnchor;
+
+    /// <summary>Plan 47 CB-26: whether the waiting anchor's reader was on a
+    /// hidden letter (#1708: put back on it, not moved past the element).</summary>
+    private bool _deferredReaderInSpeech;
+
+    /// <summary>Plan 47 CB-26: whether the waiting anchor came from a rescan
+    /// reload, whose placeholder scrolled the view back to the top; the caret's
+    /// line is brought back into view once it is put back.</summary>
+    private bool _deferredFromReload;
+
+    /// <summary>Plan 47 CB-26: brings the caret's line into view once the
+    /// merged document is laid out (CB-21's visible ranges then hold it).</summary>
+    private void BringCaretIntoViewSoon() =>
+        _ = Dispatcher.BeginInvoke(
+            System.Windows.Threading.DispatcherPriority.Loaded,
+            () =>
+            {
+                if (CaretPosition?.Paragraph is { } line)
+                {
+                    line.BringIntoView();
+                }
+            });
+
+    /// <summary>Plan 47 CB-26 (R12): where the caret goes once a fold's
+    /// rebuild shows the callout: its title's visible start, or, when the
+    /// caret was after the callout inside the same top-level block, the same
+    /// offset past the callout's end.</summary>
+    private (string Key, int? AfterOffset, bool Folds)? _calloutCaret;
+
+    /// <summary>Plan 47 CB-26: Enter, Ctrl+Enter or Space at the caret on a
+    /// foldable callout's title folds or unfolds it. False off one, so the
+    /// key does what it does on text.</summary>
+    internal bool TryToggleCalloutAtCaret()
+    {
+        if (_model is null
+            || CaretPosition?.Paragraph is not { } title
+            || ReadingSemantics.CalloutOf(title) is not { Foldable: true } callout)
+        {
+            return false;
+        }
+        ToggleCallout(callout, title);
+        return true;
+    }
+
+    /// <summary>Plan 47 CB-26: whether a callout is folded now, from the tab's
+    /// store (what its element reports).</summary>
+    internal bool CalloutFolded(ReadingCallout callout) => _model?.CalloutFolded(callout) ?? callout.Folded;
+
+    /// <summary>Plan 47 CB-26: every route that folds (the keys, the arrow's
+    /// click, the element's Expand, Collapse and Invoke) comes here. A caret
+    /// on the title, or in the body the fold removes, goes to the title's
+    /// visible start after the rebuild (R12); a caret after the callout in
+    /// the same top-level block keeps its distance past the callout.</summary>
+    internal void ToggleCallout(ReadingCallout callout, Paragraph title)
+    {
+        if (_model is not { } model || !callout.Foldable)
+        {
+            return;
+        }
+        (string Key, int? AfterOffset, bool Folds)? outstanding = _calloutCaret;
+        bool folds = !CalloutFolded(callout);
+        _calloutCaret = (callout.Key, null, folds);
+        // A title from an earlier build (an element a client still holds)
+        // is out of this document: the caret goes to the callout's title.
+        if (title.Parent is Section section
+            && TopLevelBlockOf(section) is { Parent: FlowDocument owner } top
+            && ReferenceEquals(owner, Document)
+            && CaretPosition is { } caret)
+        {
+            if (caret.CompareTo(section.ElementEnd) >= 0
+                && caret.CompareTo(top.ElementEnd) <= 0)
+            {
+                _calloutCaret = (callout.Key, section.ElementEnd.GetOffsetToPosition(caret), folds);
+            }
+            else if (caret.CompareTo(section.ElementStart) < 0 || caret.CompareTo(section.ElementEnd) >= 0)
+            {
+                // Elsewhere: the merge's own anchor keeps it, since a fold
+                // changes no other top-level block.
+                _calloutCaret = null;
+            }
+        }
+        // Codex round 4: a fold still waiting to land keeps its caret plan
+        // when this toggle does not touch the caret, and when this callout
+        // sits inside the callout that plan folds (the outer fold hides it).
+        if (outstanding is { } waiting
+            && !string.Equals(waiting.Key, callout.Key, StringComparison.Ordinal)
+            && (_calloutCaret is null || (waiting.Folds && Encloses(waiting.Key, title))))
+        {
+            _calloutCaret = waiting;
+        }
+        if (!model.ToggleCallout(callout))
+        {
+            _calloutCaret = null;
+        }
+    }
+
+    /// <summary>Whether <paramref name="title"/> sits inside the callout whose
+    /// key is <paramref name="key"/> in the shown document.</summary>
+    private bool Encloses(string key, Paragraph title)
+    {
+        foreach (ReadingLandmark landmark in _landmarks)
+        {
+            if (landmark.Kind == ReadingLandmarkKind.Callout
+                && landmark.Position.Paragraph is { Parent: Section outer } outerTitle
+                && ReadingSemantics.CalloutOf(outerTitle) is { } outerCallout
+                && string.Equals(outerCallout.Key, key, StringComparison.Ordinal))
+            {
+                return title.ContentStart.CompareTo(outer.ContentStart) >= 0
+                    && title.ContentEnd.CompareTo(outer.ContentEnd) <= 0;
+            }
+        }
+        return false;
+    }
+
+    private Block? TopLevelBlockOf(Block block)
+    {
+        DependencyObject? at = block;
+        while (at is Block current)
+        {
+            if (current.Parent is FlowDocument)
+            {
+                return current;
+            }
+            at = current.Parent;
+        }
+        return null;
+    }
+
+    /// <summary>Plan 47 CB-26 (R12): puts the caret where the fold that
+    /// rebuilt the document asked, once its callout is shown; it waits for
+    /// the chunk that holds the callout.</summary>
+    private void ApplyCalloutCaret(bool final)
+    {
+        if (_calloutCaret is not { } plan)
+        {
+            return;
+        }
+        foreach (ReadingLandmark landmark in _landmarks)
+        {
+            if (landmark.Kind != ReadingLandmarkKind.Callout
+                || landmark.Position.Paragraph is not { } title
+                || ReadingSemantics.CalloutOf(title) is not { } callout
+                || !string.Equals(callout.Key, plan.Key, StringComparison.Ordinal))
+            {
+                continue;
+            }
+            if (callout.Folded != plan.Folds)
+            {
+                // Codex round 2: a build from before the fold (a refresh's
+                // later chunk, the fold queued behind it) shows the callout
+                // in its old state; the plan waits for the build that shows
+                // the fold.
+                return;
+            }
+            TextPointer? target = plan.AfterOffset is int offset && title.Parent is Section section
+                ? section.ElementEnd.GetPositionAtOffset(offset)
+                : landmark.Position;
+            if (!final
+                && (target is null
+                    || (title.Parent is Block holder && TopLevelBlockOf(holder) is { } top && !Settled(top, target))))
+            {
+                // The red team's M2 and Codex round 1: the caret's block is
+                // still streaming, or the target lies among the closing tags
+                // a later chunk adds blocks before (a nested callout's body).
+                return;
+            }
+            _calloutCaret = null;
+            _deferredCaretAnchor = null;
+            try
+            {
+                CaretPosition = target ?? ((Section)title.Parent).ElementEnd;
+            }
+            catch (InvalidOperationException)
+            {
+            }
+            return;
+        }
+        if (final)
+        {
+            // m1: the callout never arrived; the plan goes.
+            _calloutCaret = null;
+        }
+    }
+
+    /// <summary>Plan 47 CB-26 (R1, F4 and the red team's M2 and m1): puts
+    /// back a caret anchor that waited for its block, once that block holds
+    /// its offset (a long list or callout straddling block 250 grows at each
+    /// append), or, when the projection is complete, clamped to the block; an
+    /// anchor whose block never arrived (the note shrank) puts the caret at
+    /// the document's end (the merge judge's M3). Either way the anchor ends,
+    /// so it never overrides a later caret. The caret is brought into view,
+    /// since the first chunk's merge clamped the view.</summary>
+    private void TryResolveDeferredAnchor(bool final)
+    {
+        if (_deferredCaretAnchor is not { } deferred)
+        {
+            return;
+        }
+        Block? block = Document.Blocks.ElementAtOrDefault(deferred.Block);
+        if (!final && (block is null || !AnchorSettled(block, deferred)))
+        {
+            return;
+        }
+        _deferredCaretAnchor = null;
+        _deferredFromReload = false;
+        try
+        {
+            if (block is null)
+            {
+                // The merge judge's M3: the note shrank below the anchor's
+                // block, so the caret goes to the document's end, as the
+                // merge put it on main.
+                RestoreCaret(Document.ContentEnd);
+                BringCaretIntoViewSoon();
+                return;
+            }
+            RestoreCaret(PositionAt(Document, deferred));
+            if (!_deferredReaderInSpeech)
+            {
+                MoveCaretPastHiddenSpeech(CaretPosition);
+            }
+            BringCaretIntoViewSoon();
+        }
+        catch (InvalidOperationException)
+        {
+        }
+    }
+
+    private static int LengthOf(Block block) => block.ContentStart.GetOffsetToPosition(block.ContentEnd);
+
+    /// <summary>Plan 47 CB-26 (the red team's M2, Codex rounds 1 and 3):
+    /// whether an anchor names its final place in <paramref name="block"/>:
+    /// always once the projection is complete; while it streams, once the
+    /// block holds the anchor's paragraph and offset. A place inside a
+    /// paragraph that has arrived never moves, since a later chunk adds
+    /// blocks only after it.</summary>
+    private bool AnchorSettled(Block block, CaretAnchor anchor) =>
+        _model is not { ProjectionComplete: false } || PlaceOf(block, anchor) is not null;
+
+    /// <summary>Plan 47 CB-26 (Codex round 1): whether
+    /// <paramref name="position"/> in the top-level block
+    /// <paramref name="top"/> is where it will stay. A later chunk adds blocks
+    /// only to the document's last top-level block, at the content end of
+    /// its deepest open container (a callout's section, a list, a list
+    /// item), so while the projection streams a place at or past that point
+    /// (the closing tags of the open containers) is not settled.</summary>
+    private bool Settled(Block top, TextPointer position) =>
+        _model is not { ProjectionComplete: false }
+        || !ReferenceEquals(top, Document.Blocks.LastBlock)
+        || GrowthPointOf(top) is not { } growth
+        || position.CompareTo(growth) < 0;
+
+    /// <summary>The content end of <paramref name="top"/>'s deepest last
+    /// container, following the last section, list or list item down; null
+    /// when the block is no container. Taking the deepest is the safe side:
+    /// a later chunk adds blocks there or past it.</summary>
+    private static TextPointer? GrowthPointOf(Block top)
+    {
+        TextElement? container = null;
+        TextElement? at = top;
+        while (true)
+        {
+            switch (at)
+            {
+                case Section section:
+                    container = section;
+                    at = section.Blocks.LastBlock;
+                    continue;
+                case WpfList list:
+                    container = list;
+                    at = list.ListItems.LastListItem;
+                    continue;
+                case ListItem item:
+                    container = item;
+                    at = item.Blocks.LastBlock;
+                    continue;
+            }
+            break;
+        }
+        return container?.ContentEnd;
+    }
+
+    /// <summary>Plan 47 CB-26: the projection is complete; a caret still
+    /// waiting is resolved or dropped.</summary>
+    private void Model_ProjectionCompleted()
+    {
+        TryResolveDeferredAnchor(final: true);
+        ApplyCalloutCaret(final: true);
+    }
+
+    /// <summary>Plan 47 CB-26 (Codex round 2): a reader's key while a caret
+    /// waits for its chunk first finishes the streaming projection, so the
+    /// caret is back where it belongs (a fold's title past block 250) before
+    /// the key acts on it: a second Space unfolds, a Down moves from the
+    /// title. Whatever still waits after that ends, since the reader's own
+    /// key wins.</summary>
+    private void SettleWaitingCaret()
+    {
+        for (int pass = 0;
+             pass < 3
+             && (_deferredCaretAnchor is not null || _calloutCaret is not null)
+             && _model is { ProjectionComplete: false } model
+             && model.CompleteProjectionNow();
+             pass++)
+        {
+        }
+        DropWaitingCaret();
+    }
+
+    /// <summary>Plan 47 CB-26 (the red team's m1): a reader's own key or
+    /// press ends any caret put-back still waiting, but for a rescan
+    /// reload's while the loading placeholder shows (the merge judge's M2):
+    /// the placeholder is no place a key or a press can choose, so the
+    /// reader's place waits for the incoming projection.</summary>
+    private void DropWaitingCaret()
+    {
+        if (_deferredFromReload && _lastMerged is null)
+        {
+            return;
+        }
+        _deferredCaretAnchor = null;
+        _deferredFromReload = false;
+        _calloutCaret = null;
+    }
+
+    /// <summary>Plan 47 CB-26 (the red team's L1): the model a callout element
+    /// was made for, so one a client held across a tab switch does not fold
+    /// through the other tab's store.</summary>
+    internal ReadingContentViewModel? CurrentModel => _model;
+
     /// <summary>The end of the authored marker run that opens the caret's
     /// paragraph when the caret is at or inside it; otherwise the caret.</summary>
     private static TextPointer PastListMarker(TextPointer caret) =>
@@ -1388,6 +1895,13 @@ internal sealed class ReadingSurface : RichTextBox
                 model.Activate(kind);
                 return true;
             }
+        }
+        // Plan 47 CB-26 (the owner's answer 3): Enter (and Ctrl+Enter, R21)
+        // on a foldable callout's title folds or unfolds it, after the link
+        // arm, so Enter on a link in the title opens the link.
+        if (TryToggleCalloutAtCaret())
+        {
+            return true;
         }
         // No link at the caret: a task checkbox on the caret's LINE is
         // the other activatable thing. The caret can never rest inside
@@ -1700,11 +2214,25 @@ internal sealed class ReadingSurface : RichTextBox
             _pointerHeld = false;
         }
         _caretInputs++;
+        // The merge judge's M2: a modifier pressed alone (Ctrl, which stops a
+        // screen reader's speech; Shift; Alt; the Windows key) moves nothing,
+        // so a caret still waiting keeps waiting.
+        if (!IsModifierOnly(e))
+        {
+            SettleWaitingCaret();
+        }
         _caretMovedAlongItsLine = e.Key is System.Windows.Input.Key.Left or System.Windows.Input.Key.Right
             || (e.Key is System.Windows.Input.Key.Home or System.Windows.Input.Key.End
                 && (System.Windows.Input.Keyboard.Modifiers & System.Windows.Input.ModifierKeys.Control) == 0);
         base.OnPreviewKeyDown(e);
     }
+
+    private static bool IsModifierOnly(System.Windows.Input.KeyEventArgs e) =>
+        (e.Key == System.Windows.Input.Key.System ? e.SystemKey : e.Key)
+            is System.Windows.Input.Key.LeftCtrl or System.Windows.Input.Key.RightCtrl
+            or System.Windows.Input.Key.LeftShift or System.Windows.Input.Key.RightShift
+            or System.Windows.Input.Key.LeftAlt or System.Windows.Input.Key.RightAlt
+            or System.Windows.Input.Key.LWin or System.Windows.Input.Key.RWin;
 
     protected override void OnPreviewKeyUp(System.Windows.Input.KeyEventArgs e)
     {
@@ -1717,6 +2245,7 @@ internal sealed class ReadingSurface : RichTextBox
     {
         _caretMovedAlongItsLine = false;
         _caretInputs++;
+        DropWaitingCaret();
         // Only the left button places WPF's caret (the delta judge's N1).
         if (e.ChangedButton == System.Windows.Input.MouseButton.Left)
         {
@@ -1941,13 +2470,34 @@ internal sealed class ReadingSurface : RichTextBox
         {
             var scratch = new FlowDocument();
             TextPointer cursor = start;
-            foreach ((TextPointer from, TextPointer to, string fencedSource) in changes.Where(change => change.Text.Length > 0))
+            bool sameLine = false;
+            foreach ((TextPointer from, TextPointer to, string fencedSource) in changes)
             {
-                AppendRichText(scratch, cursor, from);
-                scratch.Blocks.Add(FencedSourceParagraph(fencedSource));
+                if (fencedSource.Length > 0)
+                {
+                    AppendRichText(scratch, cursor, from, sameLine);
+                    scratch.Blocks.Add(FencedSourceParagraph(fencedSource));
+                    sameLine = false;
+                }
+                else if (from.GetAdjacentElement(LogicalDirection.Forward) is InlineUIContainer { Child: ReadingCalloutSpacer or ReadingCalloutArrow })
+                {
+                    // Plan 47 CB-26 (Codex round 1): a callout title's spacer
+                    // and arrow show nothing a reader copies. The XAML package
+                    // writes an element it cannot keep as a space, so they are
+                    // left out of the parts, and the part after one carries
+                    // on the same line.
+                    AppendRichText(scratch, cursor, from, sameLine);
+                    // Codex round 2: only while the line goes on after it (the
+                    // arrow, and a spacer that ends its title, end the line).
+                    sameLine = to.GetPointerContext(LogicalDirection.Forward) != TextPointerContext.ElementEnd;
+                }
+                else
+                {
+                    continue;
+                }
                 cursor = to.CompareTo(end) < 0 ? to : end;
             }
-            AppendRichText(scratch, cursor, end);
+            AppendRichText(scratch, cursor, end, sameLine);
             // RTF writes a run's line breaks as nothing, so a run of several
             // lines (a pending diagram's source) becomes runs with breaks.
             foreach (Run run in RunsIn(scratch.Blocks).Where(run => run.Text.Contains('\n') || run.Text.Contains('\r')).ToList())
@@ -1973,9 +2523,11 @@ internal sealed class ReadingSurface : RichTextBox
 
     /// <summary>[from, to] of the reading document appended to
     /// <paramref name="scratch"/> through a XAML package, in a paragraph of
-    /// its own. A part that begins at a paragraph's end, or ends at one's
+    /// its own, or, with <paramref name="sameLine"/>, at the end of the
+    /// scratch's last paragraph (the part after a callout title's spacer or
+    /// arrow). A part that begins at a paragraph's end, or ends at one's
     /// start, leaves that empty edge out.</summary>
-    private static void AppendRichText(FlowDocument scratch, TextPointer from, TextPointer to)
+    private static void AppendRichText(FlowDocument scratch, TextPointer from, TextPointer to, bool sameLine = false)
     {
         if (from.GetPointerContext(LogicalDirection.Forward) == TextPointerContext.ElementEnd)
         {
@@ -1992,9 +2544,38 @@ internal sealed class ReadingSurface : RichTextBox
         using var package = new System.IO.MemoryStream();
         new TextRange(from, to).Save(package, DataFormats.XamlPackage);
         package.Position = 0;
+        if (sameLine && LastParagraphOf(scratch.Blocks) is { } line)
+        {
+            new TextRange(line.ContentEnd, line.ContentEnd).Load(package, DataFormats.XamlPackage);
+            return;
+        }
         var holder = new Paragraph();
         scratch.Blocks.Add(holder);
         new TextRange(holder.ContentStart, holder.ContentEnd).Load(package, DataFormats.XamlPackage);
+    }
+
+    /// <summary>The deepest last paragraph of <paramref name="blocks"/>: a
+    /// part that crossed a callout's section, or a list, loads as that
+    /// section or list, so the line it ends on is inside it.</summary>
+    private static Paragraph? LastParagraphOf(BlockCollection blocks)
+    {
+        Block? at = blocks.LastBlock;
+        while (true)
+        {
+            switch (at)
+            {
+                case Paragraph paragraph:
+                    return paragraph;
+                case Section section:
+                    at = section.Blocks.LastBlock;
+                    continue;
+                case System.Windows.Documents.List list:
+                    at = list.ListItems.LastListItem?.Blocks.LastBlock;
+                    continue;
+                default:
+                    return null;
+            }
+        }
     }
 
     /// <summary>A scratch run of several lines as one run per line, each
@@ -2112,6 +2693,16 @@ internal sealed class ReadingSurface : RichTextBox
                         if (hidden.ElementEnd.CompareTo(start) > 0 && hidden.ElementStart.CompareTo(end) < 0)
                         {
                             changes.Add((hidden.ElementStart, hidden.ElementEnd, string.Empty));
+                        }
+                    }
+                    // Plan 47 CB-26 (the red team's L2): a callout title's
+                    // spacer and arrow show nothing a reader copies.
+                    foreach (InlineUIContainer chrome in paragraph.Inlines.OfType<InlineUIContainer>()
+                                 .Where(container => container.Child is ReadingCalloutSpacer or ReadingCalloutArrow))
+                    {
+                        if (chrome.ElementEnd.CompareTo(start) > 0 && chrome.ElementStart.CompareTo(end) < 0)
+                        {
+                            changes.Add((chrome.ElementStart, chrome.ElementEnd, string.Empty));
                         }
                     }
                     break;
@@ -2420,6 +3011,11 @@ internal sealed class ReadingSurfacePeer : RichTextBoxAutomationPeer
     {
         switch (block)
         {
+            // Plan 47 CB-26 (Design 4): a foldable callout's title.
+            case Paragraph title when ReadingSemantics.CalloutOf(title) is { Foldable: true } callout:
+                children.Add(new ReadingCalloutPeer(title, callout));
+                break;
+
             case Paragraph paragraph
                 when ReadingSemantics.HeadingLevelOf(paragraph) is byte level and > 0:
                 children.Add(new ReadingHeadingPeer(paragraph, level));
@@ -2463,6 +3059,94 @@ internal sealed class ReadingStructureGeneration
     internal int Value { get; private set; }
 
     internal void Bump() => Value++;
+}
+
+/// <summary>
+/// Plan 47 CB-26 (#1775, Design 4): a foldable callout's title as a
+/// structural element: a Group whose type and name are core's (the name
+/// leaves the state out, since the pattern reports it), whose bounds are the
+/// title line's, with ExpandCollapse (its state from the tab's store) and
+/// Invoke, which toggles it (step 0's spike 2: with Invoke, NVDA's activate
+/// folds and the keys stay in the view). Every route posts core's sentence.
+/// A callout that does not fold has no element.
+/// </summary>
+internal sealed class ReadingCalloutPeer : TextElementAutomationPeer, IExpandCollapseProvider, IInvokeProvider
+{
+    private readonly Paragraph _title;
+    private readonly ReadingCallout _callout;
+
+    // The surface, found while the title is in its document, so an element a
+    // client still holds after a rebuild answers the store's state and folds.
+    private readonly ReadingSurface? _surface;
+
+    // The model the element was made for (the red team's L1).
+    private readonly ReadingContentViewModel? _owner;
+
+    public ReadingCalloutPeer(Paragraph title, ReadingCallout callout) : base(title)
+    {
+        _title = title;
+        _callout = callout;
+        _surface = FindSurface(title);
+        _owner = _surface?.CurrentModel;
+    }
+
+    protected override AutomationControlType GetAutomationControlTypeCore() => AutomationControlType.Group;
+
+    protected override string GetLocalizedControlTypeCore() => _callout.Words.PeerType;
+
+    protected override string GetNameCore() => _callout.Words.PeerName;
+
+    protected override bool IsControlElementCore() => true;
+
+    protected override bool IsContentElementCore() => true;
+
+    /// <summary>#1088: see <see cref="ReadingStructuralPeer"/>.</summary>
+    protected override List<AutomationPeer> GetChildrenCore() => ReadingStructuralPeer.NoChildren();
+
+    public override object GetPattern(PatternInterface patternInterface) =>
+        patternInterface is PatternInterface.ExpandCollapse or PatternInterface.Invoke
+            ? this
+            : base.GetPattern(patternInterface);
+
+    public ExpandCollapseState ExpandCollapseState =>
+        _owner?.CalloutFolded(_callout) == true
+            ? ExpandCollapseState.Collapsed
+            : ExpandCollapseState.Expanded;
+
+    public void Expand()
+    {
+        if (ExpandCollapseState == ExpandCollapseState.Collapsed)
+        {
+            Surface()?.ToggleCallout(_callout, _title);
+        }
+    }
+
+    public void Collapse()
+    {
+        if (ExpandCollapseState == ExpandCollapseState.Expanded)
+        {
+            Surface()?.ToggleCallout(_callout, _title);
+        }
+    }
+
+    public void Invoke() => Surface()?.ToggleCallout(_callout, _title);
+
+    /// <summary>The surface, while it still shows the model this element was
+    /// made for; null (the route refuses) once it shows another.</summary>
+    private ReadingSurface? Surface() =>
+        (_surface ?? FindSurface(_title)) is { } surface && ReferenceEquals(surface.CurrentModel, _owner)
+            ? surface
+            : null;
+
+    private static ReadingSurface? FindSurface(DependencyObject title)
+    {
+        DependencyObject? at = title;
+        while (at is not null and not ReadingSurface)
+        {
+            at = LogicalTreeHelper.GetParent(at);
+        }
+        return at as ReadingSurface;
+    }
 }
 
 /// <summary>

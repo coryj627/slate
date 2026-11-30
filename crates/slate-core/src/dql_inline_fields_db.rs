@@ -353,6 +353,9 @@ pub(crate) fn parse_inline_projection(source: &str) -> DqlInlineProjection {
             projection.incomplete = true;
             continue;
         }
+        // A wider question than "is this a callout" (is this projection
+        // incomplete), so it stays a prefix test; the callout parser itself
+        // is `crate::callout::parse_callout_marker`.
         let trimmed_quote = line.text.trim_start();
         if trimmed_quote.starts_with("> [!") {
             projection.incomplete = true;

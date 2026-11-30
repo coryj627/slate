@@ -400,6 +400,11 @@ final class A11yCorpusCensusTests: XCTestCase {
             .diagramSourceSpoken(source: "  flowchart LR\nA --> B\nB --> C\n"),
             .diagramSourceSpoken(source: "  "),
             .diagramSourceSpoken(source: nil),
+            .readingNavNoTarget(target: .callout, forward: true),
+            .readingNavNoTarget(target: .callout, forward: false),
+            .readingNavLanded(target: .callout, text: "Careful, warning callout, collapsed"),
+            .readingCalloutToggled(collapsed: true),
+            .readingCalloutToggled(collapsed: false),
             .gridSorted(column: "Status", ascending: true),
             .gridSorted(column: "Due", ascending: false),
             .gridRowMoved(

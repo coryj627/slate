@@ -445,6 +445,20 @@ struct ReadingView: View {
             listItemContent(block, inline: inline, lineStarts: lineStarts)
         case .blockQuote(let depth):
             quoteRow(inline, depth: depth)
+        case .callout(_, let typeName, let titleIsDefault, _, let depth, let level, _):
+            // Plan 47 CB-26 (#1775), the Mac's interim until plan 43 adopts
+            // the callout (#1954): the title on its own quote row with no
+            // marker, core's role words ("Warning callout") as its value, and
+            // nothing folds, so the words never say "collapsed".
+            quoteRow(
+                inline, depth: depth,
+                value: calloutWords(
+                    typeName: typeName,
+                    titlePlain: inline.segments.first?.content ?? "",
+                    titleIsDefault: titleIsDefault,
+                    level: level,
+                    folded: nil
+                ).role)
         case .codeFence(let language, let interior):
             if let request = BaseEmbedRequest.codeFence(language: language, source: block.source) {
                 baseEmbedBlock(request, identity: index)
@@ -775,7 +789,9 @@ struct ReadingView: View {
 
     /// Quote leaf: accent bar + indent per depth; content has its `>`
     /// markers stripped. AX value parallels the list-item contract.
-    private func quoteRow(_ inline: ReadingBlockInlines, depth: UInt8) -> some View {
+    private func quoteRow(
+        _ inline: ReadingBlockInlines, depth: UInt8, value: String? = nil
+    ) -> some View {
         HStack(alignment: .top, spacing: Tokens.Spacing.sm) {
             // Decorative rule, redundant with the value + indent (1.4.11
             // exempt, same rationale as Tokens.ColorRole.separator).
@@ -787,7 +803,7 @@ struct ReadingView: View {
         }
         .padding(.leading, CGFloat(max(Int(depth) - 1, 0)) * Tokens.Spacing.lg)
         .accessibilityElement(children: .contain)
-        .accessibilityValue("block quote, level \(Int(depth))")
+        .accessibilityValue(value ?? "block quote, level \(Int(depth))")
     }
 
     @ViewBuilder

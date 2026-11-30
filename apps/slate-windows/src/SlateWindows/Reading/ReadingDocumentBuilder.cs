@@ -4,6 +4,7 @@
 using System.Text;
 using System.Windows;
 using System.Windows.Automation;
+using System.Windows.Automation.Peers;
 using System.Windows.Controls;
 using System.Windows.Documents;
 using System.Windows.Media;
@@ -88,6 +89,27 @@ internal sealed class ReadingListBuildContext
     /// <summary>The fences this build left pending, chunks included.</summary>
     internal List<PendingFence> PendingDiagrams { get; } = new();
 
+    /// <summary>Plan 47 CB-26 (#1775): the reader's fold choice for a callout
+    /// key, or null when the reader has made none and the authored marker
+    /// holds. The tab's store answers it; a build with no tab (a builder fact)
+    /// leaves it null.</summary>
+    internal Func<string, bool?>? CalloutFoldChoice { get; init; }
+
+    /// <summary>Plan 47 CB-26: the callouts whose body is still open,
+    /// outermost first, carried across chunks as open lists are: a later
+    /// chunk's body blocks go into a section an earlier chunk built.</summary>
+    internal List<OpenCallout> OpenCallouts { get; } = new();
+
+    /// <summary>Plan 47 CB-26 (R11): how many callouts with each type, fold
+    /// marker and title this projection has met, chunks included, so two
+    /// identical callouts in two chunks keep their own fold keys.</summary>
+    internal Dictionary<string, int> CalloutOrdinals { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>Plan 47 CB-26 (R3): the section the last block went into, or
+    /// null for the document. The list stack is cleared whenever it changes,
+    /// so a list after a callout that ends in a list is its own list.</summary>
+    internal Section? CurrentContainer { get; set; }
+
     /// <summary>The landed diagrams a fence of this build matched: what the
     /// next landing keeps, so diagrams of fences gone from the note drop.</summary>
     internal List<LandedDiagram> MatchedLandedDiagrams { get; } = new();
@@ -117,6 +139,12 @@ internal sealed class ReadingListBuildContext
         ReadingDocumentBuilder.ProjectionEmbedDecodedPixelBudgetOverrideForTests
             ?? ReadingDocumentBuilder.ProjectionEmbedDecodedPixelBudget;
 }
+
+/// <summary>Plan 47 CB-26 (#1775): a callout whose body is still open during a
+/// build: its section (null when it is hidden inside a folded callout), its
+/// byte end in core's whole-source coordinates, its quote depth, and whether
+/// its body is out of the document (folded, or inside a folded one).</summary>
+internal sealed record OpenCallout(Section? Section, ulong End, byte Depth, bool Folded);
 
 /// <summary>The built reading document plus its navigation index.</summary>
 internal sealed class ReadingDocumentModel
@@ -219,13 +247,52 @@ internal static class ReadingDocumentBuilder
 
         foreach ((ReadingBlock block, ReadingBlockInlines inlines) in model)
         {
+            // Plan 47 CB-26 (#1775): a block below an open callout's end is
+            // its body and goes into its section, or nowhere while a callout
+            // around it is folded (Design 8: a folded body is not built).
+            List<OpenCallout> open = context.OpenCallouts;
+            while (open.Count > 0 && block.ByteStart >= open[^1].End)
+            {
+                open.RemoveAt(open.Count - 1);
+            }
+            bool hidden = open.Exists(callout => callout.Folded);
+            Section? container = hidden || open.Count == 0 ? null : open[^1].Section;
+            BlockCollection target = container?.Blocks ?? document.Blocks;
+            if (block.Kind is ReadingBlockKind.Callout calloutKind)
+            {
+                // Its key is counted even when hidden, so folding an outer
+                // callout never renumbers the ones inside it.
+                ReadingCallout callout = DescribeCallout(calloutKind, inlines, context);
+                stack.Clear();
+                if (hidden)
+                {
+                    open.Add(new OpenCallout(null, calloutKind.End, calloutKind.Depth, Folded: true));
+                    continue;
+                }
+                Section section = CalloutSection(callout, inlines);
+                target.Add(section);
+                open.Add(new OpenCallout(section, calloutKind.End, calloutKind.Depth, callout.Folded));
+                context.CurrentContainer = callout.Folded ? container : section;
+                continue;
+            }
+            if (hidden)
+            {
+                stack.Clear();
+                continue;
+            }
+            if (!ReferenceEquals(container, context.CurrentContainer))
+            {
+                stack.Clear();
+                context.CurrentContainer = container;
+            }
+
             // §10.5: a paragraph that IS one wikilink embed expands as a
             // card. Detection is core's — BlockEmbedKey, never a string
             // test here.
             if (inlines.BlockEmbedKey is { Length: > 0 } embedKey)
             {
                 stack.Clear();
-                document.Blocks.Add(EmbedCard(
+                target.Add(EmbedCard(
                     embedKey,
                     embeds.FirstOrDefault(candidate =>
                         string.Equals(candidate.Key, embedKey, StringComparison.Ordinal)),
@@ -237,16 +304,126 @@ internal static class ReadingDocumentBuilder
 
             if (block.Kind is ReadingBlockKind.ListItem listKind)
             {
-                AppendListItem(document, stack, listKind, block, inlines);
+                AppendListItem(target, stack, listKind, block, inlines);
                 continue;
             }
 
             stack.Clear();
-            document.Blocks.Add(
-                NonListBlock(block, inlines, codeBlocks, mathBlocks, diagramBlocks, context));
+            Block built = NonListBlock(block, inlines, codeBlocks, mathBlocks, diagramBlocks, context);
+            // R18: a callout's own body lines keep their quote mark but draw
+            // no bar of their own; the callout's section draws the one bar.
+            if (container is not null
+                && block.Kind is ReadingBlockKind.BlockQuote { Depth: var depth }
+                && depth <= open[^1].Depth
+                && built is Paragraph body)
+            {
+                body.Padding = new Thickness(0, 2, 0, 2);
+                body.BorderThickness = new Thickness(0);
+            }
+            target.Add(built);
         }
 
         return new ReadingDocumentModel(document, CollectLandmarks(document));
+    }
+
+    /// <summary>Plan 47 CB-26: one callout's fold key, fold state and core's
+    /// words. The fold store's key is (the type as written, the fold marker,
+    /// the title's plain text, the ordinal among callouts with that same
+    /// triple in the whole projection), all from the FFI, so an edit
+    /// elsewhere, a callout added above with another title, or a save keeps
+    /// each callout's state, and a title edit starts a new key at its
+    /// authored default (Principal R's call, 2026-11-28). A key absent from
+    /// the store means the authored default: <c>-</c> folded, <c>+</c> open.</summary>
+    private static ReadingCallout DescribeCallout(
+        ReadingBlockKind.Callout callout, ReadingBlockInlines inlines, ReadingListBuildContext context)
+    {
+        string titlePlain = inlines.Segments.FirstOrDefault()?.Content ?? string.Empty;
+        string triple = $"{callout.TypeName}\u001F{callout.Fold}\u001F{titlePlain}";
+        int ordinal = context.CalloutOrdinals.GetValueOrDefault(triple);
+        context.CalloutOrdinals[triple] = ordinal + 1;
+        string key = $"{triple}\u001F{ordinal}";
+        bool foldable = callout.Fold != CalloutFold.None;
+        bool authoredFolded = callout.Fold == CalloutFold.Collapsed;
+        bool folded = foldable && (context.CalloutFoldChoice?.Invoke(key) ?? authoredFolded);
+        CalloutWords words = SlateUniffiMethods.CalloutWords(
+            callout.TypeName, titlePlain, callout.TitleIsDefault, callout.Level, foldable ? folded : null);
+        // The landing's title is bounded as every landmark's text is.
+        string landing = titlePlain.Length <= LandmarkTextLimit
+            ? words.Landing
+            : SlateUniffiMethods.CalloutWords(
+                callout.TypeName, titlePlain[..LandmarkTextLimit], callout.TitleIsDefault, callout.Level,
+                foldable ? folded : null).Landing;
+        return new ReadingCallout(key, foldable, authoredFolded, folded, words, landing);
+    }
+
+    /// <summary>Plan 47 CB-26 (Design 4): a callout's box, today's quote bar
+    /// and padding, holding its title paragraph; its body blocks follow into
+    /// it unless it is folded. The title line is core's parts in core's
+    /// order: the visible type word, the hidden words, a spacer that carries
+    /// the line's caret height right after them (so a caret never rests
+    /// beside a hidden run with nothing after it), a visible space, the
+    /// title's runs, and the fold arrow last. The title carries no quote
+    /// mark (Narrator then says core's words, not "Quote").</summary>
+    private static Section CalloutSection(ReadingCallout callout, ReadingBlockInlines inlines)
+    {
+        var section = new Section
+        {
+            Padding = new Thickness(12, 2, 0, 2),
+            BorderThickness = new Thickness(3, 0, 0, 0),
+        };
+        section.SetResourceReference(Block.BorderBrushProperty, "Slate.AccentBrush");
+        section.Blocks.Add(CalloutTitle(callout, inlines));
+        return section;
+    }
+
+    private static Paragraph CalloutTitle(ReadingCallout callout, ReadingBlockInlines inlines)
+    {
+        var title = new Paragraph { FontWeight = FontWeights.SemiBold };
+        List<Inline> titleInlines = inlines.Segments.FirstOrDefault() is { } segment
+            ? SegmentInlines(segment)
+            : [];
+        foreach (CalloutLinePart part in callout.Words.Line)
+        {
+            switch (part)
+            {
+                case CalloutLinePart.VisibleType shown:
+                    title.Inlines.Add(new Run(shown.Text));
+                    break;
+                case CalloutLinePart.Hidden hidden:
+                    title.Inlines.Add(SpeechRun(hidden.Text));
+                    break;
+                case CalloutLinePart.Spacer:
+                    {
+                        var spacer = new ReadingCalloutSpacer { Width = 1 };
+                        title.Inlines.Add(new InlineUIContainer(spacer) { BaselineAlignment = BaselineAlignment.Bottom });
+                        spacer.SetBinding(FrameworkElement.HeightProperty, CaretHeightOf(title));
+                        break;
+                    }
+                case CalloutLinePart.Space:
+                    title.Inlines.Add(new Run(" "));
+                    break;
+                case CalloutLinePart.Title:
+                    title.Inlines.AddRange(titleInlines);
+                    break;
+                case CalloutLinePart.Arrow:
+                    {
+                        var arrow = new ReadingCalloutArrow
+                        {
+                            Text = callout.Folded ? "▸" : "▾",
+                            Margin = new Thickness(6, 0, 0, 0),
+                            Cursor = System.Windows.Input.Cursors.Hand,
+                        };
+                        arrow.SetResourceReference(TextBlock.ForegroundProperty, "Slate.TextBrush");
+                        arrow.SetBinding(
+                            TextBlock.FontSizeProperty,
+                            new System.Windows.Data.Binding(nameof(TextElement.FontSize)) { Source = title });
+                        title.Inlines.Add(new InlineUIContainer(arrow) { BaselineAlignment = BaselineAlignment.Center });
+                        break;
+                    }
+            }
+        }
+        ReadingSemantics.MarkCalloutTitle(title, callout);
+        return title;
     }
 
     /// <summary>
@@ -262,7 +439,7 @@ internal static class ReadingDocumentBuilder
     /// directly.
     /// </summary>
     private static void AppendListItem(
-        FlowDocument document,
+        BlockCollection document,
         List<(WpfList List, bool Ordered, ListItem? LastItem)> stack,
         ReadingBlockKind.ListItem kind,
         ReadingBlock block,
@@ -301,7 +478,7 @@ internal static class ReadingDocumentBuilder
             }
             else
             {
-                document.Blocks.Add(list);
+                document.Add(list);
             }
             stack.Add((list, kind.Ordered, null));
         }
@@ -2038,6 +2215,15 @@ internal static class ReadingDocumentBuilder
             paragraph.Inlines.Add(new InlineUIContainer(box));
         }
 
+        paragraph.Inlines.AddRange(SegmentInlines(segment));
+        return paragraph;
+    }
+
+    /// <summary>A segment's runs as inlines, core's runs in core's order (a
+    /// callout's title takes them into its own line, plan 47 CB-26).</summary>
+    private static List<Inline> SegmentInlines(ReadingInlineSegment segment)
+    {
+        var inlines = new List<Inline>();
         byte[] utf8 = Encoding.UTF8.GetBytes(segment.Content);
         foreach (ReadingInlineRun run in segment.Runs)
         {
@@ -2047,10 +2233,9 @@ internal static class ReadingDocumentBuilder
             {
                 continue;
             }
-            paragraph.Inlines.Add(
-                BuildInline(Encoding.UTF8.GetString(utf8, start, length), run));
+            inlines.Add(BuildInline(Encoding.UTF8.GetString(utf8, start, length), run));
         }
-        return paragraph;
+        return inlines;
     }
 
     private static string ReadingRunText(ReadingInlineSegment segment, int start, int end)
@@ -2203,6 +2388,16 @@ internal static class ReadingDocumentBuilder
                         Landing(paragraph),
                         text: ReadingSemantics.DiagramDescriptionOf(paragraph)));
                 }
+                else if (ReadingSemantics.CalloutOf(paragraph) is { } callout)
+                {
+                    // Plan 47 CB-26 (Design 6): a callout's title line; its
+                    // landing is core's words, title first. A folded body is
+                    // not built, so the chords pass over what it holds.
+                    landmarks.Add(new ReadingLandmark(
+                        ReadingLandmarkKind.Callout,
+                        Insertion(paragraph.ContentStart),
+                        text: callout.Landing));
+                }
                 WalkInlines(paragraph.Inlines, landmarks);
                 break;
 
@@ -2325,5 +2520,69 @@ internal static class ReadingDocumentBuilder
         TableRow? row = group?.Rows.FirstOrDefault();
         TableCell? cell = row?.Cells.FirstOrDefault();
         return cell is null ? string.Empty : ElementText(cell);
+    }
+}
+
+/// <summary>Plan 47 CB-26 (the lead's ruling on Call 2): what stands right
+/// after a callout title's hidden words. It shows nothing, has no peer, and
+/// is as tall as the line's caret, so CB-20's rule holds: a caret never rests
+/// beside a hidden run with nothing after it, where WPF draws it a sliver
+/// tall.</summary>
+internal sealed class ReadingCalloutSpacer : FrameworkElement
+{
+    protected override AutomationPeer? OnCreateAutomationPeer() => null;
+}
+
+/// <summary>Plan 47 CB-26 (the lead's ruling on Call 3): a foldable callout's
+/// arrow at the end of its title row, "▸" folded and "▾" open, drawn in the
+/// reading text's brush and size. It has no peer (silent under both readers,
+/// step 0's S1); a click on it folds, as Enter does.</summary>
+internal sealed class ReadingCalloutArrow : TextBlock
+{
+    protected override AutomationPeer? OnCreateAutomationPeer() => null;
+
+    /// <summary>The red team's B1: the press is the arrow's, or WPF's text
+    /// editor takes it for the surface and captures the mouse, and the release
+    /// never reaches the arrow. The arrow captures it and folds on the release
+    /// it holds.</summary>
+    protected override void OnMouseLeftButtonDown(System.Windows.Input.MouseButtonEventArgs e)
+    {
+        base.OnMouseLeftButtonDown(e);
+        if (Target() is not null)
+        {
+            e.Handled = true;
+            _ = CaptureMouse();
+        }
+    }
+
+    protected override void OnMouseLeftButtonUp(System.Windows.Input.MouseButtonEventArgs e)
+    {
+        base.OnMouseLeftButtonUp(e);
+        if (!IsMouseCaptured)
+        {
+            return;
+        }
+        ReleaseMouseCapture();
+        if (Target() is { } target)
+        {
+            target.Surface.ToggleCallout(target.Callout, target.Title);
+            e.Handled = true;
+        }
+    }
+
+    private (ReadingSurface Surface, Paragraph Title, ReadingCallout Callout)? Target()
+    {
+        DependencyObject? at = this;
+        Paragraph? title = null;
+        while (at is not null and not ReadingSurface)
+        {
+            title ??= at as Paragraph;
+            at = LogicalTreeHelper.GetParent(at);
+        }
+        return at is ReadingSurface surface
+            && title is not null
+            && ReadingSemantics.CalloutOf(title) is { Foldable: true } callout
+                ? (surface, title, callout)
+                : null;
     }
 }

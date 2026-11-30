@@ -219,6 +219,22 @@ internal static class ReadingSemantics
     public static bool IsQuote(Paragraph paragraph) =>
         Equals(paragraph.GetValue(MarkerProperty), Marker.Quote);
 
+    private static readonly DependencyProperty CalloutProperty =
+        DependencyProperty.RegisterAttached(
+            "ReadingCallout", typeof(ReadingCallout), typeof(ReadingSemantics),
+            new PropertyMetadata(null));
+
+    /// <summary>Plan 47 CB-26 (#1775): a callout's title paragraph, carrying
+    /// what the peer, the keys, the landmark and the fold read. The title
+    /// paragraph carries no quote mark, so Narrator says core's words, not
+    /// "Quote", on it.</summary>
+    public static void MarkCalloutTitle(Paragraph paragraph, ReadingCallout callout) =>
+        paragraph.SetValue(CalloutProperty, callout);
+
+    /// <summary>The callout whose title this paragraph is, or null.</summary>
+    public static ReadingCallout? CalloutOf(Paragraph paragraph) =>
+        paragraph.GetValue(CalloutProperty) as ReadingCallout;
+
     /// <summary>0 when the paragraph is not a heading.</summary>
     public static byte HeadingLevelOf(Paragraph paragraph) =>
         Equals(paragraph.GetValue(MarkerProperty), Marker.Heading)
@@ -426,3 +442,16 @@ internal static class ReadingRouting
     public static string RoutedTarget(Uri uri) =>
         Uri.UnescapeDataString(uri.AbsolutePath.TrimStart('/'));
 }
+
+/// <summary>Plan 47 CB-26 (#1775): one built callout title. <see cref="Key"/>
+/// is the fold store's key; <see cref="AuthoredFolded"/> is the marker's
+/// default (<c>-</c>); <see cref="Folded"/> is this build's state, which the
+/// store decided; <see cref="Words"/> are core's words for it, and
+/// <see cref="Landing"/> its chord landing with the title bounded.</summary>
+internal sealed record ReadingCallout(
+    string Key,
+    bool Foldable,
+    bool AuthoredFolded,
+    bool Folded,
+    CalloutWords Words,
+    string Landing);
