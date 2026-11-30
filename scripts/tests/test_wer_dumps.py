@@ -207,12 +207,34 @@ class WerDumpsTests(unittest.TestCase):
             os.utime(path, (written, written))
         return path
 
-    def run_script(self, action: str) -> list:
+    def run_script(self, action: str, path: str = None) -> list:
+        env = None
+        if path is not None:
+            env = dict(os.environ)
+            env["PATH"] = path
         done = subprocess.run([PWSH, "-NoProfile", "-File", str(SCRIPT), "-Action", action, "-Results", str(self.results),
-                               "-KeyRoot", self.key_root], capture_output=True, text=True, timeout=120)
+                               "-KeyRoot", self.key_root], capture_output=True, text=True, timeout=120, env=env)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertEqual(done.stderr, "", done.stderr)
         return done.stdout.splitlines()
+
+    def marker(self) -> Path:
+        """Where the step before the arm records that the build servers did not all end."""
+        return Path(str(self.results) + ".build-servers-left")
+
+    def stub_dotnet(self, exit_code: int) -> str:
+        """A PATH whose first dotnet is a stub that records its arguments, says a line on each stream and exits
+        exit_code, in place of the real one: these facts never end a build server this machine is running."""
+        folder = self.t / "stub-bin"
+        folder.mkdir()
+        self.dotnet_args = self.t / "dotnet-args.txt"
+        (folder / "dotnet.cmd").write_text(
+            "@echo off\r\n"
+            f'echo %*>"{self.dotnet_args}"\r\n'
+            "echo the stub's build servers\r\n"
+            "1>&2 echo a server refused\r\n"
+            f"exit /b {exit_code}\r\n", encoding="ascii")
+        return str(folder) + os.pathsep + os.environ["PATH"]
 
     def warnings(self, lines: list) -> list:
         return [line for line in lines if line.startswith("::warning::")]
@@ -294,6 +316,62 @@ class WerDumpsTests(unittest.TestCase):
         self.assertEqual(len(self.warnings(lines)), 3, lines)
         self.assertFalse(Path(self.t / "no-such-folder").exists())
 
+    def test_arm_reads_back_each_key_when_one_read_back_fails(self) -> None:
+        # A folder longer than any Windows path makes the read-back's folder test throw: that key is warned of,
+        # and the keys after it are still read back (the merge judge's N2).
+        image = self.folder("slate-dumps")
+        self.write_key("SlateWindows.Tests.exe", image)
+        self.write_key("testhost.exe", "C:\\" + "x" * 40000)
+        self.write_key("dotnet.exe", image)
+        self.refuse_writes()
+        lines = self.run_script("Arm")
+        armed = sorted(line.split(" into ")[0] for line in lines if line.startswith("WER dumps armed"))
+        self.assertEqual(armed, ["WER dumps armed by the image for SlateWindows.Tests.exe",
+                                 "WER dumps armed by the image for dotnet.exe"], lines)
+        warned = self.warnings(lines)
+        self.assertEqual(len(warned), 1, lines)
+        self.assertTrue(warned[0].startswith("::warning::WER dumps are not armed for testhost.exe: "), warned)
+        self.assertIn("its key could not be read back", warned[0])
+
+    def test_arm_writes_no_key_when_the_build_servers_did_not_end(self) -> None:
+        # A build server that lived on into the test window would be dumped there, where the job uploads it: so the
+        # arm writes no key, and says so once (the merge judge's M1).
+        self.marker().write_text("dotnet build-server shutdown exited 1", encoding="utf-8")
+        lines = self.run_script("Arm")
+        for exe in EXECUTABLES:
+            self.assertEqual(self.read_key(exe), {}, exe)
+        self.assertEqual(lines, ["::warning::WER dumps are not armed: the build servers did not all end before the "
+                                 "test window (dotnet build-server shutdown exited 1), so this job writes no LocalDumps "
+                                 "key and collects no dump (#1903)"])
+        self.assertTrue(Path(str(self.results) + ".wer-armed-at").is_file())
+
+    # End the build servers.
+    def test_end_build_servers_ends_them_and_clears_an_earlier_marker(self) -> None:
+        self.marker().write_text("an earlier run's", encoding="utf-8")
+        lines = self.run_script("EndBuildServers", path=self.stub_dotnet(0))
+        self.assertEqual(self.warnings(lines), [], lines)
+        self.assertEqual(self.dotnet_args.read_text(encoding="ascii").strip(), "build-server shutdown")
+        self.assertIn("the build servers ended before the test window", lines)
+        self.assertFalse(self.marker().exists())
+
+    def test_end_build_servers_warns_and_leaves_a_marker_when_a_server_does_not_end(self) -> None:
+        # Measured on SDK 10.0.404: a server whose shutdown fails makes `dotnet build-server shutdown` exit 1.
+        lines = self.run_script("EndBuildServers", path=self.stub_dotnet(1))
+        self.assertIn("a server refused", lines)
+        self.assertEqual(self.warnings(lines), [
+            "::warning::the build servers did not all end before the test window (dotnet build-server shutdown exited "
+            "1): this job arms no WER dump and collects none (#1903)"], lines)
+        self.assertEqual(self.marker().read_text(encoding="utf-8").strip(), "dotnet build-server shutdown exited 1")
+
+    def test_end_build_servers_warns_and_leaves_a_marker_when_dotnet_cannot_run(self) -> None:
+        nothing = self.folder("empty-bin")
+        lines = self.run_script("EndBuildServers", path=str(nothing))
+        warned = self.warnings(lines)
+        self.assertEqual(len(warned), 1, lines)
+        self.assertTrue(warned[0].startswith("::warning::the build servers did not all end before the test window "
+                                             "(dotnet build-server shutdown did not run: "), warned)
+        self.assertTrue(self.marker().read_text(encoding="utf-8").startswith("dotnet build-server shutdown did not run: "))
+
     # Collect.
     def test_collect_leaves_the_results_folder_alone(self) -> None:
         self.results.mkdir()
@@ -336,6 +414,24 @@ class WerDumpsTests(unittest.TestCase):
         self.assertIn("before the test window began at", left[0])
         self.assertTrue(early.exists())
         self.assertEqual([p.name for p in self.results.iterdir()], ["SlateWindows.Tests.exe.4242.dmp"])
+
+    def test_collect_moves_no_dump_when_the_build_servers_did_not_end(self) -> None:
+        # The image's keys dump from boot on a home VM: a build server that lived on into the window could leave a
+        # dump written in it, so none moves, and the warning names where they stay (the merge judge's M1).
+        image = self.folder("slate-dumps")
+        for exe in EXECUTABLES:
+            self.write_key(exe, image)
+        self.stamp(time.time() - 60)
+        self.marker().write_text("dotnet build-server shutdown exited 1", encoding="utf-8")
+        kept = self.dump(image, "SlateWindows.Tests.exe.4242.dmp", 11)
+        lines = self.run_script("Collect")
+        self.assertIn("the build servers did not all end before the test window (dotnet build-server shutdown exited 1): "
+                      "this job moves no WER dump", lines)
+        self.assertEqual(self.warnings(lines), [
+            f"::warning::the build servers did not all end before the test window, so no WER dump moves from {image}: "
+            "1 stays there (#1903)"], lines)
+        self.assertTrue(kept.exists())
+        self.assertFalse(self.results.exists() and any(self.results.iterdir()))
 
     def test_collect_warns_for_each_dump_it_leaves_when_the_arm_did_not_run(self) -> None:
         image = self.folder("slate-dumps")

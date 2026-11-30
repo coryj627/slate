@@ -1286,12 +1286,22 @@ written during the test window into the results the job uploads
 (`moved <name> (<bytes> bytes) from C:\slate-dumps`, or
 `no WER dump in C:\slate-dumps`). The window is a time, from the arm step
 on, not a set of processes, so the step before the arm ends the build
-servers (`dotnet build-server shutdown`: the MSBuild nodes and compiler
-servers a build leaves, each a `dotnet.exe` the image arms) and no Build
-process lives on into it. A dump written before the window stays on the job
-VM and goes with it, as does every dump of a job that does not collect (the
-shell gate, the Rust lane, the nightly jobs): nobody should look for those
-in an artifact.
+servers (the script's `-Action EndBuildServers`, which runs
+`dotnet build-server shutdown`: the MSBuild nodes and compiler servers a
+build leaves, each a `dotnet.exe` the image arms) and no Build process lives
+on into it. It prints `the build servers ended before the test window`. If
+a server does not end, the shutdown exits 1 and the step warns
+(`the build servers did not all end before the test window …`) instead of
+failing the job; that job then arms no dump and collects none, and its
+collect step names the folder the dumps stay in. A dump written before the
+window stays on the job VM and goes with it, as does every dump of a job
+that does not collect (the shell gate, the Rust lane, the nightly jobs):
+nobody should look for those in an artifact.
+
+The build checks the keys, `DontShowUI` and the folder. It does not check
+that Windows acts on them: that WER is not turned off by policy, or that
+its service runs. Only #1903's probe (step 8 below) proves that Windows
+writes a dump there.
 
 The image's downloads follow the dependency cooldown, with three
 exceptions the owner accepted on 2026-11-16 (plan 47, CD32):
@@ -1370,7 +1380,8 @@ Each step says what it proves and how to roll it back.
    Proves: the image carries what `versions.json` and phase 1 say. Roll
    back: "Rolling back a refresh". If a check refuses a disk you believe is
    right, see "The golden build fails": after a fix to the check,
-   `-VerifyOnly` re-verifies and seals that disk without a rebuild.
+   `-VerifyOnly` re-verifies that disk without a rebuild and, when the
+   checks pass, seals it as the build would. Go on at step 6.
 6. Check the product key on the rebuilt disk: "Checking the product key in
    the golden image". If it finds the key, roll back (below). Proves: no
    job can read the key.
@@ -1398,20 +1409,23 @@ Each step says what it proves and how to roll it back.
    model shards the arm step prints `WER dumps armed by the image for <exe>
    into C:\slate-dumps` for each of the three and the collect step prints
    `no WER dump in C:\slate-dumps`; `setup-dotnet` prints that SDK
-   `<version>` is already installed. On the first refresh with the dumps
-   armed, and after any change to the keys or the folder, also run #1903's
-   probe here, before step 9. An agent, on request, saves the probe
-   generator from CB-43's pull request as `make-probe.ps1` and builds the
-   probe's `windows.yml` from that day's `main` (it stops when a job or step
-   it needs is gone):
+   `<version>` is already installed. The build checked the keys and the
+   folder; only the probe proves that Windows writes a dump. So on the
+   first refresh with the dumps armed, and after any change to the keys or
+   the folder, also run #1903's probe here, before step 9. An agent, on
+   request, builds the probe's `windows.yml` from that day's `main` in a
+   checkout of it (the generator stops when a job or step it copies is
+   gone):
 
    ```powershell
-   pwsh -NoProfile -File make-probe.ps1 -Repo <a checkout of main> -Ref origin/main -OutDir <a folder>
+   pwsh -NoProfile -File ci/windows-runner/golden/make-wer-probe.ps1 -Repo . -Ref origin/main -OutDir <a folder>
    ```
 
    The agent copies `<a folder>\windows.yml` over `.github/workflows/windows.yml`
    on a throwaway branch and pushes it; dispatch `windows.yml` on that branch
-   the same way. In the app job a native fail-fast of
+   the same way. Each job prints `the build servers ended before the test
+   window`, and its arm step reads back the image's keys. In the app job a
+   native fail-fast of
    `SlateWindows.Tests.exe` leaves `SlateWindows.Tests.exe.<pid>.dmp` in
    `slate-windows-app-results-<run>-<attempt>`; in model shard 0 a native
    fail-fast leaves its WER dump in
@@ -1961,12 +1975,14 @@ then leaves the disk unsealed and its VM off. If the image is wrong,
 rebuild (below). If the check is wrong, a fix to it can be verified on the
 same disk, after the fix is merged and pulled: `-VerifyOnly` mounts the
 disk read-only, runs only the checks, and on success removes the build VM
-and seals the disk, as the build would have. It needs no ISO and no key,
-and refuses a sealed disk:
+and seals the disk, as the build would have. It both verifies and seals.
+It needs no ISO and no key, and refuses a sealed disk:
 
 ```powershell
 .\ci\windows-runner\golden\build-golden.ps1 -VerifyOnly
 ```
+
+After it seals, a refresh goes on at its step 6, the product-key check.
 
 To try again, remove the VM if there is one, and the unsealed disk. Then
 repeat Install, step 5:

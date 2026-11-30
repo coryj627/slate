@@ -1569,6 +1569,7 @@ function Get-GoldenWerKeys {
     # value $null with a $null kind.
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$SoftwareRoot, [Parameter(Mandatory)][string[]]$Executables)
+    $ErrorActionPreference = 'Stop'
     $wer = Join-Path $SoftwareRoot 'Microsoft\Windows\Windows Error Reporting'
     $settings = Get-GoldenRegistryValues -Path $wer -Names 'DontShowUI'
     $dontShowUi = $null
@@ -1585,6 +1586,7 @@ function Get-GoldenRegistryValues([string]$Path, [string[]]$Names) {
     # A key's named values and their kinds, as <Name> and <Name>Kind, or $null
     # for a missing key. The key is closed before this returns: an open handle
     # would keep a loaded hive from unloading.
+    $ErrorActionPreference = 'Stop'
     $key = Get-Item -LiteralPath $Path -ErrorAction SilentlyContinue
     if (-not $key) { return $null }
     try {
@@ -1610,6 +1612,7 @@ function Get-GoldenRunnerSid {
     # cannot translate its name.
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$SoftwareRoot)
+    $ErrorActionPreference = 'Stop'
     $list = Join-Path $SoftwareRoot 'Microsoft\Windows NT\CurrentVersion\ProfileList'
     $found = @()
     foreach ($key in @(Get-ChildItem -LiteralPath $list -ErrorAction Stop)) {
@@ -1631,6 +1634,7 @@ function Get-GoldenFolderAccess {
     # and its children, hidden and system ones included.
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Path)
+    $ErrorActionPreference = 'Stop'
     if (-not (Test-Path -LiteralPath $Path -PathType Container)) { return @{ Exists = $false; Protected = $false; Aces = @(); Children = @() } }
     $acl = Get-Acl -LiteralPath $Path
     $aces = @()
@@ -1652,6 +1656,7 @@ function Get-GoldenDotnetState {
     # The SDKs and the two shared runtimes under a volume's dotnet folder.
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$VolumeRoot)
+    $ErrorActionPreference = 'Stop'
     $state = @{}
     $folders = @{ Sdks = 'dotnet\sdk'; NetCore = 'dotnet\shared\Microsoft.NETCore.App'; WindowsDesktop = 'dotnet\shared\Microsoft.WindowsDesktop.App' }
     foreach ($name in $folders.Keys) {

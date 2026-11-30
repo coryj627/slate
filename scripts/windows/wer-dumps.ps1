@@ -6,8 +6,17 @@
 # 0xC0000602) never reaches the runtime's createdump, but WER still sees it,
 # and its LocalDumps keys write a full dump of the process.
 #
-#   pwsh -NoProfile -File wer-dumps.ps1 -Action Arm     -Results <folder>
-#   pwsh -NoProfile -File wer-dumps.ps1 -Action Collect -Results <folder>
+#   pwsh -NoProfile -File wer-dumps.ps1 -Action EndBuildServers -Results <folder>
+#   pwsh -NoProfile -File wer-dumps.ps1 -Action Arm             -Results <folder>
+#   pwsh -NoProfile -File wer-dumps.ps1 -Action Collect         -Results <folder>
+#
+# EndBuildServers, directly before the arm: the test window is a time, not a
+# set of processes, so this ends the build servers (MSBuild nodes, the
+# compiler servers, each a dotnet.exe the keys arm) that would otherwise live
+# on into it, with `dotnet build-server shutdown`. That exits 1 when a server
+# does not end (measured on SDK 10.0.404); then this warns and leaves a
+# marker beside -Results, and the arm writes no key and the collect moves no
+# dump, so no build server's memory is published.
 #
 # Arm, before the test step: writes the keys, full dumps into -Results, where
 # the runner can write HKLM (Namespace's runner is an administrator). Where it
@@ -19,16 +28,14 @@
 # from the folders the keys name into -Results, which the job uploads. A dump
 # written before the window stays where it is: on a home VM the image arms
 # from boot, and a Build process's memory is not published (the plan lead's
-# ruling, 2026-11-29). The window is a time, not a set of processes, so the
-# step before the arm ends the build servers (MSBuild nodes, the compiler
-# servers) that would otherwise live on into it.
+# ruling, 2026-11-29).
 #
 # It never fails the job: each problem is a ::warning:: line, and it exits 0.
 # -KeyRoot is for its tests (scripts/tests/test_wer_dumps.py).
 
 [CmdletBinding(PositionalBinding = $false)]
 param(
-    [Parameter(Mandatory)] [ValidateSet('Arm', 'Collect')] [string] $Action,
+    [Parameter(Mandatory)] [ValidateSet('EndBuildServers', 'Arm', 'Collect')] [string] $Action,
     [Parameter(Mandatory)] [string] $Results,
     [string] $KeyRoot = 'HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps'
 )
@@ -68,8 +75,9 @@ function Get-KeyValueKind([string]$Key, [string]$Name) {
 
 try {
     $folder = [IO.Path]::GetFullPath($Results).TrimEnd('\')
-    # Beside the results folder, so no upload of it carries the stamp.
+    # Beside the results folder, so no upload of it carries the stamp or the marker.
     $stamp = "$folder.wer-armed-at"
+    $marker = "$folder.build-servers-left"
     # Arm needs the folder at once; Collect only when it has a dump to move,
     # so a run that never armed has nothing to warn of here.
     function Confirm-ResultsFolder {
@@ -78,11 +86,46 @@ try {
         # in its path, and a move into a missing folder would rename the dump.
         if (-not (Test-Path -LiteralPath $folder -PathType Container)) { throw "the results folder $folder could not be made" }
     }
+    # Why a build server may have lived on into the test window, or $null
+    # when the step before the arm ended them all.
+    function Get-ServersLeft {
+        if (-not (Test-Path -LiteralPath $marker -PathType Leaf)) { return $null }
+        $reason = Get-Content -LiteralPath $marker -Raw
+        if ($reason) { return $reason.Trim() }
+        return 'the step before the arm gave no reason'
+    }
 
-    if ($Action -eq 'Arm') {
+    if ($Action -eq 'EndBuildServers') {
+        Confirm-ResultsFolder
+        # Written first and removed only once every server has ended, so a
+        # step that stops part way leaves it.
+        Set-Content -LiteralPath $marker -Value 'dotnet build-server shutdown did not finish' -NoNewline
+        $code = $null
+        try {
+            & dotnet build-server shutdown 2>&1 | ForEach-Object { Write-Host $_ }
+            $code = $LASTEXITCODE
+            $reason = "dotnet build-server shutdown exited $code"
+        } catch {
+            $reason = "dotnet build-server shutdown did not run: $($_.Exception.Message)"
+        }
+        if ($code -eq 0) {
+            Remove-Item -LiteralPath $marker -Force
+            Write-Host 'the build servers ended before the test window'
+        } else {
+            Set-Content -LiteralPath $marker -Value $reason -NoNewline
+            Write-JobWarning "the build servers did not all end before the test window ($reason): this job arms no WER dump and collects none (#1903)"
+        }
+    } elseif ($Action -eq 'Arm') {
         Confirm-ResultsFolder
         Set-Content -LiteralPath $stamp -Value ([DateTime]::UtcNow.ToString('o', [Globalization.CultureInfo]::InvariantCulture)) -NoNewline
-        foreach ($exe in $Executables) {
+        $left = Get-ServersLeft
+        $arming = $Executables
+        if ($null -ne $left) {
+            # A server that lived on would be dumped into -Results here, which the job uploads.
+            Write-JobWarning "WER dumps are not armed: the build servers did not all end before the test window ($left), so this job writes no LocalDumps key and collects no dump (#1903)"
+            $arming = @()
+        }
+        foreach ($exe in $arming) {
             $key = Join-Path $KeyRoot $exe
             try {
                 New-Item -Path $key -Force | Out-Null
@@ -94,26 +137,32 @@ try {
                 $refused = $_.Exception.Message
                 # A limited runner cannot write HKLM, but can read it: the
                 # image may have armed this key into a folder it can write.
-                $armed = Get-ItemProperty -LiteralPath $key -ErrorAction SilentlyContinue
-                $imageFolder = [string](Get-KeyValue $armed 'DumpFolder')
-                $writable = $false
-                $kinds = (Get-KeyValueKind $key 'DumpType') -eq 'DWord' -and (Get-KeyValueKind $key 'DumpFolder') -eq 'ExpandString'
-                if ($imageFolder -and $kinds -and (Get-KeyValue $armed 'DumpType') -eq 2 -and (Test-Path -LiteralPath $imageFolder -PathType Container)) {
-                    # The crashing process writes its own dump, so the check
-                    # is a write and a delete as this runner.
-                    $check = Join-Path $imageFolder ".slate-write-check-$PID"
-                    try {
-                        [IO.File]::WriteAllText($check, '')
-                        Remove-Item -LiteralPath $check -Force
-                        $writable = $true
-                    } catch {
-                        $refused += "; $imageFolder refused a write: $($_.Exception.Message)"
+                # A read-back that throws is this key's warning, and the keys
+                # after it are still read back.
+                try {
+                    $armed = Get-ItemProperty -LiteralPath $key -ErrorAction SilentlyContinue
+                    $imageFolder = [string](Get-KeyValue $armed 'DumpFolder')
+                    $writable = $false
+                    $kinds = (Get-KeyValueKind $key 'DumpType') -eq 'DWord' -and (Get-KeyValueKind $key 'DumpFolder') -eq 'ExpandString'
+                    if ($imageFolder -and $kinds -and (Get-KeyValue $armed 'DumpType') -eq 2 -and (Test-Path -LiteralPath $imageFolder -PathType Container)) {
+                        # The crashing process writes its own dump, so the check
+                        # is a write and a delete as this runner.
+                        $check = Join-Path $imageFolder ".slate-write-check-$PID"
+                        try {
+                            [IO.File]::WriteAllText($check, '')
+                            Remove-Item -LiteralPath $check -Force
+                            $writable = $true
+                        } catch {
+                            $refused += "; $imageFolder refused a write: $($_.Exception.Message)"
+                        }
                     }
-                }
-                if ($writable) {
-                    Write-Host "WER dumps armed by the image for $exe into $imageFolder (this runner cannot write HKLM: $refused)"
-                } else {
-                    Write-JobWarning "WER dumps are not armed for ${exe}: this runner cannot write HKLM ($refused), and the image armed no full dump into a folder it can write (#1903)"
+                    if ($writable) {
+                        Write-Host "WER dumps armed by the image for $exe into $imageFolder (this runner cannot write HKLM: $refused)"
+                    } else {
+                        Write-JobWarning "WER dumps are not armed for ${exe}: this runner cannot write HKLM ($refused), and the image armed no full dump into a folder it can write (#1903)"
+                    }
+                } catch {
+                    Write-JobWarning "WER dumps are not armed for ${exe}: this runner cannot write HKLM ($refused), and its key could not be read back: $($_.Exception.Message) (#1903)"
                 }
             }
         }
@@ -126,6 +175,9 @@ try {
             # of below; anything else is reported, not warned.
             Write-Host "the arm step did not run (no $stamp): no dump is known to be from the test window"
         }
+        # A build server that lived on could have been dumped in the window: nothing moves.
+        $left = Get-ServersLeft
+        if ($null -ne $left) { Write-Host "the build servers did not all end before the test window ($left): this job moves no WER dump" }
         # A fault worth a warning once the arm ran; before it, only a line.
         function Write-Note([string]$Text) { if ($null -eq $since) { Write-Host $Text } else { Write-JobWarning $Text } }
         # WER read these keys at the crash, so this reads the same ones: the
@@ -153,6 +205,10 @@ try {
                 $dumps = @(Get-ChildItem -LiteralPath $dumpFolder -Filter '*.dmp' -File -Force | Where-Object { $_.Extension -eq '.dmp' })
                 if ($dumps.Count -eq 0) {
                     Write-Host "no WER dump in $dumpFolder"
+                    continue
+                }
+                if ($null -ne $left) {
+                    Write-JobWarning "the build servers did not all end before the test window, so no WER dump moves from ${dumpFolder}: $($dumps.Count) $(if ($dumps.Count -eq 1) { 'stays' } else { 'stay' }) there (#1903)"
                     continue
                 }
                 foreach ($dump in $dumps) {

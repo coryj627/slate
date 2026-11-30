@@ -80,15 +80,23 @@ public sealed class TestHostCrashDumpCensus
     /// which is a time, not a set of processes: an MSBuild node or a compiler
     /// server a build left would live on into it as an armed
     /// <c>dotnet.exe</c>, and its dump would be published. So the step
-    /// directly before the arm ends them, and nothing else.</summary>
+    /// directly before the arm ends them, through the script: a server that
+    /// does not end makes <c>dotnet build-server shutdown</c> exit 1
+    /// (measured), which a bare step would turn into a red job before its
+    /// tests ran. The script warns instead and leaves a marker beside the
+    /// results, and then the arm writes no key and the collect moves no
+    /// dump (the merge judge's M1). The step is its name and the script's
+    /// call, nothing else.</summary>
     [Theory]
-    [InlineData("windows")]
-    [InlineData("windows-model-shard")]
-    public void TheJobEndsTheBuildServersBeforeTheTestWindowOpens(string job)
+    [InlineData("windows", "slate-app-results")]
+    [InlineData("windows-model-shard", "slate-model-results")]
+    public void TheJobEndsTheBuildServersBeforeTheTestWindowOpens(string job, string results)
     {
         string workflow = File.ReadAllText(Path.Combine(SourceText.RepoRoot(), ".github", "workflows", "windows.yml"));
 
-        Assert.Equal([$"name: {EndBuildServersStep}", "run: dotnet build-server shutdown"], OwnLines(workflow, job, EndBuildServersStep));
+        Assert.Equal(
+            [$"name: {EndBuildServersStep}", $"run: pwsh -NoProfile -File {WerDumps} -Action EndBuildServers -Results '${{{{ runner.temp }}}}\\{results}'"],
+            OwnLines(workflow, job, EndBuildServersStep));
         string[] steps = StepNames(workflow, job);
         Assert.Equal(Array.IndexOf(steps, ArmStep) - 1, Array.IndexOf(steps, EndBuildServersStep));
     }

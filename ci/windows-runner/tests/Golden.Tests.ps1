@@ -633,6 +633,43 @@ Describe 'golden scripts' {
         $lane = Get-Content -Raw (Join-Path $repoRoot '.github' 'workflows' 'windows-runner-tests.yml')
         ([regex]::Matches($lane, "(?m)^      - 'scripts/windows/wer-dumps\.ps1'[ \t]*\r?$")).Count | Should -Be 1
     }
+    It 'each sealed-disk gather stops at its first error' {
+        # A script module does not see the build's $ErrorActionPreference, so a gather that met a non-terminating
+        # error would go on under the global preference and hand the checks a partial answer (the merge judge's N8).
+        $errors = $null
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot '..' 'SlateCiHost.psm1'), [ref]$null, [ref]$errors)
+        @($errors).Count | Should -Be 0
+        foreach ($name in 'Get-GoldenWerKeys', 'Get-GoldenRegistryValues', 'Get-GoldenRunnerSid', 'Get-GoldenFolderAccess', 'Get-GoldenDotnetState') {
+            $function = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }, $true))
+            $function.Count | Should -Be 1 -Because $name
+            $first = @($function[0].Body.EndBlock.Statements)[0]
+            $first.Extent.Text | Should -BeExactly "`$ErrorActionPreference = 'Stop'" -Because "$name stops at its first error"
+        }
+    }
+    It 'the WER probe generator parses, writes the probe from a commit with the steps it proves, and the runbook names it' {
+        # The probe is the one proof that Windows writes a dump on a rebuilt home VM (#1903). Its generator lives here
+        # so the runbook's step 8 runs without CB-43's pull request, and this fact fails when a step it copies is gone
+        # (the merge judge's M4).
+        $generator = Join-Path $goldenDir 'make-wer-probe.ps1'
+        Test-ScriptParses $generator | Should -BeTrue
+        $out = Join-Path $TestDrive 'probe'
+        $said = & pwsh -NoProfile -File $generator -Repo $repoRoot -Ref HEAD -OutDir $out 2>&1
+        $LASTEXITCODE | Should -Be 0 -Because ($said -join "`n")
+        $probe = Get-Content -Raw -LiteralPath (Join-Path $out 'windows.yml')
+        foreach ($job in 'windows', 'windows-model-shard') {
+            $probe | Should -Match "(?m)^  ${job}:\r?$"
+        }
+        foreach ($step in '      - name: End the build servers before the test window (#1903)',
+            '      - name: Arm Windows Error Reporting dumps for the test processes (#1826)',
+            '      - name: Collect the Windows Error Reporting dumps the image armed (#1903)',
+            '      - name: PROBE seed the keys as the image would, and refuse this runner''s writes (#1903)',
+            '      - name: PROBE undo the seed') {
+            ([regex]::Matches($probe, "(?m)^$([regex]::Escape($step))\r?$")).Count | Should -Be 2 -Because "the app job and the shard each run '$step'"
+        }
+        Test-Path -LiteralPath (Join-Path $out 'wer-probe.patch') -PathType Leaf | Should -BeTrue
+        $runbook = Get-Content -Raw (Join-Path $repoRoot 'docs' 'runbooks' 'self-hosted-windows-runner.md')
+        $runbook | Should -Match ([regex]::Escape('pwsh -NoProfile -File ci/windows-runner/golden/make-wer-probe.ps1 -Repo . -Ref origin/main -OutDir <a folder>'))
+    }
     It 'the build re-verifies a disk with -VerifyOnly, without the ISO, the key prompt or the boot, and seals only after the checks' {
         # A check that refuses a correct image costs a fix and a re-verify of minutes, not a second rebuild.
         $build = Get-Content -Raw (Join-Path $goldenDir 'build-golden.ps1')
