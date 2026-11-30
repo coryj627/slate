@@ -74,10 +74,12 @@ try {
         '--add Microsoft.VisualStudio.Component.VC.Tools.ARM64 ' +
         '--add Microsoft.VisualStudio.Component.Windows11SDK.22621 --includeRecommended')
 
-    # .NET SDK into C:\dotnet, owned by runner later, so setup-dotnet can
-    # update it without elevation.
+    # The .NET SDK global.json pins, exactly (versions.json's dotnetVersion,
+    # #1614), into C:\dotnet, owned by runner later, so setup-dotnet can
+    # update it without elevation. A channel would bake the newest SDK of the
+    # rebuild day, inside its cooldown.
     Get-Download -Url 'https://dot.net/v1/dotnet-install.ps1' -Path (Join-Path $dl 'dotnet-install.ps1') -Signer 'Microsoft Corporation'
-    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $dl 'dotnet-install.ps1') -Channel $versions.dotnetChannel -InstallDir 'C:\dotnet' -NoPath
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $dl 'dotnet-install.ps1') -Version $versions.dotnetVersion -InstallDir 'C:\dotnet' -NoPath
     if ($LASTEXITCODE -ne 0) { throw "dotnet-install exited $LASTEXITCODE" }
     [Environment]::SetEnvironmentVariable('DOTNET_ROOT', 'C:\dotnet', 'Machine')
     [Environment]::SetEnvironmentVariable('DOTNET_INSTALL_DIR', 'C:\dotnet', 'Machine')
@@ -145,6 +147,33 @@ try {
     }
     & icacls.exe $root /grant 'runner:(OI)(CI)RX' /T /C | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "icacls exited $LASTEXITCODE for $root" }
+
+    # #1903: Windows Error Reporting writes a full dump of a test process that
+    # fails fast outside the runtime (exit 0xC0000602, #1826). The keys are
+    # under HKLM, which runner cannot write, so the image arms them, into a
+    # folder runner can write: per LocalDumps' documentation the crashing
+    # process must be able to write the folder. Armed after every install, so
+    # no provisioning process leaves a dump (the build checks the folder is
+    # empty). The app job and the model shards move what lands here during
+    # their tests into the results they upload (scripts/windows/wer-dumps.ps1).
+    # A WER window would take the foreground, and the shell gate's keys, on a
+    # job VM's desktop (#1355's class), so WER shows none.
+    $dumps = 'C:\slate-dumps'
+    New-Item -ItemType Directory -Force -Path $dumps | Out-Null
+    & icacls.exe $dumps /inheritance:r /grant 'Administrators:(OI)(CI)F' /grant 'SYSTEM:(OI)(CI)F' /grant 'runner:(OI)(CI)M' | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "icacls exited $LASTEXITCODE for $dumps" }
+    # The key always exists on Windows: no New-Item (-Force on an existing key deletes its values).
+    Set-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting' -Name DontShowUI -Value 1 -Type DWord
+    # dotnet test's driver, VSTest's host and the suite's own executable
+    # (xunit v3): the chain #1902 measured. Each leaf is new, so -Force loses
+    # nothing, and it makes the missing LocalDumps parent.
+    foreach ($exe in 'SlateWindows.Tests.exe', 'testhost.exe', 'dotnet.exe') {
+        $key = "HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\$exe"
+        New-Item -Path $key -Force | Out-Null
+        New-ItemProperty -Path $key -Name DumpFolder -PropertyType ExpandString -Value $dumps -Force | Out-Null
+        New-ItemProperty -Path $key -Name DumpType -PropertyType DWord -Value 2 -Force | Out-Null
+        New-ItemProperty -Path $key -Name DumpCount -PropertyType DWord -Value 4 -Force | Out-Null
+    }
 
     $systemAction = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File C:\slate-guest\bootstrap-system.ps1'
     Register-ScheduledTask -TaskName 'slate-bootstrap-system' -Action $systemAction -Trigger (New-ScheduledTaskTrigger -AtStartup) `

@@ -15,7 +15,7 @@ BeforeAll {
 Describe 'versions.json' {
     BeforeAll { $script:versions = Get-Content -Raw (Join-Path $goldenDir 'versions.json') | ConvertFrom-Json }
     It 'has every key the provisioning scripts read' {
-        foreach ($k in 'runnerVersion', 'runnerSha256', 'rustToolchain', 'bindgenTag', 'dotnetChannel', 'pythonVersion', 'pythonToolcacheUrl', 'pythonToolcacheSha256',
+        foreach ($k in 'runnerVersion', 'runnerSha256', 'rustToolchain', 'bindgenTag', 'dotnetVersion', 'pythonVersion', 'pythonToolcacheUrl', 'pythonToolcacheSha256',
             'gitVersion', 'gitTag', 'gitSha256', 'pwshVersion', 'pwshSha256', 'rustupVersion', 'rustupInitSha256', 'vsBuildToolsUrl', 'dns') {
             $versions.PSObject.Properties[$k] | Should -Not -BeNullOrEmpty -Because $k
         }
@@ -43,6 +43,14 @@ Describe 'versions.json' {
     }
     It 'pins the uniffi-bindgen-cs tag the repository pins' {
         (Get-Content -Raw (Join-Path $repoRoot 'apps' 'slate-windows' 'uniffi-bindgen-cs.version')).Trim() | Should -Be $versions.bindgenTag
+    }
+    It 'pins the .NET SDK the repository pins, and no channel' {
+        # #1614: a channel bakes the newest SDK of the rebuild day, inside its
+        # cooldown, and once it moves past global.json every home job downloads
+        # the pin again. The image holds exactly the pin instead.
+        $sdk = (Get-Content -Raw (Join-Path $repoRoot 'global.json') | ConvertFrom-Json).sdk.version
+        $versions.dotnetVersion | Should -BeExactly $sdk
+        $versions.PSObject.Properties['dotnetChannel'] | Should -BeNullOrEmpty
     }
 }
 
@@ -272,7 +280,8 @@ Describe 'golden scripts' {
         # one would leave C:\slate-guest writable by every user.
         $code = @((Get-Content -Raw (Join-Path $goldenDir 'provision-guest.ps1')) -split "`n" | Where-Object { $_ -notmatch '^\s*#' })
         $calls = @(0..($code.Count - 1) | Where-Object { $code[$_] -match 'icacls\.exe' })
-        $calls.Count | Should -Be 4
+        # C:\slate-guest, C:\actions-runner and C:\dotnet (two each, in one loop), C:\provision and the dumps folder.
+        $calls.Count | Should -Be 5
         foreach ($i in $calls) { $code[$i + 1] | Should -Match '\$LASTEXITCODE -ne 0' }
     }
     It 'provisioning grants runner the symbolic-link privilege through the module, before the restart' {
@@ -422,5 +431,424 @@ Describe 'golden scripts' {
         $resolve = $text.IndexOf('$IsoPath = (Resolve-Path -LiteralPath $IsoPath).Path')
         $resolve | Should -BeGreaterThan -1
         $resolve | Should -BeLessThan $text.IndexOf('Mount-DiskImage -ImagePath')
+    }
+    It 'phase 1 installs the pinned .NET SDK with -Version, never by channel' {
+        # #1614: the image holds exactly global.json's SDK, the one versions.json pins.
+        $code = @((Get-Content -Raw (Join-Path $goldenDir 'provision-guest.ps1')) -split "`n" | Where-Object { $_ -notmatch '^\s*#' })
+        $installs = @($code | Where-Object { $_ -match ([regex]::Escape("-File (Join-Path `$dl 'dotnet-install.ps1')")) })
+        $installs.Count | Should -Be 1
+        $installs[0] | Should -Match ([regex]::Escape("-Version `$versions.dotnetVersion -InstallDir 'C:\dotnet' -NoPath"))
+        @($code | Where-Object { $_ -match '-Channel\b' }) | Should -BeNullOrEmpty
+    }
+    It 'phase 1 arms WER full dumps for the three test processes into a folder runner can modify, with no WER window, after every install and before the restart' {
+        # #1903: the keys are under HKLM, which runner cannot write, and the
+        # crashing process writes its own dump, so runner must be able to write
+        # the folder. A WER window would take the shell gate's keystrokes.
+        $code = @((Get-Content -Raw (Join-Path $goldenDir 'provision-guest.ps1')) -split "`n" | Where-Object { $_ -notmatch '^\s*#' }) -join "`n"
+        foreach ($line in "`$dumps = 'C:\slate-dumps'",
+            'New-Item -ItemType Directory -Force -Path $dumps | Out-Null',
+            "& icacls.exe `$dumps /inheritance:r /grant 'Administrators:(OI)(CI)F' /grant 'SYSTEM:(OI)(CI)F' /grant 'runner:(OI)(CI)M' | Out-Null",
+            "Set-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting' -Name DontShowUI -Value 1 -Type DWord",
+            "foreach (`$exe in 'SlateWindows.Tests.exe', 'testhost.exe', 'dotnet.exe') {",
+            "`$key = `"HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\`$exe`"",
+            'New-Item -Path $key -Force | Out-Null',
+            'New-ItemProperty -Path $key -Name DumpFolder -PropertyType ExpandString -Value $dumps -Force | Out-Null',
+            'New-ItemProperty -Path $key -Name DumpType -PropertyType DWord -Value 2 -Force | Out-Null',
+            'New-ItemProperty -Path $key -Name DumpCount -PropertyType DWord -Value 4 -Force | Out-Null') {
+            $code | Should -Match ([regex]::Escape($line)) -Because $line
+        }
+        $arm = $code.IndexOf("`$dumps = 'C:\slate-dumps'")
+        $arm | Should -BeGreaterThan $code.IndexOf("-File (Join-Path `$dl 'dotnet-install.ps1')") -Because 'nothing that runs dotnet.exe follows the arm'
+        $arm | Should -BeGreaterThan $code.IndexOf("& icacls.exe `$dir /grant 'runner:(OI)(CI)F' /T /C")
+        $code.IndexOf('-Name DumpCount -PropertyType DWord -Value 4') | Should -BeLessThan $code.IndexOf('Restart-Computer -Force')
+    }
+    It 'the image, the build and the job script name the same three test processes, the image and the build the same folder, and no workflow names the folder' {
+        function Get-ExeNames([string]$Text, [string]$Anchor) {
+            $lines = @($Text -split "`n" | Where-Object { $_ -notmatch '^\s*#' -and $_.Contains($Anchor) })
+            $lines.Count | Should -Be 1 -Because "one line holds $Anchor"
+            @([regex]::Matches($lines[0], "'([^']+\.exe)'") | ForEach-Object { $_.Groups[1].Value })
+        }
+        # Every file under .github that names the folder: the dumps it holds are published only by the two jobs the
+        # secret guard holds, through scripts/windows/wer-dumps.ps1, which reads the folder from the keys.
+        function Get-FilesNaming([hashtable]$Files, [string]$Name) { @($Files.Keys | Where-Object { $Files[$_].IndexOf($Name, [StringComparison]::OrdinalIgnoreCase) -ge 0 } | Sort-Object) }
+        $guest = Get-Content -Raw (Join-Path $goldenDir 'provision-guest.ps1')
+        $build = Get-Content -Raw (Join-Path $goldenDir 'build-golden.ps1')
+        $script = Get-Content -Raw (Join-Path $repoRoot 'scripts' 'windows' 'wer-dumps.ps1')
+        $image = Get-ExeNames $guest 'foreach ($exe in '
+        $image | Should -Be @('SlateWindows.Tests.exe', 'testhost.exe', 'dotnet.exe')
+        Get-ExeNames $build '$werExecutables = ' | Should -Be $image
+        Get-ExeNames $script '$Executables = ' | Should -Be $image
+        $folder = [regex]::Match($guest, "(?m)^\s*\`$dumps = '([^']+)'").Groups[1].Value
+        $folder | Should -Be 'C:\slate-dumps'
+        [regex]::Match($build, "(?m)^\s*\`$werFolder = '([^']+)'").Groups[1].Value | Should -Be $folder
+        # The workflow and action files whose change runs these tests (windows-runner-tests.yml's path list): every job
+        # that can run on a home VM is in one of them, and a file outside the list would turn this red only on a later,
+        # unrelated pull request.
+        $lane = Get-Content -Raw (Join-Path $repoRoot '.github' 'workflows' 'windows-runner-tests.yml')
+        $listed = @([regex]::Matches($lane, "(?m)^      - '(\.github/[^'*]+)'[ \t]*\r?$") | ForEach-Object { $_.Groups[1].Value })
+        foreach ($onHome in '.github/workflows/windows.yml', '.github/workflows/nightly.yml', '.github/workflows/windows-ci-pilot.yml', '.github/actions/windows-native-build/action.yml') {
+            $listed | Should -Contain $onHome -Because "$onHome holds jobs that can run on a home VM"
+        }
+        $github = @{}
+        foreach ($path in $listed) { $github[$path] = Get-Content -Raw -LiteralPath (Join-Path $repoRoot $path) }
+        Get-FilesNaming $github 'slate-dumps' | Should -BeNullOrEmpty
+        # The teeth: a file that names the folder, by any path, is seen.
+        Get-FilesNaming @{ 'quiet.yml' = "jobs:`n  a:`n    steps: []"; 'loud.yml' = "          path: 'C:\slate-dumps\**\*'"; 'upper.yml' = "          path: 'C:\SLATE-DUMPS'" } 'slate-dumps' | Should -Be @('loud.yml', 'upper.yml')
+    }
+    It 'only the app job and the model shards of windows.yml arm or collect WER dumps, in every workflow and action that runs on a home VM' {
+        # The two jobs TestHostCrashDumpCensus holds to the secret guard. A third job that calls the script or names
+        # the key would publish full dumps of its own processes unguarded; a composite action could do it for any job.
+        function Get-ArmingJobs([string]$File, [string]$Text) {
+            $lines = @($Text -split "`n" | ForEach-Object { $_.TrimEnd("`r") })
+            $job = if ($File -like '*action.yml') { '(action)' } else { '(top level)' }
+            $found = @()
+            # A workflow's jobs only (its path filters may name the script); an action's whole file.
+            $inJobs = $File -like '*action.yml'
+            foreach ($line in $lines) {
+                if (-not $inJobs) { $inJobs = ($line -eq 'jobs:'); continue }
+                # A composite action runs inside whatever job uses it: the whole file is one unit.
+                if ($File -notlike '*action.yml' -and $line -match '^  ([A-Za-z0-9_-]+):\s*$') { $job = $Matches[1]; continue }
+                if ($line -match '^\s*#') { continue }
+                # Windows paths ignore case, so the match does too.
+                if ($line.IndexOf('wer-dumps.ps1', [StringComparison]::OrdinalIgnoreCase) -ge 0 -or $line.IndexOf('Windows Error Reporting\LocalDumps', [StringComparison]::OrdinalIgnoreCase) -ge 0) { $found += "${File}:$job" }
+            }
+            @($found | Select-Object -Unique)
+        }
+        $lane = Get-Content -Raw (Join-Path $repoRoot '.github' 'workflows' 'windows-runner-tests.yml')
+        $listed = @([regex]::Matches($lane, "(?m)^      - '(\.github/[^'*]+\.ya?ml)'[ \t]*\r?$") | ForEach-Object { $_.Groups[1].Value })
+        $listed | Should -Contain '.github/workflows/nightly.yml'
+        $arming = @(foreach ($path in $listed) { Get-ArmingJobs $path (Get-Content -Raw -LiteralPath (Join-Path $repoRoot $path)) })
+        $arming | Sort-Object | Should -Be @('.github/workflows/windows.yml:windows', '.github/workflows/windows.yml:windows-model-shard')
+        # The teeth: a job that calls the script, a composite action that names the key, and a comment that names both.
+        $planted = @(
+            Get-ArmingJobs 'nightly.yml' "jobs:`n  stress:`n    steps:`n      - run: pwsh -NoProfile -File scripts/windows/wer-dumps.ps1 -Action Collect -Results x`n  quiet:`n    steps:`n      # wer-dumps.ps1 and Windows Error Reporting\LocalDumps are not used here`n      - run: echo"
+            Get-ArmingJobs 'action.yml' "runs:`n  using: composite`n  steps:`n    - run: New-Item 'HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\a.exe'"
+            Get-ArmingJobs 'upper.yml' "jobs:`n  shouting:`n    steps:`n      - run: pwsh -File SCRIPTS\WINDOWS\WER-DUMPS.PS1 -Action Arm -Results x"
+        )
+        $planted | Should -Be @('nightly.yml:stress', 'action.yml:(action)', 'upper.yml:shouting')
+    }
+    It 'the job script and the build read the LocalDumps key the image writes, the key WER reads' {
+        # #1903: a script that writes or reads another key arms nothing WER reads, and every log line still looks
+        # right. The image's key, from provisioning's loop, is the reference.
+        $guest = Get-Content -Raw (Join-Path $goldenDir 'provision-guest.ps1')
+        $imageKey = [regex]::Match($guest, '(?m)^\s*\$key = "(HKLM:\\[^"]+)\\\$exe"').Groups[1].Value
+        $imageKey | Should -BeExactly 'HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps'
+        # The script's parameter default, read from its AST: the workflow never passes -KeyRoot.
+        $errors = $null
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $repoRoot 'scripts' 'windows' 'wer-dumps.ps1'), [ref]$null, [ref]$errors)
+        @($errors).Count | Should -Be 0
+        $keyRoot = @($ast.ParamBlock.Parameters | Where-Object { $_.Name.VariablePath.UserPath -eq 'KeyRoot' })
+        $keyRoot.Count | Should -Be 1
+        $keyRoot[0].DefaultValue.Value | Should -BeExactly $imageKey
+        # The build reads the same key in the image's SOFTWARE hive, loaded under another root.
+        $module = Get-Content -Raw (Join-Path $PSScriptRoot '..' 'SlateCiHost.psm1')
+        $module | Should -Match ([regex]::Escape("`$wer = Join-Path `$SoftwareRoot 'Microsoft\Windows\Windows Error Reporting'"))
+        $module | Should -Match ([regex]::Escape("(Join-Path `$wer `"LocalDumps\`$exe`")"))
+        'HKLM:\SOFTWARE\' + 'Microsoft\Windows\Windows Error Reporting' + '\LocalDumps' | Should -BeExactly $imageKey
+    }
+    It 'the build gathers and checks the dumps and the SDK in the sealed disk, in one verify' {
+        $build = Get-Content -Raw (Join-Path $goldenDir 'build-golden.ps1')
+        $start = $build.IndexOf('function Invoke-GoldenVerify')
+        $start | Should -BeGreaterThan -1
+        $body = $build.Substring($start, $build.IndexOf("`n}", $start) - $start)
+        $body | Should -Match ([regex]::Escape("`$versions = Get-Content -Raw -LiteralPath (Join-Path `$goldenDir 'versions.json') | ConvertFrom-Json"))
+        $software = $body.IndexOf('Use-GoldenHive -HivePath "$w\Windows\System32\config\SOFTWARE" -Name ''slate-golden-verify'' -Copy -Script')
+        $softwareEnd = $body.IndexOf('Use-GoldenHive -HivePath "$w\Users\runner\NTUSER.DAT"')
+        $software | Should -BeGreaterThan -1
+        $softwareEnd | Should -BeGreaterThan $software
+        # Read inside the loaded copy of the SOFTWARE hive.
+        foreach ($read in '$gathered.Wer = Get-GoldenWerKeys -SoftwareRoot $hive -Executables $werExecutables',
+            '$gathered.RunnerSid = Get-GoldenRunnerSid -SoftwareRoot $hive') {
+            $at = $body.IndexOf($read)
+            $at | Should -BeGreaterThan $software -Because $read
+            $at | Should -BeLessThan $softwareEnd -Because $read
+        }
+        # Read from the mounted volume, then checked.
+        $access = $body.IndexOf('$access = Get-GoldenFolderAccess -Path ($werFolder -replace ''^C:'', $w)')
+        $dotnet = $body.IndexOf('$dotnet = Get-GoldenDotnetState -VolumeRoot $w')
+        $wer = $body.IndexOf('Assert-GoldenWerDumps -Executables $werExecutables -Folder $werFolder -State $gathered.Wer -RunnerSid $gathered.RunnerSid -Access $access')
+        $sdk = $body.IndexOf('Assert-GoldenDotnetSdk -Sdks $dotnet.Sdks -Pin $versions.dotnetVersion')
+        foreach ($at in $access, $dotnet) { $at | Should -BeGreaterThan $softwareEnd }
+        $wer | Should -BeGreaterThan $access
+        $sdk | Should -BeGreaterThan $dotnet
+    }
+    It 'the build runs the dump and SDK checks on every path that seals, with nothing able to skip them' {
+        # Text can be commented out or made unreachable; the parsed script cannot. Each gather and check is a
+        # statement of the verify's own try block (or of the hive block), the function has no return or exit, and
+        # both the build and -VerifyOnly call it as a statement of their own, before they seal.
+        $errors = $null
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $goldenDir 'build-golden.ps1'), [ref]$null, [ref]$errors)
+        @($errors).Count | Should -Be 0
+        $verify = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Invoke-GoldenVerify' }, $true))
+        $verify.Count | Should -Be 1
+        @($verify[0].FindAll({ param($n) $n -is [System.Management.Automation.Language.ReturnStatementAst] -or $n -is [System.Management.Automation.Language.ExitStatementAst] }, $true)) | Should -BeNullOrEmpty
+        # The commands a block runs as its own statements: a pipeline's commands, or those of an assignment whose
+        # right side is a pipeline. Anything under an if, a loop, a switch or another statement is not counted, so
+        # `$null = if ($false) { Assert-... }` hides nothing. A command that names -ErrorAction is not counted
+        # either: it could turn the check's failure into nothing.
+        function Get-StatementCommands($Block) {
+            @(foreach ($statement in $Block.Statements) {
+                    $pipeline = $null
+                    if ($statement -is [System.Management.Automation.Language.PipelineAst]) { $pipeline = $statement }
+                    elseif ($statement -is [System.Management.Automation.Language.AssignmentStatementAst] -and $statement.Right -is [System.Management.Automation.Language.PipelineAst]) { $pipeline = $statement.Right }
+                    # A pipeline run in the background (`&`) does not hold the script until it fails.
+                    if ($pipeline -and -not $pipeline.Background) {
+                        foreach ($element in $pipeline.PipelineElements) {
+                            if ($element -is [System.Management.Automation.Language.CommandAst] -and
+                                -not @($element.CommandElements | Where-Object { $_ -is [System.Management.Automation.Language.CommandParameterAst] -and $_.ParameterName -in 'ErrorAction', 'EA' })) {
+                                $element.GetCommandName()
+                            }
+                        }
+                    }
+                })
+        }
+        # Nothing catches a check's failure: no catch on the verify's try, no trap anywhere, and the script stops on errors.
+        @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.TrapStatementAst] }, $true)) | Should -BeNullOrEmpty
+        @($ast.EndBlock.Statements | Where-Object { $_ -is [System.Management.Automation.Language.AssignmentStatementAst] -and $_.Extent.Text -eq "`$ErrorActionPreference = 'Stop'" }).Count | Should -Be 1
+        # The verify's try block: its own statements, not inside an if, a loop or another block.
+        $try = @($verify[0].Body.EndBlock.Statements | Where-Object { $_ -is [System.Management.Automation.Language.TryStatementAst] })
+        $try.Count | Should -Be 1
+        @($try[0].CatchClauses).Count | Should -Be 0 -Because 'a catch would let the disk be sealed after a check failed'
+        @($try[0].Body.Statements | Where-Object { $_ -is [System.Management.Automation.Language.ThrowStatementAst] }) | Should -BeNullOrEmpty -Because 'an unconditional throw would skip what follows it'
+        $direct = Get-StatementCommands $try[0].Body
+        foreach ($call in 'Use-GoldenHive', 'Get-GoldenFolderAccess', 'Get-GoldenDotnetState', 'Assert-GoldenWerDumps', 'Assert-GoldenDotnetSdk') { $direct | Should -Contain $call -Because "$call runs whenever the verify runs" }
+        # The SOFTWARE hive block's own statements gather the keys and runner's SID.
+        $hiveBlocks = @($try[0].Body.FindAll({ param($n) $n -is [System.Management.Automation.Language.ScriptBlockExpressionAst] }, $true) | Where-Object { $_.Extent.Text -match 'DigitalProductId' })
+        $hiveBlocks.Count | Should -Be 1
+        $gathers = Get-StatementCommands $hiveBlocks[0].ScriptBlock.EndBlock
+        foreach ($call in 'Get-GoldenWerKeys', 'Get-GoldenRunnerSid') { $gathers | Should -Contain $call -Because "$call runs whenever the hive block does" }
+        # The build path calls the verify at the script's top level; -VerifyOnly calls it in its own block. Both seal after.
+        $top = Get-StatementCommands $ast.EndBlock
+        $top | Should -Contain 'Invoke-GoldenVerify'
+        $only = @($ast.EndBlock.Statements | Where-Object { $_ -is [System.Management.Automation.Language.IfStatementAst] -and $_.Clauses[0].Item1.Extent.Text -eq '$VerifyOnly' })
+        $only.Count | Should -Be 1
+        $onlyCalls = Get-StatementCommands $only[0].Clauses[0].Item2
+        $onlyCalls | Should -Contain 'Invoke-GoldenVerify'
+        [array]::IndexOf($onlyCalls, 'Invoke-GoldenVerify') | Should -BeLessThan ([array]::IndexOf($onlyCalls, 'Set-ItemProperty'))
+        [array]::IndexOf($top, 'Invoke-GoldenVerify') | Should -BeLessThan ([array]::LastIndexOf($top, 'Set-ItemProperty'))
+    }
+    It 'scripts/windows/wer-dumps.ps1 parses, and these tests run when it changes' {
+        # The app job and the model shards call it; a script that does not parse fails both at its first step (#1903).
+        Test-ScriptParses (Join-Path $repoRoot 'scripts' 'windows' 'wer-dumps.ps1') | Should -BeTrue
+        $lane = Get-Content -Raw (Join-Path $repoRoot '.github' 'workflows' 'windows-runner-tests.yml')
+        ([regex]::Matches($lane, "(?m)^      - 'scripts/windows/wer-dumps\.ps1'[ \t]*\r?$")).Count | Should -Be 1
+    }
+    It 'each sealed-disk gather stops at its first error' {
+        # A script module does not see the build's $ErrorActionPreference, so a gather that met a non-terminating
+        # error would go on under the global preference and hand the checks a partial answer (the merge judge's N8).
+        $errors = $null
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot '..' 'SlateCiHost.psm1'), [ref]$null, [ref]$errors)
+        @($errors).Count | Should -Be 0
+        foreach ($name in 'Get-GoldenWerKeys', 'Get-GoldenRegistryValues', 'Get-GoldenRunnerSid', 'Get-GoldenFolderAccess', 'Get-GoldenDotnetState') {
+            $function = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }, $true))
+            $function.Count | Should -Be 1 -Because $name
+            $first = @($function[0].Body.EndBlock.Statements)[0]
+            $first.Extent.Text | Should -BeExactly "`$ErrorActionPreference = 'Stop'" -Because "$name stops at its first error"
+        }
+    }
+    It 'the WER probe generator parses, writes the probe from a commit with the steps it proves, and the runbook names it' {
+        # The probe is the one proof that Windows writes a dump on a rebuilt home VM (#1903). Its generator lives here
+        # so the runbook's step 8 runs without CB-43's pull request, and this fact fails when a step it copies is gone
+        # (the merge judge's M4).
+        $generator = Join-Path $goldenDir 'make-wer-probe.ps1'
+        Test-ScriptParses $generator | Should -BeTrue
+        $out = Join-Path $TestDrive 'probe'
+        $said = & pwsh -NoProfile -File $generator -Repo $repoRoot -Ref HEAD -OutDir $out 2>&1
+        $LASTEXITCODE | Should -Be 0 -Because ($said -join "`n")
+        $probe = Get-Content -Raw -LiteralPath (Join-Path $out 'windows.yml')
+        foreach ($job in 'windows', 'windows-model-shard') {
+            $probe | Should -Match "(?m)^  ${job}:\r?$"
+        }
+        foreach ($step in '      - name: End the build servers before the test window (#1903)',
+            '      - name: Arm Windows Error Reporting dumps for the test processes (#1826)',
+            '      - name: Collect the Windows Error Reporting dumps the image armed (#1903)',
+            '      - name: PROBE seed the keys as the image would, and refuse this runner''s writes (#1903)',
+            '      - name: PROBE undo the seed') {
+            ([regex]::Matches($probe, "(?m)^$([regex]::Escape($step))\r?$")).Count | Should -Be 2 -Because "the app job and the shard each run '$step'"
+        }
+        Test-Path -LiteralPath (Join-Path $out 'wer-probe.patch') -PathType Leaf | Should -BeTrue
+        $runbook = Get-Content -Raw (Join-Path $repoRoot 'docs' 'runbooks' 'self-hosted-windows-runner.md')
+        $runbook | Should -Match ([regex]::Escape('pwsh -NoProfile -File ci/windows-runner/golden/make-wer-probe.ps1 -Repo . -Ref origin/main -OutDir <a folder>'))
+    }
+    It 'the build re-verifies a disk with -VerifyOnly, without the ISO, the key prompt or the boot, and seals only after the checks' {
+        # A check that refuses a correct image costs a fix and a re-verify of minutes, not a second rebuild.
+        $build = Get-Content -Raw (Join-Path $goldenDir 'build-golden.ps1')
+        foreach ($parameter in "[Parameter(Mandatory, ParameterSetName = 'Build')][string]`$IsoPath",
+            "[Parameter(ParameterSetName = 'Build')][switch]`$Rotate",
+            "[Parameter(Mandatory, ParameterSetName = 'VerifyOnly')][switch]`$VerifyOnly") {
+            $build | Should -Match ([regex]::Escape($parameter)) -Because $parameter
+        }
+        $start = $build.IndexOf('if ($VerifyOnly) {')
+        $start | Should -BeGreaterThan -1
+        $block = $build.Substring($start, $build.IndexOf("`n}", $start) - $start)
+        $missing = $block.IndexOf('if (-not (Test-Path -LiteralPath $OutPath)) { throw')
+        $sealed = $block.IndexOf('if ((Get-Item -LiteralPath $OutPath).IsReadOnly) { throw')
+        $verify = $block.IndexOf("`n    Invoke-GoldenVerify")
+        $remove = $block.IndexOf('Remove-VM -Name $vmName -Force')
+        $seal = $block.IndexOf('Set-ItemProperty -LiteralPath $OutPath -Name IsReadOnly -Value $true')
+        $missing | Should -BeGreaterThan -1
+        $sealed | Should -BeGreaterThan $missing
+        $verify | Should -BeGreaterThan $sealed
+        $remove | Should -BeGreaterThan $verify
+        $seal | Should -BeGreaterThan $remove
+        $block | Should -Match '(?m)^\s+return\s*$'
+        foreach ($skipped in 'Mount-DiskImage', 'Read-Host', 'New-VM', 'Start-VM', 'Expand-WindowsImage', 'Rename-Item') { $block | Should -Not -Match $skipped }
+        foreach ($first in 'Mount-DiskImage -ImagePath', 'Read-Host -Prompt', "if (Get-VM -Name `$vmName -ErrorAction SilentlyContinue) { throw") { $start | Should -BeLessThan $build.IndexOf($first) -Because $first }
+        # The function is defined before the block calls it: a script runs top to bottom.
+        $build.IndexOf('function Invoke-GoldenVerify') | Should -BeLessThan $start
+    }
+    It 'the full build verifies with the same function, before it removes the build VM and seals the disk' {
+        $build = Get-Content -Raw (Join-Path $goldenDir 'build-golden.ps1')
+        $tail = $build.Substring($build.IndexOf('Start-VM -Name $vmName'))
+        $verify = $tail.IndexOf("`nInvoke-GoldenVerify")
+        $remove = $tail.IndexOf("`nRemove-VM -Name `$vmName -Force")
+        $seal = $tail.IndexOf("`nSet-ItemProperty -LiteralPath `$OutPath -Name IsReadOnly -Value `$true")
+        $verify | Should -BeGreaterThan -1
+        $remove | Should -BeGreaterThan $verify
+        $seal | Should -BeGreaterThan $remove
+        # One verify: the sealed-disk checks live in the function alone.
+        ([regex]::Matches($build, [regex]::Escape('Mount-VHD -Path $OutPath -ReadOnly'))).Count | Should -Be 1
+        $build.IndexOf('Mount-VHD -Path $OutPath -ReadOnly') | Should -BeGreaterThan $build.IndexOf('function Invoke-GoldenVerify')
+    }
+}
+
+Describe 'Assert-GoldenWerDumps' {
+    # #1903: the sealed disk's dump keys and folder, as the build gathers them (hashtables: the module runs under
+    # Set-StrictMode). Every condition is a case, so a check that lets its defect through is seen here, not after the
+    # owner's two-hour rebuild.
+    BeforeAll {
+        $script:runnerSid = 'S-1-5-21-1000-2000-3000-1001'
+        $script:exes = 'SlateWindows.Tests.exe', 'testhost.exe', 'dotnet.exe'
+        function New-GoodState {
+            $keys = @{}
+            # Each value with its registry kind: WER reads DumpType, DumpCount and DontShowUI as DWORDs and DumpFolder as
+            # an expandable string.
+            foreach ($exe in $exes) { $keys[$exe] = @{ DumpFolder = 'C:\slate-dumps'; DumpFolderKind = 'ExpandString'; DumpType = 2; DumpTypeKind = 'DWord'; DumpCount = 4; DumpCountKind = 'DWord' } }
+            @{ DontShowUI = 1; DontShowUIKind = 'DWord'; Dumps = $keys }
+        }
+        function New-Ace([string]$Sid, [long]$Rights, [bool]$Allow = $true, [bool]$ObjectInherit = $true, [bool]$InheritOnly = $false) {
+            @{ Sid = $Sid; Allow = $Allow; Rights = $Rights; ContainerInherit = $true; ObjectInherit = $ObjectInherit; InheritOnly = $InheritOnly }
+        }
+        # icacls's F is 0x1F01FF and M is 0x1301BF.
+        function New-GoodAccess { @{ Exists = $true; Protected = $true; Children = @(); Aces = @((New-Ace 'S-1-5-32-544' 0x1F01FF), (New-Ace 'S-1-5-18' 0x1F01FF), (New-Ace $runnerSid 0x1301BF)) } }
+        function Invoke-Check($State, $Access) { Assert-GoldenWerDumps -Executables $exes -Folder 'C:\slate-dumps' -State $State -RunnerSid $runnerSid -Access $Access }
+    }
+    It 'passes an image armed as provisioning arms it' {
+        { Invoke-Check (New-GoodState) (New-GoodAccess) } | Should -Not -Throw
+    }
+    It 'refuses <Case>' -ForEach @(
+        @{ Case = 'a missing key'; Change = { param($s, $a) $s.Dumps['testhost.exe'] = $null }; Message = '*LocalDumps\testhost.exe*' }
+        @{ Case = 'a mini dump'; Change = { param($s, $a) $s.Dumps['dotnet.exe'].DumpType = 1 }; Message = '*DumpType*' }
+        @{ Case = 'no dump count'; Change = { param($s, $a) $s.Dumps['dotnet.exe'].DumpCount = $null }; Message = '*DumpCount*' }
+        @{ Case = 'another folder'; Change = { param($s, $a) $s.Dumps['SlateWindows.Tests.exe'].DumpFolder = 'C:\dumps' }; Message = '*DumpFolder*' }
+        @{ Case = 'a WER window'; Change = { param($s, $a) $s.DontShowUI = $null }; Message = '*DontShowUI*' }
+        @{ Case = 'runner reading only'; Change = { param($s, $a) $a.Aces[2].Rights = 0x1200A9 }; Message = '*Modify*' }
+        @{ Case = 'runner''s entry inherit-only'; Change = { param($s, $a) $a.Aces[2].InheritOnly = $true }; Message = '*Modify*' }
+        @{ Case = 'runner''s entry without object inherit'; Change = { param($s, $a) $a.Aces[2].ObjectInherit = $false }; Message = '*Modify*' }
+        @{ Case = 'a deny entry'; Change = { param($s, $a) $a.Aces += , (New-Ace 'S-1-5-7' 0x116 -Allow $false) }; Message = '*deny*' }
+        @{ Case = 'Users granted write'; Change = { param($s, $a) $a.Aces += , (New-Ace 'S-1-5-32-545' 0x1301BF) }; Message = '*S-1-5-32-545*' }
+        @{ Case = 'an inherited ACL'; Change = { param($s, $a) $a.Protected = $false }; Message = '*inherit*' }
+        @{ Case = 'a file in the folder'; Change = { param($s, $a) $a.Children = @('old.dmp') }; Message = '*old.dmp*' }
+        @{ Case = 'no folder'; Change = { param($s, $a) $a.Exists = $false }; Message = '*does not exist*' }
+        @{ Case = 'a DumpType written as a string'; Change = { param($s, $a) $s.Dumps['testhost.exe'].DumpType = '2'; $s.Dumps['testhost.exe'].DumpTypeKind = 'String' }; Message = '*DumpType*String*' }
+        @{ Case = 'a DumpCount written as a QWORD'; Change = { param($s, $a) $s.Dumps['dotnet.exe'].DumpCountKind = 'QWord' }; Message = '*DumpCount*QWord*' }
+        @{ Case = 'DontShowUI written as a string'; Change = { param($s, $a) $s.DontShowUI = '1'; $s.DontShowUIKind = 'String' }; Message = '*DontShowUI*String*' }
+        @{ Case = 'a DumpFolder written as a plain string'; Change = { param($s, $a) $s.Dumps['SlateWindows.Tests.exe'].DumpFolderKind = 'String' }; Message = '*DumpFolder*String*' }
+    ) {
+        $state = New-GoodState
+        $access = New-GoodAccess
+        & $Change $state $access
+        { Invoke-Check $state $access } | Should -Throw $Message
+    }
+}
+
+Describe 'Assert-GoldenDotnetSdk' {
+    It 'passes exactly the pinned SDK' {
+        { Assert-GoldenDotnetSdk -Sdks @('10.0.402') -Pin '10.0.402' } | Should -Not -Throw
+    }
+    # The image holds what versions.json pins and nothing more: an SDK beside the pin is an install no pin names, inside
+    # its cooldown if it is newer (rollForward: patch still picks the pin beside it).
+    It 'refuses <Case>' -ForEach @(
+        @{ Case = 'a newer SDK beside the pin'; Sdks = @('10.0.402', '10.0.404') }
+        @{ Case = 'another SDK'; Sdks = @('10.0.404') }
+        @{ Case = 'no SDK'; Sdks = @() }
+    ) {
+        { Assert-GoldenDotnetSdk -Sdks $Sdks -Pin '10.0.402' } | Should -Throw '*10.0.402*'
+    }
+}
+
+Describe 'the sealed-disk gather' -Skip:(-not $IsWindows) {
+    # Windows only (the registry, ACLs): the lane's Linux runner skips it, and the PR quotes its local run. A SOFTWARE
+    # hive and a volume as the build sees them, with the current user in runner's place.
+    BeforeAll {
+        $script:sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        $script:exes = 'SlateWindows.Tests.exe', 'testhost.exe', 'dotnet.exe'
+        function Invoke-Gather {
+            $state = Get-GoldenWerKeys -SoftwareRoot $soft -Executables $exes
+            $runner = Get-GoldenRunnerSid -SoftwareRoot $soft
+            $access = Get-GoldenFolderAccess -Path (Join-Path $vol 'slate-dumps')
+            $dotnet = Get-GoldenDotnetState -VolumeRoot $vol
+            Assert-GoldenWerDumps -Executables $exes -Folder 'C:\slate-dumps' -State $state -RunnerSid $runner -Access $access
+            Assert-GoldenDotnetSdk -Sdks $dotnet.Sdks -Pin '10.0.402'
+            @{ Runner = $runner; Dotnet = $dotnet }
+        }
+    }
+    BeforeEach {
+        $script:soft = 'TestRegistry:\SOFTWARE-' + [guid]::NewGuid().ToString('N')
+        $wer = "$soft\Microsoft\Windows\Windows Error Reporting"
+        New-Item -Path "$wer\LocalDumps" -Force | Out-Null
+        New-ItemProperty -Path $wer -Name DontShowUI -PropertyType DWord -Value 1 | Out-Null
+        foreach ($exe in $exes) {
+            New-Item -Path "$wer\LocalDumps\$exe" | Out-Null
+            New-ItemProperty -Path "$wer\LocalDumps\$exe" -Name DumpFolder -PropertyType ExpandString -Value 'C:\slate-dumps' | Out-Null
+            New-ItemProperty -Path "$wer\LocalDumps\$exe" -Name DumpType -PropertyType DWord -Value 2 | Out-Null
+            New-ItemProperty -Path "$wer\LocalDumps\$exe" -Name DumpCount -PropertyType DWord -Value 4 | Out-Null
+        }
+        $profiles = "$soft\Microsoft\Windows NT\CurrentVersion\ProfileList"
+        New-Item -Path "$profiles\S-1-5-18" -Force | Out-Null
+        New-ItemProperty -Path "$profiles\S-1-5-18" -Name ProfileImagePath -PropertyType ExpandString -Value '%systemroot%\system32\config\systemprofile' | Out-Null
+        New-Item -Path "$profiles\$sid" | Out-Null
+        New-ItemProperty -Path "$profiles\$sid" -Name ProfileImagePath -PropertyType ExpandString -Value 'C:\Users\runner' | Out-Null
+        $script:vol = Join-Path $TestDrive ('vol-' + [guid]::NewGuid().ToString('N'))
+        foreach ($dir in 'slate-dumps', 'dotnet\sdk\10.0.402', 'dotnet\shared\Microsoft.NETCore.App\10.0.13', 'dotnet\shared\Microsoft.WindowsDesktop.App\10.0.13') {
+            New-Item -ItemType Directory -Force -Path (Join-Path $vol $dir) | Out-Null
+        }
+        # As provisioning makes it.
+        & icacls.exe (Join-Path $vol 'slate-dumps') /inheritance:r /grant 'Administrators:(OI)(CI)F' /grant 'SYSTEM:(OI)(CI)F' /grant "*${sid}:(OI)(CI)M" | Out-Null
+        $LASTEXITCODE | Should -Be 0
+    }
+    It 'gathers an image armed as provisioning arms it, and both checks pass' {
+        $found = Invoke-Gather
+        $found.Runner | Should -Be $sid
+        $found.Dotnet.NetCore | Should -Be @('10.0.13')
+        $found.Dotnet.WindowsDesktop | Should -Be @('10.0.13')
+    }
+    It 'refuses <Case>' -ForEach @(
+        @{ Case = 'a second runner profile'; Message = '*runner*'; Change = {
+                New-Item -Path "$soft\Microsoft\Windows NT\CurrentVersion\ProfileList\S-1-5-21-9-9-9-1002" | Out-Null
+                New-ItemProperty -Path "$soft\Microsoft\Windows NT\CurrentVersion\ProfileList\S-1-5-21-9-9-9-1002" -Name ProfileImagePath -PropertyType ExpandString -Value 'D:\Users\runner' | Out-Null } }
+        @{ Case = 'no runner profile'; Message = '*runner*'; Change = {
+                Set-ItemProperty -Path "$soft\Microsoft\Windows NT\CurrentVersion\ProfileList\$sid" -Name ProfileImagePath -Value 'C:\Users\runner2' } }
+        @{ Case = 'a mini dump key'; Message = '*DumpType*'; Change = {
+                Set-ItemProperty -Path "$soft\Microsoft\Windows\Windows Error Reporting\LocalDumps\testhost.exe" -Name DumpType -Value 1 } }
+        @{ Case = 'a DumpType written as a string'; Message = '*DumpType*String*'; Change = {
+                Remove-ItemProperty -Path "$soft\Microsoft\Windows\Windows Error Reporting\LocalDumps\testhost.exe" -Name DumpType
+                New-ItemProperty -Path "$soft\Microsoft\Windows\Windows Error Reporting\LocalDumps\testhost.exe" -Name DumpType -PropertyType String -Value '2' | Out-Null } }
+        @{ Case = 'a WER window'; Message = '*DontShowUI*'; Change = {
+                Set-ItemProperty -Path "$soft\Microsoft\Windows\Windows Error Reporting" -Name DontShowUI -Value 0 } }
+        @{ Case = 'runner reading only'; Message = '*Modify*'; Change = {
+                & icacls.exe (Join-Path $vol 'slate-dumps') /grant:r "*${sid}:(OI)(CI)RX" | Out-Null } }
+        @{ Case = 'a deny entry'; Message = '*deny*'; Change = {
+                & icacls.exe (Join-Path $vol 'slate-dumps') /deny '*S-1-5-7:(W)' | Out-Null } }
+        @{ Case = 'a hidden file'; Message = '*desktop.ini*'; Change = {
+                $file = New-Item -ItemType File -Path (Join-Path $vol 'slate-dumps\desktop.ini')
+                $file.Attributes = 'Hidden' } }
+        @{ Case = 'a subfolder'; Message = '*stale-dumps*'; Change = {
+                New-Item -ItemType Directory -Path (Join-Path $vol 'slate-dumps\stale-dumps') | Out-Null } }
+        @{ Case = 'a newer SDK beside the pin'; Message = '*10.0.404*'; Change = {
+                New-Item -ItemType Directory -Path (Join-Path $vol 'dotnet\sdk\10.0.404') | Out-Null } }
+    ) {
+        & $Change
+        { Invoke-Gather } | Should -Throw $Message
     }
 }

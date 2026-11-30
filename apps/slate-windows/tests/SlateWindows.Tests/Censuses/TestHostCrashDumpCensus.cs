@@ -10,6 +10,14 @@
 // runtime writes its own dump on a fail-fast when DOTNET_DbgEnableMiniDump
 // is set, in every .NET process the step starts, so the Test step sets it and
 // names a file in the results folder the job uploads even when the step fails.
+//
+// A fail-fast the runtime does not raise itself never reaches createdump, so
+// Windows Error Reporting dumps the test processes too (#1826): the app job
+// and each model shard arm it before their test step and collect its dumps
+// after it, through scripts/windows/wer-dumps.ps1. On a home VM the runner
+// cannot write HKLM, so the golden image arms it and the script reads that
+// back (#1903); scripts/tests/test_wer_dumps.py runs the script, and these
+// facts pin where the jobs call it.
 
 namespace SlateWindows.Tests.Censuses;
 
@@ -47,36 +55,112 @@ public sealed class TestHostCrashDumpCensus
     /// DOTNET_ variables, where <c>Environment.FailFast</c> under the same
     /// variables writes a full dump (measured locally). main's run 43059953344
     /// lost its test process that way with no dump. Windows Error Reporting
-    /// still sees such a crash, so the job arms its LocalDumps for each test
-    /// process before the Test step, writing full dumps (type 2) into the same
-    /// uploaded folder.</summary>
-    [Fact]
-    public void TheAppJobArmsWindowsErrorReportingToDumpATestProcessIntoItsUploadedResults()
+    /// still sees such a crash, so each job that runs the suite arms its
+    /// LocalDumps for the test processes before its test step, full dumps
+    /// into the folder it uploads, or reads back what the golden image armed
+    /// (#1903). The model shards had no arm before CB-43. The step is its name
+    /// and the script's call, nothing else: no <c>if:</c>,
+    /// <c>continue-on-error:</c> or <c>env:</c> can skip or soften it.</summary>
+    [Theory]
+    [InlineData("windows", "slate-app-results", "Test")]
+    [InlineData("windows-model-shard", "slate-model-results", "Test (the Connections model)")]
+    public void TheJobArmsWindowsErrorReportingToDumpATestProcessIntoItsUploadedResults(string job, string results, string test)
     {
         string workflow = File.ReadAllText(Path.Combine(SourceText.RepoRoot(), ".github", "workflows", "windows.yml"));
-        string job = DeviceStateCensus.Job(workflow, "windows");
-        string arm = DeviceStateCensus.Step(workflow, "windows", ArmStep);
 
-        Assert.Contains(@"HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\", arm, StringComparison.Ordinal);
-        // xunit v3 runs the suite as its own executable; VSTest's host and the
-        // dotnet driver are the step's other .NET processes.
-        foreach (string executable in new[] { "SlateWindows.Tests.exe", "testhost.exe", "dotnet.exe" })
-        {
-            Assert.Contains($"'{executable}'", arm, StringComparison.Ordinal);
-        }
-
-        Assert.Contains($"$results = '{Results}'", arm, StringComparison.Ordinal);
-        Assert.Contains("-Name DumpFolder -PropertyType ExpandString -Value $results", arm, StringComparison.Ordinal);
-        Assert.Contains("-Name DumpType -PropertyType DWord -Value 2", arm, StringComparison.Ordinal);
-        // A runner that refuses the keys still runs the tests, and says so.
-        Assert.Contains("::warning::", arm, StringComparison.Ordinal);
-
-        int armed = job.IndexOf($"- name: {ArmStep}\n", StringComparison.Ordinal);
-        int test = job.IndexOf("- name: Test\n", StringComparison.Ordinal);
-        Assert.True(armed >= 0 && test > armed, "WER's dumps are armed before the Test step starts its processes.");
+        Assert.Equal(
+            [$"name: {ArmStep}", $"run: pwsh -NoProfile -File {WerDumps} -Action Arm -Results '${{{{ runner.temp }}}}\\{results}'"],
+            OwnLines(workflow, job, ArmStep));
+        string[] steps = StepNames(workflow, job);
+        int armed = Array.IndexOf(steps, ArmStep);
+        Assert.True(armed >= 0 && Array.IndexOf(steps, test) > armed, $"WER's dumps are armed in {job} before {test} starts its processes.");
     }
 
+    /// <summary>The collect step keeps the dumps written in the test window,
+    /// which is a time, not a set of processes: an MSBuild node or a compiler
+    /// server a build left would live on into it as an armed
+    /// <c>dotnet.exe</c>, and its dump would be published. So the step
+    /// directly before the arm ends them, through the script: a server that
+    /// does not end makes <c>dotnet build-server shutdown</c> exit 1
+    /// (measured), which a bare step would turn into a red job before its
+    /// tests ran. The script warns instead and leaves a marker beside the
+    /// results, and then the arm writes no key and the collect moves no
+    /// dump (the merge judge's M1). The step is its name and the script's
+    /// call, nothing else.</summary>
+    [Theory]
+    [InlineData("windows", "slate-app-results")]
+    [InlineData("windows-model-shard", "slate-model-results")]
+    public void TheJobEndsTheBuildServersBeforeTheTestWindowOpens(string job, string results)
+    {
+        string workflow = File.ReadAllText(Path.Combine(SourceText.RepoRoot(), ".github", "workflows", "windows.yml"));
+
+        Assert.Equal(
+            [$"name: {EndBuildServersStep}", $"run: pwsh -NoProfile -File {WerDumps} -Action EndBuildServers -Results '${{{{ runner.temp }}}}\\{results}'"],
+            OwnLines(workflow, job, EndBuildServersStep));
+        string[] steps = StepNames(workflow, job);
+        Assert.Equal(Array.IndexOf(steps, ArmStep) - 1, Array.IndexOf(steps, EndBuildServersStep));
+    }
+
+    /// <summary>On a home VM WER writes into the folder the golden image
+    /// armed, which no upload takes, so after the test step each job moves
+    /// the dumps written in its test window into the folder it uploads (a
+    /// dump written before, by a Build process, stays on the VM: the plan
+    /// lead's ruling of 2026-11-29). It runs whatever the test step did, and
+    /// directly before the upload that carries the folder: in the shard,
+    /// before the report upload, whose dumps are kept out, so the failed
+    /// attempt's evidence carries them.</summary>
+    [Theory]
+    [InlineData("windows", "slate-app-results", "Test", "Upload app test results and hang evidence")]
+    [InlineData("windows-model-shard", "slate-model-results", "Test (the Connections model)", "Upload model timings and coverage")]
+    public void TheJobCollectsTheDumpsTheImageArmedIntoItsUploadedResults(string job, string results, string test, string upload)
+    {
+        string workflow = File.ReadAllText(Path.Combine(SourceText.RepoRoot(), ".github", "workflows", "windows.yml"));
+
+        Assert.Equal(
+            [$"name: {CollectStep}", "if: ${{ always() }}", $"run: pwsh -NoProfile -File {WerDumps} -Action Collect -Results '${{{{ runner.temp }}}}\\{results}'"],
+            OwnLines(workflow, job, CollectStep));
+        string[] steps = StepNames(workflow, job);
+        int collected = Array.IndexOf(steps, CollectStep);
+        Assert.True(collected > Array.IndexOf(steps, test), $"{job} collects WER's dumps after {test}.");
+        Assert.Equal(collected + 1, Array.IndexOf(steps, upload));
+        if (job == "windows-model-shard")
+        {
+            Assert.True(collected < Array.IndexOf(steps, "Upload a failed attempt's model evidence"), "the shard collects before its evidence upload.");
+        }
+    }
+
+    /// <summary>The script's own facts run on Windows in every app job, as
+    /// the user the script runs as there; a skip is a failure. The step is
+    /// held line for line: an early <c>exit</c>, another <c>if:</c>, a
+    /// <c>continue-on-error:</c> or a lost exit check would let the facts
+    /// skip or fail green.</summary>
+    [Fact]
+    public void TheAppJobRunsTheWerDumpScriptsFactsOnWindows()
+    {
+        string workflow = File.ReadAllText(Path.Combine(SourceText.RepoRoot(), ".github", "workflows", "windows.yml"));
+
+        Assert.Equal(
+            [
+                "name: Test the device-state scripts",
+                "if: ${{ !cancelled() }}",
+                "env:",
+                "SLATE_REQUIRE_DEVICE_STATE_SCRIPT_TESTS: '1'",
+                "run: |",
+                "python -I -m unittest discover -v -s scripts/tests -p test_guard_device_state.py",
+                "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }",
+                "python -I -m unittest discover -v -s scripts/tests -p test_launch_for_field_pass.py",
+                "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }",
+                "python -I -m unittest discover -v -s scripts/tests -p test_foreground_sampler.py",
+                "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }",
+                "python -I -m unittest discover -v -s scripts/tests -p test_wer_dumps.py",
+            ],
+            OwnLines(workflow, "windows", "Test the device-state scripts"));
+    }
+
+    private const string WerDumps = "scripts/windows/wer-dumps.ps1";
     private const string ArmStep = "Arm Windows Error Reporting dumps for the test processes (#1826)";
+    private const string CollectStep = "Collect the Windows Error Reporting dumps the image armed (#1903)";
+    private const string EndBuildServersStep = "End the build servers before the test window (#1903)";
 
     /// <summary>The repository is public, so anyone can fetch the job's
     /// artifact, and a full dump holds everything the test process read. It
@@ -87,8 +171,13 @@ public sealed class TestHostCrashDumpCensus
     /// or stop publishing the dumps first. Both jobs that set the dump
     /// variables are held to it: the app job, and each model shard, whose
     /// stall rule fails fast and whose failed attempt uploads the dump
-    /// (#1624). A grant or a secret at the workflow's top level reaches
-    /// every job, so the text before <c>jobs:</c> is held to it too.</summary>
+    /// (#1624). Both publish Windows Error Reporting's dumps of the same
+    /// processes too (#1903). A grant or a secret at the workflow's top
+    /// level reaches every job, so the text before <c>jobs:</c> is held to
+    /// it too. And the checkout keeps no token on disk: by default it writes
+    /// the job's token into <c>.git/config</c>, which any process of the job
+    /// can read into the memory a dump publishes; nothing in either job uses
+    /// the remote after the checkout.</summary>
     [Theory]
     [InlineData("windows")]
     [InlineData("windows-model-shard")]
@@ -98,6 +187,10 @@ public sealed class TestHostCrashDumpCensus
         // The guard is about a job that dumps: one that stopped setting the
         // variable has left this theory's data without saying so.
         Assert.Contains("DOTNET_DbgEnableMiniDump: '1'", Live(DeviceStateCensus.Job(workflow, job)), StringComparison.Ordinal);
+        // Every checkout the job runs, whatever its name or quoting, keeps no
+        // token, and no local action could run another out of this guard's sight.
+        Assert.Contains(Steps(workflow, job), step => step.Any(line => Uses(line).StartsWith("actions/checkout@", StringComparison.Ordinal)));
+        Assert.Empty(CredentialRisks(workflow, job));
         string[] found = SecretsReaching(workflow, job);
         Assert.True(
             found.Length == 0,
@@ -130,6 +223,148 @@ public sealed class TestHostCrashDumpCensus
             + "  third:\n    runs-on: z\n    env:\n      DOTNET_DbgEnableMiniDump: '1'\n";
         Assert.Equal(["loud", "third"], DumpingJobs(workflow));
     }
+
+    /// <summary>A job that arms Windows Error Reporting publishes full dumps
+    /// of its processes, so it is one of the two the secret guard holds: a
+    /// third fails here until it is listed there.</summary>
+    [Fact]
+    public void TheJobsThatArmWindowsErrorReportingAreTheTwoTheSecretGuardHolds()
+    {
+        string workflow = File.ReadAllText(Path.Combine(SourceText.RepoRoot(), ".github", "workflows", "windows.yml"));
+        Assert.Equal(["windows", "windows-model-shard"], ArmingJobs(workflow));
+    }
+
+    /// <summary>The teeth of the fact above: a job that calls the script, or
+    /// writes the keys itself, is an arming job, and one whose comment only
+    /// names either is not.</summary>
+    [Fact]
+    public void AJobThatStartsArmingIsSeenAndACommentThatNamesTheScriptIsNot()
+    {
+        string workflow =
+            "name: x\njobs:\n"
+            + "  quiet:\n    runs-on: x\n    steps:\n      # scripts/windows/wer-dumps.ps1 and Windows Error Reporting\\LocalDumps are not used here\n      - run: echo\n"
+            + "  calls:\n    runs-on: y\n    steps:\n      - run: pwsh -NoProfile -File scripts/windows/wer-dumps.ps1 -Action Arm -Results x\n"
+            + "  writes:\n    runs-on: z\n    steps:\n      - run: New-Item 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\Windows Error Reporting\\LocalDumps\\a.exe'\n"
+            + "  shouting:\n    runs-on: z\n    steps:\n      - run: pwsh -File SCRIPTS/WINDOWS/WER-DUMPS.PS1 -Action Arm -Results x\n";
+        Assert.Equal(["calls", "writes", "shouting"], ArmingJobs(workflow));
+    }
+
+    /// <summary>The checkout guard's teeth: a checkout that keeps its token,
+    /// however its <c>uses:</c> is quoted or whatever its name, and a local
+    /// action, are seen; a checkout that keeps none, quoted or not, is not.</summary>
+    [Theory]
+    [InlineData("      - uses: 'actions/checkout@abc'\n", 1)]
+    [InlineData("      - name: Second\n        uses: \"actions/checkout@abc\"  # v7\n        with:\n          persist-credentials: true\n", 1)]
+    [InlineData("      - uses: actions/checkout@abc\n        with:\n          persist-credentials: 'false'\n", 0)]
+    [InlineData("      - uses: \"actions/checkout@abc\"\n        with:\n          persist-credentials: false  # no token\n", 0)]
+    [InlineData("      - uses: './.github/actions/build'\n", 1)]
+    [InlineData("      - name: Local\n        uses: ./.github/actions/build\n", 1)]
+    [InlineData("      - uses: actions/checkout@abc\n        env:\n          persist-credentials: false\n", 1)]
+    [InlineData("      - uses: actions/checkout@abc\n        with:\n          fetch-depth: 0\n        env:\n          persist-credentials: false\n", 1)]
+    public void TheCheckoutGuardSeesEachSpellingOfACheckoutThatKeepsItsToken(string step, int risks)
+    {
+        string workflow = "name: x\njobs:\n  windows:\n    runs-on: x\n    steps:\n" + step + "  other:\n    runs-on: y\n";
+        Assert.Equal(risks, CredentialRisks(workflow, "windows").Length);
+    }
+
+    /// <summary>The steps of a job that could put a token on disk or run
+    /// steps this guard cannot see: a checkout without
+    /// <c>persist-credentials: false</c>, and a local action.</summary>
+    private static string[] CredentialRisks(string workflow, string job)
+    {
+        List<string> risks = [];
+        foreach (string raw in DeviceStateCensus.Job(workflow, job).Split("\n      - ").Skip(1))
+        {
+            string[] lines = raw.Split('\n');
+            // The step's own keys: its first line (after the dash) and the
+            // lines at its key indentation, not anything nested under them.
+            string uses = lines
+                .Select((line, i) => i == 0 ? line.Trim() : line.StartsWith(StepKey, StringComparison.Ordinal) && line.Length > StepKey.Length && line[StepKey.Length] != ' ' ? line.Trim() : string.Empty)
+                .Select(Uses)
+                .FirstOrDefault(value => value.Length > 0) ?? string.Empty;
+            if (uses.StartsWith("./", StringComparison.Ordinal))
+            {
+                risks.Add(lines[0].Trim());
+                continue;
+            }
+
+            if (!uses.StartsWith("actions/checkout@", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            // The input must be under the step's own with: mapping; an env:
+            // variable of the same name is not an input.
+            bool keepsNoToken = false;
+            int with = Array.FindIndex(lines, line => line.TrimEnd() == StepKey + "with:");
+            for (int i = with < 0 ? lines.Length : with + 1; i < lines.Length; i++)
+            {
+                string line = lines[i];
+                if (line.Trim().Length == 0 || line.TrimStart().StartsWith('#'))
+                {
+                    continue;
+                }
+
+                if (!line.StartsWith(StepKey + "  ", StringComparison.Ordinal))
+                {
+                    break;
+                }
+
+                keepsNoToken |= System.Text.RegularExpressions.Regex.IsMatch(line.Trim(), "^persist-credentials:\\s*['\"]?false['\"]?\\s*(#.*)?$");
+            }
+
+            if (!keepsNoToken)
+            {
+                risks.Add(lines[0].Trim());
+            }
+        }
+
+        return [.. risks];
+    }
+
+    /// <summary>A step's own keys' indentation in these workflows (the
+    /// dash at six spaces).</summary>
+    private const string StepKey = "        ";
+
+    /// <summary>A step line's <c>uses:</c> value, unquoted and without a
+    /// trailing comment, or the empty string.</summary>
+    private static string Uses(string line)
+    {
+        System.Text.RegularExpressions.Match match = System.Text.RegularExpressions.Regex.Match(line, "^uses:\\s*['\"]?([^'\"\\s#]+)");
+        return match.Success ? match.Groups[1].Value : string.Empty;
+    }
+
+    /// <summary>The jobs whose own lines call the script or name the keys,
+    /// in the workflow's order.</summary>
+    private static string[] ArmingJobs(string workflow) =>
+        JobsWhoseLinesName(workflow, WerDumps, @"Windows Error Reporting\LocalDumps");
+
+    /// <summary>A step's own lines, trimmed, its comments and blank lines
+    /// aside: the comment lines after a step introduce the next one.</summary>
+    private static string[] OwnLines(string workflow, string job, string name)
+    {
+        string[] steps = DeviceStateCensus.Job(workflow, job).Split("\n      - ");
+        string step = Assert.Single(steps, candidate => candidate.StartsWith($"name: {name}\n", StringComparison.Ordinal));
+        return [.. step.Split('\n').Select(line => line.Trim()).Where(line => line.Length > 0 && !line.StartsWith('#'))];
+    }
+
+    /// <summary>Each step of a job as its own lines (trimmed, comments and
+    /// blank lines aside), in order; a step's first line is its
+    /// <c>name:</c> or, for a step without one, its first key.</summary>
+    private static string[][] Steps(string workflow, string job) =>
+    [
+        .. DeviceStateCensus.Job(workflow, job).Split("\n      - ").Skip(1)
+            .Select(step => step.Split('\n').Select(line => line.Trim()).Where(line => line.Length > 0 && !line.StartsWith('#')).ToArray()),
+    ];
+
+    /// <summary>A job's step names, in order.</summary>
+    private static string[] StepNames(string workflow, string job) =>
+    [
+        .. DeviceStateCensus.Job(workflow, job).Split("\n      - ").Skip(1)
+            .Select(step => step.Split('\n')[0])
+            .Where(first => first.StartsWith("name: ", StringComparison.Ordinal))
+            .Select(first => first["name: ".Length..].TrimEnd()),
+    ];
 
     /// <summary>The secret guard's teeth: each kind of reference it looks for
     /// is found in a job that has one and at the workflow's top level, and a
@@ -166,7 +401,11 @@ public sealed class TestHostCrashDumpCensus
 
     /// <summary>The jobs whose own lines set the runtime's dump variable,
     /// in the workflow's order.</summary>
-    private static string[] DumpingJobs(string workflow)
+    private static string[] DumpingJobs(string workflow) => JobsWhoseLinesName(workflow, "DOTNET_DbgEnableMiniDump");
+
+    /// <summary>The jobs whose own lines, comments aside, name any of the
+    /// given texts, in the workflow's order.</summary>
+    private static string[] JobsWhoseLinesName(string workflow, params string[] texts)
     {
         string[] lines = Lines(workflow);
         int jobs = Array.IndexOf(lines, "jobs:");
@@ -177,7 +416,7 @@ public sealed class TestHostCrashDumpCensus
                 .Select(line => System.Text.RegularExpressions.Regex.Match(line, "^  ([A-Za-z0-9_-]+):\\s*$"))
                 .Where(match => match.Success)
                 .Select(match => match.Groups[1].Value)
-                .Where(job => Live(DeviceStateCensus.Job(workflow, job)).Contains("DOTNET_DbgEnableMiniDump", StringComparison.Ordinal)),
+                .Where(job => texts.Any(text => Live(DeviceStateCensus.Job(workflow, job)).Contains(text, StringComparison.OrdinalIgnoreCase))),
         ];
     }
 
