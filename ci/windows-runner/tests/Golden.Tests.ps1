@@ -470,7 +470,7 @@ Describe 'golden scripts' {
         }
         # Every file under .github that names the folder: the dumps it holds are published only by the two jobs the
         # secret guard holds, through scripts/windows/wer-dumps.ps1, which reads the folder from the keys.
-        function Get-FilesNaming([hashtable]$Files, [string]$Name) { @($Files.Keys | Where-Object { $Files[$_].Contains($Name) } | Sort-Object) }
+        function Get-FilesNaming([hashtable]$Files, [string]$Name) { @($Files.Keys | Where-Object { $Files[$_].IndexOf($Name, [StringComparison]::OrdinalIgnoreCase) -ge 0 } | Sort-Object) }
         $guest = Get-Content -Raw (Join-Path $goldenDir 'provision-guest.ps1')
         $build = Get-Content -Raw (Join-Path $goldenDir 'build-golden.ps1')
         $script = Get-Content -Raw (Join-Path $repoRoot 'scripts' 'windows' 'wer-dumps.ps1')
@@ -493,7 +493,7 @@ Describe 'golden scripts' {
         foreach ($path in $listed) { $github[$path] = Get-Content -Raw -LiteralPath (Join-Path $repoRoot $path) }
         Get-FilesNaming $github 'slate-dumps' | Should -BeNullOrEmpty
         # The teeth: a file that names the folder, by any path, is seen.
-        Get-FilesNaming @{ 'quiet.yml' = "jobs:`n  a:`n    steps: []"; 'loud.yml' = "          path: 'C:\slate-dumps\**\*'" } 'slate-dumps' | Should -Be @('loud.yml')
+        Get-FilesNaming @{ 'quiet.yml' = "jobs:`n  a:`n    steps: []"; 'loud.yml' = "          path: 'C:\slate-dumps\**\*'"; 'upper.yml' = "          path: 'C:\SLATE-DUMPS'" } 'slate-dumps' | Should -Be @('loud.yml', 'upper.yml')
     }
     It 'only the app job and the model shards of windows.yml arm or collect WER dumps, in every workflow and action that runs on a home VM' {
         # The two jobs TestHostCrashDumpCensus holds to the secret guard. A third job that calls the script or names
@@ -509,7 +509,8 @@ Describe 'golden scripts' {
                 # A composite action runs inside whatever job uses it: the whole file is one unit.
                 if ($File -notlike '*action.yml' -and $line -match '^  ([A-Za-z0-9_-]+):\s*$') { $job = $Matches[1]; continue }
                 if ($line -match '^\s*#') { continue }
-                if ($line.Contains('wer-dumps.ps1') -or $line.Contains('Windows Error Reporting\LocalDumps')) { $found += "${File}:$job" }
+                # Windows paths ignore case, so the match does too.
+                if ($line.IndexOf('wer-dumps.ps1', [StringComparison]::OrdinalIgnoreCase) -ge 0 -or $line.IndexOf('Windows Error Reporting\LocalDumps', [StringComparison]::OrdinalIgnoreCase) -ge 0) { $found += "${File}:$job" }
             }
             @($found | Select-Object -Unique)
         }
@@ -522,8 +523,9 @@ Describe 'golden scripts' {
         $planted = @(
             Get-ArmingJobs 'nightly.yml' "jobs:`n  stress:`n    steps:`n      - run: pwsh -NoProfile -File scripts/windows/wer-dumps.ps1 -Action Collect -Results x`n  quiet:`n    steps:`n      # wer-dumps.ps1 and Windows Error Reporting\LocalDumps are not used here`n      - run: echo"
             Get-ArmingJobs 'action.yml' "runs:`n  using: composite`n  steps:`n    - run: New-Item 'HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\a.exe'"
+            Get-ArmingJobs 'upper.yml' "jobs:`n  shouting:`n    steps:`n      - run: pwsh -File SCRIPTS\WINDOWS\WER-DUMPS.PS1 -Action Arm -Results x"
         )
-        $planted | Should -Be @('nightly.yml:stress', 'action.yml:(action)')
+        $planted | Should -Be @('nightly.yml:stress', 'action.yml:(action)', 'upper.yml:shouting')
     }
     It 'the job script and the build read the LocalDumps key the image writes, the key WER reads' {
         # #1903: a script that writes or reads another key arms nothing WER reads, and every log line still looks
@@ -589,7 +591,8 @@ Describe 'golden scripts' {
                     $pipeline = $null
                     if ($statement -is [System.Management.Automation.Language.PipelineAst]) { $pipeline = $statement }
                     elseif ($statement -is [System.Management.Automation.Language.AssignmentStatementAst] -and $statement.Right -is [System.Management.Automation.Language.PipelineAst]) { $pipeline = $statement.Right }
-                    if ($pipeline) {
+                    # A pipeline run in the background (`&`) does not hold the script until it fails.
+                    if ($pipeline -and -not $pipeline.Background) {
                         foreach ($element in $pipeline.PipelineElements) {
                             if ($element -is [System.Management.Automation.Language.CommandAst] -and
                                 -not @($element.CommandElements | Where-Object { $_ -is [System.Management.Automation.Language.CommandParameterAst] -and $_.ParameterName -in 'ErrorAction', 'EA' })) {

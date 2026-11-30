@@ -236,8 +236,9 @@ public sealed class TestHostCrashDumpCensus
             "name: x\njobs:\n"
             + "  quiet:\n    runs-on: x\n    steps:\n      # scripts/windows/wer-dumps.ps1 and Windows Error Reporting\\LocalDumps are not used here\n      - run: echo\n"
             + "  calls:\n    runs-on: y\n    steps:\n      - run: pwsh -NoProfile -File scripts/windows/wer-dumps.ps1 -Action Arm -Results x\n"
-            + "  writes:\n    runs-on: z\n    steps:\n      - run: New-Item 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\Windows Error Reporting\\LocalDumps\\a.exe'\n";
-        Assert.Equal(["calls", "writes"], ArmingJobs(workflow));
+            + "  writes:\n    runs-on: z\n    steps:\n      - run: New-Item 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\Windows Error Reporting\\LocalDumps\\a.exe'\n"
+            + "  shouting:\n    runs-on: z\n    steps:\n      - run: pwsh -File SCRIPTS/WINDOWS/WER-DUMPS.PS1 -Action Arm -Results x\n";
+        Assert.Equal(["calls", "writes", "shouting"], ArmingJobs(workflow));
     }
 
     /// <summary>The checkout guard's teeth: a checkout that keeps its token,
@@ -250,6 +251,8 @@ public sealed class TestHostCrashDumpCensus
     [InlineData("      - uses: \"actions/checkout@abc\"\n        with:\n          persist-credentials: false  # no token\n", 0)]
     [InlineData("      - uses: './.github/actions/build'\n", 1)]
     [InlineData("      - name: Local\n        uses: ./.github/actions/build\n", 1)]
+    [InlineData("      - uses: actions/checkout@abc\n        env:\n          persist-credentials: false\n", 1)]
+    [InlineData("      - uses: actions/checkout@abc\n        with:\n          fetch-depth: 0\n        env:\n          persist-credentials: false\n", 1)]
     public void TheCheckoutGuardSeesEachSpellingOfACheckoutThatKeepsItsToken(string step, int risks)
     {
         string workflow = "name: x\njobs:\n  windows:\n    runs-on: x\n    steps:\n" + step + "  other:\n    runs-on: y\n";
@@ -259,15 +262,61 @@ public sealed class TestHostCrashDumpCensus
     /// <summary>The steps of a job that could put a token on disk or run
     /// steps this guard cannot see: a checkout without
     /// <c>persist-credentials: false</c>, and a local action.</summary>
-    private static string[] CredentialRisks(string workflow, string job) =>
-    [
-        .. Steps(workflow, job)
-            .Where(step =>
-                (step.Any(line => Uses(line).StartsWith("actions/checkout@", StringComparison.Ordinal))
-                    && !step.Any(line => System.Text.RegularExpressions.Regex.IsMatch(line, "^persist-credentials:\\s*['\"]?false['\"]?\\s*(#.*)?$")))
-                || step.Any(line => Uses(line).StartsWith("./", StringComparison.Ordinal)))
-            .Select(step => step[0]),
-    ];
+    private static string[] CredentialRisks(string workflow, string job)
+    {
+        List<string> risks = [];
+        foreach (string raw in DeviceStateCensus.Job(workflow, job).Split("\n      - ").Skip(1))
+        {
+            string[] lines = raw.Split('\n');
+            // The step's own keys: its first line (after the dash) and the
+            // lines at its key indentation, not anything nested under them.
+            string uses = lines
+                .Select((line, i) => i == 0 ? line.Trim() : line.StartsWith(StepKey, StringComparison.Ordinal) && line.Length > StepKey.Length && line[StepKey.Length] != ' ' ? line.Trim() : string.Empty)
+                .Select(Uses)
+                .FirstOrDefault(value => value.Length > 0) ?? string.Empty;
+            if (uses.StartsWith("./", StringComparison.Ordinal))
+            {
+                risks.Add(lines[0].Trim());
+                continue;
+            }
+
+            if (!uses.StartsWith("actions/checkout@", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            // The input must be under the step's own with: mapping; an env:
+            // variable of the same name is not an input.
+            bool keepsNoToken = false;
+            int with = Array.FindIndex(lines, line => line.TrimEnd() == StepKey + "with:");
+            for (int i = with < 0 ? lines.Length : with + 1; i < lines.Length; i++)
+            {
+                string line = lines[i];
+                if (line.Trim().Length == 0 || line.TrimStart().StartsWith('#'))
+                {
+                    continue;
+                }
+
+                if (!line.StartsWith(StepKey + "  ", StringComparison.Ordinal))
+                {
+                    break;
+                }
+
+                keepsNoToken |= System.Text.RegularExpressions.Regex.IsMatch(line.Trim(), "^persist-credentials:\\s*['\"]?false['\"]?\\s*(#.*)?$");
+            }
+
+            if (!keepsNoToken)
+            {
+                risks.Add(lines[0].Trim());
+            }
+        }
+
+        return [.. risks];
+    }
+
+    /// <summary>A step's own keys' indentation in these workflows (the
+    /// dash at six spaces).</summary>
+    private const string StepKey = "        ";
 
     /// <summary>A step line's <c>uses:</c> value, unquoted and without a
     /// trailing comment, or the empty string.</summary>
@@ -359,7 +408,7 @@ public sealed class TestHostCrashDumpCensus
                 .Select(line => System.Text.RegularExpressions.Regex.Match(line, "^  ([A-Za-z0-9_-]+):\\s*$"))
                 .Where(match => match.Success)
                 .Select(match => match.Groups[1].Value)
-                .Where(job => texts.Any(text => Live(DeviceStateCensus.Job(workflow, job)).Contains(text, StringComparison.Ordinal))),
+                .Where(job => texts.Any(text => Live(DeviceStateCensus.Job(workflow, job)).Contains(text, StringComparison.OrdinalIgnoreCase))),
         ];
     }
 
