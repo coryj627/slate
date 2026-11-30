@@ -215,13 +215,12 @@ fn a_quick_open_rank_after_a_scans_commit_sees_its_result_while_it_holds_the_wri
 }
 
 /// Runs `query`'s rank on another thread while this thread holds the
-/// session's connection, cancels its token at `cancel_after` if given, and
-/// answers what came within `deadline`; the connection is released on every
-/// way out before the rank's thread is joined.
+/// session's connection, and answers what came within `deadline`; the
+/// connection is released on every way out before the rank's thread is
+/// joined.
 fn rank_while_the_writer_is_held(
     session: &VaultSession,
     query: &str,
-    cancel_after: Option<Duration>,
     deadline: Duration,
 ) -> Option<Result<crate::switcher::SwitcherRankPage, VaultError>> {
     let cancel = CancelToken::new();
@@ -232,12 +231,7 @@ fn rank_while_the_writer_is_held(
         scope.spawn(move || {
             let _ = answer_tx.send(session.switcher_rank_top_indexed(query, &[], 50, &token));
         });
-        let started = Instant::now();
-        if let Some(after) = cancel_after {
-            std::thread::sleep(after);
-            cancel.cancel();
-        }
-        let answered = answer_rx.recv_timeout(deadline.saturating_sub(started.elapsed()));
+        let answered = answer_rx.recv_timeout(deadline);
         drop(held);
         // A rank still waiting on the connection is cancelled, so its thread
         // ends and the scope can join it.
@@ -256,7 +250,7 @@ fn a_rank_after_a_save_sees_the_save_while_the_writer_is_held() {
     session.save_text("saved.md", "# Saved\n", None).unwrap();
     session.take_read_log_for_tests();
 
-    let answered = rank_while_the_writer_is_held(&session, "saved", None, ANSWER_DEADLINE)
+    let answered = rank_while_the_writer_is_held(&session, "saved", ANSWER_DEADLINE)
         .expect("the rank answered while the session's connection was held")
         .expect("the rank");
     assert_eq!(answered.total, 1);
@@ -795,22 +789,106 @@ fn a_rank_waiting_for_the_seat_is_cancelled_within_its_bound() {
     );
 }
 
+/// Runs a rank on another thread while this thread holds the session's
+/// connection; once the rank has logged `reached` (or after `wait_for`),
+/// cancels its token and answers what came within 200 ms of the cancel,
+/// what the log held, and how long the rank took to log `reached`.
+fn rank_cancelled_once_it_logs(
+    session: &VaultSession,
+    reached: ReadEvent,
+    wait_for: Duration,
+    hold: impl FnOnce(&rusqlite::Connection),
+    release: impl FnOnce(&rusqlite::Connection),
+) -> (
+    Result<Result<crate::switcher::SwitcherRankPage, VaultError>, mpsc::RecvTimeoutError>,
+    Vec<ReadEvent>,
+    Duration,
+) {
+    let cancel = CancelToken::new();
+    let (answer_tx, answer_rx) = mpsc::channel();
+    std::thread::scope(|scope| {
+        let held = session.conn.lock().unwrap();
+        hold(&held);
+        let token = cancel.clone();
+        let started = Instant::now();
+        scope.spawn(move || {
+            let _ = answer_tx.send(session.switcher_rank_top_indexed("", &[], 50, &token));
+        });
+        let mut log = Vec::new();
+        while !log.contains(&reached) && started.elapsed() < wait_for {
+            log.extend(session.take_read_log_for_tests());
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let took = started.elapsed();
+        cancel.cancel();
+        let answered = answer_rx.recv_timeout(Duration::from_millis(200));
+        release(&held);
+        drop(held);
+        (answered, log, took)
+    })
+}
+
 /// CB-45b fact 9, its second part: a rank that waits for the session's
-/// connection returns `Cancelled` within 200 ms of its token.
+/// connection returns `Cancelled` within 200 ms of its token. The token is
+/// cancelled only once the rank has logged that it runs on the session's
+/// connection, which it logs before it waits for it, so a rank that starts
+/// late still meets the wait (Codex round 1).
 #[test]
 fn a_rank_waiting_for_the_writer_is_cancelled_within_its_bound() {
     let (_tmp, session) = scanned_vault(5);
     session.disable_read_connection_for_tests();
+    session.take_read_log_for_tests();
 
-    let cancelled_at = Duration::from_millis(100);
-    let answered = rank_while_the_writer_is_held(
-        &session,
-        "",
-        Some(cancelled_at),
-        cancelled_at + Duration::from_millis(200),
+    let waiting = ReadEvent::ServedByMain(Fallback::NoReadConnection);
+    let (answered, log, _) =
+        rank_cancelled_once_it_logs(&session, waiting, ANSWER_DEADLINE, |_| {}, |_| {});
+    assert_eq!(
+        log,
+        [waiting],
+        "the rank reached its wait for the session's connection"
     );
     assert!(
-        matches!(answered, Some(Err(VaultError::Cancelled))),
+        matches!(answered, Ok(Err(VaultError::Cancelled))),
+        "{:?}",
+        answered.map(|answer| answer.map(|page| page.total))
+    );
+}
+
+/// CB-45b (Codex round 1): the first open on a cache that is not in WAL,
+/// while the session's connection holds it locked, gives up within the read
+/// connection's 250 ms busy timeout, not rusqlite's five-second default:
+/// the open sets its timeout before any pragma that reads the schema. The
+/// rank then waits for the session's connection, cancellable.
+#[test]
+fn a_first_open_on_a_locked_cache_gives_up_within_the_read_connections_busy_timeout() {
+    let (_tmp, session) = scanned_vault(5);
+    let mode: String = session
+        .conn
+        .lock()
+        .unwrap()
+        .pragma_update_and_check(None, "journal_mode", "DELETE", |row| row.get(0))
+        .unwrap();
+    assert!(
+        mode.eq_ignore_ascii_case("delete"),
+        "the cache left WAL: {mode}"
+    );
+    session.take_read_log_for_tests();
+
+    let fell_back = ReadEvent::ServedByMain(Fallback::OpenFailed);
+    let (answered, log, took) = rank_cancelled_once_it_logs(
+        &session,
+        fell_back,
+        Duration::from_secs(10),
+        |held| held.execute_batch("BEGIN EXCLUSIVE").unwrap(),
+        |held| held.execute_batch("ROLLBACK").unwrap(),
+    );
+    assert_eq!(log, [ReadEvent::OpenFailed, fell_back]);
+    assert!(
+        took < ANSWER_DEADLINE,
+        "the open gave up and the rank fell back after {took:?}"
+    );
+    assert!(
+        matches!(answered, Ok(Err(VaultError::Cancelled))),
         "{:?}",
         answered.map(|answer| answer.map(|page| page.total))
     );

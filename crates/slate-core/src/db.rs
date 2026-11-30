@@ -362,6 +362,10 @@ pub(crate) enum ReaderOpen {
 /// connection.
 pub(crate) fn open_reader(path: &Path, cache_size_pages: u32) -> rusqlite::Result<ReaderOpen> {
     let conn = open_connection(path, Access::ReadOnly)?;
+    // First: `cache_size` reads the schema, which a writer holding a cache
+    // not in WAL locked would otherwise keep waiting for under rusqlite's
+    // five-second default (Codex round 1).
+    conn.busy_timeout(READER_BUSY_TIMEOUT)?;
     register_connection_functions(&conn)?;
     conn.pragma_update(None, "temp_store", "MEMORY")?;
     conn.pragma_update(
@@ -369,7 +373,6 @@ pub(crate) fn open_reader(path: &Path, cache_size_pages: u32) -> rusqlite::Resul
         "cache_size",
         i64::from(cache_size_pages.min(READER_CACHE_PAGES)),
     )?;
-    conn.busy_timeout(READER_BUSY_TIMEOUT)?;
     if !conn.is_readonly(rusqlite::MAIN_DB)? {
         return Ok(ReaderOpen::NotReadOnly);
     }
