@@ -122,15 +122,31 @@ public sealed class TestHostCrashDumpCensus
     }
 
     /// <summary>The script's own facts run on Windows in every app job, as
-    /// the user the script runs as there; a skip is a failure.</summary>
+    /// the user the script runs as there; a skip is a failure. The step is
+    /// held line for line: an early <c>exit</c>, another <c>if:</c>, a
+    /// <c>continue-on-error:</c> or a lost exit check would let the facts
+    /// skip or fail green.</summary>
     [Fact]
     public void TheAppJobRunsTheWerDumpScriptsFactsOnWindows()
     {
         string workflow = File.ReadAllText(Path.Combine(SourceText.RepoRoot(), ".github", "workflows", "windows.yml"));
-        string[] own = OwnLines(workflow, "windows", "Test the device-state scripts");
 
-        Assert.Contains("SLATE_REQUIRE_DEVICE_STATE_SCRIPT_TESTS: '1'", own);
-        Assert.Contains("python -I -m unittest discover -v -s scripts/tests -p test_wer_dumps.py", own);
+        Assert.Equal(
+            [
+                "name: Test the device-state scripts",
+                "if: ${{ !cancelled() }}",
+                "env:",
+                "SLATE_REQUIRE_DEVICE_STATE_SCRIPT_TESTS: '1'",
+                "run: |",
+                "python -I -m unittest discover -v -s scripts/tests -p test_guard_device_state.py",
+                "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }",
+                "python -I -m unittest discover -v -s scripts/tests -p test_launch_for_field_pass.py",
+                "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }",
+                "python -I -m unittest discover -v -s scripts/tests -p test_foreground_sampler.py",
+                "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }",
+                "python -I -m unittest discover -v -s scripts/tests -p test_wer_dumps.py",
+            ],
+            OwnLines(workflow, "windows", "Test the device-state scripts"));
     }
 
     private const string WerDumps = "scripts/windows/wer-dumps.ps1";
@@ -163,7 +179,12 @@ public sealed class TestHostCrashDumpCensus
         // The guard is about a job that dumps: one that stopped setting the
         // variable has left this theory's data without saying so.
         Assert.Contains("DOTNET_DbgEnableMiniDump: '1'", Live(DeviceStateCensus.Job(workflow, job)), StringComparison.Ordinal);
-        Assert.Contains("persist-credentials: false", OwnLines(workflow, job, "Checkout"));
+        // Every checkout the job runs, whatever its name, and no local action
+        // that could run another out of this guard's sight.
+        string[][] checkouts = [.. Steps(workflow, job).Where(step => step.Any(line => line.StartsWith("uses: actions/checkout@", StringComparison.Ordinal)))];
+        Assert.NotEmpty(checkouts);
+        Assert.All(checkouts, step => Assert.Contains("persist-credentials: false", step));
+        Assert.DoesNotContain(Steps(workflow, job).SelectMany(step => step), line => line.StartsWith("uses: ./", StringComparison.Ordinal));
         string[] found = SecretsReaching(workflow, job);
         Assert.True(
             found.Length == 0,
@@ -234,6 +255,15 @@ public sealed class TestHostCrashDumpCensus
         string step = Assert.Single(steps, candidate => candidate.StartsWith($"name: {name}\n", StringComparison.Ordinal));
         return [.. step.Split('\n').Select(line => line.Trim()).Where(line => line.Length > 0 && !line.StartsWith('#'))];
     }
+
+    /// <summary>Each step of a job as its own lines (trimmed, comments and
+    /// blank lines aside), in order; a step's first line is its
+    /// <c>name:</c> or, for a step without one, its first key.</summary>
+    private static string[][] Steps(string workflow, string job) =>
+    [
+        .. DeviceStateCensus.Job(workflow, job).Split("\n      - ").Skip(1)
+            .Select(step => step.Split('\n').Select(line => line.Trim()).Where(line => line.Length > 0 && !line.StartsWith('#')).ToArray()),
+    ];
 
     /// <summary>A job's step names, in order.</summary>
     private static string[] StepNames(string workflow, string job) =>

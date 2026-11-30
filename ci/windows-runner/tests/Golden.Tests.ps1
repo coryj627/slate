@@ -540,6 +540,42 @@ Describe 'golden scripts' {
         $wer | Should -BeGreaterThan $access
         $sdk | Should -BeGreaterThan $dotnet
     }
+    It 'the build runs the dump and SDK checks on every path that seals, with nothing able to skip them' {
+        # Text can be commented out or made unreachable; the parsed script cannot. Each gather and check is a
+        # statement of the verify's own try block (or of the hive block), the function has no return or exit, and
+        # both the build and -VerifyOnly call it as a statement of their own, before they seal.
+        $errors = $null
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $goldenDir 'build-golden.ps1'), [ref]$null, [ref]$errors)
+        @($errors).Count | Should -Be 0
+        $verify = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Invoke-GoldenVerify' }, $true))
+        $verify.Count | Should -Be 1
+        @($verify[0].FindAll({ param($n) $n -is [System.Management.Automation.Language.ReturnStatementAst] -or $n -is [System.Management.Automation.Language.ExitStatementAst] }, $true)) | Should -BeNullOrEmpty
+        function Get-StatementCommands($Block) {
+            @($Block.Statements | Where-Object { $_ -is [System.Management.Automation.Language.PipelineAst] -or $_ -is [System.Management.Automation.Language.AssignmentStatementAst] } |
+                    ForEach-Object { $_.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] }, $false) } |
+                    Where-Object { $_ } | ForEach-Object { $_.GetCommandName() })
+        }
+        # The verify's try block: its own statements, not inside an if, a loop or another block.
+        $try = @($verify[0].Body.EndBlock.Statements | Where-Object { $_ -is [System.Management.Automation.Language.TryStatementAst] })
+        $try.Count | Should -Be 1
+        @($try[0].Body.Statements | Where-Object { $_ -is [System.Management.Automation.Language.ThrowStatementAst] }) | Should -BeNullOrEmpty -Because 'an unconditional throw would skip what follows it'
+        $direct = Get-StatementCommands $try[0].Body
+        foreach ($call in 'Use-GoldenHive', 'Get-GoldenFolderAccess', 'Get-GoldenDotnetState', 'Assert-GoldenWerDumps', 'Assert-GoldenDotnetSdk') { $direct | Should -Contain $call -Because "$call runs whenever the verify runs" }
+        # The SOFTWARE hive block's own statements gather the keys and runner's SID.
+        $hiveBlocks = @($try[0].Body.FindAll({ param($n) $n -is [System.Management.Automation.Language.ScriptBlockExpressionAst] }, $true) | Where-Object { $_.Extent.Text -match 'DigitalProductId' })
+        $hiveBlocks.Count | Should -Be 1
+        $gathers = Get-StatementCommands $hiveBlocks[0].ScriptBlock.EndBlock
+        foreach ($call in 'Get-GoldenWerKeys', 'Get-GoldenRunnerSid') { $gathers | Should -Contain $call -Because "$call runs whenever the hive block does" }
+        # The build path calls the verify at the script's top level; -VerifyOnly calls it in its own block. Both seal after.
+        $top = Get-StatementCommands $ast.EndBlock
+        $top | Should -Contain 'Invoke-GoldenVerify'
+        $only = @($ast.EndBlock.Statements | Where-Object { $_ -is [System.Management.Automation.Language.IfStatementAst] -and $_.Clauses[0].Item1.Extent.Text -eq '$VerifyOnly' })
+        $only.Count | Should -Be 1
+        $onlyCalls = Get-StatementCommands $only[0].Clauses[0].Item2
+        $onlyCalls | Should -Contain 'Invoke-GoldenVerify'
+        [array]::IndexOf($onlyCalls, 'Invoke-GoldenVerify') | Should -BeLessThan ([array]::IndexOf($onlyCalls, 'Set-ItemProperty'))
+        [array]::IndexOf($top, 'Invoke-GoldenVerify') | Should -BeLessThan ([array]::LastIndexOf($top, 'Set-ItemProperty'))
+    }
     It 'scripts/windows/wer-dumps.ps1 parses, and these tests run when it changes' {
         # The app job and the model shards call it; a script that does not parse fails both at its first step (#1903).
         Test-ScriptParses (Join-Path $repoRoot 'scripts' 'windows' 'wer-dumps.ps1') | Should -BeTrue
@@ -597,8 +633,10 @@ Describe 'Assert-GoldenWerDumps' {
         $script:exes = 'SlateWindows.Tests.exe', 'testhost.exe', 'dotnet.exe'
         function New-GoodState {
             $keys = @{}
-            foreach ($exe in $exes) { $keys[$exe] = @{ DumpFolder = 'C:\slate-dumps'; DumpType = 2; DumpCount = 4 } }
-            @{ DontShowUI = 1; Dumps = $keys }
+            # Each value with its registry kind: WER reads DumpType, DumpCount and DontShowUI as DWORDs and DumpFolder as
+            # an expandable string.
+            foreach ($exe in $exes) { $keys[$exe] = @{ DumpFolder = 'C:\slate-dumps'; DumpFolderKind = 'ExpandString'; DumpType = 2; DumpTypeKind = 'DWord'; DumpCount = 4; DumpCountKind = 'DWord' } }
+            @{ DontShowUI = 1; DontShowUIKind = 'DWord'; Dumps = $keys }
         }
         function New-Ace([string]$Sid, [long]$Rights, [bool]$Allow = $true, [bool]$ObjectInherit = $true, [bool]$InheritOnly = $false) {
             @{ Sid = $Sid; Allow = $Allow; Rights = $Rights; ContainerInherit = $true; ObjectInherit = $ObjectInherit; InheritOnly = $InheritOnly }
@@ -624,6 +662,10 @@ Describe 'Assert-GoldenWerDumps' {
         @{ Case = 'an inherited ACL'; Change = { param($s, $a) $a.Protected = $false }; Message = '*inherit*' }
         @{ Case = 'a file in the folder'; Change = { param($s, $a) $a.Children = @('old.dmp') }; Message = '*old.dmp*' }
         @{ Case = 'no folder'; Change = { param($s, $a) $a.Exists = $false }; Message = '*does not exist*' }
+        @{ Case = 'a DumpType written as a string'; Change = { param($s, $a) $s.Dumps['testhost.exe'].DumpType = '2'; $s.Dumps['testhost.exe'].DumpTypeKind = 'String' }; Message = '*DumpType*String*' }
+        @{ Case = 'a DumpCount written as a QWORD'; Change = { param($s, $a) $s.Dumps['dotnet.exe'].DumpCountKind = 'QWord' }; Message = '*DumpCount*QWord*' }
+        @{ Case = 'DontShowUI written as a string'; Change = { param($s, $a) $s.DontShowUI = '1'; $s.DontShowUIKind = 'String' }; Message = '*DontShowUI*String*' }
+        @{ Case = 'a DumpFolder written as a plain string'; Change = { param($s, $a) $s.Dumps['SlateWindows.Tests.exe'].DumpFolderKind = 'String' }; Message = '*DumpFolder*String*' }
     ) {
         $state = New-GoodState
         $access = New-GoodAccess
@@ -701,6 +743,9 @@ Describe 'the sealed-disk gather' -Skip:(-not $IsWindows) {
                 Set-ItemProperty -Path "$soft\Microsoft\Windows NT\CurrentVersion\ProfileList\$sid" -Name ProfileImagePath -Value 'C:\Users\runner2' } }
         @{ Case = 'a mini dump key'; Message = '*DumpType*'; Change = {
                 Set-ItemProperty -Path "$soft\Microsoft\Windows\Windows Error Reporting\LocalDumps\testhost.exe" -Name DumpType -Value 1 } }
+        @{ Case = 'a DumpType written as a string'; Message = '*DumpType*String*'; Change = {
+                Remove-ItemProperty -Path "$soft\Microsoft\Windows\Windows Error Reporting\LocalDumps\testhost.exe" -Name DumpType
+                New-ItemProperty -Path "$soft\Microsoft\Windows\Windows Error Reporting\LocalDumps\testhost.exe" -Name DumpType -PropertyType String -Value '2' | Out-Null } }
         @{ Case = 'a WER window'; Message = '*DontShowUI*'; Change = {
                 Set-ItemProperty -Path "$soft\Microsoft\Windows\Windows Error Reporting" -Name DontShowUI -Value 0 } }
         @{ Case = 'runner reading only'; Message = '*Modify*'; Change = {

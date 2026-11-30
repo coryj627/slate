@@ -146,10 +146,12 @@ class WerDumpsTests(unittest.TestCase):
         shutil.rmtree(self.t, ignore_errors=True)
 
     # The registry, as the image or the job would leave it.
-    def write_key(self, exe: str, folder: Path, dump_type: int = 2, dump_count: int = 4) -> None:
+    def write_key(self, exe: str, folder: Path, dump_type: int = 2, dump_count: int = 4, folder_kind: int = None, type_kind: int = None) -> None:
+        folder_kind = winreg.REG_EXPAND_SZ if folder_kind is None else folder_kind
+        type_kind = winreg.REG_DWORD if type_kind is None else type_kind
         with winreg.CreateKey(winreg.HKEY_CURRENT_USER, rf"{self.dumps_key}\{exe}") as key:
-            winreg.SetValueEx(key, "DumpFolder", 0, winreg.REG_EXPAND_SZ, str(folder))
-            winreg.SetValueEx(key, "DumpType", 0, winreg.REG_DWORD, dump_type)
+            winreg.SetValueEx(key, "DumpFolder", 0, folder_kind, str(folder))
+            winreg.SetValueEx(key, "DumpType", 0, type_kind, dump_type if type_kind == winreg.REG_DWORD else str(dump_type))
             winreg.SetValueEx(key, "DumpCount", 0, winreg.REG_DWORD, dump_count)
 
     def write_key_root_empty(self) -> None:
@@ -267,6 +269,23 @@ class WerDumpsTests(unittest.TestCase):
         self.assertFalse([line for line in lines if line.startswith("WER dumps armed")], lines)
         self.assertEqual(list(image.iterdir()), [])
 
+    def test_arm_warns_for_an_image_key_whose_values_have_the_wrong_kinds(self) -> None:
+        # WER reads DumpType as a DWORD and DumpFolder as an expandable string; a string "2" or a plain-string folder
+        # is not a key WER honours, whatever its text says.
+        image = self.folder("slate-dumps")
+        self.write_key("SlateWindows.Tests.exe", image, type_kind=winreg.REG_SZ)
+        self.write_key("testhost.exe", image, folder_kind=winreg.REG_SZ)
+        self.write_key("dotnet.exe", image)
+        self.refuse_writes()
+        lines = self.run_script("Arm")
+        armed = [line for line in lines if line.startswith("WER dumps armed")]
+        self.assertEqual(len(armed), 1, lines)
+        self.assertTrue(armed[0].startswith(f"WER dumps armed by the image for dotnet.exe into {image} "), armed)
+        warned = self.warnings(lines)
+        self.assertEqual(len(warned), 2, lines)
+        self.assertTrue(warned[0].startswith("::warning::WER dumps are not armed for SlateWindows.Tests.exe: "), warned)
+        self.assertTrue(warned[1].startswith("::warning::WER dumps are not armed for testhost.exe: "), warned)
+
     def test_arm_warns_for_a_full_dump_into_a_missing_folder(self) -> None:
         for exe in EXECUTABLES:
             self.write_key(exe, self.t / "no-such-folder")
@@ -340,6 +359,15 @@ class WerDumpsTests(unittest.TestCase):
         lines = self.run_script("Collect")
         self.assertEqual(self.warnings(lines), [], lines)
         self.assertIn("no WER LocalDumps key names a folder: nothing to collect", lines)
+
+    def test_collect_says_only_informational_lines_for_a_bad_folder_when_the_arm_did_not_run(self) -> None:
+        # Without the arm's stamp only a dump left behind is warned of: a key naming a missing folder or a file is
+        # reported, not warned.
+        self.write_key("SlateWindows.Tests.exe", self.t / "no-such-folder")
+        self.write_key("testhost.exe", self.dump(self.t, "a-file", 1))
+        lines = self.run_script("Collect")
+        self.assertEqual(self.warnings(lines), [], lines)
+        self.assertIn(f"WER LocalDumps names {self.t / 'no-such-folder'}, which is not a folder: no dump can be collected from it", lines)
 
     def test_collect_encodes_a_warning_as_github_decodes_it(self) -> None:
         # A percent sign or a line break in a workflow command's data is %25, %0D or %0A.

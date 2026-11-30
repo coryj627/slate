@@ -1563,26 +1563,45 @@ function Expand-UnattendTemplate {
 
 function Get-GoldenWerKeys {
     # The WER LocalDumps keys of a SOFTWARE hive (the sealed disk's, loaded
-    # under a temporary name) for each executable, and DontShowUI. A missing
-    # key or value is $null.
+    # under a temporary name) for each executable, and DontShowUI, each value
+    # with its registry kind (<Name>Kind): WER reads the numbers as DWORDs and
+    # the folder as an expandable string. A missing key is $null, a missing
+    # value $null with a $null kind.
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$SoftwareRoot, [Parameter(Mandatory)][string[]]$Executables)
     $wer = Join-Path $SoftwareRoot 'Microsoft\Windows\Windows Error Reporting'
-    $settings = Get-ItemProperty -LiteralPath $wer -ErrorAction SilentlyContinue
+    $settings = Get-GoldenRegistryValues -Path $wer -Names 'DontShowUI'
     $dontShowUi = $null
-    if ($settings -and $settings.PSObject.Properties['DontShowUI']) { $dontShowUi = $settings.DontShowUI }
+    $dontShowUiKind = $null
+    if ($settings) { $dontShowUi = $settings['DontShowUI']; $dontShowUiKind = $settings['DontShowUIKind'] }
     $dumps = @{}
     foreach ($exe in $Executables) {
-        $values = Get-ItemProperty -LiteralPath (Join-Path $wer "LocalDumps\$exe") -ErrorAction SilentlyContinue
-        if (-not $values) { $dumps[$exe] = $null; continue }
-        $entry = @{}
-        foreach ($name in 'DumpFolder', 'DumpType', 'DumpCount') {
-            $entry[$name] = $null
-            if ($values.PSObject.Properties[$name]) { $entry[$name] = $values.$name }
-        }
-        $dumps[$exe] = $entry
+        $dumps[$exe] = Get-GoldenRegistryValues -Path (Join-Path $wer "LocalDumps\$exe") -Names 'DumpFolder', 'DumpType', 'DumpCount'
     }
-    return @{ DontShowUI = $dontShowUi; Dumps = $dumps }
+    return @{ DontShowUI = $dontShowUi; DontShowUIKind = $dontShowUiKind; Dumps = $dumps }
+}
+
+function Get-GoldenRegistryValues([string]$Path, [string[]]$Names) {
+    # A key's named values and their kinds, as <Name> and <Name>Kind, or $null
+    # for a missing key. The key is closed before this returns: an open handle
+    # would keep a loaded hive from unloading.
+    $key = Get-Item -LiteralPath $Path -ErrorAction SilentlyContinue
+    if (-not $key) { return $null }
+    try {
+        $present = @($key.GetValueNames())
+        $values = @{}
+        foreach ($name in $Names) {
+            $values[$name] = $null
+            $values["${name}Kind"] = $null
+            if ($present -contains $name) {
+                $values[$name] = $key.GetValue($name)
+                $values["${name}Kind"] = [string]$key.GetValueKind($name)
+            }
+        }
+        return $values
+    } finally {
+        $key.Dispose()
+    }
 }
 
 function Get-GoldenRunnerSid {
@@ -1654,12 +1673,16 @@ function Assert-GoldenWerDumps {
         [Parameter(Mandatory)][hashtable]$Access
     )
     if ($State['DontShowUI'] -ne 1) { throw "Windows Error Reporting\DontShowUI is $($State['DontShowUI']), not 1: a WER window would take the shell gate's keystrokes on a job VM's desktop" }
+    if ($State['DontShowUIKind'] -ne 'DWord') { throw "Windows Error Reporting\DontShowUI is a $($State['DontShowUIKind']), not a DWORD, which WER does not read" }
     foreach ($exe in $Executables) {
         $key = $State['Dumps'][$exe]
         if ($null -eq $key) { throw "Windows Error Reporting\LocalDumps\$exe is missing: a test process that fails fast leaves no dump (#1903)" }
         if ([string]$key['DumpFolder'] -ne $Folder) { throw "LocalDumps\$exe has DumpFolder '$($key['DumpFolder'])', not $Folder" }
+        if ($key['DumpFolderKind'] -ne 'ExpandString') { throw "LocalDumps\$exe has DumpFolder as a $($key['DumpFolderKind']), not the expandable string WER reads" }
         if ($key['DumpType'] -ne 2) { throw "LocalDumps\$exe has DumpType '$($key['DumpType'])', not 2 (a full dump)" }
+        if ($key['DumpTypeKind'] -ne 'DWord') { throw "LocalDumps\$exe has DumpType as a $($key['DumpTypeKind']), not the DWORD WER reads" }
         if ($key['DumpCount'] -ne 4) { throw "LocalDumps\$exe has DumpCount '$($key['DumpCount'])', not 4" }
+        if ($key['DumpCountKind'] -ne 'DWord') { throw "LocalDumps\$exe has DumpCount as a $($key['DumpCountKind']), not the DWORD WER reads" }
     }
     if (-not $Access['Exists']) { throw "$Folder does not exist in the image: WER has nowhere to write a dump" }
     if (-not $Access['Protected']) { throw "$Folder inherits its parent's rules: provisioning's icacls /inheritance:r did not hold" }

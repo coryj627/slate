@@ -52,6 +52,20 @@ function Get-KeyValue($Values, [string]$Name) {
     return $null
 }
 
+# A registry value's kind (DWord, ExpandString, ...), or $null where the key or
+# the value is missing: WER reads DumpType as a DWORD and DumpFolder as an
+# expandable string, whatever a value of another kind says.
+function Get-KeyValueKind([string]$Key, [string]$Name) {
+    $item = Get-Item -LiteralPath $Key -ErrorAction SilentlyContinue
+    if (-not $item) { return $null }
+    try {
+        if (@($item.GetValueNames()) -notcontains $Name) { return $null }
+        return [string]$item.GetValueKind($Name)
+    } finally {
+        $item.Dispose()
+    }
+}
+
 try {
     $folder = [IO.Path]::GetFullPath($Results).TrimEnd('\')
     # Beside the results folder, so no upload of it carries the stamp.
@@ -78,7 +92,8 @@ try {
                 $armed = Get-ItemProperty -LiteralPath $key -ErrorAction SilentlyContinue
                 $imageFolder = [string](Get-KeyValue $armed 'DumpFolder')
                 $writable = $false
-                if ($imageFolder -and (Get-KeyValue $armed 'DumpType') -eq 2 -and (Test-Path -LiteralPath $imageFolder -PathType Container)) {
+                $kinds = (Get-KeyValueKind $key 'DumpType') -eq 'DWord' -and (Get-KeyValueKind $key 'DumpFolder') -eq 'ExpandString'
+                if ($imageFolder -and $kinds -and (Get-KeyValue $armed 'DumpType') -eq 2 -and (Test-Path -LiteralPath $imageFolder -PathType Container)) {
                     # The crashing process writes its own dump, so the check
                     # is a write and a delete as this runner.
                     $check = Join-Path $imageFolder ".slate-write-check-$PID"
@@ -103,9 +118,11 @@ try {
             $since = [DateTime]::Parse((Get-Content -LiteralPath $stamp -Raw), [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind)
         } else {
             # A run that ended before the arm step: a dump left behind is warned
-            # of below; no dump is nothing to report.
+            # of below; anything else is reported, not warned.
             Write-Host "the arm step did not run (no $stamp): no dump is known to be from the test window"
         }
+        # A fault worth a warning once the arm ran; before it, only a line.
+        function Write-Note([string]$Text) { if ($null -eq $since) { Write-Host $Text } else { Write-JobWarning $Text } }
         # WER read these keys at the crash, so this reads the same ones: the
         # job's own (Namespace) or the image's (a home VM).
         $named = @(@(foreach ($exe in $Executables) {
@@ -113,7 +130,7 @@ try {
                     $dumpFolder = [string](Get-KeyValue $armed 'DumpFolder')
                     if ($dumpFolder) {
                         try { [IO.Path]::GetFullPath($dumpFolder).TrimEnd('\') }
-                        catch { Write-JobWarning "WER LocalDumps\$exe names a folder that is not a path ($dumpFolder): $($_.Exception.Message)" }
+                        catch { Write-Note "WER LocalDumps\$exe names a folder that is not a path ($dumpFolder): $($_.Exception.Message)" }
                     }
                 }) | Sort-Object -Unique)
         if ($named.Count -eq 0) { Write-Host 'no WER LocalDumps key names a folder: nothing to collect' }
@@ -124,7 +141,7 @@ try {
                     continue
                 }
                 if (-not (Test-Path -LiteralPath $dumpFolder -PathType Container)) {
-                    Write-JobWarning "WER LocalDumps names $dumpFolder, which is not a folder: no dump can be collected from it"
+                    Write-Note "WER LocalDumps names $dumpFolder, which is not a folder: no dump can be collected from it"
                     continue
                 }
                 # The filter's 8.3 matching also takes a .dmpx; the extension test does not.
@@ -151,7 +168,7 @@ try {
                     }
                 }
             } catch {
-                Write-JobWarning "WER dumps: cannot collect from ${dumpFolder}: $($_.Exception.Message)"
+                Write-Note "WER dumps: cannot collect from ${dumpFolder}: $($_.Exception.Message)"
             }
         }
     }
