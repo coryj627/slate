@@ -1366,6 +1366,15 @@ public sealed class W2EditorInteractionTests
                     tab.EditorInteractions.RefreshArtifactCacheForTests();
                     Assert.True(tab.EditorInteractions.PreviewEmbedAt(0));
                     break;
+                case EditorInteractionWorkerKind.SourceCheck:
+                    // Plan 47 CB-38c: Open source's check, a single attempt,
+                    // started by a press on the resolved card.
+                    tab.EditorInteractions!.RefreshMathRangesForTests();
+                    tab.EditorInteractions.RefreshArtifactCacheForTests();
+                    Assert.True(tab.EditorInteractions.PreviewEmbedAt(0));
+                    WaitForUi(() => tab.EditorInteractions.CanOpenPopoverSource);
+                    tab.EditorInteractions.OpenPopoverSourceCommand.Execute(null);
+                    break;
             }
 
             Assert.True(started.Wait(TimeSpan.FromSeconds(5)));
