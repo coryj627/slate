@@ -481,12 +481,38 @@ Describe 'golden scripts' {
         $folder = [regex]::Match($guest, "(?m)^\s*\`$dumps = '([^']+)'").Groups[1].Value
         $folder | Should -Be 'C:\slate-dumps'
         [regex]::Match($build, "(?m)^\s*\`$werFolder = '([^']+)'").Groups[1].Value | Should -Be $folder
+        # The workflow and action files whose change runs these tests (windows-runner-tests.yml's path list): every job
+        # that can run on a home VM is in one of them, and a file outside the list would turn this red only on a later,
+        # unrelated pull request.
+        $lane = Get-Content -Raw (Join-Path $repoRoot '.github' 'workflows' 'windows-runner-tests.yml')
+        $listed = @([regex]::Matches($lane, "(?m)^      - '(\.github/[^'*]+)'[ \t]*\r?$") | ForEach-Object { $_.Groups[1].Value })
+        foreach ($onHome in '.github/workflows/windows.yml', '.github/workflows/nightly.yml', '.github/workflows/windows-ci-pilot.yml', '.github/actions/windows-native-build/action.yml') {
+            $listed | Should -Contain $onHome -Because "$onHome holds jobs that can run on a home VM"
+        }
         $github = @{}
-        foreach ($file in Get-ChildItem -LiteralPath (Join-Path $repoRoot '.github') -Recurse -File) { $github[$file.FullName] = Get-Content -Raw -LiteralPath $file.FullName }
-        $github.Count | Should -BeGreaterThan 10
+        foreach ($path in $listed) { $github[$path] = Get-Content -Raw -LiteralPath (Join-Path $repoRoot $path) }
         Get-FilesNaming $github 'slate-dumps' | Should -BeNullOrEmpty
         # The teeth: a file that names the folder, by any path, is seen.
         Get-FilesNaming @{ 'quiet.yml' = "jobs:`n  a:`n    steps: []"; 'loud.yml' = "          path: 'C:\slate-dumps\**\*'" } 'slate-dumps' | Should -Be @('loud.yml')
+    }
+    It 'the job script and the build read the LocalDumps key the image writes, the key WER reads' {
+        # #1903: a script that writes or reads another key arms nothing WER reads, and every log line still looks
+        # right. The image's key, from provisioning's loop, is the reference.
+        $guest = Get-Content -Raw (Join-Path $goldenDir 'provision-guest.ps1')
+        $imageKey = [regex]::Match($guest, '(?m)^\s*\$key = "(HKLM:\\[^"]+)\\\$exe"').Groups[1].Value
+        $imageKey | Should -BeExactly 'HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps'
+        # The script's parameter default, read from its AST: the workflow never passes -KeyRoot.
+        $errors = $null
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $repoRoot 'scripts' 'windows' 'wer-dumps.ps1'), [ref]$null, [ref]$errors)
+        @($errors).Count | Should -Be 0
+        $keyRoot = @($ast.ParamBlock.Parameters | Where-Object { $_.Name.VariablePath.UserPath -eq 'KeyRoot' })
+        $keyRoot.Count | Should -Be 1
+        $keyRoot[0].DefaultValue.Value | Should -BeExactly $imageKey
+        # The build reads the same key in the image's SOFTWARE hive, loaded under another root.
+        $module = Get-Content -Raw (Join-Path $PSScriptRoot '..' 'SlateCiHost.psm1')
+        $module | Should -Match ([regex]::Escape("`$wer = Join-Path `$SoftwareRoot 'Microsoft\Windows\Windows Error Reporting'"))
+        $module | Should -Match ([regex]::Escape("(Join-Path `$wer `"LocalDumps\`$exe`")"))
+        'HKLM:\SOFTWARE\' + 'Microsoft\Windows\Windows Error Reporting' + '\LocalDumps' | Should -BeExactly $imageKey
     }
     It 'the build gathers and checks the dumps and the SDK in the sealed disk, in one verify' {
         $build = Get-Content -Raw (Join-Path $goldenDir 'build-golden.ps1')
@@ -544,6 +570,8 @@ Describe 'golden scripts' {
         $block | Should -Match '(?m)^\s+return\s*$'
         foreach ($skipped in 'Mount-DiskImage', 'Read-Host', 'New-VM', 'Start-VM', 'Expand-WindowsImage', 'Rename-Item') { $block | Should -Not -Match $skipped }
         foreach ($first in 'Mount-DiskImage -ImagePath', 'Read-Host -Prompt', "if (Get-VM -Name `$vmName -ErrorAction SilentlyContinue) { throw") { $start | Should -BeLessThan $build.IndexOf($first) -Because $first }
+        # The function is defined before the block calls it: a script runs top to bottom.
+        $build.IndexOf('function Invoke-GoldenVerify') | Should -BeLessThan $start
     }
     It 'the full build verifies with the same function, before it removes the build VM and seals the disk' {
         $build = Get-Content -Raw (Join-Path $goldenDir 'build-golden.ps1')
@@ -608,7 +636,8 @@ Describe 'Assert-GoldenDotnetSdk' {
     It 'passes exactly the pinned SDK' {
         { Assert-GoldenDotnetSdk -Sdks @('10.0.402') -Pin '10.0.402' } | Should -Not -Throw
     }
-    # A newer SDK beside the pin wins under rollForward: patch, and every job's Record step fails.
+    # The image holds what versions.json pins and nothing more: an SDK beside the pin is an install no pin names, inside
+    # its cooldown if it is newer (rollForward: patch still picks the pin beside it).
     It 'refuses <Case>' -ForEach @(
         @{ Case = 'a newer SDK beside the pin'; Sdks = @('10.0.402', '10.0.404') }
         @{ Case = 'another SDK'; Sdks = @('10.0.404') }

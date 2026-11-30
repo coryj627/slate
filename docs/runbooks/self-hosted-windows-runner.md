@@ -1256,9 +1256,10 @@ and the step after it fails the job unless `dotnet --version` from the root
 is that version. `versions.json`'s `dotnetVersion` is the same version (the
 Pester suite holds the two equal), phase 1 installs it with
 `dotnet-install.ps1 -Version`, and the build refuses a disk whose
-`C:\dotnet\sdk` holds anything else: a newer SDK beside the pin would win
-under `rollForward: patch` and fail every job's check. So a home job
-downloads no SDK. A pin move changes both files in one pull request and
+`C:\dotnet\sdk` holds anything else: the image holds what `versions.json`
+pins and nothing more, and an SDK beside the pin is an install no pin names,
+inside its cooldown if it is newer (`rollForward: patch` would still pick the
+pin beside it). So a home job downloads no SDK. A pin move changes both files in one pull request and
 needs a rebuild; until then each home job downloads the new pin once. Until
 CB-44 lands, `setup-dotnet` still downloads the newest LTS runtime into
 `C:\dotnet` in every job (#1614's runtime half, CD33); the build prints the
@@ -1283,10 +1284,14 @@ and prints `WER dumps armed by the image for <exe> into C:\slate-dumps`,
 or a warning naming what is missing. After the test step it moves each dump
 written during the test window into the results the job uploads
 (`moved <name> (<bytes> bytes) from C:\slate-dumps`, or
-`no WER dump in C:\slate-dumps`). A dump written before the window, by a
-Build process, stays on the job VM and goes with it, as does every dump of
-a job that does not collect (the shell gate, the Rust lane, the nightly
-jobs): nobody should look for those in an artifact.
+`no WER dump in C:\slate-dumps`). The window is a time, from the arm step
+on, not a set of processes, so the step before the arm ends the build
+servers (`dotnet build-server shutdown`: the MSBuild nodes and compiler
+servers a build leaves, each a `dotnet.exe` the image arms) and no Build
+process lives on into it. A dump written before the window stays on the job
+VM and goes with it, as does every dump of a job that does not collect (the
+shell gate, the Rust lane, the nightly jobs): nobody should look for those
+in an artifact.
 
 The image's downloads follow the dependency cooldown, with three
 exceptions the owner accepted on 2026-11-16 (plan 47, CD32):
@@ -1300,7 +1305,9 @@ patch in the runner image's tool cache (on Namespace and GitHub-hosted
 runners the vendor chooses it; on 2026-11-29 Namespace's was 3.13.17), and
 when the cache holds none, the newest 3.13 patch the `actions/python-versions`
 manifest lists. On a home VM the image's hash-pinned `pythonVersion`
-(3.13.16) satisfies it.
+(3.13.16) satisfies it. Two of the eleven (`mac-ci-pilot.yml`'s, when its
+`runner` input picks the home Mac, `slate-mac-tart`) take whatever 3.13
+patch that host's tool cache holds.
 
 Rebuild too when the guest scripts, the provisioning scripts, or the
 module's KVP functions (`Select-SlateKvpItems`, `Join-KvpChunks`, and their
@@ -1337,6 +1344,7 @@ Each step says what it proves and how to roll it back.
    nothing has changed.
 3. Nothing to move: the build rotates the sealed disk to
    `win11-runner.prev.vhdx` itself (step 5), replacing an older rollback.
+   Proves: nothing; nothing changes here. Roll back: nothing.
 4. Refresh `bin`. A plain re-run keeps the orchestrator and store-token
    tasks as they are, so the loop stays disabled:
 
@@ -1392,8 +1400,17 @@ Each step says what it proves and how to roll it back.
    `no WER dump in C:\slate-dumps`; `setup-dotnet` prints that SDK
    `<version>` is already installed. On the first refresh with the dumps
    armed, and after any change to the keys or the folder, also run #1903's
-   probe here, before step 9: a branch with the probe patch from CB-43's pull
-   request (an agent applies it to that day's `main` on request), dispatched
+   probe here, before step 9. An agent, on request, saves the probe
+   generator from CB-43's pull request as `make-probe.ps1` and builds the
+   probe's `windows.yml` from that day's `main` (it stops when a job or step
+   it needs is gone):
+
+   ```powershell
+   pwsh -NoProfile -File make-probe.ps1 -Repo <a checkout of main> -Ref origin/main -OutDir <a folder>
+   ```
+
+   The agent copies `<a folder>\windows.yml` over `.github/workflows/windows.yml`
+   on a throwaway branch and pushes it; dispatch `windows.yml` on that branch
    the same way. In the app job a native fail-fast of
    `SlateWindows.Tests.exe` leaves `SlateWindows.Tests.exe.<pid>.dmp` in
    `slate-windows-app-results-<run>-<attempt>`; in model shard 0 a native

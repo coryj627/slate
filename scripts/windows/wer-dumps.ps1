@@ -19,7 +19,9 @@
 # from the folders the keys name into -Results, which the job uploads. A dump
 # written before the window stays where it is: on a home VM the image arms
 # from boot, and a Build process's memory is not published (the plan lead's
-# ruling, 2026-11-29).
+# ruling, 2026-11-29). The window is a time, not a set of processes, so the
+# step before the arm ends the build servers (MSBuild nodes, the compiler
+# servers) that would otherwise live on into it.
 #
 # It never fails the job: each problem is a ::warning:: line, and it exits 0.
 # -KeyRoot is for its tests (scripts/tests/test_wer_dumps.py).
@@ -100,7 +102,9 @@ try {
         if (Test-Path -LiteralPath $stamp -PathType Leaf) {
             $since = [DateTime]::Parse((Get-Content -LiteralPath $stamp -Raw), [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind)
         } else {
-            Write-JobWarning "WER dumps: the arm step left no start of the test window ($stamp), so no dump is moved"
+            # A run that ended before the arm step: a dump left behind is warned
+            # of below; no dump is nothing to report.
+            Write-Host "the arm step did not run (no $stamp): no dump is known to be from the test window"
         }
         # WER read these keys at the crash, so this reads the same ones: the
         # job's own (Namespace) or the image's (a home VM).
@@ -131,7 +135,7 @@ try {
                 }
                 foreach ($dump in $dumps) {
                     if ($null -eq $since) {
-                        Write-Host "left $($dump.Name) in ${dumpFolder}: the test window is unknown"
+                        Write-JobWarning "left $($dump.Name) in ${dumpFolder}: the arm step did not run, so the test window is unknown"
                         continue
                     }
                     if ($dump.LastWriteTimeUtc -lt $since) {

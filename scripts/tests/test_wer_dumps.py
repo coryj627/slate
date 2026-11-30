@@ -152,6 +152,14 @@ class WerDumpsTests(unittest.TestCase):
             winreg.SetValueEx(key, "DumpType", 0, winreg.REG_DWORD, dump_type)
             winreg.SetValueEx(key, "DumpCount", 0, winreg.REG_DWORD, dump_count)
 
+    def write_key_root_empty(self) -> None:
+        """No key under the root, as on a runner nothing armed."""
+        for exe in EXECUTABLES:
+            try:
+                winreg.DeleteKey(winreg.HKEY_CURRENT_USER, rf"{self.dumps_key}\{exe}")
+            except FileNotFoundError:
+                pass
+
     def read_key(self, exe: str) -> dict:
         try:
             key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, rf"{self.dumps_key}\{exe}")
@@ -310,15 +318,38 @@ class WerDumpsTests(unittest.TestCase):
         self.assertTrue(early.exists())
         self.assertEqual([p.name for p in self.results.iterdir()], ["SlateWindows.Tests.exe.4242.dmp"])
 
-    def test_collect_moves_nothing_when_the_arm_left_no_start(self) -> None:
+    def test_collect_warns_for_each_dump_it_leaves_when_the_arm_did_not_run(self) -> None:
         image = self.folder("slate-dumps")
         for exe in EXECUTABLES:
             self.write_key(exe, image)
         kept = self.dump(image, "SlateWindows.Tests.exe.4242.dmp", 11)
         lines = self.run_script("Collect")
-        self.assertEqual(len(self.warnings(lines)), 1, lines)
-        self.assertIn("left no start of the test window", self.warnings(lines)[0])
+        warned = self.warnings(lines)
+        self.assertEqual(warned, [f"::warning::left SlateWindows.Tests.exe.4242.dmp in {image}: the arm step did not run, so the test window is unknown"], lines)
         self.assertTrue(kept.exists())
+
+    def test_collect_says_nothing_alarming_when_the_arm_did_not_run_and_nothing_was_dumped(self) -> None:
+        # A run that ended before the arm step (a red Build, a stale ledger, a cancel) has nothing to report.
+        image = self.folder("slate-dumps")
+        for exe in EXECUTABLES:
+            self.write_key(exe, image)
+        lines = self.run_script("Collect")
+        self.assertEqual(self.warnings(lines), [], lines)
+        self.assertIn(f"no WER dump in {image}", lines)
+        self.write_key_root_empty()
+        lines = self.run_script("Collect")
+        self.assertEqual(self.warnings(lines), [], lines)
+        self.assertIn("no WER LocalDumps key names a folder: nothing to collect", lines)
+
+    def test_collect_encodes_a_warning_as_github_decodes_it(self) -> None:
+        # A percent sign or a line break in a workflow command's data is %25, %0D or %0A.
+        not_a_folder = self.dump(self.t, "100%-full", 1)
+        for exe in EXECUTABLES:
+            self.write_key(exe, not_a_folder)
+        self.stamp(time.time() - 60)
+        lines = self.run_script("Collect")
+        encoded = str(not_a_folder).replace("%", "%25")
+        self.assertEqual(lines, [f"::warning::WER LocalDumps names {encoded}, which is not a folder: no dump can be collected from it"])
 
     def test_collect_moves_each_dump_once_when_the_keys_share_a_folder(self) -> None:
         image = self.folder("slate-dumps")

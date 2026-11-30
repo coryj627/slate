@@ -1679,9 +1679,10 @@ function Assert-GoldenWerDumps {
 }
 
 function Assert-GoldenDotnetSdk {
-    # Throws unless the image holds exactly the pinned SDK: a newer one beside
-    # it would win under global.json's rollForward: patch and fail every job's
-    # Record step (#1614).
+    # Throws unless the image holds exactly the pinned SDK (#1614): without it
+    # every home job downloads the pin, and an SDK beside it is an install no
+    # pin names, inside its cooldown if it is newer. (rollForward: patch still
+    # picks the pin beside a newer one.)
     [CmdletBinding()]
     param([Parameter(Mandatory)][AllowEmptyCollection()][string[]]$Sdks, [Parameter(Mandatory)][string]$Pin)
     $held = @($Sdks)

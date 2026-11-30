@@ -76,6 +76,23 @@ public sealed class TestHostCrashDumpCensus
         Assert.True(armed >= 0 && Array.IndexOf(steps, test) > armed, $"WER's dumps are armed in {job} before {test} starts its processes.");
     }
 
+    /// <summary>The collect step keeps the dumps written in the test window,
+    /// which is a time, not a set of processes: an MSBuild node or a compiler
+    /// server a build left would live on into it as an armed
+    /// <c>dotnet.exe</c>, and its dump would be published. So the step
+    /// directly before the arm ends them, and nothing else.</summary>
+    [Theory]
+    [InlineData("windows")]
+    [InlineData("windows-model-shard")]
+    public void TheJobEndsTheBuildServersBeforeTheTestWindowOpens(string job)
+    {
+        string workflow = File.ReadAllText(Path.Combine(SourceText.RepoRoot(), ".github", "workflows", "windows.yml"));
+
+        Assert.Equal([$"name: {EndBuildServersStep}", "run: dotnet build-server shutdown"], OwnLines(workflow, job, EndBuildServersStep));
+        string[] steps = StepNames(workflow, job);
+        Assert.Equal(Array.IndexOf(steps, ArmStep) - 1, Array.IndexOf(steps, EndBuildServersStep));
+    }
+
     /// <summary>On a home VM WER writes into the folder the golden image
     /// armed, which no upload takes, so after the test step each job moves
     /// the dumps written in its test window into the folder it uploads (a
@@ -119,6 +136,7 @@ public sealed class TestHostCrashDumpCensus
     private const string WerDumps = "scripts/windows/wer-dumps.ps1";
     private const string ArmStep = "Arm Windows Error Reporting dumps for the test processes (#1826)";
     private const string CollectStep = "Collect the Windows Error Reporting dumps the image armed (#1903)";
+    private const string EndBuildServersStep = "End the build servers before the test window (#1903)";
 
     /// <summary>The repository is public, so anyone can fetch the job's
     /// artifact, and a full dump holds everything the test process read. It

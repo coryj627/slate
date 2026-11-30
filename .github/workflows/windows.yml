@@ -903,6 +903,14 @@ jobs:
             '-Out', "$results\foreground.log",
             '-StopFile', '${{ runner.temp }}\foreground.stop')
 
+      # #1903: the collect step keeps the dumps written in the test window,
+      # which opens at the arm step below. It is a time, not a set of
+      # processes, so the MSBuild nodes and compiler servers this job's
+      # builds left (dotnet.exe, which a home VM's image arms) end first:
+      # build-process memory is not published.
+      - name: End the build servers before the test window (#1903)
+        run: dotnet build-server shutdown
+
       # #1826: a fail-fast the runtime doesn't raise itself never reaches
       # createdump (below). A process that calls RaiseFailFastException exits
       # 0xC0000602, the code the issue records, with no dump under the DOTNET_
@@ -999,9 +1007,10 @@ jobs:
 
       # #1903: on a home VM WER writes into the folder the golden image armed,
       # which no upload takes. This moves each dump written in the test window
-      # into the uploaded folder; a dump from before it (a Build process's)
-      # stays on the VM, by the plan lead's ruling of 2026-11-29. On Namespace
-      # WER writes into the uploaded folder already and nothing moves.
+      # (from the arm step on, after the build servers ended) into the
+      # uploaded folder; a dump written before it stays on the VM, by the plan
+      # lead's ruling of 2026-11-29. On Namespace WER writes into the uploaded
+      # folder already and nothing moves.
       - name: Collect the Windows Error Reporting dumps the image armed (#1903)
         if: ${{ always() }}
         run: pwsh -NoProfile -File scripts/windows/wer-dumps.ps1 -Action Collect -Results '${{ runner.temp }}\slate-app-results'
@@ -1242,6 +1251,11 @@ jobs:
 
       - name: Build
         run: dotnet build apps/slate-windows/SlateWindows.slnx --configuration Release
+
+      # #1903: as in the app job, the build servers end before the test
+      # window opens.
+      - name: End the build servers before the test window (#1903)
+        run: dotnet build-server shutdown
 
       # #1826, #1903: as in the app job. The stall rule's Environment.FailFast
       # is the runtime's own, which createdump dumps (below); WER adds a full
