@@ -167,7 +167,8 @@ Describe 'windows.yml routing through the router' {
             'cmd /c ver', 'weak_volume_case_only_rename_keeps_the_entry',
             'a_vault_on_a_fat32_or_exfat_volume_opens_with_the_identity_its_file_system_answers',
             'a_case_only_rename_on_a_fat32_or_exfat_vault_leaves_the_index_and_the_volume_agreeing',
-            'a_vault_on_a_volume_without_a_drive_letter_opens_scans_saves_and_renames', '--ignored --test-threads=1', 'detach vdisk') {
+            'a_vault_on_a_volume_without_a_drive_letter_opens_scans_saves_and_renames',
+            'a_quick_open_rank_on_a_fat32_or_exfat_vault_answers_behind_a_held_scan_where_the_cache_reads_wal', '--ignored --test-threads=1', 'detach vdisk') {
             $job.Contains($text) | Should -BeTrue -Because "the job needs $text"
         }
         $job | Should -Not -Match '--skip' -Because 'the case-only fact runs again (#1727)'

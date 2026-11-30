@@ -319,6 +319,541 @@ public sealed class QuickSwitcherViewModelTests
         }
     }
 
+    // ---------------------------------------------------------------------
+    // Plan 47 CB-45b (#1718; the owner's answer to CB-45's Call 9, "Speak new
+    // selection", the lead's rulings on CB-45b's Calls A and E, and doc 40's
+    // R-9 addendum): a re-rank the reader did not start keeps a selected row
+    // that survives it, and names the new selection when the reader's row is
+    // gone. A keystroke's rank is unchanged.
+    // ---------------------------------------------------------------------
+
+    /// <summary>A silent re-rank (a rescan's) whose rows lack the row the
+    /// reader arrowed to selects the first row and names it with the sentence
+    /// an arrow move speaks; no count.</summary>
+    [Fact]
+    public async Task ASilentReRankThatLosesTheSelectedRowSpeaksTheNewSelection()
+    {
+        using var quick = await Ranked.Open(["a.md", "b.md", "c.md"]);
+        quick.Arrow(1);
+        Assert.Equal("b.md", quick.Selected);
+        quick.Rows = ["a.md", "c.md"];
+
+        await quick.Publish(() => quick.Switcher.ReRankForRescanAsync(CancellationToken.None));
+
+        Assert.Equal("a.md", quick.Selected);
+        Assert.Equal(["Selected: a"], quick.Heard);
+    }
+
+    /// <summary>The same with no row left: nothing is selected and nothing
+    /// is said.</summary>
+    [Fact]
+    public async Task ASilentReRankThatLeavesNoRowsSelectsAndSaysNothing()
+    {
+        using var quick = await Ranked.Open(["a.md", "b.md"]);
+        quick.Arrow(1);
+        quick.Rows = [];
+
+        await quick.Publish(() => quick.Switcher.ReRankForRescanAsync(CancellationToken.None));
+
+        Assert.Null(quick.Selected);
+        Assert.Empty(quick.Heard);
+    }
+
+    /// <summary>A Slate-owned write's re-rank whose rows still hold the row
+    /// the reader arrowed to keeps it selected, wherever it now sits, and
+    /// speaks its count alone.</summary>
+    [Fact]
+    public async Task AFileChangeReRankKeepsASurvivingSelection()
+    {
+        using var quick = await Ranked.Open(["a.md", "b.md", "c.md"]);
+        quick.Arrow(2);
+        quick.Rows = ["new.md", "a.md", "b.md", "c.md"];
+
+        await quick.Publish(quick.Write);
+
+        Assert.Equal("c.md", quick.Selected);
+        Assert.Equal(["4 recent files"], quick.Heard);
+    }
+
+    /// <summary>A write's re-rank whose rows lack the reader's row speaks its
+    /// count, then names the new selection.</summary>
+    [Fact]
+    public async Task AFileChangeReRankThatLosesTheSelectedRowNamesTheNewOne()
+    {
+        using var quick = await Ranked.Open(["a.md", "b.md", "c.md"]);
+        quick.Arrow(2);
+        quick.Rows = ["a.md", "b.md"];
+
+        await quick.Publish(quick.Write);
+
+        Assert.Equal("a.md", quick.Selected);
+        Assert.Equal(["2 recent files", "Selected: a"], quick.Heard);
+    }
+
+    /// <summary>A write's event that arrives while the open's rank is still
+    /// pending, so nothing is selected: the count is spoken and no row is
+    /// named.</summary>
+    [Fact]
+    public async Task AFileChangeReRankWithNoSelectionNamesNothing()
+    {
+        using var quick = new Ranked(["a.md", "b.md"]) { Holding = true };
+        quick.Switcher.Open();
+        quick.Switcher.ApplyFileChanges([Ranked.Created("b.md")]);
+
+        await quick.ReleaseAndSettle();
+
+        Assert.Equal("a.md", quick.Selected);
+        Assert.Equal(["2 recent files"], quick.Heard);
+    }
+
+    /// <summary>No arrow move, so the first row is selected by default; a
+    /// silent re-rank whose rows lack it selects the new first row and says
+    /// nothing: a default selection is not the reader's (the owner's
+    /// confirmation on reading CB-45's design).</summary>
+    [Fact]
+    public async Task AReRankThatDropsTheDefaultFirstRowNamesNothing()
+    {
+        using var quick = await Ranked.Open(["a.md", "b.md", "c.md"]);
+        Assert.Equal("a.md", quick.Selected);
+        quick.Rows = ["b.md", "c.md"];
+
+        await quick.Publish(() => quick.Switcher.ReRankForRescanAsync(CancellationToken.None));
+
+        Assert.Equal("b.md", quick.Selected);
+        Assert.Empty(quick.Heard);
+    }
+
+    /// <summary>A silent re-rank that supersedes a write's pending re-rank runs
+    /// as the write's: the reader's row the write captured stays selected
+    /// and its count is spoken once.</summary>
+    [Fact]
+    public async Task ASilentReRankThatSupersedesAPendingWriteReRankKeepsTheReadersSelection()
+    {
+        using var quick = await Ranked.Open(["a.md", "b.md", "c.md"]);
+        quick.Arrow(2);
+        quick.Holding = true;
+        quick.Switcher.ApplyFileChanges([Ranked.Created("new.md")]);
+        Task replaced = quick.Switcher.ReRankForRescanAsync(CancellationToken.None);
+        quick.Rows = ["new.md", "a.md", "b.md", "c.md"];
+
+        await quick.ReleaseAndSettle();
+        await replaced.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal("c.md", quick.Selected);
+        Assert.Equal(["4 recent files"], quick.Heard);
+    }
+
+    /// <summary>A keystroke's rank after an arrow move: the first row is
+    /// selected by default and only the count is spoken, as before.</summary>
+    [Fact]
+    public async Task AKeystrokeRankStillSelectsTheFirstRowAndSpeaksOnlyTheCount()
+    {
+        using var quick = await Ranked.Open(["a.md", "b.md", "c.md"]);
+        quick.Arrow(2);
+        quick.Rows = ["a.md", "b.md"];
+
+        await quick.Publish(() => quick.Switcher.Query = "x");
+
+        Assert.Equal("a.md", quick.Selected);
+        Assert.Equal(["2 files matching \"x\""], quick.Heard);
+    }
+
+    /// <summary>A write's re-rank that supersedes a pending silent re-rank
+    /// captures the live selection before it clears the rows: the reader's
+    /// row stays selected and the count is spoken once.</summary>
+    [Fact]
+    public async Task AFileChangeReRankThatSupersedesAPendingSilentReRankKeepsTheReadersSelection()
+    {
+        using var quick = await Ranked.Open(["a.md", "b.md", "c.md"]);
+        quick.Arrow(2);
+        quick.Holding = true;
+        Task replaced = quick.Switcher.ReRankForRescanAsync(CancellationToken.None);
+        quick.Switcher.ApplyFileChanges([Ranked.Created("new.md")]);
+        quick.Rows = ["new.md", "a.md", "b.md", "c.md"];
+
+        await quick.ReleaseAndSettle();
+        await replaced.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal("c.md", quick.Selected);
+        Assert.Equal(["4 recent files"], quick.Heard);
+    }
+
+    /// <summary>A write's re-rank that supersedes a pending write's re-rank
+    /// (an import's second created file, say) takes over the first one's
+    /// capture, because the first already cleared the rows: the reader's row
+    /// stays selected and one count is spoken.</summary>
+    [Fact]
+    public async Task AFileChangeReRankThatSupersedesAPendingFileChangeReRankKeepsTheReadersSelection()
+    {
+        using var quick = await Ranked.Open(["a.md", "b.md", "c.md"]);
+        quick.Arrow(2);
+        quick.Holding = true;
+        quick.Switcher.ApplyFileChanges([Ranked.Created("new.md")]);
+        quick.Switcher.ApplyFileChanges([Ranked.Created("newer.md")]);
+        quick.Rows = ["new.md", "newer.md", "a.md", "b.md", "c.md"];
+
+        await quick.ReleaseAndSettle();
+
+        Assert.Equal("c.md", quick.Selected);
+        Assert.Equal(["5 recent files"], quick.Heard);
+    }
+
+    /// <summary>No arrow move; a silent re-rank ranks a new note ahead of the
+    /// default row: that row stays selected, as it always has, and nothing is
+    /// said.</summary>
+    [Fact]
+    public async Task ASilentReRankKeepsASurvivingDefaultSelectionAndNamesNothing()
+    {
+        using var quick = await Ranked.Open(["a.md", "b.md"]);
+        quick.Rows = ["new.md", "a.md", "b.md"];
+
+        await quick.Publish(() => quick.Switcher.ReRankForRescanAsync(CancellationToken.None));
+
+        Assert.Equal("a.md", quick.Selected);
+        Assert.Empty(quick.Heard);
+    }
+
+    /// <summary>A change-feed page re-ranks as R-9's rescan does: a page whose
+    /// rows lack the reader's row names the new selection, with no count.</summary>
+    [Fact]
+    public async Task AChangeFeedPageReRankThatLosesTheSelectedRowSpeaksTheNewSelection()
+    {
+        using var quick = await Ranked.Open(["a.md", "b.md", "c.md"]);
+        quick.Arrow(1);
+        quick.Rows = ["a.md", "c.md"];
+
+        await quick.Publish(() => quick.Switcher.ApplyRecordsAsync(
+            [new ChangeRecord("b.md", ChangeEntry.File, ChangeEffect.Removed, null, null, ChangeCount.Removed, null, null, true, 1)],
+            CancellationToken.None));
+
+        Assert.Equal("a.md", quick.Selected);
+        Assert.Equal(["Selected: a"], quick.Heard);
+    }
+
+    /// <summary>A row Quick Open named after a re-rank is the reader's (the
+    /// lead's ruling on CB-45b's Call A): a second re-rank that loses it names
+    /// the next one too.</summary>
+    [Fact]
+    public async Task ASecondReRankThatLosesANamedRowNamesTheNextOne()
+    {
+        using var quick = await Ranked.Open(["a.md", "b.md", "c.md"]);
+        quick.Arrow(1);
+        quick.Rows = ["a.md", "c.md"];
+        await quick.Publish(() => quick.Switcher.ReRankForRescanAsync(CancellationToken.None));
+        Assert.Equal(["Selected: a"], quick.Heard);
+        quick.Heard.Clear();
+        quick.Rows = ["c.md"];
+
+        await quick.Publish(() => quick.Switcher.ReRankForRescanAsync(CancellationToken.None));
+
+        Assert.Equal("c.md", quick.Selected);
+        Assert.Equal(["Selected: c"], quick.Heard);
+    }
+
+    /// <summary>No arrow move; a write's re-rank ranks a new note ahead of the
+    /// default row: that row stays selected and only the count is spoken (the
+    /// lead's ruling on CB-45b's Call E: one rule for both re-ranks the reader
+    /// did not start).</summary>
+    [Fact]
+    public async Task AFileChangeReRankKeepsASurvivingDefaultSelection()
+    {
+        using var quick = await Ranked.Open(["a.md", "b.md"]);
+        quick.Rows = ["new.md", "a.md", "b.md"];
+
+        await quick.Publish(quick.Write);
+
+        Assert.Equal("a.md", quick.Selected);
+        Assert.Equal(["3 recent files"], quick.Heard);
+    }
+
+    /// <summary>Call 10's two counts, which the owner accepted: a keystroke's
+    /// count, then a write's re-rank's count.</summary>
+    [Fact]
+    public async Task AKeystrokeCountThenAFileChangeReRankSpeaksBothCounts()
+    {
+        using var quick = await Ranked.Open(["note.md", "other.md"]);
+        quick.Rows = ["note.md"];
+        await quick.Publish(() => quick.Switcher.Query = "note");
+        Assert.Equal(["1 file matching \"note\""], quick.Heard);
+        quick.Rows = ["note.md", "notes.md"];
+
+        await quick.Publish(quick.Write);
+
+        Assert.Equal(["2 files matching \"note\""], quick.Heard);
+    }
+
+    /// <summary>The reader's query matched nothing, so nothing is selected; a
+    /// write's re-rank whose rows now hold a match selects it and speaks only
+    /// its count: no selection was moved, so none is named.</summary>
+    [Fact]
+    public async Task AFileChangeReRankAfterAnEmptyResultNamesNothing()
+    {
+        using var quick = await Ranked.Open(["a.md"]);
+        quick.Rows = [];
+        await quick.Publish(() => quick.Switcher.Query = "zz");
+        Assert.Null(quick.Selected);
+        quick.Rows = ["zz.md"];
+
+        await quick.Publish(quick.Write);
+
+        Assert.Equal("zz.md", quick.Selected);
+        Assert.Equal(["1 file matching \"zz\""], quick.Heard);
+    }
+
+    /// <summary>A row a write's re-rank kept stays the reader's, though the
+    /// write cleared the selection as it started: a later silent re-rank that
+    /// loses it names the new selection.</summary>
+    [Fact]
+    public async Task AFileChangeReRankLeavesTheReadersKeptRowTheirs()
+    {
+        using var quick = await Ranked.Open(["a.md", "b.md", "c.md"]);
+        quick.Arrow(2);
+        quick.Rows = ["new.md", "a.md", "b.md", "c.md"];
+        await quick.Publish(quick.Write);
+        Assert.Equal("c.md", quick.Selected);
+        quick.Rows = ["new.md", "a.md", "b.md"];
+
+        await quick.Publish(() => quick.Switcher.ReRankForRescanAsync(CancellationToken.None));
+
+        Assert.Equal("new.md", quick.Selected);
+        Assert.Equal(["Selected: new"], quick.Heard);
+    }
+
+    /// <summary>Plan 47 CB-45b's Windows twin of core's fact: a real rescan
+    /// held inside its first <c>FileIndexed</c> callback (core calls it on the
+    /// scan's thread with the session's connection held and the scan's
+    /// transaction open; the listener's contract says not to block, and this
+    /// one blocks on purpose); a keystroke's rows and count publish while it
+    /// is held, from the index as it stood before the scan.</summary>
+    [Fact]
+    public async Task AQuickOpenRankAnswersWhileAScanHoldsTheWriter()
+    {
+        using FixtureVault fixture = FixtureVault.Create(50, "quick-open-held-scan");
+        using VaultSession session = VaultSession.OpenFilesystem(fixture.Root);
+        using (var cancel = new CancelToken())
+        {
+            session.ScanInitial(cancel);
+        }
+
+        for (int index = 0; index < 10; index++)
+        {
+            // Matched by the query, so the scan's result counts 60.
+            File.WriteAllText(Path.Combine(fixture.Root, $"note-outside{index}.md"), "outside\n");
+        }
+
+        var context = new PumpSynchronizationContext();
+        var announcements = new System.Collections.Concurrent.ConcurrentQueue<A11yEvent>();
+        SynchronizationContext? previous = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(context);
+        QuickSwitcherViewModel quick;
+        try
+        {
+            quick = new QuickSwitcherViewModel(
+                session,
+                fixture.Root,
+                announcements.Enqueue,
+                Path.Combine(fixture.Root, "device-state"),
+                rankCoordinator: new QuickSwitcherRankCoordinator());
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(previous);
+        }
+
+        using (quick)
+        {
+            quick.Open();
+            Assert.True(CountWithin(context, announcements, null, TimeSpan.FromSeconds(10)), "the open never published");
+            var hold = new HoldingListener();
+            using var scanCancel = new CancelToken();
+            Task scan = Task.Run(() => session.RescanWithProgress(scanCancel, hold));
+            try
+            {
+                Assert.True(hold.Held.Wait(TimeSpan.FromSeconds(30)), "the rescan never reached its first file");
+                announcements.Clear();
+                quick.Query = "note";
+
+                bool published = CountWithin(context, announcements, "note", TimeSpan.FromSeconds(2));
+
+                Assert.True(published, "the keystroke's count did not publish within 2 s while the scan held the writer");
+                Assert.Equal(50, quick.TotalResults);
+            }
+            finally
+            {
+                hold.Release.Set();
+                await scan.WaitAsync(TimeSpan.FromSeconds(60));
+            }
+        }
+    }
+
+    /// <summary>Drains the pump until a <c>QuickSwitcherCount</c> for
+    /// <paramref name="query"/> (null: the empty query) is announced, or the
+    /// bound passes.</summary>
+    private static bool CountWithin(
+        PumpSynchronizationContext context,
+        System.Collections.Concurrent.ConcurrentQueue<A11yEvent> announced,
+        string? query,
+        TimeSpan bound)
+    {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        while (clock.Elapsed < bound)
+        {
+            context.Drain();
+            if (announced.Any(e => e is A11yEvent.QuickSwitcherCount count && count.Query == query))
+            {
+                return true;
+            }
+
+            Thread.Sleep(1);
+        }
+
+        return false;
+    }
+
+    /// <summary>Holds a scan inside its first <c>FileIndexed</c> callback.</summary>
+    private sealed class HoldingListener : ScanProgressListener
+    {
+        private int _first;
+        public ManualResetEventSlim Held { get; } = new();
+        public ManualResetEventSlim Release { get; } = new();
+
+        public void OnProgress(ScanProgress @event)
+        {
+            if (@event is ScanProgress.FileIndexed && Interlocked.Exchange(ref _first, 1) == 0)
+            {
+                Held.Set();
+                Release.Wait(TimeSpan.FromSeconds(60));
+            }
+        }
+    }
+
+    /// <summary>Quick Open over a fake rank whose rows a fact sets, with the
+    /// real coordinator, a pumped context in place of the dispatcher, and the
+    /// debounce held when <see cref="Holding"/> is set, so a fact can
+    /// supersede a pending rank. What it heard is core's rendering of each
+    /// announcement.</summary>
+    private sealed class Ranked : IDisposable
+    {
+        private readonly FixtureVault _fixture = FixtureVault.Create(1, "quick-open-selection");
+        private readonly VaultSession _session;
+        private readonly PumpSynchronizationContext _context = new();
+        private readonly List<TaskCompletionSource> _delays = [];
+
+        public Ranked(string[] rows)
+        {
+            Rows = rows;
+            _session = VaultSession.OpenFilesystem(_fixture.Root);
+            SynchronizationContext? previous = SynchronizationContext.Current;
+            SynchronizationContext.SetSynchronizationContext(_context);
+            try
+            {
+                Switcher = new QuickSwitcherViewModel(
+                    _session,
+                    _fixture.Root,
+                    announced => Heard.Add(SlateUniffiMethods.A11yRender(announced).Text),
+                    Path.Combine(_fixture.Root, "device-state"),
+                    rankCoordinator: new QuickSwitcherRankCoordinator(),
+                    rankTop: (_, _, _) => Page(Rows),
+                    rankDelay: Delay);
+            }
+            finally
+            {
+                SynchronizationContext.SetSynchronizationContext(previous);
+            }
+        }
+
+        public QuickSwitcherViewModel Switcher { get; }
+
+        /// <summary>The paths the next rank answers, in rank order.</summary>
+        public string[] Rows { get; set; }
+
+        /// <summary>Whether a rank's debounce waits for
+        /// <see cref="ReleaseAndSettle"/>.</summary>
+        public bool Holding { get; set; }
+
+        public List<string> Heard { get; } = [];
+
+        public string? Selected => Switcher.SelectedRow?.Path;
+
+        public static async Task<Ranked> Open(string[] rows)
+        {
+            var quick = new Ranked(rows);
+            await quick.Publish(quick.Switcher.Open);
+            return quick;
+        }
+
+        public static (FileChangeEvent, bool) Created(string path) =>
+            (new FileChangeEvent(FileChangeKind.Created, path, null), true);
+
+        public void Write() => Switcher.ApplyFileChanges([Created("written.md")]);
+
+        /// <summary>The reader's arrow moves, as the window's Down does; what
+        /// they said is not part of what a fact hears next.</summary>
+        public void Arrow(int moves)
+        {
+            for (int move = 0; move < moves; move++)
+            {
+                Switcher.MoveSelection(1);
+            }
+
+            Heard.Clear();
+        }
+
+        /// <summary>Starts a rank with <paramref name="start"/>, then lets it
+        /// publish.</summary>
+        public async Task Publish(Action start)
+        {
+            Heard.Clear();
+            start();
+            await ReleaseAndSettle();
+        }
+
+        public async Task Publish(Func<Task> start)
+        {
+            Heard.Clear();
+            Task started = start();
+            await ReleaseAndSettle();
+            await started.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+
+        /// <summary>Releases every held debounce and drains until the newest
+        /// rank has published.</summary>
+        public async Task ReleaseAndSettle()
+        {
+            Holding = false;
+            foreach (TaskCompletionSource delay in _delays)
+            {
+                delay.TrySetResult();
+            }
+
+            await Switcher.RankCompletion.WaitAsync(TimeSpan.FromSeconds(5));
+            _context.Drain();
+        }
+
+        public void Dispose()
+        {
+            Switcher.Dispose();
+            _session.Dispose();
+            _fixture.Dispose();
+        }
+
+        private Task Delay(CancellationToken token)
+        {
+            if (!Holding)
+            {
+                return Task.CompletedTask;
+            }
+
+            var delay = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            _delays.Add(delay);
+            return delay.Task.WaitAsync(token);
+        }
+
+        private static SwitcherRankPage Page(string[] paths) => new(
+            [.. paths.Select(path => new SwitcherRow(path, path, Path.GetFileNameWithoutExtension(path), 1, []))],
+            (ulong)paths.Length);
+    }
+
     private sealed class PumpSynchronizationContext : SynchronizationContext
     {
         private readonly ConcurrentQueue<(SendOrPostCallback Callback, object? State)> _queue = [];

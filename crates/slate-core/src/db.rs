@@ -259,7 +259,7 @@ const MIGRATIONS: &[Migration] = &[
 /// `cache_size_pages` sets the SQLite page cache; per `SessionConfig` defaults
 /// this is 4096 on desktop and 512 on mobile (see `docs/plans/05` §9.3.5).
 pub fn open_database(path: &Path, cache_size_pages: u32) -> Result<Connection, DbError> {
-    let conn = open_connection(path).inspect_err(|error| {
+    let conn = open_connection(path, Access::ReadWrite).inspect_err(|error| {
         // A session's cache opens by its synthetic anchored path; the
         // diagnostic names the cache a person would recognise (plan 43 PR
         // 22a, design §4.2), and only at `debug` (the #507 privacy rule).
@@ -296,8 +296,125 @@ pub fn open_database(path: &Path, cache_size_pages: u32) -> Result<Connection, D
 /// skips the configuration fail to compile on every target, and
 /// `db::connection_census::the_open_has_one_exit_through_configure`, which
 /// reads this file.
-pub(crate) fn open_connection(path: &Path) -> rusqlite::Result<Connection> {
-    configure_connection(open_unconfigured(path)?)
+///
+/// `access` is how SQLite opens the file: read-write and create, as every
+/// connection but one opens, or read-only, for a session's read connection
+/// ([`open_reader`], plan 47 CB-45b), which goes through this same exit.
+pub(crate) fn open_connection(path: &Path, access: Access) -> rusqlite::Result<Connection> {
+    configure_connection(open_unconfigured(path, access)?)
+}
+
+/// How a connection opens its database file (plan 47 CB-45b, #1718).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Access {
+    /// Read-write, created if missing: SQLite's default open, as before.
+    ReadWrite,
+    /// Read-only: SQLite opens the database file itself read-only, so no
+    /// statement or pragma on the connection can write the cache. The
+    /// connection still opens `-wal` and `-shm` read-write, because every
+    /// WAL connection takes its read locks in `-shm`.
+    ReadOnly,
+}
+
+impl Access {
+    fn flags(self) -> rusqlite::OpenFlags {
+        use rusqlite::OpenFlags;
+        match self {
+            Access::ReadWrite => OpenFlags::default(),
+            Access::ReadOnly => {
+                OpenFlags::SQLITE_OPEN_READ_ONLY
+                    | OpenFlags::SQLITE_OPEN_URI
+                    | OpenFlags::SQLITE_OPEN_NO_MUTEX
+            }
+        }
+    }
+}
+
+/// The page cache a read connection keeps at most: 2 MB, what CB-45's
+/// step 0 measured a read-only connection using after every read it ran.
+const READER_CACHE_PAGES: u32 = 512;
+
+/// How long a read connection waits on a busy answer: the figure a closing
+/// session already uses for its one write.
+const READER_BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// What opening a session's read connection found (plan 47 CB-45b; CB-45's
+/// design §1).
+pub(crate) enum ReaderOpen {
+    /// A read-only connection to a cache in WAL mode, configured.
+    Opened(Connection),
+    /// The cache answered a journal mode other than `wal`. Without WAL a
+    /// second connection is refused part of the way through a large scan
+    /// and can refuse the scan's commit, so the session reads on its main
+    /// connection for its whole life.
+    NotWal,
+    /// The connection did not answer read-only for its main database, so
+    /// it is not the connection the session asked for.
+    NotReadOnly,
+}
+
+/// A session's read connection (plan 47 CB-45b, #1718; CB-45's design §1
+/// and §2): read-only, through [`open_connection`]'s one exit, with core's
+/// SQL functions, its temporary tables in memory, a page cache of at most
+/// 512 pages, a 250 ms busy timeout, and two checks. An error from either
+/// check is an error, which the caller treats as a failed open it may try
+/// again; only the checks' answers mean the session has no read
+/// connection.
+pub(crate) fn open_reader(path: &Path, cache_size_pages: u32) -> rusqlite::Result<ReaderOpen> {
+    let conn = open_connection(path, Access::ReadOnly)?;
+    // First: `cache_size` reads the schema, which a writer holding a cache
+    // not in WAL locked would otherwise keep waiting for under rusqlite's
+    // five-second default (Codex round 1).
+    conn.busy_timeout(READER_BUSY_TIMEOUT)?;
+    register_connection_functions(&conn)?;
+    conn.pragma_update(None, "temp_store", "MEMORY")?;
+    conn.pragma_update(
+        None,
+        "cache_size",
+        i64::from(cache_size_pages.min(READER_CACHE_PAGES)),
+    )?;
+    if !conn.is_readonly(rusqlite::MAIN_DB)? {
+        return Ok(ReaderOpen::NotReadOnly);
+    }
+    let mode = reader_journal_mode(&conn)?;
+    if !mode.eq_ignore_ascii_case("wal") {
+        return Ok(ReaderOpen::NotWal);
+    }
+    Ok(ReaderOpen::Opened(conn))
+}
+
+/// The journal mode the read connection reads back.
+fn reader_journal_mode(conn: &Connection) -> rusqlite::Result<String> {
+    #[cfg(test)]
+    if let Some(answer) = reader_mode_test_hook::answer() {
+        return answer;
+    }
+    conn.pragma_query_value(None, "journal_mode", |row| row.get(0))
+}
+
+/// Test seam (plan 47 CB-45b): stands in for the read connection's journal
+/// mode read, on the calling thread: a mode other than `wal`, or an error.
+#[cfg(test)]
+pub(crate) mod reader_mode_test_hook {
+    use std::cell::RefCell;
+
+    type ModeHook = Box<dyn Fn() -> rusqlite::Result<String>>;
+
+    thread_local! {
+        static HOOK: RefCell<Option<ModeHook>> = const { RefCell::new(None) };
+    }
+
+    pub(crate) fn install(hook: ModeHook) {
+        HOOK.with(|slot| *slot.borrow_mut() = Some(hook));
+    }
+
+    pub(crate) fn clear() {
+        HOOK.with(|slot| *slot.borrow_mut() = None);
+    }
+
+    pub(super) fn answer() -> Option<rusqlite::Result<String>> {
+        HOOK.with(|slot| slot.borrow().as_ref().map(|hook| hook()))
+    }
 }
 
 use configured::{Unconfigured, configure_connection};
@@ -404,8 +521,8 @@ mod configured {
 /// the unix VFS variant the descriptor hook expects where there is one
 /// (`anchored::VFS`, macOS); every other path, and every path on Linux and
 /// Windows, through the default, as before. Only [`open_connection`] calls
-/// it.
-fn open_unconfigured(path: &Path) -> rusqlite::Result<Unconfigured> {
+/// it. Both branches open with `access`'s flags.
+fn open_unconfigured(path: &Path, access: Access) -> rusqlite::Result<Unconfigured> {
     #[cfg(any(
         all(
             any(target_os = "macos", target_os = "linux"),
@@ -416,10 +533,10 @@ fn open_unconfigured(path: &Path) -> rusqlite::Result<Unconfigured> {
     if let Some(vfs) = anchored::VFS
         && anchored::is_synthetic(path)
     {
-        return Connection::open_with_flags_and_vfs(path, rusqlite::OpenFlags::default(), vfs)
+        return Connection::open_with_flags_and_vfs(path, access.flags(), vfs)
             .map(Unconfigured::opened);
     }
-    Connection::open(sqlite_open_path(path)).map(Unconfigured::opened)
+    Connection::open_with_flags(sqlite_open_path(path), access.flags()).map(Unconfigured::opened)
 }
 
 /// The spelling SQLite opens `path` by.
