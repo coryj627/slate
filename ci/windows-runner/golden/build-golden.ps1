@@ -10,23 +10,24 @@
 # phases to shut it down, verify the completion marker, seal the file.
 # The product key is read from a hidden prompt and never written to disk
 # outside the rendered unattend inside the image (deleted by phase 1).
-[CmdletBinding()]
+# -VerifyOnly re-runs only the verification on a disk a failed check left
+# unsealed (after a fix to the check), and seals it if it passes.
+[CmdletBinding(DefaultParameterSetName = 'Build')]
 param(
-    [Parameter(Mandatory)][string]$IsoPath,
+    [Parameter(Mandatory, ParameterSetName = 'Build')][string]$IsoPath,
     [string]$OutPath = 'C:\slate-ci\golden\win11-runner.vhdx',
-    [int]$SizeGB = 120,
-    [string]$SwitchName = 'Default Switch',
-    [string]$ImageName = 'Windows 11 Pro',
-    [int]$TimeoutMinutes = 150,
-    [switch]$Rotate
+    [Parameter(ParameterSetName = 'Build')][int]$SizeGB = 120,
+    [Parameter(ParameterSetName = 'Build')][string]$SwitchName = 'Default Switch',
+    [Parameter(ParameterSetName = 'Build')][string]$ImageName = 'Windows 11 Pro',
+    [Parameter(ParameterSetName = 'Build')][int]$TimeoutMinutes = 150,
+    [Parameter(ParameterSetName = 'Build')][switch]$Rotate,
+    [Parameter(Mandatory, ParameterSetName = 'VerifyOnly')][switch]$VerifyOnly
 )
 
 $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot '..' 'SlateCiHost.psm1') -Force
 $goldenDir = $PSScriptRoot
 $vmName = 'slate-golden-build'
-# Mount-DiskImage and Dismount-DiskImage need an absolute path.
-$IsoPath = (Resolve-Path -LiteralPath $IsoPath).Path
 
 function Use-GoldenHive([string]$HivePath, [string]$Name, [scriptblock]$Script, [switch]$Copy) {
     # Loads one of the image's hives under HKLM\<Name>, runs $Script with
@@ -66,7 +67,99 @@ function New-GoldenRegistryKey([string]$Path) {
     if ($parent -and -not (Test-Path -LiteralPath $parent)) { New-GoldenRegistryKey -Path $parent }
     if (-not (Test-Path -LiteralPath $Path)) { New-Item -Path $Path | Out-Null }
 }
+function Invoke-GoldenVerify {
+    # The checks of the disk at $OutPath, mounted read-only: run by the build
+    # after provisioning and by -VerifyOnly. A throw leaves the disk unsealed.
+    $versions = Get-Content -Raw -LiteralPath (Join-Path $goldenDir 'versions.json') | ConvertFrom-Json
+    # #1903: as provision-guest.ps1 arms them (Golden.Tests.ps1 holds the two equal).
+    $werExecutables = 'SlateWindows.Tests.exe', 'testhost.exe', 'dotnet.exe'
+    $werFolder = 'C:\slate-dumps'
+    $gathered = @{}
+    Write-Host 'Verifying the image'
+    $disk = Mount-VHD -Path $OutPath -ReadOnly -Passthru | Get-Disk
+    try {
+        $volume = $disk | Get-Partition | Get-Volume | Where-Object { $_.DriveLetter -and (Test-Path -LiteralPath ('{0}:\Windows\System32' -f $_.DriveLetter)) } | Select-Object -First 1
+        if (-not $volume) { throw 'Windows volume not found in the built disk' }
+        $w = '{0}:' -f $volume.DriveLetter
+        if (Test-Path -LiteralPath "$w\provision\provision.log") { Get-Content -LiteralPath "$w\provision\provision.log" -Tail 15 }
+        if (Test-Path -LiteralPath "$w\provision\provision-error.txt") { throw ('phase 1 failed: ' + (Get-Content -LiteralPath "$w\provision\provision-error.txt" -Raw)) }
+        if (Test-Path -LiteralPath "$w\Users\runner\provision-runner-user-error.txt") { throw ('phase 2 failed: ' + (Get-Content -LiteralPath "$w\Users\runner\provision-runner-user-error.txt" -Raw)) }
+        if (-not (Test-Path -LiteralPath "$w\Users\runner\.slate-golden-complete")) { throw 'completion marker C:\Users\runner\.slate-golden-complete missing' }
+        if (Test-Path -LiteralPath "$w\provision\secrets.json") { throw 'secrets.json still present in the image' }
+        # The answer file Setup ran from and the copies it caches (the product
+        # key survives in them; phase 1 removes all three).
+        foreach ($cached in "$w\Windows\Panther\unattend.xml", "$w\Windows\Panther\Unattend", "$w\Windows\System32\Sysprep\Panther\unattend.xml") {
+            if (Test-Path -LiteralPath $cached) { throw "rendered unattend still present in the image: $cached" }
+        }
+        # The product key must not survive in the image's registry: the key
+        # bytes of DigitalProductId cleared (slmgr /cpky) and no clear-text
+        # SoftwareProtectionPlatform\BackupProductKeyDefault, which Users can
+        # read. Read from a copy of the SOFTWARE hive, loaded under a temporary
+        # name; the runbook's manual check does the same. The same hive holds
+        # the OneDrive policy and the task cache: nothing may pop over Slate
+        # during the shell gate, so OneDrive is off by policy and registered no
+        # startup task (see the offline edit before the first boot). It also
+        # holds the WER keys phase 1 armed (#1903), and the profile list that
+        # gives runner's SID, which the host cannot translate from the name.
+        Use-GoldenHive -HivePath "$w\Windows\System32\config\SOFTWARE" -Name 'slate-golden-verify' -Copy -Script {
+            param([string]$hive)
+            $cv = "$hive\Microsoft\Windows NT\CurrentVersion"
+            $id = (Get-ItemProperty -Path $cv -ErrorAction SilentlyContinue).DigitalProductId
+            $keyBytes = @($id | Select-Object -Skip 52 -First 15 | Where-Object { $_ -ne 0 }).Count
+            if ($keyBytes -ne 0) { throw "DigitalProductId still holds $keyBytes key bytes: slmgr /cpky did not clear the product key" }
+            $backup = (Get-ItemProperty -Path "$cv\SoftwareProtectionPlatform" -ErrorAction SilentlyContinue).BackupProductKeyDefault
+            if ($backup) { throw 'SoftwareProtectionPlatform\BackupProductKeyDefault still holds a product key in clear text' }
+            $oneDrive = (Get-ItemProperty -Path "$hive\Policies\Microsoft\Windows\OneDrive" -ErrorAction SilentlyContinue).DisableFileSyncNGSC
+            if ($oneDrive -ne 1) { throw 'OneDrive is not off by policy (Policies\Microsoft\Windows\OneDrive\DisableFileSyncNGSC is not 1): its sign-in window would take the shell gate''s keystrokes' }
+            $tasks = @(Get-ChildItem -Path "$cv\Schedule\TaskCache\Tree" -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -like 'OneDrive*' })
+            if ($tasks.Count -ne 0) { throw ('OneDrive registered a scheduled task in the image ({0}): it would start OneDrive after logon' -f ($tasks.PSChildName -join ', ')) }
+            $gathered.Wer = Get-GoldenWerKeys -SoftwareRoot $hive -Executables $werExecutables
+            $gathered.RunnerSid = Get-GoldenRunnerSid -SoftwareRoot $hive
+        }
+        # Nothing starts OneDrive from runner's profile at logon, and Windows'
+        # sign-in pages are off there (phase 2); a copy of the profile hive.
+        Use-GoldenHive -HivePath "$w\Users\runner\NTUSER.DAT" -Name 'slate-golden-verify-runner' -Copy -Script {
+            param([string]$hive)
+            $cv = "$hive\Software\Microsoft\Windows\CurrentVersion"
+            foreach ($entry in @(@('Run', 'OneDrive'), @('Run', 'OneDriveSetup'), @('RunOnce', 'OneDrive'))) {
+                $values = Get-ItemProperty -Path "$cv\$($entry[0])" -ErrorAction SilentlyContinue
+                if ($values -and $values.PSObject.Properties[$entry[1]]) { throw "runner's $($entry[0])\$($entry[1]) still starts OneDrive at logon: its window would take the shell gate's keystrokes" }
+            }
+            if ((Get-ItemProperty -Path "$cv\ContentDeliveryManager" -ErrorAction SilentlyContinue).'SubscribedContent-310093Enabled' -ne 0) { throw 'the Windows welcome experience is still on for runner (ContentDeliveryManager\SubscribedContent-310093Enabled is not 0)' }
+            if ((Get-ItemProperty -Path "$cv\UserProfileEngagement" -ErrorAction SilentlyContinue).ScoobeSystemSettingEnabled -ne 0) { throw 'the finish-setting-up page is still on for runner (UserProfileEngagement\ScoobeSystemSettingEnabled is not 0)' }
+        }
+        # And OneDrive's per-user setup never ran for runner.
+        if (Test-Path -LiteralPath "$w\Users\runner\AppData\Local\Microsoft\OneDrive\OneDrive.exe") { throw 'OneDrive is installed in runner''s profile (AppData\Local\Microsoft\OneDrive\OneDrive.exe): its first-logon setup ran despite the Default profile edit' }
+        # #1903: the folder WER writes runner's dumps into, as a job finds it,
+        # and #1614: exactly the SDK global.json pins. The runtimes are printed
+        # for the record (#1614's runtime half is CB-44's).
+        $access = Get-GoldenFolderAccess -Path ($werFolder -replace '^C:', $w)
+        $dotnet = Get-GoldenDotnetState -VolumeRoot $w
+        Write-Host ('The image holds SDK {0}; Microsoft.NETCore.App {1}; Microsoft.WindowsDesktop.App {2}' -f ($dotnet.Sdks -join ', '), ($dotnet.NetCore -join ', '), ($dotnet.WindowsDesktop -join ', '))
+        Assert-GoldenWerDumps -Executables $werExecutables -Folder $werFolder -State $gathered.Wer -RunnerSid $gathered.RunnerSid -Access $access
+        Assert-GoldenDotnetSdk -Sdks $dotnet.Sdks -Pin $versions.dotnetVersion
+    } finally {
+        Dismount-VHD -Path $OutPath
+    }
+}
 
+if ($VerifyOnly) {
+    # After a fix to a check: re-verify the disk a failed check left, then
+    # remove the build VM and seal the disk, as the build would have. No ISO,
+    # no key prompt, no boot (runbook: "The golden build fails").
+    if (-not (Test-Path -LiteralPath $OutPath)) { throw "$OutPath does not exist: -VerifyOnly re-verifies the disk a build left" }
+    if ((Get-Item -LiteralPath $OutPath).IsReadOnly) { throw "$OutPath is sealed already: -VerifyOnly re-verifies only a disk a failed check left unsealed" }
+    $buildVm = Get-VM -Name $vmName -ErrorAction SilentlyContinue
+    if ($buildVm -and $buildVm.State -ne 'Off') { throw "VM $vmName is $($buildVm.State): turn it off first" }
+    Invoke-GoldenVerify
+    if ($buildVm) { Remove-VM -Name $vmName -Force }
+    Set-ItemProperty -LiteralPath $OutPath -Name IsReadOnly -Value $true
+    Write-Host "Golden image ready and read-only: $OutPath"
+    return
+}
+
+# Mount-DiskImage and Dismount-DiskImage need an absolute path.
+$IsoPath = (Resolve-Path -LiteralPath $IsoPath).Path
 if (Get-VM -Name $vmName -ErrorAction SilentlyContinue) { throw "VM $vmName exists; remove it first" }
 if ($Rotate -and (Test-Path -LiteralPath $OutPath)) {
     # Nothing moves while a runner VM exists: its disk is a differencing
@@ -192,60 +285,7 @@ while ((Get-VM -Name $vmName).State -ne 'Off') {
     Write-Host ('  {0:HH:mm:ss} provisioning ({1})' -f (Get-Date), (Get-VM -Name $vmName).State)
 }
 
-Write-Host 'Verifying the image'
-$disk = Mount-VHD -Path $OutPath -ReadOnly -Passthru | Get-Disk
-try {
-    $volume = $disk | Get-Partition | Get-Volume | Where-Object { $_.DriveLetter -and (Test-Path -LiteralPath ('{0}:\Windows\System32' -f $_.DriveLetter)) } | Select-Object -First 1
-    if (-not $volume) { throw 'Windows volume not found in the built disk' }
-    $w = '{0}:' -f $volume.DriveLetter
-    if (Test-Path -LiteralPath "$w\provision\provision.log") { Get-Content -LiteralPath "$w\provision\provision.log" -Tail 15 }
-    if (Test-Path -LiteralPath "$w\provision\provision-error.txt") { throw ('phase 1 failed: ' + (Get-Content -LiteralPath "$w\provision\provision-error.txt" -Raw)) }
-    if (Test-Path -LiteralPath "$w\Users\runner\provision-runner-user-error.txt") { throw ('phase 2 failed: ' + (Get-Content -LiteralPath "$w\Users\runner\provision-runner-user-error.txt" -Raw)) }
-    if (-not (Test-Path -LiteralPath "$w\Users\runner\.slate-golden-complete")) { throw 'completion marker C:\Users\runner\.slate-golden-complete missing' }
-    if (Test-Path -LiteralPath "$w\provision\secrets.json") { throw 'secrets.json still present in the image' }
-    # The answer file Setup ran from and the copies it caches (the product
-    # key survives in them; phase 1 removes all three).
-    foreach ($cached in "$w\Windows\Panther\unattend.xml", "$w\Windows\Panther\Unattend", "$w\Windows\System32\Sysprep\Panther\unattend.xml") {
-        if (Test-Path -LiteralPath $cached) { throw "rendered unattend still present in the image: $cached" }
-    }
-    # The product key must not survive in the image's registry: the key
-    # bytes of DigitalProductId cleared (slmgr /cpky) and no clear-text
-    # SoftwareProtectionPlatform\BackupProductKeyDefault, which Users can
-    # read. Read from a copy of the SOFTWARE hive, loaded under a temporary
-    # name; the runbook's manual check does the same. The same hive holds
-    # the OneDrive policy and the task cache: nothing may pop over Slate
-    # during the shell gate, so OneDrive is off by policy and registered no
-    # startup task (see the offline edit before the first boot).
-    Use-GoldenHive -HivePath "$w\Windows\System32\config\SOFTWARE" -Name 'slate-golden-verify' -Copy -Script {
-        param([string]$hive)
-        $cv = "$hive\Microsoft\Windows NT\CurrentVersion"
-        $id = (Get-ItemProperty -Path $cv -ErrorAction SilentlyContinue).DigitalProductId
-        $keyBytes = @($id | Select-Object -Skip 52 -First 15 | Where-Object { $_ -ne 0 }).Count
-        if ($keyBytes -ne 0) { throw "DigitalProductId still holds $keyBytes key bytes: slmgr /cpky did not clear the product key" }
-        $backup = (Get-ItemProperty -Path "$cv\SoftwareProtectionPlatform" -ErrorAction SilentlyContinue).BackupProductKeyDefault
-        if ($backup) { throw 'SoftwareProtectionPlatform\BackupProductKeyDefault still holds a product key in clear text' }
-        $oneDrive = (Get-ItemProperty -Path "$hive\Policies\Microsoft\Windows\OneDrive" -ErrorAction SilentlyContinue).DisableFileSyncNGSC
-        if ($oneDrive -ne 1) { throw 'OneDrive is not off by policy (Policies\Microsoft\Windows\OneDrive\DisableFileSyncNGSC is not 1): its sign-in window would take the shell gate''s keystrokes' }
-        $tasks = @(Get-ChildItem -Path "$cv\Schedule\TaskCache\Tree" -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -like 'OneDrive*' })
-        if ($tasks.Count -ne 0) { throw ('OneDrive registered a scheduled task in the image ({0}): it would start OneDrive after logon' -f ($tasks.PSChildName -join ', ')) }
-    }
-    # Nothing starts OneDrive from runner's profile at logon, and Windows'
-    # sign-in pages are off there (phase 2); a copy of the profile hive.
-    Use-GoldenHive -HivePath "$w\Users\runner\NTUSER.DAT" -Name 'slate-golden-verify-runner' -Copy -Script {
-        param([string]$hive)
-        $cv = "$hive\Software\Microsoft\Windows\CurrentVersion"
-        foreach ($entry in @(@('Run', 'OneDrive'), @('Run', 'OneDriveSetup'), @('RunOnce', 'OneDrive'))) {
-            $values = Get-ItemProperty -Path "$cv\$($entry[0])" -ErrorAction SilentlyContinue
-            if ($values -and $values.PSObject.Properties[$entry[1]]) { throw "runner's $($entry[0])\$($entry[1]) still starts OneDrive at logon: its window would take the shell gate's keystrokes" }
-        }
-        if ((Get-ItemProperty -Path "$cv\ContentDeliveryManager" -ErrorAction SilentlyContinue).'SubscribedContent-310093Enabled' -ne 0) { throw 'the Windows welcome experience is still on for runner (ContentDeliveryManager\SubscribedContent-310093Enabled is not 0)' }
-        if ((Get-ItemProperty -Path "$cv\UserProfileEngagement" -ErrorAction SilentlyContinue).ScoobeSystemSettingEnabled -ne 0) { throw 'the finish-setting-up page is still on for runner (UserProfileEngagement\ScoobeSystemSettingEnabled is not 0)' }
-    }
-    # And OneDrive's per-user setup never ran for runner.
-    if (Test-Path -LiteralPath "$w\Users\runner\AppData\Local\Microsoft\OneDrive\OneDrive.exe") { throw 'OneDrive is installed in runner''s profile (AppData\Local\Microsoft\OneDrive\OneDrive.exe): its first-logon setup ran despite the Default profile edit' }
-} finally {
-    Dismount-VHD -Path $OutPath
-}
+Invoke-GoldenVerify
 Remove-VM -Name $vmName -Force
 Set-ItemProperty -LiteralPath $OutPath -Name IsReadOnly -Value $true
 Write-Host "Golden image ready and read-only: $OutPath"

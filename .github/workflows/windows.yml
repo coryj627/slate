@@ -731,6 +731,10 @@ jobs:
           # runs `git merge-base --is-ancestor` over the ledgered merge commits;
           # a depth-1 clone cannot answer it.
           fetch-depth: 0
+          # The job publishes full dumps of its processes (#1826, #1903), and
+          # a token in .git/config is in reach of every one of them. Nothing
+          # here uses the remote after the checkout (TestHostCrashDumpCensus).
+          persist-credentials: false
 
       - name: Assert runner architecture matches the cache lineage
         # See the rust-tests twin for the rationale.
@@ -904,28 +908,16 @@ jobs:
       # 0xC0000602, the code the issue records, with no dump under the DOTNET_
       # variables, and main's run 43059953344 lost its test process that way.
       # Windows Error Reporting still sees such a crash, so its LocalDumps
-      # write a full dump (type 2) of each test process into the same
-      # uploaded folder, under the same no-secrets guard. The keys need an
-      # administrator: Namespace's runner is one (probe: run 43070686612).
-      # A home VM's runner is a limited user, so there the step warns and
-      # the tests run without the capture until the golden image arms the
-      # keys itself (#1903).
+      # write a full dump (type 2) of each test process, under the same
+      # no-secrets guard. The keys are under HKLM. Namespace's runner is an
+      # administrator (probe: run 43070686612), so the script writes them,
+      # into the uploaded folder. A home VM's runner is a limited user, so
+      # there the golden image arms them into a folder of its own and the
+      # script reads that back (#1903); the collect step before the upload moves
+      # what WER wrote in the test window. It warns when neither armed a
+      # full dump, and never fails the job (scripts/tests/test_wer_dumps.py).
       - name: Arm Windows Error Reporting dumps for the test processes (#1826)
-        run: |
-          $results = '${{ runner.temp }}\slate-app-results'
-          New-Item -ItemType Directory -Force $results | Out-Null
-          foreach ($exe in 'SlateWindows.Tests.exe', 'testhost.exe', 'dotnet.exe') {
-            $key = "HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\$exe"
-            try {
-              New-Item -Path $key -Force -ErrorAction Stop | Out-Null
-              New-ItemProperty -Path $key -Name DumpFolder -PropertyType ExpandString -Value $results -Force -ErrorAction Stop | Out-Null
-              New-ItemProperty -Path $key -Name DumpType -PropertyType DWord -Value 2 -Force -ErrorAction Stop | Out-Null
-              New-ItemProperty -Path $key -Name DumpCount -PropertyType DWord -Value 4 -Force -ErrorAction Stop | Out-Null
-              Write-Host "WER dumps armed for $exe"
-            } catch {
-              Write-Host "::warning::WER dumps are not armed for ${exe} (a limited runner cannot write HKLM, #1903): $($_.Exception.Message)"
-            }
-          }
+        run: pwsh -NoProfile -File scripts/windows/wer-dumps.ps1 -Action Arm -Results '${{ runner.temp }}\slate-app-results'
 
       # #1826: a test process that fails fast writes a full dump into the
       # uploaded results folder (the runtime's own createdump, in every .NET
@@ -933,9 +925,10 @@ jobs:
       # last fact with nothing to read. Full, as StaThread's timeout dumps
       # are (#1641): CI's runtime is installed unregistered, so a heap dump
       # can lack the JIT code a managed stack needs. It is written only when
-      # a process fails fast. The repository is public, so anyone can fetch
-      # the artifact: a dump is safe to publish only because this job holds
-      # no secret for the test process to have read. It references no
+      # a process fails fast; WER's dumps (the arm step above) cover a
+      # fail-fast the runtime does not raise. The repository is public, so
+      # anyone can fetch the artifact: a dump is safe to publish only because
+      # this job holds no secret for the test process to have read. It references no
       # `secrets.`, no GITHUB_TOKEN (a run step gets the token only when it
       # is mapped in) and no id-token permission, and StaThread's timeout
       # dumps of this same process have shipped in this folder since #1641.
@@ -987,6 +980,8 @@ jobs:
           python -I -m unittest discover -v -s scripts/tests -p test_launch_for_field_pass.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -I -m unittest discover -v -s scripts/tests -p test_foreground_sampler.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -I -m unittest discover -v -s scripts/tests -p test_wer_dumps.py
 
       - name: Stop the foreground sampler and show what held the foreground (#1680)
         if: ${{ always() }}
@@ -999,6 +994,15 @@ jobs:
           } else {
             Write-Host '::warning::the foreground sampler wrote no log'
           }
+
+      # #1903: on a home VM WER writes into the folder the golden image armed,
+      # which no upload takes. This moves each dump written in the test window
+      # into the uploaded folder; a dump from before it (a Build process's)
+      # stays on the VM, by the plan lead's ruling of 2026-11-29. On Namespace
+      # WER writes into the uploaded folder already and nothing moves.
+      - name: Collect the Windows Error Reporting dumps the image armed (#1903)
+        if: ${{ always() }}
+        run: pwsh -NoProfile -File scripts/windows/wer-dumps.ps1 -Action Collect -Results '${{ runner.temp }}\slate-app-results'
 
       # Named by attempt too (#1641): "Re-run failed jobs" keeps its run id,
       # and its upload would otherwise replace the failed attempt's evidence.
@@ -1116,6 +1120,8 @@ jobs:
           # runs `git merge-base --is-ancestor` over the ledgered merge commits;
           # a depth-1 clone cannot answer it.
           fetch-depth: 0
+          # As the app job's: no token on disk for a dumped process to read.
+          persist-credentials: false
 
       - name: Assert runner architecture matches the cache lineage
         # See the rust-tests twin for the rationale.
@@ -1235,6 +1241,14 @@ jobs:
       - name: Build
         run: dotnet build apps/slate-windows/SlateWindows.slnx --configuration Release
 
+      # #1826, #1903: as in the app job. The stall rule's Environment.FailFast
+      # is the runtime's own, which createdump dumps (below); WER adds a full
+      # dump of a fail-fast the runtime does not raise, and may also dump a
+      # runtime fail-fast. Armed before Create, which stays directly before
+      # the test step.
+      - name: Arm Windows Error Reporting dumps for the test processes (#1826)
+        run: pwsh -NoProfile -File scripts/windows/wer-dumps.ps1 -Action Arm -Results '${{ runner.temp }}\slate-model-results'
+
       # createdump does not create a missing folder. With the dump name
       # pointing into one it prints "Invalid dump path '...' - The system
       # cannot find the path specified. (3)" and writes nothing. A model
@@ -1256,10 +1270,11 @@ jobs:
       # wait for the timer: ModelTestRun's stall rule names it after about
       # five minutes of checkpoint ticks and fails fast, and the DOTNET_
       # variables make the runtime write a full dump of that process into the
-      # results folder (the app job's Test step explains the settings). A
-      # dump is published only in the failed attempt's evidence below, and
-      # only because this job holds no secret for the test process to have
-      # read: TestHostCrashDumpCensus fails if it ever gains one.
+      # results folder (the app job's Test step explains the settings); WER's
+      # dumps (the arm step above) join it there. A dump is published only in
+      # the failed attempt's evidence below, and only because this job holds
+      # no secret for the test process to have read: TestHostCrashDumpCensus
+      # fails if it ever gains one.
       - name: Test (the Connections model)
         run: >-
           dotnet test apps/slate-windows/tests/SlateWindows.Tests/SlateWindows.Tests.csproj
@@ -1308,6 +1323,12 @@ jobs:
             }
           }
           exit 0
+
+      # #1903: as in the app job, before both uploads: the report keeps the
+      # dumps out, and a failed attempt's evidence carries them.
+      - name: Collect the Windows Error Reporting dumps the image armed (#1903)
+        if: ${{ always() }}
+        run: pwsh -NoProfile -File scripts/windows/wer-dumps.ps1 -Action Collect -Results '${{ runner.temp }}\slate-model-results'
 
       - name: Upload model timings and coverage
         if: ${{ always() }}

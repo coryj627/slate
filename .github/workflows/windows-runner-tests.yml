@@ -17,6 +17,9 @@ on:
       - '.github/workflows/windows-runner-tests.yml'
       # The Workflows guards must run when a routed workflow changes.
       - '.github/workflows/windows.yml'
+      # The app job and the model shards call it; Golden.Tests.ps1 parses it
+      # and holds its test processes equal to the image's (#1903).
+      - 'scripts/windows/wer-dumps.ps1'
       - '.github/workflows/nightly.yml'
       - '.github/workflows/windows-ci-pilot.yml'
       # The setup-dotnet guards read the composite build action and the SDK pin,

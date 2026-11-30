@@ -1178,7 +1178,15 @@ first.
 
 Drain before maintenance:
 
-1. Flip the pool to `namespace` (see "Pool switch").
+1. Note the pool's mode, then flip it to `namespace` (see "Pool switch").
+   Every maintenance that drains ends by flipping the pool back to the mode
+   noted here, which need not be `home` (the pool has been on `namespace`
+   since 2026-11-16, while the home host was checked):
+
+   ```powershell
+   gh variable get WINDOWS_RUNNER_MODE --repo coryj627/slate
+   ```
+
 2. Let the home pool finish its work. Jobs queued for it before the flip
    still run there as slots free up. To move a waiting run to Namespace
    instead, cancel it and re-run it in full (see "Pool switch"). Recent
@@ -1232,22 +1240,67 @@ Resume:
    ```
 
 2. Check the log for a new `orchestrator start` (see "Daily operation").
-3. Flip the pool back to `home`.
+3. Flip the pool back to the mode the drain's step 1 noted.
 
 ## Refreshing the golden image
 
 Rebuild when one of these changes: the `rust-toolchain.toml` channel,
 `apps/slate-windows/uniffi-bindgen-cs.version`, the runner version (GitHub
-refuses runners outside its support window), or the .NET SDK band.
+refuses runners outside its support window), or the .NET SDK pin
+(`global.json`, which `versions.json`'s `dotnetVersion` must equal).
 
-The image's .NET SDK is a cache, not the pin. CI pins the SDK through
+The image holds exactly the .NET SDK CI pins (#1614). CI pins it through
 `global.json` at the repository root (#1568): every `setup-dotnet` step reads
 it and installs that exact version into `C:\dotnet` when the image lacks it,
 and the step after it fails the job unless `dotnet --version` from the root
-is that version. The image installs the newest SDK of `versions.json`'s
-`dotnetChannel` instead, so when it lacks the pinned version (the channel has
-moved past it, or the pin moved), each job downloads the pin once. A rebuild
-does not fix that until `versions.json` pins the version too (#1614).
+is that version. `versions.json`'s `dotnetVersion` is the same version (the
+Pester suite holds the two equal), phase 1 installs it with
+`dotnet-install.ps1 -Version`, and the build refuses a disk whose
+`C:\dotnet\sdk` holds anything else: a newer SDK beside the pin would win
+under `rollForward: patch` and fail every job's check. So a home job
+downloads no SDK. A pin move changes both files in one pull request and
+needs a rebuild; until then each home job downloads the new pin once. Until
+CB-44 lands, `setup-dotnet` still downloads the newest LTS runtime into
+`C:\dotnet` in every job (#1614's runtime half, CD33); the build prints the
+runtimes the image itself holds.
+
+The image arms Windows Error Reporting dumps (#1903). A test process that
+fails fast outside the .NET runtime (exit `0xC0000602`, #1826) never
+reaches the runtime's createdump, but WER still writes a full dump of it
+when its `LocalDumps` key is set. The keys are under HKLM, which a job's
+limited `runner` cannot write, so phase 1 writes them:
+`HKLM\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\<exe>`
+for `SlateWindows.Tests.exe`, `testhost.exe` and `dotnet.exe`, each with
+`DumpFolder` `C:\slate-dumps`, `DumpType` 2 (full) and `DumpCount` 4.
+`C:\slate-dumps` grants Administrators and SYSTEM full control and `runner`
+Modify, inherits nothing, and is empty in the image: the crashing process
+writes its own dump. Phase 1 also sets `DontShowUI` 1, so no WER window
+takes the foreground, and the shell gate's keys, on a job VM's desktop. The
+build refuses a disk where any of this does not hold. In a job,
+`scripts/windows/wer-dumps.ps1` runs before the test step of the app job
+and of each model shard. It cannot write the keys, so it reads them back
+and prints `WER dumps armed by the image for <exe> into C:\slate-dumps`,
+or a warning naming what is missing. After the test step it moves each dump
+written during the test window into the results the job uploads
+(`moved <name> (<bytes> bytes) from C:\slate-dumps`, or
+`no WER dump in C:\slate-dumps`). A dump written before the window, by a
+Build process, stays on the job VM and goes with it, as does every dump of
+a job that does not collect (the shell gate, the Rust lane, the nightly
+jobs): nobody should look for those in an artifact.
+
+The image's downloads follow the dependency cooldown, with three
+exceptions the owner accepted on 2026-11-16 (plan 47, CD32):
+`vs_BuildTools.exe` from `aka.ms/vs/17/release` and `dotnet-install.ps1`
+from `dot.net`, both evergreen (a new build at every release, which no hash
+can pin) and Authenticode-checked against Microsoft Corporation before they
+run; and the floating Python patch of `actions/setup-python`'s
+`python-version: '3.13'`. With `check-latest` false, which none of the
+eleven steps that ask for 3.13 sets, the action takes the newest 3.13
+patch in the runner image's tool cache (on Namespace and GitHub-hosted
+runners the vendor chooses it; on 2026-11-29 Namespace's was 3.13.17), and
+when the cache holds none, the newest 3.13 patch the `actions/python-versions`
+manifest lists. On a home VM the image's hash-pinned `pythonVersion`
+(3.13.16) satisfies it.
 
 Rebuild too when the guest scripts, the provisioning scripts, or the
 module's KVP functions (`Select-SlateKvpItems`, `Join-KvpChunks`, and their
@@ -1273,10 +1326,15 @@ build setup-python would install, placed in the runner's tool cache by
 the image build because setup-python's installer needs administrator
 rights. Have the Windows 11 Pro key ready: the build asks for it again.
 
-1. Drain and pause the loop (see "Pausing and draining"). The task stays
-   disabled until step 7.
+Each step says what it proves and how to roll it back.
+
+1. Drain and pause the loop (see "Pausing and draining"; its step 1 notes
+   the pool's mode). The task stays disabled until step 7. Proves: no
+   runner VM is a differencing child of the live image, and the mode step 9
+   restores is written down. Roll back: the drain's Resume.
 2. Pull the merged `main` into the checkout, and open the elevated window
-   there.
+   there. Proves: the build runs the merged scripts and module. Roll back:
+   nothing has changed.
 3. Nothing to move: the build rotates the sealed disk to
    `win11-runner.prev.vhdx` itself (step 5), replacing an older rollback.
 4. Refresh `bin`. A plain re-run keeps the orchestrator and store-token
@@ -1286,6 +1344,9 @@ rights. Have the Windows 11 Pro key ready: the build asks for it again.
    .\ci\windows-runner\install\setup-host.ps1
    ```
 
+   Proves: the loop restarts on `main`'s host code. The build reads the
+   module from the checkout, not from `bin`. Roll back: "Re-running setup"
+   on the previous commit.
 5. Build. `-Rotate` makes the build rename the sealed disk first, and it
    prints `Rotated the sealed image to …`. It refuses while any
    `slate-win-*` VM exists, so stop the loop and let them finish first
@@ -1295,8 +1356,16 @@ rights. Have the Windows 11 Pro key ready: the build asks for it again.
    .\ci\windows-runner\golden\build-golden.ps1 -IsoPath C:\Users\cory\Downloads\Windows11_Client_x64_en-us_26300_9457.iso -Rotate
    ```
 
+   The build prints `The image holds SDK <version>; Microsoft.NETCore.App
+   <version>; Microsoft.WindowsDesktop.App <version>` and refuses to seal a
+   disk that lacks the WER dumps above or holds any SDK but the pin.
+   Proves: the image carries what `versions.json` and phase 1 say. Roll
+   back: "Rolling back a refresh". If a check refuses a disk you believe is
+   right, see "The golden build fails": after a fix to the check,
+   `-VerifyOnly` re-verifies and seals that disk without a rebuild.
 6. Check the product key on the rebuilt disk: "Checking the product key in
-   the golden image". If it finds the key, roll back (below).
+   the golden image". If it finds the key, roll back (below). Proves: no
+   job can read the key.
 7. Enable the task, only after step 6 passed. The new disk is sealed, so
    the loop starts within a minute. Check the log for `orchestrator start`.
 
@@ -1304,6 +1373,8 @@ rights. Have the Windows 11 Pro key ready: the build asks for it again.
    Enable-ScheduledTask -TaskName slate-ci-orchestrator
    ```
 
+   Proves: the loop runs on the new disk. Roll back: pause it again (steps
+   3 to 6 of the drain), then "Rolling back a refresh".
 8. Set the pool to `home-only`, then dispatch `windows.yml` on a branch:
    every lane, the shell gate included, runs on the new image.
 
@@ -1315,14 +1386,34 @@ rights. Have the Windows 11 Pro key ready: the build asks for it again.
    gh workflow run windows.yml --ref <branch> --repo coryj627/slate
    ```
 
-9. Once that run is green, set the pool back to `home`:
+   Proves: every lane is green on the new image. In the app job and both
+   model shards the arm step prints `WER dumps armed by the image for <exe>
+   into C:\slate-dumps` for each of the three and the collect step prints
+   `no WER dump in C:\slate-dumps`; `setup-dotnet` prints that SDK
+   `<version>` is already installed. On the first refresh with the dumps
+   armed, and after any change to the keys or the folder, also run #1903's
+   probe here, before step 9: a branch with the probe patch from CB-43's pull
+   request (an agent applies it to that day's `main` on request), dispatched
+   the same way. In the app job a native fail-fast of
+   `SlateWindows.Tests.exe` leaves `SlateWindows.Tests.exe.<pid>.dmp` in
+   `slate-windows-app-results-<run>-<attempt>`; in model shard 0 a native
+   fail-fast leaves its WER dump in
+   `slate-windows-model-evidence-<run>-0-<attempt>`, and a runtime fail-fast
+   then leaves createdump's `crash-…` file. Post the run on #1903 and delete
+   the branch. If no dump appears while the lane is green, the image stays;
+   say so on #1903. Roll back: the pool to the mode step 1 noted, then
+   "Rolling back a refresh" if the lane is red.
+9. Once that run is green, set the pool back to the mode the drain's step 1
+   noted (`home`, or `namespace` while the home host is not serving):
 
    ```powershell
-   gh variable set WINDOWS_RUNNER_MODE --body home --repo coryj627/slate
+   gh variable set WINDOWS_RUNNER_MODE --body <the mode step 1 noted> --repo coryj627/slate
    ```
 
-   The loop logs `golden: rust, app, model and shell are green on the current image`,
-   and the prune task deletes the old disk at 04:00. To delete it sooner:
+   Proves: routing is as it was before the refresh. Roll back: none.
+   The loop logs `golden: rust, app, model and shell are green on the current image`
+   once each lane has run green on a VM started after the seal, and the
+   prune task deletes the old disk at 04:00. To delete it sooner:
 
    ```powershell
    Start-ScheduledTask -TaskName slate-ci-golden-prune
@@ -1366,7 +1457,7 @@ on the new disk is red, put the old disk back.
    Enable-ScheduledTask -TaskName slate-ci-orchestrator
    ```
 
-6. Set the pool back to `home`.
+6. Set the pool back to the mode the drain's step 1 noted.
 
 If the same change also moved host code that the old image cannot talk to,
 such as the KVP functions, put the previous commit's host code back too
@@ -1418,7 +1509,8 @@ scripts or the module's KVP functions, rebuild the golden image instead
 5. If this is the first time the host publishes its state, create
    `WINDOWS_HOME_STATE` once first (the command is under "Pool switch").
    Until the new code runs, a missing or stale state sends every lane to
-   Namespace. Then resume the loop and flip the pool back to `home`.
+   Namespace. Then resume the loop and flip the pool back to the mode the
+   drain's step 1 noted.
 
 Changes to the task definitions (triggers, settings, the `pwsh` path) take
 effect only with `-ResetAccount`. It removes the orchestrator and
@@ -1448,7 +1540,7 @@ stored token unreadable, so it also deletes `token.xml`.
    Enable-ScheduledTask -TaskName slate-ci-orchestrator
    ```
 
-5. Flip the pool back to `home`.
+5. Flip the pool back to the mode the drain's step 1 noted.
 
 Any re-run rebuilds a cache parent that is missing or has no `.gen` file,
 empty, at generation 0. To reset one lane's cache, pause the loop, delete
@@ -1486,7 +1578,7 @@ and `"status": "401"`. Rotate it before then.
    ```
 
 5. Check the log for a new `orchestrator start`, and flip the pool back to
-   `home`.
+   the mode the drain's step 1 noted.
 6. Revoke the old PAT on GitHub.
 
 ## When things go wrong
@@ -1842,6 +1934,22 @@ host:
    ```powershell
    Dismount-VHD -Path C:\slate-ci\golden\win11-runner.vhdx
    ```
+
+A failure in the verification after provisioning names what the sealed
+disk lacks: a phase's error file, the completion marker, the product key,
+OneDrive, the WER dumps (a `LocalDumps` key, `DontShowUI`, or
+`C:\slate-dumps`: its rules, its contents, or runner's Modify on it) or the
+.NET SDK (`C:\dotnet\sdk holds …, not exactly the pinned …`). The build
+then leaves the disk unsealed and its VM off. If the image is wrong,
+rebuild (below). If the check is wrong, a fix to it can be verified on the
+same disk, after the fix is merged and pulled: `-VerifyOnly` mounts the
+disk read-only, runs only the checks, and on success removes the build VM
+and seals the disk, as the build would have. It needs no ISO and no key,
+and refuses a sealed disk:
+
+```powershell
+.\ci\windows-runner\golden\build-golden.ps1 -VerifyOnly
+```
 
 To try again, remove the VM if there is one, and the unsealed disk. Then
 repeat Install, step 5:
