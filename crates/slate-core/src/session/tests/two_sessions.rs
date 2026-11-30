@@ -474,10 +474,13 @@ fn read_configuration(conn: &Connection) -> Configured {
     }
 }
 
-/// Core opens four kinds of connection that a fact can hold, and each is
+/// Core opens five kinds of connection that a fact can hold, and each is
 /// configured where it is opened (`db::open_connection`,
-/// `db::open_in_memory`). Migrations have no connection of their own: they
-/// run on the session's, straight after it opens.
+/// `db::open_in_memory`): the session's, a second connection as the test
+/// seams open theirs, the compactor's, the session's read connection (plan
+/// 47 CB-45b, opened read-only through the same exit) and an in-memory one.
+/// Migrations have no connection of their own: they run on the session's,
+/// straight after it opens.
 ///
 /// Four more are opened by product code that no fact can hold: the
 /// env-gated second connections of the save path, the repair path and the
@@ -519,9 +522,10 @@ fn every_connection_core_opens_is_configured() {
             "the session's connection, on which the migrations ran",
             read_configuration(&conn),
         ));
-        let second = crate::db::open_connection(std::path::Path::new(
-            conn.path().expect("a session's cache is a file"),
-        ))
+        let second = crate::db::open_connection(
+            std::path::Path::new(conn.path().expect("a session's cache is a file")),
+            crate::db::Access::ReadWrite,
+        )
         .unwrap();
         read.push((
             "a second connection, opened as product code's test seams open theirs",
@@ -535,6 +539,35 @@ fn every_connection_core_opens_is_configured() {
             read_configuration(worker.as_ref().expect("the compactor's connection is open")),
         ));
     }
+    // Plan 47 CB-45b: the read connection, opened read-only through the same
+    // exit. It also keeps its temporary tables in memory, a page cache of at
+    // most 512 pages, a 250 ms busy timeout, and core's SQL functions, so a
+    // statement that names one prepares on it.
+    let reader = session
+        .with_read_connection_for_tests(|conn| {
+            let settings: (i64, i64, i64) = (
+                conn.query_row("PRAGMA temp_store", [], |row| row.get(0))
+                    .unwrap(),
+                conn.query_row("PRAGMA cache_size", [], |row| row.get(0))
+                    .unwrap(),
+                conn.query_row("PRAGMA busy_timeout", [], |row| row.get(0))
+                    .unwrap(),
+            );
+            let names_a_function =
+                conn.prepare("SELECT slate_tree_sort_key(name) FROM files LIMIT 1");
+            (read_configuration(conn), settings, names_a_function.is_ok())
+        })
+        .expect("the session opens its read connection");
+    assert_eq!(
+        reader.1,
+        (2, 512, 250),
+        "temp_store MEMORY, 512 pages, 250 ms"
+    );
+    assert!(
+        reader.2,
+        "core's SQL functions are registered on the read connection"
+    );
+    read.push(("the session's read connection", reader.0));
     read.push((
         "an in-memory connection",
         read_configuration(&crate::db::open_in_memory(64).unwrap()),
