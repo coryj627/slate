@@ -167,8 +167,13 @@ internal sealed partial class FilesSidebarViewModel
     }
 
     /// <summary>Clear Sidebar Filter: the text and the scope in one change,
-    /// then the clear's own voice.</summary>
-    private void ClearFilter()
+    /// then the clear's own voice. Plan 47 CB-40 (#1669, D7): the reader's
+    /// clear (<paramref name="handOff"/>) hands a selection no list shows any
+    /// more to the tree before the clear's publication lays the swap out, as
+    /// the emptied field does (the merge judge's Minor 1); a Reveal's own
+    /// clear hands nothing, since its seat selects, opens and says the row
+    /// itself.</summary>
+    private void ClearFilter(bool handOff)
     {
         if (!IsFilterActive)
         {
@@ -178,6 +183,11 @@ internal sealed partial class FilesSidebarViewModel
         _ = WriteTagFilter(string.Empty, scopeTag: null);
         ReleaseTagSelection();
         ShowAndSpeakFilterCleared();
+        if (handOff)
+        {
+            HandAnUnshownSelectionToTheTree();
+        }
+
         // CB-35: the field's Escape and Clear swap back to the tree as typing does.
         FilterRowsPublished?.Invoke(this, RowsPublishedEventArgs.SelectionKept);
     }
@@ -532,7 +542,10 @@ internal sealed partial class FilesSidebarViewModel
     /// selected result and the result holding the keys. So a refresh under
     /// the filter, or a keystroke that leaves the reader's result a result,
     /// keeps the list's selection and the keys on it; every run rebuilt every
-    /// row before, and the list's keeper landed the keys again.</summary>
+    /// row before, and the list's keeper landed the keys again. A run that
+    /// drops the selected result hands the selection to the tree, silently,
+    /// by the owner's C, before the run's publication raises
+    /// <see cref="FilterRowsPublished"/>.</summary>
     private void PublishFilterResults(IReadOnlyList<FileSummary> files)
     {
         var current = new Dictionary<string, FileTreeNodeViewModel>(StringComparer.Ordinal);
@@ -566,6 +579,14 @@ internal sealed partial class FilesSidebarViewModel
             }
         }
 
+        // The merge judge's Minor 2: a run that drops the selected result
+        // (its file still there, it no longer matches) leaves the selection
+        // on a row no list shows, so the owner's C hands it to the tree as a
+        // clear does. A result whose file is gone was let go by the tree's
+        // publication before this run (D2).
+        bool dropsTheSelection = SelectedNode is { } picked
+            && FilterResults.Contains(picked)
+            && !kept.Contains(picked);
         for (int index = FilterResults.Count - 1; index >= 0; index--)
         {
             if (!kept.Contains(FilterResults[index]))
@@ -610,6 +631,11 @@ internal sealed partial class FilesSidebarViewModel
             }
 
             FilterResults.Insert(index, desired[index]);
+        }
+
+        if (dropsTheSelection)
+        {
+            HandAnUnshownSelectionToTheTree();
         }
     }
 

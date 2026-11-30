@@ -61,7 +61,7 @@ public sealed partial class FilesRegionLandingTests
         SelectAndLand(host, docs);
         FileTreeNodeViewModel listRow = PickInList(host, "SidebarDualPane", host.Sidebar.DualPaneFiles, "docs/a.md");
         KeysBackToTheTree(host, docs);
-        Assert.False(docs.IsExpanded, "premise: the folder is open");
+        Assert.False(docs.IsExpanded, "premise: the folder is collapsed");
 
         AssertAListSelectionHoldsThroughTwoPublications(host, opened, listRow, docs, host.ElementWithId<ListBox>("SidebarDualPane"), "z.md", "y.md");
     });
@@ -662,6 +662,45 @@ public sealed partial class FilesRegionLandingTests
         AssertNothingOpenedOrSaid(host, opened, "the restore");
     });
 
+    /// <summary>The merge judge's Nit 2: the hand-off's second step, the
+    /// tree's own selected row, is taken only when the tree shows it, as the
+    /// first step's row is. The tree's own row is a.md, re-seated silently in
+    /// the collapsed "Older" group (the owner's B, hidden); the reader picks
+    /// the result pear.md, also in "Older", and clears the filter. Neither row
+    /// is shown, so nothing is selected on the sidebar's half: the File
+    /// actions act on nothing the reader cannot see. Before, the hidden a.md
+    /// took the selection again.</summary>
+    [Fact]
+    public void AHandOffNeverSeatsAHiddenTreeRow() => RunSta(() =>
+    {
+        using var host = new Host();
+        SeedNotes(host, ("a.md", DateTime.Today.AddMinutes(4)), ("b.md", DateTime.Today.AddMinutes(3)), ("o.md", DaysBack(60)), ("pear.md", DaysBack(61)));
+        host.Initialize();
+        UseDateGroups(host);
+        GroupHeader(host, "Older").IsExpanded = false;
+        Settle(host);
+        List<string> opened = TrackOpens(host);
+        SelectAndLand(host, RowIn(GroupHeader(host, "Today"), "a.md"));
+        RewriteOutsideSlate(host, "a.md", DaysBack(62));
+        RescanAndRefresh(host);
+        FileTreeNodeViewModel older = GroupHeader(host, "Older");
+        FileTreeNodeViewModel a = RowIn(older, "a.md");
+        Assert.False(older.IsExpanded, "premise: the publication opened the collapsed group");
+        Assert.True(a.IsSelected && ReferenceEquals(a, host.Sidebar.SelectedNode), "premise: a.md was not re-seated, hidden, as the tree's own row");
+        FilterFor(host, "pear", 1);
+        _ = PickInList(host, "SidebarFilterResults", host.Sidebar.FilterResults, "pear.md");
+        Assert.True(a.IsSelected, "premise: the pick took the tree's own row from a.md");
+        ResetLog(host, opened);
+
+        host.Sidebar.ClearFilterCommand.Execute(null);
+        Settle(host);
+
+        Assert.False(host.Sidebar.IsFilterActive, "premise: the filter is still on");
+        Assert.False(GroupHeader(host, "Older").IsExpanded, "the hand-off opened the collapsed group");
+        Assert.True(host.Sidebar.SelectedNode is null, $"the hand-off selected {host.Sidebar.SelectedNode?.Path}, which the tree does not show");
+        AssertNothingOpenedOrSaid(host, opened, "the clear");
+    });
+
     /// <summary>The diff red team's Minor 3 (c): the refresh looks up the
     /// file of the list's row selected when it was asked for, and the reader
     /// picks another row before it publishes. The answer for the earlier row
@@ -1227,6 +1266,54 @@ public sealed partial class FilesRegionLandingTests
         Assert.Null(host.Sidebar.SelectedNode);
         Assert.True(Keyboard.FocusedElement is ListBoxItem item && ReferenceEquals(ItemsControl.ItemsControlFromItemContainer(item), list), $"the keys are on {Keyboard.FocusedElement}, not on a result");
         Assert.Empty(opened);
+    });
+
+    /// <summary>The merge judge's Minor 2: the reader's result stops
+    /// matching while its file stays (the tag the filter asks for removed
+    /// outside Slate), so the re-run drops it and no list shows the
+    /// selection. The owner's C applies as at a clear: the selection moves,
+    /// silently, to the tree's row of that note when the tree shows it, else
+    /// to the tree's own selected row (m.md, selected before the filter),
+    /// opening nothing and saying nothing; the keys, which were on the
+    /// result, land on a result as the list's keeper lands them today. Before,
+    /// the selection stayed on the dropped row, with the File actions on
+    /// it.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AResultTheReRunDropsWhileItsFileStaysHandsTheSelectionToTheTree(bool shown) => RunSta(() =>
+    {
+        using var host = new Host();
+        string dropped = shown ? "todo a.md" : "docs/todo a.md";
+        SeedNotes(host, ("m.md", DateTime.Now), ("z.md", DateTime.Now), ("todo b.md", DateTime.Now), (dropped, DateTime.Now), ("docs/inside.md", DateTime.Now));
+        foreach (string tagged in new[] { dropped, "todo b.md" })
+        {
+            File.WriteAllText(Path.Combine(host.Root, tagged), $"# {Path.GetFileNameWithoutExtension(tagged)}\n\n#todo\n");
+        }
+
+        host.Initialize();
+        List<string> opened = TrackOpens(host);
+        FileTreeNodeViewModel m = host.Sidebar.RootNodes.Single(node => node.Path == "m.md");
+        SelectAndLand(host, m);
+        FilterFor(host, "#todo", 2);
+        ListBox list = host.ElementWithId<ListBox>("SidebarFilterResults");
+        FileTreeNodeViewModel result = PickInList(host, "SidebarFilterResults", host.Sidebar.FilterResults, dropped);
+        Assert.True(SelectorFocus.FocusItem(list, result), "premise: the result did not take the keys");
+        PumpedDispatcher.Drain();
+        ResetLog(host, opened);
+
+        File.WriteAllText(Path.Combine(host.Root, dropped), $"# {Path.GetFileNameWithoutExtension(dropped)}\n\nThe tag removed.\n");
+        RescanAndRefresh(host);
+        Assert.True(PumpedDispatcher.PumpUntil(() => host.Sidebar.FilterCompletion.IsCompleted && host.Sidebar.FilterResults.Count == 1), $"premise: the re-run kept {dropped}");
+        Settle(host);
+
+        Assert.True(File.Exists(Path.Combine(host.Root, dropped)), "premise: the note is gone");
+        FileTreeNodeViewModel expected = shown ? host.Sidebar.RootNodes.Single(node => node.Path == dropped) : m;
+        Assert.True(ReferenceEquals(expected, host.Sidebar.SelectedNode), $"the selection is {host.Sidebar.SelectedNode?.Path} ({(host.Sidebar.SelectedNode is { } now && host.Sidebar.FilterResults.Contains(now) ? "a result" : "not a result")}), not the tree's {expected.Path}");
+        Assert.True(expected.IsSelected, "the tree's row does not hold the tree's selection");
+        Assert.Single(EveryRow(host.Sidebar.RootNodes), node => node.IsSelected);
+        Assert.True(Keyboard.FocusedElement is ListBoxItem item && ReferenceEquals(ItemsControl.ItemsControlFromItemContainer(item), list), $"the keys are on {Keyboard.FocusedElement}, not on a result");
+        AssertNothingOpenedOrSaid(host, opened, "the re-run");
     });
 
     // ---- helpers --------------------------------------------------------

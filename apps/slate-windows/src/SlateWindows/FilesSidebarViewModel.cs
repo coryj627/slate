@@ -616,13 +616,10 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
         // is active: the Clear filter button's enabled state and Escape's
         // route both read it (codex PR 2 round 4). Plan 47 CB-40 (#1669,
         // D7): the reader's clear hands a selection no list shows any more to
-        // the tree; a Reveal's own clear (ClearFilter) does not.
+        // the tree, before the clear's publication; a Reveal's own clear does
+        // not.
         ClearFilterCommand = new RelayCommand(
-            _ => InThePane(() =>
-            {
-                ClearFilter();
-                HandAnUnshownSelectionToTheTree();
-            }),
+            _ => InThePane(() => ClearFilter(handOff: true)),
             _ => IsFilterActive);
         ToggleTagsCommand = new RelayCommand(_ => InThePane(() => ShowTags = !ShowTags), _ => true);
         ToggleDualPaneCommand = new RelayCommand(_ => InThePane(() => IsDualPaneEnabled = !IsDualPaneEnabled), _ => true);
@@ -895,15 +892,21 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
         FilterResults.Contains(row) || DualPaneFiles.Contains(row);
 
     /// <summary>Plan 47 CB-40 (#1669, D7): when the reader hides a list (the
-    /// filter cleared, the dual pane turned off) and the selection is a row no
-    /// list shows any more, the tree takes it, silently, on both halves: its
-    /// row of the same path when it shows one (the owner's C, 2026-11-29: "The
-    /// row you picked"), else its own selected row, so the tree and the File
-    /// actions agree; else nothing is selected. No note opens, nothing is
-    /// said, and no keys move. It runs only in the reader's own routes, never
-    /// in a publication (which keeps a list's selection, D2) and never in a
-    /// Reveal's own filter clear, whose seat selects, opens and says the row
-    /// itself (CB-39's S1e).</summary>
+    /// filter cleared, the dual pane turned off), or a filter run drops the
+    /// selected result, and the selection is a row no list shows any more,
+    /// the tree takes it, silently, on both halves: its row of the same path
+    /// when it shows one (the owner's C, 2026-11-29: "The row you picked"),
+    /// else its own selected row when it shows that, so the tree and the File
+    /// actions agree; else nothing is selected, so a hand-off never makes a
+    /// hidden selection. No note opens and nothing is said. No keys move
+    /// while the tree does not hold them, which is so on every route that
+    /// runs this: the field, the Clear filter button, the palette and the
+    /// files toolbar's menu hold the keys, and the tree is hidden while the
+    /// filter is on; with the keys in the tree, WPF would take them to the
+    /// row the hand-off selects. It never runs in a tree publication (which
+    /// keeps a list's selection, D2) and never in a Reveal's own filter
+    /// clear, whose seat selects, opens and says the row itself (CB-39's
+    /// S1e).</summary>
     private void HandAnUnshownSelectionToTheTree()
     {
         if (SelectedNode is not { } selected
@@ -914,7 +917,7 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
             return;
         }
 
-        if ((ShownTreeRowAt(selected.Path) ?? Flatten(RootNodes).FirstOrDefault(row => row.IsSelected)) is { } seat)
+        if ((ShownTreeRowAt(selected.Path) ?? FirstShownTreeRow(row => row.IsSelected)) is { } seat)
         {
             SelectSilently(seat);
         }
@@ -925,9 +928,15 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
     }
 
     /// <summary>The tree's row at <paramref name="path"/> when the tree shows
-    /// it: every folder and group above it open. A row under a collapsed one
-    /// does not count, so a hand-off never makes a hidden selection.</summary>
-    private FileTreeNodeViewModel? ShownTreeRowAt(string path)
+    /// it.</summary>
+    private FileTreeNodeViewModel? ShownTreeRowAt(string path) =>
+        FirstShownTreeRow(row => row is { IsPlaceholder: false, IsGroupHeader: false }
+            && string.Equals(row.Path, path, StringComparison.Ordinal));
+
+    /// <summary>The first tree row matching <paramref name="match"/> that the
+    /// tree shows: every folder and group above it open. A row under a
+    /// collapsed one does not count.</summary>
+    private FileTreeNodeViewModel? FirstShownTreeRow(Func<FileTreeNodeViewModel, bool> match)
     {
         return Find(RootNodes);
 
@@ -935,8 +944,7 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
         {
             foreach (FileTreeNodeViewModel row in level)
             {
-                if (row is { IsPlaceholder: false, IsGroupHeader: false }
-                    && string.Equals(row.Path, path, StringComparison.Ordinal))
+                if (match(row))
                 {
                     return row;
                 }
