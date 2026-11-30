@@ -69,23 +69,31 @@ internal sealed class EditorEmbedPreviewView : ContentControl
         DependencyPropertyChangedEventArgs eventArgs) =>
         ((EditorEmbedPreviewView)dependencyObject).Rebuild();
 
-    /// <remarks>Plan 47 CB-38c (option B): a card rebuilt because its target
-    /// changed keeps each expander the reader opened or closed in the same
-    /// state at the same place in the card.</remarks>
+    private EditorEmbedPreviewNode? _builtFrom;
+
+    /// <remarks>Plan 47 CB-38c (option B, D18): when the card is built again
+    /// for the same target (a refresh after the target changed), each expander
+    /// the reader opened or closed keeps its state, matched by the nested
+    /// targets on its way from the root and its occurrence among siblings of
+    /// the same target, not by position. A card for another target starts as
+    /// built.</remarks>
     private void Rebuild()
     {
         var expanded = new Dictionary<string, bool>(StringComparer.Ordinal);
-        if (Content is DependencyObject old)
+        if (Content is DependencyObject old
+            && _builtFrom?.SourcePath is { } before
+            && string.Equals(before, Root?.SourcePath, StringComparison.Ordinal))
         {
-            Walk(old, string.Empty, (path, expander) => expanded[path] = expander.IsExpanded);
+            Walk(old, string.Empty, new Dictionary<string, int>(StringComparer.Ordinal), (place, expander) => expanded[place] = expander.IsExpanded);
         }
 
         Content = Root is null ? null : BuildNode(Root);
+        _builtFrom = Root;
         if (Content is DependencyObject now && expanded.Count > 0)
         {
-            Walk(now, string.Empty, (path, expander) =>
+            Walk(now, string.Empty, new Dictionary<string, int>(StringComparer.Ordinal), (place, expander) =>
             {
-                if (expanded.TryGetValue(path, out bool state))
+                if (expanded.TryGetValue(place, out bool state))
                 {
                     expander.IsExpanded = state;
                 }
@@ -93,24 +101,32 @@ internal sealed class EditorEmbedPreviewView : ContentControl
         }
     }
 
-    /// <summary>Each expander of a built card with its place: the path of
-    /// panel child indices and expander contents from the card's root.</summary>
-    private static void Walk(DependencyObject element, string path, Action<string, Expander> visit)
+    /// <summary>Each expander of a built card with its place: the nested
+    /// targets on its way from the root (each expander's Tag), each with its
+    /// occurrence among the expanders of the same target at its level.</summary>
+    private static void Walk(DependencyObject element, string place, Dictionary<string, int> seen, Action<string, Expander> visit)
     {
         switch (element)
         {
             case Expander expander:
-                visit(path, expander);
-                if (expander.Content is DependencyObject inner)
                 {
-                    Walk(inner, path + "/e", visit);
+                    string target = expander.Tag as string ?? string.Empty;
+                    int occurrence = seen.GetValueOrDefault(target);
+                    seen[target] = occurrence + 1;
+                    string at = $"{place}/{target.Length}:{target}#{occurrence}";
+                    visit(at, expander);
+                    if (expander.Content is DependencyObject inner)
+                    {
+                        Walk(inner, at, new Dictionary<string, int>(StringComparer.Ordinal), visit);
+                    }
+
+                    break;
                 }
 
-                break;
             case Panel panel:
-                for (int index = 0; index < panel.Children.Count; index++)
+                foreach (UIElement child in panel.Children)
                 {
-                    Walk(panel.Children[index], $"{path}/{index}", visit);
+                    Walk(child, place, seen, visit);
                 }
 
                 break;
@@ -138,6 +154,8 @@ internal sealed class EditorEmbedPreviewView : ContentControl
             IsExpanded = node.InitiallyExpanded,
             Content = content,
             Margin = new Thickness(0, 4, 0, 4),
+            // CB-38c (D18): the expander's place for a rebuild of the same card.
+            Tag = node.NestedTarget,
         };
         TakesItsPresentersColour((TextBlock)expander.Header);
         AutomationProperties.SetName(expander, node.Title);

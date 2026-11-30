@@ -188,7 +188,12 @@ public sealed class EditorPopoverOutsideChangeTests
         Assert.True(bench.HostSessionIsTheTabs(), "the popover's host does not hold the tab's new session");
         Assert.Equal(0, witness.LayerHides);
         Assert.Equal(name, after.PopoverAutomationName);
-        Assert.DoesNotContain(witness.Posts, IsTheWatchersSentence);
+        // D5: the carry presents again with nothing said, and the held
+        // watcher sentence is the only line the run had to say.
+        Assert.Empty(witness.Posts);
+        // D14: the menu stays off across the reload (CB-38b).
+        Assert.Equal(0, witness.MenuTurnedOn);
+        Assert.False(bench.MainMenu?.IsEnabled == true, $"the menu is on after the reload ({witness})");
         if (palette)
         {
             Assert.True(bench.Lifecycle.Palette.IsOpen, "premise: the palette closed");
@@ -263,6 +268,7 @@ public sealed class EditorPopoverOutsideChangeTests
         Assert.NotSame(before, bench.Interactions);
         Assert.Equal(0, witness.LayerHides);
         AssertKept(bench, witness, held);
+        Assert.Empty(witness.Posts);
     });
 
     /// <summary>F5c: a Slate-owned Created or Renamed brings the deleted note
@@ -290,6 +296,7 @@ public sealed class EditorPopoverOutsideChangeTests
         Assert.NotSame(before, bench.Interactions);
         Assert.Equal(0, witness.LayerHides);
         AssertKept(bench, witness, held);
+        Assert.Empty(witness.Posts);
     });
 
     // ---- F6, F7, F9, F9b, F13, F14: the other outside routes ----------------------
@@ -445,6 +452,7 @@ public sealed class EditorPopoverOutsideChangeTests
     [InlineData("watcher", "loading-close")]
     [InlineData("watcher", "loading-body")]
     [InlineData("reload", "loading-close")]
+    [InlineData("reload", "loading-body")]
     public void ALoadingPreviewIsAskedForAgain(string route, string keys) => Run(bench =>
     {
         bench.Parking = true;
@@ -524,10 +532,11 @@ public sealed class EditorPopoverOutsideChangeTests
         EditorEmbedPreviewNode? root = bench.Interactions.PopoverEmbedRoot;
         using var witness = new Witness(bench);
         int resolves = bench.EmbedResolves;
+        var mark = bench.Mark();
 
         bench.Write("source.md", SourceText.Replace("![[target#Destination]]\n\n", string.Empty, StringComparison.Ordinal));
         bench.Rescan(RescanReason.Watcher);
-        bench.Wait(1500);
+        Assert.True(bench.WaitForTheFollow(mark), $"premise: no follow ran ({witness})");
 
         AssertKept(bench, witness, held);
         Assert.Equal(TheCard, bench.Interactions.PopoverAutomationName);
@@ -597,32 +606,6 @@ public sealed class EditorPopoverOutsideChangeTests
             $"the card did not follow: '{CardText(bench.Tab.EditorInteractions?.PopoverEmbedRoot)}' ({witness})");
         bench.Wait(300);
         AssertKept(bench, witness, held);
-        Assert.Empty(witness.Posts);
-    });
-
-    /// <summary>F16: the keys inside the card when its section changes: the card
-    /// is not rebuilt under them; once they leave it for Close, it
-    /// follows.</summary>
-    [Fact]
-    public void ACardRefreshWaitsForTheKeysToLeaveTheCard() => Run(bench =>
-    {
-        bench.OpenThePopover("card-text");
-        object held = bench.PlaceTheKeys("card-text");
-        EditorEmbedPreviewNode? root = bench.Interactions.PopoverEmbedRoot;
-        using var witness = new Witness(bench);
-
-        bench.Write("target.md", TargetText.Replace("Section body.", "Section body, changed by another program.", StringComparison.Ordinal));
-        bench.Rescan(RescanReason.Watcher);
-        bench.Wait(1500);
-
-        AssertKept(bench, witness, held);
-        Assert.Same(root, bench.Interactions.PopoverEmbedRoot);
-
-        Assert.True(bench.Close!.Focus(), "premise: Close refused the keys");
-        Assert.True(
-            bench.WaitFor(() => CardText(bench.Interactions.PopoverEmbedRoot).Contains("changed by another program", StringComparison.Ordinal), 10000),
-            $"the card did not follow once the keys left it ({witness})");
-        Assert.True(ReferenceEquals(bench.Close, Keyboard.FocusedElement), $"the keys moved to {bench.Where} ({witness})");
         Assert.Empty(witness.Posts);
     });
 
@@ -722,10 +705,11 @@ public sealed class EditorPopoverOutsideChangeTests
         EditorEmbedPreviewNode? root = bench.Interactions.PopoverEmbedRoot;
         TextBox box = bench.CardText();
         using var witness = new Witness(bench);
+        var mark = bench.Mark();
 
         bench.Write("other.md", OtherText + "\nChanged by another program.\n");
         bench.Rescan(RescanReason.Watcher);
-        bench.Wait(1500);
+        Assert.True(bench.WaitForTheRefresh(mark), $"premise: no refresh ran ({witness})");
 
         AssertKept(bench, witness, held);
         Assert.Same(root, bench.Interactions.PopoverEmbedRoot);
@@ -778,6 +762,508 @@ public sealed class EditorPopoverOutsideChangeTests
         },
         note: "img-source.md");
 
+    // ---- The class rule: a refresh or a press never collapses or rebuilds what -------
+    // ---- holds the keys. One fact per place the keys can rest when one lands. --------
+
+    private const string ChangedSection = "changed by another program";
+
+    private static string ChangedTarget(string targetText) =>
+        targetText.Replace("Section body.", "Section body, " + ChangedSection + ".", StringComparison.Ordinal);
+
+    /// <summary>Another program changes the shown section or deletes the target,
+    /// and a Watcher run lands.</summary>
+    private static void TheTargetChanges(Bench bench, string change, string targetText)
+    {
+        if (change == "deleted")
+        {
+            File.Delete(bench.PathOf("target.md"));
+        }
+        else
+        {
+            bench.Write("target.md", ChangedTarget(targetText));
+        }
+
+        bench.Rescan(RescanReason.Watcher);
+    }
+
+    private static bool TheChangeIsShown(Bench bench, string change) =>
+        bench.Tab.EditorInteractions is { } now
+        && (change == "deleted"
+            ? now.PopoverAutomationName == TheGoneTarget && now.CanOpenPopoverSource
+            : CardText(now.PopoverEmbedRoot).Contains(ChangedSection, StringComparison.Ordinal));
+
+    /// <summary>A place outside the popover's content (Close, Open source): the
+    /// refresh lands at once, nothing moves, nothing is said.</summary>
+    private static void ARefreshLandsAroundTheKeysOn(Bench bench, UIElement place, string change, string targetText)
+    {
+        Assert.True(place.Focus(), "premise: the place refused the keys");
+        bench.Settle();
+        using var witness = new Witness(bench);
+        var mark = bench.Mark();
+
+        TheTargetChanges(bench, change, targetText);
+        Assert.True(bench.WaitForTheRefresh(mark), $"premise: no refresh ran ({witness})");
+        Assert.True(bench.WaitFor(() => TheChangeIsShown(bench, change), 10000), $"the refresh did not land ({witness})");
+
+        AssertKept(bench, witness, place);
+        Assert.True(place.IsVisible, "the element that holds the keys was collapsed");
+        Assert.Empty(witness.Posts);
+    }
+
+    /// <summary>A place inside the popover's content: the refresh waits while
+    /// the keys are there (nothing collapsed or rebuilt, nothing said), and lands
+    /// once they leave for Close.</summary>
+    private static void ARefreshWaitsWhileTheKeysAreOn(Bench bench, UIElement place, string change, string targetText)
+    {
+        Assert.True(place.Focus(), "premise: the place refused the keys");
+        bench.Settle();
+        Assert.True(ReferenceEquals(place, Keyboard.FocusedElement) && bench.KeysInPopover, $"premise: the keys are on {bench.Where}");
+        EditorEmbedPreviewNode? root = bench.Interactions.PopoverEmbedRoot;
+        string name = bench.Interactions.PopoverAutomationName;
+        using var witness = new Witness(bench);
+        var mark = bench.Mark();
+
+        TheTargetChanges(bench, change, targetText);
+        Assert.True(bench.WaitForTheRefresh(mark), $"premise: no refresh ran ({witness})");
+
+        AssertKept(bench, witness, place);
+        Assert.True(place.IsVisible, $"the element that holds the keys was collapsed ({witness})");
+        Assert.Same(root, bench.Interactions.PopoverEmbedRoot);
+        Assert.Equal(name, bench.Interactions.PopoverAutomationName);
+        Assert.True(bench.Interactions.RefreshWaitsForTheKeysForTests, "the refresh is not waiting for the keys");
+        Assert.Empty(witness.Posts);
+
+        Assert.True(bench.Close!.Focus(), "premise: Close refused the keys");
+        Assert.True(bench.WaitFor(() => TheChangeIsShown(bench, change), 10000), $"the refresh did not land once the keys left ({witness})");
+        Assert.True(ReferenceEquals(bench.Close, Keyboard.FocusedElement), $"the keys moved to {bench.Where} ({witness})");
+        Assert.Empty(witness.Posts);
+    }
+
+    private static Button JumpToSource(DependencyObject within, string target) =>
+        ShownShell.Descendants(within).OfType<Button>().First(button => AutomationProperties.GetName(button) == "Jump to source: " + target);
+
+    private static Expander TheNestedCard(Bench bench)
+    {
+        Expander nested = ShownShell.Descendants(bench.Card()).OfType<Expander>().Skip(1).First();
+        nested.IsExpanded = true;
+        bench.Settle();
+        return nested;
+    }
+
+    /// <summary>Place: the popover's Close button.</summary>
+    [Theory]
+    [InlineData("changed")]
+    [InlineData("deleted")]
+    public void ARefreshKeepsTheKeysOnClose(string change) => Run(bench =>
+    {
+        bench.OpenThePopover("close");
+        ARefreshLandsAroundTheKeysOn(bench, bench.Close!, change, TargetText);
+    });
+
+    /// <summary>Place: the popover's Open source button, kept shown when the
+    /// target goes.</summary>
+    [Theory]
+    [InlineData("changed")]
+    [InlineData("deleted")]
+    public void ARefreshKeepsTheKeysOnOpenSource(string change) => Run(bench =>
+    {
+        bench.OpenThePopover("close");
+        ARefreshLandsAroundTheKeysOn(bench, bench.OpenSource!, change, TargetText);
+    });
+
+    /// <summary>Place: the card's own view, a Tab stop of its own (find 1).</summary>
+    [Theory]
+    [InlineData("changed")]
+    [InlineData("deleted")]
+    public void ARefreshWaitsWhileTheKeysAreOnTheCardsOwnView(string change) => Run(bench =>
+    {
+        bench.OpenThePopover("close");
+        ARefreshWaitsWhileTheKeysAreOn(bench, bench.Card(), change, TargetText);
+    });
+
+    /// <summary>Place: the card's header (its expander's toggle).</summary>
+    [Theory]
+    [InlineData("changed")]
+    [InlineData("deleted")]
+    public void ARefreshWaitsWhileTheKeysAreOnTheCardsHeader(string change) => Run(bench =>
+    {
+        bench.OpenThePopover("close");
+        UIElement header = FirstStopIn(bench.Card()) ?? throw new Xunit.Sdk.XunitException("premise: the card has no stop");
+        ARefreshWaitsWhileTheKeysAreOn(bench, header, change, TargetText);
+    });
+
+    /// <summary>Place: the card's content box.</summary>
+    [Theory]
+    [InlineData("changed")]
+    [InlineData("deleted")]
+    public void ARefreshWaitsWhileTheKeysAreInTheCardsContentBox(string change) => Run(bench =>
+    {
+        bench.OpenThePopover("close");
+        ARefreshWaitsWhileTheKeysAreOn(bench, bench.CardText(), change, TargetText);
+    });
+
+    /// <summary>Place: the card's own Jump to source. A refresh waits; and a
+    /// press on a target that has gone (D4) says the unavailable sentence and
+    /// keeps the card while the keys are on the button, turning it unavailable
+    /// once they leave, with nothing more said.</summary>
+    [Theory]
+    [InlineData("changed")]
+    [InlineData("deleted")]
+    [InlineData("pressed")]
+    public void ARefreshOrAPressWaitsWhileTheKeysAreOnTheCardsJumpToSource(string change) => Run(bench =>
+    {
+        bench.OpenThePopover("close");
+        Button jump = JumpToSource(bench.Card(), "target.md");
+        if (change != "pressed")
+        {
+            ARefreshWaitsWhileTheKeysAreOn(bench, jump, change, TargetText);
+            return;
+        }
+
+        Assert.True(jump.Focus(), "premise: the card's Jump to source refused the keys");
+        bench.Settle();
+        EditorEmbedPreviewNode? root = bench.Interactions.PopoverEmbedRoot;
+        using var witness = new Witness(bench);
+        var mark = bench.Mark();
+
+        File.Delete(bench.PathOf("target.md"));
+        jump.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, jump));
+        Assert.True(bench.WaitForTheCheck(mark), $"premise: the press was not answered ({witness})");
+
+        Assert.Equal("source.md", bench.Workspace.ActiveGroup.ActiveTab?.Path);
+        AssertKept(bench, witness, jump);
+        Assert.True(jump.IsVisible, $"the button that holds the keys was collapsed ({witness})");
+        Assert.Same(root, bench.Interactions.PopoverEmbedRoot);
+        Assert.Equal(new[] { TheGoneTarget }, witness.Posts);
+
+        Assert.True(bench.Close!.Focus(), "premise: Close refused the keys");
+        Assert.True(bench.WaitFor(() => TheChangeIsShown(bench, "deleted"), 10000), $"the card did not turn unavailable once the keys left ({witness})");
+        Assert.Equal(new[] { TheGoneTarget }, witness.Posts);
+    });
+
+    /// <summary>Place: a nested card's header.</summary>
+    [Theory]
+    [InlineData("changed")]
+    [InlineData("deleted")]
+    public void ARefreshWaitsWhileTheKeysAreOnANestedCardsHeader(string change) => Run(
+        bench =>
+        {
+            bench.OpenThePopover("close");
+            UIElement header = FirstStopIn(TheNestedCard(bench)) ?? throw new Xunit.Sdk.XunitException("premise: the nested card has no stop");
+            ARefreshWaitsWhileTheKeysAreOn(bench, header, change, NestingTargetText);
+        },
+        targetText: NestingTargetText);
+
+    /// <summary>Place: a nested card's content box.</summary>
+    [Theory]
+    [InlineData("changed")]
+    [InlineData("deleted")]
+    public void ARefreshWaitsWhileTheKeysAreInANestedCardsContentBox(string change) => Run(
+        bench =>
+        {
+            Expander nested = TheNestedCardOpened(bench);
+            TextBox box = ShownShell.Descendants(nested).OfType<TextBox>()
+                .First(candidate => candidate.IsVisible && AutomationProperties.GetName(candidate) == "Embedded content");
+            ARefreshWaitsWhileTheKeysAreOn(bench, box, change, NestingTargetText);
+        },
+        targetText: NestingTargetText);
+
+    /// <summary>Place: a nested card's Jump to source (its press on a gone
+    /// target is ANestedJumpToSourceOnAGoneTargetSaysItsSentence).</summary>
+    [Theory]
+    [InlineData("changed")]
+    [InlineData("deleted")]
+    public void ARefreshWaitsWhileTheKeysAreOnANestedCardsJumpToSource(string change) => Run(
+        bench =>
+        {
+            Expander nested = TheNestedCardOpened(bench);
+            ARefreshWaitsWhileTheKeysAreOn(bench, JumpToSource(nested, "inner.md"), change, NestingTargetText);
+        },
+        targetText: NestingTargetText);
+
+    private static Expander TheNestedCardOpened(Bench bench)
+    {
+        bench.OpenThePopover("close");
+        return TheNestedCard(bench);
+    }
+
+    /// <summary>Place: the unavailable body (D2). The target gone, the keys on
+    /// the body that says so; the target comes back: the body is not collapsed
+    /// under the keys and nothing is said; once the keys leave for Open source,
+    /// the card is there.</summary>
+    [Fact]
+    public void ARefreshWaitsWhileTheKeysAreOnTheUnavailableBody() => Run(bench =>
+    {
+        bench.OpenThePopover("close");
+        var gone = bench.Mark();
+        File.Delete(bench.PathOf("target.md"));
+        bench.Rescan(RescanReason.Watcher);
+        Assert.True(bench.WaitForTheRefresh(gone), "premise: no refresh ran");
+        Assert.True(bench.WaitFor(() => bench.Interactions.PopoverAutomationName == TheGoneTarget, 10000), "premise: the card did not turn unavailable");
+        TextBox body = ShownShell.Descendants(bench.Layer!).OfType<TextBox>()
+            .First(candidate => candidate.IsVisible && AutomationProperties.GetName(candidate) == "Preview content");
+        Assert.True(body.Focus(), "premise: the unavailable body refused the keys");
+        bench.Settle();
+        using var witness = new Witness(bench);
+        var mark = bench.Mark();
+
+        bench.Write("target.md", TargetText);
+        bench.Rescan(RescanReason.Watcher);
+        Assert.True(bench.WaitForTheRefresh(mark), $"premise: no refresh ran ({witness})");
+
+        AssertKept(bench, witness, body);
+        Assert.True(body.IsVisible, $"the body that holds the keys was collapsed ({witness})");
+        Assert.Equal(TheGoneTarget, bench.Interactions.PopoverAutomationName);
+        Assert.True(bench.Interactions.RefreshWaitsForTheKeysForTests, "the refresh is not waiting for the keys");
+        Assert.Empty(witness.Posts);
+
+        Assert.True(bench.OpenSource!.Focus(), "premise: Open source refused the keys");
+        Assert.True(bench.WaitFor(() => bench.Interactions.PopoverAutomationName == TheCard, 10000), $"the card did not come back once the keys left ({witness})");
+        Assert.True(ReferenceEquals(bench.OpenSource, Keyboard.FocusedElement), $"the keys moved to {bench.Where} ({witness})");
+        Assert.Empty(witness.Posts);
+    });
+
+    /// <summary>Place: a context menu opened on a field of the card (D8): the
+    /// refresh waits while the menu holds the keys, and the menu's field is
+    /// still there when it closes. When the keys go from the menu straight out
+    /// of the popover (to the editor), the refresh no longer waits.</summary>
+    [Theory]
+    [InlineData("back-to-the-field")]
+    [InlineData("out-to-the-editor")]
+    public void ARefreshWaitsWhileTheKeysAreInAContextMenuOnTheCard(string leave) => Run(bench =>
+    {
+        bench.OpenThePopover("close");
+        TextBox box = bench.CardText();
+        var copy = new MenuItem { Header = "Copy" };
+        var menu = new ContextMenu();
+        _ = menu.Items.Add(copy);
+        box.ContextMenu = menu;
+        try
+        {
+            Assert.True(box.Focus(), "premise: the card's field refused the keys");
+            menu.PlacementTarget = box;
+            menu.IsOpen = true;
+            bench.Settle();
+            _ = copy.Focus();
+            bench.Settle();
+            if (!ReferenceEquals(copy, Keyboard.FocusedElement))
+            {
+                _ = KeysFirstRecorder.SkipWhereTheDesktopRefusesTheMenu($"the field's menu left the keys on {bench.Where}");
+            }
+
+            EditorEmbedPreviewNode? root = bench.Interactions.PopoverEmbedRoot;
+            using var witness = new Witness(bench);
+            var mark = bench.Mark();
+
+            TheTargetChanges(bench, "changed", TargetText);
+            Assert.True(bench.WaitForTheRefresh(mark), $"premise: no refresh ran ({witness})");
+
+            Assert.True(menu.IsOpen, $"the menu closed ({witness})");
+            Assert.True(ReferenceEquals(copy, Keyboard.FocusedElement), $"the keys moved to {bench.Where} ({witness})");
+            Assert.Same(root, bench.Interactions.PopoverEmbedRoot);
+            Assert.True(box.IsVisible, "the menu's field was collapsed");
+            Assert.True(bench.Interactions.RefreshWaitsForTheKeysForTests, "the refresh is not waiting for the keys");
+            Assert.Empty(witness.Posts);
+
+            if (leave == "out-to-the-editor")
+            {
+                Assert.True(bench.Editor.FocusInputOwner(), "premise: the editor refused the keys");
+                bench.Settle();
+                Assert.True(
+                    bench.WaitFor(() => TheChangeIsShown(bench, "changed") || bench.Tab.EditorInteractions?.IsPopoverOpen != true, 10000),
+                    $"the refresh still waits after the keys left the popover from its field's menu ({witness})");
+                return;
+            }
+
+            menu.IsOpen = false;
+            Assert.True(box.Focus(), "premise: the field did not take the keys back");
+            bench.Settle();
+            Assert.Same(root, bench.Interactions.PopoverEmbedRoot);
+            Assert.True(bench.Close!.Focus(), "premise: Close refused the keys");
+            Assert.True(bench.WaitFor(() => TheChangeIsShown(bench, "changed"), 10000), $"the card did not follow once the keys left ({witness})");
+        }
+        finally
+        {
+            menu.IsOpen = false;
+        }
+    });
+
+    /// <summary>Place: a surface opened over the popover from the card (D3, the
+    /// palette): the card is not rebuilt behind it, and its dismissal gives the
+    /// keys back to the same field.</summary>
+    [Fact]
+    public void ARefreshWaitsWhileTheKeysAreInASurfaceOverTheCard() => Run(bench =>
+    {
+        bench.OpenThePopover("close");
+        TextBox box = bench.CardText();
+        Assert.True(box.Focus(), "premise: the card's field refused the keys");
+        bench.Settle();
+        EditorEmbedPreviewNode? root = bench.Interactions.PopoverEmbedRoot;
+        bench.OpenThePalette();
+        using var witness = new Witness(bench);
+        var mark = bench.Mark();
+
+        TheTargetChanges(bench, "changed", TargetText);
+        Assert.True(bench.WaitForTheRefresh(mark), $"premise: no refresh ran ({witness})");
+        Assert.True(bench.Interactions.IsPopoverOpen, $"the popover closed under the palette ({witness})");
+        Assert.Same(root, bench.Interactions.PopoverEmbedRoot);
+        Assert.True(bench.Interactions.RefreshWaitsForTheKeysForTests, "the refresh is not waiting for the keys");
+
+        bench.CloseThePalette();
+        Assert.True(ReferenceEquals(box, Keyboard.FocusedElement), $"the palette's Escape left the keys on {bench.Where} ({witness})");
+        Assert.Same(root, bench.Interactions.PopoverEmbedRoot);
+        Assert.Empty(witness.Posts);
+
+        Assert.True(bench.Close!.Focus(), "premise: Close refused the keys");
+        Assert.True(bench.WaitFor(() => TheChangeIsShown(bench, "changed"), 10000), $"the card did not follow once the keys left ({witness})");
+    });
+
+    /// <summary>Place: the card's field the window remembers while it is away
+    /// (D7). A Refresh reloads the note and the target changes while the window
+    /// is away: the reload carries whether the keys were in the card, so the
+    /// card is not rebuilt under the remembered field and the return gives the
+    /// keys back to it.</summary>
+    [Fact]
+    public void ARefreshWaitsWhileTheWindowIsAwayWithTheKeysInTheCard() => Run(bench =>
+    {
+        bench.OpenThePopover("close");
+        TextBox box = bench.CardText();
+        Assert.True(box.Focus(), "premise: the card's field refused the keys");
+        bench.Settle();
+        EditorEmbedPreviewNode? root = bench.Interactions.PopoverEmbedRoot;
+        EditorInteractionCoordinator before = bench.Interactions;
+        using var witness = new Witness(bench);
+
+        _ = bench.AwayAndBack(() =>
+        {
+            var mark = bench.Mark();
+            bench.Write("source.md", SourceText + "\nA line another program added.\n");
+            bench.Write("target.md", ChangedTarget(TargetText));
+            bench.Rescan(RescanReason.Explicit);
+            Assert.True(bench.WaitForTheRefresh(mark), $"premise: no refresh ran while away ({witness})");
+        });
+
+        Assert.NotSame(before, bench.Interactions);
+        Assert.Same(root, bench.Interactions.PopoverEmbedRoot);
+        Assert.True(ReferenceEquals(box, Keyboard.FocusedElement), $"the return put the keys on {bench.Where} ({witness})");
+
+        Assert.True(bench.Close!.Focus(), "premise: Close refused the keys");
+        Assert.True(bench.WaitFor(() => TheChangeIsShown(bench, "changed"), 10000), $"the card did not follow once the keys left ({witness})");
+    });
+
+    // ---- D1, D6, D10, D25 ----------------------------------------------------------
+
+    private const string TwoSectionsSource =
+        "# Source\n\nPlain prose here.\n\n![[target#Destination]]\n\nBetween.\n\n![[target#Other]]\n\nA citation [@doe] here.\n\n- [ ] a task\n";
+
+    private const string TwoSectionsTarget = "# Lead\n\n## Destination\n\nSection body.\n\n## Other\n\nOther body.\n";
+
+    /// <summary>D1: a note that embeds two sections of one note; the reader
+    /// opened the second; another program adds a paragraph above both. The
+    /// popover follows the section the reader opened, not the nearer one.</summary>
+    [Fact]
+    public void TheFollowKeepsTheSectionTheReaderOpened() => Run(
+        bench =>
+        {
+            bench.OpenThePopoverAt("![[target#Other]]");
+            const string other = "Embed preview for target. Embedded section: Other from target.md.";
+            Assert.Equal(other, bench.Interactions.PopoverAutomationName);
+            object held = Keyboard.FocusedElement;
+            string title = bench.Interactions.PopoverTitle;
+            using var witness = new Witness(bench);
+            var mark = bench.Mark();
+
+            bench.Write("source.md", TwoSectionsSource.Replace(
+                "Plain prose here.\n",
+                "A paragraph another program added at the top of this note, long enough to move both embeds.\n\nPlain prose here.\n",
+                StringComparison.Ordinal));
+            bench.Rescan(RescanReason.Watcher);
+            Assert.True(bench.WaitForTheRefresh(mark), $"premise: no refresh ran ({witness})");
+
+            Assert.Equal(other, bench.Interactions.PopoverAutomationName);
+            Assert.NotEqual(title, bench.Interactions.PopoverTitle);
+            AssertKept(bench, witness, held);
+            Assert.Empty(witness.Posts);
+        },
+        targetText: TwoSectionsTarget,
+        sourceText: TwoSectionsSource);
+
+    /// <summary>D6: a preview still loading when another writer's bytes remove
+    /// its embed, or when the note is deleted: it is asked for again with the
+    /// embed it showed, lands, and is said once.</summary>
+    [Theory]
+    [InlineData("removed")]
+    [InlineData("deleted")]
+    public void ALoadingPreviewWhoseEmbedIsGoneIsAskedForAgain(string route) => Run(bench =>
+    {
+        bench.Parking = true;
+        bench.OpenThePopover("loading-close");
+        object held = bench.PlaceTheKeys("loading-close");
+        using var witness = new Witness(bench);
+
+        if (route == "removed")
+        {
+            bench.Write("source.md", SourceText.Replace("![[target#Destination]]\n\n", string.Empty, StringComparison.Ordinal));
+            Assert.True(bench.Tab.RebaselineToRead(bench.Session.ReadTextIdentified("source.md")), "premise: the tab did not adopt the bytes");
+        }
+        else
+        {
+            File.Delete(bench.PathOf("source.md"));
+            bench.Rescan(RescanReason.Watcher);
+        }
+
+        bench.Settle();
+        Assert.True(bench.Tab.EditorInteractions?.IsPopoverOpen == true, $"the loading popover closed ({witness})");
+        bench.ReleaseTheResolves();
+        Assert.True(
+            bench.WaitFor(() => bench.Tab.EditorInteractions?.PopoverAutomationName == TheCard, 20000),
+            $"the preview stayed on '{bench.Tab.EditorInteractions?.PopoverTitle}' ({witness})");
+        Assert.Equal(1, witness.Posts.Count(post => post == TheCard));
+        Assert.True(ReferenceEquals(held, Keyboard.FocusedElement), $"the keys moved to {bench.Where} ({witness})");
+    });
+
+    /// <summary>D10: Open source's check throws something other than a vault
+    /// error: the source opens as before, and no worker faults.</summary>
+    [Fact]
+    public void AnOpenSourceCheckThatThrowsOpensTheSourceAsBefore() => Run(bench =>
+    {
+        bench.OpenThePopover("open-source");
+        _ = bench.PlaceTheKeys("open-source");
+        bench.FailingChecks = true;
+
+        bench.Interactions.OpenPopoverSourceCommand.Execute(null);
+
+        Assert.True(
+            bench.WaitFor(() => bench.Workspace.ActiveGroup.ActiveTab?.Path == "target.md", 10000),
+            $"the press opened nothing ({bench.Workspace.ActiveGroup.ActiveTab?.Path})");
+    });
+
+    /// <summary>D25: a press whose check is still out when a reload replaces the
+    /// tab's coordinator is answered by the new one: the target gone, its
+    /// sentence is said and nothing opens.</summary>
+    [Fact]
+    public void APressAnsweredAfterAReloadIsAnsweredByTheNewSession() => Run(bench =>
+    {
+        bench.OpenThePopover("open-source");
+        object held = bench.PlaceTheKeys("open-source");
+        using var witness = new Witness(bench);
+        bench.ParkingChecks = true;
+
+        File.Delete(bench.PathOf("target.md"));
+        bench.Interactions.OpenPopoverSourceCommand.Execute(null);
+        Assert.True(bench.WaitFor(() => bench.ACheckIsParked, 10000), "premise: the press's check never started");
+        EditorInteractionCoordinator before = bench.Interactions;
+        bench.Write("source.md", SourceText + "\nA line another program added.\n");
+        bench.Rescan(RescanReason.Watcher);
+        Assert.NotSame(before, bench.Interactions);
+
+        bench.ReleaseTheChecks();
+        Assert.True(
+            bench.WaitFor(() => witness.Posts.Contains(TheGoneTarget), 10000),
+            $"the press was dropped ({witness})");
+        Assert.Equal("source.md", bench.Workspace.ActiveGroup.ActiveTab?.Path);
+        Assert.True(ReferenceEquals(held, Keyboard.FocusedElement), $"the keys moved to {bench.Where} ({witness})");
+    });
     // ---- The bench -----------------------------------------------------------------
 
     private static bool IsTheWatchersSentence(string post) =>
@@ -797,10 +1283,11 @@ public sealed class EditorPopoverOutsideChangeTests
         bool peer = false,
         bool targetTab = false,
         string note = "source.md",
-        string targetText = TargetText) => StaThread.RunPumped(
+        string targetText = TargetText,
+        string sourceText = SourceText) => StaThread.RunPumped(
         () =>
         {
-            using var bench = new Bench(peer, targetTab, note, targetText);
+            using var bench = new Bench(peer, targetTab, note, targetText, sourceText);
             fact(bench);
         },
         TimeSpan.FromSeconds(150),
@@ -815,13 +1302,17 @@ public sealed class EditorPopoverOutsideChangeTests
     {
         private readonly ManualResetEventSlim _parked = new(false);
         private readonly ManualResetEventSlim _release = new(false);
+        private readonly ManualResetEventSlim _checkParked = new(false);
+        private readonly ManualResetEventSlim _checkRelease = new(false);
         private int _embedResolves;
+        private bool _parkingChecks;
+        private bool _failingChecks;
 
-        public Bench(bool peer, bool targetTab, string note, string targetText)
+        public Bench(bool peer, bool targetTab, string note, string targetText, string sourceText)
         {
             Note = note;
             Welcome = new WelcomeShell();
-            Write("source.md", SourceText);
+            Write("source.md", sourceText);
             Write("target.md", targetText);
             Write("inner.md", InnerText);
             Write("other.md", OtherText);
@@ -841,6 +1332,19 @@ public sealed class EditorPopoverOutsideChangeTests
                     {
                         _parked.Set();
                         _ = _release.Wait(TimeSpan.FromSeconds(30));
+                    }
+                }
+                else if (kind == EditorInteractionWorkerKind.SourceCheck)
+                {
+                    if (Volatile.Read(ref _failingChecks))
+                    {
+                        return new InvalidOperationException("a source check that throws (CB-38c's D10)");
+                    }
+
+                    if (Volatile.Read(ref _parkingChecks))
+                    {
+                        _checkParked.Set();
+                        _ = _checkRelease.Wait(TimeSpan.FromSeconds(30));
                     }
                 }
 
@@ -887,6 +1391,66 @@ public sealed class EditorPopoverOutsideChangeTests
         }
 
         public int EmbedResolves => Volatile.Read(ref _embedResolves);
+
+        /// <summary>Open source's and Jump to source's check parks until
+        /// <see cref="ReleaseTheChecks"/>.</summary>
+        public bool ParkingChecks
+        {
+            get => Volatile.Read(ref _parkingChecks);
+            set => Volatile.Write(ref _parkingChecks, value);
+        }
+
+        /// <summary>Open source's and Jump to source's check throws something
+        /// other than a vault error.</summary>
+        public bool FailingChecks
+        {
+            get => Volatile.Read(ref _failingChecks);
+            set => Volatile.Write(ref _failingChecks, value);
+        }
+
+        public bool ACheckIsParked => _checkParked.IsSet;
+
+        public void ReleaseTheChecks()
+        {
+            ParkingChecks = false;
+            _checkRelease.Set();
+        }
+
+        /// <summary>Where the tab's coordinator stands now, so a later wait can
+        /// ask whether a follow or a refresh has run since, on this coordinator
+        /// or on one a reload put in its place.</summary>
+        public (EditorInteractionCoordinator Coordinator, int Follows, int Refreshes, int Checks) Mark()
+        {
+            EditorInteractionCoordinator now = Interactions;
+            return (now, now.FollowsSettledForTests, now.RefreshesSettledForTests, now.SourceChecksAnsweredForTests);
+        }
+
+        /// <summary>Waits until a follow has run since <paramref name="mark"/>
+        /// and the coordinator's workers have ended.</summary>
+        public bool WaitForTheFollow((EditorInteractionCoordinator Coordinator, int Follows, int Refreshes, int Checks) mark, int milliseconds = 15000) =>
+            WaitFor(
+                () => Tab.EditorInteractions is { } now
+                    && now.FollowsSettledForTests > (ReferenceEquals(now, mark.Coordinator) ? mark.Follows : 0)
+                    && now.LiveWorkersForTests == 0,
+                milliseconds);
+
+        /// <summary>Waits until a refresh's outcome has been handled since
+        /// <paramref name="mark"/> (unchanged, moved, waiting for the keys, or
+        /// shown) and the coordinator's workers have ended.</summary>
+        public bool WaitForTheRefresh((EditorInteractionCoordinator Coordinator, int Follows, int Refreshes, int Checks) mark, int milliseconds = 15000) =>
+            WaitFor(
+                () => Tab.EditorInteractions is { } now
+                    && now.RefreshesSettledForTests > (ReferenceEquals(now, mark.Coordinator) ? mark.Refreshes : 0)
+                    && now.LiveWorkersForTests == 0,
+                milliseconds);
+
+        /// <summary>Waits until a press's check has been answered since
+        /// <paramref name="mark"/>.</summary>
+        public bool WaitForTheCheck((EditorInteractionCoordinator Coordinator, int Follows, int Refreshes, int Checks) mark, int milliseconds = 15000) =>
+            WaitFor(
+                () => Tab.EditorInteractions is { } now
+                    && now.SourceChecksAnsweredForTests > (ReferenceEquals(now, mark.Coordinator) ? mark.Checks : 0),
+                milliseconds);
 
         public WelcomeShell Welcome { get; }
 
@@ -1169,6 +1733,7 @@ public sealed class EditorPopoverOutsideChangeTests
         public void Dispose()
         {
             ReleaseTheResolves();
+            ReleaseTheChecks();
             // A dirty tab would put the unsaved-changes box up at the window's
             // close and hold the fact until its timeout: each is reloaded from
             // disk first.
@@ -1184,16 +1749,42 @@ public sealed class EditorPopoverOutsideChangeTests
             Welcome.Dispose();
         }
 
-        private void PressCtrlEOnTheEmbed()
+        private void PressCtrlEOnTheEmbed() =>
+            PressCtrlEAt(Note == "img-source.md" ? "![[pic" : "![[target");
+
+        /// <summary>A real Ctrl+E with the caret inside the first embed the note
+        /// spells as <paramref name="embed"/>.</summary>
+        public void PressCtrlEAt(string embed)
         {
             SlateTextEditor editor = Editor;
             _ = editor.FocusInputOwner();
-            editor.Select(Note == "img-source.md"
-                ? ImageSourceText.IndexOf("![[pic", StringComparison.Ordinal) + 4
-                : SourceText.IndexOf("![[target", StringComparison.Ordinal) + 4, 0);
+            int at = Tab.Text.IndexOf(embed, StringComparison.Ordinal);
+            Assert.True(at >= 0, $"premise: the note has no {embed}");
+            editor.Select(at + 4, 0);
             Settle();
             _ = Press(editor.TextArea, Key.E, ModifierKeys.Control);
         }
+
+        /// <summary>Ctrl+E on <paramref name="embed"/>, waiting for its card with
+        /// the keys on Close.</summary>
+        public void OpenThePopoverAt(string embed)
+        {
+            PressCtrlEAt(embed);
+            Assert.True(
+                PumpedDispatcher.PumpUntil(
+                    () => Tab.EditorInteractions?.IsPopoverOpen == true
+                        && !Interactions.PopoverTitle.StartsWith("Loading", StringComparison.Ordinal)
+                        && Close is { } close
+                        && ReferenceEquals(Keyboard.FocusedElement, close),
+                    TimeSpan.FromSeconds(30)),
+                $"premise: Ctrl+E on {embed} did not open the preview with the keys on its Close ({Where})");
+            Settle();
+        }
+
+        /// <summary>The main menu, which CB-38b turns off while the keys are in
+        /// the popover.</summary>
+        public Menu? MainMenu =>
+            ShownShell.Descendants(Shell).OfType<Menu>().FirstOrDefault(menu => AutomationProperties.GetAutomationId(menu) == "MainMenu");
 
         private Button? PopoverButton(string automationId) => Layer is { } layer
             ? ShownShell.Descendants(layer).OfType<Button>().FirstOrDefault(button => AutomationProperties.GetAutomationId(button) == automationId)
@@ -1212,6 +1803,7 @@ public sealed class EditorPopoverOutsideChangeTests
         private readonly Func<bool>? _priorModal;
         private readonly KeyboardFocusChangedEventHandler _focus;
         private readonly FrameworkElement? _layer;
+        private readonly Menu? _menu;
         private readonly List<string> _lines = [];
 
         public Witness(Bench bench)
@@ -1246,12 +1838,20 @@ public sealed class EditorPopoverOutsideChangeTests
                 _layer.IsVisibleChanged += Layer_IsVisibleChanged;
             }
 
+            _menu = bench.MainMenu;
+            if (_menu is not null)
+            {
+                _menu.IsEnabledChanged += Menu_IsEnabledChanged;
+            }
+
             bench.Tab.PropertyChanged += Tab_PropertyChanged;
         }
 
         public int FocusChanges { get; private set; }
 
         public int LayerHides { get; private set; }
+
+        public int MenuTurnedOn { get; private set; }
 
         public List<string> Posts { get; } = [];
 
@@ -1269,10 +1869,24 @@ public sealed class EditorPopoverOutsideChangeTests
                 _layer.IsVisibleChanged -= Layer_IsVisibleChanged;
             }
 
+            if (_menu is not null)
+            {
+                _menu.IsEnabledChanged -= Menu_IsEnabledChanged;
+            }
+
             _bench.Tab.PropertyChanged -= Tab_PropertyChanged;
         }
 
         private void Mark(string what) => _lines.Add($"{_clock.ElapsedMilliseconds} ms {what}");
+
+        private void Menu_IsEnabledChanged(object sender, DependencyPropertyChangedEventArgs e)
+        {
+            if (e.NewValue is true)
+            {
+                MenuTurnedOn++;
+                Mark("the main menu turned on");
+            }
+        }
 
         private void Layer_IsVisibleChanged(object sender, DependencyPropertyChangedEventArgs e)
         {

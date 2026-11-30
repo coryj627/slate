@@ -321,6 +321,9 @@ public sealed class SaveChainAdmissionCensus
         "RebaselineToRead",
         // Plan 47 CB-9b: a clean tab's rebaseline after a link rewrite.
         "RebaselineAfterLinkRewrite",
+        // Plan 47 CB-38c (D9): the funnel's re-seat of a missing tab, a
+        // same-item replace that carries an open popover.
+        "ReseatInPlace",
     ];
 
     /// <summary>One route that writes a note, or reloads a tab, outside the

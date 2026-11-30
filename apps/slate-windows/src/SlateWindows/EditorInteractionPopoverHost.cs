@@ -57,8 +57,8 @@ internal sealed class EditorInteractionPopoverHost : ContentControl
         IsVisibleChanged += (_, _) => RaisePresenceChanged();
         IsKeyboardFocusWithinChanged += PopoverHost_IsKeyboardFocusWithinChanged;
         // Plan 47 CB-38c (option B): every move of the keys inside the popover
-        // is read for whether they are inside the embed card.
-        GotKeyboardFocus += (_, _) => ReadTheCardKeys();
+        // is read for whether they are in its content.
+        GotKeyboardFocus += (_, _) => ReadTheContentKeys();
         RegionFocusGuard.SetLanding(this, LandInside);
     }
 
@@ -139,7 +139,6 @@ internal sealed class EditorInteractionPopoverHost : ContentControl
         {
             _attachedInteraction.PopoverFocusRequested += Interaction_PopoverFocusRequested;
             ReadTheKeys();
-            ReadTheCardKeys();
         }
     }
 
@@ -155,47 +154,61 @@ internal sealed class EditorInteractionPopoverHost : ContentControl
         }
     }
 
-    private void PopoverHost_IsKeyboardFocusWithinChanged(object sender, DependencyPropertyChangedEventArgs e)
-    {
+    private void PopoverHost_IsKeyboardFocusWithinChanged(object sender, DependencyPropertyChangedEventArgs e) =>
         ReadTheKeys();
-        ReadTheCardKeys();
+
+    /// <summary>Plan 47 CB-38c (D8): the one entry point that reads where the
+    /// keys are, for CB-38b's rule (does the popover hold them) and for the
+    /// content signal built on it, so every wait CB-38b's rule keeps (the keys
+    /// back from away, out of a surface or a context menu) reads both.</summary>
+    private void ReadTheKeys()
+    {
+        ReadWhetherThePopoverHoldsTheKeys();
+        ReadTheContentKeys();
     }
 
     /// <summary>Plan 47 CB-38c (option B, the owner's answer to Call 1): tells
-    /// the session whether the keys are inside the embed card, so a refresh
-    /// after an outside change waits until they leave it rather than rebuild
-    /// the card under them. It builds on CB-38b's one rule: the keys are in the
-    /// card only when <see cref="PopoverHolding(DependencyObject?, Window)"/>'s
-    /// walk finds this host, and the walk passed a card on its way. With the
-    /// keys away from the window, what the session knows stays as it
-    /// was.</summary>
-    private void ReadTheCardKeys()
+    /// the session whether the keys are in the popover's content (the card, or
+    /// the body that shows a loading, unavailable or citation text), so a
+    /// refresh or a press that would collapse or rebuild what holds them waits
+    /// until they leave it. It builds on CB-38b's one rule and does not fork it:
+    /// the keys are in the content only when
+    /// <see cref="PopoverHolding(DependencyObject?, Window)"/>'s walk finds this
+    /// host and passes the content on its way. With the keys away from the
+    /// window, the window's remembered element answers, as it does for that
+    /// walk (D7). With the keys in a surface opened over the popover, which
+    /// gives them back to it, what the session knows stays as it was, as for
+    /// the hover's timer (D3).</summary>
+    private void ReadTheContentKeys()
     {
-        if (_attachedInteraction is not { } session)
+        if (_attachedInteraction is not { } session || Window.GetWindow(this) is not { } window)
         {
             return;
         }
 
-        Window? window = Window.GetWindow(this);
         DependencyObject? keys = Keyboard.FocusedElement as DependencyObject;
-        if (window is null || TheKeysAreAway(keys, window))
+        bool held = ReferenceEquals(PopoverHolding(keys, window), this);
+        if (!held && SurfaceOverThePopover(window) is not null)
         {
             return;
         }
 
-        session.PopoverCardKeys(
-            ReferenceEquals(PopoverHolding(keys, window), this) && InsideACard(keys!));
+        DependencyObject? at = TheKeysAreAway(keys, window) ? FocusManager.GetFocusedElement(window) as DependencyObject : keys;
+        session.PopoverContentKeys(held && at is not null && InsideTheContent(at));
     }
 
-    /// <summary>Whether the walk from <paramref name="keys"/> to this host
-    /// passes an embed card, a context menu opened in it included.</summary>
-    private bool InsideACard(DependencyObject keys)
+    /// <summary>Whether the walk from <paramref name="keys"/> to this host,
+    /// through a context menu opened on a field (D8), passes the popover's
+    /// content: the card's view or a text field (the card's own, or the body
+    /// that shows a loading, unavailable or citation text; the buttons row
+    /// holds none).</summary>
+    private bool InsideTheContent(DependencyObject keys)
     {
         for (DependencyObject? at = keys;
             at is not null && !ReferenceEquals(at, this);
             at = at is ContextMenu { PlacementTarget: { } target } ? target : ParentOf(at))
         {
-            if (at is EditorEmbedPreviewView)
+            if (at is EditorEmbedPreviewView or System.Windows.Controls.Primitives.TextBoxBase)
             {
                 return true;
             }
@@ -203,14 +216,13 @@ internal sealed class EditorInteractionPopoverHost : ContentControl
 
         return false;
     }
-
     /// <summary>Plan 47 CB-38b (Design 8, Call 6): tells the session whether
     /// the keys are in the popover, by <see cref="PopoverHolding(DependencyObject?, Window)"/>'s walk from
     /// where they are now, so a hovered citation's popover a reader has moved
     /// into is not closed under them by the hover's timer. When the keys leave
     /// while the pointer rests on the popover's box, the timer waits for the
     /// pointer's own leave to start it.</summary>
-    private void ReadTheKeys()
+    private void ReadWhetherThePopoverHoldsTheKeys()
     {
         if (_attachedInteraction is not { } session)
         {

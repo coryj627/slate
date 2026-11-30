@@ -776,7 +776,19 @@ internal sealed partial class WorkspaceTabViewModel : BindableBase, IDisposable
         InitializeEditorSession();
         if (popoverCarry is not null)
         {
-            _editorInteractions?.AdoptCarriedPopover(popoverCarry);
+            // CB-38c (D22): a carry that fails is dropped, as a reload without
+            // one would, so the tab's notifications below still run.
+            try
+            {
+                _editorInteractions?.AdoptCarriedPopover(popoverCarry);
+            }
+            catch (Exception exception) when (
+                exception is not OutOfMemoryException
+                    and not StackOverflowException
+                    and not AccessViolationException)
+            {
+                _editorInteractions?.CloseTransientUi();
+            }
         }
 
         // Navigation replaces the tab's item IN PLACE; a reading-mode tab
