@@ -799,9 +799,9 @@ internal sealed partial class FilesSidebarViewModel
     private void ReconcileSelectionAfterPublication(
         SelectionPlace? place,
         SelectionPlace? treeRow,
-        SelectionPlace? keysRow = null,
-        ListRowFile? listRowFile = null,
-        IReadOnlySet<FileTreeNodeViewModel>? moved = null)
+        SelectionPlace? keysRow,
+        ListRowFile? listRowFile,
+        IReadOnlySet<FileTreeNodeViewModel> moved)
     {
         (bool Lands, FileTreeNodeViewModel? Row) keysLanding =
             keysRow is not null
@@ -813,13 +813,15 @@ internal sealed partial class FilesSidebarViewModel
         {
             if (!place.InTree)
             {
-                // Plan 47 CB-40 (#1669, D2): a list's selection (a dual-pane
-                // row, a filter result) keeps its provenance: the publication
+                // Plan 47 CB-40 (#1669, D2): a selection that was not a tree
+                // row when the publication began (a list's row: a dual-pane
+                // row, a filter result; or a placeholder a folder's own load
+                // has since replaced) keeps its provenance: the publication
                 // never moves it onto the tree, on either half, so neither the
                 // tree's selection, the keys nor what the File actions act on
                 // moves with it. WB-6's S2 re-bound it by path, and the next
-                // publication read it as a tree row (Codex round 3). It lets
-                // go, silently, only when its file is gone.
+                // publication read it as a tree row (Codex round 3). A list's
+                // row lets go, silently, only when its file is gone.
                 if (ReferenceEquals(SelectedNode, place.Row)
                     && listRowFile is { Indexed: false } file
                     && string.Equals(file.Path, place.SelectedPath, StringComparison.Ordinal)
@@ -831,11 +833,15 @@ internal sealed partial class FilesSidebarViewModel
             else if (RowWithKey(RootNodes, place.SelectedKey, string.Empty) is { } replacement)
             {
                 // A row of the same key the publication rebuilt is re-seated
-                // silently, and is the publication's one landing (CB-40, D4
-                // (d) 1): WPF focuses the container it selects while the keys
-                // are in the tree, from whichever row they were on.
+                // silently. When the tree shows it, it is the publication's one
+                // landing (CB-40, D4 (d) 1): WPF focuses the container it
+                // selects while the keys are in the tree, from whichever row
+                // they were on. Hidden in a collapsed group or folder, it takes
+                // no keys, so a keys' row that moved, was rebuilt or is gone
+                // lands them instead (the diff red team's Minor 1).
                 SelectSilently(replacement, reseatOf: place.SelectedPath);
-                RecordSelectionLanding(ShownRowHolding(replacement, RootNodes));
+                FileTreeNodeViewModel holder = ShownRowHolding(replacement, RootNodes);
+                RecordSelectionLanding(ReferenceEquals(holder, replacement) || !keysLanding.Lands ? holder : keysLanding.Row);
                 return;
             }
             else
@@ -887,11 +893,11 @@ internal sealed partial class FilesSidebarViewModel
     /// Reveal's seat that took them earlier in the publication wins.</summary>
     private (bool Lands, FileTreeNodeViewModel? Row) LandingForTheKeysRow(
         SelectionPlace keysRow,
-        IReadOnlySet<FileTreeNodeViewModel>? moved)
+        IReadOnlySet<FileTreeNodeViewModel> moved)
     {
         if (InTree(keysRow.Row))
         {
-            return moved is not null && RowAndFoldersOf(keysRow.Row).Overlaps(moved)
+            return RowAndFoldersOf(keysRow.Row).Overlaps(moved)
                 ? (true, ShownRowHolding(keysRow.Row, RootNodes))
                 : default;
         }

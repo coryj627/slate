@@ -92,8 +92,14 @@ internal sealed partial class FilesSidebarViewModel
                     // The field emptied by typing is the same clear as the
                     // command: seen and heard once (codex PR 2 round 2).
                     ShowAndSpeakFilterCleared();
-                    // Plan 47 CB-40 (#1669, D7): and it hands a result no list
-                    // shows any more to the tree, as the command does.
+                }
+
+                if (wasActive && !IsFilterActive)
+                {
+                    // Plan 47 CB-40 (#1669, D7): an edit that ends the filter,
+                    // the field emptied or left with only spaces, hands a
+                    // result no list shows any more to the tree, as the
+                    // command does (the diff red team's Minor 2).
                     HandAnUnshownSelectionToTheTree();
                 }
 

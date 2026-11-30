@@ -631,7 +631,9 @@ internal sealed partial class FilesSidebarViewModel
 
     /// <summary>Plan 47 CB-40 (#1669, D2 (c)): whether the index holds the
     /// file at <paramref name="path"/>, by its exact path; null when the
-    /// lookup failed, which decides nothing. A list's row is a file (the dual
+    /// lookup failed with a vault error, which decides nothing (any other
+    /// failure fails the refresh, as the listing before it does). A list's row
+    /// is a file (the dual
     /// pane lists files only, and every filter result is one), whose folder
     /// the tree need not have listed: the dual pane's folder is selected, not
     /// opened, in its usual use.</summary>

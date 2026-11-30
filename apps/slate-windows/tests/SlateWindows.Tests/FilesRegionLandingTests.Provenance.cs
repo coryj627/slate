@@ -308,16 +308,17 @@ public sealed partial class FilesRegionLandingTests
         AssertNothingOpenedOrSaid(host, opened, arm);
     });
 
-    /// <summary>D7: the reader clears the filter (the field emptied, Escape in
-    /// the field, or Clear filter, which the button and the palette run) after
-    /// picking a result, as picked or after the list rebuilt it (a refresh
-    /// under the filter, more typing). The picked note's tree row takes the
-    /// selection on both halves, silently (the owner's C, 2026-11-29: "The row
-    /// you picked"); later publications move nothing. Main left the selection
-    /// on the cleared result while the tree showed its own earlier row
-    /// selected.</summary>
+    /// <summary>D7: the reader clears the filter (the field emptied, the field
+    /// left with only spaces, Escape in the field, or Clear filter, which the
+    /// button and the palette run) after picking a result, as picked or after
+    /// the list rebuilt it (a refresh under the filter, more typing). The
+    /// picked note's tree row takes the selection on both halves, silently
+    /// (the owner's C, 2026-11-29: "The row you picked"); later publications
+    /// move nothing. Main left the selection on the cleared result while the
+    /// tree showed its own earlier row selected.</summary>
     [Theory]
     [InlineData("emptied", "picked")]
+    [InlineData("whitespace", "picked")]
     [InlineData("escape", "picked")]
     [InlineData("clear filter", "picked")]
     [InlineData("clear filter", "refreshed")]
@@ -354,6 +355,12 @@ public sealed partial class FilesRegionLandingTests
             case "emptied":
                 host.Sidebar.FilterText = string.Empty;
                 break;
+            case "whitespace":
+                // The red team's Minor 2: only spaces left in the field end the
+                // filter too (the tree comes back), though the field is not
+                // empty and no "Filter cleared." is said.
+                host.Sidebar.FilterText = " ";
+                break;
             case "escape":
                 host.Press(Key.Escape);
                 break;
@@ -371,7 +378,10 @@ public sealed partial class FilesRegionLandingTests
         Assert.Same(alpha, host.Tree.SelectedItem);
         Assert.Empty(host.FocusChanges);
         AssertNothingOpenedOrSaid(host, opened, "the clear");
-        Assert.Contains(host.Announced, item => item is A11yEvent.SidebarFilterCleared);
+        if (route != "whitespace")
+        {
+            Assert.Contains(host.Announced, item => item is A11yEvent.SidebarFilterCleared);
+        }
 
         foreach (string path in new[] { "z.md", "y.md" })
         {
@@ -513,10 +523,20 @@ public sealed partial class FilesRegionLandingTests
         Settle(host);
 
         Assert.True(File.Exists(Path.Combine(host.Root, "docs", "aa.md")), "premise: the rename did not land");
-        Assert.True(host.Sidebar.SelectedNode?.Path != "docs/a.md", "the selection still names the renamed file's old path");
-        Assert.False(host.Sidebar.RenameCommand.CanExecute(null) && host.Sidebar.SelectedNode?.Path == "docs/a.md", "Rename still acts on the old path");
+        AssertNoSelectionAndNoSelectionVerbs(host, "the rename");
         Assert.Empty(opened);
     });
+
+    /// <summary>The sidebar selects nothing, so the selection's verbs are
+    /// off: Rename, Delete and Move To (the red team's Minor 3 (d): any other
+    /// re-seat would leave them on).</summary>
+    private static void AssertNoSelectionAndNoSelectionVerbs(Host host, string step)
+    {
+        Assert.True(host.Sidebar.SelectedNode is null, $"{step}: the selection is {host.Sidebar.SelectedNode?.Path}, not nothing");
+        Assert.False(host.Sidebar.RenameCommand.CanExecute(null), $"{step}: Rename is on");
+        Assert.False(host.Sidebar.DeleteCommand.CanExecute(null), $"{step}: Delete is on");
+        Assert.False(host.Sidebar.MoveToCommand.CanExecute(null), $"{step}: Move To is on");
+    }
 
     /// <summary>D2 (c) with Slate's own move: the dual pane's row moved
     /// through Move To. Into a folder the tree has opened, the named
@@ -557,8 +577,123 @@ public sealed partial class FilesRegionLandingTests
         }
         else
         {
-            Assert.True(host.Sidebar.SelectedNode?.Path != "docs/a.md", "the selection still names the moved file's old path");
+            AssertNoSelectionAndNoSelectionVerbs(host, "the move");
         }
+    });
+
+    /// <summary>The diff red team's Minor 3 (b): D7 hands only a selection no
+    /// list shows any more. A dual-pane row picked, then a filter typed and
+    /// cleared: the dual pane still shows the row, so it stays the selection
+    /// and the tree's own row stays as it was. A filter result picked, then
+    /// the dual pane turned off under the filter: the results still show it,
+    /// so it stays.</summary>
+    [Theory]
+    [InlineData("dual pane, filter cleared")]
+    [InlineData("filter, dual pane turned off")]
+    public void AListThatStillShowsTheSelectionKeepsIt(string arm) => RunSta(() =>
+    {
+        using var host = new Host();
+        SeedNotes(host, ("docs/a.md", DateTime.Now), ("docs/b.md", DateTime.Now), ("alpha.md", DateTime.Now), ("alpha two.md", DateTime.Now), ("c.md", DateTime.Now));
+        host.Initialize();
+        List<string> opened = TrackOpens(host);
+        host.Sidebar.IsDualPaneEnabled = true;
+        FileTreeNodeViewModel treeRow;
+        FileTreeNodeViewModel listRow;
+        if (arm.StartsWith("dual pane", StringComparison.Ordinal))
+        {
+            treeRow = host.Sidebar.RootNodes.Single(node => node.Path == "docs");
+            SelectAndLand(host, treeRow);
+            listRow = PickInList(host, "SidebarDualPane", host.Sidebar.DualPaneFiles, "docs/a.md");
+            FilterFor(host, "alpha", 2);
+            ResetLog(host, opened);
+            host.Sidebar.ClearFilterCommand.Execute(null);
+        }
+        else
+        {
+            treeRow = host.Sidebar.RootNodes.Single(node => node.Path == "c.md");
+            SelectAndLand(host, treeRow);
+            FilterFor(host, "alpha", 2);
+            listRow = PickInList(host, "SidebarFilterResults", host.Sidebar.FilterResults, "alpha.md");
+            ResetLog(host, opened);
+            host.Sidebar.IsDualPaneEnabled = false;
+        }
+
+        Settle(host);
+
+        Assert.True(ReferenceEquals(listRow, host.Sidebar.SelectedNode), $"{arm}: the selection is {host.Sidebar.SelectedNode?.Path}, not the list's own row");
+        Assert.Same(treeRow, Assert.Single(EveryRow(host.Sidebar.RootNodes), node => node.IsSelected));
+        AssertNothingOpenedOrSaid(host, opened, arm);
+    });
+
+    /// <summary>The diff red team's nit 3, measured: the keys on the tree's
+    /// open docs row, a dual-pane row picked, and the dual pane turned off by
+    /// a command run from elsewhere (as the palette runs it, the keys on
+    /// another element). The palette's restore lands a Files row token through
+    /// the tree's own landing (S4), which is the sidebar's selection, so the
+    /// keys come back on the row the hand-off selected, docs/a.md, as Tab
+    /// does after a filter clear (N2; the owner's C). Main brought them back
+    /// to docs.</summary>
+    [Fact]
+    public void ARestoreAfterTheDualPaneTurnedOffLandsOnTheHandedRow() => RunSta(() =>
+    {
+        using var host = new Host();
+        SeedNotes(host, ("docs/a.md", DateTime.Now), ("docs/b.md", DateTime.Now), ("m.md", DateTime.Now), ("z.md", DateTime.Now));
+        host.Initialize();
+        List<string> opened = TrackOpens(host);
+        host.Sidebar.IsDualPaneEnabled = true;
+        FileTreeNodeViewModel docs = host.Sidebar.RootNodes.Single(node => node.Path == "docs");
+        ExpandAndList(host, docs);
+        SelectAndLand(host, docs);
+        _ = PickInList(host, "SidebarDualPane", host.Sidebar.DualPaneFiles, "docs/a.md");
+        KeysBackToTheTree(host, docs);
+        TreeViewItem token = ContainerOf(host, docs);
+        Assert.True(host.Above.Focus(), "premise: the stand-in for the palette did not take the keys");
+        host.Sidebar.ToggleDualPaneCommand.Execute(null);
+        Settle(host);
+        ResetLog(host, opened);
+
+        Assert.True(SelectorFocus.LandOnStop(token), "the restore landed nowhere");
+        PumpedDispatcher.Drain();
+
+        FileTreeNodeViewModel a = docs.Children.Single(node => node.Path == "docs/a.md");
+        Assert.Same(a, host.Sidebar.SelectedNode);
+        Assert.Same(a, FocusedNode());
+        Assert.Same(ContainerOf(host, a), Assert.Single(host.FocusChanges));
+        AssertNothingOpenedOrSaid(host, opened, "the restore");
+    });
+
+    /// <summary>The diff red team's Minor 3 (c): the refresh looks up the
+    /// file of the list's row selected when it was asked for, and the reader
+    /// picks another row before it publishes. The answer for the earlier row
+    /// (its file deleted) never lets go of the newer one.</summary>
+    [Fact]
+    public void ALookupForAnEarlierListRowNeverLetsGoOfANewerOne() => RunSta(() =>
+    {
+        using var host = new Host();
+        SeedNotes(host, ("a.md", DateTime.Now), ("b.md", DateTime.Now), ("c.md", DateTime.Now), ("z.md", DateTime.Now));
+        host.Initialize();
+        List<string> opened = TrackOpens(host);
+        FileTreeNodeViewModel c = host.Sidebar.RootNodes.Single(node => node.Path == "c.md");
+        SelectAndLand(host, c);
+        host.Sidebar.IsDualPaneEnabled = true;
+        _ = PickInList(host, "SidebarDualPane", host.Sidebar.DualPaneFiles, "a.md");
+        File.Delete(Path.Combine(host.Root, "a.md"));
+        using (var scan = new CancelToken())
+        {
+            _ = host.Session.Rescan(scan);
+        }
+
+        host.HoldTreeWork();
+        Task<ulong> refresh = host.Sidebar.RefreshForRescanAsync(reportCount: false, CancellationToken.None);
+        FileTreeNodeViewModel newer = PickInList(host, "SidebarDualPane", host.Sidebar.DualPaneFiles, "b.md");
+        ResetLog(host, opened);
+        host.ReleaseTreeWork();
+        Assert.True(PumpedDispatcher.PumpUntil(() => refresh.IsCompleted), "the held refresh never published");
+        Settle(host);
+
+        Assert.True(ReferenceEquals(newer, host.Sidebar.SelectedNode), $"the selection is {host.Sidebar.SelectedNode?.Path ?? "nothing"}, not the newer list row b.md");
+        Assert.DoesNotContain(host.Sidebar.RootNodes, node => node.Path == "a.md");
+        AssertNothingOpenedOrSaid(host, opened, "the publication");
     });
 
     // ---- Case 2: the row the keys are on -----------------------------------
@@ -856,6 +991,82 @@ public sealed partial class FilesRegionLandingTests
         Assert.Same(ContainerOf(host, rebuilt), Keyboard.FocusedElement);
         Assert.Same(ContainerOf(host, rebuilt), Assert.Single(host.FocusChanges));
         AssertNothingOpenedOrSaid(host, opened, "the publication");
+    });
+
+    /// <summary>The diff red team's Minor 1: the same publication with
+    /// "Older" collapsed. The re-seated note is hidden there, so it is no
+    /// landing (D4 (d) 1 holds "when the tree shows it"): the keys' own row
+    /// lands them, on its nearest survivor when it was deleted, on its rebuilt
+    /// row when it moved to another group, unselected, in one focus change.
+    /// The re-seated note still holds the selection, and "Older" stays
+    /// collapsed. Before the fix the keys went to the "Older" header.</summary>
+    [Theory]
+    [InlineData("deleted")]
+    [InlineData("rebuilt")]
+    public void AReseatHiddenInACollapsedGroupLeavesTheLandingToTheKeysRow(string arm) => RunSta(() =>
+    {
+        using var host = new Host();
+        SeedNotes(host, ("a.md", DateTime.Today.AddMinutes(4)), ("b.md", DateTime.Today.AddMinutes(3)), ("c.md", DateTime.Today.AddMinutes(2)), ("d.md", DateTime.Today.AddMinutes(1)), ("o.md", DaysBack(60)));
+        host.Initialize();
+        UseDateGroups(host);
+        GroupHeader(host, "Older").IsExpanded = false;
+        Settle(host);
+        List<string> opened = TrackOpens(host);
+        FileTreeNodeViewModel today = GroupHeader(host, "Today");
+        SelectAndLand(host, RowIn(today, "a.md"));
+        Assert.True(SelectorFocus.FocusRowUnselected(host.Tree, [today, RowIn(today, "c.md")]), "premise: c.md did not take the keys");
+        PumpedDispatcher.Drain();
+        ResetLog(host, opened);
+
+        RewriteOutsideSlate(host, "a.md", DaysBack(62));
+        if (arm == "deleted")
+        {
+            File.Delete(Path.Combine(host.Root, "c.md"));
+        }
+        else
+        {
+            RewriteOutsideSlate(host, "c.md", DaysBack(3));
+        }
+
+        RescanAndRefresh(host);
+
+        FileTreeNodeViewModel older = GroupHeader(host, "Older");
+        Assert.False(older.IsExpanded, "the publication opened the collapsed group");
+        Assert.Same(RowIn(older, "a.md"), host.Sidebar.SelectedNode);
+        FileTreeNodeViewModel landing = arm == "deleted"
+            ? RowIn(GroupHeader(host, "Today"), "d.md")
+            : RowIn(GroupHeader(host, "Previous 7 days"), "c.md");
+        AssertKeysOnUnselected(landing);
+        Assert.Same(ContainerOf(host, landing), Assert.Single(host.FocusChanges));
+        AssertNothingOpenedOrSaid(host, opened, "the publication");
+    });
+
+    /// <summary>The diff red team's Minor 3 (a): the selected row and the
+    /// keys' unselected row deleted in one publication (B5's state). The keys
+    /// land on their own row's nearest survivor, e.md, not the selection's
+    /// (b.md), unselected, in one focus change; nothing is selected.</summary>
+    [Fact]
+    public void TheSelectedRowAndTheKeysRowGoneTogetherLandOnTheKeysRowsSurvivor() => RunSta(() =>
+    {
+        using var host = new Host();
+        SeedNotes(host, ("a.md", DateTime.Now), ("b.md", DateTime.Now), ("c.md", DateTime.Now), ("d.md", DateTime.Now), ("e.md", DateTime.Now));
+        host.Initialize();
+        List<string> opened = TrackOpens(host);
+        SelectAndLand(host, host.Sidebar.RootNodes.Single(node => node.Path == "a.md"));
+        Assert.True(SelectorFocus.FocusRowUnselected(host.Tree, [host.Sidebar.RootNodes.Single(node => node.Path == "d.md")]), "premise: d.md did not take the keys");
+        PumpedDispatcher.Drain();
+        FileTreeNodeViewModel e = host.Sidebar.RootNodes.Single(node => node.Path == "e.md");
+        TreeViewItem survivor = ContainerOf(host, e);
+        ResetLog(host, opened);
+
+        File.Delete(Path.Combine(host.Root, "a.md"));
+        File.Delete(Path.Combine(host.Root, "d.md"));
+        RescanAndRefresh(host);
+
+        AssertKeysOnUnselected(e);
+        Assert.Same(survivor, Assert.Single(host.FocusChanges));
+        AssertNothingSelected(host);
+        AssertNothingOpenedOrSaid(host, opened, "the removal");
     });
 
     // ---- D9: the results list keeps its rows --------------------------------

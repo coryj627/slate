@@ -13,7 +13,7 @@
     "collection SlateWindows.FilesSidebarViewModel.ApplyTags Tags": "FilesRegionLandingTests.ANestedTagsRefreshUnderTheKeysKeepsTheAppliedTagsRow",
     "collection SlateWindows.FilesSidebarViewModel.AssignShortcut Shortcuts": "guard: FilesPaneBorder",
     "collection SlateWindows.FilesSidebarViewModel.LoadDualPane DualPaneFiles": "guard: FilesPaneBorder",
-    "collection SlateWindows.FilesSidebarViewModel.PublishFilterResults FilterResults": "guard: FilesPaneBorder",
+    "collection SlateWindows.FilesSidebarViewModel.PublishFilterResults FilterResults": "FilesRegionLandingTests.AFilterReRunKeepsEveryResultRowAndTheSelectedResult",
     "collection SlateWindows.FilesSidebarViewModel.ReconcileLevel rows": "FilesRegionLandingTests.AReadersRowWhoseTitleMovesItStaysWhileTheOtherRowsMove",
     "collection SlateWindows.FilesSidebarViewModel.RemoveShortcut Shortcuts": "guard: FilesPaneBorder",
     "collection SlateWindows.FilesSidebarViewModel.Resort collection": "FilesRegionLandingTests.PinNoteRebuildsTheTreeUnderTheKeysAndTheyStayOnTheRow",
