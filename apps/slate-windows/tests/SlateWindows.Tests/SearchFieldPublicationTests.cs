@@ -370,8 +370,10 @@ public sealed class SearchFieldPublicationTests
         var swap = (FrameworkElement)VisualTreeHelper.GetParent(list);
         TextBox field = host.Shell.SidebarFilterTextBox;
         var findings = new Findings();
+        // Plan 47 CB-40 (#1669, D9): a run reconciles the list in place, so a narrowed query
+        // only removes rows; any change of the list is the run's publication.
         bool added = false;
-        sidebar.FilterResults.CollectionChanged += (_, e) => added |= e.Action == NotifyCollectionChangedAction.Add;
+        sidebar.FilterResults.CollectionChanged += (_, _) => added = true;
         Assert.True(field.Focus(), "premise: the filter refused the keys");
         host.Settle();
 
