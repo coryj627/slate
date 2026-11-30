@@ -80,11 +80,19 @@ pub(super) enum Fallback {
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ReadEvent {
-    Opened { generation: u64 },
+    /// A read found the seat taken and began its wait for it (once a wait).
+    WaitingForSeat,
+    Opened {
+        generation: u64,
+    },
     OpenFailed,
     NoReadConnection,
-    Retired { generation: u64 },
-    ServedByReader { generation: u64 },
+    Retired {
+        generation: u64,
+    },
+    ServedByReader {
+        generation: u64,
+    },
     ServedByMain(Fallback),
 }
 
@@ -131,6 +139,17 @@ impl ReadSeat {
                 "the session's read connection is not open; reads use the session's connection"
             );
         }
+    }
+}
+
+/// A failed open, as the debug log says it: SQLite's extended code, never
+/// rusqlite's message, which can carry the path SQLite was given.
+fn open_failure(error: &rusqlite::Error) -> String {
+    match error {
+        rusqlite::Error::SqliteFailure(failure, _) => {
+            format!("SQLite code {}", failure.extended_code)
+        }
+        _ => "an error that is not a SQLite answer".to_owned(),
     }
 }
 
@@ -267,8 +286,11 @@ impl VaultSession {
     /// free within 250 ms, or SQLite refuses the read in a way the session's
     /// connection can answer (§3). `read` may run twice, once on each. It
     /// registers no progress handler of its own: this function registers
-    /// one on whichever connection runs it. Every wait it makes ends within
-    /// one slice of `cancel`.
+    /// one on whichever connection runs it. Its waits for the seat and for
+    /// the session's connection end within one slice of `cancel`; the first
+    /// open of the read connection, which runs under the seat, does not
+    /// watch `cancel`, so a read cancelled during that open answers when the
+    /// open ends (CB-45's design accepts it; the held-open fact).
     pub(super) fn read_indexed<T>(
         &self,
         cancel: &CancelToken,
@@ -296,6 +318,8 @@ impl VaultSession {
         cancel: &CancelToken,
     ) -> Result<Option<MutexGuard<'_, ReadSeat>>, VaultError> {
         let started = Instant::now();
+        #[cfg(test)]
+        let mut logged_wait = false;
         loop {
             cancel.check()?;
             match self.read_seat.try_lock() {
@@ -318,6 +342,11 @@ impl VaultSession {
                     return Ok(Some(seat));
                 }
                 Err(TryLockError::WouldBlock) => {
+                    #[cfg(test)]
+                    if !logged_wait {
+                        logged_wait = true;
+                        self.log_read(ReadEvent::WaitingForSeat);
+                    }
                     let waited = started.elapsed();
                     if waited >= SEAT_WAIT_BOUND {
                         return Ok(None);
@@ -430,16 +459,20 @@ impl VaultSession {
         }
     }
 
+    /// Opens the read connection. A failure is described by SQLite's code
+    /// alone: rusqlite's `CannotOpen` message ends with the anchored path
+    /// SQLite was given, and the debug log carries no path (the #507 rule;
+    /// the diff red team's n4).
     fn open_read_connection(&self) -> Result<db::ReaderOpen, String> {
         #[cfg(test)]
         if let Some(error) = read_seat_test_hook::fire(read_seat_test_hook::Point::Open) {
-            return Err(error.to_string());
+            return Err(open_failure(&error));
         }
         let path = self
             .interior
             .sqlite_path("cache.sqlite")
-            .map_err(|error| error.to_string())?;
-        db::open_reader(&path, self.config.max_db_cache_pages).map_err(|error| error.to_string())
+            .map_err(|_| "the cache path did not resolve".to_owned())?;
+        db::open_reader(&path, self.config.max_db_cache_pages).map_err(|error| open_failure(&error))
     }
 
     /// The read on the session's connection (the design §4 step 5): the

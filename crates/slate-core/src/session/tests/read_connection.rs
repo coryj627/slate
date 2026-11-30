@@ -268,11 +268,14 @@ fn a_rank_after_a_save_sees_the_save_while_the_writer_is_held() {
 }
 
 /// CB-45b fact 4: after a rank, a rank cancelled inside its statement and a
-/// rank cancelled between rows, the read connection is kept, outside any
+/// read cancelled between rows, the read connection is kept, outside any
 /// transaction with nothing stepping, and a TRUNCATE checkpoint from the
-/// session's connection is not busy and empties the log. The cancelled
-/// ranks run with the progress handler polling at every VM step, so a
-/// statement run while it is still registered meets it at once.
+/// session's connection is not busy and empties the log. The rank cancelled
+/// inside its statement runs with the progress handler polling at every VM
+/// step, so a statement run while it is still registered meets it at once.
+/// The read cancelled between rows runs at the product interval, so its
+/// statement steps its first row and the read's own check between rows
+/// answers, with the statement mid-iteration (the diff red team's m1).
 #[test]
 fn every_rank_leaves_the_read_connection_idle_and_the_log_free() {
     let (_tmp, session) = scanned_vault(20);
@@ -302,8 +305,10 @@ fn every_rank_leaves_the_read_connection_idle_and_the_log_free() {
     assert!(matches!(inside, Err(VaultError::Cancelled)), "{inside:?}");
     held_free("after a rank cancelled inside its statement");
 
+    crate::session::directory_page::progress_interval_test_hook::set(None);
     let cancel = CancelToken::new();
     let trip = cancel.clone();
+    let stepped = Cell::new(0);
     let between = with_hook(
         move |point| {
             if point == read_seat_test_hook::Point::Read {
@@ -311,11 +316,25 @@ fn every_rank_leaves_the_read_connection_idle_and_the_log_free() {
             }
             None
         },
-        || session.switcher_rank_top_indexed("", &[], 50, &cancel),
+        || {
+            session.read_indexed(&cancel, |conn| {
+                let mut stmt = conn.prepare_cached("SELECT path FROM files ORDER BY path")?;
+                let mut rows = stmt.query([])?;
+                while rows.next()?.is_some() {
+                    stepped.set(stepped.get() + 1);
+                    cancel.check()?;
+                }
+                Ok(())
+            })
+        },
     );
-    crate::session::directory_page::progress_interval_test_hook::set(None);
     assert!(matches!(between, Err(VaultError::Cancelled)), "{between:?}");
-    held_free("after a rank cancelled between rows");
+    assert_eq!(
+        stepped.get(),
+        1,
+        "the read stepped its first row, then its own check between rows answered"
+    );
+    held_free("after a read cancelled between rows");
 
     let log = session.take_read_log_for_tests();
     assert!(
@@ -731,9 +750,11 @@ fn a_held_open_sends_a_second_rank_to_the_session_connection() {
 
 /// CB-45b fact 9: a rank waiting for the seat returns `Cancelled` within
 /// 200 ms of its token (the session's connection is held too, so the
-/// seat's bound cannot answer for it). The served-by log stays empty: the
-/// rank was cancelled in the seat's wait, before either connection served
-/// it (a rank sent to the session's connection logs that first).
+/// seat's bound cannot answer for it). The token is cancelled only once the
+/// rank has logged its wait for the seat, and the log holds that wait alone:
+/// the rank was cancelled in the seat's wait, before either connection
+/// served it (a rank sent to the session's connection logs that first; the
+/// diff red team's m2).
 #[test]
 fn a_rank_waiting_for_the_seat_is_cancelled_within_its_bound() {
     let (_tmp, session) = scanned_vault(5);
@@ -741,7 +762,7 @@ fn a_rank_waiting_for_the_seat_is_cancelled_within_its_bound() {
     session.take_read_log_for_tests();
     let cancel = CancelToken::new();
     let (answer_tx, answer_rx) = mpsc::channel();
-    let answered = std::thread::scope(|scope| {
+    let (answered, log) = std::thread::scope(|scope| {
         let seat = session.hold_read_seat_for_tests();
         let conn = session.conn.lock().unwrap();
         let token = cancel.clone();
@@ -749,22 +770,28 @@ fn a_rank_waiting_for_the_seat_is_cancelled_within_its_bound() {
         scope.spawn(move || {
             let _ = answer_tx.send(session.switcher_rank_top_indexed("", &[], 50, &token));
         });
-        std::thread::sleep(Duration::from_millis(50));
+        let mut log = Vec::new();
+        let started = Instant::now();
+        while !log.contains(&ReadEvent::WaitingForSeat) && started.elapsed() < ANSWER_DEADLINE {
+            log.extend(session.take_read_log_for_tests());
+            std::thread::sleep(Duration::from_millis(2));
+        }
         cancel.cancel();
         let answered = answer_rx.recv_timeout(Duration::from_millis(200));
         drop(conn);
         drop(seat);
-        answered
+        log.extend(session.take_read_log_for_tests());
+        (answered, log)
     });
     assert!(
         matches!(answered, Ok(Err(VaultError::Cancelled))),
         "{:?}",
         answered.map(|answer| answer.map(|page| page.total))
     );
-    let log = session.take_read_log_for_tests();
-    assert!(
-        log.is_empty(),
-        "the rank waited on the seat and was served by neither connection: {log:?}"
+    assert_eq!(
+        log,
+        [ReadEvent::WaitingForSeat],
+        "the rank waited on the seat, was cancelled there, and neither connection served it"
     );
 }
 
