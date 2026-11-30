@@ -580,6 +580,13 @@ internal sealed partial class FilesSidebarViewModel
             _ = selected.Add(selection);
         }
 
+        // The list's own mark, which it keeps while another list's row holds
+        // the selection (Codex round 1).
+        if (ResultsMarkProbe?.Invoke() is { } marked && kept.Contains(marked))
+        {
+            _ = selected.Add(marked);
+        }
+
         var keys = new HashSet<FileTreeNodeViewModel>(ReferenceEqualityComparer.Instance);
         if (KeysRowProbe?.Invoke() is { } focused && kept.Contains(focused))
         {

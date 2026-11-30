@@ -1161,6 +1161,43 @@ public sealed partial class FilesRegionLandingTests
         AssertNothingOpenedOrSaid(host, opened, "the re-run");
     });
 
+    /// <summary>Codex round 1: the filter and the dual pane both on. The
+    /// reader picks a result, then a dual-pane row, which takes the sidebar's
+    /// selection and the keys; the results list still marks its own result
+    /// selected. A re-run that moves that result (its title changed outside
+    /// Slate) keeps its row, its container and the list's mark, and the
+    /// dual pane's row keeps the selection. Anchored only by the sidebar's
+    /// selection and the keys, the longest run of results in order kept the
+    /// other two and re-inserted this one, unselected.</summary>
+    [Fact]
+    public void AResultTheListMarksKeepsItsRowWhileTheDualPaneHoldsTheSelection() => RunSta(() =>
+    {
+        using var host = new Host();
+        SeedNotes(host, ("alpha a.md", DateTime.Now), ("alpha b.md", DateTime.Now), ("alpha c.md", DateTime.Now), ("docs/z.md", DateTime.Now), ("m.md", DateTime.Now));
+        host.Initialize();
+        List<string> opened = TrackOpens(host);
+        host.Sidebar.IsDualPaneEnabled = true;
+        SelectAndLand(host, host.Sidebar.RootNodes.Single(node => node.Path == "docs"));
+        FilterFor(host, "alpha", 3);
+        ListBox list = host.ElementWithId<ListBox>("SidebarFilterResults");
+        FileTreeNodeViewModel result = PickInList(host, "SidebarFilterResults", host.Sidebar.FilterResults, "alpha c.md");
+        FileTreeNodeViewModel z = PickInList(host, "SidebarDualPane", host.Sidebar.DualPaneFiles, "docs/z.md");
+        Assert.True(ReferenceEquals(result, list.SelectedItem), "premise: the results list let go of its own mark when the dual pane took the selection");
+        object container = list.ItemContainerGenerator.ContainerFromItem(result);
+        ResetLog(host, opened);
+
+        File.WriteAllText(Path.Combine(host.Root, "alpha c.md"), "---\ntitle: alpha 0\n---\n# alpha c\n");
+        RescanAndRefresh(host);
+        Assert.True(PumpedDispatcher.PumpUntil(() => host.Sidebar.FilterCompletion.IsCompleted && host.Sidebar.FilterResults[0].Path == "alpha c.md"), "premise: the re-run did not move alpha c.md first");
+        Settle(host);
+
+        Assert.Same(result, host.Sidebar.FilterResults[0]);
+        Assert.Same(result, list.SelectedItem);
+        Assert.Same(container, list.ItemContainerGenerator.ContainerFromItem(result));
+        Assert.Same(z, host.Sidebar.SelectedNode);
+        AssertNothingOpenedOrSaid(host, opened, "the re-run");
+    });
+
     /// <summary>A guard: the reader's result no longer matches (renamed
     /// outside Slate). It leaves the list, the list selects nothing, the
     /// selection lets go of the gone file, and the keys land on a result as

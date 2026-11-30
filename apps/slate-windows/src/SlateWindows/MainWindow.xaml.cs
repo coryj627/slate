@@ -597,6 +597,7 @@ public partial class MainWindow : Window
             _observedFileSidebar.MoveToOpenAdmission = null;
             _observedFileSidebar.MoveToOwnsModal = null;
             _observedFileSidebar.KeysRowProbe = null;
+            _observedFileSidebar.ResultsMarkProbe = null;
         }
 
         _observedFileSidebar = sidebar;
@@ -621,6 +622,8 @@ public partial class MainWindow : Window
             // Plan 47 CB-40 (#1669, D4 (a)): a publication follows the row the
             // keys are on.
             sidebar.KeysRowProbe = FilesRowHoldingTheKeys;
+            // A re-run of the filter keeps the result the results list marks.
+            sidebar.ResultsMarkProbe = () => FilterResultsList.SelectedItem as FileTreeNodeViewModel;
         }
 
         // CB-35: the Move-To sheet observed is the shown sidebar's, or none.
