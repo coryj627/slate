@@ -517,6 +517,152 @@ public sealed class W2EditorInteractionTests
         }
     }
 
+    /// <summary>Plan 47 CB-38c (rule A): an outside change, the note's state
+    /// invalidated or its document changed under the editor, keeps an open
+    /// popover the keys are in, and closes one they are not in.</summary>
+    [Theory]
+    [InlineData("invalidate", true)]
+    [InlineData("document", true)]
+    [InlineData("invalidate", false)]
+    [InlineData("document", false)]
+    public void AnOutsideChangeKeepsOnlyAPopoverThatHoldsTheKeys(string change, bool holdsTheKeys) => RunOnSta(() =>
+    {
+        using InteractionFixture fixture = InteractionFixture.Create("# Source\n\n![[target#Destination]]\n");
+        using VaultSession session = ScannedSession(fixture);
+        var announcements = new List<A11yEvent>();
+        using WorkspaceTabViewModel tab = OpenSourceTab(session, announcements);
+        EditorInteractionCoordinator interactions = tab.EditorInteractions!;
+        Assert.True(interactions.PreviewEmbedAt(Inside(tab.Text, "![[target#Destination]]")));
+        WaitForUi(() => !interactions.PopoverTitle.StartsWith("Loading", StringComparison.Ordinal));
+        SettleWorkers(interactions);
+        if (holdsTheKeys)
+        {
+            interactions.PopoverKeysEntered();
+        }
+
+        switch (change)
+        {
+            case "invalidate": interactions.InvalidateExternalState(); break;
+            case "document": tab.Text += "\nA line another writer added.\n"; break;
+            default: throw new ArgumentOutOfRangeException(nameof(change), change, null);
+        }
+
+        SettleWorkers(interactions);
+        PumpUiFor(TimeSpan.FromMilliseconds(400));
+        Assert.Equal(holdsTheKeys, interactions.IsPopoverOpen);
+    });
+
+    /// <summary>Plan 47 CB-38c (R6): the resolve a kept popover's follow starts
+    /// is one request like every other: tracked, so the close's drain waits for
+    /// it, and its walk cancelled where every request's is, at a close and at
+    /// the coordinator's disposal (#1279).</summary>
+    [Theory]
+    [InlineData("close")]
+    [InlineData("dispose")]
+    public void AFollowsResolveIsTrackedAndCancelledWhereEveryRequestIs(string retire) => RunOnSta(() =>
+    {
+        using InteractionFixture fixture = InteractionFixture.Create("# Source\n\n![[target#Destination]]\n");
+        using VaultSession session = ScannedSession(fixture);
+        var announcements = new List<A11yEvent>();
+        using var parking = new ManualResetEventSlim();
+        using var parked = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var tab = new WorkspaceTabViewModel(
+            session,
+            new WorkspaceTabState(
+                Guid.NewGuid(),
+                new WorkspaceItemState(WorkspaceItemKind.Markdown, "source.md")),
+            announce: announcements.Add,
+            startInteractionBackgroundWork: false,
+            interactionBackgroundFaultForTests: worker =>
+            {
+                if (worker is EditorInteractionWorkerKind.EmbedPreview && parking.IsSet)
+                {
+                    parked.Set();
+                    release.Wait(TimeSpan.FromSeconds(20));
+                }
+                return null;
+            });
+        try
+        {
+            EditorInteractionCoordinator interactions = tab.EditorInteractions!;
+            interactions.RefreshMathRangesForTests();
+            interactions.RefreshArtifactCacheForTests();
+            Assert.True(interactions.PreviewEmbedAt(Inside(tab.Text, "![[target#Destination]]")));
+            WaitForUi(() => !interactions.PopoverTitle.StartsWith("Loading", StringComparison.Ordinal));
+            SettleWorkers(interactions);
+            interactions.PopoverKeysEntered();
+            parking.Set();
+
+            interactions.InvalidateExternalState();
+            Assert.True(interactions.IsPopoverOpen, "the outside change closed the popover the keys are in");
+            WaitForUi(() => parked.IsSet);
+            Assert.True(interactions.LiveWorkersForTests > 0, "the follow's resolve is not tracked");
+            Assert.False(interactions.WhenBackgroundWorkDrained().IsCompleted, "the close's drain does not wait for the follow's resolve");
+
+            switch (retire)
+            {
+                case "close": interactions.ClosePopoverCommand.Execute(null); break;
+                case "dispose": tab.Dispose(); break;
+                default: throw new ArgumentOutOfRangeException(nameof(retire), retire, null);
+            }
+            release.Set();
+
+            SettleWorkers(interactions);
+            Assert.Equal(1, interactions.EmbedResolvesCancelledForTests);
+            Assert.Single(announcements.OfType<A11yEvent.EmbedPreviewShown>());
+        }
+        finally
+        {
+            release.Set();
+            tab.Dispose();
+        }
+    });
+
+    /// <summary>Plan 47 CB-38c (R20): after a kept popover's follow, and after a
+    /// reload carried it into a new coordinator, Ctrl+E on the same embed is
+    /// recognized as the request the popover already shows: nothing is asked
+    /// for again and nothing is said.</summary>
+    [Theory]
+    [InlineData("follow")]
+    [InlineData("carry")]
+    public void AFollowedOrCarriedRequestKeepsCtrlEsSpanKey(string how) => RunOnSta(() =>
+    {
+        using InteractionFixture fixture = InteractionFixture.Create("# Source\n\n![[target#Destination]]\n");
+        using VaultSession session = ScannedSession(fixture);
+        var announcements = new List<A11yEvent>();
+        using WorkspaceTabViewModel tab = OpenSourceTab(session, announcements);
+        EditorInteractionCoordinator interactions = tab.EditorInteractions!;
+        int embed = Inside(tab.Text, "![[target#Destination]]");
+        Assert.True(interactions.PreviewEmbedAt(embed));
+        WaitForUi(() => !interactions.PopoverTitle.StartsWith("Loading", StringComparison.Ordinal));
+        SettleWorkers(interactions);
+        interactions.PopoverKeysEntered();
+
+        if (how == "follow")
+        {
+            interactions.InvalidateExternalState();
+        }
+        else
+        {
+            tab.ReplaceItemWithReadText(tab.Item, File.ReadAllText(fixture.SourcePath));
+            interactions = tab.EditorInteractions!;
+            interactions.RefreshMathRangesForTests();
+            interactions.RefreshArtifactCacheForTests();
+        }
+
+        SettleWorkers(interactions);
+        Assert.True(interactions.IsPopoverOpen, $"the popover did not survive the {how}");
+        announcements.Clear();
+        Assert.True(interactions.PreviewEmbedAt(embed));
+        SettleWorkers(interactions);
+
+        Assert.DoesNotContain(
+            announcements,
+            item => item is A11yEvent.EmbedPreviewShown or A11yEvent.EmbedPreviewUnavailable);
+        Assert.True(interactions.IsPopoverOpen);
+    });
+
     /// <summary>R-8: every outcome the resolver can give a top-level preview
     /// other than a card — each structured unresolved result, and a
     /// resolver that throws (a vault error, raw or structured, and any
