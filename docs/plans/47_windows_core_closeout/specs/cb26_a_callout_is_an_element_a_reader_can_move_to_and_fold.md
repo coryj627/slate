@@ -298,7 +298,7 @@ Not put to the owner: the chord landing's order. By the lead's ruling of 2026-11
 
 ## What delivery changed
 
-Delivered on `claude/plan-47-cb26-callouts`, merged with `main` at 7c4e0e23 (b4c1ba6b), after the diff red team, five Codex rounds, the NVDA and Narrator passes and a per-class memory comparison.
+Delivered on `claude/plan-47-cb26-callouts` at f8ecc3b1, which contains `main` d265f778 (merged at 2a4c17b0). Before it came the diff red team, five Codex rounds, the NVDA and Narrator passes, a per-class memory comparison, the lead's merge judge, a red team of its fixes, a red team of the last batch, and the whole Windows run on the final head.
 
 - **The chord.** The owner replaced Ctrl+Alt+Q with Ctrl+Alt+O on 2026-11-29 ("Replace Q with O"), after the NVDA pass found Ctrl+Alt+Q held as a global hotkey by another process on the owner's machine (a RegisterHotKey probe; Ctrl+Alt+Shift+Q was free). Ctrl+Alt+O and Ctrl+Alt+Shift+O were probed free and heard working under NVDA and Narrator. The reading navigator's G18 note records it beside L/U and D/G.
 - **The fold store's key** is (the type as written, the fold marker, the title's plain text, its ordinal among callouts with that triple in the whole projection), all from the FFI, in place of the marker line, which the FFI does not carry; the principal's call during the build.
@@ -308,7 +308,25 @@ Delivered on `claude/plan-47-cb26-callouts`, merged with `main` at 7c4e0e23 (b4c
 - **The diff red team's findings,** among them a real click on the arrow that never reached it (the arrow now handles its press and capture; a real SendInput click folds in the NVDA pass), a fold made during a refresh in flight or a stream, the deferred caret anchor for a partial last block, and the caret carried across a reload.
 - **Codex** rounds 1 to 4 brought the paragraph-level caret anchor (a callout's earlier paragraphs never move the caret), rich copy and Find without the spacer and arrow, the copy's paragraph breaks, folds behind failed, retired and streaming refreshes, keys during a far fold, and round 4's three fixes on the owner's answer ("Fix all three, one more round"). Round 5's one medium is an accepted risk.
 - **Memory.** A first whole run reached 20 GB in the test host and was stopped at 1 h 02 min (9,293 results, 0 failed). A per-class comparison against `main` found no growth that is CB-26's; the retention is `main`'s own (#2106).
-- **Spec claims that proved wrong:** `inline_block_lookalikes.md.json` also holds F2's shape; the fold rebuild goes through the fetch's own build path, not the republish path; a new AT map row needs a Mac construction, so the chords joined the reading row; the designation's decision is contract 38, which the Windows lane's paths cover.
+- **The merge judge** (MERGE; 0 blockers, 0 majors, 6 minors, 6 notes) on f2575b8f. Its M1, M2, M3, M6, N1 and N2 were fixed red first:
+  - a fold's rebuild runs inside the terminal boundary, so a builder fault is a spoken failure, not a crash;
+  - a modifier key alone, or a key or press during a reload's placeholder, keeps a waiting caret;
+  - a note that shrank below the caret puts it at the note's end, as `main` does (the fix improves a long note's end);
+  - a fold's own terminal failure is spoken;
+  - beside M1, a projection whose later chunk failed no longer leaves its stream live for a later key.
+- **The judge's delta read on f8ecc3b1:** MERGE, 0 blockers, 0 majors, 0 minors, 2 nits. D-N1 says two test summaries describe the harness's synchronous mode as the product's. D-N2 says one summary names the caret plan where the merge's deferred anchor is what waits. Both are on #1955, with N3, N5 and the last red team's R1 to R6.
+- **The last red team** (no blocker, no major) brought:
+  - a failed fold's put-back of the reader's choice, for the fold's own build only;
+  - contract 39's A-13;
+  - its other findings, recorded as accepted risks in the PR.
+- **CI's hosted desktop refuses the mouse capture** (#1680). `AClickOnTheArrowFolds` now measures the capture first. It asserts the arrow's press on every desktop and skips where the capture is refused; the fold needs the capture the arrow holds. Evidence for the fold is the local run and the NVDA pass's real click.
+- **The whole Windows run on the final head f8ecc3b1:** 9,584 of 9,587 passed, 2 skipped and 1 failed, plus the gate's 244 of 244.
+  - The one failure is a `SheetOpeningTests` Move To row. CB-26 touches no sheet, Move To or Files code, and the class then passed 10 of 10 alone, so it is filed as a one-off (#2113).
+  - The test host peaked at 27.5 GB in `main`'s own classes (#2106).
+  - The gate's diagram journey failed once in CI with #2091's message, passed on the rerun, and passed 10 of 10 locally.
+- **Filed at close-out:** #2114. On `main`'s refresh path, a surface merge fault leaves `_memo` on the last full projection, so a return to that text keeps the failure notice. This was confirmed by reading, not run. The fold path's version of it was fixed in this PR.
+- **Merged** as da29bf10 on 2026-11-29. The count is found 13 / fixed here 5 / deferred 3 / filed 5.
+- **Spec claims that proved wrong:** `inline_block_lookalikes.md.json` also holds F2's shape; the fold rebuild goes through the fetch's own build path, not the republish path; a new AT map row needs a Mac construction, so the chords joined the reading row; the designation's decision is contract 38, which the Windows lane's paths cover; the design's claim that a reader who browses by element could fold holds for NVDA's object navigation, not for Narrator's scan mode (#1955); and a click on the arrow, which the facts first proved by routed events alone, needs the mouse capture, which CI's hosted desktop refuses.
 
 ## Red team record
 
