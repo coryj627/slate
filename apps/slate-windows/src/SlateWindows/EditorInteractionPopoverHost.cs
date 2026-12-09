@@ -378,18 +378,21 @@ internal sealed class EditorInteractionPopoverHost : ContentControl
     /// walk. The window's modal flag reads it, as each host's hover stand-down
     /// reads the walk. Only a loaded, shown host whose session is live and
     /// open counts (Codex round 2): not a collapsed host, nor a session a
-    /// reload disposed, which still says its popover is open. The guard is the
-    /// host's, not the remembered element's: with the window away, that
-    /// element can be the collapsed loading body of a host that is shown and
-    /// open, and the reader is still in that popover.
+    /// reload disposed, which still says its popover is open, unless that
+    /// reload carried the popover into the session that replaces it (plan 47
+    /// CB-38c): until the host sees the new session, the popover is still the
+    /// reader's. The guard is the host's, not the remembered element's: with
+    /// the window away, that element can be the collapsed loading body of a
+    /// host that is shown and open, and the reader is still in that popover.
     /// </summary>
     internal static bool KeysAreInAnOpenPopover(DependencyObject? keys, Window window) =>
         PopoverHolding(keys, window) is
         {
             IsLoaded: true,
             IsVisible: true,
-            InteractionSession: { IsDisposed: false, IsPopoverOpen: true },
-        };
+            InteractionSession: { IsPopoverOpen: true } session,
+        }
+        && (!session.IsDisposed || session.PopoverHandedOn);
 
     /// <summary>
     /// Plan 47 CB-38b: the one walk from where the keys are to the editor

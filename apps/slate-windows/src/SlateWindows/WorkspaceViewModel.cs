@@ -696,6 +696,11 @@ internal sealed partial class WorkspaceTabViewModel : BindableBase, IDisposable
                 : PropsCollapsed,
             ActiveCanvasSurface);
 
+    /// <summary>CB-38c test seam (E14): runs where a reload hands an open
+    /// popover to the tab's new coordinator; throwing here is a carry that
+    /// fails.</summary>
+    internal Action? PopoverCarryFaultForTests { get; set; }
+
     public void ReplaceItem(WorkspaceItemState item)
     {
         // W7-7 PR 7 (#1252, R-9; codex's final merge-delta check, note 2;
@@ -776,10 +781,9 @@ internal sealed partial class WorkspaceTabViewModel : BindableBase, IDisposable
         InitializeEditorSession();
         if (popoverCarry is not null)
         {
-            // CB-38c (D22): a carry that fails is dropped, as a reload without
-            // one would, so the tab's notifications below still run.
             try
             {
+                PopoverCarryFaultForTests?.Invoke();
                 _editorInteractions?.AdoptCarriedPopover(popoverCarry);
             }
             catch (Exception exception) when (
@@ -787,6 +791,11 @@ internal sealed partial class WorkspaceTabViewModel : BindableBase, IDisposable
                     and not StackOverflowException
                     and not AccessViolationException)
             {
+                // CB-38c (D22, E14): a carry that fails is dropped and the
+                // popover closed, as a reload without a carry leaves it, so no
+                // half-adopted popover stays open and the tab's notifications
+                // below still run. The failure is logged by its type alone.
+                HostLog.Write(HostDiagnosticEvent.EditorPopoverCarryFailed, exception);
                 _editorInteractions?.CloseTransientUi();
             }
         }

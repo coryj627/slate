@@ -71,12 +71,13 @@ internal sealed class EditorEmbedPreviewView : ContentControl
 
     private EditorEmbedPreviewNode? _builtFrom;
 
-    /// <remarks>Plan 47 CB-38c (option B, D18): when the card is built again
-    /// for the same target (a refresh after the target changed), each expander
-    /// the reader opened or closed keeps its state, matched by the nested
-    /// targets on its way from the root and its occurrence among siblings of
-    /// the same target, not by position. A card for another target starts as
-    /// built.</remarks>
+    /// <remarks>Plan 47 CB-38c (option B, D18, E12): when the card is built
+    /// again from the same note (a refresh after the note changed, or a link
+    /// rewritten to another section of it), each expander the reader opened or
+    /// closed keeps its state, matched by the nested targets on its way from
+    /// the root and its occurrence among siblings of the same target, not by
+    /// position, so a nested embed added before it does not take its state. A
+    /// card from another note starts as built.</remarks>
     private void Rebuild()
     {
         var expanded = new Dictionary<string, bool>(StringComparer.Ordinal);

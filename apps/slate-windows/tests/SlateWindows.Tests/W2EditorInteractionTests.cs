@@ -547,9 +547,107 @@ public sealed class W2EditorInteractionTests
             default: throw new ArgumentOutOfRangeException(nameof(change), change, null);
         }
 
+        WaitForUi(() => interactions.IsBackgroundIdle);
         SettleWorkers(interactions);
-        PumpUiFor(TimeSpan.FromMilliseconds(400));
         Assert.Equal(holdsTheKeys, interactions.IsPopoverOpen);
+    });
+
+    /// <summary>Plan 47 CB-38c (E13): the host's word that the keys are in the
+    /// popover's content counts only while the popover is open; a closed one
+    /// has no content to hold them.</summary>
+    [Fact]
+    public void AClosedPopoverHoldsNoKeysInItsContent() => RunOnSta(() =>
+    {
+        using InteractionFixture fixture = InteractionFixture.Create("# Source\n\n![[target#Destination]]\n");
+        using VaultSession session = ScannedSession(fixture);
+        var announcements = new List<A11yEvent>();
+        using WorkspaceTabViewModel tab = OpenSourceTab(session, announcements);
+        EditorInteractionCoordinator interactions = tab.EditorInteractions!;
+        Assert.False(interactions.IsPopoverOpen, "premise: a popover is open");
+
+        interactions.PopoverContentKeys(true);
+
+        Assert.False(interactions.ContentHoldsTheKeysForTests, "a closed popover took the keys into its content");
+    });
+
+    /// <summary>Plan 47 CB-38c (E14): a reload whose carry fails drops the
+    /// popover, closed as a reload without a carry leaves it, and writes the
+    /// host's diagnostic, naming the failure's type and nothing of the note.</summary>
+    [Fact]
+    public void ACarryThatFailsIsLoggedAndThePopoverClosed() => RunOnSta(() =>
+    {
+        using InteractionFixture fixture = InteractionFixture.Create("# Source\n\n![[target#Destination]]\n");
+        using VaultSession session = ScannedSession(fixture);
+        var announcements = new List<A11yEvent>();
+        using WorkspaceTabViewModel tab = OpenSourceTab(session, announcements);
+        EditorInteractionCoordinator interactions = tab.EditorInteractions!;
+        Assert.True(interactions.PreviewEmbedAt(Inside(tab.Text, "![[target#Destination]]")));
+        WaitForUi(() => !interactions.PopoverTitle.StartsWith("Loading", StringComparison.Ordinal));
+        SettleWorkers(interactions);
+        interactions.PopoverKeysEntered();
+        tab.PopoverCarryFaultForTests = () => throw new CarryFaultForTestsException();
+        var logged = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        Action<string>? previous = HostLog.ObserverForTests;
+        HostLog.ObserverForTests = line =>
+        {
+            previous?.Invoke(line);
+            logged.Enqueue(line);
+        };
+        try
+        {
+            tab.ReplaceItemWithReadText(tab.Item, File.ReadAllText(fixture.SourcePath));
+        }
+        finally
+        {
+            HostLog.ObserverForTests = previous;
+            tab.PopoverCarryFaultForTests = null;
+        }
+
+        Assert.NotSame(interactions, tab.EditorInteractions);
+        Assert.False(tab.EditorInteractions!.IsPopoverOpen, "the failed carry left a popover open");
+        Assert.Contains($"SlateWindows.EditorPopoverCarryFailed ({nameof(CarryFaultForTestsException)})", logged);
+        Assert.DoesNotContain(logged, line => line.Contains(fixture.SourcePath, StringComparison.Ordinal));
+    });
+
+    private sealed class CarryFaultForTestsException : Exception
+    {
+    }
+
+    /// <summary>Plan 47 CB-38c (E11): the card's signature writes a nested
+    /// reason field by field, so two reasons whose fields spell the same text
+    /// once joined are told apart, and it counts what the built card shows of
+    /// an image's decode, so a picture that decodes now, after a decode that
+    /// failed, is a change.</summary>
+    [Fact]
+    public void ACardsSignatureTellsApartReasonsAndDecodeOutcomes() => RunOnSta(() =>
+    {
+        static EmbedResolution Nesting(EmbedUnresolvedReason reason) =>
+            new EmbedResolution.Section(
+                "target.md",
+                "Destination",
+                "Body ![[x]]",
+                [new NestedEmbed("x", 5, 11, new EmbedResolution.Unresolved(reason))]);
+
+        EmbedResolution first = Nesting(new EmbedUnresolvedReason.HeadingNotFound("x, Heading = y", "z"));
+        EmbedResolution second = Nesting(new EmbedUnresolvedReason.HeadingNotFound("x", "y, Heading = z"));
+        EditorEmbedPreviewNode root = EditorInteractionCoordinator.BuildEmbedPreviewForTests(first, truncated: false);
+        Assert.NotEqual(
+            EditorInteractionCoordinator.EmbedSignatureForTests(first, false, root),
+            EditorInteractionCoordinator.EmbedSignatureForTests(second, false, root));
+
+        var picture = new EmbedResolution.Image("pic.png", [1, 2, 3], "image/png", null);
+        var decoded = new EditorEmbedPreviewNode(
+            "pic", [new EditorEmbedPreviewPart("image/png", null)], new System.Windows.Media.DrawingImage(), "pic.png",
+            IsDisclosure: true, InitiallyExpanded: true, IsWarning: false);
+        EditorEmbedPreviewNode failed = decoded with
+        {
+            Parts = [new EditorEmbedPreviewPart("Could not decode image. MIME: image/png.", null)],
+            Image = null,
+            IsWarning = true,
+        };
+        Assert.NotEqual(
+            EditorInteractionCoordinator.EmbedSignatureForTests(picture, false, decoded),
+            EditorInteractionCoordinator.EmbedSignatureForTests(picture, false, failed));
     });
 
     /// <summary>Plan 47 CB-38c (R6): the resolve a kept popover's follow starts
