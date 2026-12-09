@@ -506,16 +506,47 @@ internal sealed partial class FilesSidebarViewModel
         }
     }
 
+    /// <summary>Plan 47 CB-41 (#1668, Codex round 7): a folder's level, listed
+    /// with <paramref name="listedWith"/> and put in the order the pins now
+    /// give, has been published on its own (a folder's load, an Expand Loaded
+    /// Folders run). When that is not the ordering the tree records, the tree
+    /// shows levels in two orderings: a sort or grouping change whose refresh
+    /// failed, a folder opened under it, then a change back whose refresh
+    /// failed too leaves the record matching the settings while the folder
+    /// shows the other ordering. The record cannot say which levels are stale,
+    /// so the tree is marked mixed until its next whole-tree publication, and
+    /// a pin asks the refresh until then. After a stale-pin prune the record
+    /// still holds the pin the prune dropped (CB41-1), so a level published
+    /// then marks the tree mixed too; the next pin asked that refresh
+    /// already.</summary>
+    private void NoteLevelPublished(DirectoryOrdering listedWith)
+    {
+        if (_shownOrdering is { } shown
+            && (shown.SortMode != listedWith.SortMode
+                || shown.GroupByDate != listedWith.GroupByDate
+                || !shown.Pinned.SetEquals(_pinned)))
+        {
+            _treeShowsMixedOrderings = true;
+        }
+    }
+
     /// <summary>Plan 47 CB-41 (#1668, Codex rounds 2 and 3): whether the tree
     /// shows the ordering the settings give, but for the pin or unpin of the
     /// note at <paramref name="path"/>: the sort and the grouping of its latest
     /// publication, and the pins that publication listed with, as each pin
     /// stepped in memory since changed them. A sort, a grouping, Unpin all, a
     /// pin asked of a refresh, or pins adopted from the settings file whose
-    /// refresh failed or was cancelled leave it showing another. True before
-    /// the first publication: no row can be out of order.</summary>
+    /// refresh failed or was cancelled leave it showing another, and so does a
+    /// folder's level published since in another ordering
+    /// (<see cref="NoteLevelPublished"/>). True before the first publication:
+    /// no row can be out of order.</summary>
     private bool TreeShowsTheOrderingBesides(string path)
     {
+        if (_treeShowsMixedOrderings)
+        {
+            return false;
+        }
+
         if (_shownOrdering is not { } shown)
         {
             return true;

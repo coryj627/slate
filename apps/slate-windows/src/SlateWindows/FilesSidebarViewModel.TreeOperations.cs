@@ -42,6 +42,12 @@ internal sealed partial class FilesSidebarViewModel
     /// refresh failed or was cancelled leaves it apart from the settings; null
     /// before the first publication.</summary>
     private DirectoryOrdering? _shownOrdering;
+    /// <summary>Plan 47 CB-41 (#1668, Codex round 7): a folder's level was
+    /// published since the latest whole-tree publication with another sort,
+    /// grouping or pins than <see cref="_shownOrdering"/> records, so the tree
+    /// shows levels in two orderings and the record cannot say which. Cleared
+    /// by the next whole-tree publication.</summary>
+    private bool _treeShowsMixedOrderings;
     private ObservableCollection<FileTreeNodeViewModel> _rootNodes = [];
     private bool _isExpandingLoaded;
 
@@ -708,6 +714,7 @@ internal sealed partial class FilesSidebarViewModel
         _settledTreeGeneration = _treeGeneration;
         _treePublishedOnce = true;
         _shownOrdering = outcome.Ordering;
+        _treeShowsMixedOrderings = false;
         // WB-6 (#1515): the selected row's place, read before anything moves
         // — the reconcile removes a row from its kept folder's or group's own
         // rows, so the old tree cannot be walked afterwards — and an earlier
@@ -973,6 +980,7 @@ internal sealed partial class FilesSidebarViewModel
                 List<FileTreeNodeViewModel> listed = [.. level.Nodes];
                 SortListedRows(listed, ordering);
                 node.ReplaceChildren(listed);
+                NoteLevelPublished(ordering);
                 reading = null;
                 // Dispatcher publication boundary (codex round 7):
                 // recursive check projection.
