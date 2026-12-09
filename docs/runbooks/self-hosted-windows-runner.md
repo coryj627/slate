@@ -1249,21 +1249,31 @@ Rebuild when one of these changes: the `rust-toolchain.toml` channel,
 refuses runners outside its support window), or the .NET SDK pin
 (`global.json`, which `versions.json`'s `dotnetVersion` must equal).
 
-The image holds exactly the .NET SDK CI pins (#1614). CI pins it through
-`global.json` at the repository root (#1568): every `setup-dotnet` step reads
-it and installs that exact version into `C:\dotnet` when the image lacks it,
-and the step after it fails the job unless `dotnet --version` from the root
-is that version. `versions.json`'s `dotnetVersion` is the same version (the
-Pester suite holds the two equal), phase 1 installs it with
-`dotnet-install.ps1 -Version`, and the build refuses a disk whose
-`C:\dotnet\sdk` holds anything else: the image holds what `versions.json`
-pins and nothing more, and an SDK beside the pin is an install no pin names,
-inside its cooldown if it is newer (`rollForward: patch` would still pick the
-pin beside it). So a home job downloads no SDK. A pin move changes both files in one pull request and
-needs a rebuild; until then each home job downloads the new pin once. Until
-CB-44 lands, `setup-dotnet` still downloads the newest LTS runtime into
-`C:\dotnet` in every job (#1614's runtime half, CD33); the build prints the
-runtimes the image itself holds.
+CI pins the .NET SDK through `global.json` at the repository root (#1568),
+and every job that runs .NET installs that SDK itself (#1614, CB-44):
+`scripts/windows/install-dotnet-sdk.ps1` takes the archive
+`scripts/windows/dotnet-sdk.json` names from the lane's cache disk
+(`NSC_CACHE_PATH`) or downloads it from its exact URL, refuses it unless its
+SHA-512 is that file's, extracts it into the job's `runner.temp`, and puts
+that folder first on `PATH` and in `DOTNET_ROOT` and `DOTNET_ROOT_X64`. The
+step after it, `Record the .NET SDK`, fails the job unless `dotnet --version`
+from the root is the pin and `dotnet --list-runtimes` lists exactly the three
+frameworks of the runtime the archive bundles, under that folder. So no job
+reads `C:\dotnet`. On a home VM the app and model lanes take the archive from
+their cache disk once a trusted `main` run has stored it there; the shell
+lane has no cache disk and downloads it in every job. The runner-owned
+`C:\dotnet` and the machine `DOTNET_ROOT`, `DOTNET_INSTALL_DIR` and `Path`
+entry stay: a re-run of a run made before CB-44 still runs `setup-dotnet`,
+which installs into them.
+
+The image still holds the SDK `versions.json`'s `dotnetVersion` names, which
+equals `global.json`'s (the Pester suite holds the two equal): phase 1
+installs it with `dotnet-install.ps1 -Version`, and the build refuses a disk
+whose `C:\dotnet\sdk` holds anything else. What CB-44 does to that install
+is #2118's question, which the owner answers. A pin move changes
+`global.json`, `scripts/windows/dotnet-sdk.json` and `versions.json` in one
+pull request, and a disk built before it fails `-VerifyOnly` until the next
+rebuild; the build prints the runtimes the image itself holds.
 
 The image arms Windows Error Reporting dumps (#1903). A test process that
 fails fast outside the .NET runtime (exit `0xC0000602`, #1826) never
@@ -1408,8 +1418,10 @@ Each step says what it proves and how to roll it back.
    Proves: every lane is green on the new image. In the app job and both
    model shards the arm step prints `WER dumps armed by the image for <exe>
    into C:\slate-dumps` for each of the three and the collect step prints
-   `no WER dump in C:\slate-dumps`; `setup-dotnet` prints that SDK
-   `<version>` is already installed. The build checked the keys and the
+   `no WER dump in C:\slate-dumps`; `Set up .NET 10` prints
+   `NSC_CACHE_PATH`, where the archive came from (`from the cache` or
+   `downloaded`) and its SHA-512 check, and `Record the .NET SDK` prints the
+   pin and the three runtimes under the job's `runner.temp`. The build checked the keys and the
    folder; only the probe proves that Windows writes a dump. So on the
    first refresh with the dumps armed, and after any change to the keys or
    the folder, also run #1903's probe here, before step 9. An agent, on
