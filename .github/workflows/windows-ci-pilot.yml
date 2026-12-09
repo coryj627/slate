@@ -35,7 +35,10 @@ jobs:
     runs-on: ${{ inputs.runner == 'home' && 'slate-win-app' || inputs.runner == 'namespace-4x8' && 'nscloud-windows-2022-amd64-4x8' || inputs.runner == 'namespace-8x16' && 'nscloud-windows-2022-amd64-8x16' || 'windows-latest' }}
     # The home pool reclaims an app-lane VM after 100 min plus a 10 min
     # grace, so a home build must time out on GitHub's side first.
-    timeout-minutes: ${{ inputs.runner == 'home' && 100 || 120 }}
+    # Every other candidate gets 180. A hosted build spent about 44 min
+    # before its app tests, and they ran 75 min before the old limit of 120
+    # cancelled them (run 48371539603). GitHub-hosted jobs stop at 360.
+    timeout-minutes: ${{ inputs.runner == 'home' && 100 || 180 }}
     outputs:
       revision: ${{ steps.binary-manifest.outputs.revision }}
       producer-attempt: ${{ steps.binary-manifest.outputs.producer-attempt }}

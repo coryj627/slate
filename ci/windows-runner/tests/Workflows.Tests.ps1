@@ -1182,8 +1182,20 @@ Describe 'windows-ci-pilot.yml home candidate' {
         $pilot | Should -Match '10\.77\.0\.1'
         $pilot | Should -Match 'github\.com'
     }
-    It 'times a home build out before the host reclaims the app-lane VM' {
-        $pilot.Contains("timeout-minutes: `${{ inputs.runner == 'home' && 100 || 120 }}") | Should -BeTrue
+    It 'times a home build out before the host reclaims the app-lane VM, and gives every other candidate 180 minutes' {
+        $block = Get-JobBlock $pilot 'build-app'
+        # The build job's own limit line, whole: a comment, a step's line or another job's line does not count.
+        $limit = [regex]::Match($block, '(?m)^    timeout-minutes: \$\{\{ (?<predicate>.+) && (?<home>\d+) \|\| (?<other>\d+) \}\}[ \t]*\r?$')
+        $limit.Success | Should -BeTrue -Because 'the build job''s limit depends on the candidate'
+        $limit.Groups['predicate'].Value | Should -BeExactly "inputs.runner == 'home'"
+        $block | Should -MatchExactly ('(?m)^    runs-on: ' + [regex]::Escape("`${{ $($limit.Groups['predicate'].Value) && 'slate-win-app' || ")) -Because 'the limit and the runner are chosen by one predicate, so they cannot disagree'
+        ([regex]::Matches($pilot, [regex]::Escape($limit.Value.TrimEnd()))).Count | Should -Be 1 -Because 'no other job carries the build job''s limit'
+        $cap = (Get-Content -Raw (Join-Path $PSScriptRoot '..' 'config.json') | ConvertFrom-Json).Lanes.app.MaxMinutes
+        [int]$limit.Groups['home'].Value | Should -BeLessOrEqual ([int]$cap) -Because 'no routed job''s timeout-minutes exceeds its lane''s cap (docs/runbooks/self-hosted-windows-runner.md)'
+        [int]$limit.Groups['home'].Value | Should -Be 100 -Because 'home keeps its limit; the host''s clock is #2134'
+        # A hosted build spent about 44 minutes before its app tests, and they ran 75 minutes before 120 cancelled them
+        # (run 48371539603, attempt 2). GitHub-hosted jobs stop at 360.
+        [int]$limit.Groups['other'].Value | Should -Be 180
     }
 }
 
