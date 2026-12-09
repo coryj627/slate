@@ -702,8 +702,9 @@ internal sealed class EditorInteractionCoordinator : BindableBase, IDisposable
                     _hoveredCitationByteOffset = null;
                     _popoverHoldsTheKeys = false;
                     _presentation = null;
-                    _followPending = false;
+                    _followOpening = null;
                     _whenTheKeysLeave = null;
+                    _pendingTurn = null;
                     _contentHoldsTheKeys = false;
                     RetireEmbedRequest();
                     _popoverFocusPending = false;
@@ -1504,24 +1505,46 @@ internal sealed class EditorInteractionCoordinator : BindableBase, IDisposable
 
     /// <summary>An open popover handed from a coordinator a reload disposes to
     /// the one that replaces it: what it presents, whether the keys were in its
-    /// content, the source its Open source opened, and the opening a press's
-    /// answer belongs to (E7). The keys were in the popover, or nothing is
-    /// carried.</summary>
-    internal sealed record PopoverCarry(PopoverPresentation Presentation, bool ContentHoldsTheKeys, string? SourcePath, object? PressScope);
+    /// content, the source its Open source opened, the opening a press's
+    /// answer belongs to (E7), and a press's turn of the card that still waits
+    /// for the keys to leave its content (C3-1). The keys were in the popover,
+    /// or nothing is carried.</summary>
+    internal sealed record PopoverCarry(
+        PopoverPresentation Presentation,
+        bool ContentHoldsTheKeys,
+        string? SourcePath,
+        object? PressScope,
+        CarriedTurn? Turn = null);
+
+    /// <summary>CB-38c (C3-1): a press's turn of the card to core's unavailable
+    /// outcome, as data: the anchored target and the path the press checked,
+    /// and the reason it said.</summary>
+    internal sealed record CarriedTurn(string AnchoredTarget, string Path, EmbedUnresolvedReason Reason);
+
+    /// <summary>CB-38c (C3-1): a press's turn that waits for the keys to leave
+    /// the content: the outcome the popover showed when the press was answered,
+    /// the opening it was pressed in, and what the press checked
+    /// (<see cref="TurnTheCardOnItsPress"/>).</summary>
+    private sealed record PendingTurn(object Outcome, object? Opening, CarriedTurn Checked);
 
     private PopoverPresentation? _presentation;
-    // Set while a kept embed popover waits for the note's links to be read
-    // again before it follows its embed.
-    private bool _followPending;
+    // CB-38c (C3-2): the opening an outside change kept, while a follow waits
+    // for the note's links to be read again before it follows its embed; null
+    // when none. The follow acts while that opening stands, wherever the keys
+    // are by then.
+    private object? _followOpening;
     // Whether the keys are in the popover's content (the card, or the body that
     // shows a loading, unavailable or citation text), as the host says; and
-    // what waits for them to leave it (a refresh, or a press's card turning
-    // unavailable), so nothing collapses or rebuilds what holds them.
+    // what waits for them to leave it, so nothing collapses or rebuilds what
+    // holds them: a refresh's outcome, and a press's turn of the card to
+    // unavailable (C3-1).
     private bool _contentHoldsTheKeys;
     private Action? _whenTheKeysLeave;
-    // E7: the popover as the reader opened it, a new one at each open and the
-    // old one's after a reload carried it, so a press's answer acts only on
-    // the popover it was pressed in.
+    private PendingTurn? _pendingTurn;
+    // E7: the popover as the reader opened it, a new one at each open, kept
+    // while a preview still loading is asked for again (C3-2), and the old
+    // one's after a reload carried it, so a press's answer, and work an
+    // outside change queued, acts only on the popover it belongs to.
     private object? _pressScope;
     // The request in flight: its own inputs, whether its outcome is a refresh
     // (compared, and said with nothing), and whether a carried outcome is
@@ -1531,10 +1554,21 @@ internal sealed class EditorInteractionCoordinator : BindableBase, IDisposable
     private uint _requestEnd;
     private EmbedPlace? _requestPlace;
     private bool _requestIsRefresh;
+    // CB-38c (C3-2): the request asks again for what the popover shows, which
+    // the reader did not ask for this time: its outcome is said only while the
+    // keys are in the popover.
+    private bool _requestAskedAgain;
     private bool _replaying;
     private string? _replaySourcePath;
 
     private bool KeepsPopoverOverAnOutsideChange => IsPopoverOpen && _popoverHoldsTheKeys && !_disposed;
+
+    /// <summary>CB-38c (C3-2): whether <paramref name="opening"/>, the opening
+    /// some queued work was queued for, still stands: work an outside change
+    /// queued acts in that opening, wherever the keys are when it runs, and in
+    /// no other.</summary>
+    private bool StillTheOpening(object? opening) =>
+        !_disposed && IsPopoverOpen && opening is not null && ReferenceEquals(opening, _pressScope);
 
     /// <summary>CB-38c test seams: each follow that ran, each refresh outcome
     /// this coordinator handled (unchanged, moved, waiting for the keys, or
@@ -1546,7 +1580,7 @@ internal sealed class EditorInteractionCoordinator : BindableBase, IDisposable
 
     internal int SourceChecksAnsweredForTests { get; private set; }
 
-    internal bool RefreshWaitsForTheKeysForTests => _whenTheKeysLeave is not null;
+    internal bool RefreshWaitsForTheKeysForTests => _whenTheKeysLeave is not null || _pendingTurn is not null;
 
     internal bool ContentHoldsTheKeysForTests => _contentHoldsTheKeys;
 
@@ -1557,7 +1591,8 @@ internal sealed class EditorInteractionCoordinator : BindableBase, IDisposable
     /// request's key holds the editor's revision (<see cref="RequestKey"/>), so
     /// a request the change made stale, whether it moved the note's saved bytes
     /// or only the editor's text (a mirrored peer edit, E1), is another request
-    /// and is asked for again, never left loading.</summary>
+    /// and is asked for again, never left loading. What this queues acts in the
+    /// opening the change kept, wherever the keys are when it runs (C3-2).</summary>
     private void FollowAfterAnOutsideChange()
     {
         if (_presentation is not { Kind: not PopoverShows.Citation } shown || _tab.SavedContentHash is null)
@@ -1565,13 +1600,14 @@ internal sealed class EditorInteractionCoordinator : BindableBase, IDisposable
             return;
         }
 
-        _followPending = true;
+        object? opening = _pressScope;
+        _followOpening = opening;
         bool shutting = _dispatcher.HasShutdownStarted || _dispatcher.HasShutdownFinished;
         if (shown.Kind is PopoverShows.Loading && !shutting)
         {
             // A turn later, once the change that called this has finished and
             // the editor's revision is the note's.
-            _ = _dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(AskAgainForTheLoadingPreview));
+            _ = _dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() => AskAgainForTheLoadingPreview(opening)));
         }
 
         bool loading;
@@ -1603,9 +1639,14 @@ internal sealed class EditorInteractionCoordinator : BindableBase, IDisposable
         }
     }
 
-    private void AskAgainForTheLoadingPreview()
+    /// <summary>CB-38c (C3-2): a preview still loading is asked for again in
+    /// the opening the change kept, while that opening stands, wherever the
+    /// keys are by then; its outcome is said only if they are in the popover
+    /// when it lands. A popover closed or opened again since asks for
+    /// nothing.</summary>
+    private void AskAgainForTheLoadingPreview(object? opening)
     {
-        if (KeepsPopoverOverAnOutsideChange && _presentation is { Kind: PopoverShows.Loading, Link: { } link } shown)
+        if (StillTheOpening(opening) && _presentation is { Kind: PopoverShows.Loading, Link: { } link } shown)
         {
             _ = PreviewEmbed(null, (link, shown.SourceLine, shown.SpanStartByte, shown.SpanEndByte, shown.Place));
         }
@@ -1619,19 +1660,20 @@ internal sealed class EditorInteractionCoordinator : BindableBase, IDisposable
     /// loading is asked for again; a card or an unavailable outcome is resolved
     /// again and compared (<see cref="PublishEmbedPreview"/>). A dirty tab keeps
     /// what it shows: its links describe the saved note, not the editor's text,
-    /// so no place in that text is proved by them.</summary>
+    /// so no place in that text is proved by them. The follow acts in the
+    /// opening the change kept, wherever the keys are by then (C3-2).</summary>
     private void FollowTheEmbed()
     {
         // Links that do not yet describe the saved note (the index behind it)
         // are not followed; the next publication is.
-        if (!_followPending || !_artifactCacheSourceCurrent)
+        if (_followOpening is not { } opening || !_artifactCacheSourceCurrent)
         {
             return;
         }
 
-        _followPending = false;
+        _followOpening = null;
         FollowsSettledForTests++;
-        if (!KeepsPopoverOverAnOutsideChange
+        if (!StillTheOpening(opening)
             || _presentation is not { Link: not null, Place: { } place } shown
             || shown.Kind is PopoverShows.Citation
             || _tab.EditorSession is not { } editorSession
@@ -1991,8 +2033,11 @@ internal sealed class EditorInteractionCoordinator : BindableBase, IDisposable
             generation, requestKey, path, savedHash, revision, sessionGeneration, sourceLine, link, resolve)));
     }
 
-    /// <summary>A new request supersedes whatever waited for the keys to leave
-    /// the content: its own outcome decides.</summary>
+    /// <summary>A new request supersedes a refresh's outcome that waited for
+    /// the keys to leave the content: its own outcome decides. A press's turn
+    /// of the card is not dropped here: it is checked again when it would act,
+    /// after any outcome that waited with it (C3-1), so a request that never
+    /// presents does not lose it.</summary>
     private void TakeRequest(OutgoingLink link, uint start, uint end, bool refresh, EmbedPlace? place)
     {
         _requestLink = link;
@@ -2000,12 +2045,15 @@ internal sealed class EditorInteractionCoordinator : BindableBase, IDisposable
         _requestEnd = end;
         _requestPlace = place;
         _requestIsRefresh = refresh;
+        _requestAskedAgain = false;
         _whenTheKeysLeave = null;
     }
 
     /// <summary>CB-38c Design 3: a same-item reload is about to dispose this
     /// coordinator; an open popover the keys are in is handed to the one that
-    /// replaces it, with whether they were in its content (D7).</summary>
+    /// replaces it, with whether they were in its content (D7), and with a
+    /// press's turn of the card that still waits for them to leave it, while
+    /// it belongs to what the popover shows and to this opening (C3-1).</summary>
     internal PopoverCarry? CarryForReload()
     {
         if (!KeepsPopoverOverAnOutsideChange || _presentation is not { } presentation)
@@ -2013,8 +2061,13 @@ internal sealed class EditorInteractionCoordinator : BindableBase, IDisposable
             return null;
         }
 
+        CarriedTurn? turn = _pendingTurn is { } pending
+            && ReferenceEquals(pending.Outcome, presentation.Outcome)
+            && ReferenceEquals(pending.Opening, _pressScope)
+                ? pending.Checked
+                : null;
         PopoverHandedOn = true;
-        return new PopoverCarry(presentation, _contentHoldsTheKeys, PopoverSourcePath, _pressScope);
+        return new PopoverCarry(presentation, _contentHoldsTheKeys, PopoverSourcePath, _pressScope, turn);
     }
 
     /// <summary>CB-38c (found by E9's fix): this coordinator handed its open
@@ -2032,13 +2085,15 @@ internal sealed class EditorInteractionCoordinator : BindableBase, IDisposable
     /// same run's resync would otherwise close it), and knows whether they were
     /// in its content; it presents again through the popover's own writer for
     /// its kind, with nothing said and Open source kept; it keeps the opening a
-    /// press's answer belongs to (E7); and it follows its embed once this
-    /// coordinator's links are read.</summary>
+    /// press's answer belongs to (E7); it keeps a press's turn of the card that
+    /// waits for the keys, checked again here and when it would act (C3-1);
+    /// and it follows its embed once this coordinator's links are read.</summary>
     internal void AdoptCarriedPopover(PopoverCarry carry)
     {
         ThrowIfDisposed();
         PopoverPresentation shown = carry.Presentation;
         _contentHoldsTheKeys = carry.ContentHoldsTheKeys;
+        bool follow = false;
         switch (shown.Kind)
         {
             case PopoverShows.Citation when shown.Citation is CitationPreview citation:
@@ -2048,7 +2103,7 @@ internal sealed class EditorInteractionCoordinator : BindableBase, IDisposable
             case PopoverShows.Loading when shown.Link is { } loading:
                 _ = PreviewEmbed(null, (loading, shown.SourceLine, shown.SpanStartByte, shown.SpanEndByte, shown.Place));
                 _popoverHoldsTheKeys = IsPopoverOpen;
-                _followPending = IsPopoverOpen;
+                follow = IsPopoverOpen;
                 break;
             case PopoverShows.Card or PopoverShows.Unavailable
                 when shown.Link is { } link
@@ -2094,21 +2149,41 @@ internal sealed class EditorInteractionCoordinator : BindableBase, IDisposable
                         _replaySourcePath = null;
                     }
 
-                    _followPending = IsPopoverOpen;
+                    follow = IsPopoverOpen;
                     break;
                 }
         }
 
-        if (IsPopoverOpen)
+        if (!IsPopoverOpen)
         {
-            _pressScope = carry.PressScope;
+            return;
+        }
+
+        _pressScope = carry.PressScope;
+        _followOpening = follow ? _pressScope : null;
+        // C3-1: the turn is kept while the popover presented again shows the
+        // outcome it was carried with and points where the press pointed; it
+        // acts when the keys leave the content, checked again then.
+        if (carry.Turn is { } turn
+            && _presentation is { Link: { } replayedLink, Outcome: { } replayedOutcome }
+            && ReferenceEquals(replayedOutcome, shown.Outcome)
+            && string.Equals(ComposeAnchoredTarget(replayedLink), turn.AnchoredTarget, StringComparison.Ordinal)
+            && PointsWhereThePressPointed(turn.Path, null))
+        {
+            _pendingTurn = new PendingTurn(replayedOutcome, _pressScope, turn);
+            if (!_contentHoldsTheKeys)
+            {
+                TakeThePendingTurn();
+            }
         }
     }
 
     /// <summary>CB-38c option B (the owner's answer to Call 1): the popover's
     /// host says whether the keys are in the popover's content. A refresh or a
     /// press that would collapse or rebuild what holds them waits until they
-    /// leave it. A closed popover has no content to hold them (E13).</summary>
+    /// leave it: a refresh's outcome first, then a press's turn, which a newer
+    /// outcome presented before it drops (C3-1). A closed popover has no
+    /// content to hold them (E13).</summary>
     internal void PopoverContentKeys(bool inside)
     {
         if (_disposed || !IsPopoverOpen || _contentHoldsTheKeys == inside)
@@ -2117,16 +2192,57 @@ internal sealed class EditorInteractionCoordinator : BindableBase, IDisposable
         }
 
         _contentHoldsTheKeys = inside;
-        if (inside || _whenTheKeysLeave is not { } waiting)
+        if (inside)
         {
             return;
         }
 
-        _whenTheKeysLeave = null;
-        if (IsPopoverOpen)
+        if (_whenTheKeysLeave is { } waiting)
         {
+            _whenTheKeysLeave = null;
             waiting();
         }
+
+        TakeThePendingTurn();
+    }
+
+    /// <summary>CB-38c (C3-1): a press's turn that waited for the keys, taken
+    /// now (<see cref="TurnTheCardOnItsPress"/>).</summary>
+    private void TakeThePendingTurn()
+    {
+        if (_pendingTurn is { } turn)
+        {
+            _pendingTurn = null;
+            TurnTheCardOnItsPress(turn);
+        }
+    }
+
+    /// <summary>CB-38c (C3-1, D4): the card's own Open source or Jump to source
+    /// found its target gone while the keys were in the content; the sentence
+    /// was said then, and the card turns to core's unavailable outcome now, with
+    /// nothing said and Open source kept. It turns only in the opening it was
+    /// pressed in, while the popover shows the outcome it showed then (a
+    /// refresh that kept the card keeps it), for the same anchored target, and
+    /// points where the press pointed (C2-1); otherwise nothing changes and
+    /// nothing is said. In a coordinator a reload put in place it is the
+    /// carried turn, checked the same way.</summary>
+    private void TurnTheCardOnItsPress(PendingTurn turn)
+    {
+        if (!StillTheOpening(turn.Opening)
+            || _presentation is not { Link: { } link, Outcome: { } outcome } shown
+            || !ReferenceEquals(outcome, turn.Outcome)
+            || !string.Equals(ComposeAnchoredTarget(link), turn.Checked.AnchoredTarget, StringComparison.Ordinal)
+            || !PointsWhereThePressPointed(turn.Checked.Path, null))
+        {
+            return;
+        }
+
+        _presentation = shown with
+        {
+            Kind = PopoverShows.Unavailable,
+            Outcome = new EmbedPreviewOutcome.Unavailable(turn.Checked.Reason),
+        };
+        PresentUnavailableEmbed(link.TargetRaw, shown.SourceLine, turn.Checked.Reason, speak: false, keepSourcePath: turn.Checked.Path);
     }
 
     /// <summary>Whether a refresh resolved to what the popover shows, wherever
@@ -2210,7 +2326,8 @@ internal sealed class EditorInteractionCoordinator : BindableBase, IDisposable
     /// sentence said and the card is unchanged. The card's own target that is
     /// gone has core's unavailable outcome said; the card turns to it with
     /// Open source kept, at once, or, while the keys are in the popover's
-    /// content (the card's own Jump to source, D4), once they leave it.</summary>
+    /// content (the card's own Jump to source, D4), once they leave it
+    /// (<see cref="TurnTheCardOnItsPress"/>).</summary>
     private void AnswerTheSourceCheck(string path, string? nestedTarget, bool gone, object? scope, string? pressed)
     {
         SourceChecksAnsweredForTests++;
@@ -2251,29 +2368,26 @@ internal sealed class EditorInteractionCoordinator : BindableBase, IDisposable
 
         // Core's reason for a target that is not there names the embed's
         // whole target, its anchor included, as a resolve does.
-        var reason = new EmbedUnresolvedReason.TargetNotFound(ComposeAnchoredTarget(link));
-        PopoverPresentation unavailable = shown with
+        string anchored = ComposeAnchoredTarget(link);
+        var reason = new EmbedUnresolvedReason.TargetNotFound(anchored);
+        if (_contentHoldsTheKeys)
+        {
+            // C3-1: the turn waits as data, so a reload's carry can hand it on.
+            // Only a card or an unavailable outcome has Open source to press.
+            PresentUnavailableEmbed(link.TargetRaw, shown.SourceLine, reason, onTheCard: false);
+            if (shown.Outcome is { } outcome)
+            {
+                _pendingTurn = new PendingTurn(outcome, _pressScope, new CarriedTurn(anchored, path, reason));
+            }
+
+            return;
+        }
+
+        _presentation = shown with
         {
             Kind = PopoverShows.Unavailable,
             Outcome = new EmbedPreviewOutcome.Unavailable(reason),
         };
-        if (_contentHoldsTheKeys)
-        {
-            PresentUnavailableEmbed(link.TargetRaw, shown.SourceLine, reason, onTheCard: false);
-            Action? before = _whenTheKeysLeave;
-            _whenTheKeysLeave = () =>
-            {
-                before?.Invoke();
-                if (ReferenceEquals(_presentation, shown))
-                {
-                    _presentation = unavailable;
-                    PresentUnavailableEmbed(link.TargetRaw, shown.SourceLine, reason, speak: false, keepSourcePath: path);
-                }
-            };
-            return;
-        }
-
-        _presentation = unavailable;
         PresentUnavailableEmbed(link.TargetRaw, shown.SourceLine, reason, speak: true, keepSourcePath: path);
     }
 
@@ -2428,9 +2542,12 @@ internal sealed class EditorInteractionCoordinator : BindableBase, IDisposable
         HostLog.WriteUiAutomationDiagnostic(
             HostDiagnosticEvent.EditorEmbedPreviewOpened);
         TakeRequest(link, startByte, endByte, refresh: false, place);
+        _requestAskedAgain = followed is not null;
         _presentation = new PopoverPresentation(
             PopoverShows.Loading, link, sourceLine, startByte, endByte, place, null, 0, null, false);
-        OpenPopover(requestFocus: followed is null);
+        // C3-2: a preview asked for again stays in the opening it is asked
+        // for in, so the follow queued with it still acts there.
+        OpenPopover(requestFocus: followed is null, newOpening: followed is null || !IsPopoverOpen);
         TrackWorker(Task.Run(() => ResolveEmbedPreview(
             generation,
             requestKey,
@@ -2636,7 +2753,10 @@ internal sealed class EditorInteractionCoordinator : BindableBase, IDisposable
         // names its new line; one that would rebuild the card under the keys
         // waits until they leave it.
         bool refresh = _requestIsRefresh;
-        bool silent = refresh || _replaying;
+        // C3-2: a preview asked for again after an outside change is said only
+        // while the keys are in the popover; the reader did not ask for it
+        // again, as for a refresh.
+        bool silent = refresh || _replaying || (_requestAskedAgain && !_popoverHoldsTheKeys);
         if (refresh)
         {
             RefreshesSettledForTests++;
@@ -3898,7 +4018,7 @@ internal sealed class EditorInteractionCoordinator : BindableBase, IDisposable
         {
             // CB-38c: a kept popover whose links could not be read keeps what
             // it shows.
-            _followPending = false;
+            _followOpening = null;
             bool announce = _artifactLoadRequestedByUser
                 || _pendingEmbedPreview is not null;
             _artifactLoadRequestedByUser = false;
@@ -5451,10 +5571,15 @@ internal sealed class EditorInteractionCoordinator : BindableBase, IDisposable
         }
     }
 
-    private void OpenPopover(bool requestFocus = true)
+    private void OpenPopover(bool requestFocus = true, bool newOpening = true)
     {
         _focusRequestGeneration++;
-        _pressScope = new object();
+        if (newOpening)
+        {
+            _pressScope = new object();
+            _pendingTurn = null;
+        }
+
         _popoverFocusPending = requestFocus;
         IsPopoverOpen = true;
         if (requestFocus)
