@@ -775,7 +775,7 @@ public sealed partial class CommandPaletteTests
         }
     });
 
-    private static IEnumerable<T> Descendants<T>(DependencyObject root)
+    internal static IEnumerable<T> Descendants<T>(DependencyObject root)
         where T : DependencyObject
     {
         var pending = new Stack<DependencyObject>([root]);
