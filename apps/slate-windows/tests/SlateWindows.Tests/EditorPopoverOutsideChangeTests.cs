@@ -2743,17 +2743,23 @@ public sealed class EditorPopoverOutsideChangeTests
 
         public void Write(string file, string text) => File.WriteAllText(PathOf(file), text);
 
-        /// <summary>pic.png, 24 by 24 of one colour.</summary>
+        /// <summary>pic.png, 24 by 24 of one colour. Its pixels are set, not
+        /// rendered: a desktop session that is disconnected renders nothing
+        /// (RenderTargetBitmap gives every pixel zero there), so a rendered
+        /// picture would be the same blank file in every colour.</summary>
         public void WritePicture(Color colour)
         {
-            var visual = new DrawingVisual();
-            using (DrawingContext context = visual.RenderOpen())
+            const int Side = 24;
+            byte[] pixels = new byte[Side * Side * 4];
+            for (int i = 0; i < pixels.Length; i += 4)
             {
-                context.DrawRectangle(new SolidColorBrush(colour), null, new Rect(0, 0, 24, 24));
+                pixels[i] = colour.B;
+                pixels[i + 1] = colour.G;
+                pixels[i + 2] = colour.R;
+                pixels[i + 3] = colour.A;
             }
 
-            var bitmap = new System.Windows.Media.Imaging.RenderTargetBitmap(24, 24, 96, 96, PixelFormats.Pbgra32);
-            bitmap.Render(visual);
+            var bitmap = System.Windows.Media.Imaging.BitmapSource.Create(Side, Side, 96, 96, PixelFormats.Bgra32, null, pixels, Side * 4);
             var encoder = new System.Windows.Media.Imaging.PngBitmapEncoder();
             encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(bitmap));
             using FileStream stream = File.Create(PathOf("pic.png"));
