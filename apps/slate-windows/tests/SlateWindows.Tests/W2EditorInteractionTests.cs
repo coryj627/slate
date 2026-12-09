@@ -803,8 +803,8 @@ public sealed class W2EditorInteractionTests
             interactions.PopoverKeysEntered();
             Assert.Equal(1, Volatile.Read(ref resolves));
 
-            File.WriteAllText(
-                fixture.SourcePath,
+            fixture.Rewrite(
+                "source.md",
                 File.ReadAllText(fixture.SourcePath)
                     .Replace("![[target#Destination]]", "Rewritten: ![[target#Destination]]", StringComparison.Ordinal)
                     .Replace("Tail.", "Tail, changed.", StringComparison.Ordinal));
@@ -826,7 +826,7 @@ public sealed class W2EditorInteractionTests
             Assert.Equal(1, Volatile.Read(ref resolves));
 
             follows = interactions.FollowsSettledForTests;
-            File.AppendAllText(Path.Combine(fixture.Root, "target.md"), "A line another program added.\n");
+            fixture.Rewrite("target.md", File.ReadAllText(Path.Combine(fixture.Root, "target.md")) + "A line another program added.\n");
             using (var cancel = new CancelToken())
             {
                 _ = session.Rescan(cancel);
@@ -892,7 +892,7 @@ public sealed class W2EditorInteractionTests
             interactions.PopoverKeysEntered();
             Assert.StartsWith("Loading", interactions.PopoverTitle, StringComparison.Ordinal);
 
-            File.AppendAllText(fixture.SourcePath, "\nA line another program added.\n");
+            fixture.Rewrite("source.md", File.ReadAllText(fixture.SourcePath) + "\nA line another program added.\n");
             using (var cancel = new CancelToken())
             {
                 _ = session.Rescan(cancel);
@@ -910,8 +910,8 @@ public sealed class W2EditorInteractionTests
             Assert.Single(announcements.OfType<A11yEvent.EmbedPreviewShown>());
 
             int follows = interactions.FollowsSettledForTests;
-            File.WriteAllText(
-                fixture.SourcePath,
+            fixture.Rewrite(
+                "source.md",
                 File.ReadAllText(fixture.SourcePath).Replace("![[target#Destination]]", "Now: ![[target#Destination]]", StringComparison.Ordinal));
             using (var cancel = new CancelToken())
             {
@@ -980,8 +980,8 @@ public sealed class W2EditorInteractionTests
             interactions.PopoverKeysEntered();
             Assert.StartsWith("Loading", interactions.PopoverTitle, StringComparison.Ordinal);
 
-            File.WriteAllText(
-                fixture.SourcePath,
+            fixture.Rewrite(
+                "source.md",
                 File.ReadAllText(fixture.SourcePath).Replace("Profit 2025", "Profit 2026", StringComparison.Ordinal));
             using (var cancel = new CancelToken())
             {
@@ -1063,8 +1063,8 @@ public sealed class W2EditorInteractionTests
             interactions.PopoverKeysEntered();
             Assert.StartsWith("Loading", interactions.PopoverTitle, StringComparison.Ordinal);
 
-            File.WriteAllText(
-                fixture.SourcePath,
+            fixture.Rewrite(
+                "source.md",
                 File.ReadAllText(fixture.SourcePath).Replace(embed, image, StringComparison.Ordinal));
             using (var cancel = new CancelToken())
             {
@@ -1078,8 +1078,8 @@ public sealed class W2EditorInteractionTests
             Assert.StartsWith("Loading", interactions.PopoverTitle, StringComparison.Ordinal);
 
             int follows = interactions.FollowsSettledForTests;
-            File.WriteAllText(
-                fixture.SourcePath,
+            fixture.Rewrite(
+                "source.md",
                 File.ReadAllText(fixture.SourcePath).Replace($"{alt} 2025", $"{alt} 2026", StringComparison.Ordinal));
             using (var cancel = new CancelToken())
             {
@@ -2438,6 +2438,21 @@ public sealed class W2EditorInteractionTests
                 Path.Combine(root, "unrelated.md"),
                 "- [ ] unrelated task\n");
             return new InteractionFixture(root);
+        }
+
+        /// <summary>Another program rewrites <paramref name="file"/>, and a
+        /// rescan must see it. The mtime moves past the one the last scan saw,
+        /// so a rewrite of the same size is never hidden by the rescan's
+        /// mtime-and-size short-circuit, which missed a quick same-size
+        /// rewrite on a CI runner. RescanTests' writer does the same
+        /// (AR-7).</summary>
+        public void Rewrite(string file, string text)
+        {
+            string path = Path.Combine(Root, file);
+            Assert.True(File.Exists(path), $"premise: {file} is not there to rewrite");
+            DateTime before = File.GetLastWriteTimeUtc(path);
+            File.WriteAllText(path, text);
+            File.SetLastWriteTimeUtc(path, before.AddSeconds(5));
         }
 
         /// <summary>W7-7: a configured citation style, so core renders the

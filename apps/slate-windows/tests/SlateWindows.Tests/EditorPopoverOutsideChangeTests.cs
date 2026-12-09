@@ -2741,7 +2741,26 @@ public sealed class EditorPopoverOutsideChangeTests
 
         public string PathOf(string file) => Path.Combine(Welcome.VaultRoot, file);
 
-        public void Write(string file, string text) => File.WriteAllText(PathOf(file), text);
+        public void Write(string file, string text) => Rewrite(file, path => File.WriteAllText(path, text));
+
+        /// <summary>Every file the bench writes goes through here. A file that
+        /// is there already has its mtime moved past the one the last scan saw,
+        /// so a rewrite of the same size is never hidden by the rescan's
+        /// mtime-and-size short-circuit, which missed a quick same-size rewrite
+        /// on a CI runner. RescanTests' writer does the same (AR-7). The move
+        /// starts no run of its own: core's vault watcher is off in this
+        /// process (VaultWatcherSwitch), and a sync-marker watch on the vault's
+        /// root takes the write and the time into one debounce.</summary>
+        private void Rewrite(string file, Action<string> write)
+        {
+            string path = PathOf(file);
+            DateTime? before = File.Exists(path) ? File.GetLastWriteTimeUtc(path) : null;
+            write(path);
+            if (before is DateTime previous)
+            {
+                File.SetLastWriteTimeUtc(path, previous.AddSeconds(5));
+            }
+        }
 
         /// <summary>pic.png, 24 by 24 of one colour. Its pixels are set, not
         /// rendered: a desktop session that is disconnected renders nothing
@@ -2762,8 +2781,11 @@ public sealed class EditorPopoverOutsideChangeTests
             var bitmap = System.Windows.Media.Imaging.BitmapSource.Create(Side, Side, 96, 96, PixelFormats.Bgra32, null, pixels, Side * 4);
             var encoder = new System.Windows.Media.Imaging.PngBitmapEncoder();
             encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(bitmap));
-            using FileStream stream = File.Create(PathOf("pic.png"));
-            encoder.Save(stream);
+            Rewrite("pic.png", path =>
+            {
+                using FileStream stream = File.Create(path);
+                encoder.Save(stream);
+            });
         }
 
         public FrameworkElement Card() =>
