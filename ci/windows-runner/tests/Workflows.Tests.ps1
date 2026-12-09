@@ -1190,9 +1190,12 @@ Describe 'windows-ci-pilot.yml home candidate' {
         $limit.Groups['predicate'].Value | Should -BeExactly "inputs.runner == 'home'"
         # The job's own runs-on line, whole: only the home predicate picks the home label, so the limit and the runner cannot disagree.
         $block | Should -MatchExactly (Get-JobLine "runs-on: `${{ $($limit.Groups['predicate'].Value) && 'slate-win-app' || inputs.runner == 'namespace-4x8' && 'nscloud-windows-2022-amd64-4x8' || inputs.runner == 'namespace-8x16' && 'nscloud-windows-2022-amd64-8x16' || 'windows-latest' }}")
-        ([regex]::Matches($block, '(?m)^[ \t]*(?:-[ \t]+)?timeout-minutes[ \t]*:')).Count | Should -Be 1 -Because 'no step of the build job has a limit of its own that stops the app tests first'
-        $squeezed = $limit.Value -replace '\s', ''
-        @([regex]::Matches($pilot, '(?m)^[ \t]*(?:-[ \t]+)?timeout-minutes[ \t]*:.*$') | Where-Object { ($_.Value -replace '^[ \t]*-', '' -replace '\s', '') -eq $squeezed }).Count | Should -Be 1 -Because 'no other job carries the build job''s limit, however it is spaced'
+        # Every timeout-minutes key, quoted or not, a step's included, and its value bare: no trailing comment, quotes or spaces.
+        $key = '(?m)^[ \t]*(?:-[ \t]+)?(?:timeout-minutes|"timeout-minutes"|''timeout-minutes'')[ \t]*:[ \t]*(?<value>.*?)(?:[ \t]+#.*)?\r?$'
+        $bare = { param($m) $v = $m.Groups['value'].Value.Trim(); if ($v -match '^"(.*)"$') { $v = $Matches[1] } elseif ($v -match '^''(.*)''$') { $v = $Matches[1].Replace("''", "'") }; $v -replace '\s', '' }
+        ([regex]::Matches($block, $key)).Count | Should -Be 1 -Because 'no step of the build job has a limit of its own that stops the app tests first'
+        $mine = & $bare ([regex]::Match($block, $key))
+        @([regex]::Matches($pilot, $key) | Where-Object { (& $bare $_) -eq $mine }).Count | Should -Be 1 -Because 'no other job carries the build job''s limit, however it is spaced, quoted or commented'
         $cap = (Get-Content -Raw (Join-Path $PSScriptRoot '..' 'config.json') | ConvertFrom-Json).Lanes.app.MaxMinutes
         [int]$limit.Groups['home'].Value | Should -BeLessOrEqual ([int]$cap) -Because 'no routed job''s timeout-minutes exceeds its lane''s cap (docs/runbooks/self-hosted-windows-runner.md)'
         [int]$limit.Groups['home'].Value | Should -Be 100 -Because 'home keeps its limit; the host''s clock is #2134'
