@@ -596,6 +596,79 @@ public sealed class FilesPinRowsTests
         Assert.Equal(pinned, EveryRow(host.Sidebar.RootNodes));
     });
 
+    /// <summary>P13 (Codex round 3): a change of the pins whose refresh failed
+    /// (Unpin All in Folder; a pin asked of a refresh because a publication
+    /// was still to come) leaves <c>a-folder</c> in the order it showed, with
+    /// nothing still to come. A pin of <c>m.md</c> at the root then asks the
+    /// refresh again, which lists <c>a-folder</c> with the pins as they now
+    /// are, so the next refresh moves no row. A step in memory reordered the
+    /// root alone and left <c>a-folder</c> stale until that refresh.</summary>
+    [Theory]
+    [InlineData("Unpin All in Folder")]
+    [InlineData("a pin asked of a refresh")]
+    public void APinAfterAPinChangeWhoseRefreshFailedAsksTheRefreshAgain(string change) => RunSta(() =>
+    {
+        using Host host = OpenVault();
+        SelectAndLand(host, Note(host, "a-folder/w.md"));
+        string[] aFolder;
+        if (change == "Unpin All in Folder")
+        {
+            host.Sidebar.PinCommand.Execute(null);
+            Settle(host);
+            Assert.Equal(["a-folder/w.md", "a-folder/child.md", "a-folder/other.md", "a-folder/sub"], Paths(Note(host, "a-folder").Children));
+            host.FailNextTreeWork();
+            host.Sidebar.UnpinAllCommand.Execute(null);
+            Settle(host);
+            Assert.Empty(host.Sidebar.PinnedForTests);
+            aFolder = ["a-folder/child.md", "a-folder/other.md", "a-folder/sub", "a-folder/w.md"];
+        }
+        else
+        {
+            int before = host.TreeWorkStarted;
+            host.HoldTreeWork();
+            host.Sidebar.Refresh();
+            Assert.True(
+                PumpedDispatcher.PumpUntil(() => host.TreeWorkStarted == before + 1),
+                "premise: the held refresh's tree work never started");
+            Assert.True(host.Sidebar.IsTreePublicationPending, "premise: no publication is still to come");
+            host.FailNextTreeWork();
+            host.Sidebar.PinCommand.Execute(null);
+            Assert.True(
+                PumpedDispatcher.PumpUntil(() => host.TreeWorkStarted == before + 2),
+                "premise: the pin asked no refresh while a publication was still to come");
+            host.ReleaseTreeWork();
+            Settle(host);
+            Assert.Contains("a-folder/w.md", host.Sidebar.PinnedForTests);
+            aFolder = ["a-folder/w.md", "a-folder/child.md", "a-folder/other.md", "a-folder/sub"];
+        }
+
+        Assert.False(host.Sidebar.IsTreePublicationPending, "premise: a publication is still to come");
+        string[] stale = change == "Unpin All in Folder"
+            ? ["a-folder/w.md", "a-folder/child.md", "a-folder/other.md", "a-folder/sub"]
+            : ["a-folder/child.md", "a-folder/other.md", "a-folder/sub", "a-folder/w.md"];
+        Assert.Equal(stale, Paths(Note(host, "a-folder").Children));
+        SelectAndLand(host, Note(host, "m.md"));
+        int started = host.TreeWorkStarted;
+        host.Announced.Clear();
+
+        host.Sidebar.PinCommand.Execute(null);
+        Settle(host);
+
+        Assert.True(
+            host.TreeWorkStarted > started,
+            "the pin asked no refresh, though the tree shows pins the settings no longer hold");
+        Assert.Equal("m.md", host.Sidebar.RootNodes[0].Path);
+        Assert.Equal(aFolder, Paths(Note(host, "a-folder").Children));
+        Assert.Equal("m.md", host.Sidebar.SelectedNode?.Path);
+        Assert.Contains(host.Announced, said => SlateUniffiMethods.A11yRender(said).Text == "Pinned m.md.");
+        FileTreeNodeViewModel[] pinned = [.. EveryRow(host.Sidebar.RootNodes)];
+
+        host.Sidebar.Refresh();
+        Settle(host);
+
+        Assert.Equal(pinned, EveryRow(host.Sidebar.RootNodes));
+    });
+
     // ---- helpers --------------------------------------------------------
 
     private static void RunSta(Action body) =>
