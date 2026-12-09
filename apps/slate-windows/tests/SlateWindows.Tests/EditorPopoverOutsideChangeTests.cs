@@ -1788,7 +1788,7 @@ public sealed class EditorPopoverOutsideChangeTests
         Assert.True(bench.WaitForTheCheck(press), $"premise: the press was not answered ({witness})");
         Assert.Equal(new[] { TheGoneTarget }, witness.Posts);
         Assert.Equal(TheCard, bench.Interactions.PopoverAutomationName);
-        Assert.True(bench.Interactions.RefreshWaitsForTheKeysForTests, $"premise: the press's turn does not wait for the keys ({witness})");
+        Assert.True(bench.Interactions.PressTurnWaitsForTheKeysForTests, $"premise: the press's turn does not wait for the keys ({witness})");
         return jump;
     }
 
@@ -1841,13 +1841,14 @@ public sealed class EditorPopoverOutsideChangeTests
 
     /// <summary>C3-1: the same carried turn, but the rewrite points the embed
     /// at another note, which the follow after the reload proves and resolves;
-    /// its card waits for the keys. Once they leave, that card is shown, and
-    /// the turn, checked again, finds the popover pointing elsewhere: it is
-    /// dropped, and nothing more is said.</summary>
+    /// its card waits for the keys, and, an outcome that shows a target, asked
+    /// for after the press, it drops the turn (red team 2's M1). Once the keys
+    /// leave, that card is shown, and nothing more is said.</summary>
     [Fact]
     public void ACarriedPressTurnOnAPopoverThatNowPointsElsewhereIsDropped() => Run(bench =>
     {
         Button jump = TheKeysOnTheCardsJumpToSource(bench);
+        EditorInteractionCoordinator before = bench.Interactions;
         using var witness = new Witness(bench);
         _ = APressOnAGoneTargetWaitsForTheKeys(bench, witness);
 
@@ -1855,6 +1856,7 @@ public sealed class EditorPopoverOutsideChangeTests
         bench.Write("source.md", SourceText.Replace("![[target#Destination]]", "![[inner]]", StringComparison.Ordinal));
         bench.Rescan(RescanReason.Watcher);
         Assert.True(bench.WaitForTheRefresh(mark), $"premise: no refresh ran ({witness})");
+        Assert.NotSame(before, bench.Interactions);
         Assert.Equal(TheCard, bench.Interactions.PopoverAutomationName);
         Assert.True(ReferenceEquals(jump, Keyboard.FocusedElement), $"premise: the reload moved the keys to {bench.Where} ({witness})");
 
@@ -1993,6 +1995,285 @@ public sealed class EditorPopoverOutsideChangeTests
 
         bench.Settle();
     }
+
+    // ---- The second delta red team: M1, R0, M2, L1 and L2 -------------------------
+
+    /// <summary>The shown embed's line rewritten together with another change
+    /// in the same write: a write the follow proves nothing in (C1-1).</summary>
+    private static string AnUnprovedWrite(string text) =>
+        text.Replace("![[target#Destination]]", "Rewritten: ![[target#Destination]]", StringComparison.Ordinal)
+            + "\nA line another program added.\n";
+
+    /// <summary>Two lines added above the embed, which moves it from line 5
+    /// to line 8.</summary>
+    private static string TwoLinesAddedAbove(string text) =>
+        text.Replace("Plain prose here.\n", "Plain prose here.\n\nTwo lines another program added.\n\n", StringComparison.Ordinal);
+
+    /// <summary>M1: the press's turn waits for the keys, the target gone when
+    /// its check ran; the target comes back with the same bytes, and the run's
+    /// refresh finds the card unchanged, on its line, or moved by two lines
+    /// another program added above it (a reload, which carries the turn). That
+    /// outcome shows the target and was asked for after the press, so the
+    /// newer state wins: once the keys leave for Close the card is kept, and
+    /// nothing more is said.</summary>
+    [Theory]
+    [InlineData("same-line")]
+    [InlineData("moved")]
+    public void APressTurnOnATargetBackUnchangedIsDropped(string where) => Run(bench =>
+    {
+        _ = TheKeysOnTheCardsJumpToSource(bench);
+        using var witness = new Witness(bench);
+        _ = APressOnAGoneTargetWaitsForTheKeys(bench, witness);
+
+        var mark = bench.Mark();
+        bench.Write("target.md", TargetText);
+        if (where == "moved")
+        {
+            bench.Write("source.md", TwoLinesAddedAbove(SourceText));
+        }
+
+        bench.Rescan(RescanReason.Watcher);
+        Assert.True(bench.WaitForTheRefresh(mark), $"premise: no refresh ran ({witness})");
+        Assert.Equal(TheCard, bench.Interactions.PopoverAutomationName);
+        Assert.EndsWith(where == "moved" ? "source line 8" : "source line 5", bench.Interactions.PopoverTitle, StringComparison.Ordinal);
+
+        Assert.True(bench.Close!.Focus(), "premise: Close refused the keys");
+        Assert.True(bench.Quiesce(), $"premise: the window never went quiet ({witness})");
+        Assert.Equal(TheCard, bench.Interactions.PopoverAutomationName);
+        Assert.True(ReferenceEquals(bench.Close, Keyboard.FocusedElement), $"the keys moved to {bench.Where} ({witness})");
+        Assert.Equal(new[] { TheGoneTarget }, witness.Posts);
+    });
+
+    /// <summary>L1: the press's turn waits; the target comes back changed, and
+    /// the run's refresh, which shows it, waits for the keys and drops the turn
+    /// (M1's rule); then another program's write that the follow proves
+    /// nothing in reloads the note. No turn is carried, so once the keys leave
+    /// for Close the card is kept, and nothing more is said.</summary>
+    [Fact]
+    public void APressTurnWhoseTargetCameBackIsNotCarriedAcrossAReload() => Run(bench =>
+    {
+        Button jump = TheKeysOnTheCardsJumpToSource(bench);
+        EditorInteractionCoordinator before = bench.Interactions;
+        using var witness = new Witness(bench);
+        _ = APressOnAGoneTargetWaitsForTheKeys(bench, witness);
+
+        var back = bench.Mark();
+        bench.Write("target.md", ChangedTarget(TargetText));
+        bench.Rescan(RescanReason.Watcher);
+        Assert.True(bench.WaitForTheRefresh(back), $"premise: no refresh ran ({witness})");
+        Assert.True(bench.Interactions.RefreshWaitsForTheKeysForTests, $"premise: the refresh does not wait for the keys ({witness})");
+
+        var reload = bench.Mark();
+        bench.Write("source.md", AnUnprovedWrite(SourceText));
+        bench.Rescan(RescanReason.Watcher);
+        Assert.True(bench.WaitForTheFollow(reload), $"premise: no follow ran ({witness})");
+        Assert.NotSame(before, bench.Interactions);
+        Assert.Equal(TheCard, bench.Interactions.PopoverAutomationName);
+        Assert.True(ReferenceEquals(jump, Keyboard.FocusedElement), $"premise: the reload moved the keys to {bench.Where} ({witness})");
+
+        Assert.True(bench.Close!.Focus(), "premise: Close refused the keys");
+        Assert.True(bench.Quiesce(), $"premise: the window never went quiet ({witness})");
+        Assert.Equal(TheCard, bench.Interactions.PopoverAutomationName);
+        Assert.True(ReferenceEquals(bench.Close, Keyboard.FocusedElement), $"the keys moved to {bench.Where} ({witness})");
+        Assert.Equal(new[] { TheGoneTarget }, witness.Posts);
+    });
+
+    /// <summary>M1's other half: the press's turn waits; the run finds the
+    /// target still gone, and its unavailable outcome, which agrees with the
+    /// press, waits for the keys and keeps the turn; then a write the follow
+    /// proves nothing in reloads the note. The turn is carried, so once the
+    /// keys leave for Close the card turns to the not-found card, and nothing
+    /// more is said.</summary>
+    [Fact]
+    public void APressTurnWhoseTargetIsStillGoneIsCarriedAcrossAReload() => Run(bench =>
+    {
+        Button jump = TheKeysOnTheCardsJumpToSource(bench);
+        EditorInteractionCoordinator before = bench.Interactions;
+        using var witness = new Witness(bench);
+        _ = APressOnAGoneTargetWaitsForTheKeys(bench, witness);
+
+        var gone = bench.Mark();
+        bench.Rescan(RescanReason.Watcher);
+        Assert.True(bench.WaitForTheRefresh(gone), $"premise: no refresh ran ({witness})");
+        Assert.True(bench.Interactions.RefreshWaitsForTheKeysForTests, $"premise: the refresh does not wait for the keys ({witness})");
+
+        var reload = bench.Mark();
+        bench.Write("source.md", AnUnprovedWrite(SourceText));
+        bench.Rescan(RescanReason.Watcher);
+        Assert.True(bench.WaitForTheFollow(reload), $"premise: no follow ran ({witness})");
+        Assert.NotSame(before, bench.Interactions);
+        Assert.Equal(TheCard, bench.Interactions.PopoverAutomationName);
+        Assert.True(ReferenceEquals(jump, Keyboard.FocusedElement), $"premise: the reload moved the keys to {bench.Where} ({witness})");
+
+        Assert.True(bench.Close!.Focus(), "premise: Close refused the keys");
+        Assert.True(
+            bench.WaitFor(() => TheChangeIsShown(bench, "deleted"), 10000),
+            $"the card did not turn to the not-found card once the keys left: '{bench.Interactions.PopoverAutomationName}' ({witness})");
+        Assert.True(bench.Quiesce(), $"premise: the window never went quiet ({witness})");
+        Assert.True(ReferenceEquals(bench.Close, Keyboard.FocusedElement), $"the keys moved to {bench.Where} ({witness})");
+        Assert.Equal(new[] { TheGoneTarget }, witness.Posts);
+    });
+
+    /// <summary>R0, pinned as it is: a refresh asked before the press, showing
+    /// the target another program changed, waits for the keys; then another
+    /// program deletes the target and the press finds it gone, and the sentence
+    /// is said once. Once the keys leave for Close, the older outcome is
+    /// presented and the turn yields to it (the card no longer shows what the
+    /// press was answered on). The Watcher run the deletion starts then turns
+    /// the card to the not-found card, with nothing more said.</summary>
+    [Fact]
+    public void APressTurnYieldsToARefreshAskedBeforeItAndTheNextRunCatchesUp() => Run(bench =>
+    {
+        _ = TheKeysOnTheCardsJumpToSource(bench);
+        using var witness = new Witness(bench);
+
+        var changed = bench.Mark();
+        bench.Write("target.md", ChangedTarget(TargetText));
+        bench.Rescan(RescanReason.Watcher);
+        Assert.True(bench.WaitForTheRefresh(changed), $"premise: no refresh ran ({witness})");
+        Assert.True(bench.Interactions.RefreshWaitsForTheKeysForTests, $"premise: the refresh does not wait for the keys ({witness})");
+        Assert.False(TheChangeIsShown(bench, "changed"), $"premise: the refresh did not wait ({witness})");
+
+        _ = APressOnAGoneTargetWaitsForTheKeys(bench, witness);
+
+        Assert.True(bench.Close!.Focus(), "premise: Close refused the keys");
+        Assert.True(bench.Quiesce(), $"premise: the window never went quiet ({witness})");
+        Assert.True(TheChangeIsShown(bench, "changed"), $"the older outcome was not presented: '{bench.Interactions.PopoverAutomationName}' ({witness})");
+        Assert.False(bench.Interactions.PressTurnWaitsForTheKeysForTests, $"the turn still waits ({witness})");
+        Assert.Equal(new[] { TheGoneTarget }, witness.Posts);
+
+        var run = bench.Mark();
+        bench.Rescan(RescanReason.Watcher);
+        Assert.True(bench.WaitForTheRefresh(run), $"premise: no refresh ran ({witness})");
+        Assert.True(
+            bench.WaitFor(() => TheChangeIsShown(bench, "deleted"), 10000),
+            $"the deletion's run did not turn the card to the not-found card: '{bench.Interactions.PopoverAutomationName}' ({witness})");
+        Assert.True(bench.Quiesce(), $"premise: the window never went quiet ({witness})");
+        Assert.True(ReferenceEquals(bench.Close, Keyboard.FocusedElement), $"the keys moved to {bench.Where} ({witness})");
+        Assert.Equal(new[] { TheGoneTarget }, witness.Posts);
+    });
+
+    /// <summary>M2: the keys on Close of a card, or of the not-found card of a
+    /// target another program deleted; a write that the follow proves nothing
+    /// in reloads the note and asks for nothing. Later only the target changes,
+    /// or is written again: the note's text is still the one that write left,
+    /// so the run resolves the shown link again in place, and the popover shows
+    /// the target as it is now, with nothing said.</summary>
+    [Theory]
+    [InlineData("card")]
+    [InlineData("unavailable")]
+    public void ACardKeptOverAnUnprovedWriteFollowsItsTargetsChange(string shows) => Run(bench =>
+    {
+        bench.OpenThePopover("close");
+        object held = bench.PlaceTheKeys("close");
+        if (shows == "unavailable")
+        {
+            var gone = bench.Mark();
+            File.Delete(bench.PathOf("target.md"));
+            bench.Rescan(RescanReason.Watcher);
+            Assert.True(bench.WaitForTheRefresh(gone), "premise: no refresh ran");
+            Assert.True(bench.WaitFor(() => bench.Interactions.PopoverAutomationName == TheGoneTarget, 10000), "premise: the card did not turn unavailable");
+        }
+
+        string shown = bench.Interactions.PopoverAutomationName;
+        using var witness = new Witness(bench);
+        int resolves = bench.EmbedResolves;
+        var mark = bench.Mark();
+
+        bench.Write("source.md", AnUnprovedWrite(SourceText));
+        bench.Rescan(RescanReason.Watcher);
+        Assert.True(bench.WaitForTheFollow(mark), $"premise: no follow ran ({witness})");
+        Assert.True(bench.Quiesce(), $"premise: the window never went quiet ({witness})");
+        Assert.Equal(shown, bench.Interactions.PopoverAutomationName);
+        Assert.Equal(resolves, bench.EmbedResolves);
+
+        bench.Write("target.md", shows == "card" ? ChangedTarget(TargetText) : TargetText);
+        bench.Rescan(RescanReason.Watcher);
+        Assert.True(
+            bench.WaitFor(
+                () => shows == "card" ? TheChangeIsShown(bench, "changed") : bench.Tab.EditorInteractions?.PopoverAutomationName == TheCard,
+                10000),
+            $"the popover did not follow its target: '{bench.Tab.EditorInteractions?.PopoverAutomationName}' ({witness})");
+        Assert.True(bench.Quiesce(), $"premise: the window never went quiet ({witness})");
+        AssertKept(bench, witness, held);
+        Assert.Empty(witness.Posts);
+    });
+
+    /// <summary>L2: a preview still loading; the note's bytes, two lines added
+    /// above the embed, are indexed and adopted in place, as an admitted
+    /// operation's write is (core's scan, then the tab's adoption, no reload).
+    /// The preview is asked for again with the embed it shows, in the same
+    /// opening, so the follow, once the note's links are read, proves the
+    /// embed on its new line and asks for it there: the header names the new
+    /// line, the sentence is said once, and the keys stay on Close.</summary>
+    [Fact]
+    public void ALoadingPreviewWhoseEmbedMovedWithoutAReloadNamesItsNewLine() => Run(bench =>
+    {
+        bench.Parking = true;
+        bench.OpenThePopover("loading-close");
+        object held = bench.PlaceTheKeys("loading-close");
+        EditorInteractionCoordinator before = bench.Interactions;
+        using var witness = new Witness(bench);
+        var mark = bench.Mark();
+
+        bench.Write("source.md", TwoLinesAddedAbove(SourceText));
+        using (var cancel = new CancelToken())
+        {
+            _ = bench.Session.Rescan(cancel);
+        }
+
+        Assert.True(bench.Tab.RebaselineToRead(bench.Session.ReadTextIdentified("source.md")), "premise: the tab did not adopt the bytes");
+        Assert.True(bench.WaitForTheFollow(mark, andTheWorkers: false), $"premise: no follow ran ({witness})");
+        Assert.Same(before, bench.Interactions);
+
+        bench.ReleaseTheResolves();
+        Assert.True(
+            bench.WaitFor(() => bench.Interactions.PopoverAutomationName == TheCard, 20000),
+            $"the preview never resolved: '{bench.Interactions.PopoverTitle}' ({witness})");
+        Assert.True(bench.Quiesce(), $"premise: the window never went quiet ({witness})");
+        Assert.EndsWith("source line 8", bench.Interactions.PopoverTitle, StringComparison.Ordinal);
+        Assert.Equal(1, witness.Posts.Count(post => post == TheCard));
+        Assert.True(ReferenceEquals(held, Keyboard.FocusedElement), $"the keys moved to {bench.Where} ({witness})");
+    });
+
+    private const string SecondAboveSource =
+        "# Source\n\n![[second#Destination]]\n\n![[target#Destination]]\n\nA citation [@doe] here.\n\n- [ ] a task\n";
+
+    /// <summary>L2, a dirty tab: a preview still loading of the note's second
+    /// embed; a same-path peer's edit, mirrored, removes the first, an embed of
+    /// another note spelled at the same length, so the shown one now sits at
+    /// the first one's old place. The tab's links describe the saved note,
+    /// where that place holds the first embed, so the follow does not follow
+    /// them: the preview is asked for again with the embed it shows, and it
+    /// resolves that embed.</summary>
+    [Fact]
+    public void ALoadingPreviewOnADirtyTabResolvesTheEmbedItShows() => Run(
+        bench =>
+        {
+            bench.Write("second.md", SameLengthTwin);
+            bench.Rescan(RescanReason.Watcher);
+            Assert.True(bench.Quiesce(), "premise: the window never went quiet after the set-up");
+            bench.Parking = true;
+            bench.OpenThePopover("loading-close");
+            object held = bench.PlaceTheKeys("loading-close");
+            using var witness = new Witness(bench);
+            var mark = bench.Mark();
+
+            bench.Peer!.Text = bench.Peer.Text.Replace("![[second#Destination]]\n\n", string.Empty, StringComparison.Ordinal);
+            Assert.True(bench.Tab.IsDirty, "premise: the peer's edit was not mirrored");
+            Assert.True(bench.WaitForTheFollow(mark, andTheWorkers: false), $"premise: no follow ran ({witness})");
+
+            bench.ReleaseTheResolves();
+            Assert.True(
+                bench.WaitFor(() => !bench.Interactions.PopoverTitle.StartsWith("Loading", StringComparison.Ordinal), 20000),
+                $"the preview never resolved: '{bench.Interactions.PopoverTitle}' ({witness})");
+            Assert.True(bench.Quiesce(), $"premise: the window never went quiet ({witness})");
+            Assert.Equal(TheCard, bench.Interactions.PopoverAutomationName);
+            Assert.Equal(new[] { TheCard }, witness.Posts);
+            Assert.True(ReferenceEquals(held, Keyboard.FocusedElement), $"the keys moved to {bench.Where} ({witness})");
+        },
+        peer: true,
+        sourceText: SecondAboveSource);
 
     /// <summary>E12 (D18): the reader opened the nested card of what the shown
     /// section embeds; another program adds another embed before it. The card

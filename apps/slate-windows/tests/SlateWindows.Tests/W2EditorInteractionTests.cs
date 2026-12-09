@@ -761,6 +761,177 @@ public sealed class W2EditorInteractionTests
         Assert.True(interactions.IsPopoverOpen);
     });
 
+    /// <summary>Plan 47 CB-38c (the second delta red team's M2): a card with the
+    /// keys in the popover; another writer rewrites the embed's line together
+    /// with another line, indexed and adopted in place, so the follow proves
+    /// nothing and asks for nothing. A second follow in the same run (the
+    /// session's generation unchanged) finds the note's text the one the first
+    /// left and asks for nothing either: the write that proved nothing asks for
+    /// nothing itself. A later run, the target changed, resolves the shown link
+    /// again in place.</summary>
+    [Fact]
+    public void AnUnprovedWriteAsksForNothingAtASecondFollowInItsRun() => RunOnSta(() =>
+    {
+        using InteractionFixture fixture = InteractionFixture.Create("# Source\n\n![[target#Destination]]\n\nTail.\n");
+        using VaultSession session = ScannedSession(fixture);
+        var announcements = new List<A11yEvent>();
+        int resolves = 0;
+        var tab = new WorkspaceTabViewModel(
+            session,
+            new WorkspaceTabState(
+                Guid.NewGuid(),
+                new WorkspaceItemState(WorkspaceItemKind.Markdown, "source.md")),
+            announce: announcements.Add,
+            startInteractionBackgroundWork: false,
+            interactionBackgroundFaultForTests: worker =>
+            {
+                if (worker is EditorInteractionWorkerKind.EmbedPreview)
+                {
+                    _ = Interlocked.Increment(ref resolves);
+                }
+
+                return null;
+            });
+        try
+        {
+            EditorInteractionCoordinator interactions = tab.EditorInteractions!;
+            interactions.RefreshMathRangesForTests();
+            interactions.RefreshArtifactCacheForTests();
+            Assert.True(interactions.PreviewEmbedAt(Inside(tab.Text, "![[target#Destination]]")));
+            WaitForUi(() => !interactions.PopoverTitle.StartsWith("Loading", StringComparison.Ordinal));
+            SettleWorkers(interactions);
+            interactions.PopoverKeysEntered();
+            Assert.Equal(1, Volatile.Read(ref resolves));
+
+            File.WriteAllText(
+                fixture.SourcePath,
+                File.ReadAllText(fixture.SourcePath)
+                    .Replace("![[target#Destination]]", "Rewritten: ![[target#Destination]]", StringComparison.Ordinal)
+                    .Replace("Tail.", "Tail, changed.", StringComparison.Ordinal));
+            using (var cancel = new CancelToken())
+            {
+                _ = session.Rescan(cancel);
+            }
+
+            Assert.True(tab.RebaselineToRead(session.ReadTextIdentified("source.md")), "premise: the tab did not adopt the bytes");
+            WaitForUi(() => interactions.FollowsSettledForTests > 0);
+            SettleWorkers(interactions);
+            Assert.True(interactions.IsPopoverOpen, "the unproved write closed the popover");
+            Assert.Equal(1, Volatile.Read(ref resolves));
+
+            int follows = interactions.FollowsSettledForTests;
+            interactions.InvalidateExternalState();
+            WaitForUi(() => interactions.FollowsSettledForTests > follows);
+            SettleWorkers(interactions);
+            Assert.Equal(1, Volatile.Read(ref resolves));
+
+            follows = interactions.FollowsSettledForTests;
+            File.AppendAllText(Path.Combine(fixture.Root, "target.md"), "A line another program added.\n");
+            using (var cancel = new CancelToken())
+            {
+                _ = session.Rescan(cancel);
+            }
+
+            interactions.InvalidateExternalState();
+            WaitForUi(() => interactions.FollowsSettledForTests > follows);
+            SettleWorkers(interactions);
+            Assert.True(interactions.IsPopoverOpen, "the later run closed the popover");
+            Assert.Equal(2, Volatile.Read(ref resolves));
+            Assert.Single(announcements.OfType<A11yEvent.EmbedPreviewShown>());
+        }
+        finally
+        {
+            tab.Dispose();
+        }
+    });
+
+    /// <summary>Plan 47 CB-38c (the second delta red team's L6): a preview still
+    /// loading with the keys in the popover; another writer's bytes, a line
+    /// added at the note's end, are indexed and adopted in place. The preview is
+    /// asked for again with the embed it shows, and the follow, once the note's
+    /// links are read, proves that very embed at the same place: the request in
+    /// flight stands. Two resolves in all, Ctrl+E's and the ask-again's, and
+    /// the preview is said once. Its outcome keeps the place the follow proved,
+    /// so a later rewrite of the embed's line alone, which the place before the
+    /// added line would not prove, is followed: a third resolve, and nothing
+    /// more is said.</summary>
+    [Fact]
+    public void AFollowThatProvesTheEmbedAskedForAgainAsksForNothingMore() => RunOnSta(() =>
+    {
+        using InteractionFixture fixture = InteractionFixture.Create("# Source\n\n![[target#Destination]]\n\nTail.\n");
+        using VaultSession session = ScannedSession(fixture);
+        var announcements = new List<A11yEvent>();
+        int resolves = 0;
+        using var parked = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var tab = new WorkspaceTabViewModel(
+            session,
+            new WorkspaceTabState(
+                Guid.NewGuid(),
+                new WorkspaceItemState(WorkspaceItemKind.Markdown, "source.md")),
+            announce: announcements.Add,
+            startInteractionBackgroundWork: false,
+            interactionBackgroundFaultForTests: worker =>
+            {
+                if (worker is EditorInteractionWorkerKind.EmbedPreview)
+                {
+                    _ = Interlocked.Increment(ref resolves);
+                    parked.Set();
+                    _ = release.Wait(TimeSpan.FromSeconds(20));
+                }
+
+                return null;
+            });
+        try
+        {
+            EditorInteractionCoordinator interactions = tab.EditorInteractions!;
+            interactions.RefreshMathRangesForTests();
+            interactions.RefreshArtifactCacheForTests();
+            Assert.True(interactions.PreviewEmbedAt(Inside(tab.Text, "![[target#Destination]]")));
+            WaitForUi(() => parked.IsSet);
+            interactions.PopoverKeysEntered();
+            Assert.StartsWith("Loading", interactions.PopoverTitle, StringComparison.Ordinal);
+
+            File.AppendAllText(fixture.SourcePath, "\nA line another program added.\n");
+            using (var cancel = new CancelToken())
+            {
+                _ = session.Rescan(cancel);
+            }
+
+            Assert.True(tab.RebaselineToRead(session.ReadTextIdentified("source.md")), "premise: the tab did not adopt the bytes");
+            WaitForUi(() => interactions.FollowsSettledForTests > 0);
+            DrainUi();
+            release.Set();
+            SettleWorkers(interactions);
+
+            Assert.True(interactions.IsPopoverOpen, "the popover closed");
+            Assert.False(interactions.PopoverTitle.StartsWith("Loading", StringComparison.Ordinal), $"the preview never resolved: '{interactions.PopoverTitle}'");
+            Assert.Equal(2, Volatile.Read(ref resolves));
+            Assert.Single(announcements.OfType<A11yEvent.EmbedPreviewShown>());
+
+            int follows = interactions.FollowsSettledForTests;
+            File.WriteAllText(
+                fixture.SourcePath,
+                File.ReadAllText(fixture.SourcePath).Replace("![[target#Destination]]", "Now: ![[target#Destination]]", StringComparison.Ordinal));
+            using (var cancel = new CancelToken())
+            {
+                _ = session.Rescan(cancel);
+            }
+
+            Assert.True(tab.RebaselineToRead(session.ReadTextIdentified("source.md")), "premise: the tab did not adopt the rewrite");
+            WaitForUi(() => interactions.FollowsSettledForTests > follows);
+            SettleWorkers(interactions);
+            Assert.True(interactions.IsPopoverOpen, "the rewrite closed the popover");
+            Assert.Equal(3, Volatile.Read(ref resolves));
+            Assert.Single(announcements.OfType<A11yEvent.EmbedPreviewShown>());
+        }
+        finally
+        {
+            release.Set();
+            tab.Dispose();
+        }
+    });
+
     /// <summary>R-8: every outcome the resolver can give a top-level preview
     /// other than a card — each structured unresolved result, and a
     /// resolver that throws (a vault error, raw or structured, and any
