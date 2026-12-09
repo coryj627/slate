@@ -153,20 +153,27 @@ public sealed class DesktopInputCensus
         Assert.True(registered is not null, "The test assembly names no collection orderer, so xUnit's default order runs the desktop's facts wherever it places them.");
         ITestCollectionOrderer orderer = Assert.IsAssignableFrom<ITestCollectionOrderer>(Activator.CreateInstance(registered.OrdererType));
 
-        // Planted: the desktop's collection among three others. Its name and its id both sort
-        // first, so the default order does not already put it last.
+        // Planted: the desktop's collection among three others, given in an order that is not
+        // xUnit's default, so the orderer must sort them as the default does rather than keep
+        // the order it is given. The desktop's name and id both sort first, so the default order
+        // does not already put it last; the others' names sort in another order than their ids,
+        // and the order given is neither.
         const string desktop = "planted-0";
         PlantedCollection[] planted =
         [
-            new("The editor's planted collection", "planted-1"),
+            new("The editor's planted collection", "planted-3"),
             new(CollectionName, desktop),
+            new("The graph's planted collection", "planted-1"),
             new("The files' planted collection", "planted-2"),
-            new("The graph's planted collection", "planted-3"),
         ];
         string[] byDefault = [.. DefaultTestCollectionOrderer.Instance.OrderTestCollections(planted).Select(item => item.UniqueID)];
         Assert.True(
             byDefault[^1] != desktop,
             $"premise: xUnit's default order already runs the planted desktop collection last ({string.Join(", ", byDefault)}), so the orderer's move would not be measured.");
+        string[] given = [.. planted.Select(item => item.UniqueID).Where(id => id != desktop)];
+        Assert.False(
+            given.SequenceEqual(byDefault.Where(id => id != desktop)),
+            $"premise: the planted collections are given in xUnit's default order ({string.Join(", ", given)}), so an orderer that keeps the order it is given would pass.");
         string[] ordered = [.. orderer.OrderTestCollections(planted).Select(item => item.UniqueID)];
         Assert.True(ordered.Length == planted.Length, $"the orderer returned {ordered.Length} of {planted.Length} collections");
         Assert.True(
@@ -174,7 +181,8 @@ public sealed class DesktopInputCensus
             $"the orderer ran the desktop's collection at {Array.IndexOf(ordered, desktop) + 1} of {ordered.Length}, not last: {string.Join(", ", ordered)}");
         Assert.Equal(byDefault.Where(id => id != desktop), ordered[..^1]);
 
-        // A run that selects none of its facts (the census tier, a model shard) keeps the default order.
+        // A run that selects none of its facts (the census tier, a model shard) keeps the default
+        // order, not the order it is given.
         PlantedCollection[] without = [.. planted.Where(item => item.UniqueID != desktop)];
         Assert.Equal(
             DefaultTestCollectionOrderer.Instance.OrderTestCollections(without).Select(item => item.UniqueID),
