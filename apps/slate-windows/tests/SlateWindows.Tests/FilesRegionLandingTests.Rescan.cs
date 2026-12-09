@@ -235,7 +235,7 @@ public sealed partial class FilesRegionLandingTests
 
     /// <summary>The rescan's scan, then its tree refresh — silent, awaited —
     /// pumped to its publication and the landings it schedules.</summary>
-    private static void RescanAndRefresh(Host host)
+    internal static void RescanAndRefresh(Host host)
     {
         using (var scan = new CancelToken())
         {
@@ -252,7 +252,7 @@ public sealed partial class FilesRegionLandingTests
         }
     }
 
-    private sealed partial class Host
+    internal sealed partial class Host
     {
         public VaultSession Session => _session ?? throw new InvalidOperationException("The host is not initialized.");
 
