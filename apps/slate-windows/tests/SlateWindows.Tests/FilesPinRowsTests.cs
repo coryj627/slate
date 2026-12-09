@@ -529,6 +529,73 @@ public sealed class FilesPinRowsTests
         Assert.False(unpinAll.CanExecute(null));
     });
 
+    /// <summary>P12 (Codex round 2): a sort or grouping change whose refresh
+    /// failed leaves the tree in the order and shape it showed, with nothing
+    /// still to come. A pin then asks the refresh again, which lists every
+    /// level as the settings now ask, with the pin, so the next refresh moves
+    /// no row. A step in memory reordered one level by a sort the rest of the
+    /// tree did not show, or a date group's rows with grouping off, and the
+    /// next refresh moved them all again.</summary>
+    [Theory]
+    [InlineData("Name (Z to A)")]
+    [InlineData("Group by date turned on")]
+    [InlineData("Group by date turned off")]
+    public void APinAfterAChangeWhoseRefreshFailedAsksTheRefreshAgain(string change) => RunSta(() =>
+    {
+        bool groupedFirst = change == "Group by date turned off";
+        using Host host = OpenVault(groupedFirst);
+        string path = groupedFirst ? "y.md" : "m.md";
+        SelectAndLand(host, Note(host, path));
+        FileTreeNodeViewModel[] shown = [.. EveryRow(host.Sidebar.RootNodes)];
+        host.FailNextTreeWork();
+        switch (change)
+        {
+            case "Name (Z to A)":
+                host.Sidebar.SortMode = SidebarSortMode.NameDescending;
+                break;
+            default:
+                host.Sidebar.GroupByDate = !groupedFirst;
+                break;
+        }
+
+        Settle(host);
+        Assert.False(host.Sidebar.IsTreePublicationPending, "premise: a publication is still to come");
+        // The change's refresh failed, so the tree is the one it was.
+        Assert.Equal(shown, EveryRow(host.Sidebar.RootNodes));
+        int started = host.TreeWorkStarted;
+        host.Announced.Clear();
+
+        host.Sidebar.PinCommand.Execute(null);
+        Settle(host);
+
+        Assert.True(
+            host.TreeWorkStarted > started,
+            "the pin asked no refresh, though the tree shows an order the settings no longer ask for");
+        switch (change)
+        {
+            case "Name (Z to A)":
+                Assert.Equal(["m.md", "z-folder", "y.md", "b.md", "a-folder"], Paths(host.Sidebar.RootNodes));
+                Assert.Equal(["z-folder/other.md", "z-folder/child.md"], Paths(Note(host, "z-folder").Children));
+                break;
+            case "Group by date turned on":
+                Assert.Equal(path, GroupHeader(host, "Today").Children[0].Path);
+                break;
+            default:
+                Assert.DoesNotContain(host.Sidebar.RootNodes, row => row.IsGroupHeader);
+                Assert.Equal(path, host.Sidebar.RootNodes[0].Path);
+                break;
+        }
+
+        Assert.Equal(path, host.Sidebar.SelectedNode?.Path);
+        Assert.Contains(host.Announced, said => SlateUniffiMethods.A11yRender(said).Text == $"Pinned {path}.");
+        FileTreeNodeViewModel[] pinned = [.. EveryRow(host.Sidebar.RootNodes)];
+
+        host.Sidebar.Refresh();
+        Settle(host);
+
+        Assert.Equal(pinned, EveryRow(host.Sidebar.RootNodes));
+    });
+
     // ---- helpers --------------------------------------------------------
 
     private static void RunSta(Action body) =>
