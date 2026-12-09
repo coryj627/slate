@@ -380,10 +380,11 @@ internal sealed partial class FilesSidebarViewModel
     /// to come captured the order before the pin, and would put the note back.
     /// The tree may also be in a shape the ordering no longer gives (a sort or
     /// a grouping change's refresh in flight). The pin asks the refresh too
-    /// when the tree still shows a sort or a grouping the settings no longer
-    /// ask for, because that change's refresh failed or was cancelled (Codex
-    /// round 2): a step here would reorder one level by an order the rest of
-    /// the tree does not show, and the next listing would move it all again.
+    /// when the tree shows an ordering other than the settings gave before
+    /// this pin (<see cref="TreeShowsTheOrderingBesides"/>), because a change's
+    /// refresh failed or was cancelled (Codex rounds 2 and 3): a step here
+    /// would reorder one level and leave every other level in the order it
+    /// showed, which the next listing would move again.
     /// </para>
     /// <para>
     /// The level's order is chosen by its shape, not by the grouping: a level
@@ -406,12 +407,18 @@ internal sealed partial class FilesSidebarViewModel
     {
         using IDisposable held = Commands.CommandKeysFirst.Hold();
         RaiseCommandStates();
-        if (IsTreePublicationPending
-            || (_publishedOrdering is { } shown
-                && (shown.SortMode != SortMode || shown.GroupByDate != GroupByDate)))
+        if (IsTreePublicationPending || !TreeShowsTheOrderingBesides(path))
         {
             Refresh();
             return;
+        }
+
+        if (_shownOrdering is not null)
+        {
+            // The note's row, if the tree has one, is in the one level the
+            // step below reorders, so from here the tree shows the pins as
+            // they now are.
+            _shownOrdering = CaptureDirectoryOrdering();
         }
 
         if (LevelHolding(RootNodes, path) is not { } level)
@@ -438,6 +445,32 @@ internal sealed partial class FilesSidebarViewModel
         var moved = new HashSet<FileTreeNodeViewModel>(ReferenceEqualityComparer.Instance);
         OrderLevel(level, desired, ReaderRows(), RowAndFoldersOf(keysRow?.Row), moved, attachNew: null);
         ReconcileSelectionAfterPublication(place, treeRow, keysRow, listRowFile: null, moved);
+    }
+
+    /// <summary>Plan 47 CB-41 (#1668, Codex rounds 2 and 3): whether the tree
+    /// shows the ordering the settings give, but for the pin or unpin of the
+    /// note at <paramref name="path"/>: the sort and the grouping of its latest
+    /// publication, and the pins that publication listed with, as each pin
+    /// stepped in memory since changed them. A sort, a grouping, Unpin all, a
+    /// pin asked of a refresh, or pins adopted from the settings file whose
+    /// refresh failed or was cancelled leave it showing another. True before
+    /// the first publication: no row can be out of order.</summary>
+    private bool TreeShowsTheOrderingBesides(string path)
+    {
+        if (_shownOrdering is not { } shown)
+        {
+            return true;
+        }
+
+        if (shown.SortMode != SortMode || shown.GroupByDate != GroupByDate)
+        {
+            return false;
+        }
+
+        var differ = new HashSet<string>(shown.Pinned, StringComparer.Ordinal);
+        differ.SymmetricExceptWith(_pinned);
+        differ.Remove(path);
+        return differ.Count == 0;
     }
 
     /// <summary>The level of <paramref name="rows"/>, or of any level under
