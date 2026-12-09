@@ -13,10 +13,10 @@
 # 90-minute job, the dump of a test process that fails fast, the checkpoints
 # in the log, and a failed attempt's artifact named apart from the report,
 # over the week the shell gate's binaries are kept (#1647), over the app
-# job's limit (#2122): at most the home lane's cap when the router sends it
-# home, and 120 minutes on Namespace, and over the generated-table checks
-# (#1699): contracts 34, 35 and 38's in the app job, each with the test that
-# shows it catching its drift, and the parity matrix's in the docs census
+# job's limit (#2122): 80 minutes, under the home lane's cap, when the router
+# sends it home, and 120 minutes on Namespace, and over the generated-table
+# checks (#1699): contracts 34, 35 and 38's in the app job, each with the test
+# that shows it catching its drift, and the parity matrix's in the docs census
 # job.
 # YAML parsing happens on push (GitHub refuses a malformed workflow at the
 # first run); these tests pin the routing contract, the delete switch, the
@@ -121,7 +121,9 @@ Describe 'windows.yml routing through the router' {
         $block | Should -MatchExactly ('(?m)^    runs-on: ' + [regex]::Escape("`${{ $($limit.Groups['predicate'].Value) && 'slate-win-app' || ")) -Because 'the limit and the runner are chosen by one predicate, so they cannot disagree'
         $cap = (Get-Content -Raw (Join-Path $PSScriptRoot '..' 'config.json') | ConvertFrom-Json).Lanes.app.MaxMinutes
         [int]$limit.Groups['home'].Value | Should -BeLessOrEqual ([int]$cap) -Because 'no routed job''s timeout-minutes exceeds its lane''s cap (docs/runbooks/self-hosted-windows-runner.md), so GitHub times a home job out before the host forces its VM off'
-        [int]$limit.Groups['home'].Value | Should -Be 100
+        # The host's clock starts at provisioning, not at the job's start, and a handed-off runner may wait up to 15
+        # minutes for its claim: 80 keeps about 30 minutes between GitHub's limit and the host's 110.
+        [int]$limit.Groups['home'].Value | Should -Be 80 -Because 'a home run keeps the margin it had before (#2122)'
         [int]$limit.Groups['vendor'].Value | Should -Be 120
     }
     It 'runs the shell gate on windows-latest in every mode but home-only, and for a fork pull request or a Dependabot run even then, and only after a green app build whatever happened to route' {

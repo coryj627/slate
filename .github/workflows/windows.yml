@@ -718,12 +718,13 @@ jobs:
     needs: [changes, route]
     if: ${{ !cancelled() && needs.changes.outputs.run != 'false' }}
     runs-on: ${{ (needs.route.outputs.attempt == github.run_attempt && needs.route.outputs.app-pool == 'home') && 'slate-win-app' || format('namespace-profile-winx64-fast{0};overrides.cache-tag=slate-windows-app', github.ref != 'refs/heads/main' && '-pr' || '') }}
-    # The home pool reclaims an app-lane VM after 100 min plus a 10 min
-    # grace (MaxMinutes in ci/windows-runner/config.json), and no routed
-    # job's timeout-minutes exceeds its lane's cap
-    # (docs/runbooks/self-hosted-windows-runner.md), so a home run times out
-    # on GitHub's side first. A run on Namespace gets 120 (#2122).
-    timeout-minutes: ${{ (needs.route.outputs.attempt == github.run_attempt && needs.route.outputs.app-pool == 'home') && 100 || 120 }}
+    # A run on Namespace gets 120 (#2122). A home run keeps 80, under the
+    # app lane's MaxMinutes in ci/windows-runner/config.json, as the runbook's
+    # rule asks (docs/runbooks/self-hosted-windows-runner.md). The host's clock
+    # starts at provisioning and forces the VM off at MaxMinutes plus 10, and a
+    # runner can wait up to 15 min unclaimed, so 80 leaves a late pickup room
+    # that 100 does not.
+    timeout-minutes: ${{ (needs.route.outputs.attempt == github.run_attempt && needs.route.outputs.app-pool == 'home') && 80 || 120 }}
     steps:
       - name: Record the runner
         env:
