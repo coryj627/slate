@@ -500,9 +500,9 @@ public sealed class FilesPinRowsTests
         watch.AssertSaid("the sort", "Sorted by name, Z to A.");
     });
 
-    /// <summary>P11 (a guard): Unpin all reads the pins, so a pin and an
-    /// unpin raise its state, for the menu that shows it. The pin's step moves
-    /// no selection, and a rebuild's selection churn raised it before.</summary>
+    /// <summary>P11 (F8): Unpin all reads the pins, so a pin and an unpin
+    /// raise its state, for the menu that shows it. Red on main in both
+    /// groupings: the rebuild's selection churn did not raise it.</summary>
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
