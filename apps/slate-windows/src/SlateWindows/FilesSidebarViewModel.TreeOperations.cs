@@ -36,6 +36,11 @@ internal sealed partial class FilesSidebarViewModel
     /// a refresh still running after that has nothing left to
     /// overwrite.</summary>
     private int _settledTreeGeneration;
+    /// <summary>Plan 47 CB-41 (#1668, Codex round 2): the sort and the
+    /// grouping the latest publication listed the tree in, which it still
+    /// shows when a later change's refresh failed or was cancelled; null
+    /// before the first publication.</summary>
+    private (SidebarSortMode SortMode, bool GroupByDate)? _publishedOrdering;
     private ObservableCollection<FileTreeNodeViewModel> _rootNodes = [];
     private bool _isExpandingLoaded;
 
@@ -626,7 +631,8 @@ internal sealed partial class FilesSidebarViewModel
             restoredOverflowPath,
             tags,
             tagGeneration,
-            listRowPath is null ? null : new ListRowFile(listRowPath, IndexHolds(listRowPath)));
+            listRowPath is null ? null : new ListRowFile(listRowPath, IndexHolds(listRowPath)),
+            ordering);
     }
 
     /// <summary>Plan 47 CB-40 (#1669, D2 (c)): whether the index holds the
@@ -700,6 +706,7 @@ internal sealed partial class FilesSidebarViewModel
         using IDisposable held = Commands.CommandKeysFirst.Hold();
         _settledTreeGeneration = _treeGeneration;
         _treePublishedOnce = true;
+        _publishedOrdering = (outcome.Ordering.SortMode, outcome.Ordering.GroupByDate);
         // WB-6 (#1515): the selected row's place, read before anything moves
         // — the reconcile removes a row from its kept folder's or group's own
         // rows, so the old tree cannot be walked afterwards — and an earlier
@@ -1143,7 +1150,8 @@ internal sealed partial class FilesSidebarViewModel
         string? RestoredOverflowPath,
         TagLoadOutcome Tags,
         int TagGeneration,
-        ListRowFile? ListRowFile);
+        ListRowFile? ListRowFile,
+        DirectoryOrdering Ordering);
 
     /// <summary>Plan 47 CB-40 (#1669, D2 (c)): the file of the list's row that
     /// held the selection when the refresh was asked for, and whether the

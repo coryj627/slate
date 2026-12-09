@@ -379,7 +379,11 @@ internal sealed partial class FilesSidebarViewModel
     /// and asks the refresh again, which lists with the pin: the publication
     /// to come captured the order before the pin, and would put the note back.
     /// The tree may also be in a shape the ordering no longer gives (a sort or
-    /// a grouping change's refresh in flight).
+    /// a grouping change's refresh in flight). The pin asks the refresh too
+    /// when the tree still shows a sort or a grouping the settings no longer
+    /// ask for, because that change's refresh failed or was cancelled (Codex
+    /// round 2): a step here would reorder one level by an order the rest of
+    /// the tree does not show, and the next listing would move it all again.
     /// </para>
     /// <para>
     /// The level's order is chosen by its shape, not by the grouping: a level
@@ -402,7 +406,9 @@ internal sealed partial class FilesSidebarViewModel
     {
         using IDisposable held = Commands.CommandKeysFirst.Hold();
         RaiseCommandStates();
-        if (IsTreePublicationPending)
+        if (IsTreePublicationPending
+            || (_publishedOrdering is { } shown
+                && (shown.SortMode != SortMode || shown.GroupByDate != GroupByDate)))
         {
             Refresh();
             return;
