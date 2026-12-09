@@ -4,20 +4,24 @@ Status: adopted by the owner's delivery instruction of 2026-11-15.
 Drafted on 2026-11-13; corrected on 2026-11-14 and 2026-11-15 for twelve
 merges that landed around it (§2.6). The owner answered §3 on
 2026-11-16; the answers are in §3.1, and nine of them depart from the
-recommendation. Waves C0 to C14 are delivered, and wave C15 has two of
-its three chunks merged. The merged chunks are CB-0 to CB-17b, CB-19 to
-CB-25, CB-27 to CB-39 apart from CB-35b and CB-38c, CB-42 and CB-45,
-merged from 2026-11-16 to 29, with the owner-directed invalid-search
-change in wave C8. The waves overlapped: wave C10 ended
+recommendation. Waves C0 to C16 are delivered. The merged chunks are
+CB-0 to CB-17b, CB-19 to CB-40 apart from CB-35b and CB-38c, CB-42,
+CB-43, CB-45 and CB-45b, merged from 2026-11-16 to 30, with the
+owner-directed invalid-search change in wave C8. The waves overlapped: wave C10 ended
 on 2026-11-24 with CB-22b, wave C12 the same day with CB-34, wave C11 on
 2026-11-25 with CB-16, and wave C13 on 2026-11-26 with CB-35. Three
 chunks were added in them: CB-45c and CB-45d, the two phases CB-45's
 design cuts after CB-45b, and CB-35b (#2070), cut from CB-35 (§5, §6).
 Wave C14 ran from 2026-11-26 to 28 and is done: CB-20b (#2085), CB-38
-(#2089) and CB-39 (#2090). Wave C15 opened on 2026-11-27: CB-37 (#2102)
-and CB-38b (#2104) merged on 2026-11-29, and CB-26 is still open. A
-chunk was added in it: CB-38c, #1665's remainder, by the owner's answer
-of 2026-11-28 (§3.1, §5); it is not yet placed in a wave (§6). §12
+(#2089) and CB-39 (#2090). Wave C15 ran from 2026-11-27 to 29 and is
+done: CB-37 (#2102), CB-38b (#2104) and CB-26 (#2109). A chunk was added
+in it: CB-38c, #1665's remainder, by the owner's answer of 2026-11-28
+(§3.1, §5). Wave C16 ran from 2026-11-29 to 30 and is done: CB-45b
+(#2116), CB-43 (#2117) and CB-40 (#2119). On 2026-11-30 the lead placed
+CB-38c and then CB-35b with Principal V, beside waves C16 and C17, with
+a tests-only PR for #2113 between them, and wave C17 started with CB-41,
+CB-44 and then CB-45c (§6). The account's weekly usage limit stopped
+all work from 2026-11-30 until the owner resumed it on 2026-12-05. §12
 keeps the delivery record.
 Written from the requirements brief the owner approved on 2026-11-13
 (`docs/superpowers/specs/2026-11-13-plan-47-windows-core-closeout-design.md`).
@@ -413,7 +417,7 @@ leaves it no second step (§3.1).
 | CD29 | #1668 | Rebuilt rows on a sort move and on a pin. (Two steps.) | Fix the pin in memory, which keeps the pinned row and every row it does not displace. Probe whether a `Move` keeps WPF's container. If it does, both halves close. If not, the owner accepts the remainder in the PR or the issue stays open. | CB-41 |
 | CD30 | #1625 | The Connections model does not see session events. | Scope it out of the model in a comment and pin production with one lifecycle fact. | CB-42 |
 | CD31 | #1903 | When does it close? | The PR merges with `Refs`; it closes when the owner posts the home-VM probe, on an image rebuilt after CB-43. If the pool is not staying up, park it and say so. | CB-43 |
-| CD32 | #1596 | Overtaken in part: plan 45's XB-6 is delivering #1596 (#1938, §2.6). What is left: the image's two evergreen installers (Build Tools, `dotnet-install.ps1`) and the floating Python patch. | Record all three as accepted, dated: both installers are signature-checked. | CB-43 |
+| CD32 | #1596 | Overtaken in part: plan 45's XB-6 is delivering #1596 (#1938, §2.6). What is left: the image's two evergreen installers (Build Tools, `dotnet-install.ps1`) and the floating Python patch. | Record all three as accepted, dated: both installers are signature-checked. Recorded by CB-43 (#2117, 2026-11-30 (f46dfe88)) in `docs/runbooks/self-hosted-windows-runner.md`, "Refreshing the golden image": accepted by the owner on 2026-11-16, `vs_BuildTools.exe` from `aka.ms/vs/17/release` and `dotnet-install.ps1` from `dot.net`, each evergreen and Authenticode-checked against Microsoft Corporation before it runs, and the patch of `actions/setup-python`'s `python-version: '3.13'` in eleven steps, none with `check-latest`: the newest 3.13 in the runner image's tool cache (3.13.17 on Namespace on 2026-11-29; the image's hash-pinned 3.13.16 on a home Windows VM; whatever the home Mac's tool cache holds for `mac-ci-pilot.yml`'s two steps when its `runner` input picks `slate-mac-tart`), else the newest the `actions/python-versions` manifest lists. | CB-43 |
 | CD33 | #1614 | How strictly is the runtime held? Does it close with the rebuild still owed? | First print what each pool loads today. Then each job installs the pinned SDK by exact URL and committed hash and does not use `setup-dotnet`; CI's runtime moves back to the one the pinned SDK bundles. It closes at CB-44's merge, with the rebuild on the owner's steps. | CB-44 |
 | CD34 | #1718 | Which design, and where is it delivered? | A read-only second connection in WAL mode, phased from Quick Open, as its own plan. Here: the design spec only. No interim. | CB-45 CB-45b |
 | CD35 | #1842 #1848 | Build here or move? | Move both to Milestone W. | CB-0 |
@@ -443,8 +447,9 @@ issue that CB-9b's spec work filed. The CD20 (second step) and CD9
 (CB-17b) row is a later call, dated 2026-11-21, in wave C10. The eight
 rows after it are later calls of waves C10 to C13, from 2026-11-21 to
 2026-11-26, each put by a chunk's spec or PR, and the five after those
-are later calls of waves C14 and C15, from 2026-11-27 to 2026-11-29. CD1
-is overtaken and has no answer.
+are later calls of waves C14 and C15, from 2026-11-27 to 2026-11-29.
+The last two, of 2026-11-29 and 2026-11-30, answer CB-40's design in
+wave C16 and CB-38c's question. CD1 is overtaken and has no answer.
 
 Some rows also carry a call the owner did not make. It is marked "the
 plan lead's call, 2026-11-16": how the answered work is cut into chunks
@@ -481,7 +486,9 @@ owner can change any of them.
 | CB-39 (Calls 13 and 4) | 2026-11-27 | **Call 13, a Reveal while the Files filter or a tag scope hides the tree: "Clear the filter, land (Recommended)". Call 4, what a Reveal that ends without a seat says: "Silent now, file an issue (Recommended)".** | A Reveal under a filter or a tag scope clears both through the existing clear, which says "Filter cleared.", and then lands on the row; no sentence is added. A Reveal that ends without a seat says nothing, and #2084 is the core sentence that would say why; it names the refused-close case. CB-39 has no decision row; it delivered both (#2090). |
 | CD27 (second step) and CB-38b | 2026-11-28 | **Call 1, the modal rule, whether an open popover counts as modal while the keys are elsewhere: "Only while you are in it (Recommended)". The remainder, where an outside change still closes the popover, so the watcher's sentence is not held: "New plan chunk, #1665 stays open (Recommended)".** | Rule A: the popover is a modal surface while the keys are in it, so the menu, the chords every sheet refuses and an activation rescan wait while they are there, and every surface opens over it and gives the keys back. CB-38b delivered it (#2104) and references #1665 without closing it. The remainder is CB-38c (§5), with no issue of its own; its list is #1665 comment 7248735469. CD27 has no step left. |
 | CD25 (second step) | 2026-11-28 | **"Yes, nothing selected (Recommended)".** The question, as CB-37's spec words it: on a canvas's board with nothing selected, a change, an undo or a redo selects the first card today, silently; should those changes leave nothing selected, while opening the canvas, reloading it after an outside edit and renaming it keep selecting the first card? | A change made with nothing selected leaves nothing selected, and Group Marked is unchanged. Opening, reloading after an outside edit and renaming keep the first-card seat, and contract 34 R-10's landing on an F6 return or a tab switch still seats the card last opened, else the first, so "nothing selected" does not survive leaving the canvas and coming back. CB-37 delivered it (#2102). CD25 has no step left. |
-| CD17 (CB-26's design) | 2026-11-28, and 2026-11-29 for the chord | **On 2026-11-28, after reading the design, the eight choices, each as recommended: (1) the title line's words and their order, "Type, state, title (Recommended)"; (2) how a reader moves to a callout, "Ctrl+Alt+Q (Recommended)"; (3) how a reader folds, "Enter or Space (Recommended)"; (4) which callouts fold, "Only + or - ones (Recommended)"; (5) whether a fold speaks, `"Collapsed." / "Expanded." (Recommended)`; (6) what a folded body hides from, "Everything, Find included (Recommended)"; (7) how long fold state lasts, "The open tab (Recommended)"; (8) what a sighted reader sees, "Type name, no colours (Recommended)". On 2026-11-29, in place of answer 2: "Replace Q with O".** | A callout's title line says its type, its state and its title, in that order ("Warning callout, collapsed, Careful"). Ctrl+Alt+O moves to the next callout and Ctrl+Alt+Shift+O to the previous one: Ctrl+Alt+Q never reached Slate on the owner's machine, where another process holds it as a global hotkey, and O replaces it with no alias. Enter or Space on a title line folds or unfolds a callout marked `+` or `-`, and says "Collapsed." or "Expanded."; a folded body is passed over by the caret, reading to the end, Select All, Copy, Find and the reading view's chords; fold state belongs to the open tab; and an authored title shows after its type name, with no colours or icons. CB-26 is still open; its §12 row follows in the next documents change. |
+| CD17 (CB-26's design) | 2026-11-28, and 2026-11-29 for the chord | **On 2026-11-28, after reading the design, the eight choices, each as recommended: (1) the title line's words and their order, "Type, state, title (Recommended)"; (2) how a reader moves to a callout, "Ctrl+Alt+Q (Recommended)"; (3) how a reader folds, "Enter or Space (Recommended)"; (4) which callouts fold, "Only + or - ones (Recommended)"; (5) whether a fold speaks, `"Collapsed." / "Expanded." (Recommended)`; (6) what a folded body hides from, "Everything, Find included (Recommended)"; (7) how long fold state lasts, "The open tab (Recommended)"; (8) what a sighted reader sees, "Type name, no colours (Recommended)". On 2026-11-29, in place of answer 2: "Replace Q with O".** | A callout's title line says its type, its state and its title, in that order ("Warning callout, collapsed, Careful"). Ctrl+Alt+O moves to the next callout and Ctrl+Alt+Shift+O to the previous one: Ctrl+Alt+Q never reached Slate on the owner's machine, where another process holds it as a global hotkey, and O replaces it with no alias. Enter or Space on a title line folds or unfolds a callout marked `+` or `-`, and says "Collapsed." or "Expanded."; a folded body is passed over by the caret, reading to the end, Select All, Copy, Find and the reading view's chords; fold state belongs to the open tab; and an authored title shows after its type name, with no colours or icons. CB-26 delivered it (#2109). The design said that a reader who browses by element could fold a callout; Narrator's scan mode cannot, and the owner was told on 2026-11-28 (corrected on 2026-12-05). |
+| CD28 (CB-40's design) | 2026-11-29 | **After reading the design, the owner answered its three choices, each as recommended. A, the tree's own selected row rebuilt while a list holds the selection: "Leave it unselected (Recommended)". B, the selected note's date group changing while the reader is on another row: "Follow the selected note (Recommended)". C, which tree row is selected once a list stops showing the selection (the reader clears the filter, or turns the dual pane off): "The row you picked (Recommended)".** | A: the tree shows no selected row until the reader picks one, and keys that were on the rebuilt row land on its new row. B: the keys follow the selected note to its new row, as before, and NVDA reads it, selected. C: the row the reader picked, when the tree shows it, otherwise the row selected before; nothing opens and nothing is said. The lead's ruling of 2026-11-30, reversed in part the same day, applies C to a filter result the re-run drops: while the filter is on, the selection goes only to that note's own shown tree row, else it lets go, and C as the owner answered it stays for the reader's own clear and the dual-pane turn-off. CB-40 delivered it (#2119), and contract 40's CB-40 section states it. |
+| CD27 (CB-38c) | 2026-11-30 | **"Refresh where the keys are not (Recommended)",** option B of CB-38c's question: while the reader reads an embedded note's preview, another program changes that note; should the preview update itself only when the keys are not inside its text, keep what it showed until it is closed, update at once and move the keys, or update and say that it changed? | With the keys on Close or Open source the card follows the change at once, with nothing said; with the keys inside the card it waits until they leave; a target that is gone shows core's unavailable text, with Open source kept. No new sentence, so CB-38c owes an NVDA spot check and no full pass. CB-38c is not merged; it builds option B (§5). |
 
 Two adopted rows changed in delivery by the lead's rulings, and §12's
 Wave C6 record says how. CB-14 speaks CD8's tab sentence before the new
@@ -579,11 +586,18 @@ its worker make, on 2026-11-29 ("Principal Q makes them
   #2098 (the lead's ruling on CB-38b's Call 9, 2026-11-28; corrected on
   2026-11-29).
 - CB-26's design was read and answered before its code, as CD17's row
-  asks. The chunk is not merged, and its delivery record follows in the
-  next documents change.
+  asks. The chunk merged as #2109 on 2026-11-29, and its delivery record
+  is in §12's record of waves C15 and C16 (corrected on 2026-12-05).
 
 The questions waves C14 and C15 left for the owner are in §12's record of
 those waves.
+
+Wave C16 and the chunks placed beside it brought the last two rows
+above. CB-40's design was read and answered before its code, as CD28's
+row asks. The lead took CB-38c's first call to the owner, and of its
+four options the owner chose one that neither moves the keys nor adds a
+sentence. On 2026-12-05 the owner resumed the work after the usage
+limit's pause (§12).
 
 ## 4. Rules (every chunk)
 
@@ -719,17 +733,17 @@ work the chunk carries.
 | CB-33 | No cached or hot statement with an equality on `files.path` re-prepares per binding | #1917 | M | rust, swift | — | — |
 | CB-34 | A typed command name runs that command | #1834 | M | rust, windows, swift | NVDA full | CD23 |
 | CB-35 | Quick Open, search and the five other search fields flush as the palette does; a census holds every search field over a republishing list to it | #1837 | M | windows | NVDA spot, timed | — |
-| CB-35b | The search and filter fields whose rows live in a grid or the canvas outline tree lay out their rows in the operation that publishes them: the bibliography search, the Bases quick filter, the canvas filter, the graph filter, the graph inspector's name and group queries, and Bulk Rename's keys. Cut from CB-35 by the lead's ruling of 2026-11-25 (§12, Waves C10 to C13); CB-35's `SearchFieldCensus` holds a row for each member that points at #2070 | #2070 | sized when its spec is written | windows | NVDA spot, timed: the bibliography search and one grid filter | — |
+| CB-35b | The search and filter fields whose rows live in a grid or the canvas outline tree lay out their rows in the operation that publishes them: the bibliography search, the Bases quick filter, the canvas filter, the graph filter, the graph inspector's name and group queries, and Bulk Rename's keys. Cut from CB-35 by the lead's ruling of 2026-11-25 (§12, Waves C10 to C13); CB-35's `SearchFieldCensus` holds a row for each member that points at #2070. Corrected on 2026-12-05 from its spec and the lead's rulings of 2026-11-30: the graph inspector's group query leaves the list, exempt in the census, since its text styles a group of the diagram's nodes and neither filters nor selects a list; the census holds the seven other rows. Each member settles at the end of its own publishing handler, not inside `AccessibleDataGrid.Bind`, whose settle was measured moving a hidden pane's canvas board. It runs with Principal V after CB-38c and a tests-only PR for #2113 (§6) | #2070 | M (sized when its spec was written, 2026-11-30) | windows | NVDA spot, timed: the bibliography search and one grid filter | — |
 | CB-36 | The board paints in scene order; a first search for an off-window item returns it; each labelled edge has a drawn chip, and the edge's bounds are the chip's. For the chips: the covering-state scan first and seen to fail, then a short design the owner reads, then the chip code. The chips land as a second PR of CB-36, so #1838 and #1722 do not wait on the design (the design step and the two PRs are the plan lead's call, 2026-11-16) | #1838 #1722 #1721 | M–L | windows (gate) | NVDA spot | CD24 |
 | CB-37 | A deselect made while an edit installs stands; diagnosis first | #1724 | M | windows | — | CD25 |
 | CB-38 | A probe says what touch, stylus and a drop do under the seal, and the seal takes each route that acts; the route table names every route; #1694 is recorded as decided | #1695; #1694 by decision | S–M | windows | — | CD26 |
 | CB-38b | The editor popover is part of the modal surface: a member of its own, an arm in each of the eight admission tables, and an answer at each of about 35 read sites. The lead cut it as CB-38b (the plan lead's call, 2026-11-16). Its spec proposes whether an open popover counts as modal while focus is elsewhere, starting from the ring's "only while focus is inside" (`MainWindow.ShellRegions.cs:35-36`), and the owner confirms the rule in the PR. Its spec reads CB-22's (`specs/cb22_activate_at_cursor_and_preview_embed_are_unavailable_in_reading_mode.md`): CB-22 closes an open popover when a note leaves the editor, and once the popover is modal, Ctrl+Shift+E does not run while it is open (the lead's note, 2026-11-21). Corrected on 2026-11-29 from its drift check and delivery: 41 read sites in the `MainWindow` files on 20ca3fa8 and 42 on ca5e04f3, not about 35; seven censuses that enumerate the surfaces, not four; `CommandPaletteViewModel.cs` holds no popover read; three of the sites sit in CB-39's `MainWindow.xaml.cs` methods and change only through `OpenModalSurface`; the journey is in a gate partial file of its own. The Ctrl+Shift+E note is not met: under contract 30's TR-7 the chord acts behind the popover, as behind every sheet, and closes it (§3.1). By the owner's answers of 2026-11-28 it delivers rule A and references #1665, which stays open for CB-38c | Refs #1665 (CB-38c closes it) | L (M–L until 2026-11-28: its drift check sized it L, and the lead's ruling on its Call 11 took L) | windows (gate) | NVDA spot | CD27 (two steps; answered 2026-11-28, §3.1) |
-| CB-38c | The editor popover survives an outside change, keeping the reader's element and focus. Every route that closes an open popover under the reader today keeps it open and the keys where they are: a watcher run and the change feed (`InvalidateExternalState` and its 8 callers, `EditorInteractions.cs:1436`), a clean tab's reload that replaces the session (`ReplaceItem`, `WorkspaceViewModel.cs:726-728`), a text replacement (`HighlightInvalidated`, `EditorInteractions.cs:4289-4299`), a loading request retired before the close (`RetireEmbedRequest`, `EditorInteractions.cs:1435`), and a watcher request queued while the window was away (`ServeWatcherRequestOnActivation`, `VaultLifecycleViewModel.Rescan.cs:266-275`, and its join into the foreground request, `:149-154`). The watcher's sentence is then held while the popover holds the keys (`AdmitWatcherSentence`, `VaultLifecycleViewModel.Rescan.cs:1154`). Its spec decides what an open popover shows after its source changed. Files: `EditorInteractions.cs`, `WorkspaceViewModel.cs` (the reload path), `VaultLifecycleViewModel.Rescan.cs`, `VaultLifecycleViewModel.FileChanges.cs`, contract 40 (an R-9 addendum), and tests. It owes AGENTS.md's republish fact (the reader's element and focus survive a watcher republish) and one fact per route; if the spec gives the popover a new sentence, that is a full screen-reader pass, not a spot. Added on 2026-11-28 by the owner's answer on #1665's remainder (§3.1), with Principal Q's row text; its line numbers are as of 7c4e0e23 | #1665 | M–L | windows | NVDA spot: a watcher run with the keys in the popover, base and head (a full pass if its spec adds a sentence) | CD27 (the owner's answers of 2026-11-28, §3.1) |
+| CB-38c | The editor popover survives an outside change, keeping the reader's element and focus. Every route that closes an open popover under the reader today keeps it open and the keys where they are: a watcher run and the change feed (`InvalidateExternalState` and its 8 callers, `EditorInteractions.cs:1436`), a clean tab's reload that replaces the session (`ReplaceItem`, `WorkspaceViewModel.cs:729-731`), a text replacement (`HighlightInvalidated`, `EditorInteractions.cs:4289-4299`), a loading request retired before the close (`RetireEmbedRequest`, `EditorInteractions.cs:1435`), and a watcher request queued while the window was away (`ServeWatcherRequestOnActivation`, `VaultLifecycleViewModel.Rescan.cs:266-275`, and its join into the foreground request, `:149-154`). The watcher's sentence is then held while the popover holds the keys (`AdmitWatcherSentence`, `VaultLifecycleViewModel.Rescan.cs:1154`). Its spec decides what an open popover shows after its source changed. Files: `EditorInteractions.cs`, `WorkspaceViewModel.cs` (the reload path), `VaultLifecycleViewModel.Rescan.cs`, `VaultLifecycleViewModel.FileChanges.cs`, contract 40 (an R-9 addendum), and tests. It owes AGENTS.md's republish fact (the reader's element and focus survive a watcher republish) and one fact per route; if the spec gives the popover a new sentence, that is a full screen-reader pass, not a spot. Added on 2026-11-28 by the owner's answer on #1665's remainder (§3.1), with Principal Q's row text; its line numbers are as of 030147ca (CB-26 moved `ReplaceItem`'s lines by three, from `:726-728`). Corrected on 2026-12-05 from the owner's answer and the lead's rulings of 2026-11-30: what an open card shows after its source changed is option B, "Refresh where the keys are not (Recommended)" (§3.1), with no new sentence; a popover the keys are not in still closes; a reload carries the popover; a loading preview is asked again; the queued watcher request's sentence is held; Open source and Jump to source check that their target still exists and say the existing `EmbedPreviewUnavailable` sentence when it is gone; contract 40 is appended to, never rewritten; there is no gate journey. Its files beyond its row, admitted by the lead: `EditorInteractionPopoverHost.cs`, `EditorEmbedPreview.cs` and a new `EditorPopoverOutsideChangeTests.cs`. It runs with Principal V beside waves C16 and C17 (§6) | #1665 | L (M–L until 2026-11-30, by the lead's ruling on its Call 10) | windows | NVDA spot: a watcher run with the keys in the popover, base and head | CD27 (the owner's answers of 2026-11-28 and 2026-11-30, §3.1) |
 | CB-39 | A Reveal in File Tree into an unlisted folder seats when the folder lists, and the newest intent wins | #1670 | M | windows (gate) | NVDA spot | — |
-| CB-40 | A publication keeps the tree's rows while a list's row is selected, and follows a reader on an unselected row; design first | #1669 | M–L | windows (gate) | NVDA full | CD28 |
+| CB-40 | A publication keeps the tree's rows while a list's row is selected, and follows a reader on an unselected row; design first (read and answered on 2026-11-29, §3.1) | #1669 | L (M–L until 2026-11-29, by the lead's ruling on its spec) | windows (gate) | NVDA full | CD28 |
 | CB-41 | A pin keeps the pinned row and every row it does not displace; the rest per the `Move` probe | #1668, if CD29's second step allows | S–M | windows | NVDA spot | CD29 |
 | CB-42 | The Connections model says what it does not cover, and one lifecycle fact pins production | #1625 | S | windows | — | CD30 |
-| CB-43 | The next golden image arms crash dumps and bakes the pinned SDK; the app job collects the dumps | Refs #1903 #1614 | M | runner, windows | — | CD31 CD32 |
+| CB-43 | The next golden image arms crash dumps and bakes the pinned SDK; the app job and the model shards collect the dumps (the model shards added on 2026-12-05, from its spec) | Refs #1903 #1614 | M | runner, windows | — | CD31 CD32 |
 | CB-44 | Every job that sets up .NET runs the runtime the pinned SDK bundles | #1614 | M | windows, runner, pilot | — | CD33 |
 | CB-45 | A reviewed design for reads that do not wait behind a scan: a read-only second connection in WAL mode, phased from Quick Open; it cuts the chunks that build it, and the owner reads it before CB-45b starts. Its PR gets the red team and Codex, though it is documents only (the brief names Codex for this design; the plan lead's call, 2026-11-16). Its phasing is what keeps CB-45b inside one reviewable PR | Refs #1718 | S (docs) | none | — | CD34 |
 | CB-45b | Quick Open's reads do not wait behind a scan. This is the first implementation phase of CB-45's design (the phasing is the plan lead's call, 2026-11-16); the design cuts the phases after it. By the design (`specs/cb45_reads_do_not_wait_behind_a_scan.md`, #2042): it changes no FFI; it edits `windows.yml` and `Workflows.Tests.ps1` (the weak-volume job's session step and its pin) and `QuickSwitcherViewModel.cs` (Call 9's re-rank selection); it appends one AR row and one addendum after R-9 to doc 40; and its read connection opens through `db.rs`'s one configure function and joins the connections fact | Refs #1718 | M (L until 2026-11-22, by CB-45's design) | rust, windows, swift, runner | NVDA spot, with the design's section 5 sequences | CD34 |
@@ -755,9 +769,9 @@ Only rows where something beyond the chunk's merge must happen.
 | #1330 | CB-21 | closes, or closes with the record (CD13) | the diagnosis |
 | every issue §8's ledger lists, except #1718 | their chunks | close | each one's ledger line; #1718 has its own row below and stays open until its last phase |
 | #1727 | CB-13 | closes | the `rust-weak-volumes` job green with its skipped fact running |
-| #1903 | CB-43 | Refs, then closes | the golden rebuild and the home-VM probe (CD31) |
-| #1614 | CB-43, CB-44 | Refs, then closes at CB-44 (CD33) | the rebuild stays on the owner's steps |
-| #1718 | CB-45, CB-45b, CB-45c, then CB-45d (the three phases CB-45's design cuts, #2042) | Refs until CB-45d, which closes (CD34) | the owner has read the design (done on 2026-11-22, with its two confirmations, §3.1); CB-45d has merged |
+| #1903 | CB-43 | Refs, then closes | the golden rebuild and the home-VM probe (CD31); CB-43 merged as #2117 on 2026-11-30, so the owner's steps can start (§12, Waves C15 and C16) |
+| #1614 | CB-43, CB-44 | Refs, then closes at CB-44 (CD33) | the rebuild stays on the owner's steps; CB-43 merged as #2117, and #2118 (the image's SDK archive is not hash-checked) goes to CB-44 to weigh |
+| #1718 | CB-45, CB-45b, CB-45c, then CB-45d (the three phases CB-45's design cuts, #2042) | Refs until CB-45d, which closes (CD34) | the owner has read the design (done on 2026-11-22, with its two confirmations, §3.1); CB-45d has merged. CB-45b merged as #2116 on 2026-11-30, with Refs |
 | #940 #1323 #1389 | CB-0 | by CD36 | the owner's answer; CB-0 makes the edits |
 | #1842 #1848 | CB-0 | stay open | Milestone W |
 | #1733 | CB-0 | stays open | plan 43 |
@@ -792,7 +806,7 @@ each wave's specs are written.
 | C14 | CB-39 | CB-20b, then CB-38 | — | CD12 CD26 |
 | C15 | CB-38b | CB-37 and CB-26 (one principal) | — | CD17 CD25 CD27 |
 | C16 | CB-40 | CB-43 | CB-45b | CD28 CD31 CD32 CD34 |
-| C17 | CB-41 | CB-44 | — | CD29 CD33 |
+| C17 | CB-41 and CB-44, then CB-45c (Principal W) | beside the wave: CB-38c, a tests-only PR for #2113, then CB-35b (Principal V) | — | CD27 CD29 CD33 CD34 |
 | C18 | CB-18 | — | — | — |
 | C19 | CB-46 (several PRs) | | | the re-count's table |
 
@@ -930,14 +944,61 @@ and one row of the gate's main partial, `ShellAccessibilityTests.cs`,
 beyond its rows below, and it ships as one PR. The rows below take each
 file these chunks edited outside their own rows.
 
-CB-38c, added on 2026-11-28, is not placed in a wave yet. It follows
-CB-38b, merged, and CB-26: it changes the popover's close routes in
-`EditorInteractions.cs`, which CB-38b changed, and the reload in
-`WorkspaceViewModel.cs`'s `ReplaceItem`, where CB-26 clears its fold
-store. It adds an addendum after contract 40's R-9, as CB-45b does in
-wave C16; if the two share a wave, the second to merge rebases and keeps
-both, as CB-10 and CB-9a did. Its slot is confirmed when its spec is
-written.
+CB-38c, added on 2026-11-28, was not placed in a wave until 2026-11-30
+(below). It follows CB-38b, merged, and CB-26: it changes the popover's
+close routes in `EditorInteractions.cs`, which CB-38b changed, and the
+reload in `WorkspaceViewModel.cs`'s `ReplaceItem`, where CB-26 clears
+its fold store. It adds an addendum after contract 40's R-9, as CB-45b
+did in wave C16; the second to merge rebases and keeps both, as CB-10
+and CB-9a did.
+
+Wave C15 ended with CB-26's merge on 2026-11-29, and wave C16 ran from
+2026-11-29 to 30 (§12, Waves C15 and C16). Principal U took all three of
+C16's chunks, each with a worker: CB-45b; CB-43, which ran beside it by
+the lead's ruling of 2026-11-29; and CB-40, whose design the owner read
+first. CB-45b and CB-43 both edited `windows.yml` and
+`Workflows.Tests.ps1`, in turn, as the paragraph on waves C10 to C13
+asked: CB-45b merged first, and CB-43 merged it in before its own merge.
+CB-45b and CB-40 each appended a section of their own to contract 40.
+CB-45b also edited `session/directory_page.rs`, the row CB-45c holds,
+for a test seam on the progress handler's interval, and CB-40 edited one
+wiring line in `MainWindow.xaml.cs` (`ObserveFileSidebar` and its
+unobserve). The rows below take each file these chunks edited.
+
+On 2026-11-30 the lead placed the two chunks no wave held. Principal V
+took CB-38c, then CB-35b (#2070). V started them beside wave C16, since
+neither shares a product file with C16's chunks beyond contract 40's R-9
+addenda, which CB-45b had appended to, and continues them beside wave
+C17. A tests-only PR for #2113 takes V's slot between the two, and
+CB-35b's build waits for CB-40's merge, by the lead's slot order; CB-40
+also edited `SearchFieldPublicationTests.cs`, a test file CB-35b edits.
+Principal R retired after CB-26, and Principal U after CB-40's
+close-out.
+
+#2113 is not a chunk. CB-26's whole run filed it on 2026-11-29: a
+`SheetOpeningTests` fact found the keys on nothing, and passed on every
+rerun. CB-43's whole run met the same kind of failure on 2026-11-30, in
+another `SheetOpeningTests` case, and the lead had it measured rather
+than treated as a desktop flake. Principal
+V measured its cause the same day: it reproduces on a038581a, before
+#2104, as well as on da29bf10, so #2104 did not cause it. The shell
+window takes the real foreground only after a class that injects real
+input has run (`CommandPaletteTests.TouchAndDrop` since #2089,
+`EditorPopoverPresenceAndSwapTests` since #2104); after that, any
+program that comes forward during a fact deactivates the window, and
+WPF leaves the keys on nothing. It is not a product regression. By the
+lead's ruling of 2026-11-30 the fix is tests only: the facts that inject
+real input or need real activation run last, in an xUnit collection of
+their own behind an assembly-level orderer, with a census on the input
+and foreground APIs, and the PR ends #2113.
+
+Wave C17 started on 2026-11-30: Principal W took CB-41, whose CD29
+second step goes to the owner after its `Move` probe, and CB-44, which
+weighs #2118's image side, then CB-45c. C17 waited for C16, since
+CB-41 shares the Files tree with CB-40, and CB-44 shares `windows.yml`
+with CB-43 and CB-45b. The account's weekly usage limit then stopped
+every agent on the afternoon of 2026-11-30, and the owner resumed the
+work on 2026-12-05.
 
 Why this order:
 
@@ -970,6 +1031,10 @@ Why this order:
 - **CB-38c follows CB-38b and CB-26,** because it changes the
   popover's close routes that CB-38b's modal rule left, and the reload
   in `WorkspaceViewModel.cs` that CB-26 edits (added 2026-11-29).
+- **CB-38c and CB-35b started beside wave C16,** because neither
+  shares a product file with C16's chunks beyond contract 40's R-9
+  addenda. **CB-35b's build follows CB-40's merge,** by the lead's slot
+  order (both placed 2026-11-30).
 - **C16 and C17 hold the chunks that wait longest on the owner's
   hands:** the golden image and the runtime. The scan-lock design
   (CB-45) moved to C11, so the owner can read it before its first phase
@@ -983,36 +1048,37 @@ Sequenced on purpose, because they share files:
 | Shared code | Order |
 |---|---|
 | `AGENTS.md` | CB-0, then CB-3 (one line beside the parity-matrix gotcha) |
-| `.github/workflows/windows.yml` | CB-2 (model step), CB-3 (app job), CB-13 (the weak-volume job's skip), #2052 (not a chunk, merged: the app job's time limit from 60 to 80 minutes), CB-43 (the dump steps), CB-45b (the weak-volume job's session step; it runs in turn with CB-43, §6's paragraph on waves C10 to C13), CB-44 (the setup steps) |
-| `Workflows.Tests.ps1` | CB-2, CB-3, CB-5, CB-13, CB-43, CB-45b (the weak-volume job's pin), CB-44; each rebases and reruns the suite, never hand-merging |
+| `.github/workflows/windows.yml` | CB-2 (model step), CB-3 (app job), CB-13 (the weak-volume job's skip), #2052 (not a chunk, merged: the app job's time limit from 60 to 80 minutes), CB-45b (merged: the weak-volume job's session step), then CB-43 (merged after CB-45b, with it merged in: the dump steps, in the app job and both model shards, and `windows-runner-tests.yml`), then CB-44 (the setup steps) |
+| `Workflows.Tests.ps1` | CB-2, CB-3, CB-5, CB-13, CB-45b (merged: the weak-volume job's pin), CB-43 (merged), CB-44; each rebases and reruns the suite, never hand-merging |
 | `38_notification_dispatcher_contracts.md` (the generated ledger, a lane gate after CB-3) | every chunk that adds or moves an `A11yEvent` construction, CB-9a among them (it moves up to four construction sites); same-wave pairs rebase and rerun `--write`, never hand-merging |
-| `TestWaitCensus.cs` | CB-4, CB-6, CB-7 |
-| `Censuses/SaveChainAdmissionCensus.cs` | CB-9a creates it; CB-9b deletes its rows. From CB-9a's merge, any chunk that adds a first Windows call to a `VaultSession` method classifies it there |
-| `docs/plans/40_nvda_matrix_remediation_contracts.md` (contract 40's R rows) | CB-10 (an addendum after R-5) and CB-9a (an addendum after R-9), same wave, different rows; the second to merge rebases and keeps both. Then CB-11 (its R-8 addendum, #1997), CB-17b (both PRs, merged), CB-34 (merged), CB-38 (merged: two notes under AR-48), CB-39 (merged: a section of its own, with the dated correction of 2026-11-29 that this plan's record of waves C14 and C15 adds), CB-38b (merged: a section of its own and an addendum after R-9), CB-45b (one AR row, for CB-45's Calls 2 and 10, and one addendum after R-9, for its Call 9), and CB-38c (an addendum after R-9; with CB-45b, the second to merge rebases and keeps both). Contract 40 is also in the palette row below, for CB-34, CB-38 and CB-38b |
+| `TestWaitCensus.cs` | CB-4, CB-6, CB-7, CB-40 (merged: its gate journey's two counts, for the journey's second deletion) |
+| `Censuses/SaveChainAdmissionCensus.cs` | CB-9a creates it; CB-9b deletes its rows. From CB-9a's merge, any chunk that adds a first Windows call to a `VaultSession` method classifies it there, as CB-40 (merged) did for `GetFileSummary` |
+| `docs/plans/40_nvda_matrix_remediation_contracts.md` (contract 40's R rows) | CB-10 (an addendum after R-5) and CB-9a (an addendum after R-9), same wave, different rows; the second to merge rebases and keeps both. Then CB-11 (its R-8 addendum, #1997), CB-17b (both PRs, merged), CB-34 (merged), CB-38 (merged: two notes under AR-48), CB-39 (merged: a section of its own, with the dated correction of 2026-11-29 that this plan's record of waves C14 and C15 adds), CB-38b (merged: a section of its own and an addendum after R-9), CB-45b (merged: one AR row, AR-84, for CB-45's Calls 2 and 10, and one addendum after R-9, for its Call 9), CB-40 (merged: a section of its own, with the dated correction of 2026-12-05 that this plan's record of waves C15 and C16 adds), and CB-38c (an addendum after R-9, after CB-45b's, appended and never rewritten, by the lead's ruling of 2026-11-30). Contract 40 is also in the palette row below, for CB-34, CB-38 and CB-38b |
 | `WorkspaceSaveCoordinator.cs` | CB-9a (`AdmittedForTests` and `INoteSaveChain`), then CB-9b |
 | `Panels/PanelWorkScheduler.cs` | CB-9a (`StartTrackedWork`), then any chunk that adds panel work; no later chunk is named for it yet |
 | `Support/StaThread.cs` | CB-1 only; CB-2's stall dump goes through the runtime's own dump path |
-| `ShellAccessibilityTests*.cs` (the gate) | CB-7, CB-19, CB-24, CB-17b (merged: its first PR's Import box journey, in a partial file of its own, `ShellAccessibilityTests.ImportBox.cs`), CB-20 (merged: the main partial's named census, `ShellAccessibilityTests.ReadingCaretMouse.cs` and `ShellAccessibilityTests.ReadingDiagramLines.cs`), CB-34 (merged: `ShellAccessibilityTests.Palette.cs`), CB-21 (merged: `ShellAccessibilityTests.ReadingList.cs`, with no new journey), CB-36 (merged, both PRs: `ShellAccessibilityTests.CanvasBoard.cs`), CB-39 (merged: `ShellAccessibilityTests.FilesTree.cs`), CB-38b (merged: the popover journey, in a new `ShellAccessibilityTests.EditorPopoverModal.cs`, and the journey's route out in `ShellAccessibilityTests.ShellRegions.cs`), CB-26 (one row of the main partial, `ShellAccessibilityTests.cs`, by the lead's ruling of 2026-11-28), CB-40, CB-18; never two in a wave that edit the same partial file. CB-20b and CB-38 added no journey, by their specs as the lead ruled them (2026-11-26 and 2026-11-27) |
-| `crates/slate-core/src/session.rs` | CB-8, CB-12, CB-9b (branched from CB-12's merge, 6b098c1e), CB-31 (merged; `index_file` now returns `Result<bool, VaultError>`, `true` when it wrote the path's first row, and CB-32 meets that signature), CB-32 (merged: the batch move's preflight and the rename's candidate scan use the fold; the one-time rebuild is migration 042, in `db.rs`, and did not start here), CB-33 (merged), then CB-45b, CB-45c and CB-45d, each after the one before it |
-| `crates/slate-core/src/session/directory_page.rs` | CB-45c (CB-45's design, #2042) |
-| `crates/slate-core/src/db.rs` | CB-32 (merged: `tree_sort_key`'s fold and migration 042), then CB-33 (merged: every open goes through one function, `configure_connection`, and a census holds that nothing opens a connection another way), then CB-45b (the reader connection, which opens through that function and joins the connections fact) |
-| `a11y.rs`, the corpus and the variant count | CB-14, then #2028 (merged: the constant `SEARCH_QUERY_UNREADABLE` and its test; no event or variant), then CB-17b (merged, its first PR: `WorkStillRunning`, with the corpus count at 240), then CB-16 (merged: the import events), then CB-20b (merged: one event, `DiagramSourceSpoken`, with the corpus count at 243), then CB-26 (folding announces "Collapsed." and "Expanded.", by the owner's answer of 2026-11-28); plan 44's WB-30 takes the next slot. CB-32 took no slot: its rebuild speaks nothing. CB-23's lines are in a module of their own, `empty_panels.rs`, and took no slot |
-| `crates/slate-uniffi/src/lib.rs` | CB-14 (a new event), CB-28 (one doc comment), CB-32 (one doc comment, on `backlinks`), CB-17b (merged, its first PR: `WorkStillRunning` and `RunningWork`), CB-23 (merged: the nine panel lines, through `empty_panel_line`), CB-34 (merged: two doc comments, on the palette's order), CB-16 (merged: the import events, `ImportPhase` and `import_status_line`), CB-20b (merged: `DiagramSourceSpoken`), CB-26 (the callout), CB-45d (only if `filter_files` gains a token); never two in a wave. CB-45b changes no FFI (CB-45's Call 3), so it is not in this row |
-| `diagram.rs`, `EditorInteractions.cs` | CB-27, CB-28, CB-29, then CB-15c and CB-22 (both merged; each edited `EditorInteractions.cs` only), then CB-38b (merged: `EditorInteractions.cs`, the hover stand-down, with `EditorInteractionPopoverHost.cs` and `EditorLandingSlot.cs`), then CB-38c (`EditorInteractions.cs`'s close routes) |
-| `WorkspaceViewModel*.cs`, `Panels/TasksReviewViewModel.cs` | CB-9a, CB-11, CB-9b, CB-14, CB-15a (one line of `WorkspaceViewModel.Properties.cs`, `EditTagAtItsTurn`, the tag edit's failure detail), CB-15c, CB-22, CB-17b (merged, its first PR: `WorkspaceViewModel.Bases.cs`, `WorkspaceViewModel.Properties.cs` and `Canvas/WorkspaceViewModel.Canvas.cs`), CB-23 (merged: `WorkspaceViewModel.cs`, `WorkspaceViewModel.Layout.cs` and a new `WorkspaceViewModel.EmptyPanels.cs`), CB-39 (merged: `WorkspaceViewModel.GraphCreate.cs`, where a graph's create takes its intent at the gesture, by the lead's ruling of 2026-11-28), CB-26 (the callouts' fold store, in a new `WorkspaceTabViewModel.Callouts.cs` and in `WorkspaceViewModel.cs`, with its clear in `ReplaceItem`; the lead's rulings of 2026-11-28 and 2026-11-29), then CB-38c (`WorkspaceViewModel.cs`'s `ReplaceItem`, the clean tab's reload) |
-| `FilesSidebarViewModel*.cs` (`FilesSidebarViewModel.Trash.cs` among them) | CB-13 (one line in `TryRenameSelected`'s catch, merged), then CB-9b (merged), CB-15a, CB-17b (merged, its first PR: the Files and Trash self-disabling buttons), CB-16 (merged), CB-35 (merged: the filter field, in `FilesSidebarViewModel.Filter.cs`), CB-39 (merged: `FilesSidebarViewModel.cs` and its `CanvasNotes`, `ChildExpansion`, `FileManagement`, `SurfaceNotes` and `TreeOperations` partials), CB-40, CB-41, CB-18 |
-| `VaultLifecycleViewModel.cs`, `Panels/BulkRenameViewModel.cs`, `Bases/BaseSurfaceView.cs`, `Graph/ConnectionsLeafView.cs`, `Graph/GraphInspectorView.cs` | CB-10 (`OpenVaultAsync` in `VaultLifecycleViewModel.cs` only), then CB-9b, CB-15a, CB-15b and CB-15c (each only where its spec names one of them), then CB-17b (merged, its first PR: the self-disabling groups, in all five files); no other C10 chunk edited them. CB-9a's spec edits none of them. CB-39 (merged) edited `VaultLifecycleViewModel.cs`: the template create takes its intent through the sidebar, and `Workspace_FileOpened` ends a waiting Reveal (the lead's rulings on its Call 5 and on an open from elsewhere, 2026-11-27 and 2026-11-28). CB-35b's members include the Bases quick filter and the graph inspector's queries, in `Bases/BaseSurfaceView.cs` and `Graph/GraphInspectorView.cs` (#2070) |
-| `MainWindow.xaml`, `MainWindow*.cs`, `WorkspaceTemplates.xaml` | CB-19, CB-24 (`MainWindow.AppMenu.cs`, onto the shared resting-pointer hold; `MainWindow.FilesToolbar.cs` and `MainWindow.RailMore.cs`, the two menus found on the way), CB-17a (merged; it edited none of them, since under CD11 it changes no product code), CB-22 (merged: two access keys in the Editor menu of `MainWindow.xaml`, "Actual Si_ze" and "Zoom Ou_t"), CB-17b (merged, both PRs: the buttons, then the sheets and the launcher, `WorkspaceTemplates.xaml` among them), CB-22b (merged: the sixteen other shared access keys in `MainWindow.xaml`), CB-23 (merged), CB-16 (merged: the status bar's Cancel, in a new `MainWindow.StatusBarCancel.cs`), CB-35 (merged), CB-38 (merged: `MainWindow.xaml` and `MainWindow.Seal.cs`, with `ShellSeal.cs`, for the touch and drag previews the seal takes), CB-39 (merged, in the same wave as CB-38, in methods CB-38 did not edit: `FileSidebar_TreeSelectionRestored`, `ArmSidebarRename` and the open's queued editor landing in `MainWindow.xaml.cs`, and Move To's focus return in `MainWindow.MoveTo.cs`; the lead's ruling on its Call 1, 2026-11-27, widened on 2026-11-28), CB-38b (merged: `MainWindow.xaml`'s menu trigger, `MainWindow.ShellRegions.cs`, `MainWindow.Palette.cs` and `MainWindow.MoveTo.cs`, the last admitted by the lead on 2026-11-29; it left CB-39's `MainWindow.xaml.cs` methods unedited), CB-40, CB-18 |
-| `focus_integrity_manifest.json` | CB-17a, CB-17b (merged, both PRs), CB-23 (merged: the line's row), CB-16 (merged), CB-38b (merged: the menu trigger's witness, admitted by the lead on 2026-11-28), CB-18, then any chunk that adds a focus site |
-| `Reading/` (`ReadingDocumentBuilder`, `ReadingSurface`, `ReadingContentViewModel`) | CB-28, CB-29 (`ReadingDocumentBuilder`, `ReadingContentViewModel` and `ReadingEmbedArtifact`, merged), CB-15c, CB-20 (merged), CB-21 (merged: `ReadingSurface` and `HeadingStyleText`), CB-20b (merged: `ReadingDiagramElement`, `ReadingDocumentBuilder`, `ReadingNavigator`, `ReadingSemantics` and `ReadingSurface`), CB-26 |
+| `ShellAccessibilityTests*.cs` (the gate) | CB-7, CB-19, CB-24, CB-17b (merged: its first PR's Import box journey, in a partial file of its own, `ShellAccessibilityTests.ImportBox.cs`), CB-20 (merged: the main partial's named census, `ShellAccessibilityTests.ReadingCaretMouse.cs` and `ShellAccessibilityTests.ReadingDiagramLines.cs`), CB-34 (merged: `ShellAccessibilityTests.Palette.cs`), CB-21 (merged: `ShellAccessibilityTests.ReadingList.cs`, with no new journey), CB-36 (merged, both PRs: `ShellAccessibilityTests.CanvasBoard.cs`), CB-39 (merged: `ShellAccessibilityTests.FilesTree.cs`), CB-38b (merged: the popover journey, in a new `ShellAccessibilityTests.EditorPopoverModal.cs`, and the journey's route out in `ShellAccessibilityTests.ShellRegions.cs`), CB-26 (merged: one row of the main partial, `ShellAccessibilityTests.cs`, by the lead's ruling of 2026-11-28), CB-40 (merged: one new journey and one extended, in `ShellAccessibilityTests.Rescan.cs`), CB-18; never two in a wave that edit the same partial file. CB-20b and CB-38 added no journey, by their specs as the lead ruled them (2026-11-26 and 2026-11-27); CB-38c and CB-35b add none, by the lead's rulings of 2026-11-30 |
+| `crates/slate-core/src/session.rs` | CB-8, CB-12, CB-9b (branched from CB-12's merge, 6b098c1e), CB-31 (merged; `index_file` now returns `Result<bool, VaultError>`, `true` when it wrote the path's first row, and CB-32 meets that signature), CB-32 (merged: the batch move's preflight and the rename's candidate scan use the fold; the one-time rebuild is migration 042, in `db.rs`, and did not start here), CB-33 (merged), then CB-45b (merged, with a new `session/read_seat.rs`), CB-45c and CB-45d, each after the one before it |
+| `crates/slate-core/src/session/directory_page.rs` | CB-45b (merged: a test seam for the progress handler's interval), then CB-45c (CB-45's design, #2042) |
+| `crates/slate-core/src/db.rs` | CB-32 (merged: `tree_sort_key`'s fold and migration 042), then CB-33 (merged: every open goes through one function, `configure_connection`, and a census holds that nothing opens a connection another way), then CB-45b (merged: the reader connection, which opens through that function and joins the connections fact, with `db/anchored.rs`, `db/anchored_windows.rs`, and `tasks_db.rs`'s two calls of `open_connection`, which now name an access mode) |
+| `a11y.rs`, the corpus and the variant count | CB-14, then #2028 (merged: the constant `SEARCH_QUERY_UNREADABLE` and its test; no event or variant), then CB-17b (merged, its first PR: `WorkStillRunning`, with the corpus count at 240), then CB-16 (merged: the import events), then CB-20b (merged: one event, `DiagramSourceSpoken`, with the corpus count at 243), then CB-26 (merged: `ReadingCalloutToggled`, which says "Collapsed." or "Expanded.", by the owner's answer of 2026-11-28, and a `Callout` landing target); plan 44's WB-30 takes the next slot. CB-32 took no slot: its rebuild speaks nothing. CB-23's lines are in a module of their own, `empty_panels.rs`, and took no slot |
+| `crates/slate-uniffi/src/lib.rs` | CB-14 (a new event), CB-28 (one doc comment), CB-32 (one doc comment, on `backlinks`), CB-17b (merged, its first PR: `WorkStillRunning` and `RunningWork`), CB-23 (merged: the nine panel lines, through `empty_panel_line`), CB-34 (merged: two doc comments, on the palette's order), CB-16 (merged: the import events, `ImportPhase` and `import_status_line`), CB-20b (merged: `DiagramSourceSpoken`), CB-26 (merged: the callout), CB-45d (only if `filter_files` gains a token); never two in a wave. CB-45b changes no FFI (CB-45's Call 3), so it is not in this row |
+| `diagram.rs`, `EditorInteractions.cs` | CB-27, CB-28, CB-29, then CB-15c and CB-22 (both merged; each edited `EditorInteractions.cs` only), then CB-38b (merged: `EditorInteractions.cs`, the hover stand-down, with `EditorInteractionPopoverHost.cs` and `EditorLandingSlot.cs`), then CB-38c (`EditorInteractions.cs`'s close routes, with `EditorInteractionPopoverHost.cs` and `EditorEmbedPreview.cs` for option B, admitted by the lead on 2026-11-30) |
+| `WorkspaceViewModel*.cs`, `Panels/TasksReviewViewModel.cs` | CB-9a, CB-11, CB-9b, CB-14, CB-15a (one line of `WorkspaceViewModel.Properties.cs`, `EditTagAtItsTurn`, the tag edit's failure detail), CB-15c, CB-22, CB-17b (merged, its first PR: `WorkspaceViewModel.Bases.cs`, `WorkspaceViewModel.Properties.cs` and `Canvas/WorkspaceViewModel.Canvas.cs`), CB-23 (merged: `WorkspaceViewModel.cs`, `WorkspaceViewModel.Layout.cs` and a new `WorkspaceViewModel.EmptyPanels.cs`), CB-39 (merged: `WorkspaceViewModel.GraphCreate.cs`, where a graph's create takes its intent at the gesture, by the lead's ruling of 2026-11-28), CB-26 (merged: the callouts' fold store, in a new `WorkspaceTabViewModel.Callouts.cs` and in `WorkspaceViewModel.cs`, with its clear in `ReplaceItem`; the lead's rulings of 2026-11-28 and 2026-11-29), then CB-38c (`WorkspaceViewModel.cs`'s `ReplaceItem`, the clean tab's reload) |
+| `FilesSidebarViewModel*.cs` (`FilesSidebarViewModel.Trash.cs` among them) | CB-13 (one line in `TryRenameSelected`'s catch, merged), then CB-9b (merged), CB-15a, CB-17b (merged, its first PR: the Files and Trash self-disabling buttons), CB-16 (merged), CB-35 (merged: the filter field, in `FilesSidebarViewModel.Filter.cs`), CB-39 (merged: `FilesSidebarViewModel.cs` and its `CanvasNotes`, `ChildExpansion`, `FileManagement`, `SurfaceNotes` and `TreeOperations` partials), CB-40 (merged: `FilesSidebarViewModel.cs` and its `FileManagement`, `Filter`, `RescanReconcile`, `SurfaceNotes` and `TreeOperations` partials), CB-41, CB-18 |
+| `VaultLifecycleViewModel.cs`, `Panels/BulkRenameViewModel.cs`, `Bases/BaseSurfaceView.cs`, `Graph/ConnectionsLeafView.cs`, `Graph/GraphInspectorView.cs` | CB-10 (`OpenVaultAsync` in `VaultLifecycleViewModel.cs` only), then CB-9b, CB-15a, CB-15b and CB-15c (each only where its spec names one of them), then CB-17b (merged, its first PR: the self-disabling groups, in all five files); no other C10 chunk edited them. CB-9a's spec edits none of them. CB-39 (merged) edited `VaultLifecycleViewModel.cs`: the template create takes its intent through the sidebar, and `Workspace_FileOpened` ends a waiting Reveal (the lead's rulings on its Call 5 and on an open from elsewhere, 2026-11-27 and 2026-11-28). CB-35b's members include the Bases quick filter and the graph inspector's name query, in `Bases/BaseSurfaceView.cs` and `Graph/GraphInspectorView.cs` (#2070); its group query is exempt (corrected on 2026-12-05) |
+| `MainWindow.xaml`, `MainWindow*.cs`, `WorkspaceTemplates.xaml` | CB-19, CB-24 (`MainWindow.AppMenu.cs`, onto the shared resting-pointer hold; `MainWindow.FilesToolbar.cs` and `MainWindow.RailMore.cs`, the two menus found on the way), CB-17a (merged; it edited none of them, since under CD11 it changes no product code), CB-22 (merged: two access keys in the Editor menu of `MainWindow.xaml`, "Actual Si_ze" and "Zoom Ou_t"), CB-17b (merged, both PRs: the buttons, then the sheets and the launcher, `WorkspaceTemplates.xaml` among them), CB-22b (merged: the sixteen other shared access keys in `MainWindow.xaml`), CB-23 (merged), CB-16 (merged: the status bar's Cancel, in a new `MainWindow.StatusBarCancel.cs`), CB-35 (merged), CB-38 (merged: `MainWindow.xaml` and `MainWindow.Seal.cs`, with `ShellSeal.cs`, for the touch and drag previews the seal takes), CB-39 (merged, in the same wave as CB-38, in methods CB-38 did not edit: `FileSidebar_TreeSelectionRestored`, `ArmSidebarRename` and the open's queued editor landing in `MainWindow.xaml.cs`, and Move To's focus return in `MainWindow.MoveTo.cs`; the lead's ruling on its Call 1, 2026-11-27, widened on 2026-11-28), CB-38b (merged: `MainWindow.xaml`'s menu trigger, `MainWindow.ShellRegions.cs`, `MainWindow.Palette.cs` and `MainWindow.MoveTo.cs`, the last admitted by the lead on 2026-11-29; it left CB-39's `MainWindow.xaml.cs` methods unedited), CB-40 (merged: one wiring line in `MainWindow.xaml.cs`, `ObserveFileSidebar` and its unobserve), CB-35b (`MainWindow.Citations.cs` and `MainWindow.Properties.cs`, where the bibliography's and Bulk Rename's publishing handlers end, admitted by the lead on 2026-11-30), CB-18 |
+| `focus_integrity_manifest.json` | CB-17a, CB-17b (merged, both PRs), CB-23 (merged: the line's row), CB-16 (merged), CB-38b (merged: the menu trigger's witness, admitted by the lead on 2026-11-28), CB-40 (merged: the filter results' key, renamed with `PublishFilterResults`), CB-18, then any chunk that adds a focus site |
+| `Reading/` (`ReadingDocumentBuilder`, `ReadingSurface`, `ReadingContentViewModel`) | CB-28, CB-29 (`ReadingDocumentBuilder`, `ReadingContentViewModel` and `ReadingEmbedArtifact`, merged), CB-15c, CB-20 (merged), CB-21 (merged: `ReadingSurface` and `HeadingStyleText`), CB-20b (merged: `ReadingDiagramElement`, `ReadingDocumentBuilder`, `ReadingNavigator`, `ReadingSemantics` and `ReadingSurface`), CB-26 (merged: `ReadingContentViewModel`, `ReadingDocumentBuilder`, `ReadingLandmark`, `ReadingNavigator`, `ReadingSemantics`, `ReadingSurface` and `ReadingTextIndex`; `ReadingSurface` also keeps the caret through a rescan reload, a defect on `main` it fixed) |
 | `links_db.rs` | CB-31 (merged: `heal_rows_naming_first_indexed` replaces `heal_after_create`), then CB-32 (merged: a link row's context is trimmed when it is read). CB-33 did not edit it: its remedy is on the connection, not in the statements |
-| `CommandPaletteViewModel.cs`, `28_palette_contracts.md`, contract 40 | CB-34 (merged: `CommandPaletteViewModel.cs`, its results presenter, and contracts 28 and 40), CB-35 (merged: a record in contract 28), then CB-38 (merged: the two contracts only, with the route table appended under contract 28's I3 and three contract premises its probe disproved corrected; it edited neither `CommandPaletteViewModel.cs` nor `ModalSurfaces.cs`, and its `MainWindow` files are in the row above), then CB-38b (merged: `ModalSurfaces.cs` and its tests, and the two contracts; `CommandPaletteViewModel.cs` holds no popover read, so it edited none). Contract 40's R rows are in a row of their own above, for CB-10 and CB-9a |
-| `QuickSwitcherViewModel.cs`, `Search/SearchOverlayViewModel.cs`, `FileManagement/MoveToPickerViewModel.cs`, `Canvas/CanvasPromptViewModel.cs`, `Canvas/CanvasVaultFilePickerViewModel.cs` (added 2026-11-26) | CB-17b (merged, its first PR: `QuickSwitcherViewModel.cs`), CB-35 (merged: each lays out its list in the operation that publishes it, through a new `PublishedList.cs`, and `SearchFieldCensus` holds them), then CB-45b (`QuickSwitcherViewModel.cs`, for CB-45's Call 9) |
+| `CommandPaletteViewModel.cs`, `28_palette_contracts.md`, contract 40 | CB-34 (merged: `CommandPaletteViewModel.cs`, its results presenter, and contracts 28 and 40), CB-35 (merged: a record in contract 28), then CB-38 (merged: the two contracts only, with the route table appended under contract 28's I3 and three contract premises its probe disproved corrected; it edited neither `CommandPaletteViewModel.cs` nor `ModalSurfaces.cs`, and its `MainWindow` files are in the row above), then CB-38b (merged: `ModalSurfaces.cs` and its tests, and the two contracts; `CommandPaletteViewModel.cs` holds no popover read, so it edited none), then CB-35b (contract 28, with contract 25, `25_bases_grid_contracts.md`, admitted by the lead on 2026-11-30). Contract 40's R rows are in a row of their own above, for CB-10 and CB-9a |
+| `QuickSwitcherViewModel.cs`, `Search/SearchOverlayViewModel.cs`, `FileManagement/MoveToPickerViewModel.cs`, `Canvas/CanvasPromptViewModel.cs`, `Canvas/CanvasVaultFilePickerViewModel.cs` (added 2026-11-26) | CB-17b (merged, its first PR: `QuickSwitcherViewModel.cs`), CB-35 (merged: each lays out its list in the operation that publishes it, through a new `PublishedList.cs`, and `SearchFieldCensus` holds them), then CB-45b (merged: `QuickSwitcherViewModel.cs`, for CB-45's Call 9) |
+| `SearchFieldCensus.cs`, `SearchFieldPublicationTests*.cs`, `AccessibleDataGrid.cs`, `Graph/GraphTableView.cs`, `Graph/GraphSurfaceView.cs`, `Canvas/CanvasSurfaceView.cs`, `BibliographyViewModel.cs` (added 2026-12-05) | CB-35 (merged: the census and the publication facts), CB-40 (merged: `SearchFieldPublicationTests.cs`, the filter's publication fact), then CB-35b (the census's seven held rows and its exempt one, a new `SearchFieldPublicationTests.Grids.cs`, `CanvasNavigatorTests`, and the settle at each member's own handler in the five product files named here and in `Bases/BaseSurfaceView.cs`, admitted by the lead on 2026-11-30) |
 | `Canvas/CanvasRendererView.cs`, `CanvasRendererPeers.cs`, `CanvasRendererPeerTests.cs` | CB-36 (merged, both PRs; the second also edited `Canvas/CanvasPeerTopology.cs`), then CB-37 (merged: `CanvasRendererPeerTests.cs` and a new partial of it, `CanvasRendererPeerTests.Selection.cs`; its product files are in the next row) |
 | `Canvas/CanvasDocumentViewModel.cs`, `Canvas/CanvasNoteCreation.cs`, `FileManagement/SurfaceNoteCreation.cs`, and CB-37's canvas files (added 2026-11-29) | CB-39 (merged: `CanvasDocumentViewModel.cs`, where Convert to Note takes its intent after its own checks, `CanvasNoteCreation.cs` and `SurfaceNoteCreation.cs`; the lead's ruling of 2026-11-28 on its second merge judge's minor 3), then CB-37 (merged: `CanvasDocumentViewModel.cs`, `CanvasOutlineView.cs`, `CanvasTableView.cs`, `CanvasLoadPipeline.cs`, `CanvasLeaseTransfer.cs`, `CanvasMutationFunnel.cs` and `CanvasPublication.cs`, each admitted by the lead, the last during Codex's rounds), with `34_canvas_contracts.md` (CD25's amendment under A12, TE-5b's correction and the regenerated reconciliation tables) |
 | `VaultLifecycleViewModel.Rescan.cs`, `VaultLifecycleViewModel.FileChanges.cs` (added 2026-11-29) | CB-38c (the watcher's routes and its sentence) |
-| `chords.json`, `ChordTable.cs`, `Commands/NavigationHelp.cs`, the parity matrix | CB-20b (merged: the math source row, Ctrl+Shift+Enter, now speaks a diagram's source too, and `NavigationHelp.cs`'s reading help line names it), then CB-26 (Ctrl+Alt+O and Ctrl+Alt+Shift+O to the next and previous callout, by the owner's answers of 2026-11-28 and 2026-11-29, and `NavigationHelp.cs`, by the lead's ruling of 2026-11-28) |
-| the golden image (`provision-guest.ps1`, `versions.json`, `Golden.Tests.ps1`) | CB-43 only |
+| `chords.json`, `ChordTable.cs`, `Commands/NavigationHelp.cs`, the parity matrix | CB-20b (merged: the math source row, Ctrl+Shift+Enter, now speaks a diagram's source too, and `NavigationHelp.cs`'s reading help line names it), then CB-26 (merged: Ctrl+Alt+O and Ctrl+Alt+Shift+O to the next and previous callout, by the owner's answers of 2026-11-28 and 2026-11-29, and `NavigationHelp.cs`, by the lead's ruling of 2026-11-28) |
+| the golden image (`provision-guest.ps1`, `build-golden.ps1`, `versions.json`, `Golden.Tests.ps1`), `ci/windows-runner/SlateCiHost.psm1` and `scripts/windows/wer-dumps.ps1` (the last two added 2026-12-05, from CB-43's spec) | CB-43 only (merged: with a new `make-wer-probe.ps1`, the probe's generator, `scripts/tests/test_wer_dumps.py`, `TestHostCrashDumpCensus.cs` and the runbook, `docs/runbooks/self-hosted-windows-runner.md`) |
 
 ## 7. Verification lanes and the local loop
 
@@ -1040,12 +1106,12 @@ Plan 44 §7 applies. Per kind of chunk, what its PR body quotes:
 |---|---|---|
 | Answer §3 | Done on 2026-11-16 (§3.1) | all |
 | The second step of CD12(b), CD20, CD25, CD27 and CD29: read the spike, the calibration table, the diagnosis, the proposed popover rule or the probe, and answer | In that chunk's PR; CD20's was answered on 2026-11-20 (3 s, §3.1), CD12(b)'s on 2026-11-22 ("Before the source", §3.1), and CD25's and CD27's on 2026-11-28 ("Yes, nothing selected (Recommended)" and "Only while you are in it (Recommended)", §3.1); CD29's remains | CB-20 CB-29 CB-37 CB-38b CB-41 |
-| Read the short designs for CB-26 and CB-36 (the plan lead's call, 2026-11-16, §3.1), CB-40's design step (CD28) and CB-45's design (CD34) | Before that chunk's code; CB-36's after its scan is seen to fail and before the chip code; CB-45's before CB-45b starts. CB-45's was read, and its two points confirmed, on 2026-11-22; CB-36's was answered on 2026-11-25 and again on 2026-11-26; CB-26's was read and answered on 2026-11-28, and its chord changed on 2026-11-29 (§3.1) | CB-26 CB-36 CB-40 CB-45 |
+| Read the short designs for CB-26 and CB-36 (the plan lead's call, 2026-11-16, §3.1), CB-40's design step (CD28) and CB-45's design (CD34) | Before that chunk's code; CB-36's after its scan is seen to fail and before the chip code; CB-45's before CB-45b starts. CB-45's was read, and its two points confirmed, on 2026-11-22; CB-36's was answered on 2026-11-25 and again on 2026-11-26; CB-26's was read and answered on 2026-11-28, and its chord changed on 2026-11-29; CB-40's was read and answered on 2026-11-29 (§3.1). All four are done | CB-26 CB-36 CB-40 CB-45 |
 | The ruleset `PUT` from #1639, so #1565 can close | Any time; the week's watch is met | (audit) |
 | `/design-sync`, so #1756 can close | Any time | (audit) |
 | The four Studio steps for #1564 | Any time | (audit) |
 | Two Slate sessions on one vault for the field pass, if the launcher cannot start two | Not needed: CB-12's pass started the second window by hand (#1996) | CB-12 |
-| One golden rebuild, then a `home-only` run and #1903's probe | After CB-43 merges (and after CB-44, if it changes what the image needs) | CB-43 |
+| One golden rebuild, then a `home-only` run and #1903's probe | After CB-43 merges (and after CB-44, if it changes what the image needs). CB-43 merged on 2026-11-30, so the owner can start: the steps are the runbook's "Refreshing the golden image", steps 1 to 9 (§12, Waves C15 and C16) | CB-43 |
 | The VoiceOver passes and Mac adoptions on the ledger | Plan 43's queue | (ledger) |
 
 **"Mac work owed by plan 47"** is one issue, #1954, opened by CB-0. Lines known
@@ -1105,7 +1171,9 @@ or text" on 2026-11-18. The lines this list gained on 2026-11-26, from
 waves C10 to C13, are comments on #1954 and are not yet in its body.
 Waves C14 and C15 added theirs as comments too: CB-20b's correction
 above (comment 7208844367), and CB-38b's line that nobody checked
-whether the Mac's menu keys act while its embed preview is shown.
+whether the Mac's menu keys act while its embed preview is shown. So
+did CB-26 (comment 7262780892) and CB-45b (comment 7273954081), which
+the record of waves C15 and C16 names.
 
 **"Plan 47 deferred finds"** (#1955) is the second issue CB-0 opens (§4 rule 10).
 It starts with the finds §9 gives to CB-46.
@@ -1149,7 +1217,7 @@ next reader does not file it.
 | Quick Open and the sidebar filter miss a final-sigma name | CB-32 (delivered by #2033) |
 | `SavedButUnindexed` reaches other leads after the #1890 sweep ("… failed: Saved, but not indexed yet") | CB-14 lists the sites; the fixes are deferred to CB-46 |
 | The sidebar filter's and the Bases export's cancel paths, unverified members of #1830's class | CB-16 (delivered by #2061: both filter paths fixed; the Bases export's and Copy as Markdown's silent drop filed as #2056) |
-| The golden image's evergreen installers; the floating Python patch | CB-43 (CD32) |
+| The golden image's evergreen installers; the floating Python patch | CB-43 (CD32), recorded: §3's CD32 row |
 | WB-28 PR 1's two facts that needed an elevated session | Delivered by #1930 |
 | The canvas and graph trigger ledgers have no `--check`, and `test_canvas_trigger_ledger.py` runs in no workflow | CB-46, on the deferred list |
 | The device stores (`preferences.json`, `recent-vaults.json`) do not retry a refused rename, as the vault stores now do | CB-46, on the deferred list |
@@ -1241,6 +1309,10 @@ started:
 | CB-39 | `specs/cb39_reveal_seats_when_the_folder_lists.md` |
 | CB-37 | `specs/cb37_a_deselect_made_while_an_edit_installs_stands.md` |
 | CB-38b | `specs/cb38b_the_editor_popover_is_part_of_the_modal_surface.md` |
+| CB-26 | `specs/cb26_a_callout_is_an_element_a_reader_can_move_to_and_fold.md` |
+| CB-45b | `specs/cb45b_quick_opens_reads_do_not_wait_behind_a_scan.md` |
+| CB-43 | `specs/cb43_the_next_golden_image_arms_dumps_and_bakes_the_pinned_sdk.md` |
+| CB-40 | `specs/cb40_a_publication_keeps_the_trees_rows_while_a_lists_row_is_selected.md` |
 
 CB-13's and CB-27's specs were written on 2026-11-16 at 7c2d45e0 and
 each ends with the corrections its delivery made. Wave C5's specs were
@@ -1291,8 +1363,20 @@ written on 2026-11-28 at ca5e04f3; CB-37's PR added it to the
 repository, and this record adds one line to its account of what
 delivery changed, the merge judge's. They have the same three parts,
 and the same plain descriptions where a principal's copy named a local
-folder or file. CB-26's design and spec are not merged, and they follow
-with its record.
+folder or file. CB-26's spec follows with its record, below.
+
+CB-26's spec was written on 2026-11-28 at ca5e04f3; its PR added it to
+the repository, and this record replaces that copy with the final one,
+which adds the merge judge's rounds, the hosted skip of the arrow fact,
+the whole run, #2113, #2114 and two claims that proved wrong. The design
+the owner read is kept in the principal's working notes, and §3.1's CD17
+row quotes its eight choices. Wave C16's specs for CB-45b and CB-43 were
+written on 2026-11-29 at 7c4e0e23 and re-read at d265f778, and CB-40's,
+in three versions, on 2026-11-29 against 7c4e0e23 and d265f778; its
+design for the owner stays in the principal's working notes, and §3.1's
+CD28 row quotes its three choices. They have the same three parts, and
+the same plain descriptions where a principal's copy named a local
+folder, a file beside it or a worktree's full path.
 
 The reading notes behind every chunk are in
 `47_windows_core_closeout/reading/`: nine reports, one per code area,
@@ -1328,6 +1412,8 @@ against that day's `main`.
   It is here by the owner's decision (CD17), recorded as the owner's
   call. Its design step, which is the plan lead's call, 2026-11-16, its
   full NVDA pass and the blind Mac mirror edit are where it can slip.
+  Corrected on 2026-12-05: CB-26 merged as #2109 on 2026-11-29; the
+  Mac's adoption and its VoiceOver pass are still owed (#1954).
 - **CB-36's drawn chips are also a feature-sized change,** taken on the
   owner's decision (CD24). They change what a sighted user sees on
   every board, and no chip token exists in `design/windows`. CB-36's
@@ -1345,7 +1431,8 @@ against that day's `main`.
   PR count and the wave count above are floors. The design, read by the
   owner on 2026-11-22, cuts three: CB-45b (Quick Open), CB-45c (the
   Files tree, the directory pages and the tag tree) and CB-45d (search
-  and the sidebar filter, which ends #1718).
+  and the sidebar filter, which ends #1718). CB-45b merged as #2116 on
+  2026-11-30 (corrected on 2026-12-05).
 - **Seven chunks now change the FFI,** one a wave (§6). A slip in one
   holds the next, and each needs both bindings regenerated and the
   Mac's consumers kept compiling with no Mac to run them. Corrected on
@@ -1383,7 +1470,9 @@ against that day's `main`.
   regression in Escape, typing or Invoke.
 - **CB-40 is the code that stopped WB-6 after three review rounds.** It
   has a design step and a Codex review for that reason; do not size it
-  from the diff.
+  from the diff. Corrected on 2026-12-05: its design was read and
+  answered on 2026-11-29, Codex approved in its second round, and it
+  merged as #2119 on 2026-11-30 after three reads by the merge judge.
 - **CB-9b's many-path admission can hang Close Vault** if an admitted
   apply is not cancelled before teardown settles. #1888's first two
   review rounds found the same symptom by another cause: a ticket left
@@ -1395,7 +1484,9 @@ against that day's `main`.
 - **CB-28 reverses a fact pinned two days before the baseline.** If the
   owner prefers the retry, the memory needs an expiry and a clock seam.
 - **CB-43 cannot be finished by an agent:** it needs the owner's rebuild,
-  and the image was rebuilt on 2026-11-14 without it.
+  and the image was rebuilt on 2026-11-14 without it. Corrected on
+  2026-12-05: CB-43 merged as #2117 on 2026-11-30, and the owner's
+  rebuild, `home-only` run and #1903's probe can start (§8).
 - **CB-44 moves CI's runtime backwards,** below what developers run. That
   is the cooldown working as written; the owner should see it first.
 - **The censuses are ratchets with allow-lists.** If an entry is easy to
@@ -1475,6 +1566,10 @@ owner's call, a second answer, a rebuild or a ledger line.
 | CB-39 | #2090 | 2026-11-28 (ca5e04f3) | #1670 | 16 / 3 / 5 / 8 (filed #2084, #2087, #2088, #2092, #2093, #2094, #2095, #2096) | not delivered: the NVDA rows for a slow load (another note opened during it, the keys moved, a silent seat then an explicit Reveal of that row) and for round 19's four slow-path outcome changes, all covered by held-worker facts; a fact that tells Move To's confirm ordering apart (its mutation does not bite); keys anywhere other than an editor, the graph table, a header segment, the Connections leaf, the Files pane and the tree, measured; the header-stop fact narrows the header by its width, not by Files showing. Owner's-eye: a late Reveal after the reader moved selects its row silently, learnt only on returning to Files; it lands only on the item the gesture left the keys on (another row or header control, a caret move or typing makes it silent); keys put in Files during the wait (a toolbar or File actions button, a field, the tree, another row) end it silently until #2084, including a reader who goes to Files to look for it (the delta judge's minor 1); a refused close's cancelled load ends it (#2084); an open through the unsaved-changes prompt while a create publishes can leave the Files side on the created note (#2094); a Reveal into a date group the reader collapsed opens it; a Reveal under a filter says "Filter cleared." first; the tree's full help text is read on every landing; the revealed note replaces a transient tab, as a tree selection does; a context menu's Reveal returns the keys to the menu's row before the landing |
 | CB-37 | #2102 | 2026-11-29 (a038581a) | #1724 (CD25) | 8 / 2 / 2 / 4 | Owner's eye: "nothing selected" does not survive leaving the canvas and coming back (contract 34 R-10 landing on the board, the outline and the table); Where Am I's first-card fallback, filed as #2105; the outline's landing seats its first shown row when the keys fall from a removed row and the seat is unshown (as on main). Filed #2099, #2100, #2101, #2105. Two #1955 comments (7255708159; the judge's minor 1 and nits 1, 3, 4, 7258737963). TE-5b's wording correction for the docs PR |
 | CB-38b | #2104 | 2026-11-29 (7c4e0e23) | #1665 referenced, stays open (CD27; owner 2026-11-28 "Only while you are in it (Recommended)" and "New plan chunk, #1665 stays open (Recommended)"); remainder is CB-38c | 8 / 4 / 1 / 3 | Filed #2097 (window Escape binding closes the popover from outside it), #2098 (TR-7's InputBindings half), #2103 (F10 and Alt enter Windows' system-menu mode under every sheet, now also in the popover). Deferred: plan 47 CB-38c. #1955: four comments (judge nits 1-3; delta red team G2-G5, G5 unconfirmed; the ring-fact and first-stop nits). Not delivered: the watcher hold and the popover surviving an outside change (CB-38c); Ctrl+Shift+E still acts from inside the popover (TR-7, a plan correction the lead records); facts needing a desktop to give a menu or the foreground the keys skip on hosted runners (#1680); Mac not checked (a #1954 line); an IsPopoverOpen guard no path reaches; the inactive-window residual. Owner's eye: F10 and Alt from the popover enter the system-menu mode (#2103; on base they opened the app menu); the keys land on the card's first stop when a preview resolves (the owner can object); an activation rescan is declined and not replayed while the keys are in the popover; TR-7's chords act behind the popover (#2098); a late Reveal ends while the keys are in the popover; only the menu follows the popover, not the scrims. Codex at effort high, five rounds (rounds 3 and 5 approve); judge MERGE 0/0/1/7, then delta MERGE 0/0/0/5; red teams: spec, diff, three deltas; NVDA base and head recorded. A hook refused the worker's edits twice; by the owner's answer of 2026-11-29, "Principal Q makes them (Recommended)", the principal made G1, G6 and G7 |
+| CB-26 | #2109 | 2026-11-29 (da29bf10) | #1775 (CD17) | 13 / 5 / 3 / 5 | Filed #2106 (test host memory on main), #2108 (Milestone W: callout colours and icons), #2113 (SheetOpeningTests MoveToSheet one-off), #2114 (a failed surface merge leaves the memo, so a return to the earlier text keeps the notice), and the #2091 sighting. #1955 comments 7262781150 and 7269240331; #1954 comment 7262780892. Owner's eye: Enter just before a title's link opens the link; an all-capitals type such as [!FAQ] shows and reads in title case, "Faq"; the focus help sentence gains "Next callout: Control Alt O. Enter or Space folds one."; the caret survives a rescan reload of its note on every line; the chord is Ctrl+Alt+O (previous: Ctrl+Alt+Shift+O), because Ctrl+Alt+Q is held by a global hotkey on this machine ("Replace Q with O", 2026-11-29); Narrator's scan mode cannot fold a callout; the Mac's VoiceOver output changes with no pass (#1954); the arrow folds on a release it holds the mouse for, including after a drag off it; the chord landing speaks title first and the arrival line type first. Not delivered: VoiceOver and the Mac's adoption (every Swift edit blind); a full NVDA and Narrator pass on the final head (full passes ran before the judge's fixes; the rescan-reload step was heard again); the arrow fact skips where a desktop refuses mouse capture (#1680); Narrator's scan-mode fold |
+| CB-45b | #2116 | 2026-11-30 (fd9d3cb5) | none (Refs #1718, open until CB-45d; CD34) | 1 / 0 / 0 / 1 (filed #2115) | Owner's eye: the row named twice when the keys sat on the removed result ("Selected: charlie-02", then "charlie-02 \| sets/charlie-02.md \| 1 of 26"; Call B); "Could not reopen echo-02.md: The system cannot find the file specified. (os error 2)" and a blank tab, met more often now that a pre-scan row can be opened during a scan (#2115; AR-84 accepts the failed open); a re-selected default row is not the reader's, so a later re-rank that removes it moves the selection unnamed; a second background removal is named too (Call A, unlike the palette's name-once rule); AR-84's batch wording corrected to "for example a save, the trash of a file or folder, or a batch trash for the whole of its run" beside the 2026-11-22 text ("a save, or a batch move or batch trash"). Four judge nits on #1955 (comment 7273898338). The Mac line on #1954 (comment 7273954081). Not delivered: NVDA for a Slate-owned write's re-rank that loses the reader's row; fact 12's red on exFAT (green on both volumes on #2116); VoiceOver; macOS beyond the one Swift fact |
+| CB-43 | #2117 | 2026-11-30 (f46dfe88) | none (Refs #1903 #1614, both open: #1903 ends on the owner's probe on a rebuilt home VM, #1614 at CB-44; CD31 CD32) | 3 / 2 / 0 / 1 (filed #2118) | The owner's golden rebuild, home-only run and #1903's probe (the nine steps below); #2118 (the image's SDK archive is not hash-checked; CB-44 recommended to carry the image's side); eight judge findings on #1955 (comment 7279337474). Not delivered: WER for a limited user and DontShowUI on a client build; the gathers on a real sealed disk; a local whole Windows unit run at the final head (the lane's app job ran the whole project green at 506fa7be); a probe run of the committed generator (run 46392742087 used its first version); a real build server refusing on a CI runner |
+| CB-40 | #2119 | 2026-11-30 (030147ca) | #1669 (CD28) | 8 / 5 / 1 / 2 (filed #2110, #2111) | The owner's answers of 2026-11-29: A "Leave it unselected (Recommended)", B "Follow the selected note (Recommended)", C "The row you picked (Recommended)". The lead's ruling on a dropped result, reversed on 2026-11-30: while the filter is on, a result the re-run drops hands off only to its own note's shown tree row, else the selection lets go; rule C stays for the reader's own clear and the dual-pane turn-off. Owner's eye: after you pick a filter result and it stops matching, the File actions stay on that note if the tree shows it, and otherwise go quiet until you pick again; with the filter and the dual pane both on, the results list keeps its mark on the picked result through re-runs, so going back to the list lands on a result shown selected while the File actions act on the dual-pane row (#1955 comment 7279354013). #1955 comment 7287169201 (three judge items). Not delivered: no whole local SlateWindows.Tests run after de66a828 (CI ran the whole suite green on 78c2c711); NVDA not rerun after c1d0f866; the Mac |
 
 CB-0, beyond its docs PR: it opened #1954 ("Mac work owed by plan 47"),
 #1955 ("Plan 47 deferred finds") and #1956 (CD38's catalogue, in
@@ -3884,3 +3979,257 @@ ends. Each was emptied, and its branch and its build target removed.
 Wave C14 is done. Wave C15 has one chunk open, CB-26, with Principal
 R; its row follows in the next documents change. CB-38c is not placed
 in a wave yet (§6).
+
+Waves C15 and C16, 2026-11-29 to 30, and the pause to 2026-12-05. Four
+PRs merged after #2107 (d265f778), in this order: CB-26 (#2109) as
+da29bf10 on 2026-11-29; and CB-45b (#2116) as fd9d3cb5, CB-43 (#2117)
+as f46dfe88 and CB-40 (#2119) as 030147ca on 2026-11-30. The dates are
+Eastern, as in the rows above. Wave C15 ended with CB-26, and wave C16
+with CB-40. Principal R ran CB-26 and Principal U all of wave C16, each
+on Opus at xhigh, as were Principals V and W, who took the chunks
+placed on 2026-11-30 (§6).
+
+Each chunk spec had a step 0 measurement and a fresh Opus red team
+before code, and each product diff a fresh Opus red team. The spec red
+teams found (blockers, majors, minors, and lows or nits): CB-26 2, 6, 10
+and 8; CB-45b 0, 3, 12 and 7; CB-43 1, 3, 12 and 6; and CB-40 0, 4, 9 and
+8. The diff red teams found: CB-26 1, 3, 2 and 10; CB-45b 0, 0, 4 and 6;
+CB-43 0, 1, 5 and 7; and CB-40 0, 0, 3 and 11, then 0, 0, 3 and 4 on the
+delta after its first judge. CB-26 also had a red team of its judge's
+fixes and one of its last batch, whose 0, 0, 2 and 4 went to its
+accepted-risk register. Codex approved CB-45b and CB-40 in round 2 and
+CB-43 in round 4. CB-26's loop ended at round 5 by the owner's answer
+after round 4 (§3.1), with one medium accepted as risk.
+
+Each chunk PR had the lead's independent merge judge, recorded on the
+PR. Codoki was at its monthly limit until 2026-12-01 (Wave C6, above), so
+each judge stood in its place, as §2.6 allows: that is the recorded
+bypass for #2109, #2116, #2117 and #2119. The verdicts: CB-26, Merge, 0
+blockers, 0 majors, 6 minors and 6 nits on f2575b8f, then Merge on the
+delta, 0, 0, 0 and 2 (comment 7266863251); CB-45b, Merge, 0, 0, 2 and 3,
+then 0, 0, 0 and 2 on the delta (comment 7273398825); CB-43, Merge, 0, 0,
+4 and 8, then Merge on the delta with two minors carried and seven nits
+(comment 7279293725); and CB-40, Merge, 0, 0, 3 and 4, then 0, 0, 1 and 1,
+then 0, 0, 0 and 2 (comment 7284510577). `main`'s runs finished green on
+da29bf10, fd9d3cb5 and f46dfe88. On 030147ca the `windows` run
+(46479323169) was cancelled in its app job on 2026-11-30, after about 80
+minutes, and its shell gate was skipped; every other job passed, and
+five Nightly runs on the commit passed since. Its rerun, attempt 2,
+started on 2026-12-05 and was still running when this record was
+written.
+
+The lead ruled CB-26's design and spec on 2026-11-28, after the owner's
+answers (§3.1): the reading's quote defects are fixed in CB-26; #2043
+gains a comment widening its trigger (7248426185); the files beyond its
+rows are admitted (§6); it ships as one PR; the fold arrow is an
+embedded element with no peer of its own; the fold store is per tab; the
+focus help gains a sentence, for the owner's eye; and the callout
+colours and icons are filed for Milestone W (#2108). Two defects were
+found and fixed on the way: a fold or a task toggle past block 250 lost
+the caret, and on `main` a rescan reload sent the reading caret to the
+document's start. A table inside a quote, which rendered as raw source,
+is fixed here too. The diff red team's blocker, that a real click on
+the fold arrow likely never reached it, was fixed with its majors.
+Codex rounds 1 and 2 brought ten mediums: seven were fixed, the
+all-capitals type shown in title case was declined and put to the
+owner's eye, the Markdown shapes went to #1955, and a held element is
+accepted risk. The first whole run stopped at 1 h 02 with the test host
+at 20 GB, which is #2106. The judge's M1 (a fold rebuilt outside the
+terminal boundary), M2 (a modifier key during a reload's fetch dropped
+the carried caret), M3 (a regression: the caret at the end after a
+shrink), M6, N1 and N2 were fixed on the branch, with a stream left live
+that the worker found beside M1; M4 is the VoiceOver pass owed on #1954,
+and M5 a #1955 line. CI on f2575b8f failed `AClickOnTheArrowFolds`,
+since the hosted desktop refuses mouse capture; the fact now measures
+that premise and skips, by #1680's mechanism. The whole run on f8ecc3b1,
+Release with no filter, had 9,584 passed, 1 failed and 2 skipped of 9,587
+in 1.71 h, and the gate passed 244 of 244; the one failure passed ten
+class reruns and is #2113. The test host peaked at 27,540 MB (#2106).
+Under NVDA the rescan-reload step was heard again: on base the caret
+went to the top, and on head it stays on its line. CI on f8ecc3b1 passed
+after one rerun of the gate's diagram line-reading journey, #2091's
+message (comment 7269197095). #2114 was filed at close-out.
+
+The lead ruled CB-45b's calls on 2026-11-29. A named selection becomes
+the reader's, and a second removal is named too, unlike the palette's
+name-once rule (Call A, for the owner's eye). The addendum's sentence
+comes from NVDA step 3d (Call B). AR-84's batch wording is corrected
+beside the text of 2026-11-22 (Call D), and Call E is as recommended.
+Step 0 on 7c4e0e23, with 10,000 notes: a Quick Open rank at a rescan's
+first file waited 0.38 to 0.65 s with nothing changed and 3.20 to 4.69 s
+with every note changed, against 28 to 44 ms idle. A draft PR probe,
+#2112, with one Windows and one Mac lane run, explained every failure it
+showed, and FAT32 was seen red there. Built at bac27991: nextest 3,418
+passed and 19 skipped, and the whole Windows unit project 9,514 passed
+and 3 skipped. Under NVDA the count was spoken 0.2 s after typing on
+head, against 5.6 s on base. Codex round 1 needed attention: the busy
+timeout, set after `cache_size`, was moved before it, and a deferred
+`BEGIN` was declined with evidence; round 2 approved. The judge's two
+minors were taken in one push: the three cancellation facts' 200 ms
+bounds became 1 s, and the Windows twin of the renamed-vault fact became
+a read-only case of `anchored_windows.rs`'s move fact. In CI the
+weak-volume job ran fact 12 green on FAT32 and exFAT (run 46364007121).
+#2115 was filed.
+
+The lead accepted Principal U's split of CB-43 on 2026-11-29. The agent
+part arms WER `LocalDumps` in the image scripts, moves `dotnetVersion` to
+10.0.402 (released 2026-10-13), has the app job and both model shards
+collect dumps, and ran a probe on Namespace from a scratch branch; the
+owner part is the golden rebuild, the `home-only` switch, #1903's probe
+on a rebuilt home VM, and the rollback. The rulings: no OS account (A);
+the model shards arm WER too, a find fixed here (B); CB-43 runs beside
+CB-45b (C); and the PR names #1903 and #1614 with Refs only (D). On its
+spec: the behavioural facts are in `scripts/tests/test_wer_dumps.py`,
+run on Windows in the app job, a departure the lead accepted; Calls 1 to
+4 and `-VerifyOnly` as recommended; Call 5's conservative alternative,
+so only dumps written in the test window are collected and no build
+process's dump is published; and Call 6, no `AGENTS.md` edit, with
+CD32's record in §3's CD32 row. Built at 2cb849b2: Pester 572 passed
+(536 on `main`), Golden.Tests 73, `test_wer_dumps.py` 13,
+`TestHostCrashDumpCensus` 24 (8 red on `main`'s `windows.yml`), and 59 of
+60 mutations red, the other an equivalent; the whole unit run had 9,585
+passed, 2 skipped and 1 failed, a `SheetOpeningTests` case with the keys
+on nothing, which #2113 covers. The diff red team's major, that no test
+held the WER registry path once it moved into the script, was fixed
+with fd9d3cb5's merge. The judge's M1, a failed build-server shutdown,
+was measured (`dotnet build-server shutdown` exits 1 when a server
+refuses) and guarded, so the collect step then moves no dumps; its M4
+committed the probe's generator as
+`ci/windows-runner/golden/make-wer-probe.ps1`, reversing the lead's
+earlier ruling that it live only in the PR body; N2, N3 and N8 were
+taken; and M2, the image's SDK archive not hash-checked, is #2118. At
+506fa7be CI's app job ran 9,470 passed, 150 skipped and 0 failed; Pester
+582, `test_wer_dumps.py` 24, the census 34, and 103 of 104 mutations red.
+Probe run 46392742087, on the generator's first version, collected the
+dumps.
+
+The owner's nine steps for CB-43 are the runbook's "Refreshing the
+golden image", steps 1 to 9 (`docs/runbooks/self-hosted-windows-runner.md`),
+sent to the owner on 2026-11-30: drain and pause the loop, noting the
+pool's mode; pull the merged `main`; refresh the host's scripts; build
+the image with `build-golden.ps1 -Rotate`, about two hours, which
+refuses to seal a disk without the three crash-dump keys, `DontShowUI`,
+the dump folder's permissions and exactly SDK 10.0.402 (`-VerifyOnly`
+re-checks a disk without a rebuild); check that the product key is not
+readable on the new disk; enable the loop; set the pool to `home-only`
+and dispatch `windows.yml`, then run #1903's probe, built by
+`make-wer-probe.ps1`, which is the one proof that Windows writes a dump,
+and post it on #1903; and set the pool back to the mode step 1 noted.
+The runbook's "Rolling back a refresh" undoes it.
+
+The owner read CB-40's design and answered its three choices on
+2026-11-29 (§3.1), and the lead ruled its spec's Calls 4 to 12 as
+recommended: one PR, with the results list last and the first to be
+cut; the dual pane's stale list (#2110) and the palette's and sheets'
+restore landing (#2111) filed; six WB-6 facts changed; one new gate
+journey (J1) and one extended (J2); a full NVDA pass; size L. The whole
+unit run at de66a828 had 9,650 passed, 2 skipped and 1 failed,
+`CommandPaletteTests.ARealTouchPanAndTheNextTap` (`InjectTouchInput`
+error 1460), which passed alone on the same build. The first judge's
+minor 1, the Clear filter command handing off after
+`FilterRowsPublished` (CB-35's stall class), and minor 2, a result the
+re-run drops while its file exists, were fixed on the branch with nits
+1, 2 and 4; minor 3 is on #1955 and the owner's-eye list. After the
+delta red team the lead reversed part of its own ruling on minor 2:
+while the filter is on, a dropped result hands off only to its own
+note's shown tree row, else the selection lets go, since a fall back to
+the row selected before would have turned the File actions to a hidden
+row. The second judge's minor was taken last: a refused query between
+the pick and the drop hid the drop, so the picked result is judged by
+its path. The third judge's nit 2 is contract 40's correction of
+2026-12-05, which this record adds. On 78c2c711 CI passed 21 and skipped
+16; the changed classes passed 349 of 349, the censuses 1,692 of 1,692,
+and J1 and J2 2 of 2.
+
+The owner's answers in these waves are in §3.1: CD28's three for
+CB-40's design, and CB-38c's option B. CD37: the lead's record holds no
+read at the openings of waves C16 and C17; wave C15's, of 2026-11-28, is
+the last (above).
+
+Shared files. This record corrects §6's rows for what these chunks
+did, the files each took beyond its rows by the lead's rulings among
+them. CB-26 also edited core's `callout.rs`, `reading.rs`,
+`structured_diff.rs` and `dql_inline_fields_db.rs`,
+`tools/ParityHarness/SurfaceSerializer.cs`, and the Mac's reading files,
+kept compiling by edits no Mac ran. CB-45b: `session/read_seat.rs`,
+`db/anchored.rs`, `db/anchored_windows.rs`, `tasks_db.rs` and a seam in
+`session/directory_page.rs`. CB-43: `windows-runner-tests.yml`,
+`SlateCiHost.psm1`, `make-wer-probe.ps1`, `scripts/windows/wer-dumps.ps1`,
+`scripts/tests/test_wer_dumps.py`, `TestHostCrashDumpCensus.cs` and the
+runbook. CB-40: one line of `MainWindow.xaml.cs`,
+`SaveChainAdmissionCensus.cs`, `TestWaitCensus.cs`,
+`SearchFieldPublicationTests.cs` and the focus manifest. For the two
+placed chunks, the lead admitted on 2026-11-30 CB-38c's
+`EditorInteractionPopoverHost.cs`, `EditorEmbedPreview.cs` and a new
+`EditorPopoverOutsideChangeTests.cs`, with a generated row of contract
+38's ledger that its later ruling, one presenter for the unavailable
+sentence, made unnecessary; and CB-35b's `MainWindow.Citations.cs`,
+`MainWindow.Properties.cs`, `GraphTableView.cs`, `GraphSurfaceView.cs`,
+`CanvasSurfaceView.cs`, `BibliographyViewModel.cs`, `BaseSurfaceView.cs`,
+`AccessibleDataGrid.cs`, `SearchFieldPublicationTests` and a `.Grids`
+partial of it, `SearchFieldCensus.cs`, `CanvasNavigatorTests`, and
+contracts 28 and 25.
+
+Defects these waves filed, none placed in a wave yet; each waits for the
+owner's call, beside the earlier ones above:
+
+- #2106 (CB-26): some unit test classes keep hundreds of MB alive, and
+  a whole local run grows the test host to 16 to 20 GB.
+- #2108 (CB-26, the owner's eighth answer, Milestone W): callouts get a
+  colour and an icon per type.
+- #2110 and #2111 (CB-40): the dual pane keeps listing a note deleted
+  outside Slate until another folder is selected; closing the palette or
+  a sheet brings the keys back to the Files tree's selected or first
+  row, not the unselected row they were on.
+- #2113 (CB-26's whole run): the sheet-opening fact found the keys on
+  nothing; a tests-only PR with Principal V answers it (§6).
+- #2114 (CB-26): after a reading refresh's merge fails, a return to the
+  note's earlier text keeps the failure notice.
+- #2115 (CB-45b): opening a note that no longer exists says "Could not
+  reopen" with operating-system error text and leaves a blank tab.
+- #2118 (CB-43): the golden image's .NET SDK archive is not
+  hash-checked; CB-44 weighs the image's side.
+
+Taken in the waves' own PRs, each red first, as each PR's "Found and
+fixed here" lists: CB-26 five finds, CB-43 two and CB-40 five.
+
+Corrections this record makes to the plan, each at its line:
+
+- §3's CD32 row gains CB-43's record of the accepted installers and the
+  floating Python patch, and §9's row points at it.
+- §3.1: CD17's row now says CB-26 delivered it and that Narrator's scan
+  mode cannot fold a callout; two later rows, for CB-40's design and
+  CB-38c's question.
+- §5: CB-35b loses the graph inspector's group query, which is exempt,
+  and is M; CB-38c's row has its line numbers read again at 030147ca,
+  the owner's option B, its admitted files, size L and no full pass;
+  CB-40 is L; CB-43's row names the model shards. The closure matrix's
+  #1903, #1614 and #1718 rows say what merged.
+- §6: the wave table's C17 row; the paragraphs on wave C16, the
+  placements of 2026-11-30, #2113 and wave C17; a "Why this order" line;
+  and the shared-file rows, with two new ones.
+- §8, §10 and §11 follow: the owner steps for CB-40's design and CB-43's
+  rebuild, two #1954 comments, the spec table, and the risks of CB-26,
+  CB-45b, CB-40 and CB-43.
+- Contract 40's CB-40 section gains the dated correction of 2026-12-05.
+
+For the owner. The owner's-eye items of these waves are in the Owed
+column of each row above. CB-43's merge makes the golden rebuild,
+the `home-only` run and #1903's probe the owner's to run (§8). The
+questions from earlier waves are still open.
+
+These waves left one empty worktree folder that a session held when it
+was recorded, so it is left for the owner: `plan-47-cb26-callouts`,
+emptied, with its branch and build target removed. Principal U's
+clean-ups left nothing held.
+
+The account's weekly usage limit stopped every agent on the afternoon
+of 2026-11-30. The owner resumed the work on 2026-12-05 ("Please
+resume"), and the lead reran `main`'s cancelled run on 030147ca and
+resumed the principals. Codoki's monthly limit reset on 2026-12-01, so
+later PRs get its review again, with the merge judge as the lead's
+check where Codoki does not answer.
+
+Waves C15 and C16 are done. Open now: CB-38c, a tests-only PR for #2113
+and CB-35b, with Principal V beside wave C17; and wave C17, CB-41 and
+CB-44, then CB-45c, with Principal W (§6).
