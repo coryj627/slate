@@ -18,17 +18,24 @@ namespace SlateWindows.Tests;
 /// containers and their UI Automation elements; only the rows it moves past are
 /// put back in new containers. The keys stay where they are, or, on a row the
 /// pin moves past, land on it once. A pin from a list (the dual pane, the
-/// filter's results) leaves the selection on the list's row. A pin while a
-/// publication is still to come asks the refresh again instead.
+/// filter's results) leaves the selection on the list's row; no row of the
+/// level anchors then, so the fewest rows move, usually the note's own tree
+/// row. A pin while a publication is still to come asks the refresh again
+/// instead.
 /// </summary>
 /// <remarks>
 /// <para>
-/// The facts run on the shipped Files pane (<see cref="Host"/>) with a UI
-/// Automation client on other threads (<see cref="TreeClient"/>), because a
-/// peer the test held in process would prove nothing: it is kept whatever WPF
-/// does with the row (CB-41's step 0). The client is the test project's first;
-/// the facts sit in a collection of their own that runs alone, so no other
-/// test runs in the process while it is connected.
+/// The facts run on the shipped Files pane (<see cref="Host"/>). The
+/// containers are what they prove: <c>main</c>'s rebuild gave every row a new
+/// one, so the keys moved to a new container and a reader heard a focus
+/// change. A UI Automation client on other threads (<see cref="TreeClient"/>)
+/// guards that every element a screen reader holds stays alive and shown;
+/// CB-41's step 0 measured that the elements survived even <c>main</c>'s
+/// rebuild, and a peer the test held in process would be kept whatever WPF
+/// did. The client is the test project's first; the facts sit in a collection
+/// of their own that runs alone, so no other test runs in the process while it
+/// is connected, and each connect and dispose logs whether UI Automation
+/// counts a client as listening (Call 5).
 /// </para>
 /// <para>
 /// The vault (<see cref="OpenVault"/>): <c>a-folder</c> (<c>child.md</c>,
@@ -500,13 +507,19 @@ public sealed class FilesPinRowsTests
         watch.AssertSaid("the sort", "Sorted by name, Z to A.");
     });
 
-    /// <summary>P11 (F8): Unpin all reads the pins, so a pin and an unpin
-    /// raise its state, for the menu that shows it. Red on main in both
-    /// groupings: the rebuild's selection churn did not raise it.</summary>
+    /// <summary>P11 (F8, F10): Unpin all reads the pins, so a pin and an unpin
+    /// raise its state, for the menu that shows it: Unpin Note, and Unpin All
+    /// in Folder, which empties the folder's pins and asks a refresh. The Unpin
+    /// Note arms are red on main in both groupings: the rebuild's selection
+    /// churn did not raise it. The Unpin All in Folder arms are red on
+    /// 3a286de6 (the diff red team's Minor 4): its refresh raised nothing
+    /// where it kept the selection.</summary>
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void APinAndAnUnpinRaiseUnpinAllsState(bool grouped) => RunSta(() =>
+    [InlineData(false, "Unpin Note")]
+    [InlineData(true, "Unpin Note")]
+    [InlineData(false, "Unpin All in Folder")]
+    [InlineData(true, "Unpin All in Folder")]
+    public void APinAndAnUnpinRaiseUnpinAllsState(bool grouped, string unpin) => RunSta(() =>
     {
         using Host host = OpenVault(grouped);
         SelectAndLand(host, Note(host, grouped ? "y.md" : "m.md"));
@@ -522,10 +535,10 @@ public sealed class FilesPinRowsTests
         Assert.True(unpinAll.CanExecute(null));
         raised = 0;
 
-        host.Sidebar.UnpinCommand.Execute(null);
+        (unpin == "Unpin Note" ? host.Sidebar.UnpinCommand : unpinAll).Execute(null);
         Settle(host);
 
-        Assert.True(raised > 0, "the unpin did not raise Unpin all's state");
+        Assert.True(raised > 0, $"{unpin} did not raise Unpin all's state");
         Assert.False(unpinAll.CanExecute(null));
     });
 
@@ -797,6 +810,58 @@ public sealed class FilesPinRowsTests
         watch.AssertNoTreeWork("the pin");
     });
 
+    /// <summary>P16 (the diff red team's Major 1; Call 13 as the lead amended
+    /// it on 2026-12-09): under Modified (newest) every folder ties on time, and
+    /// so do notes of one time. Ties break on the name, case-folded, then on the
+    /// path, as core lists a level, so the root keeps core's order (and
+    /// <c>main</c>'s) before a pin of <c>n.md</c>, after it, after its unpin and
+    /// after the refresh that follows, and none of those steps moves a row. Red
+    /// on 3a286de6, whose tie-break was the path alone: <c>Bravo.md</c> before
+    /// <c>alpha.md</c>, and <c>Archive</c>, <c>Projects</c>, <c>daily</c>.</summary>
+    [Fact]
+    public void RowsThatTieUnderADateSortKeepCoresOrderThroughAPinAndARefresh() => RunSta(() =>
+    {
+        using var host = new Host();
+        DateTime same = Today(2);
+        SeedNotes(
+            host,
+            ("Archive/a.md", Today(1)),
+            ("Bravo.md", same),
+            ("Projects/p.md", Today(1)),
+            ("alpha.md", same),
+            ("daily/d.md", Today(1)),
+            ("n.md", Today(4)));
+        host.Initialize();
+        host.Sidebar.SortMode = SidebarSortMode.ModifiedNewest;
+        Settle(host);
+        string[] order = ["n.md", "alpha.md", "Bravo.md", "Archive", "daily", "Projects"];
+        Assert.Equal(order, Paths(host.Sidebar.RootNodes));
+
+        foreach (string step in new[] { "the pin", "the unpin", "the refresh after the unpin" })
+        {
+            SelectAndLand(host, Note(host, "n.md"));
+            var watch = new Watch(host, client: null);
+            switch (step)
+            {
+                case "the pin":
+                    host.Sidebar.PinCommand.Execute(null);
+                    break;
+                case "the unpin":
+                    host.Sidebar.UnpinCommand.Execute(null);
+                    break;
+                default:
+                    host.Sidebar.Refresh();
+                    break;
+            }
+
+            Settle(host);
+
+            Assert.Equal(order, Paths(host.Sidebar.RootNodes));
+            watch.AssertRebuiltOnly(step, []);
+            Assert.True(host.FocusChanges.Count == 0, $"{step} moved the keys: {string.Join(" -> ", host.FocusChanges)}");
+        }
+    });
+
     // ---- helpers --------------------------------------------------------
 
     /// <summary>A pin or an unpin of <paramref name="path"/> from a dual-pane
@@ -814,7 +879,7 @@ public sealed class FilesPinRowsTests
 
     private static DateTime Today(int minutes) => DateTime.Today.AddMinutes(minutes);
 
-    /// <summary>The vault every fact but P9 starts from (the class's remarks),
+    /// <summary>The vault every fact but P9, P14, P15 and P16 starts from (the class's remarks),
     /// published, with its folders open and laid out; with
     /// <paramref name="grouped"/>, Group by date on first.</summary>
     private static Host OpenVault(bool grouped = false)
@@ -992,8 +1057,11 @@ public sealed class FilesPinRowsTests
 
         private TreeClient(nint window) => _window = window;
 
-        public static TreeClient Connect(Host host) =>
-            new(Assert.IsType<HwndSource>(PresentationSource.FromVisual(host.Tree)).Handle);
+        public static TreeClient Connect(Host host)
+        {
+            LogListening("before the client connects");
+            return new(Assert.IsType<HwndSource>(PresentationSource.FromVisual(host.Tree)).Handle);
+        }
 
         /// <summary>Holds every row element the tree shows now.</summary>
         public void HoldEveryRow()
@@ -1045,7 +1113,17 @@ public sealed class FilesPinRowsTests
                 Automation.RemoveAllEventHandlers();
                 return 0;
             });
+            LogListening("after the client's dispose");
         }
+
+        /// <summary>Call 5: whether UI Automation counts a client as listening
+        /// in this process. Logged before each client connects and after each
+        /// dispose; if it stays true after a dispose, the tests that run later
+        /// in the process run with a client listening, and that is a Call
+        /// then.</summary>
+        private static void LogListening(string when) =>
+            TestContext.Current.TestOutputHelper?.WriteLine(
+                $"ClientsAreListening {when}: {System.Windows.Automation.Provider.AutomationInteropProvider.ClientsAreListening}");
 
         /// <summary>Every tree item UI Automation shows under the Files tree,
         /// keyed by its names from the root (each name's part before its first
