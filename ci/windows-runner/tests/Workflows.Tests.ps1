@@ -101,14 +101,15 @@ Describe 'windows.yml routing through the router' {
             $block = Get-JobBlock $windows $pair[0]
             $block | Should -Match (Get-JobLine 'needs: [changes, route]')
             $block | Should -Match (Get-JobLine $pair[3]) -Because "lane $($pair[0]) must run when route was skipped or failed"
-            $block.Contains("runs-on: `${{ $(Get-Predicate "$($pair[1])-pool") && 'slate-win-$($pair[1])' || $($vendor[$pair[2]]) }}") | Should -BeTrue -Because "lane $($pair[0])"
+            # The job's own runs-on line, whole: a commented copy beside a changed line does not count.
+            $block | Should -MatchExactly (Get-JobLine "runs-on: `${{ $(Get-Predicate "$($pair[1])-pool") && 'slate-win-$($pair[1])' || $($vendor[$pair[2]]) }}") -Because "lane $($pair[0])"
             $block | Should -Match (Get-CacheGate (Get-Predicate "$($pair[1])-pool")) -Because "the cache gate of $($pair[0])"
         }
         $shards = Get-JobBlock $windows 'windows-model-shard'
         $shards | Should -Match (Get-JobLine 'needs: [changes, route]')
         $shards | Should -Match (Get-JobLine $fullPredicate) -Because 'the model shards must run when route was skipped or failed'
         $selector = "(needs.route.outputs.attempt == github.run_attempt && ((matrix.shard == 0 && needs.route.outputs.model-0-pool == 'home') || (matrix.shard == 1 && needs.route.outputs.model-1-pool == 'home')))"
-        $shards.Contains("runs-on: `${{ $selector && 'slate-win-model' || $($vendor.model) }}") | Should -BeTrue
+        $shards | Should -MatchExactly (Get-JobLine "runs-on: `${{ $selector && 'slate-win-model' || $($vendor.model) }}") -Because 'the model shards'' own runs-on line'
         $shards | Should -Match (Get-CacheGate $selector) -Because 'the cache gate of windows-model-shard'
         ([regex]::Matches($windows, 'namespacelabs/nscloud-cache-action')).Count | Should -Be 5 -Because 'the three routed lanes, rust-real-trash and rust-weak-volumes, which are always on Namespace'
     }
@@ -117,7 +118,7 @@ Describe 'windows.yml routing through the router' {
         $limit = [regex]::Match($block, '(?m)^    timeout-minutes: \$\{\{ (?<predicate>.+) && (?<home>\d+) \|\| (?<vendor>\d+) \}\}[ \t]*\r?$')
         $limit.Success | Should -BeTrue -Because 'the app job''s limit depends on where the router sent it'
         $limit.Groups['predicate'].Value | Should -BeExactly (Get-Predicate 'app-pool') -Because 'the predicate its runs-on uses'
-        $block.Contains("runs-on: `${{ $($limit.Groups['predicate'].Value) && 'slate-win-app' || ") | Should -BeTrue -Because 'the limit and the runner are chosen by one predicate, so they cannot disagree'
+        $block | Should -MatchExactly ('(?m)^    runs-on: ' + [regex]::Escape("`${{ $($limit.Groups['predicate'].Value) && 'slate-win-app' || ")) -Because 'the limit and the runner are chosen by one predicate, so they cannot disagree'
         $cap = (Get-Content -Raw (Join-Path $PSScriptRoot '..' 'config.json') | ConvertFrom-Json).Lanes.app.MaxMinutes
         [int]$limit.Groups['home'].Value | Should -BeLessOrEqual ([int]$cap) -Because 'no routed job''s timeout-minutes exceeds its lane''s cap (docs/runbooks/self-hosted-windows-runner.md), so GitHub times a home job out before the host forces its VM off'
         [int]$limit.Groups['home'].Value | Should -Be 100
