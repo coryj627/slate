@@ -12,10 +12,12 @@
 # over the model shards' evidence (#1624): the 70-minute timer inside the
 # 90-minute job, the dump of a test process that fails fast, the checkpoints
 # in the log, and a failed attempt's artifact named apart from the report,
-# over the week the shell gate's binaries are kept (#1647), and over the
-# generated-table checks (#1699): contracts 34, 35 and 38's in the app job,
-# each with the test that shows it catching its drift, and the parity
-# matrix's in the docs census job.
+# over the week the shell gate's binaries are kept (#1647), over the app
+# job's limit (#2122): at most the home lane's cap when the router sends it
+# home, and 120 minutes on Namespace, and over the generated-table checks
+# (#1699): contracts 34, 35 and 38's in the app job, each with the test that
+# shows it catching its drift, and the parity matrix's in the docs census
+# job.
 # YAML parsing happens on push (GitHub refuses a malformed workflow at the
 # first run); these tests pin the routing contract, the delete switch, the
 # gate and the pause themselves, and the path filters that make
@@ -109,6 +111,17 @@ Describe 'windows.yml routing through the router' {
         $shards.Contains("runs-on: `${{ $selector && 'slate-win-model' || $($vendor.model) }}") | Should -BeTrue
         $shards | Should -Match (Get-CacheGate $selector) -Because 'the cache gate of windows-model-shard'
         ([regex]::Matches($windows, 'namespacelabs/nscloud-cache-action')).Count | Should -Be 5 -Because 'the three routed lanes, rust-real-trash and rust-weak-volumes, which are always on Namespace'
+    }
+    It 'times the app job out on GitHub before the home host reclaims its VM, and gives a run on Namespace 120 minutes (#2122)' {
+        $block = Get-JobBlock $windows 'windows'
+        $limit = [regex]::Match($block, '(?m)^    timeout-minutes: \$\{\{ (?<predicate>.+) && (?<home>\d+) \|\| (?<vendor>\d+) \}\}[ \t]*\r?$')
+        $limit.Success | Should -BeTrue -Because 'the app job''s limit depends on where the router sent it'
+        $limit.Groups['predicate'].Value | Should -BeExactly (Get-Predicate 'app-pool') -Because 'the predicate its runs-on uses'
+        $block.Contains("runs-on: `${{ $($limit.Groups['predicate'].Value) && 'slate-win-app' || ") | Should -BeTrue -Because 'the limit and the runner are chosen by one predicate, so they cannot disagree'
+        $cap = (Get-Content -Raw (Join-Path $PSScriptRoot '..' 'config.json') | ConvertFrom-Json).Lanes.app.MaxMinutes
+        [int]$limit.Groups['home'].Value | Should -BeLessOrEqual ([int]$cap) -Because 'no routed job''s timeout-minutes exceeds its lane''s cap (docs/runbooks/self-hosted-windows-runner.md), so GitHub times a home job out before the host forces its VM off'
+        [int]$limit.Groups['home'].Value | Should -Be 100
+        [int]$limit.Groups['vendor'].Value | Should -Be 120
     }
     It 'runs the shell gate on windows-latest in every mode but home-only, and for a fork pull request or a Dependabot run even then, and only after a green app build whatever happened to route' {
         $flaui = Get-JobBlock $windows 'flaui'
