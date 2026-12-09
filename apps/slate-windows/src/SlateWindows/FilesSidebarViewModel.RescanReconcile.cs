@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 using System.Collections.ObjectModel;
+using System.Diagnostics;
 
 namespace SlateWindows;
 
@@ -297,14 +298,51 @@ internal sealed partial class FilesSidebarViewModel
             }
         }
 
-        // A kept row whose place changed leaves here and is put back below:
-        // either way WPF gives it a new container.
+        OrderLevel(
+            rows,
+            desired,
+            readerRows,
+            keysRows,
+            moved,
+            row =>
+            {
+                if (!kept.ContainsKey(row))
+                {
+                    row.AttachToTree(tree);
+                }
+            });
+    }
+
+    /// <summary>Plan 47 CB-41 (#1668): the move step a publication, a pin and
+    /// the filter's results share. Make <paramref name="rows"/>, every one of
+    /// which <paramref name="desired"/> holds, the level
+    /// <paramref name="desired"/>: the rows that need not move
+    /// (<see cref="RowsThatStay"/>) stay; each other row leaves and is put back
+    /// in its place, so WPF gives it a new container; and each row of
+    /// <paramref name="desired"/> the level did not hold is inserted.</summary>
+    /// <param name="moved">Gathers every row that left and was put back;
+    /// null to gather none.</param>
+    /// <param name="attachNew">Called for each row just before it is
+    /// inserted, a moved row's return among them; null for none.</param>
+    private static void OrderLevel(
+        ObservableCollection<FileTreeNodeViewModel> rows,
+        IReadOnlyList<FileTreeNodeViewModel> desired,
+        IReadOnlySet<FileTreeNodeViewModel> readerRows,
+        IReadOnlySet<FileTreeNodeViewModel> keysRows,
+        HashSet<FileTreeNodeViewModel>? moved,
+        Action<FileTreeNodeViewModel>? attachNew)
+    {
+        Debug.Assert(
+            rows.All(new HashSet<FileTreeNodeViewModel>(desired, ReferenceEqualityComparer.Instance).Contains),
+            "every row the level holds has a place in its new order");
+        // A row whose place changed leaves here and is put back below: either
+        // way WPF gives it a new container.
         HashSet<FileTreeNodeViewModel> staying = RowsThatStay(rows, desired, readerRows, keysRows);
         for (int index = rows.Count - 1; index >= 0; index--)
         {
             if (!staying.Contains(rows[index]))
             {
-                _ = moved.Add(rows[index]);
+                _ = moved?.Add(rows[index]);
                 rows.RemoveAt(index);
             }
         }
@@ -317,13 +355,107 @@ internal sealed partial class FilesSidebarViewModel
                 continue;
             }
 
-            if (!kept.ContainsKey(row))
-            {
-                row.AttachToTree(tree);
-            }
-
+            attachNew?.Invoke(row);
             rows.Insert(index, row);
         }
+    }
+
+    /// <summary>Plan 47 CB-41 (#1668, CD29): a pin or an unpin of the note at
+    /// <paramref name="path"/> reorders the one level that holds its row, in
+    /// memory, by the publication's move rule (<see cref="OrderLevel"/>). The
+    /// pinned row, the folders above it and every row it does not move past
+    /// keep their containers, and their UI Automation elements: the selected
+    /// row and the tree's own selected row anchor, so neither leaves and WPF
+    /// selects nothing; only the rows the note moves past are put back. The
+    /// keys stay where they are, or, on a row the pin moved, land on it once.
+    /// A pin used to clear and refill every level (with grouping off) or ask a
+    /// refresh (grouped): the first gave every row a new container, the keys'
+    /// among them, and WPF selected the first row of a level whose selected
+    /// container left, which turned a pin from a list into the tree row's
+    /// selection.</summary>
+    /// <remarks>
+    /// <para>
+    /// While a publication is still to come, the pin changes nothing in memory
+    /// and asks the refresh again, which lists with the pin: the publication
+    /// to come captured the order before the pin, and would put the note back.
+    /// The tree may also be in a shape the ordering no longer gives (a sort or
+    /// a grouping change's refresh in flight).
+    /// </para>
+    /// <para>
+    /// The level's order is chosen by its shape, not by the grouping: a level
+    /// that holds a note holds no group header (every note under a grouped
+    /// level sits in a date group). Its rows sort as a listing sorts them, with
+    /// the pins as they now are, and its placeholders (the overflow row, a
+    /// loading or failure row) follow in their order, so the overflow row
+    /// stays last. A collapsed folder's loaded rows are reordered too, so
+    /// opening it shows the pin. A note the tree has not listed has no row;
+    /// its folder's next listing sorts it.
+    /// </para>
+    /// <para>
+    /// It runs inside <see cref="Commands.CommandKeysFirst.Hold"/>, as a
+    /// publication does: each command is raised once, at the step's end, for
+    /// the state the pin ends in. Unpin all reads the pins, and no selection
+    /// moves now to raise it, so the step raises the commands itself.
+    /// </para>
+    /// </remarks>
+    private void ReorderForPin(string path)
+    {
+        using IDisposable held = Commands.CommandKeysFirst.Hold();
+        RaiseCommandStates();
+        if (IsTreePublicationPending)
+        {
+            Refresh();
+            return;
+        }
+
+        if (LevelHolding(RootNodes, path) is not { } level)
+        {
+            return;
+        }
+
+        // The reader's rows, read before anything moves, as a publication
+        // reads them (ApplyTreeRefresh).
+        SelectionPlace? place = SnapshotSelectionPlace(SelectedNode);
+        SelectionPlace? treeRow = Flatten(RootNodes).FirstOrDefault(row => row.IsSelected) is { } selectedRow
+            && !ReferenceEquals(selectedRow, SelectedNode)
+                ? SnapshotSelectionPlace(selectedRow)
+                : null;
+        SelectionPlace? keysRow = KeysRowProbe?.Invoke() is { } focused
+            && SnapshotSelectionPlace(focused) is { InTree: true } keysPlace
+                ? keysPlace
+                : null;
+        List<FileTreeNodeViewModel> desired =
+        [
+            .. SortNodes(level.Where(row => !row.IsPlaceholder)),
+            .. level.Where(row => row.IsPlaceholder),
+        ];
+        var moved = new HashSet<FileTreeNodeViewModel>(ReferenceEqualityComparer.Instance);
+        OrderLevel(level, desired, ReaderRows(), RowAndFoldersOf(keysRow?.Row), moved, attachNew: null);
+        ReconcileSelectionAfterPublication(place, treeRow, keysRow, listRowFile: null, moved);
+    }
+
+    /// <summary>The level of <paramref name="rows"/>, or of any level under
+    /// them, shown or not, that holds the note at <paramref name="path"/>;
+    /// null when the tree has no row for it.</summary>
+    private static ObservableCollection<FileTreeNodeViewModel>? LevelHolding(
+        ObservableCollection<FileTreeNodeViewModel> rows,
+        string path)
+    {
+        if (rows.Any(row => row is { IsDirectory: false, IsPlaceholder: false, IsGroupHeader: false }
+            && string.Equals(row.Path, path, StringComparison.Ordinal)))
+        {
+            return rows;
+        }
+
+        foreach (FileTreeNodeViewModel row in rows)
+        {
+            if (LevelHolding(row.Children, path) is { } level)
+            {
+                return level;
+            }
+        }
+
+        return null;
     }
 
     /// <summary>The kept rows of one level that need not move: the reader's

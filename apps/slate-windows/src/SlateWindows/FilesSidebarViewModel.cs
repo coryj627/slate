@@ -1608,7 +1608,7 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
         ordering ??= CaptureDirectoryOrdering();
         IOrderedEnumerable<FileTreeNodeViewModel> ordered = nodes.OrderByDescending(
             node => ordering.Pinned.Contains(node.Path));
-        return ordering.SortMode switch
+        IOrderedEnumerable<FileTreeNodeViewModel> sorted = ordering.SortMode switch
         {
             SidebarSortMode.NameDescending => ordered.ThenByDescending(node => node.DisplayName, StringComparer.OrdinalIgnoreCase),
             SidebarSortMode.ModifiedNewest => ordered.ThenByDescending(node => node.Summary?.MtimeMs ?? long.MinValue),
@@ -1617,37 +1617,18 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
             SidebarSortMode.CreatedOldest => ordered.ThenBy(node => node.Summary?.CreatedMs ?? long.MaxValue),
             _ => ordered.ThenBy(node => node.DisplayName, StringComparer.OrdinalIgnoreCase),
         };
+        // Plan 47 CB-41 (#1668, Call 13): rows of equal time or of one name
+        // list in path order. A pin reorders a level in memory from the
+        // order it shows, and a listing from core's order; with ties left
+        // to either order, the next listing moved the rows the pin had put
+        // otherwise.
+        return sorted.ThenBy(node => node.Path, StringComparer.Ordinal);
     }
 
     private DirectoryOrdering CaptureDirectoryOrdering() => new(
         SortMode,
         GroupByDate,
         _pinned.ToHashSet(StringComparer.Ordinal));
-
-    private void ResortMaterializedTree()
-    {
-        if (GroupByDate)
-        {
-            Refresh();
-            return;
-        }
-
-        Resort(RootNodes);
-        foreach (FileTreeNodeViewModel directory in Flatten(RootNodes).Where(node => node.IsDirectory))
-        {
-            Resort(directory.Children);
-        }
-    }
-
-    private void Resort(ObservableCollection<FileTreeNodeViewModel> collection)
-    {
-        FileTreeNodeViewModel[] sorted = SortNodes(collection).ToArray();
-        collection.Clear();
-        foreach (FileTreeNodeViewModel node in sorted)
-        {
-            collection.Add(node);
-        }
-    }
 
     private void LoadTags()
     {
@@ -2400,7 +2381,7 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
             _pinned.Add(node.Path);
             _pinGeneration++;
             bool saved = PersistPins();
-            ResortMaterializedTree();
+            ReorderForPin(node.Path);
             if (saved)
             {
                 ReportResult($"Pinned {node.DisplayName}.");
@@ -2415,7 +2396,7 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
             _pinned.Remove(node.Path);
             _pinGeneration++;
             bool saved = PersistPins();
-            ResortMaterializedTree();
+            ReorderForPin(node.Path);
             if (saved)
             {
                 ReportResult($"Unpinned {node.DisplayName}.");
