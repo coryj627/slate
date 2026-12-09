@@ -614,8 +614,13 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
         // W7-7 (R-3): Clear covers the tag scope too — text and scope in
         // one change — and is available exactly while a filter or tag scope
         // is active: the Clear filter button's enabled state and Escape's
-        // route both read it (codex PR 2 round 4).
-        ClearFilterCommand = new RelayCommand(_ => InThePane(ClearFilter), _ => IsFilterActive);
+        // route both read it (codex PR 2 round 4). Plan 47 CB-40 (#1669,
+        // D7): the reader's clear hands a selection no list shows any more to
+        // the tree, before the clear's publication; a Reveal's own clear does
+        // not.
+        ClearFilterCommand = new RelayCommand(
+            _ => InThePane(() => ClearFilter(handOff: true)),
+            _ => IsFilterActive);
         ToggleTagsCommand = new RelayCommand(_ => InThePane(() => ShowTags = !ShowTags), _ => true);
         ToggleDualPaneCommand = new RelayCommand(_ => InThePane(() => IsDualPaneEnabled = !IsDualPaneEnabled), _ => true);
         AddTagCommand = new RelayCommand(_ => EditTag(add: true), _ => !IsImportRunning && !IsTrashing && BatchSelectionCount > 0 && TagInput.Length > 0);
@@ -886,6 +891,110 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
     private bool IsListRow(FileTreeNodeViewModel row) =>
         FilterResults.Contains(row) || DualPaneFiles.Contains(row);
 
+    /// <summary>Plan 47 CB-40 (#1669, D7): when the reader hides a list (the
+    /// filter cleared, the dual pane turned off) and the selection is a row no
+    /// list shows any more, the tree takes it, silently, on both halves: its
+    /// row of the same path when it shows one (the owner's C, 2026-11-29: "The
+    /// row you picked"), else its own selected row when it shows that, so the
+    /// tree and the File actions agree. When a filter run publishes without
+    /// the selected result (<paramref name="pickedRowOnly"/>; the lead's
+    /// ruling on the delta red team's Minor 1), the tree is hidden under the
+    /// filter, so only the picked note's own shown row takes it, and the File
+    /// actions keep acting on the note the reader picked and heard. Else
+    /// nothing is selected, on either half: a hand-off never makes a hidden
+    /// selection, and a hidden row left selected would come back selected,
+    /// open and say itself when its group opened (the delta red team's Minor
+    /// 3). No note opens and nothing is said. No keys move while the tree
+    /// does not hold them, which is so on every route that runs this: the
+    /// field, the Clear filter button, the palette and the files toolbar's
+    /// menu hold the keys, and the tree is hidden while the filter is on;
+    /// with the keys in the tree, WPF would take them to the row the hand-off
+    /// selects. It never runs in a tree publication (which keeps a list's
+    /// selection, D2): the filter run that drops a result is posted after the
+    /// publication that started it. Only a sidebar built with no
+    /// synchronization context, as some view-model tests build it, applies
+    /// an automatic run inline inside that publication. It never runs in a
+    /// Reveal's own filter clear either, whose seat selects, opens and says
+    /// the row itself (CB-39's S1e).</summary>
+    /// <param name="pickedRowOnly">A filter run's route: take only the picked
+    /// note's own shown row, never the tree's own row.</param>
+    private void HandAnUnshownSelectionToTheTree(bool pickedRowOnly)
+    {
+        if (SelectedNode is not { } selected
+            || (IsDualPaneEnabled && DualPaneFiles.Contains(selected))
+            || (IsFilterActive && FilterResults.Contains(selected))
+            || InTree(selected))
+        {
+            return;
+        }
+
+        if ((ShownTreeRowAt(selected.Path) ?? (pickedRowOnly ? null : FirstShownTreeRow(row => row.IsSelected))) is { } seat)
+        {
+            SelectSilently(seat);
+            return;
+        }
+
+        foreach (FileTreeNodeViewModel row in Flatten(RootNodes).Where(row => row.IsSelected).ToList())
+        {
+            row.IsSelected = false;
+        }
+
+        if (SetField(ref _selectedNode, null, nameof(SelectedNode)))
+        {
+            RaiseCommandStates();
+        }
+    }
+
+    /// <summary>The tree's row at <paramref name="path"/> when the tree shows
+    /// it.</summary>
+    private FileTreeNodeViewModel? ShownTreeRowAt(string path) =>
+        FirstShownTreeRow(row => row is { IsPlaceholder: false, IsGroupHeader: false }
+            && string.Equals(row.Path, path, StringComparison.Ordinal));
+
+    /// <summary>The first tree row matching <paramref name="match"/> that the
+    /// tree shows: every folder and group above it open. A row under a
+    /// collapsed one does not count.</summary>
+    private FileTreeNodeViewModel? FirstShownTreeRow(Func<FileTreeNodeViewModel, bool> match)
+    {
+        return Find(RootNodes);
+
+        FileTreeNodeViewModel? Find(IEnumerable<FileTreeNodeViewModel> level)
+        {
+            foreach (FileTreeNodeViewModel row in level)
+            {
+                if (match(row))
+                {
+                    return row;
+                }
+
+                if (row.IsExpanded && Find(row.Children) is { } found)
+                {
+                    return found;
+                }
+            }
+
+            return null;
+        }
+    }
+
+    /// <summary>Plan 47 CB-40 (#1669, D4 (a)): the window's answer to which
+    /// Files row holds the keys, keyboard focus only: a Files tree row, or a
+    /// filter result. Null without a window, which leaves a publication's
+    /// landings as they were.</summary>
+    internal Func<FileTreeNodeViewModel?>? KeysRowProbe { get; set; }
+
+    /// <summary>Plan 47 CB-40 (#1669, D9; Codex round 1): the window's answer
+    /// to which result the results list marks selected. The list keeps its
+    /// mark while the dual pane's row holds the sidebar's selection, so a
+    /// re-run anchors it beside the selection. Null without a window.</summary>
+    internal Func<FileTreeNodeViewModel?>? ResultsMarkProbe { get; set; }
+
+    /// <summary>Plan 47 CB-40 (#1669; the delta judge's Minor 1): the
+    /// window's mark of a result in the results list, for a note a run lists
+    /// again after a failed run took it out: its new row is the selection,
+    /// and the list shows it selected. Null without a window.</summary>
+    internal Action<FileTreeNodeViewModel>? ResultsMarkSetter { get; set; }
+
     /// <summary>WB-6 (S1): at most one tree node holds the tree's selection.
     /// A tree row taking it — through the setter (which
     /// <c>SelectOnBothHalves</c> goes through) or <c>SelectSilently</c> —
@@ -1044,9 +1153,20 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
         get => _isDualPaneEnabled;
         set
         {
-            if (SetField(ref _isDualPaneEnabled, value) && value)
+            if (!SetField(ref _isDualPaneEnabled, value))
+            {
+                return;
+            }
+
+            if (value)
             {
                 LoadDualPane(SelectedNode?.IsDirectory == true ? SelectedNode.Path : string.Empty);
+            }
+            else
+            {
+                // Plan 47 CB-40 (#1669, D7): the dual pane's row no list
+                // shows any more goes back to the tree.
+                HandAnUnshownSelectionToTheTree(pickedRowOnly: false);
             }
         }
     }

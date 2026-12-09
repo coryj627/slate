@@ -29,6 +29,11 @@ internal sealed partial class FilesSidebarViewModel
     private string _filterText = string.Empty;
     private string? _scopeTag;
 
+    /// <summary>Plan 47 CB-40 (#1669; the delta judge's Minor 1): the
+    /// reader's result a failed run took out of the list without deciding
+    /// anything, judged by its path at the next run that decides.</summary>
+    private FileTreeNodeViewModel? _detachedResult;
+
     /// <summary>The last spoken count, de-duplicated on (query, scope,
     /// total) — mac's (key, total) with its <c>tagScopeAnnounceKey</c>: the
     /// same request published again with the same total (a refresh) is not
@@ -92,6 +97,15 @@ internal sealed partial class FilesSidebarViewModel
                     // The field emptied by typing is the same clear as the
                     // command: seen and heard once (codex PR 2 round 2).
                     ShowAndSpeakFilterCleared();
+                }
+
+                if (wasActive && !IsFilterActive)
+                {
+                    // Plan 47 CB-40 (#1669, D7): an edit that ends the filter,
+                    // the field emptied or left with only spaces, hands a
+                    // result no list shows any more to the tree, as the
+                    // command does (the diff red team's Minor 2).
+                    HandAnUnshownSelectionToTheTree(pickedRowOnly: false);
                 }
 
                 // CB-35: the swap, the clear and the status line, at the true end of the setter.
@@ -158,8 +172,13 @@ internal sealed partial class FilesSidebarViewModel
     }
 
     /// <summary>Clear Sidebar Filter: the text and the scope in one change,
-    /// then the clear's own voice.</summary>
-    private void ClearFilter()
+    /// then the clear's own voice. Plan 47 CB-40 (#1669, D7): the reader's
+    /// clear (<paramref name="handOff"/>) hands a selection no list shows any
+    /// more to the tree before the clear's publication lays the swap out, as
+    /// the emptied field does (the merge judge's Minor 1); a Reveal's own
+    /// clear hands nothing, since its seat selects, opens and says the row
+    /// itself.</summary>
+    private void ClearFilter(bool handOff)
     {
         if (!IsFilterActive)
         {
@@ -169,6 +188,11 @@ internal sealed partial class FilesSidebarViewModel
         _ = WriteTagFilter(string.Empty, scopeTag: null);
         ReleaseTagSelection();
         ShowAndSpeakFilterCleared();
+        if (handOff)
+        {
+            HandAnUnshownSelectionToTheTree(pickedRowOnly: false);
+        }
+
         // CB-35: the field's Escape and Clear swap back to the tree as typing does.
         FilterRowsPublished?.Invoke(this, RowsPublishedEventArgs.SelectionKept);
     }
@@ -512,6 +536,155 @@ internal sealed partial class FilesSidebarViewModel
         }
     }
 
+    /// <summary>Plan 47 CB-40 (#1669, D9): a filter run's results, published
+    /// over the list's rows. A row whose path and name are still a result's
+    /// stays the same row, its container and UI Automation element with it,
+    /// and takes the result's summary in place
+    /// (<see cref="FileTreeNodeViewModel.TakeRowStateOf"/>); a row no longer a
+    /// result leaves, and a new result arrives in its place in core's order. A
+    /// kept row moves only when its place changed, by the tree's rule
+    /// (<see cref="RowsThatStay"/>), with the reader's rows as anchors: the
+    /// selected result and the result holding the keys. So a refresh under
+    /// the filter, or a keystroke that leaves the reader's result a result,
+    /// keeps the list's selection and the keys on it; every run rebuilt every
+    /// row before, and the list's keeper landed the keys again. A run that
+    /// publishes without the selected result hands it to the picked note's
+    /// own tree row, or lets it go, silently, before the run's publication
+    /// raises <see cref="FilterRowsPublished"/>
+    /// (<see cref="HandAnUnshownSelectionToTheTree"/>).</summary>
+    /// <param name="files">The run's results, in core's order.</param>
+    /// <param name="decidesMatching">False for a failed run, whose empty list
+    /// says nothing about what matches (the delta red team's Minor 2).</param>
+    private void PublishFilterResults(IReadOnlyList<FileSummary> files, bool decidesMatching)
+    {
+        var current = new Dictionary<string, FileTreeNodeViewModel>(StringComparer.Ordinal);
+        foreach (FileTreeNodeViewModel row in FilterResults)
+        {
+            _ = current.TryAdd(row.Path, row);
+        }
+
+        var kept = new HashSet<FileTreeNodeViewModel>(ReferenceEqualityComparer.Instance);
+        var desired = new List<FileTreeNodeViewModel>(files.Count);
+        foreach (FileSummary summary in files)
+        {
+            var fresh = new FileTreeNodeViewModel(
+                this,
+                summary.Path,
+                summary.Name,
+                isDirectory: false,
+                level: 1,
+                hasChildren: false,
+                summary: summary);
+            if (current.Remove(summary.Path, out FileTreeNodeViewModel? row)
+                && string.Equals(row.Name, fresh.Name, StringComparison.Ordinal))
+            {
+                row.TakeRowStateOf(fresh);
+                _ = kept.Add(row);
+                desired.Add(row);
+            }
+            else
+            {
+                desired.Add(fresh);
+            }
+        }
+
+        // The merge judge's Minor 2: a run that publishes without the
+        // selected result leaves the selection on a row no list shows, so it
+        // goes to the picked note's own tree row, or lets go (the lead's
+        // ruling on the delta red team's Minor 1). The usual cause is a
+        // result that no longer matches, its file still there. The same holds
+        // for a result pushed past the run's 500-row page while it still
+        // matches, and for a gone file the tree's publication has not let go
+        // of yet (its lookup failed, CB40-5, or a typed run published first),
+        // where the tree's next publication lets go of the row. When the run
+        // empties the list, the keys that were on the result land on its empty
+        // notice. A failed run decides nothing and hands nothing off: it
+        // leaves the reader's result detached, and the next run that decides
+        // judges it by its path (the delta judge's Minor 1), dropping it as
+        // above, or, when it lists the note again, making the note's new row
+        // the selection, silently, marked in the list.
+        FileTreeNodeViewModel? pickedResult = SelectedNode is { } picked
+            && (FilterResults.Contains(picked) || ReferenceEquals(picked, _detachedResult))
+                ? picked
+                : null;
+        FileTreeNodeViewModel? listedAgain = pickedResult is null
+            ? null
+            : desired.FirstOrDefault(row => string.Equals(row.Path, pickedResult.Path, StringComparison.Ordinal));
+        bool dropsTheSelection = decidesMatching && pickedResult is not null && listedAgain is null;
+        bool comesBack = decidesMatching && pickedResult is not null && listedAgain is not null && !ReferenceEquals(listedAgain, pickedResult);
+        if (!decidesMatching && pickedResult is not null)
+        {
+            _detachedResult = pickedResult;
+        }
+        else if (decidesMatching)
+        {
+            _detachedResult = null;
+        }
+
+        for (int index = FilterResults.Count - 1; index >= 0; index--)
+        {
+            if (!kept.Contains(FilterResults[index]))
+            {
+                FilterResults.RemoveAt(index);
+            }
+        }
+
+        var selected = new HashSet<FileTreeNodeViewModel>(ReferenceEqualityComparer.Instance);
+        if (SelectedNode is { } selection && kept.Contains(selection))
+        {
+            _ = selected.Add(selection);
+        }
+
+        // The list's own mark, which it keeps while another list's row holds
+        // the selection (Codex round 1).
+        if (ResultsMarkProbe?.Invoke() is { } marked && kept.Contains(marked))
+        {
+            _ = selected.Add(marked);
+        }
+
+        var keys = new HashSet<FileTreeNodeViewModel>(ReferenceEqualityComparer.Instance);
+        if (KeysRowProbe?.Invoke() is { } focused && kept.Contains(focused))
+        {
+            _ = keys.Add(focused);
+        }
+
+        HashSet<FileTreeNodeViewModel> staying = RowsThatStay([.. FilterResults], desired, selected, keys);
+        for (int index = FilterResults.Count - 1; index >= 0; index--)
+        {
+            if (!staying.Contains(FilterResults[index]))
+            {
+                FilterResults.RemoveAt(index);
+            }
+        }
+
+        for (int index = 0; index < desired.Count; index++)
+        {
+            if (index < FilterResults.Count && ReferenceEquals(FilterResults[index], desired[index]))
+            {
+                continue;
+            }
+
+            FilterResults.Insert(index, desired[index]);
+        }
+
+        if (dropsTheSelection)
+        {
+            HandAnUnshownSelectionToTheTree(pickedRowOnly: true);
+        }
+        else if (comesBack && listedAgain is not null)
+        {
+            // The same note, listed again: its new row is the selection, as
+            // the pick was, and the list marks it; the setter would open it
+            // and say it again, so the seat is silent.
+            if (SetField(ref _selectedNode, listedAgain, nameof(SelectedNode)))
+            {
+                RaiseCommandStates();
+            }
+
+            ResultsMarkSetter?.Invoke(listedAgain);
+        }
+    }
+
     private FilterOutcome RunFilterQuery(string query, string? scopeTag, CancellationToken cancellationToken)
     {
         try
@@ -550,18 +723,7 @@ internal sealed partial class FilesSidebarViewModel
 
     private void ApplyFilterOutcome(string query, string? scopeTag, FilterOutcome outcome, bool automatic)
     {
-        FilterResults.Clear();
-        foreach (FileSummary summary in outcome.Files)
-        {
-            FilterResults.Add(new FileTreeNodeViewModel(
-                this,
-                summary.Path,
-                summary.Name,
-                isDirectory: false,
-                level: 1,
-                hasChildren: false,
-                summary: summary));
-        }
+        PublishFilterResults(outcome.Files, decidesMatching: outcome.Error is null);
 
         if (outcome.Error is not null)
         {

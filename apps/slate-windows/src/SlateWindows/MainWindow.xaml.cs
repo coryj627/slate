@@ -36,6 +36,12 @@ public partial class MainWindow : Window
     /// before the unsaved-changes prompt.</summary>
     private bool _windowClosing;
 
+    /// <summary>Plan 47 CB-40 (#1669, D9): set once a list box holding its
+    /// realized containers declines its panel's cleanup
+    /// (<see cref="RealizedRowHold"/>); only the filter's results list ever
+    /// holds.</summary>
+    private static int _listBoxHoldRegistered;
+
     public MainWindow()
         : this(paletteRecentsStore: null, paletteLane: null)
     {
@@ -63,6 +69,17 @@ public partial class MainWindow : Window
         // R-5 (#1247, OD-11c): a click on a populated list's empty area lands
         // on a row.
         SelectorFocus.RegisterClickRule();
+        // Plan 47 CB-40 (#1669, D9): a filter run keeps its results' rows, so
+        // the list holds its realized containers through the layout after a
+        // change, as the Files tree does: a result inserted above kept ones
+        // would otherwise have its recycling panel give them new containers.
+        if (Interlocked.Exchange(ref _listBoxHoldRegistered, 1) == 0)
+        {
+            RealizedRowHold.Register(typeof(ListBox));
+        }
+
+        ((System.Collections.Specialized.INotifyCollectionChanged)FilterResultsList.Items).CollectionChanged +=
+            (_, e) => RealizedRowHold.HoldThroughTheNextLayout(FilterResultsList, e);
         // #1783, #1836: every combo box's rows say their place in both places UI
         // Automation publishes them, the open list's own window included.
         ComboBoxRowPlaces.Register();
@@ -579,6 +596,9 @@ public partial class MainWindow : Window
             _observedFileSidebar.FilterRowsPublished -= FileSidebar_FilterRowsPublished;
             _observedFileSidebar.MoveToOpenAdmission = null;
             _observedFileSidebar.MoveToOwnsModal = null;
+            _observedFileSidebar.KeysRowProbe = null;
+            _observedFileSidebar.ResultsMarkProbe = null;
+            _observedFileSidebar.ResultsMarkSetter = null;
         }
 
         _observedFileSidebar = sidebar;
@@ -600,6 +620,13 @@ public partial class MainWindow : Window
             sidebar.PropertyChanged += FileSidebar_MoveToSheetChanged;
             sidebar.PropertyChanged += ModalSource_PropertyChanged;
             sidebar.FilterRowsPublished += FileSidebar_FilterRowsPublished;
+            // Plan 47 CB-40 (#1669, D4 (a)): a publication follows the row the
+            // keys are on.
+            sidebar.KeysRowProbe = FilesRowHoldingTheKeys;
+            // A re-run of the filter keeps the result the results list marks.
+            sidebar.ResultsMarkProbe = () => FilterResultsList.SelectedItem as FileTreeNodeViewModel;
+            // A note listed again after a failed run is the selection: the list marks it.
+            sidebar.ResultsMarkSetter = row => FilterResultsList.SelectedItem = row;
         }
 
         // CB-35: the Move-To sheet observed is the shown sidebar's, or none.
@@ -612,6 +639,30 @@ public partial class MainWindow : Window
         {
             _focusBeforeMoveTo = null;
         }
+    }
+
+    /// <summary>Plan 47 CB-40 (#1669, D4 (a)): the Files row that holds the
+    /// keys, by keyboard focus alone: the row of the Files tree's
+    /// <see cref="TreeViewItem"/>, or of the filter results'
+    /// <see cref="ListBoxItem"/>, that is focused or holds the focused
+    /// element; else null.</summary>
+    private FileTreeNodeViewModel? FilesRowHoldingTheKeys()
+    {
+        ItemsControl? owner = FilesTree.IsKeyboardFocusWithin ? FilesTree
+            : FilterResultsList.IsKeyboardFocusWithin ? FilterResultsList
+            : null;
+        for (DependencyObject? element = owner is null ? null : Keyboard.FocusedElement as DependencyObject;
+            element is not null && !ReferenceEquals(element, owner);
+            element = (element is Visual ? VisualTreeHelper.GetParent(element) : null) ?? LogicalTreeHelper.GetParent(element))
+        {
+            if (element is TreeViewItem or ListBoxItem
+                && element is FrameworkElement { DataContext: FileTreeNodeViewModel row })
+            {
+                return row;
+            }
+        }
+
+        return null;
     }
 
     /// <summary>Plan 47 CB-35 (#1837): the Files filter's list, and the tree it swaps with,

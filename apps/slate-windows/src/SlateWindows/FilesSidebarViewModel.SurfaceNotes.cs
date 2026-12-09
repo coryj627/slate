@@ -494,7 +494,8 @@ internal sealed partial class FilesSidebarViewModel : ISurfaceNoteCreator
         _landingsTaken++;
 
         // The clear's intent drops nothing: the slot is empty, no newer intent waits.
-        ClearFilter();
+        // Plan 47 CB-40 (#1669, D7): no hand-off; the seat below selects the row.
+        ClearFilter(handOff: false);
         ExpandAncestorsOf(target);
 
         var landing = new VanishedSelection(target, Reveal: true);
