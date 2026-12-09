@@ -568,7 +568,7 @@ Describe 'golden scripts' {
         $start = $build.IndexOf('function Invoke-GoldenVerify')
         $start | Should -BeGreaterThan -1
         $body = $build.Substring($start, $build.IndexOf("`n}", $start) - $start)
-        $software =$body.IndexOf('Use-GoldenHive -HivePath "$w\Windows\System32\config\SOFTWARE" -Name ''slate-golden-verify'' -Copy -Script')
+        $software = $body.IndexOf('Use-GoldenHive -HivePath "$w\Windows\System32\config\SOFTWARE" -Name ''slate-golden-verify'' -Copy -Script')
         $softwareEnd = $body.IndexOf('Use-GoldenHive -HivePath "$w\Users\runner\NTUSER.DAT"')
         $software | Should -BeGreaterThan -1
         $softwareEnd | Should -BeGreaterThan $software
@@ -685,6 +685,9 @@ Describe 'golden scripts' {
             '      - name: PROBE undo the seed') {
             ([regex]::Matches($probe, "(?m)^$([regex]::Escape($step))\r?$")).Count | Should -Be 2 -Because "the app job and the shard each run '$step'"
         }
+        # The probe's install waits for a fetch, as the lane's does (#1614): each job starts the fetch, then installs.
+        $sdkSteps = @([regex]::Matches($probe, '(?m)^      - name: (Start fetching the \.NET SDK|Set up \.NET 10|Record the \.NET SDK)\r?$') | ForEach-Object { $_.Groups[1].Value })
+        $sdkSteps | Should -Be @('Start fetching the .NET SDK', 'Set up .NET 10', 'Record the .NET SDK', 'Start fetching the .NET SDK', 'Set up .NET 10', 'Record the .NET SDK')
         Test-Path -LiteralPath (Join-Path $out 'wer-probe.patch') -PathType Leaf | Should -BeTrue
         $runbook = Get-Content -Raw (Join-Path $repoRoot 'docs' 'runbooks' 'self-hosted-windows-runner.md')
         $runbook | Should -Match ([regex]::Escape('pwsh -NoProfile -File ci/windows-runner/golden/make-wer-probe.ps1 -Repo . -Ref origin/main -OutDir <a folder>'))
@@ -782,28 +785,29 @@ Describe 'Assert-GoldenWerDumps' {
 }
 
 Describe 'Assert-GoldenNoDotnet' {
-    # #2118 (CB-44): the image installs no .NET. A fresh build refuses any SDK or runtime in C:\dotnet, which only a
+    # #2118 (CB-44): the image installs no .NET. A fresh build refuses any entry at all in C:\dotnet, which only a
     # regression in provisioning could put there; -VerifyOnly prints what a disk holds and refuses none of it, so a
     # disk built before CB-44 (SDK 10.0.402, runtimes 10.0.13) still re-verifies: no job reads it.
     BeforeAll {
-        function New-State([string[]]$Sdks = @(), [string[]]$NetCore = @(), [string[]]$WindowsDesktop = @()) {
-            @{ Sdks = @($Sdks); NetCore = @($NetCore); WindowsDesktop = @($WindowsDesktop) }
+        function New-State([string[]]$Sdks = @(), [string[]]$NetCore = @(), [string[]]$WindowsDesktop = @(), [string[]]$Entries = @()) {
+            @{ Sdks = @($Sdks); NetCore = @($NetCore); WindowsDesktop = @($WindowsDesktop); Entries = @($Entries) }
         }
     }
     It 'a fresh build accepts an empty C:\dotnet and prints it' {
         $out = Assert-GoldenNoDotnet -State (New-State) 6>&1 | Out-String
-        $out | Should -Match ([regex]::Escape('C:\dotnet holds SDK none; Microsoft.NETCore.App none; Microsoft.WindowsDesktop.App none'))
+        $out | Should -Match ([regex]::Escape('C:\dotnet holds SDK none; Microsoft.NETCore.App none; Microsoft.WindowsDesktop.App none; entries none'))
     }
     It 'a fresh build refuses <Case> in C:\dotnet' -ForEach @(
-        @{ Case = 'an SDK'; State = @{ Sdks = @('10.0.404'); NetCore = @(); WindowsDesktop = @() }; Message = '*SDK 10.0.404*' }
-        @{ Case = 'a NETCore runtime'; State = @{ Sdks = @(); NetCore = @('10.0.15'); WindowsDesktop = @() }; Message = '*Microsoft.NETCore.App 10.0.15*' }
-        @{ Case = 'a WindowsDesktop runtime'; State = @{ Sdks = @(); NetCore = @(); WindowsDesktop = @('10.0.15') }; Message = '*Microsoft.WindowsDesktop.App 10.0.15*' }
+        @{ Case = 'an SDK'; State = @{ Sdks = @('10.0.404'); NetCore = @(); WindowsDesktop = @(); Entries = @('sdk') }; Message = '*SDK 10.0.404*' }
+        @{ Case = 'a NETCore runtime'; State = @{ Sdks = @(); NetCore = @('10.0.15'); WindowsDesktop = @(); Entries = @('shared') }; Message = '*Microsoft.NETCore.App 10.0.15*' }
+        @{ Case = 'a WindowsDesktop runtime'; State = @{ Sdks = @(); NetCore = @(); WindowsDesktop = @('10.0.15'); Entries = @('shared') }; Message = '*Microsoft.WindowsDesktop.App 10.0.15*' }
+        @{ Case = 'an entry that is no SDK and no runtime'; State = @{ Sdks = @(); NetCore = @(); WindowsDesktop = @(); Entries = @('dotnet.exe') }; Message = '*entries dotnet.exe, but*' }
     ) {
         { Assert-GoldenNoDotnet -State $State 6>&1 | Out-Null } | Should -Throw $Message
     }
     It '-VerifyOnly accepts a disk built from main before CB-44 and prints what it holds' {
-        $out = Assert-GoldenNoDotnet -State (New-State '10.0.402' '10.0.13' '10.0.13') -VerifyOnly 6>&1 | Out-String
-        $out | Should -Match ([regex]::Escape('C:\dotnet holds SDK 10.0.402; Microsoft.NETCore.App 10.0.13; Microsoft.WindowsDesktop.App 10.0.13'))
+        $out = Assert-GoldenNoDotnet -State (New-State '10.0.402' '10.0.13' '10.0.13' 'dotnet.exe', 'host', 'sdk', 'shared') -VerifyOnly 6>&1 | Out-String
+        $out | Should -Match ([regex]::Escape('C:\dotnet holds SDK 10.0.402; Microsoft.NETCore.App 10.0.13; Microsoft.WindowsDesktop.App 10.0.13; entries dotnet.exe, host, sdk, shared'))
     }
 }
 
@@ -857,7 +861,7 @@ Describe 'the sealed-disk gather' -Skip:(-not $IsWindows) {
     It 'gathers an image armed as provisioning arms it, with no .NET, and both checks pass' {
         $found = Invoke-Gather
         $found.Runner | Should -Be $sid
-        foreach ($name in 'Sdks', 'NetCore', 'WindowsDesktop') { @($found.Dotnet[$name]) | Should -BeNullOrEmpty -Because $name }
+        foreach ($name in 'Sdks', 'NetCore', 'WindowsDesktop', 'Entries') { @($found.Dotnet[$name]) | Should -BeNullOrEmpty -Because $name }
     }
     It 'gathers a disk built from main before CB-44 and passes it under -VerifyOnly, with what C:\dotnet holds' {
         Add-MainDotnet
@@ -865,6 +869,7 @@ Describe 'the sealed-disk gather' -Skip:(-not $IsWindows) {
         $found.Dotnet.Sdks | Should -Be @('10.0.402')
         $found.Dotnet.NetCore | Should -Be @('10.0.13')
         $found.Dotnet.WindowsDesktop | Should -Be @('10.0.13')
+        $found.Dotnet.Entries | Should -Be @('sdk', 'shared')
     }
     It 'refuses <Case>' -ForEach @(
         @{ Case = 'a second runner profile'; Message = '*runner*'; Change = {
@@ -891,6 +896,13 @@ Describe 'the sealed-disk gather' -Skip:(-not $IsWindows) {
         @{ Case = 'an SDK in a fresh build'; Message = '*SDK 10.0.404*'; Change = {
                 New-Item -ItemType Directory -Force -Path (Join-Path $vol 'dotnet\sdk\10.0.404') | Out-Null } }
         @{ Case = 'a disk built from main before CB-44, in a fresh build'; Message = '*SDK 10.0.402*'; Change = { Add-MainDotnet } }
+        # The diff red team's n4: any entry at all, not only an SDK or the two runtimes the jobs once read.
+        @{ Case = 'a dotnet.exe in a fresh build'; Message = '*entries dotnet.exe, but*'; Change = {
+                New-Item -ItemType File -Path (Join-Path $vol 'dotnet\dotnet.exe') | Out-Null } }
+        @{ Case = 'a host resolver in a fresh build'; Message = '*entries host, but*'; Change = {
+                New-Item -ItemType Directory -Force -Path (Join-Path $vol 'dotnet\host\fxr\10.0.15') | Out-Null } }
+        @{ Case = 'an AspNetCore runtime in a fresh build'; Message = '*entries shared, but*'; Change = {
+                New-Item -ItemType Directory -Force -Path (Join-Path $vol 'dotnet\shared\Microsoft.AspNetCore.App\10.0.15') | Out-Null } }
     ) {
         & $Change
         { Invoke-Gather } | Should -Throw $Message

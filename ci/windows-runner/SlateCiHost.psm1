@@ -1653,7 +1653,9 @@ function Get-GoldenFolderAccess {
 }
 
 function Get-GoldenDotnetState {
-    # The SDKs and the two shared runtimes under a volume's dotnet folder.
+    # The SDKs and the two shared runtimes under a volume's dotnet folder, and
+    # every entry directly in it (Entries): a muxer, a host resolver or a third
+    # framework is an install too.
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$VolumeRoot)
     $ErrorActionPreference = 'Stop'
@@ -1662,6 +1664,9 @@ function Get-GoldenDotnetState {
     foreach ($name in $folders.Keys) {
         $state[$name] = @(Get-ChildItem -LiteralPath (Join-Path $VolumeRoot $folders[$name]) -Directory -Force -ErrorAction SilentlyContinue | ForEach-Object { $_.Name } | Sort-Object)
     }
+    # A folder that cannot be read stops the build, rather than reading as empty.
+    $dotnet = Join-Path $VolumeRoot 'dotnet'
+    $state['Entries'] = @(if (Test-Path -LiteralPath $dotnet) { Get-ChildItem -LiteralPath $dotnet -Force | ForEach-Object { $_.Name } | Sort-Object })
     return $state
 }
 
@@ -1708,20 +1713,22 @@ function Assert-GoldenWerDumps {
 
 function Assert-GoldenNoDotnet {
     # Prints what the image's C:\dotnet holds (Get-GoldenDotnetState's state).
-    # On a fresh build, throws unless it holds no SDK and no runtime (#2118):
-    # every CI job installs the SDK global.json pins itself (#1614), so .NET
-    # there is an install no pin names. -VerifyOnly prints and refuses none:
-    # a disk built before that change holds the SDK pinned then, which no job
-    # reads, and still re-verifies.
+    # On a fresh build, throws unless it is empty (#2118): every CI job
+    # installs the SDK global.json pins itself (#1614), so anything there is
+    # an install no pin names. -VerifyOnly prints and refuses none: a disk
+    # built before that change holds the SDK pinned then, which no job reads,
+    # and still re-verifies. C:\Program Files\dotnet is not checked; no job
+    # reads it either, since the install is first on PATH and named by
+    # DOTNET_ROOT.
     [CmdletBinding()]
     param([Parameter(Mandatory)][hashtable]$State, [switch]$VerifyOnly)
-    $names = [ordered]@{ Sdks = 'SDK'; NetCore = 'Microsoft.NETCore.App'; WindowsDesktop = 'Microsoft.WindowsDesktop.App' }
+    $names = [ordered]@{ Sdks = 'SDK'; NetCore = 'Microsoft.NETCore.App'; WindowsDesktop = 'Microsoft.WindowsDesktop.App'; Entries = 'entries' }
     $held = @{}
     foreach ($key in $names.Keys) { $held[$key] = @(@($State[$key]) | Where-Object { $_ }) }
     $holds = 'C:\dotnet holds ' + (@(foreach ($key in $names.Keys) { '{0} {1}' -f $names[$key], $(if ($held[$key].Count) { $held[$key] -join ', ' } else { 'none' }) }) -join '; ')
     Write-Host $holds
     if ($VerifyOnly) { return }
-    if ($held['Sdks'].Count -or $held['NetCore'].Count -or $held['WindowsDesktop'].Count) { throw "$holds, but the image installs no .NET (#2118): every CI job installs the SDK global.json pins itself" }
+    if ($held['Sdks'].Count -or $held['NetCore'].Count -or $held['WindowsDesktop'].Count -or $held['Entries'].Count) { throw "$holds, but the image installs no .NET (#2118): every CI job installs the SDK global.json pins itself" }
 }
 
 function Add-SidToUserRight {

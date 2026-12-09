@@ -73,6 +73,10 @@ Describe 'install-dotnet-sdk.ps1' {
         [Management.Automation.Language.Parser]::ParseFile((Resolve-Path (Join-Path $PSScriptRoot '..' '..' '..' 'scripts' 'windows' 'install-dotnet-sdk.ps1')).Path, [ref]$null, [ref]$errors) | Out-Null
         $errors | Should -BeNullOrEmpty
     }
+    It 'requires pwsh 7.4, the first whose Invoke-WebRequest takes a connection timeout and an idle-read timeout' {
+        $ast = [Management.Automation.Language.Parser]::ParseFile((Resolve-Path (Join-Path $PSScriptRoot '..' '..' '..' 'scripts' 'windows' 'install-dotnet-sdk.ps1')).Path, [ref]$null, [ref]$null)
+        $ast.ScriptRequirements.RequiredPSVersion | Should -Be ([version]'7.4') -Because 'an older pwsh fails the script at its start, not at a download'
+    }
 }
 
 Describe 'Install' {
@@ -120,12 +124,41 @@ Describe 'Install' {
         $out | Should -Match 'downloaded'
         Test-Path -LiteralPath (Join-Path $installDir 'sdk' $version) | Should -BeTrue
     }
+    It 'bounds each download attempt by a 30 s connection timeout and a 60 s idle-read timeout' {
+        Install-DotnetSdk -Pin $pinPath -GlobalJson $globalJson -Dir $installDir -TempDir $temp 6>&1 | Out-Null
+        Should -Invoke Invoke-WebRequest -Times 1 -Exactly -ParameterFilter { $ConnectionTimeoutSeconds -eq 30 -and $OperationTimeoutSeconds -eq 60 }
+    }
     It 'copies a verified download into the cache volume when it holds no archive' {
         $env:NSC_CACHE_PATH = Join-Path $case 'cache'
         New-Item -ItemType Directory -Path $env:NSC_CACHE_PATH | Out-Null
         Install-DotnetSdk -Pin $pinPath -GlobalJson $globalJson -Dir $installDir -TempDir $temp 6>&1 | Out-Null
         Should -Invoke Invoke-WebRequest -Times 1 -Exactly
         (Get-FileHash -LiteralPath $cacheFile -Algorithm SHA512).Hash.ToLowerInvariant() | Should -BeExactly $sha
+    }
+    It 'removes the archives of other SDKs from the cache after it stores a verified download, and keeps the rest there' {
+        $env:NSC_CACHE_PATH = Join-Path $case 'cache'
+        $folder = Split-Path $cacheFile
+        New-Item -ItemType Directory -Path $folder | Out-Null
+        $old = Join-Path $folder 'dotnet-sdk-10.0.403-win-x64.zip'
+        $other = Join-Path $folder 'notes.txt'
+        Set-Content -LiteralPath $old -Value 'an archive of an earlier pin'
+        Set-Content -LiteralPath $other -Value 'not an SDK archive'
+        $out = Install-DotnetSdk -Pin $pinPath -GlobalJson $globalJson -Dir $installDir -TempDir $temp 6>&1 | Out-String
+        Test-Path -LiteralPath $old | Should -BeFalse -Because 'an archive no pin names only fills the volume'
+        Test-Path -LiteralPath $other | Should -BeTrue
+        (Get-FileHash -LiteralPath $cacheFile -Algorithm SHA512).Hash.ToLowerInvariant() | Should -BeExactly $sha
+        $out | Should -Match 'removed dotnet-sdk-10\.0\.403-win-x64\.zip from the cache'
+    }
+    It 'warns, and still installs, when an older archive in the cache cannot be removed' {
+        $env:NSC_CACHE_PATH = Join-Path $case 'cache'
+        $folder = Split-Path $cacheFile
+        New-Item -ItemType Directory -Path $folder | Out-Null
+        Set-Content -LiteralPath (Join-Path $folder 'dotnet-sdk-10.0.403-win-x64.zip') -Value 'an archive of an earlier pin'
+        Mock Remove-Item { throw 'the file is in use' } -ParameterFilter { "$LiteralPath" -like '*dotnet-sdk-10.0.403-win-x64.zip' }
+        $out = Install-DotnetSdk -Pin $pinPath -GlobalJson $globalJson -Dir $installDir -TempDir $temp 6>&1 | Out-String
+        $out | Should -Match '::warning::.*dotnet-sdk-10\.0\.403-win-x64\.zip was not removed from the cache: the file is in use'
+        Test-Path -LiteralPath (Join-Path $installDir 'sdk' $version) | Should -BeTrue
+        Get-Content -LiteralPath $env:GITHUB_PATH | Should -Be @([IO.Path]::GetFullPath($installDir))
     }
     It 'deletes a cached archive with another hash, and fails naming the download when all three attempts fail' {
         $env:NSC_CACHE_PATH = Join-Path $case 'cache'
@@ -178,6 +211,249 @@ Describe 'Install' {
         New-TestPin $case $sha
         { Install-DotnetSdk -Pin $pinPath -GlobalJson $globalJson -Dir $installDir -TempDir $temp 6>&1 | Out-Null } | Should -Throw
         Test-Path -LiteralPath $env:GITHUB_ENV | Should -BeFalse -Because 'nothing is exported for an install that fails its layout check'
+    }
+}
+
+# The app job and the model shards start the fetch before the bindings (Fetch), so a cold cache volume's download
+# runs while cargo builds, and install directly after them (InstallFetched). Start-Process is mocked where Fetch
+# starts the fetch's own process; that process's work, Invoke-DotnetSdkFetch, runs here with Invoke-WebRequest
+# mocked. A fetch that never finishes, and one that is stopped, are real pwsh processes that sleep.
+Describe 'Fetch' {
+    BeforeEach {
+        $script:case = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $case | Out-Null
+        New-TestPin $case ('0' * 128)
+        $script:pinPath = Join-Path $case 'dotnet-sdk.json'
+        $script:globalJson = Join-Path $case 'global.json'
+        $script:temp = Join-Path $case 'temp'
+        New-Item -ItemType Directory -Path $temp | Out-Null
+        $script:scriptPath = Join-Path $case 'a folder' 'install-dotnet-sdk.ps1'
+        $script:startedAt = [datetime]::new(2026, 12, 9, 12, 0, 0, [DateTimeKind]::Utc)
+        Mock Start-Process { [pscustomobject]@{ Id = 4242; StartTime = $startedAt } }
+    }
+    It 'starts the fetch in a hidden pwsh of its own, from the working directory, records that process, and returns' {
+        $out = Start-DotnetSdkFetch -Pin $pinPath -GlobalJson $globalJson -Script $scriptPath -TempDir $temp 6>&1 | Out-String
+        Should -Invoke Start-Process -Times 1 -Exactly -ParameterFilter {
+            $FilePath -eq 'pwsh' -and "$WindowStyle" -eq 'Hidden' -and $PassThru -and $WorkingDirectory -eq (Get-Location).Path -and
+            ($ArgumentList -join ' ') -ceq "-NoProfile -File `"$scriptPath`" -Action FetchWorker"
+        }
+        $started = Get-Content -Raw -LiteralPath (Join-Path $temp 'slate-dotnet-fetch' 'started.json') | ConvertFrom-Json
+        $started.pid | Should -Be 4242
+        $started.startedTicks | Should -Be $startedAt.Ticks
+        $out | Should -Match 'process 4242'
+    }
+    It 'fails before it starts anything when the pin is not global.json''s SDK' {
+        New-TestPin $case ('0' * 128) -Pinned '10.0.402'
+        { Start-DotnetSdkFetch -Pin $pinPath -GlobalJson $globalJson -Script $scriptPath -TempDir $temp 6>&1 | Out-Null } | Should -Throw '*global.json*'
+        Should -Invoke Start-Process -Times 0 -Exactly
+    }
+    It 'refuses a second fetch in one job' {
+        New-Item -ItemType Directory -Path (Join-Path $temp 'slate-dotnet-fetch') | Out-Null
+        { Start-DotnetSdkFetch -Pin $pinPath -GlobalJson $globalJson -Script $scriptPath -TempDir $temp 6>&1 | Out-Null } | Should -Throw '*one fetch*'
+        Should -Invoke Start-Process -Times 0 -Exactly
+    }
+}
+
+Describe 'the fetch''s own process' {
+    BeforeAll {
+        function Get-FetchResult { Get-Content -Raw -LiteralPath (Join-Path $fetchFolder 'result.json') | ConvertFrom-Json }
+        function Get-FetchLog { Get-Content -Raw -LiteralPath (Join-Path $fetchFolder 'fetch.log') }
+    }
+    BeforeEach {
+        $script:case = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $case | Out-Null
+        $script:archive = Join-Path $case 'test-sdk.zip'
+        $script:sha = New-TestArchive $archive
+        New-TestPin $case $sha
+        $script:pinPath = Join-Path $case 'dotnet-sdk.json'
+        $script:globalJson = Join-Path $case 'global.json'
+        $script:temp = Join-Path $case 'temp'
+        $script:fetchFolder = Join-Path $temp 'slate-dotnet-fetch'
+        New-Item -ItemType Directory -Path $fetchFolder | Out-Null
+        $script:fetched = Join-Path $fetchFolder "dotnet-sdk-$version-win-x64.zip"
+        $env:NSC_CACHE_PATH = $null
+        $script:cacheFile = Join-Path $case 'cache' 'slate-dotnet-sdk' "dotnet-sdk-$version-win-x64.zip"
+        Mock Invoke-WebRequest { Copy-Item -LiteralPath $archive -Destination $OutFile }
+        Mock Start-Sleep { }
+    }
+    It 'fetches nothing when the cache volume holds the pinned archive' {
+        $env:NSC_CACHE_PATH = Join-Path $case 'cache'
+        New-Item -ItemType Directory -Path (Split-Path $cacheFile) | Out-Null
+        Copy-Item -LiteralPath $archive -Destination $cacheFile
+        Invoke-DotnetSdkFetch -Pin $pinPath -GlobalJson $globalJson -TempDir $temp
+        (Get-FetchResult).result | Should -BeExactly 'cached'
+        Should -Invoke Invoke-WebRequest -Times 0 -Exactly
+        Test-Path -LiteralPath $fetched | Should -BeFalse
+        Get-FetchLog | Should -Match 'the cache holds the pinned archive'
+    }
+    It 'downloads the pinned URL into its folder, each attempt bounded by the two timeouts, when the job has no cache volume' {
+        Invoke-DotnetSdkFetch -Pin $pinPath -GlobalJson $globalJson -TempDir $temp
+        (Get-FetchResult).result | Should -BeExactly 'downloaded'
+        Should -Invoke Invoke-WebRequest -Times 1 -Exactly -ParameterFilter { "$Uri" -eq $url -and $OutFile -eq $fetched -and $ConnectionTimeoutSeconds -eq 30 -and $OperationTimeoutSeconds -eq 60 }
+        Get-FetchLog | Should -Match 'NSC_CACHE_PATH is not set'
+    }
+    It 'deletes a cached archive with another hash, and downloads' {
+        $env:NSC_CACHE_PATH = Join-Path $case 'cache'
+        New-Item -ItemType Directory -Path (Split-Path $cacheFile) | Out-Null
+        Set-Content -LiteralPath $cacheFile -Value 'other bytes'
+        Invoke-DotnetSdkFetch -Pin $pinPath -GlobalJson $globalJson -TempDir $temp
+        (Get-FetchResult).result | Should -BeExactly 'downloaded'
+        Test-Path -LiteralPath $cacheFile | Should -BeFalse
+        Should -Invoke Invoke-WebRequest -Times 1 -Exactly
+    }
+    It 'writes a failed result with the download''s message when all three attempts fail' {
+        Mock Invoke-WebRequest { throw 'no route to host' }
+        Invoke-DotnetSdkFetch -Pin $pinPath -GlobalJson $globalJson -TempDir $temp
+        $result = Get-FetchResult
+        $result.result | Should -BeExactly 'failed'
+        $result.message | Should -BeLike "*download of $url failed after three attempts*no route to host*"
+        Should -Invoke Invoke-WebRequest -Times 3 -Exactly
+    }
+    It 'writes a failed result, without a download, when the pin is not global.json''s SDK' {
+        New-TestPin $case $sha -Pinned '10.0.402'
+        Invoke-DotnetSdkFetch -Pin $pinPath -GlobalJson $globalJson -TempDir $temp
+        $result = Get-FetchResult
+        $result.result | Should -BeExactly 'failed'
+        $result.message | Should -BeLike '*global.json*'
+        Should -Invoke Invoke-WebRequest -Times 0 -Exactly
+    }
+}
+
+Describe 'InstallFetched' {
+    BeforeAll {
+        # A pwsh that sleeps (no window), standing in for a fetch still at work; -Then runs after the sleep.
+        function Start-Sleeper([int]$Seconds = 60, [string]$Then = '') {
+            $command = "Start-Sleep -Seconds $Seconds; $Then"
+            $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
+            $hidden = if ($IsWindows) { @{ WindowStyle = 'Hidden' } } else { @{} }
+            Start-Process -FilePath ([Environment]::ProcessPath) -ArgumentList '-NoProfile', '-NonInteractive', '-EncodedCommand', $encoded -PassThru @hidden
+        }
+        # Fetch, with $Process as the process it started.
+        function Start-Fetch($Process) {
+            $script:fetchProcess = $Process
+            Mock Start-Process { $fetchProcess }
+            Start-DotnetSdkFetch -Pin $pinPath -GlobalJson $globalJson -Script 'install-dotnet-sdk.ps1' -TempDir $temp 6>&1 | Out-Null
+        }
+        # A process that has ended, for a fetch whose result is already written.
+        $script:ended = [pscustomobject]@{ Id = 999999; StartTime = [datetime]::UtcNow.AddDays(-1) }
+        function Install-Fetched([int]$WaitSeconds = 30) {
+            Install-FetchedDotnetSdk -Pin $pinPath -GlobalJson $globalJson -Dir $installDir -TempDir $temp -WaitSeconds $WaitSeconds 6>&1 | Out-String
+        }
+    }
+    BeforeEach {
+        $script:case = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $case | Out-Null
+        $script:archive = Join-Path $case 'test-sdk.zip'
+        $script:sha = New-TestArchive $archive
+        New-TestPin $case $sha
+        $script:pinPath = Join-Path $case 'dotnet-sdk.json'
+        $script:globalJson = Join-Path $case 'global.json'
+        $script:installDir = Join-Path $case 'dotnet'
+        $script:temp = Join-Path $case 'temp'
+        New-Item -ItemType Directory -Path $temp | Out-Null
+        $script:fetchFolder = Join-Path $temp 'slate-dotnet-fetch'
+        $script:fetched = Join-Path $fetchFolder "dotnet-sdk-$version-win-x64.zip"
+        $env:GITHUB_ENV = Join-Path $case 'github-env.txt'
+        $env:GITHUB_PATH = Join-Path $case 'github-path.txt'
+        $env:NSC_CACHE_PATH = $null
+        $script:cacheFile = Join-Path $case 'cache' 'slate-dotnet-sdk' "dotnet-sdk-$version-win-x64.zip"
+        $script:sleeper = $null
+        Mock Invoke-WebRequest { Copy-Item -LiteralPath $archive -Destination $OutFile }
+        # The download's retries wait in seconds, and pass at once; the install's own wait for the fetch, in
+        # milliseconds, is real.
+        Mock Start-Sleep { if ($Milliseconds) { [Threading.Thread]::Sleep([int]$Milliseconds) } }
+    }
+    AfterEach {
+        if ($sleeper -and -not $sleeper.HasExited) { $sleeper.Kill() }
+    }
+    It 'installs the archive the fetch found in the cache, without a download, and exports the roots and the folder to the job' {
+        $env:NSC_CACHE_PATH = Join-Path $case 'cache'
+        New-Item -ItemType Directory -Path (Split-Path $cacheFile) | Out-Null
+        Copy-Item -LiteralPath $archive -Destination $cacheFile
+        Start-Fetch $ended
+        Invoke-DotnetSdkFetch -Pin $pinPath -GlobalJson $globalJson -TempDir $temp
+        $out = Install-Fetched
+        Should -Invoke Invoke-WebRequest -Times 0 -Exactly
+        $out | Should -Match 'from the cache'
+        $full = [IO.Path]::GetFullPath($installDir)
+        Get-Content -LiteralPath $env:GITHUB_ENV | Should -Be @("DOTNET_ROOT=$full", "DOTNET_ROOT_X64=$full", "SLATE_PINNED_DOTNET_ROOT=$full")
+        Get-Content -LiteralPath $env:GITHUB_PATH | Should -Be @($full)
+    }
+    It 'installs the archive the fetch downloaded, copies it into the cache volume, and downloads nothing itself' {
+        $env:NSC_CACHE_PATH = Join-Path $case 'cache'
+        New-Item -ItemType Directory -Path $env:NSC_CACHE_PATH | Out-Null
+        Start-Fetch $ended
+        Invoke-DotnetSdkFetch -Pin $pinPath -GlobalJson $globalJson -TempDir $temp
+        $out = Install-Fetched
+        Should -Invoke Invoke-WebRequest -Times 1 -Exactly -Because 'the one download is the fetch''s'
+        Test-Path -LiteralPath (Join-Path $installDir 'shared' 'Microsoft.NETCore.App' $runtime 'createdump.exe') | Should -BeTrue
+        (Get-FileHash -LiteralPath $cacheFile -Algorithm SHA512).Hash.ToLowerInvariant() | Should -BeExactly $sha
+        $out | Should -Match 'the fetch: downloaded'
+    }
+    It 'waits for a fetch that is still at work, and installs what it fetched' {
+        $result = Join-Path $fetchFolder 'result.json'
+        $script:sleeper = Start-Sleeper -Seconds 2 -Then "Copy-Item -LiteralPath '$archive' -Destination '$fetched'; Set-Content -LiteralPath '$result.tmp' -Value '{ `"result`": `"downloaded`", `"message`": `"`" }'; Move-Item -LiteralPath '$result.tmp' -Destination '$result'"
+        Start-Fetch $sleeper
+        $out = Install-Fetched -WaitSeconds 60
+        $out | Should -Match 'the fetch: downloaded'
+        Test-Path -LiteralPath (Join-Path $installDir 'sdk' $version) | Should -BeTrue
+        Should -Invoke Invoke-WebRequest -Times 0 -Exactly
+    }
+    It 'fails with the fetch''s own message when the fetch failed, and downloads nothing itself' {
+        Mock Invoke-WebRequest { throw 'no route to host' }
+        Start-Fetch $ended
+        Invoke-DotnetSdkFetch -Pin $pinPath -GlobalJson $globalJson -TempDir $temp
+        { Install-Fetched } | Should -Throw "*fetch of the pinned archive failed*download of $url failed after three attempts*no route to host*"
+        Should -Invoke Invoke-WebRequest -Times 3 -Exactly -Because 'the three attempts are the fetch''s, and the install makes none'
+        Test-Path -LiteralPath $env:GITHUB_ENV | Should -BeFalse
+    }
+    It 'fails, extracting nothing, when the fetch wrote other bytes than the pinned archive''s' {
+        Mock Invoke-WebRequest { Set-Content -LiteralPath $OutFile -Value 'other bytes' }
+        Start-Fetch $ended
+        Invoke-DotnetSdkFetch -Pin $pinPath -GlobalJson $globalJson -TempDir $temp
+        { Install-Fetched } | Should -Throw "*fetch downloaded from $url has SHA-512*not the pinned*"
+        Should -Invoke Invoke-WebRequest -Times 1 -Exactly
+        @(Get-ChildItem -LiteralPath $installDir -Force -ErrorAction SilentlyContinue).Count | Should -Be 0
+        Test-Path -LiteralPath $fetched | Should -BeFalse -Because 'the refused download is deleted'
+        Test-Path -LiteralPath $env:GITHUB_ENV | Should -BeFalse
+    }
+    It 'fails, and stops the fetch, when the fetch does not finish within the wait' {
+        $script:sleeper = Start-Sleeper
+        Start-Fetch $sleeper
+        $watch = [Diagnostics.Stopwatch]::StartNew()
+        { Install-Fetched -WaitSeconds 2 } | Should -Throw "*process $($sleeper.Id)*did not finish within 2 s*"
+        $watch.Elapsed.TotalSeconds | Should -BeLessThan 20
+        $sleeper.WaitForExit(10000) | Should -BeTrue -Because 'the install stops the fetch it gave up on'
+        Should -Invoke Invoke-WebRequest -Times 0 -Exactly
+        Test-Path -LiteralPath $env:GITHUB_ENV | Should -BeFalse
+    }
+    It 'fails at once when the fetch was stopped before it wrote a result' {
+        $script:sleeper = Start-Sleeper
+        Start-Fetch $sleeper
+        $sleeper.Kill()
+        $sleeper.WaitForExit(10000) | Out-Null
+        $watch = [Diagnostics.Stopwatch]::StartNew()
+        { Install-Fetched -WaitSeconds 60 } | Should -Throw "*process $($sleeper.Id)*ended without a result*"
+        $watch.Elapsed.TotalSeconds | Should -BeLessThan 20 -Because 'a stopped fetch fails the step without the whole wait'
+        Should -Invoke Invoke-WebRequest -Times 0 -Exactly
+    }
+    It 'does not take a later process that has the fetch''s id for the fetch, and leaves that process alone' {
+        # A process id is reused: the recorded start time tells the fetch from a later process given its id.
+        $script:sleeper = Start-Sleeper
+        Start-Fetch ([pscustomobject]@{ Id = $sleeper.Id; StartTime = $sleeper.StartTime.AddMinutes(-5) })
+        $watch = [Diagnostics.Stopwatch]::StartNew()
+        { Install-Fetched -WaitSeconds 3 } | Should -Throw "*process $($sleeper.Id)*ended without a result*"
+        $watch.Elapsed.TotalSeconds | Should -BeLessThan 3
+        $sleeper.HasExited | Should -BeFalse -Because 'the install stops only the process it started'
+    }
+    It 'fails when no fetch was started, and downloads nothing itself' {
+        { Install-Fetched } | Should -Throw '*No fetch was started*'
+        Should -Invoke Invoke-WebRequest -Times 0 -Exactly
+        Test-Path -LiteralPath $env:GITHUB_ENV | Should -BeFalse
+    }
+    It 'fails when the wait has no bound' {
+        Start-Fetch $ended
+        { Install-Fetched -WaitSeconds 0 } | Should -Throw '*WaitSeconds*'
     }
 }
 

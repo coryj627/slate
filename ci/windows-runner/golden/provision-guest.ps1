@@ -21,8 +21,8 @@ function Write-Log([string]$Message) {
 function Get-Download([string]$Url, [string]$Path, [string]$Sha256, [string]$Signer) {
     # Every download is checked one way or the other: a pinned SHA-256 for
     # a versioned URL, or the Authenticode signature for an evergreen one
-    # (aka.ms/vs and dot.net serve a new build at every release, which no
-    # hash can pin). Both run with administrator rights in the image.
+    # (aka.ms/vs serves a new build at every release, which no hash can
+    # pin). Both run with administrator rights in the image.
     Write-Log "download $Url"
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
     Invoke-WebRequest -Uri $Url -OutFile $Path -UseBasicParsing

@@ -837,22 +837,34 @@ jobs:
         run: cargo install --git https://github.com/NordSecurity/uniffi-bindgen-cs --tag '${{ steps.bindgen-pin.outputs.tag }}' uniffi-bindgen-cs --locked
 
       # #1614: the SDK global.json pins, from the exact URL
-      # scripts/windows/dotnet-sdk.json names and refused unless its SHA-512
-      # is that file's, into a folder of this job's own: first on PATH and
+      # scripts/windows/dotnet-sdk.json names. This step starts its fetch in
+      # a pwsh of its own and returns, so on a cold cache volume the download
+      # (about 26 s) runs while cargo builds the bindings (150 s and more on a
+      # cold volume); with the pinned archive on the volume it fetches
+      # nothing. After the cache step, so the volume is mounted
+      # (NSC_CACHE_PATH). No step above "Set up .NET 10" runs dotnet
+      # (Workflows.Tests.ps1).
+      - name: Start fetching the .NET SDK
+        run: pwsh -NoProfile -File scripts/windows/install-dotnet-sdk.ps1 -Action Fetch
+
+      - name: Generate C# bindings (builds slate_uniffi x64 cdylib)
+        run: ./apps/slate-windows/generate-bindings.ps1 -Locked
+
+      # #1614: waits at most 300 s for that fetch, and fails with its own
+      # message when the fetch failed, ended without a result, or ran past
+      # the wait: it never downloads the archive itself. The archive is
+      # refused unless its SHA-512, read from the bytes extracted, is the
+      # pin's, and goes into a folder of this job's own: first on PATH and
       # in DOTNET_ROOT and DOTNET_ROOT_X64, so every dotnet, test host and
-      # app below runs the one runtime the archive bundles. After the cache
-      # step, so the archive can come from the volume (NSC_CACHE_PATH). The
+      # app below runs the one runtime the archive bundles. The
       # pinned-runtime fact in the Test step reads what the test process
-      # loaded. No step above runs dotnet (Workflows.Tests.ps1).
+      # loaded.
       - name: Set up .NET 10
-        run: pwsh -NoProfile -File scripts/windows/install-dotnet-sdk.ps1 -Action Install -Dir '${{ runner.temp }}\dotnet'
+        run: pwsh -NoProfile -File scripts/windows/install-dotnet-sdk.ps1 -Action InstallFetched -Dir '${{ runner.temp }}\dotnet' -WaitSeconds 300
       - name: Record the .NET SDK
         # The pin is global.json at the repository root (#1568): every
         # dotnet here runs from the root, so it reads that file.
         run: pwsh -NoProfile -File scripts/windows/install-dotnet-sdk.ps1 -Action Check -Dir '${{ runner.temp }}\dotnet'
-
-      - name: Generate C# bindings (builds slate_uniffi x64 cdylib)
-        run: ./apps/slate-windows/generate-bindings.ps1 -Locked
 
       - name: Build
         run: dotnet build apps/slate-windows/SlateWindows.slnx --configuration Release
@@ -1243,18 +1255,24 @@ jobs:
         # runners proxy.
         run: cargo install --git https://github.com/NordSecurity/uniffi-bindgen-cs --tag '${{ steps.bindgen-pin.outputs.tag }}' uniffi-bindgen-cs --locked
 
-      # #1614: as in the app job, the pinned SDK from its exact URL and
-      # SHA-512, into a folder of this job's own, first on PATH and named by
-      # the roots.
+      # #1614: as in the app job, the fetch of the pinned SDK starts here and
+      # runs while cargo builds the bindings.
+      - name: Start fetching the .NET SDK
+        run: pwsh -NoProfile -File scripts/windows/install-dotnet-sdk.ps1 -Action Fetch
+
+      - name: Generate C# bindings (builds slate_uniffi x64 cdylib)
+        run: ./apps/slate-windows/generate-bindings.ps1 -Locked
+
+      # #1614: as in the app job, the install waits at most 300 s for the
+      # fetch and never downloads itself; the archive is checked by its
+      # SHA-512 and goes into a folder of this job's own, first on PATH and
+      # named by the roots.
       - name: Set up .NET 10
-        run: pwsh -NoProfile -File scripts/windows/install-dotnet-sdk.ps1 -Action Install -Dir '${{ runner.temp }}\dotnet'
+        run: pwsh -NoProfile -File scripts/windows/install-dotnet-sdk.ps1 -Action InstallFetched -Dir '${{ runner.temp }}\dotnet' -WaitSeconds 300
       - name: Record the .NET SDK
         # The pin is global.json at the repository root (#1568): every
         # dotnet here runs from the root, so it reads that file.
         run: pwsh -NoProfile -File scripts/windows/install-dotnet-sdk.ps1 -Action Check -Dir '${{ runner.temp }}\dotnet'
-
-      - name: Generate C# bindings (builds slate_uniffi x64 cdylib)
-        run: ./apps/slate-windows/generate-bindings.ps1 -Locked
 
       - name: Build
         run: dotnet build apps/slate-windows/SlateWindows.slnx --configuration Release

@@ -568,6 +568,9 @@ Describe 'the .NET SDK pin' {
         }
         $script:installRun = "pwsh -NoProfile -File scripts/windows/install-dotnet-sdk.ps1 -Action Install -Dir '`${{ runner.temp }}\dotnet'"
         $script:checkRun = "pwsh -NoProfile -File scripts/windows/install-dotnet-sdk.ps1 -Action Check -Dir '`${{ runner.temp }}\dotnet'"
+        # The app job and the model shards: the fetch starts before the bindings, and the install waits for it after them.
+        $script:fetchRun = 'pwsh -NoProfile -File scripts/windows/install-dotnet-sdk.ps1 -Action Fetch'
+        $script:installFetchedRun = "pwsh -NoProfile -File scripts/windows/install-dotnet-sdk.ps1 -Action InstallFetched -Dir '`${{ runner.temp }}\dotnet' -WaitSeconds 300"
         function Get-CheckApphostRun([string]$Exe) {
             "pwsh -NoProfile -File scripts/windows/install-dotnet-sdk.ps1 -Action CheckApphost -Dir '`${{ runner.temp }}\dotnet' -Apphost '$Exe'"
         }
@@ -623,9 +626,40 @@ Describe 'the .NET SDK pin' {
         $pin.runtime | Should -Match '^\d+\.\d+\.\d+$'
         ($pin.runtime -split '\.')[0..1] -join '.' | Should -BeExactly ((($pin.version -split '\.')[0..1]) -join '.') -Because 'an SDK bundles the runtime of its own major and minor'
     }
+    It 'starts the fetch of the pinned SDK in <Where> directly before the bindings, and installs and checks it directly after them, before any step that runs dotnet' -ForEach @(
+        @{ Where = 'windows.yml''s app job'; Job = 'windows' }
+        @{ Where = 'windows.yml''s model shards'; Job = 'windows-model-shard' }
+    ) {
+        # #1614 (the diff red team's m3): a cold cache volume's download (about 26 s) runs while cargo builds the
+        # bindings (150 s and more on a cold volume), and the install waits for it, never downloading itself.
+        $steps = @(Get-Steps (Get-JobBlock $windows $Job))
+        $names = @($steps | ForEach-Object { Get-StepName $_ })
+        foreach ($name in 'Start fetching the .NET SDK', 'Set up .NET 10', 'Record the .NET SDK') {
+            @($names | Where-Object { $_ -eq $name }).Count | Should -Be 1 -Because "$Where runs '$name' once"
+        }
+        $fetch = [array]::IndexOf($names, 'Start fetching the .NET SDK')
+        Get-OwnLines $steps[$fetch] | Should -Be (Get-Expected 'Start fetching the .NET SDK' $fetchRun 6) -Because "the fetch in $Where is its name and the script's call, nothing else"
+        $names[$fetch + 1] | Should -BeExactly 'Generate C# bindings (builds slate_uniffi x64 cdylib)' -Because "the fetch runs while cargo builds the bindings in $Where"
+        $names[$fetch + 2] | Should -BeExactly 'Set up .NET 10' -Because "the install waits for the fetch directly after the bindings in $Where"
+        Get-OwnLines $steps[$fetch + 2] | Should -Be (Get-Expected 'Set up .NET 10' $installFetchedRun 6) -Because "the install in $Where is its name and the script's call, nothing else"
+        $names[$fetch + 3] | Should -BeExactly 'Record the .NET SDK' -Because "the check follows the install directly in $Where"
+        Get-OwnLines $steps[$fetch + 3] | Should -Be (Get-Expected 'Record the .NET SDK' $checkRun 6) -Because "the check in $Where is its name and the script's call, nothing else"
+        $names[$fetch + 4] | Should -BeExactly 'Build' -Because "the build in $Where is the first step after the check"
+        for ($i = 0; $i -lt $fetch + 2; $i++) {
+            @(Get-OwnLines $steps[$i] | Where-Object { $_ -match $runsDotnet }) | Should -BeNullOrEmpty -Because "'$($names[$i])' would run dotnet in $Where before the install"
+        }
+    }
+    It 'only windows.yml''s app job and model shards fetch in the background; every other install downloads in its own step' {
+        $fetches = 0
+        $waits = 0
+        foreach ($name in $setupFiles.Keys) {
+            $fetches += [regex]::Matches($setupFiles[$name], [regex]::Escape('install-dotnet-sdk.ps1 -Action Fetch') + '(?!\w)').Count
+            $waits += [regex]::Matches($setupFiles[$name], [regex]::Escape('install-dotnet-sdk.ps1 -Action InstallFetched')).Count
+        }
+        $fetches | Should -Be 2 -Because 'the app job and the shard job each start one fetch'
+        $waits | Should -Be 2 -Because 'each install that waits has its fetch before it in the same job'
+    }
     It 'installs and checks the pinned SDK in <Where>, as its exact two steps, at their place, before any step that runs dotnet' -ForEach @(
-        @{ Where = 'windows.yml''s app job'; File = 'windows.yml'; Job = 'windows'; Anchor = 'Generate C# bindings (builds slate_uniffi x64 cdylib)'; After = $false; Indent = 6 }
-        @{ Where = 'windows.yml''s model shards'; File = 'windows.yml'; Job = 'windows-model-shard'; Anchor = 'Generate C# bindings (builds slate_uniffi x64 cdylib)'; After = $false; Indent = 6 }
         @{ Where = 'windows.yml''s shell gate'; File = 'windows.yml'; Job = 'flaui'; Anchor = 'Download FlaUI gate binaries'; After = $true; Indent = 6 }
         @{ Where = 'the composite build action'; File = 'action.yml'; Job = ''; Anchor = 'Assert Windows x64'; After = $true; Indent = 4 }
         @{ Where = 'the pilot''s model shards'; File = 'windows-ci-pilot.yml'; Job = 'model-shard'; Anchor = 'Checkout exactly the producer SHA for model fixtures'; After = $true; Indent = 6 }
@@ -658,9 +692,10 @@ Describe 'the .NET SDK pin' {
                 $installs += @($steps | Where-Object { (Get-StepName $_) -eq 'Set up .NET 10' }).Count
                 $checks += @($steps | Where-Object { (Get-StepName $_) -eq 'Record the .NET SDK' }).Count
                 $dotnet = @(for ($i = 0; $i -lt $steps.Count; $i++) { if ($first -lt 0 -or $i -lt $first) { Get-OwnLines $steps[$i] | Where-Object { $_ -match $runsDotnet } } })
-                # Recorded before the build on purpose: the image's own .NET, which the build then replaces on PATH. A
-                # home VM's image holds none since CB-44 (#2118), so the record runs it only where it resolves.
-                $guarded = "          if (Get-Command dotnet -CommandType Application -ErrorAction SilentlyContinue) { dotnet --info } else { Write-Host 'No dotnet on PATH: this image holds no .NET, and the build step installs the pinned SDK (#1614, #2118)' }"
+                # Recorded before the build on purpose: the image's own .NET, which the build then replaces on PATH.
+                # Provisioning puts none on a home VM's PATH since CB-44 (#2118), so the record runs it only where it
+                # resolves.
+                $guarded = "          if (Get-Command dotnet -CommandType Application -ErrorAction SilentlyContinue) { dotnet --info } else { Write-Host 'No dotnet on PATH: provisioning installs no .NET, and the build step installs the pinned SDK (#1614, #2118)' }"
                 $expected = if ($name -like '*windows-ci-pilot.yml' -and $job -eq 'build-app') { @($guarded) } else { @() }
                 $dotnet | Should -Be $expected -Because "$name's $job runs dotnet only after it installs the pinned SDK"
             }

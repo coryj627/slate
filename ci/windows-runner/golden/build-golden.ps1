@@ -130,10 +130,11 @@ function Invoke-GoldenVerify {
         # And OneDrive's per-user setup never ran for runner.
         if (Test-Path -LiteralPath "$w\Users\runner\AppData\Local\Microsoft\OneDrive\OneDrive.exe") { throw 'OneDrive is installed in runner''s profile (AppData\Local\Microsoft\OneDrive\OneDrive.exe): its first-logon setup ran despite the Default profile edit' }
         # #1903: the folder WER writes runner's dumps into, as a job finds it.
-        # #1614, #2118: the image holds no .NET, since every CI job installs
-        # its own. The build prints what C:\dotnet holds; a fresh build refuses
-        # any SDK or runtime there, and -VerifyOnly refuses none, so a disk
-        # built before that change (its SDK read by no job) still re-verifies.
+        # #1614, #2118: provisioning installs no .NET, since every CI job
+        # installs its own. The build prints what C:\dotnet holds; a fresh
+        # build refuses any entry there, and -VerifyOnly refuses none, so a
+        # disk built before that change (its SDK read by no job) still
+        # re-verifies. C:\Program Files\dotnet is not checked: no job reads it.
         $access = Get-GoldenFolderAccess -Path ($werFolder -replace '^C:', $w)
         $dotnet = Get-GoldenDotnetState -VolumeRoot $w
         Assert-GoldenWerDumps -Executables $werExecutables -Folder $werFolder -State $gathered.Wer -RunnerSid $gathered.RunnerSid -Access $access
