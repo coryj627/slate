@@ -67,14 +67,21 @@ namespace SlateWindows.Tests.Censuses;
 /// What it does not see: an entry point resolved at run time (<c>NativeLibrary.GetExport</c>,
 /// <c>GetProcAddress</c>) or a call through COM; an ordinary import that C# or the runtime calls
 /// with no reference to it in code (a collection builder's method, named in a string; a module
-/// initializer; reflection); a managed method of another assembly that injects input without
-/// being an import itself, the product's included, whose one foreground call
-/// (<c>ModalPromptNative.SetForegroundWindow</c>) uses the right and grants none; and a helper
-/// of a collection class that injects input, called from a class outside the collection
-/// (#1955). It needs the inputs the build recorded: a source changed after the build fails it
-/// with the rebuild instruction. The collection and the orderer are read by reflection, so the
-/// census builds, and fails, on a tree that has neither.
-/// </para>/// </remarks>
+/// initializer; reflection); an ordinary import that implements an interface's static abstract
+/// or virtual member, which a call through a type parameter (<c>T.Move</c>) reaches by the
+/// interface's member, in the project or in an assembly it references, declared or inherited; a
+/// managed method of another assembly that injects input without being an import itself, the
+/// product's included, whose one foreground call (<c>ModalPromptNative.SetForegroundWindow</c>)
+/// uses the right and grants none; and code of a collection class that runs for a class outside
+/// the collection: a helper that class calls (#1955), or code that runs with no call written
+/// there (a field initializer or static constructor run when it first touches the type, a
+/// constructor xUnit runs for its fixture, a data member, an attribute's constructor, an
+/// operator, <c>Dispose</c> or a finalizer). No code in the project takes these routes. It needs
+/// the inputs the build recorded: a source changed after the build fails it with the rebuild
+/// instruction. The collection and the orderer are read by reflection, so the census builds, and
+/// fails, on a tree that has neither.
+/// </para>
+/// </remarks>
 [Trait("census", "desktop-input")]
 public sealed class DesktopInputCensus
 {
