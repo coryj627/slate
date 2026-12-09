@@ -2203,14 +2203,14 @@ internal sealed class EditorInteractionCoordinator : BindableBase, IDisposable
     }
 
     /// <summary>The press's answer, acted on only in the popover it was pressed
-    /// in, while that popover shows the embed it showed then (E7); otherwise it
-    /// is dropped, and the reader presses again in what the popover shows now.
-    /// A target there is opened. A nested card's target that is gone has its
-    /// unavailable sentence said and the card is unchanged. The card's own
-    /// target that is gone has core's unavailable outcome said; the card turns
-    /// to it with Open source kept, at once, or, while the keys are in the
-    /// popover's content (the card's own Jump to source, D4), once they leave
-    /// it.</summary>
+    /// in, while that popover shows the embed it showed then (E7) and still
+    /// points where the press pointed (C2-1); otherwise it is dropped, and the
+    /// reader presses again in what the popover shows now. A target there is
+    /// opened. A nested card's target that is gone has its unavailable
+    /// sentence said and the card is unchanged. The card's own target that is
+    /// gone has core's unavailable outcome said; the card turns to it with
+    /// Open source kept, at once, or, while the keys are in the popover's
+    /// content (the card's own Jump to source, D4), once they leave it.</summary>
     private void AnswerTheSourceCheck(string path, string? nestedTarget, bool gone, object? scope, string? pressed)
     {
         SourceChecksAnsweredForTests++;
@@ -2219,7 +2219,8 @@ internal sealed class EditorInteractionCoordinator : BindableBase, IDisposable
             || !ReferenceEquals(scope, _pressScope)
             || (pressed is not null
                 && (_presentation?.Link is not { } showing
-                    || !string.Equals(ComposeAnchoredTarget(showing), pressed, StringComparison.Ordinal))))
+                    || !string.Equals(ComposeAnchoredTarget(showing), pressed, StringComparison.Ordinal)))
+            || !PointsWhereThePressPointed(path, nestedTarget))
         {
             return;
         }
@@ -2275,6 +2276,25 @@ internal sealed class EditorInteractionCoordinator : BindableBase, IDisposable
         _presentation = unavailable;
         PresentUnavailableEmbed(link.TargetRaw, shown.SourceLine, reason, speak: true, keepSourcePath: path);
     }
+
+    /// <summary>CB-38c C2-1 (Codex round 2): whether the popover still points
+    /// where the press pointed. The card's own Open source or Jump to source
+    /// pressed on <see cref="PopoverSourcePath"/>, which a refresh moves when
+    /// the embed resolves to another note and keeps when the target is gone
+    /// (Call 8); a nested card's Jump to source pressed on a nested card of its
+    /// target on that path, which a card built again may no longer hold. The
+    /// paths compare as the card spelled them.</summary>
+    private bool PointsWhereThePressPointed(string path, string? nestedTarget) =>
+        nestedTarget is null
+            ? string.Equals(PopoverSourcePath, path, StringComparison.Ordinal)
+            : HoldsNestedCard(PopoverEmbedRoot, nestedTarget, path);
+
+    private static bool HoldsNestedCard(EditorEmbedPreviewNode? node, string nestedTarget, string path) =>
+        node is not null
+        && node.Parts.Any(part => part.Nested is { } nested
+            && ((string.Equals(nested.NestedTarget, nestedTarget, StringComparison.Ordinal)
+                    && string.Equals(nested.SourcePath, path, StringComparison.Ordinal))
+                || HoldsNestedCard(nested, nestedTarget, path)));
 
     private bool FollowLink(EditorSemanticSpan span)
     {

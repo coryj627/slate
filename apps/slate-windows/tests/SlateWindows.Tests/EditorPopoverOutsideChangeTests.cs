@@ -1616,6 +1616,160 @@ public sealed class EditorPopoverOutsideChangeTests
         Assert.True(ReferenceEquals(bench.Close, Keyboard.FocusedElement), $"the keys moved to {bench.Where} ({witness})");
     });
 
+    /// <summary>C2-1 (Codex round 2): Open source pressed while its check is
+    /// slow, and another program moves the target to another folder, or deletes
+    /// it while a note of the same name stays in another; the card follows the
+    /// embed to the note it resolves to now. The press checked a path the card
+    /// no longer shows, so its answer is dropped: nothing is said, and the card
+    /// and Open source keep the new path.</summary>
+    [Theory]
+    [InlineData("moved")]
+    [InlineData("sibling")]
+    public void AnOpenSourcePressOnATargetThatMovedSaysNothing(string change) => Run(bench =>
+    {
+        string from = "target.md";
+        Directory.CreateDirectory(bench.PathOf("b"));
+        if (change == "sibling")
+        {
+            Directory.CreateDirectory(bench.PathOf("a"));
+            File.Move(bench.PathOf("target.md"), bench.PathOf("a/target.md"));
+            bench.Write("b/target.md", TargetText);
+            bench.Rescan(RescanReason.Watcher);
+            Assert.True(bench.Quiesce(), "premise: the window never went quiet after the set-up");
+            from = "a/target.md";
+        }
+
+        bench.OpenThePopover("open-source");
+        Assert.Equal(from, bench.Interactions.PopoverSourcePath);
+        object held = bench.PlaceTheKeys("open-source");
+        using var witness = new Witness(bench);
+        bench.ParkingChecks = true;
+        bench.Interactions.OpenPopoverSourceCommand.Execute(null);
+        Assert.True(bench.WaitFor(() => bench.ACheckIsParked, 10000), "premise: the press's check never started");
+
+        if (change == "moved")
+        {
+            File.Move(bench.PathOf(from), bench.PathOf("b/target.md"));
+        }
+        else
+        {
+            File.Delete(bench.PathOf(from));
+        }
+
+        bench.Rescan(RescanReason.Watcher);
+        const string followed = "Embed preview for target. Embedded section: Destination from b/target.md.";
+        Assert.True(
+            bench.WaitFor(
+                () => bench.Tab.EditorInteractions is { PopoverSourcePath: "b/target.md", PopoverAutomationName: followed },
+                10000),
+            $"premise: the card did not follow the embed to b/target.md: '{bench.Tab.EditorInteractions?.PopoverAutomationName}' ({witness})");
+        var press = bench.Mark();
+
+        bench.ReleaseTheChecks();
+        Assert.True(bench.WaitForTheCheck(press), $"premise: the press was not answered ({witness})");
+        Assert.True(bench.Quiesce(), $"premise: the window never went quiet ({witness})");
+
+        Assert.Equal(followed, bench.Interactions.PopoverAutomationName);
+        Assert.Equal("b/target.md", bench.Interactions.PopoverSourcePath);
+        Assert.True(bench.Interactions.CanOpenPopoverSource, "Open source went off under the keys");
+        Assert.Equal("source.md", bench.Workspace.ActiveGroup.ActiveTab?.Path);
+        Assert.Empty(witness.Posts);
+        AssertKept(bench, witness, held);
+    });
+
+    /// <summary>C2-1 (Codex round 2), the target not gone: Open source pressed
+    /// while its check is slow, and another program writes a note of the same
+    /// name nearer the source, which the card follows. The note the press
+    /// checked is still there, but the card no longer shows it, so the answer
+    /// is dropped: nothing opens and nothing is said.</summary>
+    [Fact]
+    public void AnOpenSourcePressOnATargetANearerNoteReplacedOpensNothing() => Run(bench =>
+    {
+        Directory.CreateDirectory(bench.PathOf("b"));
+        File.Move(bench.PathOf("target.md"), bench.PathOf("b/target.md"));
+        bench.Rescan(RescanReason.Watcher);
+        Assert.True(bench.Quiesce(), "premise: the window never went quiet after the set-up");
+        bench.OpenThePopover("open-source");
+        Assert.Equal("b/target.md", bench.Interactions.PopoverSourcePath);
+        object held = bench.PlaceTheKeys("open-source");
+        using var witness = new Witness(bench);
+        bench.ParkingChecks = true;
+        bench.Interactions.OpenPopoverSourceCommand.Execute(null);
+        Assert.True(bench.WaitFor(() => bench.ACheckIsParked, 10000), "premise: the press's check never started");
+
+        bench.Write("target.md", TargetText);
+        bench.Rescan(RescanReason.Watcher);
+        Assert.True(
+            bench.WaitFor(() => bench.Tab.EditorInteractions is { PopoverSourcePath: "target.md", PopoverAutomationName: TheCard }, 10000),
+            $"premise: the card did not follow the embed to the nearer note: '{bench.Tab.EditorInteractions?.PopoverAutomationName}' ({witness})");
+        // The press's own coordinator counts the answer: a press that opens
+        // its note takes the tab away from this one.
+        EditorInteractionCoordinator pressedIn = bench.Interactions;
+        int answered = pressedIn.SourceChecksAnsweredForTests;
+
+        bench.ReleaseTheChecks();
+        Assert.True(
+            bench.WaitFor(() => pressedIn.SourceChecksAnsweredForTests > answered, 15000),
+            $"premise: the press was not answered ({witness})");
+        Assert.True(bench.Quiesce(), $"premise: the window never went quiet ({witness})");
+
+        Assert.Equal("source.md", bench.Workspace.ActiveGroup.ActiveTab?.Path);
+        Assert.Equal(TheCard, bench.Interactions.PopoverAutomationName);
+        Assert.Equal("target.md", bench.Interactions.PopoverSourcePath);
+        Assert.Empty(witness.Posts);
+        AssertKept(bench, witness, held);
+    });
+
+    /// <summary>C2-1 (Codex round 2), a nested card: its Jump to source pressed
+    /// while the check is slow; the keys go back to Close, and another program
+    /// moves the nested note to another folder, so the card is built again with
+    /// the nested card on the new path. No nested card shows the path the press
+    /// checked, so its answer is dropped: nothing is said and nothing
+    /// opens.</summary>
+    [Fact]
+    public void ANestedJumpToSourceOnANoteThatMovedSaysNothing() => Run(
+        bench =>
+        {
+            Expander nested = TheNestedCardOpened(bench);
+            Button jump = JumpToSource(nested, "inner.md");
+            Assert.True(jump.Focus(), "premise: the nested Jump to source refused the keys");
+            bench.Settle();
+            using var witness = new Witness(bench);
+            bench.ParkingChecks = true;
+            jump.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, jump));
+            Assert.True(bench.WaitFor(() => bench.ACheckIsParked, 10000), "premise: the press's check never started");
+            Assert.True(bench.Close!.Focus(), "premise: Close refused the keys");
+            bench.Settle();
+
+            Directory.CreateDirectory(bench.PathOf("b"));
+            File.Move(bench.PathOf("inner.md"), bench.PathOf("b/inner.md"));
+            bench.Rescan(RescanReason.Watcher);
+            Assert.True(
+                bench.WaitFor(() => NestedSourcePaths(bench.Tab.EditorInteractions?.PopoverEmbedRoot).SequenceEqual(new[] { "b/inner.md" }), 10000),
+                $"premise: the card was not built again with the nested card on b/inner.md: "
+                    + $"{string.Join(", ", NestedSourcePaths(bench.Tab.EditorInteractions?.PopoverEmbedRoot))} ({witness})");
+            var press = bench.Mark();
+
+            bench.ReleaseTheChecks();
+            Assert.True(bench.WaitForTheCheck(press), $"premise: the press was not answered ({witness})");
+            Assert.True(bench.Quiesce(), $"premise: the window never went quiet ({witness})");
+
+            Assert.Empty(witness.Posts);
+            Assert.Equal("source.md", bench.Workspace.ActiveGroup.ActiveTab?.Path);
+            Assert.True(bench.Interactions.IsPopoverOpen, $"the press closed the popover ({witness})");
+            Assert.Equal(TheCard, bench.Interactions.PopoverAutomationName);
+            Assert.True(ReferenceEquals(bench.Close, Keyboard.FocusedElement), $"the keys moved to {bench.Where} ({witness})");
+        },
+        targetText: NestingTargetText);
+
+    /// <summary>Each nested card's source path under <paramref name="node"/>,
+    /// outermost first.</summary>
+    private static IEnumerable<string?> NestedSourcePaths(EditorEmbedPreviewNode? node) =>
+        node?.Parts
+            .Where(part => part.Nested is not null)
+            .SelectMany(part => NestedSourcePaths(part.Nested).Prepend(part.Nested!.SourcePath))
+        ?? [];
+
     /// <summary>E12 (D18): the reader opened the nested card of what the shown
     /// section embeds; another program adds another embed before it. The card
     /// is built again from the same note, the reader's nested card is still
