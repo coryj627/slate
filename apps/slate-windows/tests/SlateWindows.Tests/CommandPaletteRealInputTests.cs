@@ -34,7 +34,7 @@ namespace SlateWindows.Tests;
 public sealed class CommandPaletteRealInputTests
 {
     private static void RunSta(Action body) =>
-        StaThread.RunPumped(body, TimeSpan.FromSeconds(120), "the hosted palette fact timed out.");
+        StaThread.RunPumped(body, TimeSpan.FromSeconds(120), "the CommandPaletteRealInputTests fact timed out.");
 
     /// <summary>
     /// Real touch on the reading table under the seal (a thread-modal

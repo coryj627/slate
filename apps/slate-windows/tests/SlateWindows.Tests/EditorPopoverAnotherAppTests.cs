@@ -532,5 +532,5 @@ public sealed class EditorPopoverAnotherAppTests
     }
 
     private static void RunSta(Action body) =>
-        StaThread.RunPumped(body, TimeSpan.FromSeconds(120), "the editor popover presence and swap fact timed out.");
+        StaThread.RunPumped(body, TimeSpan.FromSeconds(120), "the EditorPopoverAnotherAppTests fact timed out.");
 }

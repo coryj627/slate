@@ -132,8 +132,9 @@ public sealed class DesktopInputCensus
         }
         """;
 
-    /// <summary>The desktop imports each referenced assembly declares, by its path: read once,
-    /// since every compilation here references the same files.</summary>
+    /// <summary>The desktop imports each referenced assembly declares, by its path and its
+    /// module's version id (<see cref="ImportsKey"/>): read once, since every compilation here
+    /// references the same files, and read again for another assembly at the same path.</summary>
     private static readonly ConcurrentDictionary<string, ReferencedImport[]> ReferencedImports = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>A desktop import of a referenced assembly: its name, its type, and what its site
@@ -334,6 +335,59 @@ public sealed class DesktopInputCensus
         Assert.True(
             read.SequenceEqual(planted),
             $"a referenced import that a query calls: the census read [{string.Join("; ", read)}]; the route is [{string.Join("; ", planted)}]");
+    }
+
+    /// <summary>Two referenced assemblies under one name and one path are each read for their
+    /// own imports: the census does not take the second for the first.</summary>
+    [Fact]
+    public void TwoReferencedAssembliesUnderOneNameAreEachReadForTheirOwnImports()
+    {
+        (string Type, string Entry)[] twins = [("Queries", "SetForegroundWindow"), ("Pointers", "SetCursorPos")];
+        string[] read = [.. twins.SelectMany(twin => PlantedSites(
+            [("Fronts.cs", """
+                using PlantedTwin;
+                namespace Planted;
+                public sealed class Fronts
+                {
+                    [Xunit.Fact]
+                    public void Front()
+                    {
+                        System.IntPtr front = from window in System.IntPtr.Zero select window;
+                        _ = front;
+                    }
+                }
+                """)],
+            [TwinLibrary(twin.Type, twin.Entry)])
+            .Select(site => Described(site.Call, site.Type, site.InCollection)))];
+        string[] planted = [.. twins.Select(twin => Described($"{twin.Entry} {UnnamedImport("an extension method")}", $"PlantedTwin.{twin.Type}", false))];
+        Assert.True(
+            read.SequenceEqual(planted),
+            $"two referenced assemblies named PlantedTwin.dll: the census read [{string.Join("; ", read)}]; they declare [{string.Join("; ", planted)}]");
+    }
+
+    /// <summary>An assembly named PlantedTwin, at the path PlantedTwin.dll, whose one type
+    /// <paramref name="type"/> declares the extension method <c>Select</c> as an import of
+    /// <paramref name="entry"/>.</summary>
+    private static MetadataReference TwinLibrary(string type, string entry)
+    {
+        CSharpCompilation library = CSharpCompilation.Create(
+            "PlantedTwin",
+            [CSharpSyntaxTree.ParseText($$"""
+                namespace PlantedTwin;
+                public static class {{type}}
+                {
+                    [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "{{entry}}")]
+                    public static extern System.IntPtr Select(this System.IntPtr window, System.Func<System.IntPtr, System.IntPtr> selector);
+                }
+                """, PlantedOptions)],
+            PlantedReferences.Value,
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+        using var image = new MemoryStream();
+        EmitResult emitted = library.Emit(image);
+        Assert.True(
+            emitted.Success,
+            "premise: the planted twin compiles: " + string.Join("; ", emitted.Diagnostics.Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error)));
+        return MetadataReference.CreateFromImage(image.ToArray(), filePath: "PlantedTwin.dll");
     }
 
     /// <summary>The census reads every source the build compiled: a planted one linked from
@@ -943,7 +997,7 @@ public sealed class DesktopInputCensus
             if (compilation.GetAssemblyOrModuleSymbol(reference) is IAssemblySymbol assembly)
             {
                 ReferencedImport[] imports = ReferencedImports.GetOrAdd(
-                    reference.Display ?? assembly.Identity.GetDisplayName(),
+                    ImportsKey(reference, assembly),
                     _ => [.. MethodsIn(assembly.GlobalNamespace)
                         .Select(method => (Method: method, Call: DesktopCallOf(method)))
                         .Where(import => import.Call is not null)
@@ -960,6 +1014,12 @@ public sealed class DesktopInputCensus
 
         return (names, unnamed);
     }
+
+    /// <summary>The key <paramref name="assembly"/>'s imports are kept under: the path of
+    /// <paramref name="reference"/> (its display where it has none) and the version id of the
+    /// assembly's module, which differs between two builds at one path.</summary>
+    private static string ImportsKey(MetadataReference reference, IAssemblySymbol assembly) =>
+        $"{(reference as PortableExecutableReference)?.FilePath ?? reference.Display ?? assembly.Identity.GetDisplayName()}|{assembly.Modules.First().GetMetadata()?.GetModuleVersionId()}";
 
     /// <summary>
     /// What kind of method <paramref name="import"/> is when C# can call it without writing its
@@ -1010,6 +1070,7 @@ public sealed class DesktopInputCensus
             }
         }
     }
+
     /// <summary>Whether <paramref name="node"/> is inside <c>nameof</c>, which names a method
     /// without calling it.</summary>
     private static bool InNameOf(SyntaxNode node, SemanticModel model) =>
