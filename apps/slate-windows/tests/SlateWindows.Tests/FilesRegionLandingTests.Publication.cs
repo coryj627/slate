@@ -1045,7 +1045,7 @@ public sealed partial class FilesRegionLandingTests
     /// <paramref name="path"/>, set as the sidebar's selection the way the
     /// list's selection handler sets it. The tree keeps its own selected row
     /// and the keys.</summary>
-    private static void HoldAListSelection(Host host, string path)
+    internal static void HoldAListSelection(Host host, string path)
     {
         var listRow = new FileTreeNodeViewModel(host.Sidebar, path, Path.GetFileName(path), isDirectory: false, level: 0, hasChildren: false);
         host.Sidebar.DualPaneFiles.Add(listRow);

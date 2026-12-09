@@ -669,7 +669,138 @@ public sealed class FilesPinRowsTests
         Assert.Equal(pinned, EveryRow(host.Sidebar.RootNodes));
     });
 
+    /// <summary>P14 (Codex round 4): <c>q-folder</c>'s rows listed while a
+    /// pin or an unpin from a list was made (its load, or an Expand Loaded
+    /// Folders run, held until after it) land in the order the pins now give,
+    /// so the next pin or unpin in the folder moves only the rows it passes,
+    /// with no tree work. A load lists with the ordering at its start, and its
+    /// rows landed in the order before the pin.</summary>
+    [Theory]
+    [InlineData("its load", false)]
+    [InlineData("its load", true)]
+    [InlineData("Expand Loaded Folders", false)]
+    public void AFolderListedAcrossAPinLandsInTheOrderThePinsGive(string load, bool unpin) => RunSta(() =>
+    {
+        using var host = new Host();
+        // q-folder, r1.md and r2.md are the three root rows the host's start
+        // asks for; q-folder is not listed until the fact lists it.
+        SeedNotes(
+            host,
+            ("q-folder/a.md", Today(4)),
+            ("q-folder/b.md", Today(3)),
+            ("q-folder/c.md", Today(2)),
+            ("q-folder/d.md", Today(1)),
+            ("r1.md", Today(6)),
+            ("r2.md", Today(5)));
+        host.Initialize();
+        Settle(host);
+        FileTreeNodeViewModel folder = Note(host, "q-folder");
+        Assert.False(folder.HasLoadedChildren, "premise: q-folder was listed before the fact listed it");
+        if (unpin)
+        {
+            PinFromAList(host, "q-folder/b.md", pin: true);
+            PinFromAList(host, "q-folder/d.md", pin: true);
+        }
+
+        int before = host.TreeWorkStarted;
+        host.HoldTreeWork();
+        if (load == "its load")
+        {
+            folder.IsExpanded = true;
+        }
+        else
+        {
+            host.Sidebar.ExpandLoadedCommand.Execute(null);
+        }
+
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => host.TreeWorkStarted == before + 1),
+            "premise: q-folder's listing never reached the tree worker");
+        PinFromAList(host, "q-folder/d.md", pin: !unpin);
+        host.ReleaseTreeWork();
+        Assert.True(PumpedDispatcher.PumpUntil(() => folder.HasLoadedChildren), "q-folder never listed its rows");
+        PumpedDispatcher.PumpUntilDrained(host.Sidebar.ExpandLoadedCompletion);
+        Settle(host);
+
+        Assert.Equal(
+            unpin
+                ? ["q-folder/b.md", "q-folder/a.md", "q-folder/c.md", "q-folder/d.md"]
+                : ["q-folder/d.md", "q-folder/a.md", "q-folder/b.md", "q-folder/c.md"],
+            Paths(folder.Children));
+        SelectAndLand(host, Note(host, "q-folder/b.md"));
+        var watch = new Watch(host, client: null);
+        string step = unpin ? "the unpin" : "the pin";
+
+        (unpin ? host.Sidebar.UnpinCommand : host.Sidebar.PinCommand).Execute(null);
+        Settle(host);
+
+        Assert.Equal(
+            unpin
+                ? ["q-folder/a.md", "q-folder/b.md", "q-folder/c.md", "q-folder/d.md"]
+                : ["q-folder/b.md", "q-folder/d.md", "q-folder/a.md", "q-folder/c.md"],
+            Paths(folder.Children));
+        watch.AssertRebuiltOnly(step, unpin ? ["q-folder/a.md"] : ["q-folder/d.md", "q-folder/a.md"]);
+        watch.AssertNoTreeWork(step);
+    });
+
+    /// <summary>P15 (Codex round 4): P14's folder load, with <c>q-folder/s</c>
+    /// open under the closed folder (the folder opened, <c>s</c> opened, the
+    /// folder closed and the tree refreshed), so the load lists <c>s</c>'s
+    /// rows too. A pin from a list while the load ran sorts them as well, and
+    /// the next pin in <c>s</c> moves only the row it passes.</summary>
+    [Fact]
+    public void AnOpenFolderListedUnderAFolderAcrossAPinLandsInTheOrderThePinsGive() => RunSta(() =>
+    {
+        using var host = new Host();
+        // q-folder, r1.md and r2.md are the three root rows the host's start
+        // asks for.
+        SeedNotes(host, ("q-folder/s/x.md", Today(2)), ("q-folder/s/y.md", Today(1)), ("r1.md", Today(6)), ("r2.md", Today(5)));
+        host.Initialize();
+        Settle(host);
+        ExpandAndList(host, Note(host, "q-folder"));
+        ExpandAndList(host, Note(host, "q-folder/s"));
+        Note(host, "q-folder").IsExpanded = false;
+        host.Sidebar.Refresh();
+        Settle(host);
+        FileTreeNodeViewModel folder = Note(host, "q-folder");
+        Assert.False(folder.HasLoadedChildren, "premise: the closed q-folder kept its rows through the refresh");
+
+        int before = host.TreeWorkStarted;
+        host.HoldTreeWork();
+        folder.IsExpanded = true;
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => host.TreeWorkStarted == before + 1),
+            "premise: q-folder's listing never reached the tree worker");
+        PinFromAList(host, "q-folder/s/y.md", pin: true);
+        host.ReleaseTreeWork();
+        Assert.True(PumpedDispatcher.PumpUntil(() => folder.HasLoadedChildren), "q-folder never listed its rows");
+        Settle(host);
+
+        FileTreeNodeViewModel open = Note(host, "q-folder/s");
+        Assert.True(open.IsExpanded && open.HasLoadedChildren, "premise: q-folder's load did not list the open s");
+        Assert.Equal(["q-folder/s/y.md", "q-folder/s/x.md"], Paths(open.Children));
+        SelectAndLand(host, Note(host, "q-folder/s/x.md"));
+        var watch = new Watch(host, client: null);
+
+        host.Sidebar.PinCommand.Execute(null);
+        Settle(host);
+
+        Assert.Equal(["q-folder/s/x.md", "q-folder/s/y.md"], Paths(open.Children));
+        watch.AssertRebuiltOnly("the pin", ["q-folder/s/y.md"]);
+        watch.AssertNoTreeWork("the pin");
+    });
+
     // ---- helpers --------------------------------------------------------
+
+    /// <summary>A pin or an unpin of <paramref name="path"/> from a dual-pane
+    /// row (<see cref="HoldAListSelection"/>); nothing waits for a folder's
+    /// load.</summary>
+    private static void PinFromAList(Host host, string path, bool pin)
+    {
+        HoldAListSelection(host, path);
+        (pin ? host.Sidebar.PinCommand : host.Sidebar.UnpinCommand).Execute(null);
+        PumpedDispatcher.Drain();
+    }
 
     private static void RunSta(Action body) =>
         StaThread.RunPumped(body, TimeSpan.FromSeconds(120), "Files pin fixture timed out.");
