@@ -1184,19 +1184,19 @@ Describe 'windows-ci-pilot.yml home candidate' {
     }
     It 'times a home build out before the host reclaims the app-lane VM, and gives every other candidate 180 minutes' {
         # Comment lines go first: YAML ignores their indentation, and an outdented one would end the job's block early.
-        $block = Get-JobBlock ($pilot -replace '(?m)^[ \t]*#[^\n]*\n', '') 'build-app'
+        $code = $pilot -replace '(?m)^[ \t]*#[^\n]*\n', ''
+        $block = Get-JobBlock $code 'build-app'
         # The build job's own limit line, whole: a comment, a step's line or another job's line does not count.
         $limit = [regex]::Match($block, '(?m)^    timeout-minutes: \$\{\{ (?<predicate>.+) && (?<home>\d+) \|\| (?<other>\d+) \}\}[ \t]*\r?$')
         $limit.Success | Should -BeTrue -Because 'the build job''s limit depends on the candidate'
         $limit.Groups['predicate'].Value | Should -BeExactly "inputs.runner == 'home'"
         # The job's own runs-on line, whole: only the home predicate picks the home label, so the limit and the runner cannot disagree.
         $block | Should -MatchExactly (Get-JobLine "runs-on: `${{ $($limit.Groups['predicate'].Value) && 'slate-win-app' || inputs.runner == 'namespace-4x8' && 'nscloud-windows-2022-amd64-4x8' || inputs.runner == 'namespace-8x16' && 'nscloud-windows-2022-amd64-8x16' || 'windows-latest' }}")
-        # Every timeout-minutes key, quoted or not, a step's included, and its value bare: no trailing comment, quotes or spaces.
+        # Every timeout-minutes key, quoted or not, a step's included, and its value without a trailing comment.
         $key = '(?m)^[ \t]*(?:-[ \t]+)?(?:timeout-minutes|"timeout-minutes"|''timeout-minutes'')[ \t]*:[ \t]*(?<value>.*?)(?:[ \t]+#.*)?\r?$'
-        $bare = { param($m) $v = $m.Groups['value'].Value.Trim(); if ($v -match '^"(.*)"$') { $v = $Matches[1] } elseif ($v -match '^''(.*)''$') { $v = $Matches[1].Replace("''", "'") }; $v -replace '\s', '' }
         ([regex]::Matches($block, $key)).Count | Should -Be 1 -Because 'no step of the build job has a limit of its own that stops the app tests first'
-        $mine = & $bare ([regex]::Match($block, $key))
-        @([regex]::Matches($pilot, $key) | Where-Object { (& $bare $_) -eq $mine }).Count | Should -Be 1 -Because 'no other job carries the build job''s limit, however it is spaced, quoted or commented'
+        # Only the build job's limit is an expression. Every other limit is a number, and its value is that job's own.
+        @([regex]::Matches($code, $key) | Where-Object { $_.Groups['value'].Value.Contains('${{') }).Count | Should -Be 1 -Because 'no other job or step takes an expression-valued limit, a copy of the build job''s included'
         $cap = (Get-Content -Raw (Join-Path $PSScriptRoot '..' 'config.json') | ConvertFrom-Json).Lanes.app.MaxMinutes
         [int]$limit.Groups['home'].Value | Should -BeLessOrEqual ([int]$cap) -Because 'no routed job''s timeout-minutes exceeds its lane''s cap (docs/runbooks/self-hosted-windows-runner.md)'
         [int]$limit.Groups['home'].Value | Should -Be 100 -Because 'home keeps its limit; the host''s clock is #2134'
