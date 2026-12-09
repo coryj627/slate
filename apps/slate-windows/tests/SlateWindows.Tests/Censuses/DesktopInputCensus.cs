@@ -5,6 +5,7 @@ using System.Collections.Concurrent;
 using System.Collections.Immutable;
 using System.Globalization;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -30,8 +31,10 @@ namespace SlateWindows.Tests.Censuses;
 /// <para>
 /// It reads every source of the unit project by symbol, on the compilation its build recorded
 /// (<see cref="TestEvidenceCompilation"/>), those generated under <c>obj</c> and those linked
-/// from outside its folder included. A site is any reference to a method that imports one of
-/// <see cref="DesktopCalls"/>: a call, a method group or the address of one. A method imports a
+/// from outside its folder included. It loads that compilation for itself and keeps it nowhere,
+/// so the symbols its walk reads from every referenced assembly go when the walk ends. A site is
+/// any reference to a method that imports one of <see cref="DesktopCalls"/>: a call, a method
+/// group or the address of one. A method imports a
 /// call when the compiler reads a <c>DllImport</c> on it (an <c>extern</c> method or local
 /// function, in the project or in an assembly it references) or it carries
 /// <c>LibraryImport</c>, under the entry point the attribute gives, however that is written (a
@@ -166,6 +169,41 @@ public sealed class DesktopInputCensus
             idle.Length == 0,
             "These classes are in DesktopInputCollection but take nothing from the desktop; the collection runs "
             + "last and nothing else should wait for it: " + string.Join(", ", idle));
+    }
+
+    /// <summary>
+    /// The census walks a compilation of the unit project of its own, and nothing keeps it. The
+    /// shared one (<see cref="TestEvidenceCompilation.Projects"/>) holds both projects for the
+    /// process, and the walk of every referenced assembly would leave every symbol it read in it.
+    /// The reads are counted on this thread, so the fact holds whichever class built the shared
+    /// one first.
+    /// </summary>
+    [Fact]
+    public void TheCensusWalksACompilationOfItsOwnThatNothingKeeps()
+    {
+        int before = TestEvidenceCompilation.ProjectsReadsOnThisThread;
+        WeakReference compilation = WalkAndLetGo();
+        Assert.True(
+            TestEvidenceCompilation.ProjectsReadsOnThisThread == before,
+            "The census read TestEvidenceCompilation.Projects, which builds both projects and keeps them for the process; it reads a unit compilation of its own (TestEvidenceCompilation.LoadUnit).");
+
+        for (int collection = 0; collection < 3 && compilation.IsAlive; collection++)
+        {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+        }
+
+        Assert.False(
+            compilation.IsAlive,
+            "Something keeps the census's compilation of the unit project after its walk, and with it every symbol the walk read from the referenced assemblies.");
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static WeakReference WalkAndLetGo()
+    {
+        (CSharpCompilation compilation, (string File, SyntaxTree Tree)[] sources) = ProjectSources();
+        Assert.NotEmpty(Sites(compilation, sources));
+        return new WeakReference(compilation);
     }
 
     [Fact]
@@ -1212,12 +1250,14 @@ public sealed class DesktopInputCensus
         }
     }
 
-    /// <summary>The unit project's compilation as its build recorded it, and every source it
-    /// compiled (<see cref="SourcesOf"/>).</summary>
+    /// <summary>The unit project's compilation as its build recorded it, loaded for the caller
+    /// alone and kept by nothing here (<see cref="TestEvidenceCompilation.LoadUnit"/>), and
+    /// every source it compiled (<see cref="SourcesOf"/>).</summary>
     private static (CSharpCompilation Compilation, (string File, SyntaxTree Tree)[] Sources) ProjectSources()
     {
         string root = Path.Combine(SourceText.RepoRoot(), "apps", "slate-windows", "tests", UnitProject);
-        CSharpCompilation compilation = Assert.Single(TestEvidenceCompilation.Projects, project => project.Compilation.AssemblyName == UnitProject).Compilation;
+        CSharpCompilation compilation = TestEvidenceCompilation.LoadUnit().Compilation;
+        Assert.Equal(UnitProject, compilation.AssemblyName);
         (string File, SyntaxTree Tree)[] sources = SourcesOf(compilation, root);
         Assert.True(sources.Any(source => !source.File.Contains(':', StringComparison.Ordinal)), $"premise: the recorded compilation of {UnitProject} has sources under {root}");
         return (compilation, sources);

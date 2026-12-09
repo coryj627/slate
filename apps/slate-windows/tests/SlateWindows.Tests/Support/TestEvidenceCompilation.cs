@@ -15,7 +15,33 @@ internal static class TestEvidenceCompilation
 {
     private static readonly Lazy<TestEvidence[]> Built = new(Build);
 
-    internal static IReadOnlyList<TestEvidence> Projects => Built.Value;
+    [ThreadStatic]
+    private static int t_projectsReads;
+
+    /// <summary>Both projects' compilations, built on the first read and kept for the process.
+    /// Each read counts on its own thread (<see cref="ProjectsReadsOnThisThread"/>), so a fact
+    /// can tell whether code it ran read them, whichever class built them first.</summary>
+    internal static IReadOnlyList<TestEvidence> Projects
+    {
+        get
+        {
+            t_projectsReads++;
+            return Built.Value;
+        }
+    }
+
+    /// <summary>How many times this thread has read <see cref="Projects"/>.</summary>
+    internal static int ProjectsReadsOnThisThread => t_projectsReads;
+
+    /// <summary>The unit project's compilation as its build recorded it, built afresh for the
+    /// caller and kept by nothing here, with the checks <see cref="Projects"/> makes: the
+    /// configuration, and every input <see cref="Load"/> reads.</summary>
+    internal static TestEvidence LoadUnit()
+    {
+        string local = LocalDirectory;
+        CheckConfiguration(local);
+        return Load(local);
+    }
 
     /// <summary>The test project's own compile references, as its build
     /// recorded them (#1600). The list is fixed when the project builds, so no
@@ -37,9 +63,8 @@ internal static class TestEvidenceCompilation
     private static TestEvidence[] Build()
     {
         string local = LocalDirectory;
+        CheckConfiguration(local);
         string configuration = ReadOne(local, "configuration.txt");
-        Assert.Equal(typeof(TestEvidenceCompilation).Assembly.GetCustomAttribute<AssemblyConfigurationAttribute>()?.Configuration,
-            configuration);
         string framework = ReadOne(local, "framework.txt");
         string accessibility = Path.Combine(SourceText.RepoRoot(), "apps", "slate-windows", "tests",
             "SlateWindows.AccessibilityTests", "bin", configuration, framework,
@@ -83,6 +108,11 @@ internal static class TestEvidenceCompilation
                 nullableContextOptions: NullableContextOptions.Enable, allowUnsafe: true));
         return new TestEvidence(compilation);
     }
+
+    /// <summary>The recorded compilation was built in the configuration this assembly runs in.</summary>
+    private static void CheckConfiguration(string local) =>
+        Assert.Equal(typeof(TestEvidenceCompilation).Assembly.GetCustomAttribute<AssemblyConfigurationAttribute>()?.Configuration,
+            ReadOne(local, "configuration.txt"));
 
     private static string ReadOne(string directory, string name) => Assert.Single(ReadLines(directory, name));
 
