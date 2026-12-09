@@ -1395,6 +1395,157 @@ public sealed class EditorPopoverOutsideChangeTests
         targetText: TwoSectionsTarget,
         sourceText: NeighboursSource);
 
+    private const string SecondOther = "# Second\n\n## Other\n\nThe second note's other body.\n";
+
+    /// <summary>C1-1's second proof: two embeds on one line; the reader opened
+    /// the second; another program rewrites it to another note's section and
+    /// changes nothing else. The rewrite sits where the shown embed sat,
+    /// between text that did not change, so the card follows it, and not the
+    /// neighbour.</summary>
+    [Fact]
+    public void AnEmbedRewrittenBesideAnotherIsFollowed() => Run(
+        bench =>
+        {
+            bench.OpenThePopoverAt("![[target#Other]]");
+            object held = Keyboard.FocusedElement;
+            using var witness = new Witness(bench);
+
+            bench.Write("second.md", SecondOther);
+            bench.Write("source.md", NeighboursSource.Replace("![[target#Other]]", "![[second#Other]]", StringComparison.Ordinal));
+            bench.Rescan(RescanReason.Watcher);
+
+            Assert.True(
+                bench.WaitFor(
+                    () => bench.Tab.EditorInteractions?.PopoverAutomationName == "Embed preview for second. Embedded section: Other from second.md.",
+                    10000),
+                $"the card did not follow the rewritten embed: '{bench.Tab.EditorInteractions?.PopoverAutomationName}' ({witness})");
+            Assert.True(bench.Quiesce(), $"premise: the window never went quiet ({witness})");
+            AssertKept(bench, witness, held);
+            Assert.Empty(witness.Posts);
+        },
+        targetText: TwoSectionsTarget,
+        sourceText: NeighboursSource);
+
+    /// <summary>C1-1's third proof: another program renames the target and
+    /// rewrites the embed's line around the rewritten link, and changes nothing
+    /// else. No embed starts where the shown one started, but the line held
+    /// that embed alone and its rewrite holds one embed, so the card follows
+    /// it.</summary>
+    [Fact]
+    public void AnEmbedWhoseLineIsRewrittenIsFollowed() => Run(bench =>
+    {
+        bench.OpenThePopover("close");
+        object held = bench.PlaceTheKeys("close");
+        using var witness = new Witness(bench);
+
+        File.Move(bench.PathOf("target.md"), bench.PathOf("renamed.md"));
+        bench.Write("source.md", SourceText.Replace("![[target#Destination]]", "See ![[renamed#Destination]]", StringComparison.Ordinal));
+        bench.Rescan(RescanReason.Watcher);
+
+        Assert.True(
+            bench.WaitFor(
+                () => bench.Tab.EditorInteractions?.PopoverAutomationName == "Embed preview for renamed. Embedded section: Destination from renamed.md.",
+                10000),
+            $"the card did not follow the embed on its rewritten line: '{bench.Tab.EditorInteractions?.PopoverAutomationName}' ({witness})");
+        Assert.True(bench.Quiesce(), $"premise: the window never went quiet ({witness})");
+        AssertKept(bench, witness, held);
+    });
+
+    private const string StackedSource =
+        "# Source\n\nPlain prose here.\n\n![[target#Destination]]\n![[other]]\n\nA citation [@doe] here.\n\n- [ ] a task\n";
+
+    /// <summary>C1-1 (Codex, round 1): another program deletes the shown
+    /// embed's line, and the line under it, which holds another embed alone,
+    /// takes its number. That embed is not the shown one: nothing proves it is,
+    /// so the popover keeps what it shows and asks for nothing, and a preview
+    /// still loading resolves the embed it showed.</summary>
+    [Theory]
+    [InlineData("close")]
+    [InlineData("card-text")]
+    [InlineData("loading-close")]
+    public void ADeletedLineKeepsWhatThePopoverShows(string keys) => Run(
+        bench =>
+        {
+            bool loading = keys == "loading-close";
+            bench.Parking = loading;
+            bench.OpenThePopover(keys);
+            object held = bench.PlaceTheKeys(keys);
+            EditorEmbedPreviewNode? root = bench.Interactions.PopoverEmbedRoot;
+            using var witness = new Witness(bench);
+            int resolves = bench.EmbedResolves;
+            var mark = bench.Mark();
+
+            bench.Write("source.md", StackedSource.Replace("![[target#Destination]]\n", string.Empty, StringComparison.Ordinal));
+            bench.Rescan(RescanReason.Watcher);
+            Assert.True(bench.WaitForTheFollow(mark, andTheWorkers: !loading), $"premise: no follow ran ({witness})");
+
+            if (loading)
+            {
+                bench.ReleaseTheResolves();
+                Assert.True(
+                    bench.WaitFor(() => bench.Tab.EditorInteractions?.PopoverAutomationName == TheCard, 20000),
+                    $"the preview resolved another embed: '{bench.Tab.EditorInteractions?.PopoverAutomationName}' ({witness})");
+                Assert.True(bench.Quiesce(), $"premise: the window never went quiet ({witness})");
+                Assert.Equal(TheCard, bench.Interactions.PopoverAutomationName);
+                Assert.Equal(1, witness.Posts.Count(post => post == TheCard));
+                Assert.True(ReferenceEquals(held, Keyboard.FocusedElement), $"the keys moved to {bench.Where} ({witness})");
+                return;
+            }
+
+            Assert.True(bench.Quiesce(), $"premise: the window never went quiet ({witness})");
+            Assert.Equal(TheCard, bench.Interactions.PopoverAutomationName);
+            Assert.Same(root, bench.Interactions.PopoverEmbedRoot);
+            Assert.Equal(resolves, bench.EmbedResolves);
+            Assert.False(bench.Interactions.RefreshWaitsForTheKeysForTests, "a refresh of another embed waits for the keys to leave");
+            AssertKept(bench, witness, held);
+            Assert.Empty(witness.Posts);
+        },
+        sourceText: StackedSource);
+
+    private const string SameLengthTwin = "# Lead\n\n## Destination\n\nThe twin's section body.\n";
+
+    /// <summary>C1-1's carried routes: another program changes the prose above
+    /// the embed and rewrites the embed to another of the same length, so
+    /// nothing proves the embed now at the shown one's place is the shown one,
+    /// and the popover keeps what it shows. The reload carried the popover; its
+    /// request (a card presented again, or a preview still loading asked for
+    /// again) is keyed apart from that place, so Ctrl+E on the embed now there
+    /// is asked for, not taken for the request the popover shows.</summary>
+    [Theory]
+    [InlineData("close")]
+    [InlineData("loading-close")]
+    public void CtrlEOnTheEmbedNowAtTheShownPlaceIsAskedFor(string keys) => Run(bench =>
+    {
+        bool loading = keys == "loading-close";
+        bench.Parking = loading;
+        bench.OpenThePopover(keys);
+        _ = bench.PlaceTheKeys(keys);
+        EditorInteractionCoordinator before = bench.Interactions;
+        using var witness = new Witness(bench);
+        var mark = bench.Mark();
+
+        bench.Write("second.md", SameLengthTwin);
+        bench.Write(
+            "source.md",
+            SourceText
+                .Replace("Plain prose here.", "Plain prose HERE.", StringComparison.Ordinal)
+                .Replace("![[target#Destination]]", "![[second#Destination]]", StringComparison.Ordinal));
+        bench.Rescan(RescanReason.Watcher);
+        Assert.True(bench.WaitForTheFollow(mark, andTheWorkers: !loading), $"premise: no follow ran ({witness})");
+        Assert.NotSame(before, bench.Interactions);
+        Assert.True(bench.Interactions.IsPopoverOpen, $"premise: the reload closed the popover ({witness})");
+
+        bench.PressCtrlEAt("![[second");
+        if (loading)
+        {
+            bench.ReleaseTheResolves();
+        }
+
+        Assert.True(
+            bench.WaitFor(() => bench.Tab.EditorInteractions?.PopoverAutomationName.Contains("second", StringComparison.Ordinal) == true, 20000),
+            $"Ctrl+E on the embed now there was taken for the shown one: '{bench.Tab.EditorInteractions?.PopoverAutomationName}' ({witness})");
+    });
+
     /// <summary>E7: Open source pressed while its check is slow, and another
     /// program renames the target and rewrites the link to it before the check
     /// answers; the popover has followed the rewritten embed. The answer belongs

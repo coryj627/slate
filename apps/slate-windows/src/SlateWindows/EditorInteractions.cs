@@ -1470,9 +1470,8 @@ internal sealed class EditorInteractionCoordinator : BindableBase, IDisposable
     }
 
     /// <summary>What the popover presents and the request it came from (CB-38c
-    /// Design 2): the embed's link, source line and span, its occurrence among
-    /// the note's embeds of the same anchored target (and how many there were),
-    /// how many embeds its source line held (E6), the outcome shown (an
+    /// Design 2): the embed's link, source line and span, the place it was
+    /// taken at (<see cref="EmbedPlace"/>), the outcome shown (an
     /// <c>EmbedPreviewOutcome</c>), or a citation's offset, preview (a
     /// <c>CitationPreview</c>) and whether it was hovered.
     /// Set where a request is taken (<see cref="PreviewEmbed"/>), where an
@@ -1486,13 +1485,22 @@ internal sealed class EditorInteractionCoordinator : BindableBase, IDisposable
         int SourceLine,
         uint SpanStartByte,
         uint SpanEndByte,
-        int Occurrence,
-        int Occurrences,
-        int LineEmbeds,
+        EmbedPlace? Place,
         object? Outcome,
         uint CitationOffset,
         object? Citation,
         bool Hovered);
+
+    /// <summary>CB-38c (C1-1): where the popover took its embed: the editor's
+    /// text then, the embed's UTF-16 span in that text, and how many embeds
+    /// its line held. A follow finds the embed in the note as it is now only
+    /// where the two texts prove it is the same one
+    /// (<see cref="FindTheShownEmbed"/>).</summary>
+    internal sealed record EmbedPlace(string Text, int Start, int End, int LineEmbeds)
+    {
+        // The note's text stays out of the printed form.
+        public override string ToString() => $"EmbedPlace {{ Start = {Start}, End = {End}, LineEmbeds = {LineEmbeds} }}";
+    }
 
     /// <summary>An open popover handed from a coordinator a reload disposes to
     /// the one that replaces it: what it presents, whether the keys were in its
@@ -1521,9 +1529,7 @@ internal sealed class EditorInteractionCoordinator : BindableBase, IDisposable
     private OutgoingLink? _requestLink;
     private uint _requestStart;
     private uint _requestEnd;
-    private int _requestOccurrence;
-    private int _requestOccurrences;
-    private int _requestLineEmbeds;
+    private EmbedPlace? _requestPlace;
     private bool _requestIsRefresh;
     private bool _replaying;
     private string? _replaySourcePath;
@@ -1601,24 +1607,19 @@ internal sealed class EditorInteractionCoordinator : BindableBase, IDisposable
     {
         if (KeepsPopoverOverAnOutsideChange && _presentation is { Kind: PopoverShows.Loading, Link: { } link } shown)
         {
-            _ = PreviewEmbed(
-                null,
-                (link, shown.SourceLine, shown.SpanStartByte, shown.SpanEndByte, shown.Occurrence, shown.Occurrences, shown.LineEmbeds));
+            _ = PreviewEmbed(null, (link, shown.SourceLine, shown.SpanStartByte, shown.SpanEndByte, shown.Place));
         }
     }
 
     /// <summary>CB-38c Design 4 and 5: the embed found again in the note's
-    /// links, just published. Among the embeds of the same anchored target (the
-    /// target with its heading or block, D1): the one at the same occurrence
-    /// when their number is unchanged, else the nearest to the old place; with
-    /// none, and when its old line holds as many embeds as it did (a rewritten
-    /// link, not a removed one, E6), the embed on that line nearest the old
-    /// place; else none, and the popover keeps what it shows (a preview still
-    /// loading has already been asked for again with the embed it shows). A preview
-    /// still loading is asked for again; a card or an unavailable outcome is
-    /// resolved again and compared (<see cref="PublishEmbedPreview"/>). A dirty
-    /// tab's card keeps what it shows; a loading preview there is asked for
-    /// against the saved note.</summary>
+    /// links, just published, only where the note's text proves it is the one
+    /// the popover shows (C1-1, <see cref="FindTheShownEmbed"/>); else none,
+    /// and the popover keeps what it shows (a preview still loading has
+    /// already been asked for again with the embed it shows). A preview still
+    /// loading is asked for again; a card or an unavailable outcome is resolved
+    /// again and compared (<see cref="PublishEmbedPreview"/>). A dirty tab keeps
+    /// what it shows: its links describe the saved note, not the editor's text,
+    /// so no place in that text is proved by them.</summary>
     private void FollowTheEmbed()
     {
         // Links that do not yet describe the saved note (the index behind it)
@@ -1631,25 +1632,22 @@ internal sealed class EditorInteractionCoordinator : BindableBase, IDisposable
         _followPending = false;
         FollowsSettledForTests++;
         if (!KeepsPopoverOverAnOutsideChange
-            || _presentation is not { Link: { } shownLink } shown
+            || _presentation is not { Link: not null, Place: { } place } shown
             || shown.Kind is PopoverShows.Citation
             || _tab.EditorSession is not { } editorSession
             || _tab.EditorDocument is not { } document
-            || (_tab.IsDirty && shown.Kind is not PopoverShows.Loading))
+            || _tab.IsDirty)
         {
             return;
         }
 
-        if (FindTheShownEmbed(shown, shownLink, editorSession, document) is not { } embed)
+        if (FindTheShownEmbed(place, editorSession, document) is not { } embed)
         {
             return;
         }
 
-        int line = LineOf(editorSession, document, embed.Key.Start);
-        (int occurrence, int occurrences) = OccurrenceOf(embed.Value, embed.Key.Start);
-        int lineEmbeds = EmbedsOnLine(editorSession, document, line);
         string requestKey = RequestKey(
-            _tab.Path, _tab.SavedContentHash!, editorSession.Revision, _session.InteractionGeneration(), embed.Key.Start, embed.Key.End);
+            _tab.Path, _tab.SavedContentHash!, editorSession.Revision, _session.InteractionGeneration(), embed.Start, embed.End);
         if (string.Equals(_embedRequestKey, requestKey, StringComparison.Ordinal))
         {
             // That very request, at this revision of the editor's text, is in
@@ -1660,11 +1658,11 @@ internal sealed class EditorInteractionCoordinator : BindableBase, IDisposable
 
         if (shown.Kind is PopoverShows.Loading)
         {
-            _ = PreviewEmbed(null, (embed.Value, line, embed.Key.Start, embed.Key.End, occurrence, occurrences, lineEmbeds));
+            _ = PreviewEmbed(null, (embed.Link, embed.SourceLine, embed.Start, embed.End, embed.Place));
             return;
         }
 
-        StartRefresh(embed.Value, line, embed.Key.Start, embed.Key.End, occurrence, occurrences, lineEmbeds);
+        StartRefresh(embed.Link, embed.SourceLine, embed.Start, embed.End, embed.Place);
     }
 
     /// <summary>CB-38c (R20, E1): a request's key, Ctrl+E's span shape with the
@@ -1674,57 +1672,293 @@ internal sealed class EditorInteractionCoordinator : BindableBase, IDisposable
     private static string RequestKey(string path, string savedHash, long revision, ulong sessionGeneration, uint start, uint end) =>
         $"{path}:{savedHash}:{revision}:{sessionGeneration}:{start}:{end}";
 
-    private KeyValuePair<(uint Start, uint End, bool Embed), OutgoingLink>? FindTheShownEmbed(
-        PopoverPresentation shown,
-        OutgoingLink shownLink,
-        AvalonDocumentBufferSession editorSession,
+    /// <summary>CB-38c (C1-1): the key of a request a popover asks for again
+    /// with the embed it shows (a carried card presented again, a preview still
+    /// loading asked for again). Its span is the embed's place in the text it
+    /// was taken from; while the editor's text is still that text the key is
+    /// Ctrl+E's, and once the text has changed nothing proves the embed sits
+    /// there now, so the key is set apart and no gesture on what sits there
+    /// now is taken for the request the popover shows.</summary>
+    private string ShownEmbedKey(EmbedPlace? place, string path, string savedHash, long revision, ulong sessionGeneration, uint start, uint end)
+    {
+        string key = RequestKey(path, savedHash, revision, sessionGeneration, start, end);
+        return place is not null && _tab.EditorDocument is { } document && string.Equals(place.Text, document.Text, StringComparison.Ordinal)
+            ? key
+            : "unproved:" + key;
+    }
+
+    /// <summary>CB-38c (C1-1): the embed the popover shows, in the note as it
+    /// is now, only where the text it was taken from and the text now prove it
+    /// is the same one; else null. The proofs, the first that finds an embed
+    /// exactly where it points: (1) its line is kept by the note's line diff
+    /// (the lines the two texts share at either end, then the lines each holds
+    /// once, in an order both keep, again between each two of those), and an
+    /// embed sits at the same columns of the line it is kept as; (2) nothing
+    /// outside the embed changed, and an embed sits at exactly the span its
+    /// rewrite takes; (3) nothing outside its line changed, the line held that
+    /// embed alone, and what replaced the line holds exactly one embed.
+    /// Anything else, a rewrite of its line together with any other change in
+    /// the same write among them, proves nothing.</summary>
+    private (OutgoingLink Link, uint Start, uint End, int SourceLine, EmbedPlace Place)? FindTheShownEmbed(
+        EmbedPlace shown,
+        AvalonDocumentBufferSession session,
         ICSharpCode.AvalonEdit.Document.TextDocument document)
     {
-        KeyValuePair<(uint Start, uint End, bool Embed), OutgoingLink>[] embeds =
-            [.. _linksBySpan.Where(entry => entry.Key.Embed).OrderBy(entry => entry.Key.Start)];
-        string anchored = ComposeAnchoredTarget(shownLink);
-        KeyValuePair<(uint Start, uint End, bool Embed), OutgoingLink>[] sameTarget =
-            [.. embeds.Where(entry => string.Equals(ComposeAnchoredTarget(entry.Value), anchored, StringComparison.Ordinal))];
-        if (sameTarget.Length > 0)
+        string was = shown.Text;
+        string now = document.Text;
+        (int Start, int End, uint StartByte, uint EndByte, OutgoingLink Link)[] embeds =
+        [
+            .. _linksBySpan
+                .Where(entry => entry.Key.Embed)
+                .Select(entry => (
+                    Math.Clamp(session.ByteToUtf16(entry.Key.Start), 0, now.Length),
+                    Math.Clamp(session.ByteToUtf16(entry.Key.End), 0, now.Length),
+                    entry.Key.Start,
+                    entry.Key.End,
+                    entry.Value)),
+        ];
+        (int Start, int Length)[] wasLines = LinesOf(was);
+        (int Start, int Length)[] nowLines = LinesOf(now);
+        int line = LineAt(wasLines, shown.Start);
+        (int lineStart, int lineLength) = wasLines[line];
+        if ((EmbedAt(KeptPlace()) ?? EmbedAt(Unchanged(was, now, shown.Start, shown.End)) ?? EmbedAt(AlonePlace())) is not { } match)
         {
-            return sameTarget.Length == shown.Occurrences && shown.Occurrence < sameTarget.Length
-                ? sameTarget[shown.Occurrence]
-                : NearestTo(sameTarget, shown.SpanStartByte);
+            return null;
         }
 
-        // E6: a line that holds fewer embeds lost the shown one; its neighbour
-        // is another embed, not the shown one rewritten.
-        KeyValuePair<(uint Start, uint End, bool Embed), OutgoingLink>[] onTheLine =
-            [.. embeds.Where(entry => LineOf(editorSession, document, entry.Key.Start) == shown.SourceLine)];
-        return onTheLine.Length > 0 && onTheLine.Length == shown.LineEmbeds ? NearestTo(onTheLine, shown.SpanStartByte) : null;
+        int nowLine = LineAt(nowLines, match.Start);
+        int lineEmbeds = embeds.Count(embed => LineAt(nowLines, embed.Start) == nowLine);
+        return (match.Link, match.StartByte, match.EndByte, nowLine + 1, new EmbedPlace(now, match.Start, match.End, lineEmbeds));
+
+        (int Start, int End)? KeptPlace()
+        {
+            int kept = shown.End <= lineStart + lineLength ? KeptLine(TextsOf(was, wasLines), TextsOf(now, nowLines), line) : -1;
+            return kept < 0 ? null : (nowLines[kept].Start + (shown.Start - lineStart), nowLines[kept].Start + (shown.End - lineStart));
+        }
+
+        (int Start, int End)? AlonePlace() =>
+            shown.LineEmbeds == 1
+            && Unchanged(was, now, lineStart, lineStart + lineLength) is { } region
+            && embeds.Where(embed => embed.Start >= region.Start && embed.End <= region.End).ToArray() is [var only]
+                ? (only.Start, only.End)
+                : null;
+
+        (int Start, int End, uint StartByte, uint EndByte, OutgoingLink Link)? EmbedAt((int Start, int End)? place) =>
+            place is { } at && embeds.Where(embed => embed.Start == at.Start && embed.End == at.End).ToArray() is [var only]
+                ? only
+                : null;
+    }
+
+    /// <summary>Where <paramref name="from"/> to <paramref name="to"/> lies in
+    /// <paramref name="now"/> when everything before and after it in
+    /// <paramref name="was"/> is unchanged there; else null.</summary>
+    private static (int Start, int End)? Unchanged(string was, string now, int from, int to)
+    {
+        int after = was.Length - to;
+        return from + after <= now.Length
+            && was.AsSpan(0, from).SequenceEqual(now.AsSpan(0, from))
+            && was.AsSpan(to).SequenceEqual(now.AsSpan(now.Length - after))
+            ? (from, now.Length - after)
+            : null;
+    }
+
+    /// <summary>Each line's start and length (its line break left out), as the
+    /// editor splits lines: at "\r\n", "\n" or "\r".</summary>
+    private static (int Start, int Length)[] LinesOf(string text)
+    {
+        var lines = new List<(int Start, int Length)>();
+        int start = 0;
+        for (int i = 0; i < text.Length; i++)
+        {
+            if (text[i] is not ('\r' or '\n'))
+            {
+                continue;
+            }
+
+            lines.Add((start, i - start));
+            if (text[i] == '\r' && i + 1 < text.Length && text[i + 1] == '\n')
+            {
+                i++;
+            }
+
+            start = i + 1;
+        }
+
+        lines.Add((start, text.Length - start));
+        return [.. lines];
+    }
+
+    private static string[] TextsOf(string text, (int Start, int Length)[] lines) =>
+        [.. lines.Select(line => text.Substring(line.Start, line.Length))];
+
+    /// <summary>The index of the line that holds <paramref name="offset"/>.</summary>
+    private static int LineAt((int Start, int Length)[] lines, int offset)
+    {
+        int low = 0;
+        int high = lines.Length - 1;
+        while (low < high)
+        {
+            int middle = (low + high + 1) / 2;
+            if (lines[middle].Start <= offset)
+            {
+                low = middle;
+            }
+            else
+            {
+                high = middle - 1;
+            }
+        }
+
+        return low;
+    }
+
+    // A note whose line diff needs more rounds than this proves nothing: each
+    // round is a pass over the lines between two anchors, on the dispatcher.
+    private const int LineDiffRounds = 64;
+
+    /// <summary>The index in <paramref name="now"/> of line <paramref name="line"/>
+    /// of <paramref name="was"/> when a patience line diff keeps it, else -1:
+    /// the lines both share at either end are kept; between them, the lines
+    /// that each side holds exactly once are kept in the longest order both
+    /// sides share; and the same again between the two of those around the
+    /// line.</summary>
+    private static int KeptLine(string[] was, string[] now, int line)
+    {
+        int wasLow = 0;
+        int wasHigh = was.Length;
+        int nowLow = 0;
+        int nowHigh = now.Length;
+        for (int round = 0; round < LineDiffRounds; round++)
+        {
+            while (wasLow < wasHigh && nowLow < nowHigh && string.Equals(was[wasLow], now[nowLow], StringComparison.Ordinal))
+            {
+                if (wasLow == line)
+                {
+                    return nowLow;
+                }
+
+                wasLow++;
+                nowLow++;
+            }
+
+            while (wasLow < wasHigh && nowLow < nowHigh && string.Equals(was[wasHigh - 1], now[nowHigh - 1], StringComparison.Ordinal))
+            {
+                wasHigh--;
+                nowHigh--;
+                if (wasHigh == line)
+                {
+                    return nowHigh;
+                }
+            }
+
+            if (line < wasLow || line >= wasHigh || nowLow >= nowHigh)
+            {
+                return -1;
+            }
+
+            List<(int Was, int Now)> anchors = UniqueLinesInOrder(was, wasLow, wasHigh, now, nowLow, nowHigh);
+            if (anchors.Count == 0)
+            {
+                return -1;
+            }
+
+            foreach ((int anchorWas, int anchorNow) in anchors)
+            {
+                if (anchorWas == line)
+                {
+                    return anchorNow;
+                }
+
+                if (anchorWas < line)
+                {
+                    wasLow = anchorWas + 1;
+                    nowLow = anchorNow + 1;
+                }
+                else
+                {
+                    wasHigh = anchorWas;
+                    nowHigh = anchorNow;
+                    break;
+                }
+            }
+        }
+
+        return -1;
+    }
+
+    /// <summary>The lines each range holds exactly once, with the same text on
+    /// both sides, in the longest run whose places rise on both sides.</summary>
+    private static List<(int Was, int Now)> UniqueLinesInOrder(string[] was, int wasLow, int wasHigh, string[] now, int nowLow, int nowHigh)
+    {
+        var seen = new Dictionary<string, (int InWas, int InNow, int Now)>(StringComparer.Ordinal);
+        for (int i = wasLow; i < wasHigh; i++)
+        {
+            _ = seen.TryGetValue(was[i], out (int InWas, int InNow, int Now) counts);
+            seen[was[i]] = (counts.InWas + 1, counts.InNow, counts.Now);
+        }
+
+        for (int i = nowLow; i < nowHigh; i++)
+        {
+            if (seen.TryGetValue(now[i], out (int InWas, int InNow, int Now) counts))
+            {
+                seen[now[i]] = (counts.InWas, counts.InNow + 1, i);
+            }
+        }
+
+        var pairs = new List<(int Was, int Now)>();
+        for (int i = wasLow; i < wasHigh; i++)
+        {
+            if (seen[was[i]] is (1, 1, int at))
+            {
+                pairs.Add((i, at));
+            }
+        }
+
+        // The longest run of pairs whose places in now rise (patience sorting).
+        var tails = new List<int>();
+        int[] previous = new int[pairs.Count];
+        for (int i = 0; i < pairs.Count; i++)
+        {
+            int low = 0;
+            int high = tails.Count;
+            while (low < high)
+            {
+                int middle = (low + high) / 2;
+                if (pairs[tails[middle]].Now < pairs[i].Now)
+                {
+                    low = middle + 1;
+                }
+                else
+                {
+                    high = middle;
+                }
+            }
+
+            previous[i] = low > 0 ? tails[low - 1] : -1;
+            if (low == tails.Count)
+            {
+                tails.Add(i);
+            }
+            else
+            {
+                tails[low] = i;
+            }
+        }
+
+        var run = new List<(int Was, int Now)>();
+        for (int i = tails.Count > 0 ? tails[^1] : -1; i >= 0; i = previous[i])
+        {
+            run.Add(pairs[i]);
+        }
+
+        run.Reverse();
+        return run;
     }
 
     /// <summary>How many of the note's embeds, as this coordinator holds its
     /// links, start on <paramref name="line"/>.</summary>
     private int EmbedsOnLine(AvalonDocumentBufferSession session, ICSharpCode.AvalonEdit.Document.TextDocument document, int line) =>
         _linksBySpan.Count(entry => entry.Key.Embed && LineOf(session, document, entry.Key.Start) == line);
-
-    private static KeyValuePair<(uint Start, uint End, bool Embed), OutgoingLink> NearestTo(
-        KeyValuePair<(uint Start, uint End, bool Embed), OutgoingLink>[] embeds,
-        uint start) =>
-        embeds.OrderBy(entry => Math.Abs((long)entry.Key.Start - start)).ThenBy(entry => entry.Key.Start).First();
-
-    /// <summary>The embed's index among the note's embeds of the same anchored
-    /// target, and how many there are, from the links this coordinator holds;
-    /// (0, 0) when it holds none.</summary>
-    private (int Occurrence, int Occurrences) OccurrenceOf(OutgoingLink link, uint start)
-    {
-        string anchored = ComposeAnchoredTarget(link);
-        uint[] starts =
-        [
-            .. _linksBySpan
-                .Where(entry => entry.Key.Embed && string.Equals(ComposeAnchoredTarget(entry.Value), anchored, StringComparison.Ordinal))
-                .Select(entry => entry.Key.Start)
-                .Order(),
-        ];
-        int index = Array.IndexOf(starts, start);
-        return index < 0 ? (0, 0) : (index, starts.Length);
-    }
 
     private static int LineOf(AvalonDocumentBufferSession session, ICSharpCode.AvalonEdit.Document.TextDocument document, uint startByte)
     {
@@ -1736,7 +1970,7 @@ internal sealed class EditorInteractionCoordinator : BindableBase, IDisposable
     /// Ctrl+E's: keyed by the span as Ctrl+E's is, its walk cancelled where
     /// every request's is (<see cref="RetireEmbedRequest"/>, <see cref="Dispose"/>),
     /// its worker tracked for the close's drain.</summary>
-    private void StartRefresh(OutgoingLink link, int sourceLine, uint start, uint end, int occurrence, int occurrences, int lineEmbeds)
+    private void StartRefresh(OutgoingLink link, int sourceLine, uint start, uint end, EmbedPlace place)
     {
         if (_tab.SavedContentHash is not { } savedHash || _tab.EditorSession is not { } editorSession)
         {
@@ -1752,21 +1986,19 @@ internal sealed class EditorInteractionCoordinator : BindableBase, IDisposable
         _embedResolve = resolve;
         int generation = ++_embedGeneration;
         _embedRequestKey = requestKey;
-        TakeRequest(link, start, end, refresh: true, occurrence, occurrences, lineEmbeds);
+        TakeRequest(link, start, end, refresh: true, place);
         TrackWorker(Task.Run(() => ResolveEmbedPreview(
             generation, requestKey, path, savedHash, revision, sessionGeneration, sourceLine, link, resolve)));
     }
 
     /// <summary>A new request supersedes whatever waited for the keys to leave
     /// the content: its own outcome decides.</summary>
-    private void TakeRequest(OutgoingLink link, uint start, uint end, bool refresh, int occurrence, int occurrences, int lineEmbeds)
+    private void TakeRequest(OutgoingLink link, uint start, uint end, bool refresh, EmbedPlace? place)
     {
         _requestLink = link;
         _requestStart = start;
         _requestEnd = end;
-        _requestOccurrence = occurrence;
-        _requestOccurrences = occurrences;
-        _requestLineEmbeds = lineEmbeds;
+        _requestPlace = place;
         _requestIsRefresh = refresh;
         _whenTheKeysLeave = null;
     }
@@ -1814,9 +2046,7 @@ internal sealed class EditorInteractionCoordinator : BindableBase, IDisposable
                 _popoverHoldsTheKeys = true;
                 break;
             case PopoverShows.Loading when shown.Link is { } loading:
-                _ = PreviewEmbed(
-                    null,
-                    (loading, shown.SourceLine, shown.SpanStartByte, shown.SpanEndByte, shown.Occurrence, shown.Occurrences, shown.LineEmbeds));
+                _ = PreviewEmbed(null, (loading, shown.SourceLine, shown.SpanStartByte, shown.SpanEndByte, shown.Place));
                 _popoverHoldsTheKeys = IsPopoverOpen;
                 _followPending = IsPopoverOpen;
                 break;
@@ -1828,13 +2058,21 @@ internal sealed class EditorInteractionCoordinator : BindableBase, IDisposable
                 {
                     OpenPopover(requestFocus: false);
                     _popoverHoldsTheKeys = true;
-                    // Ctrl+E's span shape (R20), so a later Ctrl+E on the same
-                    // embed is the request the popover shows.
-                    string requestKey = RequestKey(
-                        _tab.Path, savedHash, editorSession.Revision, _session.InteractionGeneration(), shown.SpanStartByte, shown.SpanEndByte);
+                    // Ctrl+E's span shape (R20) while the note's text is the
+                    // one the embed was taken from, so a later Ctrl+E on the
+                    // same embed is the request the popover shows; set apart
+                    // once the text has changed (C1-1).
+                    string requestKey = ShownEmbedKey(
+                        shown.Place,
+                        _tab.Path,
+                        savedHash,
+                        editorSession.Revision,
+                        _session.InteractionGeneration(),
+                        shown.SpanStartByte,
+                        shown.SpanEndByte);
                     int generation = ++_embedGeneration;
                     _embedRequestKey = requestKey;
-                    TakeRequest(link, shown.SpanStartByte, shown.SpanEndByte, refresh: false, shown.Occurrence, shown.Occurrences, shown.LineEmbeds);
+                    TakeRequest(link, shown.SpanStartByte, shown.SpanEndByte, refresh: false, shown.Place);
                     _replaying = true;
                     _replaySourcePath = carry.SourcePath;
                     try
@@ -2083,19 +2321,18 @@ internal sealed class EditorInteractionCoordinator : BindableBase, IDisposable
 
     /// <summary>Ctrl+E's preview of the embed at <paramref name="span"/>; or,
     /// for CB-38c's loading preview asked for again after an outside change
-    /// (<paramref name="followed"/>), the embed found in the note as it is
-    /// now, without the gesture's checks and with no focus request.</summary>
+    /// (<paramref name="followed"/>), the embed it shows or the embed the
+    /// follow proved it to be, without the gesture's checks and with no focus
+    /// request.</summary>
     private bool PreviewEmbed(
         EditorSemanticSpan? span,
-        (OutgoingLink Link, int SourceLine, uint Start, uint End, int Occurrence, int Occurrences, int LineEmbeds)? followed = null)
+        (OutgoingLink Link, int SourceLine, uint Start, uint End, EmbedPlace? Place)? followed = null)
     {
         OutgoingLink? link;
         int sourceLine;
         uint startByte;
         uint endByte;
-        int occurrence;
-        int occurrences;
-        int lineEmbeds;
+        EmbedPlace? place;
         if (followed is { } found)
         {
             if (_tab.SavedContentHash is null || _tab.EditorSession is null)
@@ -2103,7 +2340,7 @@ internal sealed class EditorInteractionCoordinator : BindableBase, IDisposable
                 return true;
             }
 
-            (link, sourceLine, startByte, endByte, occurrence, occurrences, lineEmbeds) = found;
+            (link, sourceLine, startByte, endByte, place) = found;
         }
         else
         {
@@ -2130,15 +2367,20 @@ internal sealed class EditorInteractionCoordinator : BindableBase, IDisposable
             sourceLine = _tab.EditorDocument!.GetLineByOffset(span!.StartUtf16).LineNumber;
             startByte = span.StartByte;
             endByte = span.EndByte;
-            (occurrence, occurrences) = OccurrenceOf(link, startByte);
-            lineEmbeds = EmbedsOnLine(_tab.EditorSession!, _tab.EditorDocument, sourceLine);
+            place = new EmbedPlace(
+                _tab.EditorDocument.Text,
+                span.StartUtf16,
+                span.StartUtf16 + span.LengthUtf16,
+                EmbedsOnLine(_tab.EditorSession!, _tab.EditorDocument, sourceLine));
         }
 
         string path = _tab.Path;
         string savedHash = _tab.SavedContentHash!;
         long revision = _tab.EditorSession!.Revision;
         ulong sessionGeneration = _session.InteractionGeneration();
-        string requestKey = RequestKey(path, savedHash, revision, sessionGeneration, startByte, endByte);
+        string requestKey = followed is null
+            ? RequestKey(path, savedHash, revision, sessionGeneration, startByte, endByte)
+            : ShownEmbedKey(place, path, savedHash, revision, sessionGeneration, startByte, endByte);
         if (string.Equals(_embedRequestKey, requestKey, StringComparison.Ordinal)
             || (IsPopoverOpen
                 && string.Equals(
@@ -2165,9 +2407,9 @@ internal sealed class EditorInteractionCoordinator : BindableBase, IDisposable
         PopoverSourcePath = null;
         HostLog.WriteUiAutomationDiagnostic(
             HostDiagnosticEvent.EditorEmbedPreviewOpened);
-        TakeRequest(link, startByte, endByte, refresh: false, occurrence, occurrences, lineEmbeds);
+        TakeRequest(link, startByte, endByte, refresh: false, place);
         _presentation = new PopoverPresentation(
-            PopoverShows.Loading, link, sourceLine, startByte, endByte, occurrence, occurrences, lineEmbeds, null, 0, null, false);
+            PopoverShows.Loading, link, sourceLine, startByte, endByte, place, null, 0, null, false);
         OpenPopover(requestFocus: followed is null);
         TrackWorker(Task.Run(() => ResolveEmbedPreview(
             generation,
@@ -2390,9 +2632,7 @@ internal sealed class EditorInteractionCoordinator : BindableBase, IDisposable
                 {
                     SpanStartByte = _requestStart,
                     SpanEndByte = _requestEnd,
-                    Occurrence = _requestOccurrence,
-                    Occurrences = _requestOccurrences,
-                    LineEmbeds = _requestLineEmbeds,
+                    Place = _requestPlace,
                 };
                 return;
             }
@@ -2430,9 +2670,7 @@ internal sealed class EditorInteractionCoordinator : BindableBase, IDisposable
                 sourceLine,
                 _requestStart,
                 _requestEnd,
-                _requestOccurrence,
-                _requestOccurrences,
-                _requestLineEmbeds,
+                _requestPlace,
                 outcome,
                 0,
                 null,
@@ -2975,7 +3213,7 @@ internal sealed class EditorInteractionCoordinator : BindableBase, IDisposable
             ? checked((int)byteOffset)
             : null;
         _presentation = new PopoverPresentation(
-            PopoverShows.Citation, null, 0, 0, 0, 0, 0, 0, null, byteOffset, preview, isHovered);
+            PopoverShows.Citation, null, 0, 0, 0, null, null, byteOffset, preview, isHovered);
         // W7-7 R-8 (#1251): core renders the whole sentence from the
         // preview's speech exactly as it arrived, prefix rule included, and
         // the popover's name IS that rendering — the host neither composes
