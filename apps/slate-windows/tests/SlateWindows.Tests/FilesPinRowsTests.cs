@@ -242,6 +242,10 @@ public sealed class FilesPinRowsTests
     public void APinInALevelThatEndsInAnOverflowRowKeepsItLast() => RunSta(() =>
     {
         using Host host = OpenVault();
+        // The overflow row needs a container, so it must be in view: with
+        // z-folder open the tree's thirteen rows run past the pane, so
+        // z-folder is closed first (eleven rows).
+        Note(host, "z-folder").IsExpanded = false;
         FileTreeNodeViewModel overflow = FileTreeNodeViewModel.Overflow("More than 5,000 items; refine the folder or filter.");
         host.Sidebar.RootNodes.Add(overflow);
         Settle(host);
@@ -353,7 +357,8 @@ public sealed class FilesPinRowsTests
     {
         using var host = new Host();
         DateTime same = Today(5);
-        SeedNotes(host, ("b.md", Today(9)), ("t-folder/t1.md", same), ("t-folder/t2.md", same), ("t-folder/u.md", Today(1)));
+        // v.md is the third root row the host's start asks for.
+        SeedNotes(host, ("b.md", Today(9)), ("t-folder/t1.md", same), ("t-folder/t2.md", same), ("t-folder/u.md", Today(1)), ("v.md", Today(2)));
         host.Initialize();
         host.Sidebar.SortMode = SidebarSortMode.ModifiedNewest;
         Settle(host);
