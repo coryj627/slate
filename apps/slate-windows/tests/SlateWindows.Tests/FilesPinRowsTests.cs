@@ -535,7 +535,10 @@ public sealed class FilesPinRowsTests
     /// level as the settings now ask, with the pin, so the next refresh moves
     /// no row. A step in memory reordered one level by a sort the rest of the
     /// tree did not show, or a date group's rows with grouping off, and the
-    /// next refresh moved them all again.</summary>
+    /// next refresh moved them all again. Its red proof is on the product code
+    /// before round 2's fix (8e82a516): on <c>main</c>, whose pin asked a
+    /// refresh whenever grouping was on, the "Group by date turned on" arm is
+    /// green, a guard there (Codex round 5).</summary>
     [Theory]
     [InlineData("Name (Z to A)")]
     [InlineData("Group by date turned on")]
@@ -602,7 +605,11 @@ public sealed class FilesPinRowsTests
     /// nothing still to come. A pin of <c>m.md</c> at the root then asks the
     /// refresh again, which lists <c>a-folder</c> with the pins as they now
     /// are, so the next refresh moves no row. A step in memory reordered the
-    /// root alone and left <c>a-folder</c> stale until that refresh.</summary>
+    /// root alone and left <c>a-folder</c> stale until that refresh. Its red
+    /// proof is on the product code before round 3's fix (cc43dd0d): on
+    /// <c>main</c>, whose pin with grouping off asked no refresh, the "a pin
+    /// asked of a refresh" arm fails its premise and proves nothing (Codex
+    /// round 5).</summary>
     [Theory]
     [InlineData("Unpin All in Folder")]
     [InlineData("a pin asked of a refresh")]
