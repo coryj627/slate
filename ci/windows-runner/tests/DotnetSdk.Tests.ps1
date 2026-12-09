@@ -264,6 +264,61 @@ Describe 'Check' {
     }
 }
 
+Describe 'CheckApphost' {
+    BeforeAll {
+        # A stub apphost: like an xunit v3 test apphost given -?, it prints a banner and exits 2; the host's trace
+        # of its start is trace.txt beside it, copied to COREHOST_TRACEFILE.
+        function New-StubApphost([string]$Folder, [string[]]$Trace) {
+            New-Item -ItemType Directory -Force -Path $Folder | Out-Null
+            Set-Content -LiteralPath (Join-Path $Folder 'trace.txt') -Value $Trace
+            if ($IsWindows) {
+                $stub = Join-Path $Folder 'tests.cmd'
+                Set-Content -LiteralPath $stub -Value @(
+                    '@echo off',
+                    'copy /y "%~dp0trace.txt" "%COREHOST_TRACEFILE%" >nul',
+                    'echo xUnit.net v3 In-Process Runner stub',
+                    'exit /b 2')
+            }
+            else {
+                $stub = Join-Path $Folder 'tests'
+                Set-Content -LiteralPath $stub -Value @(
+                    '#!/bin/sh',
+                    'cp "$(dirname "$0")/trace.txt" "$COREHOST_TRACEFILE"',
+                    'echo xUnit.net v3 In-Process Runner stub',
+                    'exit 2')
+                & chmod +x $stub
+            }
+            $stub
+        }
+    }
+    BeforeEach {
+        $script:case = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $case | Out-Null
+        New-TestPin $case ('0' * 128)
+        $script:pinPath = Join-Path $case 'dotnet-sdk.json'
+        $script:globalJson = Join-Path $case 'global.json'
+        $script:installDir = [IO.Path]::GetFullPath((Join-Path $case 'dotnet'))
+        $script:shared = [IO.Path]::TrimEndingDirectorySeparator($installDir) + '\shared\'
+    }
+    It 'passes on the trace of one start of the apphost, which exits 2 for -?, and leaves no exit code or trace setting behind' {
+        $stub = New-StubApphost (Join-Path $case 'bin') @(
+            "Chose FX version [${shared}Microsoft.NETCore.App\$runtime]",
+            "Chose FX version [${shared}Microsoft.WindowsDesktop.App\$runtime]")
+        $out = Assert-ApphostRuntime -Pin $pinPath -GlobalJson $globalJson -Dir $installDir -Apphost $stub -TempDir $case 6>&1 | Out-String
+        $out | Should -Match ([regex]::Escape("chose Microsoft.NETCore.App and Microsoft.WindowsDesktop.App $runtime under $installDir"))
+        $LASTEXITCODE | Should -Be 0 -Because 'a caller that reads the exit code after a pass must not read the 2 that -? returns'
+        foreach ($name in 'COREHOST_TRACE', 'COREHOST_TRACE_VERBOSITY', 'COREHOST_TRACEFILE') {
+            [Environment]::GetEnvironmentVariable($name) | Should -BeNullOrEmpty -Because "$name traces only the one start"
+        }
+    }
+    It 'fails when the apphost''s start chose the machine''s dotnet' {
+        $stub = New-StubApphost (Join-Path $case 'bin') @(
+            'Chose FX version [C:\Program Files\dotnet\shared\Microsoft.NETCore.App\10.0.16]',
+            'Chose FX version [C:\Program Files\dotnet\shared\Microsoft.WindowsDesktop.App\10.0.16]')
+        { Assert-ApphostRuntime -Pin $pinPath -GlobalJson $globalJson -Dir $installDir -Apphost $stub -TempDir $case 6>&1 | Out-Null } | Should -Throw '*Program Files*'
+    }
+}
+
 Describe 'Test-HostTrace' {
     BeforeAll {
         # Probe run 48215641248, the shell gate (job 148003376181): Part B, with the install on DOTNET_ROOT and PATH.

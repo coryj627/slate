@@ -237,6 +237,8 @@ function Assert-ApphostRuntime([string]$Pin, [string]$GlobalJson, [string]$Dir, 
     try {
         # -? prints the runner's usage and exits 2; the start is what is traced.
         $banner = @(& $exe '-?') | Select-Object -First 1
+        # The trace decides, not that 2: a caller that reads the exit code after a pass must not see it.
+        $global:LASTEXITCODE = 0
     }
     finally {
         Remove-Item Env:COREHOST_TRACE, Env:COREHOST_TRACE_VERBOSITY, Env:COREHOST_TRACEFILE -ErrorAction SilentlyContinue
