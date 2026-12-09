@@ -939,9 +939,10 @@ public sealed class W2EditorInteractionTests
     /// shows, and the follow proves the rewritten embed at the same span and
     /// line; core gives an image its display text as its alt, so that is
     /// another request, asked for the embed as it is now: the card and its one
-    /// sentence name the new alt. (A Markdown image's alt has no such
-    /// schedule: Ctrl+E previews only an embed span, and a Markdown image is
-    /// an image span, followed as a link.)</summary>
+    /// sentence name the new alt. (Ctrl+E previews only an embed span, so it
+    /// never opens a Markdown image, but the follow reads every link core
+    /// marks as an embed, a Markdown image included, and the same comparison
+    /// holds for it: the next fact.)</summary>
     [Fact]
     public void AFollowThatProvesARewrittenAltAsksForTheEmbedAsItIsNow() => RunOnSta(() =>
     {
@@ -999,6 +1000,104 @@ public sealed class W2EditorInteractionTests
             Assert.Equal(new ResolvedEmbed.Image("photo.png", "Profit 2026"), shown.Resolved);
             Assert.Equal("Embed preview for photo.png. Embedded image: Profit 2026.", interactions.PopoverAutomationName);
             Assert.Equal("Embedded image: Profit 2026", interactions.PopoverEmbedRoot!.Title);
+        }
+        finally
+        {
+            release.Set();
+            tab.Dispose();
+        }
+    });
+
+    /// <summary>Plan 47 CB-38c (Codex round 6, C6-1): a picture's preview still
+    /// loading, the keys in the popover. Another program puts a Markdown image
+    /// in the embed's place; core marks a Markdown image as an embed, so the
+    /// follow proves it and asks for it, and the preview loads it. While that
+    /// loads, the program rewrites the image's alt at the same length: the
+    /// follow proves the image at the same span and line with another display
+    /// text, which core gives the image as its alt, and asks for the image as
+    /// it is now. The card and its one sentence name the Markdown image's new
+    /// alt. Two rows: the Markdown image as long as the picture's embed, so the
+    /// follow tells them apart by the display text alone, and of another
+    /// length, so the follow asks for the image by its span and the display
+    /// text alone tells the rewritten alt apart.</summary>
+    [Theory]
+    [InlineData("Revenue", true)]
+    [InlineData("Sales", false)]
+    public void AFollowToAMarkdownImageAsksForItsRewrittenAlt(string alt, bool sameLength) => RunOnSta(() =>
+    {
+        const string embed = "![[photo.png|Profit 2025]]";
+        string image = $"![{alt} 2025](photo.png)";
+        Assert.True(
+            sameLength == (System.Text.Encoding.UTF8.GetByteCount(image) == System.Text.Encoding.UTF8.GetByteCount(embed)),
+            "premise: the row's lengths");
+        using InteractionFixture fixture = InteractionFixture.Create($"# Source\n\n{embed}\n\nTail.\n");
+        File.WriteAllBytes(Path.Combine(fixture.Root, "photo.png"), new byte[16]);
+        using VaultSession session = ScannedSession(fixture);
+        var announcements = new List<A11yEvent>();
+        using var parked = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var tab = new WorkspaceTabViewModel(
+            session,
+            new WorkspaceTabState(
+                Guid.NewGuid(),
+                new WorkspaceItemState(WorkspaceItemKind.Markdown, "source.md")),
+            announce: announcements.Add,
+            startInteractionBackgroundWork: false,
+            interactionBackgroundFaultForTests: worker =>
+            {
+                if (worker is EditorInteractionWorkerKind.EmbedPreview)
+                {
+                    parked.Set();
+                    _ = release.Wait(TimeSpan.FromSeconds(20));
+                }
+
+                return null;
+            });
+        try
+        {
+            EditorInteractionCoordinator interactions = tab.EditorInteractions!;
+            interactions.RefreshMathRangesForTests();
+            interactions.RefreshArtifactCacheForTests();
+            Assert.True(interactions.PreviewEmbedAt(Inside(tab.Text, embed)), "premise: Ctrl+E did not take the picture");
+            WaitForUi(() => parked.IsSet);
+            interactions.PopoverKeysEntered();
+            Assert.StartsWith("Loading", interactions.PopoverTitle, StringComparison.Ordinal);
+
+            File.WriteAllText(
+                fixture.SourcePath,
+                File.ReadAllText(fixture.SourcePath).Replace(embed, image, StringComparison.Ordinal));
+            using (var cancel = new CancelToken())
+            {
+                _ = session.Rescan(cancel);
+            }
+
+            Assert.True(tab.RebaselineToRead(session.ReadTextIdentified("source.md")), "premise: the tab did not adopt the Markdown image");
+            WaitForUi(() => interactions.FollowsSettledForTests > 0);
+            DrainUi();
+            Assert.True(interactions.IsPopoverOpen, "premise: the Markdown image closed the popover");
+            Assert.StartsWith("Loading", interactions.PopoverTitle, StringComparison.Ordinal);
+
+            int follows = interactions.FollowsSettledForTests;
+            File.WriteAllText(
+                fixture.SourcePath,
+                File.ReadAllText(fixture.SourcePath).Replace($"{alt} 2025", $"{alt} 2026", StringComparison.Ordinal));
+            using (var cancel = new CancelToken())
+            {
+                _ = session.Rescan(cancel);
+            }
+
+            Assert.True(tab.RebaselineToRead(session.ReadTextIdentified("source.md")), "premise: the tab did not adopt the rewritten alt");
+            WaitForUi(() => interactions.FollowsSettledForTests > follows);
+            DrainUi();
+            release.Set();
+            SettleWorkers(interactions);
+
+            Assert.True(interactions.IsPopoverOpen, "the popover closed");
+            Assert.False(interactions.PopoverTitle.StartsWith("Loading", StringComparison.Ordinal), $"the preview never resolved: '{interactions.PopoverTitle}'");
+            A11yEvent.EmbedPreviewShown shown = Assert.Single(announcements.OfType<A11yEvent.EmbedPreviewShown>());
+            Assert.Equal(new ResolvedEmbed.Image("photo.png", $"{alt} 2026"), shown.Resolved);
+            Assert.Equal($"Embed preview for photo.png. Embedded image: {alt} 2026.", interactions.PopoverAutomationName);
+            Assert.Equal($"Embedded image: {alt} 2026", interactions.PopoverEmbedRoot!.Title);
         }
         finally
         {
