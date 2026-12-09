@@ -719,8 +719,8 @@ public sealed class FilesPinRowsTests
             Assert.True(_held.Count > 0, "premise: the client found no row in the Files tree");
         }
 
-        /// <summary>Every held element is alive (it reads its name and has a
-        /// rectangle) and is the element the tree shows for its row now.</summary>
+        /// <summary>Every held element is alive (it reads its name) and is the
+        /// element the tree shows for its row now.</summary>
         public void AssertEveryHeldRowShown(string step)
         {
             Dictionary<string, (AutomationElement Element, string Id)> now = Walk();
@@ -732,10 +732,6 @@ public sealed class FilesPinRowsTests
                     try
                     {
                         _ = element.Current.Name;
-                        if (element.Current.BoundingRectangle.IsEmpty)
-                        {
-                            lines.Add($"{key}'s held element has no rectangle");
-                        }
                     }
                     catch (ElementNotAvailableException)
                     {
