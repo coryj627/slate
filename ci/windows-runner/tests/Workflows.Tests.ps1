@@ -1188,8 +1188,11 @@ Describe 'windows-ci-pilot.yml home candidate' {
         $limit = [regex]::Match($block, '(?m)^    timeout-minutes: \$\{\{ (?<predicate>.+) && (?<home>\d+) \|\| (?<other>\d+) \}\}[ \t]*\r?$')
         $limit.Success | Should -BeTrue -Because 'the build job''s limit depends on the candidate'
         $limit.Groups['predicate'].Value | Should -BeExactly "inputs.runner == 'home'"
-        $block | Should -MatchExactly ('(?m)^    runs-on: ' + [regex]::Escape("`${{ $($limit.Groups['predicate'].Value) && 'slate-win-app' || ")) -Because 'the limit and the runner are chosen by one predicate, so they cannot disagree'
-        ([regex]::Matches($pilot, [regex]::Escape($limit.Value.TrimEnd()))).Count | Should -Be 1 -Because 'no other job carries the build job''s limit'
+        # The job's own runs-on line, whole: only the home predicate picks the home label, so the limit and the runner cannot disagree.
+        $block | Should -MatchExactly (Get-JobLine "runs-on: `${{ $($limit.Groups['predicate'].Value) && 'slate-win-app' || inputs.runner == 'namespace-4x8' && 'nscloud-windows-2022-amd64-4x8' || inputs.runner == 'namespace-8x16' && 'nscloud-windows-2022-amd64-8x16' || 'windows-latest' }}")
+        ([regex]::Matches($block, '(?m)^[ \t]*(?:-[ \t]+)?timeout-minutes[ \t]*:')).Count | Should -Be 1 -Because 'no step of the build job has a limit of its own that stops the app tests first'
+        $squeezed = $limit.Value -replace '\s', ''
+        @([regex]::Matches($pilot, '(?m)^[ \t]*(?:-[ \t]+)?timeout-minutes[ \t]*:.*$') | Where-Object { ($_.Value -replace '^[ \t]*-', '' -replace '\s', '') -eq $squeezed }).Count | Should -Be 1 -Because 'no other job carries the build job''s limit, however it is spaced'
         $cap = (Get-Content -Raw (Join-Path $PSScriptRoot '..' 'config.json') | ConvertFrom-Json).Lanes.app.MaxMinutes
         [int]$limit.Groups['home'].Value | Should -BeLessOrEqual ([int]$cap) -Because 'no routed job''s timeout-minutes exceeds its lane''s cap (docs/runbooks/self-hosted-windows-runner.md)'
         [int]$limit.Groups['home'].Value | Should -Be 100 -Because 'home keeps its limit; the host''s clock is #2134'
