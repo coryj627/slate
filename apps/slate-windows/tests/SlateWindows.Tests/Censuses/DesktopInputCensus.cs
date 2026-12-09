@@ -1,11 +1,14 @@
 // Copyright (C) 2026 Cory Joseph
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+using System.Collections.Concurrent;
+using System.Collections.Immutable;
 using System.Globalization;
 using System.Reflection;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Operations;
 using Xunit.Sdk;
 using Xunit.v3;
 
@@ -24,32 +27,39 @@ namespace SlateWindows.Tests.Censuses;
 /// </summary>
 /// <remarks>
 /// <para>
-/// It reads the unit project's own sources, by syntax, as <see cref="StaThreadCensus"/> does.
-/// A native call is found by the declaration that imports it: an <c>extern</c> method with
-/// <c>DllImport</c>, or a <c>partial</c> one with <c>LibraryImport</c>, under its entry point
-/// when the attribute names one, as a literal, a constant of the project or <c>nameof</c> (a
-/// <c>keybd_event</c> imported as <c>KeyboardEvent</c> is found). Every invocation of that
-/// method's name is a site. <c>SystemParametersInfo</c> is a site only where it sets the
-/// foreground lock time-out (SPI_SETFOREGROUNDLOCKTIMEOUT), by value or by name; reading it is
-/// not.
+/// It reads the unit project's own sources by symbol, on the compilation its build recorded
+/// (<see cref="TestEvidenceCompilation"/>). A site is any reference to a method that imports one
+/// of <see cref="DesktopCalls"/>: a call, a method group or the address of one. A method imports
+/// a call when the compiler reads a <c>DllImport</c> on it (an <c>extern</c> method or local
+/// function, in the project or in an assembly it references) or it carries
+/// <c>LibraryImport</c>, under the entry point the attribute gives, however that is written (a
+/// literal, a constant, <c>nameof</c>, parentheses, an alias of the attribute), or else under
+/// its own name. <c>SystemParametersInfo</c> is a site where its action, the argument of its
+/// first parameter however the call orders or names its arguments, is the constant
+/// SPI_SETFOREGROUNDLOCKTIMEOUT or is no constant, and where it is referenced without a call;
+/// a call with any other constant action (reading the time-out) is not a site.
 /// </para>
 /// <para>
-/// A site belongs to the test class xUnit runs it in: the innermost enclosing type that
-/// declares a fact or a theory, or else the outermost type, so a nested test class is its own
-/// class and a nested helper is its outer class's. That class is in the collection when any of
-/// its declarations, a partial one included, carries
-/// <c>[Collection(DesktopInputCollection.Name)]</c>. Every class of the collection must make a
-/// site: a fact that needs only the shell's real activation (the lead's ruling 2 on #2113)
-/// shares a class with one, as <c>EditorPopoverAnotherAppTests</c>' facts do.
+/// A site belongs to the test class xUnit runs it in, named in full with its namespace: the
+/// innermost enclosing type that declares a test method (one whose attribute is an
+/// <c>IFactAttribute</c>, in any part of the type or in its base types), or else the outermost
+/// type, so a nested test class is its own class and a nested helper is its outer class's. That
+/// class is in the collection when its symbol carries <c>Xunit.CollectionAttribute</c> with the
+/// collection's name as its constant argument. Any other form (<c>Collection(typeof(...))</c>,
+/// the generic attribute, a base class's attribute) reads as outside, so the census fails
+/// rather than passes. Every class of the collection must make a site: a fact that needs only
+/// the shell's real activation (the lead's ruling 2 on #2113) shares a class with one, as
+/// <c>EditorPopoverAnotherAppTests</c>' facts do.
 /// </para>
 /// <para>
-/// What it does not see: a method group or a delegate of an import (only invocations are
-/// sites); an <c>extern</c> local function; a constant it cannot read as a literal; a helper
-/// of a collection class that injects input, called from a class outside the collection
-/// (#1955); and the product's own sources, whose one foreground call
-/// (<c>ModalPromptNative.SetForegroundWindow</c>) uses the right and grants none. The
-/// collection and the orderer are read by reflection, so the census builds, and fails, on a
-/// tree that has neither.
+/// What it does not see: an entry point resolved at run time (<c>NativeLibrary.GetExport</c>,
+/// <c>GetProcAddress</c>) or a call through COM; a managed method of another assembly that
+/// injects input without being an import itself, the product's included, whose one foreground
+/// call (<c>ModalPromptNative.SetForegroundWindow</c>) uses the right and grants none; and a
+/// helper of a collection class that injects input, called from a class outside the collection
+/// (#1955). It needs the inputs the build recorded: a source changed after the build fails it
+/// with the rebuild instruction. The collection and the orderer are read by reflection, so the
+/// census builds, and fails, on a tree that has neither.
 /// </para>
 /// </remarks>
 [Trait("census", "desktop-input")]
@@ -57,6 +67,9 @@ public sealed class DesktopInputCensus
 {
     /// <summary>The collection's name, as the facts and the orderer read it.</summary>
     private const string CollectionName = "The desktop's input and foreground";
+
+    /// <summary>The project the census reads.</summary>
+    private const string UnitProject = "SlateWindows.Tests";
 
     /// <summary>The native calls that inject input or set the foreground, by entry point
     /// (an <c>A</c> or <c>W</c> suffix is the same call).</summary>
@@ -76,13 +89,40 @@ public sealed class DesktopInputCensus
         "AttachThreadInput",
     ];
 
+    /// <summary>The import whose one action, setting the foreground lock time-out, takes the
+    /// desktop.</summary>
+    private const string LockTimeOutCall = "SystemParametersInfo";
+
+    /// <summary>SPI_SETFOREGROUNDLOCKTIMEOUT.</summary>
+    private const decimal SetForegroundLockTimeOut = 0x2001;
+
+    private static readonly CSharpParseOptions PlantedOptions = new(LanguageVersion.Preview);
+
+    /// <summary>The planted compilations' references: the unit project's own, as its build
+    /// recorded them. The unit project itself is not one, so no import of its own reaches a
+    /// planted row; each planted compilation declares the collection's name instead.</summary>
+    private static readonly Lazy<MetadataReference[]> PlantedReferences = new(() =>
+        [.. TestEvidenceCompilation.RecordedReferences().Select(path => MetadataReference.CreateFromFile(path))]);
+
+    private static readonly string PlantedCollectionName = $$"""
+        namespace SlateWindows.Tests;
+        public static class DesktopInputCollection
+        {
+            public const string Name = "{{CollectionName}}";
+        }
+        """;
+
+    /// <summary>The names of the desktop imports each referenced assembly declares, by its
+    /// path: read once, since every compilation here references the same files.</summary>
+    private static readonly ConcurrentDictionary<string, string[]> ReferencedImports = new(StringComparer.OrdinalIgnoreCase);
+
     internal sealed record Site(string File, string Type, int Line, string Call, bool InCollection);
 
     [Fact]
     public void EveryCallThatTakesTheDesktopRunsLast()
     {
-        (string File, CompilationUnitSyntax Root)[] sources = [.. ProjectSources()];
-        List<Site> sites = Sites(sources);
+        (CSharpCompilation compilation, (string File, SyntaxTree Tree)[] sources) = ProjectSources();
+        List<Site> sites = Sites(compilation, sources);
         Assert.True(sites.Count > 0, "premise: the unit project injects input somewhere (the real-input facts); a census that finds no site measured nothing.");
 
         string[] outside = [.. sites.Where(site => !site.InCollection)
@@ -94,7 +134,7 @@ public sealed class DesktopInputCensus
             + "keys (#2113). Put the class in [Collection(DesktopInputCollection.Name)], which runs last: "
             + string.Join(", ", outside));
 
-        string[] idle = Idle(sources, sites);
+        string[] idle = Idle(compilation, sources, sites);
         Assert.True(
             idle.Length == 0,
             "These classes are in DesktopInputCollection but take nothing from the desktop; the collection runs "
@@ -149,6 +189,7 @@ public sealed class DesktopInputCensus
     {
         const string body = """
             using System.Runtime.InteropServices;
+            using SlateWindows.Tests;
             namespace Planted;
             ATTRIBUTE
             public sealed class TapsAKey
@@ -159,16 +200,17 @@ public sealed class DesktopInputCensus
                 private static extern void KeyboardEvent(byte key, byte scan, uint flags, System.UIntPtr extra);
             }
             """;
-        Site outside = Assert.Single(Sites([("Planted.cs", Parse(body.Replace("ATTRIBUTE", string.Empty, StringComparison.Ordinal)))]));
+        Site outside = Assert.Single(PlantedSites([("Planted.cs", body.Replace("ATTRIBUTE", string.Empty, StringComparison.Ordinal))]));
         Assert.False(outside.InCollection, "the planted tap outside the collection was counted as inside it");
         Assert.Equal("keybd_event", outside.Call);
 
-        Site inside = Assert.Single(Sites([("Planted.cs", Parse(body.Replace("ATTRIBUTE", "[Xunit.Collection(DesktopInputCollection.Name)]", StringComparison.Ordinal)))]));
+        Site inside = Assert.Single(PlantedSites([("Planted.cs", body.Replace("ATTRIBUTE", "[Xunit.Collection(DesktopInputCollection.Name)]", StringComparison.Ordinal))]));
         Assert.True(inside.InCollection, "the planted tap inside the collection was counted as outside it");
     }
 
-    /// <summary>The routes the diff red team on #2113 named (T2 to T4): each planted route is
-    /// one site, of the call and on the side of the collection the row says.</summary>
+    /// <summary>The routes the diff red team (T2 to T4) and Codex's first round on #2113 named:
+    /// the census reads each planted route as exactly its sites, each of its call and on the side
+    /// of the collection the row says.</summary>
     [Theory]
     [InlineData("a LibraryImport outside the collection")]
     [InlineData("an entry point given by a constant")]
@@ -176,17 +218,30 @@ public sealed class DesktopInputCensus
     [InlineData("the foreground lock time-out set")]
     [InlineData("the half of a partial class that does not carry the attribute")]
     [InlineData("a nested test class of a collection class")]
-    public void EachPlantedRouteIsOneSiteOnItsSide(string route)
+    [InlineData("a class of the same name in another namespace")]
+    [InlineData("a nested partial test class with its fact in another part")]
+    [InlineData("two imports that share a managed name")]
+    [InlineData("the time-out set with its arguments named out of order")]
+    [InlineData("an entry point in parentheses")]
+    [InlineData("a time-out action in parentheses and cast")]
+    [InlineData("a DllImport through a using alias")]
+    [InlineData("a nested test class whose fact attribute is an alias")]
+    [InlineData("a method group of an import")]
+    [InlineData("an extern local function")]
+    [InlineData("a nested test class whose fact attribute is the project's own")]
+    public void EachPlantedRouteIsReadOnItsSide(string route)
     {
-        ((string File, CompilationUnitSyntax Root)[] sources, string call, string type, bool inCollection) = PlantedRoute(route);
-        List<Site> sites = Sites(sources);
-        Assert.True(sites.Count == 1, $"{route}: the census found {sites.Count} sites ({string.Join(", ", sites)}), not one");
-        Site site = sites[0];
+        ((string File, string Text)[] sources, (string Call, string Type, bool InCollection)[] expected) = PlantedRoute(route);
+        string[] read = [.. PlantedSites(sources)
+            .Select(site => Described(site.Call, site.Type, site.InCollection)).Order(StringComparer.Ordinal)];
+        string[] planted = [.. expected.Select(site => Described(site.Call, site.Type, site.InCollection)).Order(StringComparer.Ordinal)];
         Assert.True(
-            site.Call == call && site.Type == type && site.InCollection == inCollection,
-            $"{route}: the census read {site.Call} in {site.Type}, {(site.InCollection ? "in" : "outside")} the collection; "
-            + $"it is {call} in {type}, {(inCollection ? "in" : "outside")} it");
+            read.SequenceEqual(planted),
+            $"{route}: the census read [{string.Join("; ", read)}]; the route is [{string.Join("; ", planted)}]");
     }
+
+    private static string Described(string call, string type, bool inCollection) =>
+        $"{call} in {type}, {(inCollection ? "in" : "outside")} the collection";
 
     /// <summary>The idle rule is a witness (the diff red team's T5): a planted collection class
     /// that makes no call into the desktop is named idle, and a planted one that makes one is
@@ -194,9 +249,10 @@ public sealed class DesktopInputCensus
     [Fact]
     public void APlantedCollectionClassWithNoSiteIsNamedIdle()
     {
-        (string File, CompilationUnitSyntax Root)[] sources =
+        (CSharpCompilation compilation, (string File, SyntaxTree Tree)[] sources) = Planted(
         [
-            ("Waits.cs", Parse("""
+            ("Waits.cs", """
+                using SlateWindows.Tests;
                 namespace Planted;
                 [Xunit.Collection(DesktopInputCollection.Name)]
                 public sealed class Waits
@@ -206,9 +262,10 @@ public sealed class DesktopInputCensus
                     {
                     }
                 }
-                """)),
-            ("Moves.cs", Parse("""
+                """),
+            ("Moves.cs", """
                 using System.Runtime.InteropServices;
+                using SlateWindows.Tests;
                 namespace Planted;
                 [Xunit.Collection(DesktopInputCollection.Name)]
                 public sealed class Moves
@@ -219,19 +276,20 @@ public sealed class DesktopInputCensus
                     [DllImport("user32.dll")]
                     private static extern bool SetCursorPos(int x, int y);
                 }
-                """)),
-        ];
-        Assert.Equal(["Waits.cs (Waits)"], Idle(sources, Sites(sources)));
+                """),
+        ]);
+        Assert.Equal(["Waits.cs (Planted.Waits)"], Idle(compilation, sources, Sites(compilation, sources)));
     }
 
-    /// <summary>The planted sources of <see cref="EachPlantedRouteIsOneSiteOnItsSide"/>, with the
-    /// call, the type and the side the census must read.</summary>
-    private static ((string File, CompilationUnitSyntax Root)[] Sources, string Call, string Type, bool InCollection) PlantedRoute(string route)
+    /// <summary>The planted sources of <see cref="EachPlantedRouteIsReadOnItsSide"/>, with each
+    /// site the census must read: its call, its test class and its side of the collection.</summary>
+    private static ((string File, string Text)[] Sources, (string Call, string Type, bool InCollection)[] Sites) PlantedRoute(string route)
     {
-        const string interop = "using System.Runtime.InteropServices;\nnamespace Planted;\n";
+        const string header = "using System.Runtime.InteropServices;\nusing SlateWindows.Tests;\nnamespace Planted;\n";
+        const string lockTimeOut = "SystemParametersInfo(SPI_SETFOREGROUNDLOCKTIMEOUT)";
         return route switch
         {
-            "a LibraryImport outside the collection" => ([("Presses.cs", Parse(interop + """
+            "a LibraryImport outside the collection" => ([("Presses.cs", header + """
                 public sealed partial class Presses
                 {
                     public void Press() => SendInput(0, System.IntPtr.Zero, 0);
@@ -239,8 +297,8 @@ public sealed class DesktopInputCensus
                     [LibraryImport("user32.dll", SetLastError = true)]
                     private static partial uint SendInput(uint count, System.IntPtr inputs, int size);
                 }
-                """))], "SendInput", "Presses", false),
-            "an entry point given by a constant" => ([("Taps.cs", Parse(interop + """
+                """)], [("SendInput", "Planted.Presses", false)]),
+            "an entry point given by a constant" => ([("Taps.cs", header + """
                 public sealed class Taps
                 {
                     private const string Tap = "keybd_event";
@@ -250,8 +308,8 @@ public sealed class DesktopInputCensus
                     [DllImport("user32.dll", EntryPoint = Tap)]
                     private static extern void Quiet(byte key, byte scan, uint flags, System.UIntPtr extra);
                 }
-                """))], "keybd_event", "Taps", false),
-            "AttachThreadInput" => ([("Joins.cs", Parse(interop + """
+                """)], [("keybd_event", "Planted.Taps", false)]),
+            "AttachThreadInput" => ([("Joins.cs", header + """
                 public sealed class Joins
                 {
                     public void Join() => AttachThreadInput(1, 2, true);
@@ -259,8 +317,8 @@ public sealed class DesktopInputCensus
                     [DllImport("user32.dll")]
                     private static extern bool AttachThreadInput(uint from, uint to, bool attach);
                 }
-                """))], "AttachThreadInput", "Joins", false),
-            "the foreground lock time-out set" => ([("Opens.cs", Parse(interop + """
+                """)], [("AttachThreadInput", "Planted.Joins", false)]),
+            "the foreground lock time-out set" => ([("Opens.cs", header + """
                 public sealed class Opens
                 {
                     private const uint SpiSetForegroundLockTimeout = 0x2001;
@@ -272,16 +330,16 @@ public sealed class DesktopInputCensus
                     [DllImport("user32.dll", EntryPoint = "SystemParametersInfoW")]
                     private static extern bool SystemParametersInfo(uint action, uint parameter, System.IntPtr value, uint flags);
                 }
-                """))], "SystemParametersInfo(SPI_SETFOREGROUNDLOCKTIMEOUT)", "Opens", false),
+                """)], [(lockTimeOut, "Planted.Opens", false)]),
             "the half of a partial class that does not carry the attribute" =>
             ([
-                ("Halves.cs", Parse(interop + """
+                ("Halves.cs", header + """
                     [Xunit.Collection(DesktopInputCollection.Name)]
                     public sealed partial class Halves
                     {
                     }
-                    """)),
-                ("Halves.Move.cs", Parse(interop + """
+                    """),
+                ("Halves.Move.cs", header + """
                     public sealed partial class Halves
                     {
                         public void Move() => SetCursorPos(1, 1);
@@ -289,9 +347,9 @@ public sealed class DesktopInputCensus
                         [DllImport("user32.dll")]
                         private static extern bool SetCursorPos(int x, int y);
                     }
-                    """)),
-            ], "SetCursorPos", "Halves", true),
-            "a nested test class of a collection class" => ([("Outer.cs", Parse(interop + """
+                    """),
+            ], [("SetCursorPos", "Planted.Halves", true)]),
+            "a nested test class of a collection class" => ([("Outer.cs", header + """
                 [Xunit.Collection(DesktopInputCollection.Name)]
                 public sealed class Outer
                 {
@@ -304,231 +362,484 @@ public sealed class DesktopInputCensus
                     [DllImport("user32.dll")]
                     private static extern bool SetCursorPos(int x, int y);
                 }
-                """))], "SetCursorPos", "Outer.Inner", false),
+                """)], [("SetCursorPos", "Planted.Outer.Inner", false)]),
+            "a class of the same name in another namespace" =>
+            ([
+                ("Inside.cs", """
+                    using System.Runtime.InteropServices;
+                    using SlateWindows.Tests;
+                    namespace Planted.Inside;
+                    [Xunit.Collection(DesktopInputCollection.Name)]
+                    public sealed class Twin
+                    {
+                        [Xunit.Fact]
+                        public void Move() => SetCursorPos(1, 1);
+
+                        [DllImport("user32.dll")]
+                        private static extern bool SetCursorPos(int x, int y);
+                    }
+                    """),
+                ("Elsewhere.cs", """
+                    using System.Runtime.InteropServices;
+                    namespace Planted.Elsewhere;
+                    public sealed class Twin
+                    {
+                        [Xunit.Fact]
+                        public void Move() => SetCursorPos(2, 2);
+
+                        [DllImport("user32.dll")]
+                        private static extern bool SetCursorPos(int x, int y);
+                    }
+                    """),
+            ], [("SetCursorPos", "Planted.Inside.Twin", true), ("SetCursorPos", "Planted.Elsewhere.Twin", false)]),
+            "a nested partial test class with its fact in another part" =>
+            ([
+                ("Outer.cs", header + """
+                    [Xunit.Collection(DesktopInputCollection.Name)]
+                    public sealed partial class Outer
+                    {
+                        [Xunit.Fact]
+                        public void Tap() => SetCursorPos(0, 0);
+
+                        [DllImport("user32.dll")]
+                        private static extern bool SetCursorPos(int x, int y);
+
+                        public sealed partial class Inner
+                        {
+                            public void Move() => SetCursorPos(1, 1);
+                        }
+                    }
+                    """),
+                ("Outer.Inner.cs", header + """
+                    public sealed partial class Outer
+                    {
+                        public sealed partial class Inner
+                        {
+                            [Xunit.Fact]
+                            public void Run() => Move();
+                        }
+                    }
+                    """),
+            ], [("SetCursorPos", "Planted.Outer", true), ("SetCursorPos", "Planted.Outer.Inner", false)]),
+            "two imports that share a managed name" =>
+            ([
+                ("Keys.cs", header + """
+                    public sealed class Keys
+                    {
+                        [Xunit.Fact]
+                        public void Tap() => Native(0x11, 0, 0, System.UIntPtr.Zero);
+
+                        [DllImport("user32.dll", EntryPoint = "keybd_event")]
+                        private static extern void Native(byte key, byte scan, uint flags, System.UIntPtr extra);
+                    }
+                    """),
+                ("Settings.cs", header + """
+                    public static class Settings
+                    {
+                        public static bool Read() => Native(0x2000, 0, System.IntPtr.Zero, 0);
+
+                        [DllImport("user32.dll", EntryPoint = "SystemParametersInfoW")]
+                        private static extern bool Native(uint action, uint parameter, System.IntPtr value, uint flags);
+                    }
+                    """),
+            ], [("keybd_event", "Planted.Keys", false)]),
+            "the time-out set with its arguments named out of order" => ([("Named.cs", header + """
+                public sealed class Named
+                {
+                    [Xunit.Fact]
+                    public void Open() => SystemParametersInfo(uiParam: 0, uiAction: 0x2001, pvParam: System.IntPtr.Zero, fWinIni: 0);
+
+                    [DllImport("user32.dll", EntryPoint = "SystemParametersInfoW")]
+                    private static extern bool SystemParametersInfo(uint uiAction, uint uiParam, System.IntPtr pvParam, uint fWinIni);
+                }
+                """)], [(lockTimeOut, "Planted.Named", false)]),
+            "an entry point in parentheses" => ([("Quiets.cs", header + """
+                public sealed class Quiets
+                {
+                    [Xunit.Fact]
+                    public void Press() => Quiet(0x11, 0, 0, System.UIntPtr.Zero);
+
+                    [DllImport("user32.dll", EntryPoint = ("keybd_event"))]
+                    private static extern void Quiet(byte key, byte scan, uint flags, System.UIntPtr extra);
+                }
+                """)], [("keybd_event", "Planted.Quiets", false)]),
+            "a time-out action in parentheses and cast" => ([("Casts.cs", header + """
+                public sealed class Casts
+                {
+                    [Xunit.Fact]
+                    public void Open() => SystemParametersInfo((0x2001), 0, System.IntPtr.Zero, 0);
+
+                    [Xunit.Fact]
+                    public void OpenAgain() => SystemParametersInfo((uint)0x2001, 0, System.IntPtr.Zero, 0);
+
+                    [DllImport("user32.dll", EntryPoint = "SystemParametersInfoW")]
+                    private static extern bool SystemParametersInfo(uint action, uint parameter, System.IntPtr value, uint flags);
+                }
+                """)], [(lockTimeOut, "Planted.Casts", false), (lockTimeOut, "Planted.Casts", false)]),
+            "a DllImport through a using alias" => ([("Aliased.cs", """
+                using NativeImport = System.Runtime.InteropServices.DllImportAttribute;
+                namespace Planted;
+                public sealed class Aliased
+                {
+                    [Xunit.Fact]
+                    public void Press() => Quiet(0x11, 0, 0, System.UIntPtr.Zero);
+
+                    [NativeImport("user32.dll", EntryPoint = "keybd_event")]
+                    private static extern void Quiet(byte key, byte scan, uint flags, System.UIntPtr extra);
+                }
+                """)], [("keybd_event", "Planted.Aliased", false)]),
+            "a nested test class whose fact attribute is an alias" => ([("Host.cs", """
+                using System.Runtime.InteropServices;
+                using SlateWindows.Tests;
+                using Check = Xunit.FactAttribute;
+                namespace Planted;
+                [Xunit.Collection(DesktopInputCollection.Name)]
+                public sealed class Host
+                {
+                    [Xunit.Fact]
+                    public void Tap() => SetCursorPos(0, 0);
+
+                    [DllImport("user32.dll")]
+                    private static extern bool SetCursorPos(int x, int y);
+
+                    public sealed class Inner
+                    {
+                        [Check]
+                        public void Move() => SetCursorPos(1, 1);
+                    }
+                }
+                """)], [("SetCursorPos", "Planted.Host", true), ("SetCursorPos", "Planted.Host.Inner", false)]),
+            "a method group of an import" => ([("Delegates.cs", header + """
+                public sealed class Delegates
+                {
+                    [Xunit.Fact]
+                    public void Move()
+                    {
+                        System.Func<int, int, bool> move = SetCursorPos;
+                        _ = move(1, 1);
+                    }
+
+                    [DllImport("user32.dll")]
+                    private static extern bool SetCursorPos(int x, int y);
+                }
+                """)], [("SetCursorPos", "Planted.Delegates", false)]),
+            "an extern local function" => ([("Locals.cs", header + """
+                public sealed class Locals
+                {
+                    [Xunit.Fact]
+                    public void Move()
+                    {
+                        _ = MoveTo(1, 1);
+
+                        [DllImport("user32.dll", EntryPoint = "SetCursorPos")]
+                        static extern bool MoveTo(int x, int y);
+                    }
+                }
+                """)], [("SetCursorPos", "Planted.Locals", false)]),
+            "a nested test class whose fact attribute is the project's own" => ([("Own.cs", header + """
+                public sealed class OwnFactAttribute : Xunit.FactAttribute
+                {
+                }
+
+                [Xunit.Collection(DesktopInputCollection.Name)]
+                public sealed class Own
+                {
+                    [Xunit.Fact]
+                    public void Tap() => SetCursorPos(0, 0);
+
+                    [DllImport("user32.dll")]
+                    private static extern bool SetCursorPos(int x, int y);
+
+                    public sealed class Inner
+                    {
+                        [OwnFact]
+                        public void Move() => SetCursorPos(1, 1);
+                    }
+                }
+                """)], [("SetCursorPos", "Planted.Own", true), ("SetCursorPos", "Planted.Own.Inner", false)]),
             _ => throw new ArgumentOutOfRangeException(nameof(route), route, "no such planted route"),
         };
     }
 
     /// <summary>The classes of the collection that make no call into the desktop, as
     /// "file (type)".</summary>
-    internal static string[] Idle(IReadOnlyCollection<(string File, CompilationUnitSyntax Root)> sources, IReadOnlyCollection<Site> sites) =>
-        [.. CollectionTypes(sources)
+    internal static string[] Idle(CSharpCompilation compilation, IReadOnlyCollection<(string File, SyntaxTree Tree)> sources, IReadOnlyCollection<Site> sites) =>
+        [.. CollectionTypes(compilation, sources)
             .Where(type => !sites.Any(site => site.Type == type.Name))
             .Select(type => $"{type.File} ({type.Name})")];
 
-    internal static List<Site> Sites(IReadOnlyCollection<(string File, CompilationUnitSyntax Root)> sources)
+    /// <summary>Every reference in <paramref name="sources"/> to a method that imports a desktop
+    /// call, with the test class it runs in.</summary>
+    internal static List<Site> Sites(CSharpCompilation compilation, IReadOnlyCollection<(string File, SyntaxTree Tree)> sources)
     {
-        Dictionary<string, object?> constants = Constants(sources);
-        var imports = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach ((_, CompilationUnitSyntax root) in sources)
-        {
-            // DllImport declares an extern method; LibraryImport a partial one whose extern its
-            // source generator writes.
-            foreach (MethodDeclarationSyntax method in root.DescendantNodes().OfType<MethodDeclarationSyntax>()
-                .Where(method => method.Modifiers.Any(SyntaxKind.ExternKeyword) || method.Modifiers.Any(SyntaxKind.PartialKeyword)))
-            {
-                AttributeSyntax? import = method.AttributeLists.SelectMany(list => list.Attributes)
-                    .FirstOrDefault(attribute => attribute.Name.ToString().Split('.')[^1] is "DllImport" or "DllImportAttribute" or "LibraryImport" or "LibraryImportAttribute");
-                if (import is null)
-                {
-                    continue;
-                }
-
-                string entry = import.ArgumentList?.Arguments
-                    .FirstOrDefault(argument => argument.NameEquals?.Name.Identifier.ValueText == "EntryPoint")?.Expression is { } named
-                    && ValueOf(named, constants) is string given
-                    ? given
-                    : method.Identifier.ValueText;
-                if (DesktopCalls.Append(LockTimeOutCall).FirstOrDefault(call => entry == call || entry == call + "W" || entry == call + "A") is { } desktop)
-                {
-                    imports[method.Identifier.ValueText] = desktop;
-                }
-            }
-        }
-
-        HashSet<string> collection = CollectionTypeNames(sources);
+        HashSet<string> names = ImportNames(compilation);
         var sites = new List<Site>();
-        foreach ((string file, CompilationUnitSyntax root) in sources)
+        foreach ((string file, SyntaxTree tree) in sources)
         {
-            foreach (InvocationExpressionSyntax call in root.DescendantNodes().OfType<InvocationExpressionSyntax>())
+            SemanticModel? model = null;
+            // C# refers to a method only by its own name (no alias names a method), so only a
+            // simple name that some import bears needs binding.
+            foreach (SimpleNameSyntax name in tree.GetRoot().DescendantNodes().OfType<SimpleNameSyntax>()
+                .Where(name => names.Contains(name.Identifier.ValueText)))
             {
-                string? name = call.Expression switch
-                {
-                    MemberAccessExpressionSyntax access => access.Name.Identifier.ValueText,
-                    IdentifierNameSyntax identifier => identifier.Identifier.ValueText,
-                    _ => null,
-                };
-                if (name is null || !imports.TryGetValue(name, out string? desktop))
+                model ??= compilation.GetSemanticModel(tree);
+                SymbolInfo info = model.GetSymbolInfo(name);
+                ImmutableArray<ISymbol> bound = info.Symbol is { } symbol ? [symbol] : info.CandidateSymbols;
+                string? call = bound.OfType<IMethodSymbol>().Select(DesktopCallOf).FirstOrDefault(found => found is not null);
+                if (call is null || InNameOf(name, model))
                 {
                     continue;
                 }
 
-                if (desktop == LockTimeOutCall)
+                if (call == LockTimeOutCall)
                 {
-                    // Only the set takes the desktop: once the time-out passes, any process may
-                    // take the foreground. Reading it is no site.
-                    if (!SetsTheLockTimeOut(call, constants))
+                    if (LockTimeOutSite(name, model) is not { } set)
                     {
                         continue;
                     }
 
-                    desktop = $"{LockTimeOutCall}(SPI_SETFOREGROUNDLOCKTIMEOUT)";
+                    call = set;
                 }
 
-                string? type = TestTypeOf(call);
+                INamedTypeSymbol? type = TestTypeOf(name, model);
                 sites.Add(new Site(
                     file,
-                    type ?? "<none>",
-                    call.GetLocation().GetLineSpan().StartLinePosition.Line + 1,
-                    desktop,
-                    type is not null && collection.Contains(type)));
+                    type?.ToDisplayString() ?? "<none>",
+                    name.GetLocation().GetLineSpan().StartLinePosition.Line + 1,
+                    call,
+                    type is not null && InTheCollection(type)));
             }
         }
 
         return sites;
     }
 
-    /// <summary>The import whose one action, setting the foreground lock time-out, takes the
-    /// desktop.</summary>
-    private const string LockTimeOutCall = "SystemParametersInfo";
-
-    /// <summary>SPI_SETFOREGROUNDLOCKTIMEOUT.</summary>
-    private const int SetForegroundLockTimeOut = 0x2001;
-
-    private static bool SetsTheLockTimeOut(InvocationExpressionSyntax call, IReadOnlyDictionary<string, object?> constants)
+    /// <summary>The desktop call <paramref name="method"/> imports, by its entry point, or null
+    /// when it imports none.</summary>
+    private static string? DesktopCallOf(IMethodSymbol method)
     {
-        if (call.ArgumentList.Arguments.FirstOrDefault()?.Expression is not { } action)
-        {
-            return false;
-        }
-
-        if (ValueOf(action, constants) is { } value and not string and not bool
-            && Convert.ToInt64(value, CultureInfo.InvariantCulture) == SetForegroundLockTimeOut)
-        {
-            return true;
-        }
-
-        string named = action switch
-        {
-            IdentifierNameSyntax identifier => identifier.Identifier.ValueText,
-            MemberAccessExpressionSyntax access => access.Name.Identifier.ValueText,
-            _ => string.Empty,
-        };
-        return named.Replace("_", string.Empty, StringComparison.Ordinal).Contains("SETFOREGROUNDLOCKTIMEOUT", StringComparison.OrdinalIgnoreCase);
+        method = (method.ReducedFrom ?? method).OriginalDefinition;
+        method = method.PartialDefinitionPart ?? method;
+        string? entry = method.GetDllImportData() is { } import
+            ? import.EntryPointName ?? method.Name
+            : method.GetAttributes().FirstOrDefault(attribute => attribute.AttributeClass?.ToDisplayString() == "System.Runtime.InteropServices.LibraryImportAttribute") is { } library
+                ? library.NamedArguments.FirstOrDefault(argument => argument.Key == "EntryPoint").Value.Value as string ?? method.Name
+                : null;
+        return entry is null
+            ? null
+            : DesktopCalls.Append(LockTimeOutCall).FirstOrDefault(call => entry == call || entry == call + "W" || entry == call + "A");
     }
 
-    /// <summary>Every constant the sources declare with a literal value, by its simple name
-    /// (the first one wins where two share a name).</summary>
-    private static Dictionary<string, object?> Constants(IEnumerable<(string File, CompilationUnitSyntax Root)> sources)
+    /// <summary>The names of every method <paramref name="compilation"/> can refer to that
+    /// imports a desktop call: its own <c>extern</c> and <c>partial</c> methods and <c>extern</c>
+    /// local functions (an import is one or the other), and the imports of the assemblies it
+    /// references.</summary>
+    private static HashSet<string> ImportNames(CSharpCompilation compilation)
     {
-        var constants = new Dictionary<string, object?>(StringComparer.Ordinal);
-        foreach ((_, CompilationUnitSyntax root) in sources)
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        foreach (SyntaxTree tree in compilation.SyntaxTrees)
         {
-            foreach (FieldDeclarationSyntax field in root.DescendantNodes().OfType<FieldDeclarationSyntax>()
-                .Where(field => field.Modifiers.Any(SyntaxKind.ConstKeyword)))
+            SemanticModel? model = null;
+            foreach (SyntaxNode declaration in tree.GetRoot().DescendantNodes()
+                .Where(node => node is MethodDeclarationSyntax or LocalFunctionStatementSyntax))
             {
-                foreach (VariableDeclaratorSyntax variable in field.Declaration.Variables)
+                SyntaxTokenList modifiers = declaration is MethodDeclarationSyntax method ? method.Modifiers : ((LocalFunctionStatementSyntax)declaration).Modifiers;
+                if (!modifiers.Any(SyntaxKind.ExternKeyword) && !modifiers.Any(SyntaxKind.PartialKeyword))
                 {
-                    if (variable.Initializer?.Value is LiteralExpressionSyntax literal)
-                    {
-                        _ = constants.TryAdd(variable.Identifier.ValueText, literal.Token.Value);
-                    }
+                    continue;
+                }
+
+                model ??= compilation.GetSemanticModel(tree);
+                if (model.GetDeclaredSymbol(declaration) is IMethodSymbol symbol && DesktopCallOf(symbol) is not null)
+                {
+                    names.Add(symbol.Name);
                 }
             }
         }
 
-        return constants;
+        foreach (MetadataReference reference in compilation.References)
+        {
+            if (compilation.GetAssemblyOrModuleSymbol(reference) is IAssemblySymbol assembly)
+            {
+                names.UnionWith(ReferencedImports.GetOrAdd(
+                    reference.Display ?? assembly.Identity.GetDisplayName(),
+                    _ => [.. ImportsIn(assembly.GlobalNamespace).Distinct(StringComparer.Ordinal)]));
+            }
+        }
+
+        return names;
     }
 
-    /// <summary>The value of a literal, of a constant named by its simple name, or of
-    /// <c>nameof</c>; null for anything else.</summary>
-    private static object? ValueOf(ExpressionSyntax expression, IReadOnlyDictionary<string, object?> constants) => expression switch
+    private static IEnumerable<string> ImportsIn(INamespaceOrTypeSymbol container)
     {
-        LiteralExpressionSyntax literal => literal.Token.Value,
-        IdentifierNameSyntax identifier => constants.GetValueOrDefault(identifier.Identifier.ValueText),
-        MemberAccessExpressionSyntax access => constants.GetValueOrDefault(access.Name.Identifier.ValueText),
-        InvocationExpressionSyntax { Expression: IdentifierNameSyntax { Identifier.ValueText: "nameof" } } nameOf
-            when nameOf.ArgumentList.Arguments.Count == 1 => nameOf.ArgumentList.Arguments[0].Expression switch
+        foreach (ISymbol member in container.GetMembers())
+        {
+            if (member is INamespaceOrTypeSymbol nested)
             {
-                IdentifierNameSyntax identifier => identifier.Identifier.ValueText,
-                MemberAccessExpressionSyntax access => access.Name.Identifier.ValueText,
-                _ => null,
-            },
-        _ => null,
-    };
+                foreach (string name in ImportsIn(nested))
+                {
+                    yield return name;
+                }
+            }
+            else if (member is IMethodSymbol method && DesktopCallOf(method) is not null)
+            {
+                yield return method.Name;
+            }
+        }
+    }
+
+    /// <summary>Whether <paramref name="node"/> is inside <c>nameof</c>, which names a method
+    /// without calling it.</summary>
+    private static bool InNameOf(SyntaxNode node, SemanticModel model) =>
+        node.Ancestors().OfType<InvocationExpressionSyntax>()
+            .Any(invocation => invocation.Expression is IdentifierNameSyntax { Identifier.ValueText: "nameof" }
+                && model.GetOperation(invocation) is INameOfOperation);
+
+    /// <summary>What a reference to <c>SystemParametersInfo</c> takes from the desktop: the
+    /// site's call where it sets the foreground lock time-out, or may, and null where it reads
+    /// or sets something else.</summary>
+    private static string? LockTimeOutSite(SimpleNameSyntax name, SemanticModel model)
+    {
+        ExpressionSyntax callee = name.Parent switch
+        {
+            MemberAccessExpressionSyntax access when access.Name == name => access,
+            MemberBindingExpressionSyntax binding when binding.Name == name => binding,
+            _ => name,
+        };
+        if (callee.Parent is not InvocationExpressionSyntax invocation || invocation.Expression != callee)
+        {
+            return $"{LockTimeOutCall} (referenced, not called)";
+        }
+
+        if (model.GetOperation(invocation) is not IInvocationOperation operation)
+        {
+            return $"{LockTimeOutCall} (a call the census cannot bind)";
+        }
+
+        // The action is the native call's first parameter, whatever the import names it and
+        // however the call orders or names its arguments.
+        IArgumentOperation? action = operation.Arguments.FirstOrDefault(argument => argument.Parameter?.Ordinal == 0);
+        if (action?.Value.ConstantValue is not { HasValue: true, Value: { } value } || value is string or bool)
+        {
+            return $"{LockTimeOutCall} (an action that is not a constant)";
+        }
+
+        return Convert.ToDecimal(value, CultureInfo.InvariantCulture) == SetForegroundLockTimeOut
+            ? $"{LockTimeOutCall}(SPI_SETFOREGROUNDLOCKTIMEOUT)"
+            : null;
+    }
 
     /// <summary>
-    /// The test class <paramref name="node"/> runs in, as xUnit sees it, by its nested name
-    /// ("Outer" or "Outer.Inner"): the innermost enclosing type that declares a fact or a
-    /// theory, or else the outermost type. A nested class with facts is a test class of its own,
-    /// in a collection of its own unless it names one; a nested helper class runs in its outer
-    /// class's facts. Null outside any type.
+    /// The test class <paramref name="node"/> runs in, as xUnit sees it: the innermost enclosing
+    /// type that declares a test method, or else the outermost type. A nested class with test
+    /// methods is a test class of its own, in a collection of its own unless it names one; a
+    /// nested helper class runs in its outer class's facts. Null outside any type.
     /// </summary>
-    private static string? TestTypeOf(SyntaxNode node)
+    private static INamedTypeSymbol? TestTypeOf(SyntaxNode node, SemanticModel model)
     {
-        TypeDeclarationSyntax[] chain = [.. node.AncestorsAndSelf().OfType<TypeDeclarationSyntax>().Reverse()];
-        if (chain.Length == 0)
+        if (node.Ancestors().OfType<TypeDeclarationSyntax>().FirstOrDefault() is not { } declaration
+            || model.GetDeclaredSymbol(declaration) is not { } innermost)
         {
             return null;
         }
 
-        int own = 0;
-        for (int i = chain.Length - 1; i > 0; i--)
+        var chain = new List<INamedTypeSymbol>();
+        for (INamedTypeSymbol? type = innermost; type is not null; type = type.ContainingType)
         {
-            if (DeclaresFacts(chain[i]))
+            chain.Add(type);
+        }
+
+        return chain.FirstOrDefault(DeclaresTests) ?? chain[^1];
+    }
+
+    /// <summary>Whether <paramref name="type"/>, in any of its parts or its base types, declares
+    /// a method whose attribute xUnit reads as a test (an <c>IFactAttribute</c>: a fact, a
+    /// theory, or an attribute of the project's own).</summary>
+    private static bool DeclaresTests(INamedTypeSymbol type)
+    {
+        for (INamedTypeSymbol? current = type; current is not null; current = current.BaseType)
+        {
+            if (current.GetMembers().OfType<IMethodSymbol>()
+                .Any(method => method.GetAttributes().Any(attribute => attribute.AttributeClass is { } kind
+                    && kind.AllInterfaces.Any(contract => contract.ToDisplayString() == "Xunit.v3.IFactAttribute"))))
             {
-                own = i;
-                break;
+                return true;
             }
         }
 
-        return NestedName(chain[..(own + 1)]);
+        return false;
     }
 
-    private static bool DeclaresFacts(TypeDeclarationSyntax type) =>
-        type.Members.OfType<MethodDeclarationSyntax>()
-            .SelectMany(method => method.AttributeLists.SelectMany(list => list.Attributes))
-            .Any(attribute => attribute.Name.ToString().Split('.')[^1] is "Fact" or "FactAttribute" or "Theory" or "TheoryAttribute");
+    /// <summary>Whether <paramref name="type"/> carries <c>[Collection]</c> with the collection's
+    /// name, in any of its parts.</summary>
+    private static bool InTheCollection(INamedTypeSymbol type) => type.GetAttributes().Any(NamesTheCollection);
 
-    private static string NestedName(IEnumerable<TypeDeclarationSyntax> chain) =>
-        string.Join(".", chain.Select(type => type.Identifier.ValueText));
+    private static bool NamesTheCollection(AttributeData attribute) =>
+        attribute.AttributeClass?.ToDisplayString() == "Xunit.CollectionAttribute"
+        && attribute.ConstructorArguments is [{ Value: string name }]
+        && name == CollectionName;
 
-    /// <summary>The nested names of the types in the collection: a type is in it when any of its
-    /// declarations, a partial one included, carries the attribute.</summary>
-    private static HashSet<string> CollectionTypeNames(IEnumerable<(string File, CompilationUnitSyntax Root)> sources) =>
-        [.. CollectionTypes(sources).Select(type => type.Name)];
-
-    /// <summary>Each declaration that carries the collection's attribute, with its file and its
-    /// nested name.</summary>
-    private static IEnumerable<(string File, string Name)> CollectionTypes(IEnumerable<(string File, CompilationUnitSyntax Root)> sources) =>
-        sources.SelectMany(source => source.Root.DescendantNodes().OfType<TypeDeclarationSyntax>()
-            .Where(InTheCollection)
-            .Select(type => (source.File, NestedName(type.AncestorsAndSelf().OfType<TypeDeclarationSyntax>().Reverse()))));
-
-    /// <summary>Whether <paramref name="type"/> carries <c>[Collection(DesktopInputCollection.Name)]</c>
-    /// (or the collection's name as a literal).</summary>
-    private static bool InTheCollection(TypeDeclarationSyntax type) =>
-        type.AttributeLists.SelectMany(list => list.Attributes)
-            .Where(attribute => attribute.Name.ToString().Split('.')[^1] is "Collection" or "CollectionAttribute")
-            .Any(attribute => attribute.ArgumentList?.Arguments.FirstOrDefault()?.Expression is { } argument
-                && (argument.ToString() is "DesktopInputCollection.Name" or "SlateWindows.Tests.DesktopInputCollection.Name"
-                    || (argument is LiteralExpressionSyntax literal && literal.Token.ValueText == CollectionName)));
-
-    private static IEnumerable<(string File, CompilationUnitSyntax Root)> ProjectSources()
+    /// <summary>Each type in the collection, by its full name, with the file whose declaration
+    /// carries the attribute.</summary>
+    private static IEnumerable<(string File, string Name)> CollectionTypes(CSharpCompilation compilation, IReadOnlyCollection<(string File, SyntaxTree Tree)> sources)
     {
-        string root = Path.Combine(SourceText.RepoRoot(), "apps", "slate-windows", "tests", "SlateWindows.Tests");
-        Assert.True(Directory.Exists(root), $"the unit project is missing: {root}");
-        foreach (string file in Directory.EnumerateFiles(root, "*.cs", SearchOption.AllDirectories)
-            .Where(file => !Path.GetRelativePath(root, file).Split(Path.DirectorySeparatorChar)
-                .Any(segment => segment is "bin" or "obj"))
-            .OrderBy(file => file, StringComparer.Ordinal))
+        Dictionary<SyntaxTree, string> files = sources.ToDictionary(source => source.Tree, source => source.File);
+        var seen = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
+        foreach ((string file, SyntaxTree tree) in sources)
         {
-            yield return (Path.GetRelativePath(root, file).Replace('\\', '/'), CSharpSource.LoadPath(file).Root);
+            SemanticModel model = compilation.GetSemanticModel(tree);
+            foreach (TypeDeclarationSyntax declaration in tree.GetRoot().DescendantNodes().OfType<TypeDeclarationSyntax>())
+            {
+                if (model.GetDeclaredSymbol(declaration) is { } type && InTheCollection(type) && seen.Add(type))
+                {
+                    SyntaxTree? carrier = type.GetAttributes().First(NamesTheCollection).ApplicationSyntaxReference?.SyntaxTree;
+                    yield return (carrier is not null && files.TryGetValue(carrier, out string? named) ? named : file, type.ToDisplayString());
+                }
+            }
         }
     }
 
-    private static CompilationUnitSyntax Parse(string text) =>
-        (CompilationUnitSyntax)CSharpSyntaxTree.ParseText(text, new CSharpParseOptions(LanguageVersion.Preview)).GetRoot();
+    /// <summary>The unit project's compilation as its build recorded it, and its own sources
+    /// (not <c>bin</c> or <c>obj</c>), by their paths in the project.</summary>
+    private static (CSharpCompilation Compilation, (string File, SyntaxTree Tree)[] Sources) ProjectSources()
+    {
+        string root = Path.Combine(SourceText.RepoRoot(), "apps", "slate-windows", "tests", UnitProject);
+        CSharpCompilation compilation = Assert.Single(TestEvidenceCompilation.Projects, project => project.Compilation.AssemblyName == UnitProject).Compilation;
+        (string File, SyntaxTree Tree)[] sources = [.. compilation.SyntaxTrees
+            .Select(tree => (File: Path.GetRelativePath(root, tree.FilePath).Replace('\\', '/'), Tree: tree))
+            .Where(source => !Path.IsPathRooted(source.File)
+                && !source.File.StartsWith("../", StringComparison.Ordinal)
+                && !source.File.Split('/').Any(segment => segment is "bin" or "obj"))
+            .OrderBy(source => source.File, StringComparer.Ordinal)];
+        Assert.True(sources.Length > 0, $"premise: the recorded compilation of {UnitProject} has sources under {root}");
+        return (compilation, sources);
+    }
+
+    /// <summary>A planted compilation of <paramref name="sources"/>, which must compile.</summary>
+    private static (CSharpCompilation Compilation, (string File, SyntaxTree Tree)[] Sources) Planted(IReadOnlyCollection<(string File, string Text)> sources)
+    {
+        (string File, SyntaxTree Tree)[] trees = [.. sources.Select(source => (source.File, CSharpSyntaxTree.ParseText(source.Text, PlantedOptions, source.File)))];
+        CSharpCompilation compilation = CSharpCompilation.Create(
+            "DesktopInputPlanted",
+            [.. trees.Select(source => source.Tree), CSharpSyntaxTree.ParseText(PlantedCollectionName, PlantedOptions, "DesktopInputCollection.cs")],
+            PlantedReferences.Value,
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, allowUnsafe: true));
+
+        // A LibraryImport's extern is its source generator's, which a planted compilation does
+        // not run, so its partial method has no implementation (CS8795). Any other error would
+        // leave a row measuring nothing.
+        string[] errors = [.. compilation.GetDiagnostics()
+            .Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error && diagnostic.Id != "CS8795")
+            .Select(diagnostic => diagnostic.ToString())];
+        Assert.True(errors.Length == 0, "premise: the planted sources compile: " + string.Join("; ", errors));
+        return (compilation, trees);
+    }
+
+    private static List<Site> PlantedSites(IReadOnlyCollection<(string File, string Text)> sources)
+    {
+        (CSharpCompilation compilation, (string File, SyntaxTree Tree)[] trees) = Planted(sources);
+        return Sites(compilation, trees);
+    }
 
     /// <summary>A test collection the census plants for the orderer: a display name and a
     /// unique id, and nothing the orderer reads beyond them.</summary>
