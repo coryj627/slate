@@ -863,6 +863,101 @@ public sealed class FilesPinRowsTests
         }
     });
 
+    /// <summary>P18 (Codex round 7): a sort or grouping change whose refresh
+    /// failed, <c>q-folder</c> opened under it, then the change undone by a
+    /// second change whose refresh failed too. The tree's record of its latest
+    /// whole-tree publication matches the settings again, but
+    /// <c>q-folder</c>'s rows show the other ordering. A pin of
+    /// <c>q-folder/c.md</c> asks the refresh, which lists the folder as the
+    /// settings ask, with the pin, so the next refresh moves no row. Red on
+    /// 09a19259: the pin stepped <c>q-folder</c>'s rows in memory from the
+    /// other ordering, moving a row the note does not pass (or leaving a date
+    /// group's rows with grouping off), and started no tree work.</summary>
+    [Theory]
+    [InlineData("Name (Z to A) and back")]
+    [InlineData("Group by date on and off")]
+    public void APinInAFolderOpenedUnderAnUndoneChangeAsksTheRefresh(string change) => RunSta(() =>
+    {
+        using var host = new Host();
+        // q-folder, r1.md and r2.md are the three root rows the host's start
+        // asks for; q-folder is not listed until the fact opens it.
+        SeedNotes(
+            host,
+            ("q-folder/a.md", Today(1)),
+            ("q-folder/b.md", Today(3)),
+            ("q-folder/c.md", Today(2)),
+            ("r1.md", Today(6)),
+            ("r2.md", Today(5)));
+        host.Initialize();
+        bool sort = change == "Name (Z to A) and back";
+        if (!sort)
+        {
+            host.Sidebar.SortMode = SidebarSortMode.ModifiedNewest;
+        }
+
+        Settle(host);
+        FileTreeNodeViewModel folder = Note(host, "q-folder");
+        Assert.False(folder.HasLoadedChildren, "premise: q-folder was listed before the fact opened it");
+        host.FailNextTreeWork();
+        if (sort)
+        {
+            host.Sidebar.SortMode = SidebarSortMode.NameDescending;
+        }
+        else
+        {
+            host.Sidebar.GroupByDate = true;
+        }
+
+        Settle(host);
+        ExpandAndList(host, folder);
+        Settle(host);
+        Assert.Equal(
+            sort ? ["q-folder/c.md", "q-folder/b.md", "q-folder/a.md"] : ["group:Today"],
+            Paths(folder.Children));
+        host.FailNextTreeWork();
+        if (sort)
+        {
+            host.Sidebar.SortMode = SidebarSortMode.NameAscending;
+        }
+        else
+        {
+            host.Sidebar.GroupByDate = false;
+        }
+
+        Settle(host);
+        Assert.False(host.Sidebar.IsTreePublicationPending, "premise: a publication is still to come");
+        Assert.Equal(sort ? SidebarSortMode.NameAscending : SidebarSortMode.ModifiedNewest, host.Sidebar.SortMode);
+        Assert.False(host.Sidebar.GroupByDate, "premise: Group by date is still on");
+        Assert.True(
+            sort
+                ? Paths(folder.Children).SequenceEqual(["q-folder/c.md", "q-folder/b.md", "q-folder/a.md"])
+                : folder.Children.Any(row => row.IsGroupHeader),
+            "premise: the second change's failed refresh relisted q-folder");
+        SelectAndLand(host, Note(host, "q-folder/c.md"));
+        int started = host.TreeWorkStarted;
+        host.Announced.Clear();
+
+        host.Sidebar.PinCommand.Execute(null);
+        Settle(host);
+
+        Assert.True(
+            host.TreeWorkStarted > started,
+            "the pin asked no refresh, though q-folder shows an ordering the settings no longer ask for");
+        Assert.Equal(
+            sort
+                ? ["q-folder/c.md", "q-folder/a.md", "q-folder/b.md"]
+                : ["q-folder/c.md", "q-folder/b.md", "q-folder/a.md"],
+            Paths(Note(host, "q-folder").Children));
+        Assert.Equal("q-folder/c.md", host.Sidebar.SelectedNode?.Path);
+        Assert.Contains(host.Announced, said => SlateUniffiMethods.A11yRender(said).Text == "Pinned c.md.");
+        FileTreeNodeViewModel[] pinned = [.. EveryRow(host.Sidebar.RootNodes)];
+
+        host.Sidebar.Refresh();
+        Settle(host);
+
+        Assert.Equal(pinned, EveryRow(host.Sidebar.RootNodes));
+    });
+
     // ---- helpers --------------------------------------------------------
 
     /// <summary>A pin or an unpin of <paramref name="path"/> from a dual-pane
