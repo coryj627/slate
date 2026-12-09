@@ -15,7 +15,7 @@ BeforeAll {
 Describe 'versions.json' {
     BeforeAll { $script:versions = Get-Content -Raw (Join-Path $goldenDir 'versions.json') | ConvertFrom-Json }
     It 'has every key the provisioning scripts read' {
-        foreach ($k in 'runnerVersion', 'runnerSha256', 'rustToolchain', 'bindgenTag', 'dotnetVersion', 'pythonVersion', 'pythonToolcacheUrl', 'pythonToolcacheSha256',
+        foreach ($k in 'runnerVersion', 'runnerSha256', 'rustToolchain', 'bindgenTag', 'pythonVersion', 'pythonToolcacheUrl', 'pythonToolcacheSha256',
             'gitVersion', 'gitTag', 'gitSha256', 'pwshVersion', 'pwshSha256', 'rustupVersion', 'rustupInitSha256', 'vsBuildToolsUrl', 'dns') {
             $versions.PSObject.Properties[$k] | Should -Not -BeNullOrEmpty -Because $k
         }
@@ -44,13 +44,10 @@ Describe 'versions.json' {
     It 'pins the uniffi-bindgen-cs tag the repository pins' {
         (Get-Content -Raw (Join-Path $repoRoot 'apps' 'slate-windows' 'uniffi-bindgen-cs.version')).Trim() | Should -Be $versions.bindgenTag
     }
-    It 'pins the .NET SDK the repository pins, and no channel' {
-        # #1614: a channel bakes the newest SDK of the rebuild day, inside its
-        # cooldown, and once it moves past global.json every home job downloads
-        # the pin again. The image holds exactly the pin instead.
-        $sdk = (Get-Content -Raw (Join-Path $repoRoot 'global.json') | ConvertFrom-Json).sdk.version
-        $versions.dotnetVersion | Should -BeExactly $sdk
-        $versions.PSObject.Properties['dotnetChannel'] | Should -BeNullOrEmpty
+    It 'names no .NET: every CI job installs the SDK global.json pins itself' {
+        # #1614, #2118 (CB-44, the owner's call of 2026-12-09): the image installs no .NET, so it pins none; a pin
+        # here would be a third copy of global.json's, and a stale disk at every move.
+        @($versions.PSObject.Properties.Name | Where-Object { $_ -match 'dotnet' }) | Should -BeNullOrEmpty
     }
 }
 
@@ -140,13 +137,13 @@ Describe 'golden scripts' {
         $install | Should -BeGreaterThan $text.IndexOf("Expand-Archive -Path `$zip -DestinationPath 'C:\actions-runner'")
         $install | Should -BeLessThan $text.IndexOf('/setowner runner /T /C')
     }
-    It 'phase 1 verifies the Authenticode signature of the two evergreen downloads, which no hash can pin' {
-        # aka.ms/vs and dot.net serve a new build at every release; both
-        # installers run with administrator rights in the image.
+    It 'phase 1 verifies the Authenticode signature of the one evergreen download, which no hash can pin' {
+        # aka.ms/vs serves a new build at every release; the installer runs with administrator rights in the image.
+        # dot.net's dotnet-install.ps1 left the image with .NET (#2118).
         $text = Get-Content -Raw (Join-Path $goldenDir 'provision-guest.ps1')
         $code = @($text -split "`n" | Where-Object { $_ -notmatch '^\s*#' })
         @($code | Where-Object { $_ -match '^\s*Get-Download -Url \$versions\.vsBuildToolsUrl .*-Signer ''Microsoft Corporation''\s*$' }).Count | Should -Be 1
-        @($code | Where-Object { $_ -match '^\s*Get-Download -Url ''https://dot\.net/v1/dotnet-install\.ps1'' .*-Signer ''Microsoft Corporation''\s*$' }).Count | Should -Be 1
+        @($code | Where-Object { $_ -match '^\s*Get-Download .*-Signer ' }).Count | Should -Be 1 -Because 'vs_BuildTools.exe is the one evergreen download'
         # Every download is checked one way or the other.
         @($code | Where-Object { $_ -match '^\s*Get-Download ' -and $_ -notmatch '-Sha256 |-Signer ' }) | Should -BeNullOrEmpty
         $text | Should -Match 'Get-AuthenticodeSignature -LiteralPath \$Path'
@@ -432,13 +429,30 @@ Describe 'golden scripts' {
         $resolve | Should -BeGreaterThan -1
         $resolve | Should -BeLessThan $text.IndexOf('Mount-DiskImage -ImagePath')
     }
-    It 'phase 1 installs the pinned .NET SDK with -Version, never by channel' {
-        # #1614: the image holds exactly global.json's SDK, the one versions.json pins.
-        $code = @((Get-Content -Raw (Join-Path $goldenDir 'provision-guest.ps1')) -split "`n" | Where-Object { $_ -notmatch '^\s*#' })
-        $installs = @($code | Where-Object { $_ -match ([regex]::Escape("-File (Join-Path `$dl 'dotnet-install.ps1')")) })
-        $installs.Count | Should -Be 1
-        $installs[0] | Should -Match ([regex]::Escape("-Version `$versions.dotnetVersion -InstallDir 'C:\dotnet' -NoPath"))
-        @($code | Where-Object { $_ -match '-Channel\b' }) | Should -BeNullOrEmpty
+    It 'phase 1 downloads, installs and runs no .NET, and leaves C:\dotnet empty for runner' {
+        # #1614, #2118 (CB-44): every CI job installs the SDK global.json pins into its own runner.temp. C:\dotnet,
+        # its Defender exclusion, the machine variables and runner's ownership stay for a re-run of a run made
+        # before CB-44, whose setup-dotnet installs into DOTNET_INSTALL_DIR without elevation. So every live line
+        # of either phase that names dotnet is one of these, and none downloads, installs or runs it.
+        $allowed = @(
+            "Add-MpPreference -ExclusionPath 'C:\actions-runner', 'C:\dotnet', 'C:\Users\runner\.cargo', 'C:\Users\runner\.rustup' -ErrorAction SilentlyContinue",
+            "New-Item -ItemType Directory -Force -Path 'C:\dotnet' | Out-Null",
+            "[Environment]::SetEnvironmentVariable('DOTNET_ROOT', 'C:\dotnet', 'Machine')",
+            "[Environment]::SetEnvironmentVariable('DOTNET_INSTALL_DIR', 'C:\dotnet', 'Machine')",
+            "[Environment]::SetEnvironmentVariable('DOTNET_CLI_TELEMETRY_OPTOUT', '1', 'Machine')",
+            "[Environment]::SetEnvironmentVariable('Path', `"C:\dotnet;`$machinePath`", 'Machine')",
+            "foreach (`$dir in 'C:\actions-runner', 'C:\dotnet') {",
+            "foreach (`$exe in 'SlateWindows.Tests.exe', 'testhost.exe', 'dotnet.exe') {")
+        foreach ($phase in 'provision-guest.ps1', 'provision-runner-user.ps1') {
+            $code = @((Get-Content -Raw (Join-Path $goldenDir $phase)) -split "`n" | Where-Object { $_ -notmatch '^\s*#' } | ForEach-Object { $_.Trim() })
+            foreach ($line in @($code | Where-Object { $_ -match 'dotnet|dot\.net' })) {
+                $allowed | Should -Contain $line -Because "$phase names .NET only to keep C:\dotnet for re-runs and to arm WER: $line"
+            }
+        }
+        $guest = @((Get-Content -Raw (Join-Path $goldenDir 'provision-guest.ps1')) -split "`n" | Where-Object { $_ -notmatch '^\s*#' } | ForEach-Object { $_.Trim() })
+        $made = [array]::IndexOf($guest, "New-Item -ItemType Directory -Force -Path 'C:\dotnet' | Out-Null")
+        $made | Should -BeGreaterThan -1 -Because 'nothing installs into C:\dotnet now, so phase 1 makes it'
+        $made | Should -BeLessThan ([array]::IndexOf($guest, "foreach (`$dir in 'C:\actions-runner', 'C:\dotnet') {")) -Because 'runner is given C:\dotnet after it exists'
     }
     It 'phase 1 arms WER full dumps for the three test processes into a folder runner can modify, with no WER window, after every install and before the restart' {
         # #1903: the keys are under HKLM, which runner cannot write, and the
@@ -457,9 +471,12 @@ Describe 'golden scripts' {
             'New-ItemProperty -Path $key -Name DumpCount -PropertyType DWord -Value 4 -Force | Out-Null') {
             $code | Should -Match ([regex]::Escape($line)) -Because $line
         }
+        # After every install (phase 1 runs no dotnet.exe at all, above) and after runner's grants: each anchor found,
+        # so a removed anchor fails instead of passing at -1.
         $arm = $code.IndexOf("`$dumps = 'C:\slate-dumps'")
-        $arm | Should -BeGreaterThan $code.IndexOf("-File (Join-Path `$dl 'dotnet-install.ps1')") -Because 'nothing that runs dotnet.exe follows the arm'
-        $arm | Should -BeGreaterThan $code.IndexOf("& icacls.exe `$dir /grant 'runner:(OI)(CI)F' /T /C")
+        $grant = $code.IndexOf("& icacls.exe `$dir /grant 'runner:(OI)(CI)F' /T /C")
+        $grant | Should -BeGreaterThan -1
+        $arm | Should -BeGreaterThan $grant
         $code.IndexOf('-Name DumpCount -PropertyType DWord -Value 4') | Should -BeLessThan $code.IndexOf('Restart-Computer -Force')
     }
     It 'the image, the build and the job script name the same three test processes, the image and the build the same folder, and no workflow names the folder' {
@@ -546,13 +563,12 @@ Describe 'golden scripts' {
         $module | Should -Match ([regex]::Escape("(Join-Path `$wer `"LocalDumps\`$exe`")"))
         'HKLM:\SOFTWARE\' + 'Microsoft\Windows\Windows Error Reporting' + '\LocalDumps' | Should -BeExactly $imageKey
     }
-    It 'the build gathers and checks the dumps and the SDK in the sealed disk, in one verify' {
+    It 'the build gathers and checks the dumps and C:\dotnet in the sealed disk, in one verify' {
         $build = Get-Content -Raw (Join-Path $goldenDir 'build-golden.ps1')
         $start = $build.IndexOf('function Invoke-GoldenVerify')
         $start | Should -BeGreaterThan -1
         $body = $build.Substring($start, $build.IndexOf("`n}", $start) - $start)
-        $body | Should -Match ([regex]::Escape("`$versions = Get-Content -Raw -LiteralPath (Join-Path `$goldenDir 'versions.json') | ConvertFrom-Json"))
-        $software = $body.IndexOf('Use-GoldenHive -HivePath "$w\Windows\System32\config\SOFTWARE" -Name ''slate-golden-verify'' -Copy -Script')
+        $software =$body.IndexOf('Use-GoldenHive -HivePath "$w\Windows\System32\config\SOFTWARE" -Name ''slate-golden-verify'' -Copy -Script')
         $softwareEnd = $body.IndexOf('Use-GoldenHive -HivePath "$w\Users\runner\NTUSER.DAT"')
         $software | Should -BeGreaterThan -1
         $softwareEnd | Should -BeGreaterThan $software
@@ -567,12 +583,15 @@ Describe 'golden scripts' {
         $access = $body.IndexOf('$access = Get-GoldenFolderAccess -Path ($werFolder -replace ''^C:'', $w)')
         $dotnet = $body.IndexOf('$dotnet = Get-GoldenDotnetState -VolumeRoot $w')
         $wer = $body.IndexOf('Assert-GoldenWerDumps -Executables $werExecutables -Folder $werFolder -State $gathered.Wer -RunnerSid $gathered.RunnerSid -Access $access')
-        $sdk = $body.IndexOf('Assert-GoldenDotnetSdk -Sdks $dotnet.Sdks -Pin $versions.dotnetVersion')
+        # #2118: a fresh build refuses .NET in C:\dotnet, and -VerifyOnly prints it, so a disk built before CB-44
+        # still re-verifies (the image's .NET is read by no job).
+        $sdk = $body.IndexOf('Assert-GoldenNoDotnet -State $dotnet -VerifyOnly:$VerifyOnly')
         foreach ($at in $access, $dotnet) { $at | Should -BeGreaterThan $softwareEnd }
         $wer | Should -BeGreaterThan $access
         $sdk | Should -BeGreaterThan $dotnet
+        $body | Should -Not -Match 'versions\.json' -Because 'the verify reads no pin from versions.json now that the image holds no .NET'
     }
-    It 'the build runs the dump and SDK checks on every path that seals, with nothing able to skip them' {
+    It 'the build runs the dump and .NET checks on every path that seals, with nothing able to skip them' {
         # Text can be commented out or made unreachable; the parsed script cannot. Each gather and check is a
         # statement of the verify's own try block (or of the hive block), the function has no return or exit, and
         # both the build and -VerifyOnly call it as a statement of their own, before they seal.
@@ -611,7 +630,7 @@ Describe 'golden scripts' {
         @($try[0].CatchClauses).Count | Should -Be 0 -Because 'a catch would let the disk be sealed after a check failed'
         @($try[0].Body.Statements | Where-Object { $_ -is [System.Management.Automation.Language.ThrowStatementAst] }) | Should -BeNullOrEmpty -Because 'an unconditional throw would skip what follows it'
         $direct = Get-StatementCommands $try[0].Body
-        foreach ($call in 'Use-GoldenHive', 'Get-GoldenFolderAccess', 'Get-GoldenDotnetState', 'Assert-GoldenWerDumps', 'Assert-GoldenDotnetSdk') { $direct | Should -Contain $call -Because "$call runs whenever the verify runs" }
+        foreach ($call in 'Use-GoldenHive', 'Get-GoldenFolderAccess', 'Get-GoldenDotnetState', 'Assert-GoldenWerDumps', 'Assert-GoldenNoDotnet') { $direct | Should -Contain $call -Because "$call runs whenever the verify runs" }
         # The SOFTWARE hive block's own statements gather the keys and runner's SID.
         $hiveBlocks = @($try[0].Body.FindAll({ param($n) $n -is [System.Management.Automation.Language.ScriptBlockExpressionAst] }, $true) | Where-Object { $_.Extent.Text -match 'DigitalProductId' })
         $hiveBlocks.Count | Should -Be 1
@@ -762,18 +781,29 @@ Describe 'Assert-GoldenWerDumps' {
     }
 }
 
-Describe 'Assert-GoldenDotnetSdk' {
-    It 'passes exactly the pinned SDK' {
-        { Assert-GoldenDotnetSdk -Sdks @('10.0.402') -Pin '10.0.402' } | Should -Not -Throw
+Describe 'Assert-GoldenNoDotnet' {
+    # #2118 (CB-44): the image installs no .NET. A fresh build refuses any SDK or runtime in C:\dotnet, which only a
+    # regression in provisioning could put there; -VerifyOnly prints what a disk holds and refuses none of it, so a
+    # disk built before CB-44 (SDK 10.0.402, runtimes 10.0.13) still re-verifies: no job reads it.
+    BeforeAll {
+        function New-State([string[]]$Sdks = @(), [string[]]$NetCore = @(), [string[]]$WindowsDesktop = @()) {
+            @{ Sdks = @($Sdks); NetCore = @($NetCore); WindowsDesktop = @($WindowsDesktop) }
+        }
     }
-    # The image holds what versions.json pins and nothing more: an SDK beside the pin is an install no pin names, inside
-    # its cooldown if it is newer (rollForward: patch still picks the pin beside it).
-    It 'refuses <Case>' -ForEach @(
-        @{ Case = 'a newer SDK beside the pin'; Sdks = @('10.0.402', '10.0.404') }
-        @{ Case = 'another SDK'; Sdks = @('10.0.404') }
-        @{ Case = 'no SDK'; Sdks = @() }
+    It 'a fresh build accepts an empty C:\dotnet and prints it' {
+        $out = Assert-GoldenNoDotnet -State (New-State) 6>&1 | Out-String
+        $out | Should -Match ([regex]::Escape('C:\dotnet holds SDK none; Microsoft.NETCore.App none; Microsoft.WindowsDesktop.App none'))
+    }
+    It 'a fresh build refuses <Case> in C:\dotnet' -ForEach @(
+        @{ Case = 'an SDK'; State = @{ Sdks = @('10.0.404'); NetCore = @(); WindowsDesktop = @() }; Message = '*SDK 10.0.404*' }
+        @{ Case = 'a NETCore runtime'; State = @{ Sdks = @(); NetCore = @('10.0.15'); WindowsDesktop = @() }; Message = '*Microsoft.NETCore.App 10.0.15*' }
+        @{ Case = 'a WindowsDesktop runtime'; State = @{ Sdks = @(); NetCore = @(); WindowsDesktop = @('10.0.15') }; Message = '*Microsoft.WindowsDesktop.App 10.0.15*' }
     ) {
-        { Assert-GoldenDotnetSdk -Sdks $Sdks -Pin '10.0.402' } | Should -Throw '*10.0.402*'
+        { Assert-GoldenNoDotnet -State $State 6>&1 | Out-Null } | Should -Throw $Message
+    }
+    It '-VerifyOnly accepts a disk built from main before CB-44 and prints what it holds' {
+        $out = Assert-GoldenNoDotnet -State (New-State '10.0.402' '10.0.13' '10.0.13') -VerifyOnly 6>&1 | Out-String
+        $out | Should -Match ([regex]::Escape('C:\dotnet holds SDK 10.0.402; Microsoft.NETCore.App 10.0.13; Microsoft.WindowsDesktop.App 10.0.13'))
     }
 }
 
@@ -783,14 +813,20 @@ Describe 'the sealed-disk gather' -Skip:(-not $IsWindows) {
     BeforeAll {
         $script:sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
         $script:exes = 'SlateWindows.Tests.exe', 'testhost.exe', 'dotnet.exe'
-        function Invoke-Gather {
+        function Invoke-Gather([switch]$VerifyOnly) {
             $state = Get-GoldenWerKeys -SoftwareRoot $soft -Executables $exes
             $runner = Get-GoldenRunnerSid -SoftwareRoot $soft
             $access = Get-GoldenFolderAccess -Path (Join-Path $vol 'slate-dumps')
             $dotnet = Get-GoldenDotnetState -VolumeRoot $vol
             Assert-GoldenWerDumps -Executables $exes -Folder 'C:\slate-dumps' -State $state -RunnerSid $runner -Access $access
-            Assert-GoldenDotnetSdk -Sdks $dotnet.Sdks -Pin '10.0.402'
+            Assert-GoldenNoDotnet -State $dotnet -VerifyOnly:$VerifyOnly 6>$null
             @{ Runner = $runner; Dotnet = $dotnet }
+        }
+        # A disk built from main before CB-44: the SDK and runtimes CB-43's provisioning installed.
+        function Add-MainDotnet {
+            foreach ($dir in 'dotnet\sdk\10.0.402', 'dotnet\shared\Microsoft.NETCore.App\10.0.13', 'dotnet\shared\Microsoft.WindowsDesktop.App\10.0.13') {
+                New-Item -ItemType Directory -Force -Path (Join-Path $vol $dir) | Out-Null
+            }
         }
     }
     BeforeEach {
@@ -810,16 +846,23 @@ Describe 'the sealed-disk gather' -Skip:(-not $IsWindows) {
         New-Item -Path "$profiles\$sid" | Out-Null
         New-ItemProperty -Path "$profiles\$sid" -Name ProfileImagePath -PropertyType ExpandString -Value 'C:\Users\runner' | Out-Null
         $script:vol = Join-Path $TestDrive ('vol-' + [guid]::NewGuid().ToString('N'))
-        foreach ($dir in 'slate-dumps', 'dotnet\sdk\10.0.402', 'dotnet\shared\Microsoft.NETCore.App\10.0.13', 'dotnet\shared\Microsoft.WindowsDesktop.App\10.0.13') {
+        # As provisioning makes them: the dumps folder, and an empty C:\dotnet (#2118).
+        foreach ($dir in 'slate-dumps', 'dotnet') {
             New-Item -ItemType Directory -Force -Path (Join-Path $vol $dir) | Out-Null
         }
         # As provisioning makes it.
         & icacls.exe (Join-Path $vol 'slate-dumps') /inheritance:r /grant 'Administrators:(OI)(CI)F' /grant 'SYSTEM:(OI)(CI)F' /grant "*${sid}:(OI)(CI)M" | Out-Null
         $LASTEXITCODE | Should -Be 0
     }
-    It 'gathers an image armed as provisioning arms it, and both checks pass' {
+    It 'gathers an image armed as provisioning arms it, with no .NET, and both checks pass' {
         $found = Invoke-Gather
         $found.Runner | Should -Be $sid
+        foreach ($name in 'Sdks', 'NetCore', 'WindowsDesktop') { @($found.Dotnet[$name]) | Should -BeNullOrEmpty -Because $name }
+    }
+    It 'gathers a disk built from main before CB-44 and passes it under -VerifyOnly, with what C:\dotnet holds' {
+        Add-MainDotnet
+        $found = Invoke-Gather -VerifyOnly
+        $found.Dotnet.Sdks | Should -Be @('10.0.402')
         $found.Dotnet.NetCore | Should -Be @('10.0.13')
         $found.Dotnet.WindowsDesktop | Should -Be @('10.0.13')
     }
@@ -845,8 +888,9 @@ Describe 'the sealed-disk gather' -Skip:(-not $IsWindows) {
                 $file.Attributes = 'Hidden' } }
         @{ Case = 'a subfolder'; Message = '*stale-dumps*'; Change = {
                 New-Item -ItemType Directory -Path (Join-Path $vol 'slate-dumps\stale-dumps') | Out-Null } }
-        @{ Case = 'a newer SDK beside the pin'; Message = '*10.0.404*'; Change = {
-                New-Item -ItemType Directory -Path (Join-Path $vol 'dotnet\sdk\10.0.404') | Out-Null } }
+        @{ Case = 'an SDK in a fresh build'; Message = '*SDK 10.0.404*'; Change = {
+                New-Item -ItemType Directory -Force -Path (Join-Path $vol 'dotnet\sdk\10.0.404') | Out-Null } }
+        @{ Case = 'a disk built from main before CB-44, in a fresh build'; Message = '*SDK 10.0.402*'; Change = { Add-MainDotnet } }
     ) {
         & $Change
         { Invoke-Gather } | Should -Throw $Message

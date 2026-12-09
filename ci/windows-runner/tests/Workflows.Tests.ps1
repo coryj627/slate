@@ -658,8 +658,10 @@ Describe 'the .NET SDK pin' {
                 $installs += @($steps | Where-Object { (Get-StepName $_) -eq 'Set up .NET 10' }).Count
                 $checks += @($steps | Where-Object { (Get-StepName $_) -eq 'Record the .NET SDK' }).Count
                 $dotnet = @(for ($i = 0; $i -lt $steps.Count; $i++) { if ($first -lt 0 -or $i -lt $first) { Get-OwnLines $steps[$i] | Where-Object { $_ -match $runsDotnet } } })
-                # Recorded before the build on purpose: the image's own .NET, which the build then replaces on PATH.
-                $expected = if ($name -like '*windows-ci-pilot.yml' -and $job -eq 'build-app') { @('          dotnet --info') } else { @() }
+                # Recorded before the build on purpose: the image's own .NET, which the build then replaces on PATH. A
+                # home VM's image holds none since CB-44 (#2118), so the record runs it only where it resolves.
+                $guarded = "          if (Get-Command dotnet -CommandType Application -ErrorAction SilentlyContinue) { dotnet --info } else { Write-Host 'No dotnet on PATH: this image holds no .NET, and the build step installs the pinned SDK (#1614, #2118)' }"
+                $expected = if ($name -like '*windows-ci-pilot.yml' -and $job -eq 'build-app') { @($guarded) } else { @() }
                 $dotnet | Should -Be $expected -Because "$name's $job runs dotnet only after it installs the pinned SDK"
             }
         }

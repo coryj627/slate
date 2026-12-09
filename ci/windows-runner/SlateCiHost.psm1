@@ -1706,15 +1706,22 @@ function Assert-GoldenWerDumps {
     if ($children.Count -ne 0) { throw "$Folder holds $($children -join ', ') in the image: every job would collect it as its own" }
 }
 
-function Assert-GoldenDotnetSdk {
-    # Throws unless the image holds exactly the pinned SDK (#1614): without it
-    # every home job downloads the pin, and an SDK beside it is an install no
-    # pin names, inside its cooldown if it is newer. (rollForward: patch still
-    # picks the pin beside a newer one.)
+function Assert-GoldenNoDotnet {
+    # Prints what the image's C:\dotnet holds (Get-GoldenDotnetState's state).
+    # On a fresh build, throws unless it holds no SDK and no runtime (#2118):
+    # every CI job installs the SDK global.json pins itself (#1614), so .NET
+    # there is an install no pin names. -VerifyOnly prints and refuses none:
+    # a disk built before that change holds the SDK pinned then, which no job
+    # reads, and still re-verifies.
     [CmdletBinding()]
-    param([Parameter(Mandatory)][AllowEmptyCollection()][string[]]$Sdks, [Parameter(Mandatory)][string]$Pin)
-    $held = @($Sdks)
-    if ($held.Count -ne 1 -or $held[0] -ne $Pin) { throw "C:\dotnet\sdk holds $(if ($held.Count) { $held -join ', ' } else { 'no SDK' }), not exactly the pinned $Pin" }
+    param([Parameter(Mandatory)][hashtable]$State, [switch]$VerifyOnly)
+    $names = [ordered]@{ Sdks = 'SDK'; NetCore = 'Microsoft.NETCore.App'; WindowsDesktop = 'Microsoft.WindowsDesktop.App' }
+    $held = @{}
+    foreach ($key in $names.Keys) { $held[$key] = @(@($State[$key]) | Where-Object { $_ }) }
+    $holds = 'C:\dotnet holds ' + (@(foreach ($key in $names.Keys) { '{0} {1}' -f $names[$key], $(if ($held[$key].Count) { $held[$key] -join ', ' } else { 'none' }) }) -join '; ')
+    Write-Host $holds
+    if ($VerifyOnly) { return }
+    if ($held['Sdks'].Count -or $held['NetCore'].Count -or $held['WindowsDesktop'].Count) { throw "$holds, but the image installs no .NET (#2118): every CI job installs the SDK global.json pins itself" }
 }
 
 function Add-SidToUserRight {
@@ -1797,4 +1804,4 @@ Export-ModuleMember -Function Get-LaneFromLabels, New-RunnerName, Split-KvpChunk
     Get-PublishedState, Publish-HomeState, Get-RunRepository, Get-RunRefusal, Test-TrustedRun, Get-OrchestratorLogDate, Get-OrchestratorLogName, Get-ExpiredLogNames, Invoke-LogPrune, Register-GoldenAcceptance, Test-GoldenPrevRemovable,
     Get-CiHostPaths, Read-JournalSnapshot, Remove-SealedFile,
     New-RandomPassword, Expand-UnattendTemplate, Add-SidToUserRight, Set-LocalUserRights,
-    Get-GoldenWerKeys, Get-GoldenRunnerSid, Get-GoldenFolderAccess, Get-GoldenDotnetState, Assert-GoldenWerDumps, Assert-GoldenDotnetSdk
+    Get-GoldenWerKeys, Get-GoldenRunnerSid, Get-GoldenFolderAccess, Get-GoldenDotnetState, Assert-GoldenWerDumps, Assert-GoldenNoDotnet

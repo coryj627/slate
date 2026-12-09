@@ -70,7 +70,6 @@ function New-GoldenRegistryKey([string]$Path) {
 function Invoke-GoldenVerify {
     # The checks of the disk at $OutPath, mounted read-only: run by the build
     # after provisioning and by -VerifyOnly. A throw leaves the disk unsealed.
-    $versions = Get-Content -Raw -LiteralPath (Join-Path $goldenDir 'versions.json') | ConvertFrom-Json
     # #1903: as provision-guest.ps1 arms them (Golden.Tests.ps1 holds the two equal).
     $werExecutables = 'SlateWindows.Tests.exe', 'testhost.exe', 'dotnet.exe'
     $werFolder = 'C:\slate-dumps'
@@ -130,14 +129,15 @@ function Invoke-GoldenVerify {
         }
         # And OneDrive's per-user setup never ran for runner.
         if (Test-Path -LiteralPath "$w\Users\runner\AppData\Local\Microsoft\OneDrive\OneDrive.exe") { throw 'OneDrive is installed in runner''s profile (AppData\Local\Microsoft\OneDrive\OneDrive.exe): its first-logon setup ran despite the Default profile edit' }
-        # #1903: the folder WER writes runner's dumps into, as a job finds it,
-        # and #1614: exactly the SDK global.json pins. The runtimes are printed
-        # for the record (#1614's runtime half is CB-44's).
+        # #1903: the folder WER writes runner's dumps into, as a job finds it.
+        # #1614, #2118: the image holds no .NET, since every CI job installs
+        # its own. The build prints what C:\dotnet holds; a fresh build refuses
+        # any SDK or runtime there, and -VerifyOnly refuses none, so a disk
+        # built before that change (its SDK read by no job) still re-verifies.
         $access = Get-GoldenFolderAccess -Path ($werFolder -replace '^C:', $w)
         $dotnet = Get-GoldenDotnetState -VolumeRoot $w
-        Write-Host ('The image holds SDK {0}; Microsoft.NETCore.App {1}; Microsoft.WindowsDesktop.App {2}' -f ($dotnet.Sdks -join ', '), ($dotnet.NetCore -join ', '), ($dotnet.WindowsDesktop -join ', '))
         Assert-GoldenWerDumps -Executables $werExecutables -Folder $werFolder -State $gathered.Wer -RunnerSid $gathered.RunnerSid -Access $access
-        Assert-GoldenDotnetSdk -Sdks $dotnet.Sdks -Pin $versions.dotnetVersion
+        Assert-GoldenNoDotnet -State $dotnet -VerifyOnly:$VerifyOnly
     } finally {
         Dismount-VHD -Path $OutPath
     }

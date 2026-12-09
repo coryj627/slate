@@ -79,7 +79,9 @@ jobs:
           $metadata | ConvertTo-Json | Set-Content "$env:RUNNER_TEMP\windows-pilot\runner.json"
           rustc --version
           cargo --version
-          dotnet --info
+          # The image's own .NET, before the build installs the pinned SDK. A
+          # home VM's image holds none since CB-44 (#2118).
+          if (Get-Command dotnet -CommandType Application -ErrorAction SilentlyContinue) { dotnet --info } else { Write-Host 'No dotnet on PATH: this image holds no .NET, and the build step installs the pinned SDK (#1614, #2118)' }
       - name: Isolation evidence (home pool only)
         if: ${{ inputs.runner == 'home' }}
         # The job VM must reach the Internet and nothing else: not the
