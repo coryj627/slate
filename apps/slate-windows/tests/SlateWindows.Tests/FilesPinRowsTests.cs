@@ -358,7 +358,8 @@ public sealed class FilesPinRowsTests
     /// <summary>P9 (Call 13): two notes with the same modified time. A pin
     /// and an unpin of each, the selection on it, then a refresh: the refresh's
     /// listing gives the order the unpin left, so it moves no row. Rows of
-    /// equal time list in path order, in memory and in a listing alike.</summary>
+    /// equal time list by name, case-folded, then by path, in memory and in a
+    /// listing alike (P16 holds the folders and the case).</summary>
     [Fact]
     public void AnUnpinAmongRowsOfEqualTimeLeavesTheListingsOrder() => RunSta(() =>
     {
