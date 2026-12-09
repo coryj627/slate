@@ -8,6 +8,7 @@ using System.Reflection;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Emit;
 using Microsoft.CodeAnalysis.Operations;
 using Xunit.Sdk;
 using Xunit.v3;
@@ -27,10 +28,11 @@ namespace SlateWindows.Tests.Censuses;
 /// </summary>
 /// <remarks>
 /// <para>
-/// It reads the unit project's own sources by symbol, on the compilation its build recorded
-/// (<see cref="TestEvidenceCompilation"/>). A site is any reference to a method that imports one
-/// of <see cref="DesktopCalls"/>: a call, a method group or the address of one. A method imports
-/// a call when the compiler reads a <c>DllImport</c> on it (an <c>extern</c> method or local
+/// It reads every source of the unit project by symbol, on the compilation its build recorded
+/// (<see cref="TestEvidenceCompilation"/>), those generated under <c>obj</c> and those linked
+/// from outside its folder included. A site is any reference to a method that imports one of
+/// <see cref="DesktopCalls"/>: a call, a method group or the address of one. A method imports a
+/// call when the compiler reads a <c>DllImport</c> on it (an <c>extern</c> method or local
 /// function, in the project or in an assembly it references) or it carries
 /// <c>LibraryImport</c>, under the entry point the attribute gives, however that is written (a
 /// literal, a constant, <c>nameof</c>, parentheses, an alias of the attribute), or else under
@@ -40,6 +42,13 @@ namespace SlateWindows.Tests.Censuses;
 /// a call with any other constant action (reading the time-out) is not a site.
 /// </para>
 /// <para>
+/// An import must be an ordinary method or local function, which C# reaches only by its name.
+/// One that C# can call without writing its name (an accessor, an operator, a conversion, an
+/// extension method, a member of an extension block: a property, a token, a cast, a query or
+/// another pattern calls it) is itself a site outside the collection, in the project or in an
+/// assembly it references.
+/// </para>
+/// <para>
 /// A site belongs to the test class xUnit runs it in, named in full with its namespace: the
 /// innermost enclosing type that declares a test method (one whose attribute is an
 /// <c>IFactAttribute</c>, in any part of the type or in its base types), or else the outermost
@@ -47,21 +56,25 @@ namespace SlateWindows.Tests.Censuses;
 /// class is in the collection when its symbol carries <c>Xunit.CollectionAttribute</c> with the
 /// collection's name as its constant argument. Any other form (<c>Collection(typeof(...))</c>,
 /// the generic attribute, a base class's attribute) reads as outside, so the census fails
-/// rather than passes. Every class of the collection must make a site: a fact that needs only
-/// the shell's real activation (the lead's ruling 2 on #2113) shares a class with one, as
+/// rather than passes. Every type from the site's own out to that class must be sealed or
+/// static: a class that inherits one runs its code, its facts and constructors included, in its
+/// own collection, so a site in a type another class can inherit is outside the collection.
+/// Every class of the collection must make a site: a fact that needs only the shell's real
+/// activation (the lead's ruling 2 on #2113) shares a class with one, as
 /// <c>EditorPopoverAnotherAppTests</c>' facts do.
 /// </para>
 /// <para>
 /// What it does not see: an entry point resolved at run time (<c>NativeLibrary.GetExport</c>,
-/// <c>GetProcAddress</c>) or a call through COM; a managed method of another assembly that
-/// injects input without being an import itself, the product's included, whose one foreground
-/// call (<c>ModalPromptNative.SetForegroundWindow</c>) uses the right and grants none; and a
-/// helper of a collection class that injects input, called from a class outside the collection
+/// <c>GetProcAddress</c>) or a call through COM; an ordinary import that C# or the runtime calls
+/// with no reference to it in code (a collection builder's method, named in a string; a module
+/// initializer; reflection); a managed method of another assembly that injects input without
+/// being an import itself, the product's included, whose one foreground call
+/// (<c>ModalPromptNative.SetForegroundWindow</c>) uses the right and grants none; and a helper
+/// of a collection class that injects input, called from a class outside the collection
 /// (#1955). It needs the inputs the build recorded: a source changed after the build fails it
 /// with the rebuild instruction. The collection and the orderer are read by reflection, so the
 /// census builds, and fails, on a tree that has neither.
-/// </para>
-/// </remarks>
+/// </para>/// </remarks>
 [Trait("census", "desktop-input")]
 public sealed class DesktopInputCensus
 {
@@ -112,9 +125,13 @@ public sealed class DesktopInputCensus
         }
         """;
 
-    /// <summary>The names of the desktop imports each referenced assembly declares, by its
-    /// path: read once, since every compilation here references the same files.</summary>
-    private static readonly ConcurrentDictionary<string, string[]> ReferencedImports = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>The desktop imports each referenced assembly declares, by its path: read once,
+    /// since every compilation here references the same files.</summary>
+    private static readonly ConcurrentDictionary<string, ReferencedImport[]> ReferencedImports = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>A desktop import of a referenced assembly: its name, its type, and what its site
+    /// says when C# can call it without writing its name.</summary>
+    private sealed record ReferencedImport(string Name, string Type, string? Unnamed);
 
     internal sealed record Site(string File, string Type, int Line, string Call, bool InCollection);
 
@@ -129,9 +146,11 @@ public sealed class DesktopInputCensus
             .Select(site => $"{site.File}:{site.Line} ({site.Type}, {site.Call})")];
         Assert.True(
             outside.Length == 0,
-            "These inject input or set the desktop's foreground from a class outside DesktopInputCollection. After "
-            + "them the test process may set the foreground, and every later fact's window takes it as it takes the "
-            + "keys (#2113). Put the class in [Collection(DesktopInputCollection.Name)], which runs last: "
+            "These inject input or set the desktop's foreground from a class outside DesktopInputCollection, or "
+            + "where the census cannot hold them to it. After them the test process may set the foreground, and every "
+            + "later fact's window takes it as it takes the keys (#2113). Put the class in "
+            + "[Collection(DesktopInputCollection.Name)], which runs last; seal a class that holds a site; and import "
+            + "a desktop call as an ordinary method, which C# can call only by its name: "
             + string.Join(", ", outside));
 
         string[] idle = Idle(compilation, sources, sites);
@@ -216,9 +235,9 @@ public sealed class DesktopInputCensus
         Assert.True(inside.InCollection, "the planted tap inside the collection was counted as outside it");
     }
 
-    /// <summary>The routes the diff red team (T2 to T4) and Codex's first round on #2113 named:
-    /// the census reads each planted route as exactly its sites, each of its call and on the side
-    /// of the collection the row says.</summary>
+    /// <summary>The routes the diff red team (T2 to T4) and Codex's rounds on #2113 named: the
+    /// census reads each planted route as exactly its sites, each of its call and on the side of
+    /// the collection the row says.</summary>
     [Theory]
     [InlineData("a LibraryImport outside the collection")]
     [InlineData("an entry point given by a constant")]
@@ -237,6 +256,13 @@ public sealed class DesktopInputCensus
     [InlineData("a method group of an import")]
     [InlineData("an extern local function")]
     [InlineData("a nested test class whose fact attribute is the project's own")]
+    [InlineData("an import that is a property accessor")]
+    [InlineData("imports that are an operator and a conversion")]
+    [InlineData("an imported extension method that a query calls")]
+    [InlineData("an import in an extension block")]
+    [InlineData("a fact of a base class that another class inherits")]
+    [InlineData("input in the constructor of a base class")]
+    [InlineData("a nested helper class that another class can inherit")]
     public void EachPlantedRouteIsReadOnItsSide(string route)
     {
         ((string File, string Text)[] sources, (string Call, string Type, bool InCollection)[] expected) = PlantedRoute(route);
@@ -250,6 +276,92 @@ public sealed class DesktopInputCensus
 
     private static string Described(string call, string type, bool inCollection) =>
         $"{call} in {type}, {(inCollection ? "in" : "outside")} the collection";
+
+    /// <summary>What a site says when its import is a method that C# can call without writing
+    /// its name.</summary>
+    private static string UnnamedImport(string kind) => $"(imported by {kind}, which C# can call without writing its name)";
+
+    /// <summary>What a site says when it lies in a type that another class can inherit.</summary>
+    private static string InheritableType(string type) => $"(in {type}, which another class can inherit)";
+
+    /// <summary>An import of a referenced assembly that C# calls without writing its name (here
+    /// an extension method that a query calls) is a site outside the collection.</summary>
+    [Fact]
+    public void AReferencedImportThatCSharpCallsWithoutItsNameIsASite()
+    {
+        CSharpCompilation library = CSharpCompilation.Create(
+            "PlantedLibrary",
+            [CSharpSyntaxTree.ParseText("""
+                namespace PlantedLibrary;
+                public static class Queries
+                {
+                    [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "SetForegroundWindow")]
+                    public static extern System.IntPtr Select(this System.IntPtr window, System.Func<System.IntPtr, System.IntPtr> selector);
+                }
+                """, PlantedOptions)],
+            PlantedReferences.Value,
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+        using var image = new MemoryStream();
+        EmitResult emitted = library.Emit(image);
+        Assert.True(
+            emitted.Success,
+            "premise: the planted library compiles: " + string.Join("; ", emitted.Diagnostics.Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error)));
+
+        string[] read = [.. PlantedSites(
+            [("Fronts.cs", """
+                using PlantedLibrary;
+                namespace Planted;
+                public sealed class Fronts
+                {
+                    [Xunit.Fact]
+                    public void Front()
+                    {
+                        System.IntPtr front = from window in System.IntPtr.Zero select window;
+                        _ = front;
+                    }
+                }
+                """)],
+            [MetadataReference.CreateFromImage(image.ToArray(), filePath: "PlantedLibrary.dll")])
+            .Select(site => Described(site.Call, site.Type, site.InCollection))];
+        string[] planted = [Described($"SetForegroundWindow {UnnamedImport("an extension method")}", "PlantedLibrary.Queries", false)];
+        Assert.True(
+            read.SequenceEqual(planted),
+            $"a referenced import that a query calls: the census read [{string.Join("; ", read)}]; the route is [{string.Join("; ", planted)}]");
+    }
+
+    /// <summary>The census reads every source the build compiled: a planted one linked from
+    /// outside the project's folder, or generated under <c>obj</c>, is read as one inside.</summary>
+    [Theory]
+    [InlineData("a compile input linked from outside the project", @"..\Shared\Linked.cs")]
+    [InlineData("a generated input under obj", @"obj\Release\net10.0-windows\Generated.g.cs")]
+    public void EachRecordedSourceIsRead(string route, string path)
+    {
+        const string root = @"C:\planted\SlateWindows.Tests";
+        const string move = """
+            using System.Runtime.InteropServices;
+            namespace Planted;
+            public sealed class NAME
+            {
+                [Xunit.Fact]
+                public void Move() => SetCursorPos(1, 1);
+
+                [DllImport("user32.dll")]
+                private static extern bool SetCursorPos(int x, int y);
+            }
+            """;
+        (CSharpCompilation compilation, _) = Planted(
+        [
+            (Path.Combine(root, "Inside.cs"), move.Replace("NAME", "Inside", StringComparison.Ordinal)),
+            (Path.GetFullPath(Path.Combine(root, path)), move.Replace("NAME", "Elsewhere", StringComparison.Ordinal)),
+        ]);
+        string[] read = [.. Sites(compilation, SourcesOf(compilation, root))
+            .Select(site => Described(site.Call, site.Type, site.InCollection)).Order(StringComparer.Ordinal)];
+        string[] planted = [.. new[] { "Planted.Elsewhere", "Planted.Inside" }
+            .Select(type => Described("SetCursorPos", type, false)).Order(StringComparer.Ordinal)];
+        Assert.True(
+            read.SequenceEqual(planted),
+            $"{route}: the census read [{string.Join("; ", read)}]; the route is [{string.Join("; ", planted)}]");
+    }
 
     /// <summary>The idle rule is a witness (the diff red team's T5): a planted collection class
     /// that makes no call into the desktop is named idle, and a planted one that makes one is
@@ -565,6 +677,140 @@ public sealed class DesktopInputCensus
                     }
                 }
                 """)], [("SetCursorPos", "Planted.Own", true), ("SetCursorPos", "Planted.Own.Inner", false)]),
+            "an import that is a property accessor" => ([("Native.cs", header + """
+                public static class Native
+                {
+                    public static extern System.IntPtr Front
+                    {
+                        [DllImport("user32.dll", EntryPoint = "SetForegroundWindow")]
+                        set;
+                    }
+                }
+
+                public sealed class Fronts
+                {
+                    [Xunit.Fact]
+                    public void Bring() => Native.Front = System.IntPtr.Zero;
+                }
+                """)], [($"SetForegroundWindow {UnnamedImport("a property or indexer accessor")}", "Planted.Native", false)]),
+            "imports that are an operator and a conversion" => ([("Window.cs", header + """
+                public readonly struct Window
+                {
+                    [DllImport("user32.dll", EntryPoint = "SetForegroundWindow")]
+                    public static extern bool operator !(Window window);
+
+                    [DllImport("user32.dll", EntryPoint = "BringWindowToTop")]
+                    public static extern explicit operator bool(Window window);
+                }
+
+                public sealed class Fronts
+                {
+                    [Xunit.Fact]
+                    public void Bring()
+                    {
+                        _ = !default(Window);
+                        _ = (bool)default(Window);
+                    }
+                }
+                """)],
+            [
+                ($"SetForegroundWindow {UnnamedImport("an operator")}", "Planted.Window", false),
+                ($"BringWindowToTop {UnnamedImport("a conversion")}", "Planted.Window", false),
+            ]),
+            "an imported extension method that a query calls" => ([("Queries.cs", header + """
+                public static class Queries
+                {
+                    [DllImport("user32.dll", EntryPoint = "SetForegroundWindow")]
+                    public static extern System.IntPtr Select(this System.IntPtr window, System.Func<System.IntPtr, System.IntPtr> selector);
+                }
+
+                public sealed class Fronts
+                {
+                    [Xunit.Fact]
+                    public void Bring()
+                    {
+                        System.IntPtr front = from window in System.IntPtr.Zero select window;
+                        _ = front;
+                    }
+                }
+                """)], [($"SetForegroundWindow {UnnamedImport("an extension method")}", "Planted.Queries", false)]),
+            "an import in an extension block" => ([("Fronts.cs", header + """
+                public static class Fronts
+                {
+                    extension(System.IntPtr window)
+                    {
+                        [DllImport("user32.dll", EntryPoint = "SetForegroundWindow")]
+                        public static extern bool Bring(System.IntPtr target);
+                    }
+                }
+
+                public sealed class Brings
+                {
+                    [Xunit.Fact]
+                    public void Bring() => System.IntPtr.Bring(System.IntPtr.Zero);
+                }
+                """)],
+            [
+                ($"SetForegroundWindow {UnnamedImport("a member of an extension block")}", "Planted.Fronts", false),
+                ("SetForegroundWindow", "Planted.Brings", false),
+            ]),
+            "a fact of a base class that another class inherits" => ([("Base.cs", header + """
+                [Xunit.Collection(DesktopInputCollection.Name)]
+                public abstract class Base
+                {
+                    [Xunit.Fact]
+                    public void Move() => SetCursorPos(1, 1);
+
+                    [DllImport("user32.dll")]
+                    private static extern bool SetCursorPos(int x, int y);
+                }
+
+                [Xunit.Collection("Another collection")]
+                public sealed class Derived : Base
+                {
+                }
+                """)], [($"SetCursorPos {InheritableType("Planted.Base")}", "Planted.Base", false)]),
+            "input in the constructor of a base class" => ([("Moving.cs", header + """
+                [Xunit.Collection(DesktopInputCollection.Name)]
+                public abstract class Moving
+                {
+                    protected Moving() => SetCursorPos(1, 1);
+
+                    [DllImport("user32.dll")]
+                    private static extern bool SetCursorPos(int x, int y);
+                }
+
+                [Xunit.Collection("Another collection")]
+                public sealed class Strays : Moving
+                {
+                    [Xunit.Fact]
+                    public void Nothing()
+                    {
+                    }
+                }
+                """)], [($"SetCursorPos {InheritableType("Planted.Moving")}", "Planted.Moving", false)]),
+            "a nested helper class that another class can inherit" => ([("Desk.cs", header + """
+                [Xunit.Collection(DesktopInputCollection.Name)]
+                public sealed class Desk
+                {
+                    [Xunit.Fact]
+                    public void Run() => new Mover().Move();
+
+                    public class Mover
+                    {
+                        public void Move() => SetCursorPos(1, 1);
+
+                        [DllImport("user32.dll")]
+                        private static extern bool SetCursorPos(int x, int y);
+                    }
+                }
+
+                public sealed class Strays : Desk.Mover
+                {
+                    [Xunit.Fact]
+                    public void Run() => Move();
+                }
+                """)], [($"SetCursorPos {InheritableType("Planted.Desk.Mover")}", "Planted.Desk", false)]),
             _ => throw new ArgumentOutOfRangeException(nameof(route), route, "no such planted route"),
         };
     }
@@ -577,11 +823,11 @@ public sealed class DesktopInputCensus
             .Select(type => $"{type.File} ({type.Name})")];
 
     /// <summary>Every reference in <paramref name="sources"/> to a method that imports a desktop
-    /// call, with the test class it runs in.</summary>
+    /// call, with the test class it runs in; and each import that C# can call without writing its
+    /// name, as a site outside the collection.</summary>
     internal static List<Site> Sites(CSharpCompilation compilation, IReadOnlyCollection<(string File, SyntaxTree Tree)> sources)
     {
-        HashSet<string> names = ImportNames(compilation);
-        var sites = new List<Site>();
+        (HashSet<string> names, List<Site> sites) = Imports(compilation, sources.ToDictionary(source => source.Tree, source => source.File));
         foreach ((string file, SyntaxTree tree) in sources)
         {
             SemanticModel? model = null;
@@ -610,12 +856,13 @@ public sealed class DesktopInputCensus
                 }
 
                 INamedTypeSymbol? type = TestTypeOf(name, model);
+                INamedTypeSymbol? open = type is null ? null : InheritableOf(name, model, type);
                 sites.Add(new Site(
                     file,
                     type?.ToDisplayString() ?? "<none>",
                     name.GetLocation().GetLineSpan().StartLinePosition.Line + 1,
-                    call,
-                    type is not null && InTheCollection(type)));
+                    open is null ? call : $"{call} {InheritableType(open.ToDisplayString())}",
+                    open is null && type is not null && InTheCollection(type)));
             }
         }
 
@@ -638,27 +885,46 @@ public sealed class DesktopInputCensus
             : DesktopCalls.Append(LockTimeOutCall).FirstOrDefault(call => entry == call || entry == call + "W" || entry == call + "A");
     }
 
-    /// <summary>The names of every method <paramref name="compilation"/> can refer to that
-    /// imports a desktop call: its own <c>extern</c> and <c>partial</c> methods and <c>extern</c>
-    /// local functions (an import is one or the other), and the imports of the assemblies it
-    /// references.</summary>
-    private static HashSet<string> ImportNames(CSharpCompilation compilation)
+    /// <summary>
+    /// The imports of desktop calls that <paramref name="compilation"/> can refer to: the names of
+    /// its own (any method the compiler reads an import on, an <c>extern</c> local function) and
+    /// of those of the assemblies it references; and, as sites outside the collection, each of
+    /// them that C# can call without writing its name (<see cref="UnnamedKind"/>), so that the
+    /// only way left to reach an import is by its name, which <see cref="Sites"/> reads.
+    /// </summary>
+    private static (HashSet<string> Names, List<Site> Unnamed) Imports(CSharpCompilation compilation, IReadOnlyDictionary<SyntaxTree, string> files)
     {
         var names = new HashSet<string>(StringComparer.Ordinal);
+        var unnamed = new List<Site>();
+        foreach (IMethodSymbol method in MethodsIn(compilation.Assembly.GlobalNamespace).Where(method => method.IsExtern || method.IsPartialDefinition))
+        {
+            if (DesktopCallOf(method) is not { } call)
+            {
+                continue;
+            }
+
+            names.Add(method.Name);
+            if (UnnamedKind(method) is { } kind)
+            {
+                Location location = method.Locations.First();
+                unnamed.Add(new Site(
+                    location.SourceTree is { } tree && files.TryGetValue(tree, out string? file) ? file : location.GetLineSpan().Path,
+                    OwnerOf(method).ToDisplayString(),
+                    location.GetLineSpan().StartLinePosition.Line + 1,
+                    $"{call} {UnnamedImport(kind)}",
+                    false));
+            }
+        }
+
+        // An extern local function is no member of a type, and C# reaches it only by its name.
         foreach (SyntaxTree tree in compilation.SyntaxTrees)
         {
             SemanticModel? model = null;
-            foreach (SyntaxNode declaration in tree.GetRoot().DescendantNodes()
-                .Where(node => node is MethodDeclarationSyntax or LocalFunctionStatementSyntax))
+            foreach (LocalFunctionStatementSyntax local in tree.GetRoot().DescendantNodes().OfType<LocalFunctionStatementSyntax>()
+                .Where(local => local.Modifiers.Any(SyntaxKind.ExternKeyword)))
             {
-                SyntaxTokenList modifiers = declaration is MethodDeclarationSyntax method ? method.Modifiers : ((LocalFunctionStatementSyntax)declaration).Modifiers;
-                if (!modifiers.Any(SyntaxKind.ExternKeyword) && !modifiers.Any(SyntaxKind.PartialKeyword))
-                {
-                    continue;
-                }
-
                 model ??= compilation.GetSemanticModel(tree);
-                if (model.GetDeclaredSymbol(declaration) is IMethodSymbol symbol && DesktopCallOf(symbol) is not null)
+                if (model.GetDeclaredSymbol(local) is IMethodSymbol symbol && DesktopCallOf(symbol) is not null)
                 {
                     names.Add(symbol.Name);
                 }
@@ -669,33 +935,74 @@ public sealed class DesktopInputCensus
         {
             if (compilation.GetAssemblyOrModuleSymbol(reference) is IAssemblySymbol assembly)
             {
-                names.UnionWith(ReferencedImports.GetOrAdd(
+                ReferencedImport[] imports = ReferencedImports.GetOrAdd(
                     reference.Display ?? assembly.Identity.GetDisplayName(),
-                    _ => [.. ImportsIn(assembly.GlobalNamespace).Distinct(StringComparer.Ordinal)]));
+                    _ => [.. MethodsIn(assembly.GlobalNamespace)
+                        .Select(method => (Method: method, Call: DesktopCallOf(method)))
+                        .Where(import => import.Call is not null)
+                        .Select(import => new ReferencedImport(
+                            import.Method.Name,
+                            OwnerOf(import.Method).ToDisplayString(),
+                            UnnamedKind(import.Method) is { } kind ? $"{import.Call} {UnnamedImport(kind)}" : null))]);
+                names.UnionWith(imports.Select(import => import.Name));
+                unnamed.AddRange(imports
+                    .Where(import => import.Unnamed is not null)
+                    .Select(import => new Site(assembly.Identity.Name, import.Type, 0, import.Unnamed!, false)));
             }
         }
 
-        return names;
+        return (names, unnamed);
     }
 
-    private static IEnumerable<string> ImportsIn(INamespaceOrTypeSymbol container)
+    /// <summary>
+    /// What kind of method <paramref name="import"/> is when C# can call it without writing its
+    /// name (an accessor by a property, an operator by its token, a conversion by a cast, an
+    /// extension method by a query, <c>foreach</c>, deconstruction, <c>await</c> or an
+    /// initializer's pattern), or null for an ordinary method or local function, which C#
+    /// reaches only by its name.
+    /// </summary>
+    private static string? UnnamedKind(IMethodSymbol import) => import switch
+    {
+        { IsExtensionMethod: true } => "an extension method",
+        { ContainingType.TypeKind: TypeKind.Extension } => "a member of an extension block",
+        { MethodKind: MethodKind.Ordinary or MethodKind.LocalFunction } => null,
+        { MethodKind: MethodKind.PropertyGet or MethodKind.PropertySet } => "a property or indexer accessor",
+        { MethodKind: MethodKind.EventAdd or MethodKind.EventRemove or MethodKind.EventRaise } => "an event accessor",
+        { MethodKind: MethodKind.UserDefinedOperator or MethodKind.BuiltinOperator } => "an operator",
+        { MethodKind: MethodKind.Conversion } => "a conversion",
+        _ => $"a method of kind {import.MethodKind}",
+    };
+
+    /// <summary>The type that declares <paramref name="method"/>: for a member of an extension
+    /// block, the static class around the block.</summary>
+    private static INamedTypeSymbol OwnerOf(IMethodSymbol method)
+    {
+        INamedTypeSymbol owner = method.ContainingType;
+        while (owner.TypeKind == TypeKind.Extension && owner.ContainingType is { } outer)
+        {
+            owner = outer;
+        }
+
+        return owner;
+    }
+
+    private static IEnumerable<IMethodSymbol> MethodsIn(INamespaceOrTypeSymbol container)
     {
         foreach (ISymbol member in container.GetMembers())
         {
             if (member is INamespaceOrTypeSymbol nested)
             {
-                foreach (string name in ImportsIn(nested))
+                foreach (IMethodSymbol method in MethodsIn(nested))
                 {
-                    yield return name;
+                    yield return method;
                 }
             }
-            else if (member is IMethodSymbol method && DesktopCallOf(method) is not null)
+            else if (member is IMethodSymbol method)
             {
-                yield return method.Name;
+                yield return method;
             }
         }
     }
-
     /// <summary>Whether <paramref name="node"/> is inside <c>nameof</c>, which names a method
     /// without calling it.</summary>
     private static bool InNameOf(SyntaxNode node, SemanticModel model) =>
@@ -760,6 +1067,36 @@ public sealed class DesktopInputCensus
         return chain.FirstOrDefault(DeclaresTests) ?? chain[^1];
     }
 
+    /// <summary>
+    /// The first type, from the one that encloses <paramref name="node"/> out to its test class
+    /// <paramref name="credited"/>, that another class can inherit (neither sealed nor static), or
+    /// null. A class that inherits it runs that code, a fact included, in its own collection,
+    /// which the census cannot follow; so a site there counts as outside the collection.
+    /// </summary>
+    private static INamedTypeSymbol? InheritableOf(SyntaxNode node, SemanticModel model, INamedTypeSymbol credited)
+    {
+        if (node.Ancestors().OfType<TypeDeclarationSyntax>().FirstOrDefault() is not { } declaration
+            || model.GetDeclaredSymbol(declaration) is not { } innermost)
+        {
+            return null;
+        }
+
+        for (INamedTypeSymbol? type = innermost; type is not null; type = type.ContainingType)
+        {
+            if (!(type.IsSealed || type.IsStatic || type.IsValueType))
+            {
+                return type;
+            }
+
+            if (SymbolEqualityComparer.Default.Equals(type, credited))
+            {
+                break;
+            }
+        }
+
+        return null;
+    }
+
     /// <summary>Whether <paramref name="type"/>, in any of its parts or its base types, declares
     /// a method whose attribute xUnit reads as a test (an <c>IFactAttribute</c>: a fact, a
     /// theory, or an attribute of the project's own).</summary>
@@ -807,30 +1144,40 @@ public sealed class DesktopInputCensus
         }
     }
 
-    /// <summary>The unit project's compilation as its build recorded it, and its own sources
-    /// (not <c>bin</c> or <c>obj</c>), by their paths in the project.</summary>
+    /// <summary>The unit project's compilation as its build recorded it, and every source it
+    /// compiled (<see cref="SourcesOf"/>).</summary>
     private static (CSharpCompilation Compilation, (string File, SyntaxTree Tree)[] Sources) ProjectSources()
     {
         string root = Path.Combine(SourceText.RepoRoot(), "apps", "slate-windows", "tests", UnitProject);
         CSharpCompilation compilation = Assert.Single(TestEvidenceCompilation.Projects, project => project.Compilation.AssemblyName == UnitProject).Compilation;
-        (string File, SyntaxTree Tree)[] sources = [.. compilation.SyntaxTrees
-            .Select(tree => (File: Path.GetRelativePath(root, tree.FilePath).Replace('\\', '/'), Tree: tree))
-            .Where(source => !Path.IsPathRooted(source.File)
-                && !source.File.StartsWith("../", StringComparison.Ordinal)
-                && !source.File.Split('/').Any(segment => segment is "bin" or "obj"))
-            .OrderBy(source => source.File, StringComparer.Ordinal)];
-        Assert.True(sources.Length > 0, $"premise: the recorded compilation of {UnitProject} has sources under {root}");
+        (string File, SyntaxTree Tree)[] sources = SourcesOf(compilation, root);
+        Assert.True(sources.Any(source => !source.File.Contains(':', StringComparison.Ordinal)), $"premise: the recorded compilation of {UnitProject} has sources under {root}");
         return (compilation, sources);
     }
 
-    /// <summary>A planted compilation of <paramref name="sources"/>, which must compile.</summary>
-    private static (CSharpCompilation Compilation, (string File, SyntaxTree Tree)[] Sources) Planted(IReadOnlyCollection<(string File, string Text)> sources)
+    /// <summary>Every source <paramref name="compilation"/> compiled, those generated under
+    /// <c>obj</c> and those linked from outside the project's folder included: each by its path
+    /// in the project at <paramref name="root"/>, or in full when it lies outside it.</summary>
+    internal static (string File, SyntaxTree Tree)[] SourcesOf(CSharpCompilation compilation, string root) =>
+        [.. compilation.SyntaxTrees
+            .Select(tree => (File: SourceName(root, tree.FilePath), Tree: tree))
+            .OrderBy(source => source.File, StringComparer.Ordinal)];
+
+    private static string SourceName(string root, string path)
+    {
+        string relative = Path.GetRelativePath(root, path).Replace('\\', '/');
+        return Path.IsPathRooted(relative) || relative.StartsWith("../", StringComparison.Ordinal) ? path.Replace('\\', '/') : relative;
+    }
+
+    /// <summary>A planted compilation of <paramref name="sources"/>, which must compile, with
+    /// the unit project's recorded references and any <paramref name="more"/>.</summary>
+    private static (CSharpCompilation Compilation, (string File, SyntaxTree Tree)[] Sources) Planted(IReadOnlyCollection<(string File, string Text)> sources, IReadOnlyCollection<MetadataReference>? more = null)
     {
         (string File, SyntaxTree Tree)[] trees = [.. sources.Select(source => (source.File, CSharpSyntaxTree.ParseText(source.Text, PlantedOptions, source.File)))];
         CSharpCompilation compilation = CSharpCompilation.Create(
             "DesktopInputPlanted",
             [.. trees.Select(source => source.Tree), CSharpSyntaxTree.ParseText(PlantedCollectionName, PlantedOptions, "DesktopInputCollection.cs")],
-            PlantedReferences.Value,
+            [.. PlantedReferences.Value, .. more ?? []],
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, allowUnsafe: true));
 
         // A LibraryImport's extern is its source generator's, which a planted compilation does
@@ -843,9 +1190,9 @@ public sealed class DesktopInputCensus
         return (compilation, trees);
     }
 
-    private static List<Site> PlantedSites(IReadOnlyCollection<(string File, string Text)> sources)
+    private static List<Site> PlantedSites(IReadOnlyCollection<(string File, string Text)> sources, IReadOnlyCollection<MetadataReference>? more = null)
     {
-        (CSharpCompilation compilation, (string File, SyntaxTree Tree)[] trees) = Planted(sources);
+        (CSharpCompilation compilation, (string File, SyntaxTree Tree)[] trees) = Planted(sources, more);
         return Sites(compilation, trees);
     }
 
