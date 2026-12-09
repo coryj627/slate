@@ -1617,12 +1617,21 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
             SidebarSortMode.CreatedOldest => ordered.ThenBy(node => node.Summary?.CreatedMs ?? long.MaxValue),
             _ => ordered.ThenBy(node => node.DisplayName, StringComparer.OrdinalIgnoreCase),
         };
-        // Plan 47 CB-41 (#1668, Call 13): rows of equal time or of one name
-        // list in path order. A pin reorders a level in memory from the
-        // order it shows, and a listing from core's order; with ties left
-        // to either order, the next listing moved the rows the pin had put
-        // otherwise.
-        return sorted.ThenBy(node => node.Path, StringComparer.Ordinal);
+        // Plan 47 CB-41 (#1668, Call 13 as the lead amended it on
+        // 2026-12-09): rows of equal time or of one display name list by
+        // their names case-folded, then by path. A pin reorders a level in
+        // memory from the order it shows, and a listing from core's order;
+        // with ties left to either order, the next listing moved the rows
+        // the pin had put otherwise. Core lists a level by the folded name,
+        // then the path, so for ASCII names every level keeps core's order,
+        // its folders included (they tie under every date sort). The fold is
+        // .NET's invariant lowercase, which differs from core's fold_case
+        // (NFC, the final sigma, two-character lowercases such as U+0130's)
+        // for some non-ASCII names; there a tie lists otherwise than core
+        // lists it.
+        return sorted
+            .ThenBy(node => node.Name.ToLowerInvariant(), StringComparer.Ordinal)
+            .ThenBy(node => node.Path, StringComparer.Ordinal);
     }
 
     private DirectoryOrdering CaptureDirectoryOrdering() => new(
@@ -2406,11 +2415,16 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
 
     private void UnpinAllInFolder()
     {
+        // Plan 47 CB-41 (F10): Unpin all reads the pins, and the refresh
+        // raises nothing where it keeps the selection, so the step raises the
+        // commands itself, once, for the state it ends in (ReorderForPin).
+        using IDisposable held = Commands.CommandKeysFirst.Hold();
         string folder = SelectedNode?.IsDirectory == true
             ? SelectedNode.Path
             : ParentPath(SelectedNode?.Path);
         _pinned.RemoveWhere(path => string.Equals(ParentPath(path), folder, StringComparison.Ordinal));
         _pinGeneration++;
+        RaiseCommandStates();
         bool saved = PersistPins();
         Refresh();
         if (saved)

@@ -463,6 +463,13 @@ internal sealed partial class FilesSidebarViewModel
         Debug.Assert(
             listedWith.SortMode == SortMode && listedWith.GroupByDate == GroupByDate,
             "a sort or grouping change's refresh ended the load");
+        // The levels are cleared and refilled below, which the focus-integrity
+        // census does not see through IList (the diff red team's Nit 5): a
+        // caller that passed rows the tree holds would rebuild what a reader
+        // holds.
+        Debug.Assert(
+            !Flatten(RootNodes).Any(rows.Contains),
+            "the rows are a load's, which the tree does not hold yet");
         if (listedWith.Pinned.SetEquals(_pinned))
         {
             return;
