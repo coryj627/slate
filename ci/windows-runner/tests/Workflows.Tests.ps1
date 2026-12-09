@@ -1183,7 +1183,8 @@ Describe 'windows-ci-pilot.yml home candidate' {
         $pilot | Should -Match 'github\.com'
     }
     It 'times a home build out before the host reclaims the app-lane VM, and gives every other candidate 180 minutes' {
-        $block = Get-JobBlock $pilot 'build-app'
+        # Comment lines go first: YAML ignores their indentation, and an outdented one would end the job's block early.
+        $block = Get-JobBlock ($pilot -replace '(?m)^[ \t]*#[^\n]*\n', '') 'build-app'
         # The build job's own limit line, whole: a comment, a step's line or another job's line does not count.
         $limit = [regex]::Match($block, '(?m)^    timeout-minutes: \$\{\{ (?<predicate>.+) && (?<home>\d+) \|\| (?<other>\d+) \}\}[ \t]*\r?$')
         $limit.Success | Should -BeTrue -Because 'the build job''s limit depends on the candidate'
