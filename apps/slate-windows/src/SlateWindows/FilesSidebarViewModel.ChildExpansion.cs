@@ -329,6 +329,9 @@ internal sealed partial class FilesSidebarViewModel
                             rootNodes,
                             token))
                         {
+                            // Plan 47 CB-41 (Codex round 4): a pin made while
+                            // the folder loaded.
+                            SortListedRows(outcome.Children, ordering);
                             node.ReplaceChildren(outcome.Children);
                             // Dispatcher publication boundary (codex
                             // round 7): recursive check projection.

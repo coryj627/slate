@@ -968,7 +968,11 @@ internal sealed partial class FilesSidebarViewModel
 
                 // Expand Loaded is deliberately snapshot-based: children that
                 // materialize here are not recursively expanded in this run.
-                node.ReplaceChildren(level.Nodes);
+                // Plan 47 CB-41 (Codex round 4): a pin made while the run read
+                // the folder.
+                List<FileTreeNodeViewModel> listed = [.. level.Nodes];
+                SortListedRows(listed, ordering);
+                node.ReplaceChildren(listed);
                 reading = null;
                 // Dispatcher publication boundary (codex round 7):
                 // recursive check projection.

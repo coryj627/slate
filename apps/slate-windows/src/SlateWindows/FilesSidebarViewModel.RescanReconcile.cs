@@ -394,7 +394,8 @@ internal sealed partial class FilesSidebarViewModel
     /// loading or failure row) follow in their order, so the overflow row
     /// stays last. A collapsed folder's loaded rows are reordered too, so
     /// opening it shows the pin. A note the tree has not listed has no row;
-    /// its folder's next listing sorts it.
+    /// its folder's next listing sorts it, and a listing in flight is put in
+    /// the pins' order as it lands (<see cref="SortListedRows"/>).
     /// </para>
     /// <para>
     /// It runs inside <see cref="Commands.CommandKeysFirst.Hold"/>, as a
@@ -445,6 +446,57 @@ internal sealed partial class FilesSidebarViewModel
         var moved = new HashSet<FileTreeNodeViewModel>(ReferenceEqualityComparer.Instance);
         OrderLevel(level, desired, ReaderRows(), RowAndFoldersOf(keysRow?.Row), moved, attachNew: null);
         ReconcileSelectionAfterPublication(place, treeRow, keysRow, listRowFile: null, moved);
+    }
+
+    /// <summary>Plan 47 CB-41 (#1668, Codex round 4): a folder's rows that a
+    /// load listed with <paramref name="listedWith"/>, put in the order the pins
+    /// now give, at every level under them, before they are published. A
+    /// folder's load and an Expand Loaded Folders run list with the ordering at
+    /// their start; a pin made while they ran (from the dual pane or the
+    /// filter's results, whose step found no row of the folder) landed in the
+    /// order before it, and the next pin or unpin in the folder moved rows it
+    /// does not pass. A sort or grouping change asks a refresh, which ends
+    /// those loads unpublished, so only the pins can differ here. The rows
+    /// have no containers yet, so the moves cost nothing.</summary>
+    private void SortListedRows(IList<FileTreeNodeViewModel> rows, DirectoryOrdering listedWith)
+    {
+        Debug.Assert(
+            listedWith.SortMode == SortMode && listedWith.GroupByDate == GroupByDate,
+            "a sort or grouping change's refresh ended the load");
+        if (listedWith.Pinned.SetEquals(_pinned))
+        {
+            return;
+        }
+
+        DirectoryOrdering now = CaptureDirectoryOrdering();
+        SortLevelAndBelow(rows);
+
+        void SortLevelAndBelow(IList<FileTreeNodeViewModel> level)
+        {
+            // A level that holds a date group keeps its own order (its
+            // folders, then its groups); its notes are in the groups.
+            if (!level.Any(row => row.IsGroupHeader))
+            {
+                FileTreeNodeViewModel[] desired =
+                [
+                    .. SortNodes(level.Where(row => !row.IsPlaceholder), now),
+                    .. level.Where(row => row.IsPlaceholder),
+                ];
+                if (!desired.SequenceEqual(level))
+                {
+                    level.Clear();
+                    foreach (FileTreeNodeViewModel sorted in desired)
+                    {
+                        level.Add(sorted);
+                    }
+                }
+            }
+
+            foreach (FileTreeNodeViewModel parent in level.Where(row => row.IsDirectory || row.IsGroupHeader).ToArray())
+            {
+                SortLevelAndBelow(parent.Children);
+            }
+        }
     }
 
     /// <summary>Plan 47 CB-41 (#1668, Codex rounds 2 and 3): whether the tree
