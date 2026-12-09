@@ -932,6 +932,81 @@ public sealed class W2EditorInteractionTests
         }
     });
 
+    /// <summary>Plan 47 CB-38c (Codex round 5 on the second red team's fold):
+    /// a picture's preview still loading, the keys in the popover; another
+    /// program rewrites the picture's alias at the same length, indexed and
+    /// adopted in place. The preview is asked for again with the embed it
+    /// shows, and the follow proves the rewritten embed at the same span and
+    /// line; core gives an image its display text as its alt, so that is
+    /// another request, asked for the embed as it is now: the card and its one
+    /// sentence name the new alt. (A Markdown image's alt has no such
+    /// schedule: Ctrl+E previews only an embed span, and a Markdown image is
+    /// an image span, followed as a link.)</summary>
+    [Fact]
+    public void AFollowThatProvesARewrittenAltAsksForTheEmbedAsItIsNow() => RunOnSta(() =>
+    {
+        const string embed = "![[photo.png|Profit 2025]]";
+        using InteractionFixture fixture = InteractionFixture.Create($"# Source\n\n{embed}\n\nTail.\n");
+        File.WriteAllBytes(Path.Combine(fixture.Root, "photo.png"), new byte[16]);
+        using VaultSession session = ScannedSession(fixture);
+        var announcements = new List<A11yEvent>();
+        using var parked = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var tab = new WorkspaceTabViewModel(
+            session,
+            new WorkspaceTabState(
+                Guid.NewGuid(),
+                new WorkspaceItemState(WorkspaceItemKind.Markdown, "source.md")),
+            announce: announcements.Add,
+            startInteractionBackgroundWork: false,
+            interactionBackgroundFaultForTests: worker =>
+            {
+                if (worker is EditorInteractionWorkerKind.EmbedPreview)
+                {
+                    parked.Set();
+                    _ = release.Wait(TimeSpan.FromSeconds(20));
+                }
+
+                return null;
+            });
+        try
+        {
+            EditorInteractionCoordinator interactions = tab.EditorInteractions!;
+            interactions.RefreshMathRangesForTests();
+            interactions.RefreshArtifactCacheForTests();
+            Assert.True(interactions.PreviewEmbedAt(Inside(tab.Text, embed)), "premise: Ctrl+E did not take the picture");
+            WaitForUi(() => parked.IsSet);
+            interactions.PopoverKeysEntered();
+            Assert.StartsWith("Loading", interactions.PopoverTitle, StringComparison.Ordinal);
+
+            File.WriteAllText(
+                fixture.SourcePath,
+                File.ReadAllText(fixture.SourcePath).Replace("Profit 2025", "Profit 2026", StringComparison.Ordinal));
+            using (var cancel = new CancelToken())
+            {
+                _ = session.Rescan(cancel);
+            }
+
+            Assert.True(tab.RebaselineToRead(session.ReadTextIdentified("source.md")), "premise: the tab did not adopt the bytes");
+            WaitForUi(() => interactions.FollowsSettledForTests > 0);
+            DrainUi();
+            release.Set();
+            SettleWorkers(interactions);
+
+            Assert.True(interactions.IsPopoverOpen, "the popover closed");
+            Assert.False(interactions.PopoverTitle.StartsWith("Loading", StringComparison.Ordinal), $"the preview never resolved: '{interactions.PopoverTitle}'");
+            A11yEvent.EmbedPreviewShown shown = Assert.Single(announcements.OfType<A11yEvent.EmbedPreviewShown>());
+            Assert.Equal(new ResolvedEmbed.Image("photo.png", "Profit 2026"), shown.Resolved);
+            Assert.Equal("Embed preview for photo.png. Embedded image: Profit 2026.", interactions.PopoverAutomationName);
+            Assert.Equal("Embedded image: Profit 2026", interactions.PopoverEmbedRoot!.Title);
+        }
+        finally
+        {
+            release.Set();
+            tab.Dispose();
+        }
+    });
+
     /// <summary>R-8: every outcome the resolver can give a top-level preview
     /// other than a card — each structured unresolved result, and a
     /// resolver that throws (a vault error, raw or structured, and any

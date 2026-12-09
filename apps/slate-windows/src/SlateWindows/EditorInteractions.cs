@@ -1746,12 +1746,18 @@ internal sealed class EditorInteractionCoordinator : BindableBase, IDisposable
             // Red team 2's L6: the follow proved the very embed the preview
             // was asked for again with, at the same span and line, and that
             // request, asked for the note as it is now, is in flight: it stands,
-            // and its outcome keeps the place the follow proved.
+            // and its outcome keeps the place the follow proved. The very embed
+            // is every input the resolve and its publication read from the
+            // link: the target as written, the anchored target, and the display
+            // text, which core gives an image as its alt (Codex round 5: an
+            // alias or alt rewritten at the same length is another request).
             if (shown.SpanStartByte == embed.Start
                 && shown.SpanEndByte == embed.End
                 && shown.SourceLine == embed.SourceLine
                 && shown.Link is { } asked
+                && string.Equals(asked.TargetRaw, embed.Link.TargetRaw, StringComparison.Ordinal)
                 && string.Equals(ComposeAnchoredTarget(asked), ComposeAnchoredTarget(embed.Link), StringComparison.Ordinal)
+                && string.Equals(asked.DisplayText, embed.Link.DisplayText, StringComparison.Ordinal)
                 && string.Equals(
                     _embedRequestKey,
                     ShownEmbedKey(place, _tab.Path, _tab.SavedContentHash!, editorSession.Revision, sessionGeneration, shown.SpanStartByte, shown.SpanEndByte),
