@@ -224,7 +224,7 @@
     ],
     "source": "LIST WITHOUT ID file.path\nFROM outgoing([[Hub]])\n",
     "expected_base": "filters: \"link(\\\"Hub\\\").linksTo(file.file)\"\nformulas:\n  dql_list_value: \"file.path\"\nviews:\n  - type: list\n    name: Query\n    order:\n      - formula.dql_list_value\n",
-    "expected_semantics": "source=Linked { from_path: \"Hub\", depth: 1 };rows=Files;view=List { fallback_from: None };filters=-;formulas=[dql_list_value=prop(File(Path))];custom=[];group=None;sort=[];columns=[formula.dql_list_value:-];summaries=[];limit=None",
+    "expected_semantics": "source=Linked { from_path: \"Hub\", depth: 1, chosen_from_list: false };rows=Files;view=List { fallback_from: None };filters=-;formulas=[dql_list_value=prop(File(Path))];custom=[];group=None;sort=[];columns=[formula.dql_list_value:-];summaries=[];limit=None",
     "expected_rows": [
       "Target.md#-"
     ],

@@ -649,13 +649,16 @@ unsafe extern "C" fn count_finished_statement(
 }
 
 /// Runs `run` and says what SQLite did with every statement that finished on
-/// `session`'s connection meanwhile: its runs, the statement objects built
-/// for it, its re-prepares and its VM steps, for each SQL text.
+/// `session`'s connection, and on its read connection (plan 47 CB-45c),
+/// meanwhile: its runs, the statement objects built for it, its re-prepares
+/// and its VM steps, for each SQL text, summed over both connections.
 ///
 /// Unlike a walk of the connection ([`cached_statements`]), this sees a
 /// statement no cache ever held and loses nothing when the cache drops one.
 /// It reads SQLite's own counters through a profile hook
-/// (`sqlite3_trace_v2`); nothing here reads the SQL.
+/// (`sqlite3_trace_v2`); nothing here reads the SQL. The read connection is
+/// opened here if the seat's rules allow; one reopened while `run` runs is
+/// not counted.
 pub(super) fn counting_statements<R>(
     session: &VaultSession,
     run: impl FnOnce() -> R,
@@ -663,44 +666,12 @@ pub(super) fn counting_statements<R>(
     let counter = Box::new(Mutex::new(StatementCounter::default()));
     {
         let conn = session.conn.lock().expect("session connection mutex");
-        // SAFETY: the handle is `conn`'s own. The walk reads counters only.
-        // The context pointer is the box above, which lives until the hook
-        // is removed below.
-        unsafe {
-            let db = conn.handle();
-            let mut seeded = counter.lock().expect("statement counter mutex");
-            let mut stmt = rusqlite::ffi::sqlite3_next_stmt(db, std::ptr::null_mut());
-            while !stmt.is_null() {
-                let sql = rusqlite::ffi::sqlite3_sql(stmt);
-                if !sql.is_null() {
-                    let status = |counter| rusqlite::ffi::sqlite3_stmt_status(stmt, counter, 0);
-                    seeded.last.insert(
-                        (
-                            stmt as usize,
-                            flat_sql(&std::ffi::CStr::from_ptr(sql).to_string_lossy()),
-                        ),
-                        (
-                            status(rusqlite::ffi::SQLITE_STMTSTATUS_RUN),
-                            status(rusqlite::ffi::SQLITE_STMTSTATUS_REPREPARE),
-                            status(rusqlite::ffi::SQLITE_STMTSTATUS_VM_STEP),
-                        ),
-                    );
-                }
-                stmt = rusqlite::ffi::sqlite3_next_stmt(db, stmt);
-            }
-            drop(seeded);
-            rusqlite::ffi::sqlite3_trace_v2(
-                db,
-                rusqlite::ffi::SQLITE_TRACE_PROFILE,
-                Some(count_finished_statement),
-                std::ptr::from_ref::<Mutex<StatementCounter>>(&counter)
-                    .cast_mut()
-                    .cast(),
-            );
-        }
+        hook_statement_counter(&conn, &counter);
     }
-    // Removes the hook when `run` returns or unwinds, before `counter` goes:
-    // a failed fact must not leave SQLite calling into freed memory.
+    session.with_read_connection_for_tests(|reader| hook_statement_counter(reader, &counter));
+    // Removes the hooks when `run` returns or unwinds, before `counter` goes:
+    // a failed fact must not leave SQLite calling into freed memory. A read
+    // connection retired meanwhile was closed, and with it its hook.
     struct Unhook<'a>(&'a VaultSession);
     impl Drop for Unhook<'_> {
         fn drop(&mut self) {
@@ -713,6 +684,14 @@ pub(super) fn counting_statements<R>(
             unsafe {
                 rusqlite::ffi::sqlite3_trace_v2(conn.handle(), 0, None, std::ptr::null_mut());
             }
+            drop(conn);
+            if let Some(reader) = self.0.hold_read_seat_for_tests().connection() {
+                // SAFETY: removes the hook registered above, if this is the
+                // connection it was registered on; otherwise there is none.
+                unsafe {
+                    rusqlite::ffi::sqlite3_trace_v2(reader.handle(), 0, None, std::ptr::null_mut());
+                }
+            }
         }
     }
     let unhook = Unhook(session);
@@ -722,6 +701,46 @@ pub(super) fn counting_statements<R>(
         .into_inner()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     (result, StatementCounts(counter.by_sql))
+}
+
+/// Seeds `counter` with each statement already prepared on `conn` and
+/// registers the profile hook that counts what finishes there.
+fn hook_statement_counter(conn: &rusqlite::Connection, counter: &Mutex<StatementCounter>) {
+    // SAFETY: the handle is `conn`'s own. The walk reads counters only. The
+    // context pointer is `counter`, which [`counting_statements`] keeps until
+    // it removes the hook.
+    unsafe {
+        let db = conn.handle();
+        let mut seeded = counter.lock().expect("statement counter mutex");
+        let mut stmt = rusqlite::ffi::sqlite3_next_stmt(db, std::ptr::null_mut());
+        while !stmt.is_null() {
+            let sql = rusqlite::ffi::sqlite3_sql(stmt);
+            if !sql.is_null() {
+                let status = |counter| rusqlite::ffi::sqlite3_stmt_status(stmt, counter, 0);
+                seeded.last.insert(
+                    (
+                        stmt as usize,
+                        flat_sql(&std::ffi::CStr::from_ptr(sql).to_string_lossy()),
+                    ),
+                    (
+                        status(rusqlite::ffi::SQLITE_STMTSTATUS_RUN),
+                        status(rusqlite::ffi::SQLITE_STMTSTATUS_REPREPARE),
+                        status(rusqlite::ffi::SQLITE_STMTSTATUS_VM_STEP),
+                    ),
+                );
+            }
+            stmt = rusqlite::ffi::sqlite3_next_stmt(db, stmt);
+        }
+        drop(seeded);
+        rusqlite::ffi::sqlite3_trace_v2(
+            db,
+            rusqlite::ffi::SQLITE_TRACE_PROFILE,
+            Some(count_finished_statement),
+            std::ptr::from_ref::<Mutex<StatementCounter>>(counter)
+                .cast_mut()
+                .cast(),
+        );
+    }
 }
 /// `notes` scanned notes, `n00.md` onward, for the facts that count
 /// statements: each has a title, a status, two tags, two headings, a task,

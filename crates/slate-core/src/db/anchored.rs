@@ -34,6 +34,9 @@
 //! result); `unix-posix` is the POSIX locking it picks for APFS and HFS+
 //! anyway, and shares this hook table.
 //!
+//! Plan 47 CB-45c (Call F (a)) also passes `fstat` through the table,
+//! unchanged, so [`opened_file`] can note which file an open reached.
+//!
 //! The hook is process-global (owner decision Q2): one `OnceLock` installs
 //! it, and per-session state is the token table.
 
@@ -62,6 +65,7 @@ type StatFn = unsafe extern "C" fn(*const c_char, *mut libc::stat) -> c_int;
 type AccessFn = unsafe extern "C" fn(*const c_char, c_int) -> c_int;
 type UnlinkFn = unsafe extern "C" fn(*const c_char) -> c_int;
 type ReadlinkFn = unsafe extern "C" fn(*const c_char, *mut c_char, libc::size_t) -> libc::ssize_t;
+type FstatFn = unsafe extern "C" fn(c_int, *mut libc::stat) -> c_int;
 
 /// The calls SQLite made before the hook, for every path that is not ours.
 struct Previous {
@@ -71,6 +75,23 @@ struct Previous {
     access: AccessFn,
     unlink: UnlinkFn,
     readlink: Option<ReadlinkFn>,
+    fstat: FstatFn,
+}
+
+/// Plan 47 CB-45c (Call F (a); Codex round 1): what SQLite's own `fstat`s
+/// reported while one open on this thread ran (see [`opened_file`]).
+#[derive(Clone, Copy)]
+enum OpenWatch {
+    Off,
+    Waiting,
+    Seen(super::FileIdentity),
+    /// More than one file: no single answer.
+    Mixed,
+}
+
+thread_local! {
+    static OPEN_WATCH: std::cell::Cell<OpenWatch> =
+        const { std::cell::Cell::new(OpenWatch::Off) };
 }
 
 static PREVIOUS: OnceLock<Previous> = OnceLock::new();
@@ -394,6 +415,63 @@ unsafe extern "C" fn anchored_readlink(
     }
 }
 
+/// `fstat`: SQLite's own call, unchanged, for every descriptor. While
+/// [`opened_file`] watches an open on this thread, it also notes the device
+/// and inode the call reported. SQLite reads them with `fstat` on the
+/// database's descriptor as it opens it, a descriptor it reuses included
+/// (`findInodeInfo`), so they are the file that connection reads.
+unsafe extern "C" fn anchored_fstat(fd: c_int, buf: *mut libc::stat) -> c_int {
+    let Some(previous) = PREVIOUS.get() else {
+        return fail(libc::ENOSYS);
+    };
+    // SAFETY: SQLite passes a descriptor and a writable buffer of its own
+    // `struct stat`, valid for the call.
+    let rc = unsafe { (previous.fstat)(fd, buf) };
+    if rc == 0 {
+        // SAFETY: a successful `fstat` filled `buf`.
+        let found = unsafe { ((*buf).st_dev, (*buf).st_ino) };
+        // `try_with`: a thread being torn down has no watch to note.
+        let _ = OPEN_WATCH.try_with(|watch| {
+            watch.set(match watch.get() {
+                OpenWatch::Off => OpenWatch::Off,
+                OpenWatch::Waiting => OpenWatch::Seen(found),
+                OpenWatch::Seen(seen) if seen == found => OpenWatch::Seen(seen),
+                OpenWatch::Seen(_) | OpenWatch::Mixed => OpenWatch::Mixed,
+            });
+        });
+    }
+    rc
+}
+
+/// Plan 47 CB-45c (Call F (a); Codex round 1): runs `open`, one SQLite open
+/// of a database on this thread and nothing after it that touches a file,
+/// and answers what it returned with the device and inode of the file that
+/// open reached, as SQLite's own `fstat` of its descriptor reported them.
+/// `None` when SQLite reported no file, or more than one, or the hook is not
+/// installed. Nothing is opened or closed here: closing a descriptor to the
+/// cache would drop every POSIX lock the process holds on it.
+pub(crate) fn opened_file<T>(open: impl FnOnce() -> T) -> (T, Option<super::FileIdentity>) {
+    /// Puts the watch back as it was, on every way out of `open`.
+    struct Restore(OpenWatch);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let _ = OPEN_WATCH.try_with(|watch| watch.set(self.0));
+        }
+    }
+    if install().is_err() {
+        return (open(), None);
+    }
+    let restore = Restore(OPEN_WATCH.with(|watch| watch.replace(OpenWatch::Waiting)));
+    let opened = open();
+    let watched = OPEN_WATCH.with(|watch| watch.get());
+    drop(restore);
+    let identity = match watched {
+        OpenWatch::Seen(identity) => Some(identity),
+        OpenWatch::Off | OpenWatch::Waiting | OpenWatch::Mixed => None,
+    };
+    (opened, identity)
+}
+
 /// Install the overrides on the unix VFS, once per process. Fails, and
 /// every anchored open with it, when the VFS cannot be hooked: the
 /// interior never falls back to a pathname silently.
@@ -435,7 +513,7 @@ fn install_once() -> Result<(), String> {
     // SAFETY: each pointer SQLite returns is the function its table holds
     // for that name, whose real signature is the one transmuted to (see
     // `os_unix.c`'s `aSyscall`: `posixOpen` for "open", libc's own `stat`,
-    // `lstat`, `access`, `unlink` and `readlink`).
+    // `lstat`, `access`, `unlink`, `readlink` and `fstat`).
     let saved = unsafe {
         Previous {
             open: std::mem::transmute::<unsafe extern "C" fn(), OpenFn>(
@@ -456,6 +534,9 @@ fn install_once() -> Result<(), String> {
             readlink: previous(c"readlink")?.map(|readlink| {
                 std::mem::transmute::<unsafe extern "C" fn(), ReadlinkFn>(readlink)
             }),
+            fstat: std::mem::transmute::<unsafe extern "C" fn(), FstatFn>(
+                previous(c"fstat")?.expect("checked"),
+            ),
         }
     };
     // Saved before any override is live, so a path that is not ours always
@@ -466,7 +547,7 @@ fn install_once() -> Result<(), String> {
     // SAFETY: each override has exactly the signature SQLite calls through
     // that slot; erasing it to `sqlite3_syscall_ptr` is how the interface
     // takes it.
-    let overrides: [(&CStr, ffi::sqlite3_syscall_ptr); 6] = unsafe {
+    let overrides: [(&CStr, ffi::sqlite3_syscall_ptr); 7] = unsafe {
         [
             (
                 c"open",
@@ -502,6 +583,12 @@ fn install_once() -> Result<(), String> {
                 c"readlink",
                 Some(std::mem::transmute::<ReadlinkFn, unsafe extern "C" fn()>(
                     anchored_readlink,
+                )),
+            ),
+            (
+                c"fstat",
+                Some(std::mem::transmute::<FstatFn, unsafe extern "C" fn()>(
+                    anchored_fstat,
                 )),
             ),
         ]
