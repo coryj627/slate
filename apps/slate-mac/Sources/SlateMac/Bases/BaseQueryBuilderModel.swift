@@ -35,7 +35,13 @@ enum BaseQuerySource: Hashable {
     case folder(String)
     case tag(String)
     case recent(days: Int)
-    case linked(fromPath: String)
+    /// Plan 47 CB-45c, Call D, the lead's ruling (A): `chosenFromList` is
+    /// true only when the reader picked the note from the note list
+    /// (`BaseQueryBuilderModel.chooseLinkedNote`). Core's Save As and export
+    /// then refuse the note if the index no longer holds it. A link read from
+    /// an authored filter stays unmarked, and its name resolves when the base
+    /// is opened, as before.
+    case linked(fromPath: String, chosenFromList: Bool = false)
     case tasks
     case unsupported(label: String, queryJSON: String)
 
@@ -44,9 +50,10 @@ enum BaseQuerySource: Hashable {
         case (.allNotes, .allNotes), (.tasks, .tasks):
             return true
         case (.folder(let lhs), .folder(let rhs)),
-            (.tag(let lhs), .tag(let rhs)),
-            (.linked(let lhs), .linked(let rhs)):
+            (.tag(let lhs), .tag(let rhs)):
             return BaseExactIdentity.matches(lhs, rhs)
+        case (.linked(let lhsPath, let lhsChosen), .linked(let rhsPath, let rhsChosen)):
+            return lhsChosen == rhsChosen && BaseExactIdentity.matches(lhsPath, rhsPath)
         case (.recent(let lhs), .recent(let rhs)):
             return lhs == rhs
         case (.unsupported(let lhsLabel, let lhsJSON),
@@ -71,9 +78,10 @@ enum BaseQuerySource: Hashable {
         case .recent(let days):
             hasher.combine(3)
             hasher.combine(days)
-        case .linked(let path):
+        case .linked(let path, let chosenFromList):
             hasher.combine(4)
             BaseExactIdentity.hash(path, into: &hasher)
+            hasher.combine(chosenFromList)
         case .tasks:
             hasher.combine(5)
         case .unsupported(let label, let queryJSON):
@@ -89,7 +97,7 @@ enum BaseQuerySource: Hashable {
         case .folder(let path): return "Folder \(path)"
         case .tag(let tag): return "Tag \(tag)"
         case .recent(let days): return "Recently edited, \(CountCopy.counted(days, "day", "days"))"
-        case .linked(let path): return "Linked from \(path)"
+        case .linked(let path, _): return "Linked from \(path)"
         case .tasks: return "Tasks"
         case .unsupported(let label, _): return "\(label), read only"
         }
@@ -105,8 +113,12 @@ enum BaseQuerySource: Hashable {
             return ["Tag": tag]
         case .recent(let days):
             return ["Recent": ["days": max(days, 1)]]
-        case .linked(let path):
-            return ["Linked": ["from_path": path, "depth": 1]]
+        case .linked(let path, let chosenFromList):
+            // Core reads an absent mark as unmarked; the mark never reaches
+            // a `.base` file (ruling (A)).
+            var linked: [String: Any] = ["from_path": path, "depth": 1]
+            if chosenFromList { linked["chosen_from_list"] = true }
+            return ["Linked": linked]
         case .unsupported(let label, let queryJSON):
             return BaseQueryJSON.decode(queryJSON) ?? ["Unsupported": label]
         }
@@ -126,7 +138,7 @@ enum BaseQuerySource: Hashable {
             return .stmt("file.hasTag(\(BaseQueryYAML.quoteString(tag)))")
         case .recent(let days):
             return .stmt("file.mtime >= now() - duration(\"\(max(days, 1))d\")")
-        case .linked(let path):
+        case .linked(let path, _):
             return .stmt("link(\(BaseQueryYAML.quoteString(path))).linksTo(file.file)")
         case .unsupported:
             return nil
@@ -1766,11 +1778,19 @@ struct BaseQueryBuilderDraft: Equatable {
         }
         if let linked = object["Linked"] as? [String: Any],
             object.count == 1,
-            Set(linked.keys) == ["from_path", "depth"],
+            Set(linked.keys).subtracting(["chosen_from_list"]) == ["from_path", "depth"],
             let fromPath = linked["from_path"] as? String,
             let depth = linked["depth"] as? Int,
             depth == 1
         {
+            // A saved query keeps the note choice's mark (ruling (A)); an
+            // absent mark is unmarked, as every query saved before it.
+            if let mark = linked["chosen_from_list"] {
+                guard let chosenFromList = mark as? Bool else {
+                    return unsupportedSource(object, label: "Unsupported source")
+                }
+                return .linked(fromPath: fromPath, chosenFromList: chosenFromList)
+            }
             return .linked(fromPath: fromPath)
         }
         let label: String
@@ -2076,7 +2096,9 @@ struct BaseQueryBuilderDraft: Equatable {
                 linkArgs.count == 1,
                 let fromPath = stringLiteral(linkArgs[0])
             else { return nil }
-            return .linked(fromPath: fromPath)
+            // An authored link, not a pick from the note list: unmarked, so
+            // the base resolves its name when it is opened (ruling (A)).
+            return .linked(fromPath: fromPath, chosenFromList: false)
         default:
             return nil
         }
@@ -2372,6 +2394,13 @@ final class BaseQueryBuilderModel: ObservableObject {
     var source: BaseQuerySource {
         get { draft.source }
         set { draft.source = newValue }
+    }
+
+    /// The reader picked `path` from the note list. The source carries the
+    /// note choice's mark, so core's Save As and export refuse the note if a
+    /// scan removed it (plan 47 CB-45c, Call D, the lead's ruling (A)).
+    func chooseLinkedNote(_ path: String) {
+        source = .linked(fromPath: path, chosenFromList: true)
     }
 
     var combinator: BaseQueryCombinator {

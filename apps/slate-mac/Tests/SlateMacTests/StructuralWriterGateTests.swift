@@ -543,6 +543,161 @@ final class StructuralWriterGateTests: XCTestCase {
         XCTAssertTrue(state.activeBaseQueryBuilder === replacement)
     }
 
+    /// Plan 47 CB-45c, Call D (e), the owner's answer of 2026-12-09
+    /// ("Refuse, new detail (Recommended)"): the Bases note choice lists
+    /// notes from core's read connection, which during a scan answers from
+    /// the index as it stood before the scan. A root note chosen from that
+    /// list and removed by the scan is refused by Save As, in core's words,
+    /// with no file written; saved, `link("x.md")` would answer as the
+    /// surviving `sub/x.md` when the base is opened. A note still in the
+    /// index saves, and the base opened again lists that note's links. The
+    /// note is picked as the note list picks it, so the source carries the
+    /// note choice's mark that core checks (the lead's ruling (A)). The
+    /// Windows twin has the same name.
+    func testSaveAsBaseRefusesALinkedNoteTheScanRemoved() async throws {
+        let (state, vault) = try await makeVault(files: [
+            "x.md": "# Root x\n\n[[a]]\n",
+            "sub/x.md": "# Sub x\n\n[[b]]\n",
+            "a.md": "# A\n",
+            "b.md": "# B\n",
+        ])
+        let session = try XCTUnwrap(state.currentSession)
+        let listed = try session.listFiles(
+            filter: .markdownOnly, paging: Paging(cursor: nil, limit: 100), cancel: CancelToken())
+        XCTAssertTrue(
+            listed.items.contains { $0.path == "x.md" },
+            "the note choice lists the root note before the scan")
+        let model = BaseQueryBuilderModel()
+        model.chooseLinkedNote("x.md")
+        state.activeBaseQueryBuilder = model
+        state.structuralBatchRefreshRunner = { _ in }
+        try FileManager.default.removeItem(at: vault.appendingPathComponent("x.md"))
+        _ = try session.rescan(cancel: CancelToken())
+
+        try await XCTUnwrap(
+            state.basesBuilderSaveAsBase(path: "Queries/Removed.base")
+        ).value
+
+        let sentence =
+            "Base file could not be saved: x.md is no longer in the vault; choose the note again."
+        XCTAssertEqual(state.lastMutationAnnouncement, sentence)
+        XCTAssertEqual(state.baseQueryBuilderSaveError, sentence)
+        XCTAssertFalse(
+            FileManager.default.fileExists(
+                atPath: vault.appendingPathComponent("Queries/Removed.base").path),
+            "a refused Save As writes no file")
+
+        model.chooseLinkedNote("sub/x.md")
+        try await XCTUnwrap(
+            state.basesBuilderSaveAsBase(path: "Queries/Sub.base")
+        ).value
+
+        XCTAssertEqual(state.lastMutationAnnouncement, "Saved query as Queries/Sub.base.")
+        let handle = try session.openBase(path: "Queries/Sub.base")
+        let result = try session.baseExecute(
+            handle: handle, view: 0, thisPath: nil, quickFilter: nil, cancel: CancelToken())
+        XCTAssertEqual(
+            result.rows.map(\.filePath), ["b.md"],
+            "the saved base, opened again, lists the links of the note it was saved for")
+    }
+
+    /// Plan 47 CB-45c, Call D, the lead's ruling (A): only a pick from the
+    /// note list marks a linked source. Across the app's sources the mark is
+    /// set in one place, `chooseLinkedNote`, and the note list's action is
+    /// that method's one caller.
+    func testOnlyTheNoteListPickMarksALinkedSource() throws {
+        var marks: [String] = []
+        var callers: [String] = []
+        let files = try XCTUnwrap(
+            FileManager.default.enumerator(at: Self.sourceRoot, includingPropertiesForKeys: nil))
+        for case let url as URL in files where url.pathExtension == "swift" {
+            let text = try String(contentsOf: url, encoding: .utf8)
+            let name = url.lastPathComponent
+            for _ in 1..<text.components(separatedBy: "chosenFromList: true").count {
+                marks.append(name)
+            }
+            for _ in 1..<text.components(separatedBy: "chooseLinkedNote(").count {
+                callers.append(name)
+            }
+        }
+        XCTAssertEqual(marks, ["BaseQueryBuilderModel.swift"])
+        XCTAssertEqual(
+            callers.sorted(), ["BaseQueryBuilderModel.swift", "BaseQueryBuilderSheet.swift"],
+            "the method's definition and the note list's action")
+        let sheet = try source("Bases/BaseQueryBuilderSheet.swift")
+        XCTAssertTrue(sheet.contains("action: { model.chooseLinkedNote($0) })"))
+    }
+
+    /// Plan 47 CB-45c, Call D, the lead's ruling (A) (the diff red team's
+    /// F1): a linked source read from an authored filter is not a pick from
+    /// the note list, so Save As does not look it up as a path. A base that
+    /// filters on `link("Note.md").linksTo(file.file)`, where the note is
+    /// `Projects/Note.md`, opened in the builder, saves as it did before the
+    /// check, and the saved base lists that note's links. The Windows twin
+    /// has the same name.
+    func testSaveAsBaseSavesAnAuthoredNoteNameTheIndexHoldsUnderAFolder() async throws {
+        let (state, vault) = try await makeVault(files: [
+            "Projects/Note.md": "# Note\n\n[[b]]\n",
+            "b.md": "# B\n",
+            "Queries/Authored.base": """
+                filters: 'link("Note.md").linksTo(file.file)'
+                views:
+                  - type: table
+                    name: Table
+                """,
+        ])
+        let session = try XCTUnwrap(state.currentSession)
+        let authored = try session.openBase(path: "Queries/Authored.base")
+        let draft = try BaseQueryBuilderDraft(
+            queryJSON: session.baseViewQueryJson(handle: authored, view: 0))
+        XCTAssertEqual(
+            draft.source, .linked(fromPath: "Note.md"),
+            "premise: the builder reads the authored link as an unmarked linked source")
+        state.activeBaseQueryBuilder = BaseQueryBuilderModel(draft: draft)
+        state.structuralBatchRefreshRunner = { _ in }
+
+        try await XCTUnwrap(
+            state.basesBuilderSaveAsBase(path: "Queries/Saved.base")
+        ).value
+
+        XCTAssertEqual(state.lastMutationAnnouncement, "Saved query as Queries/Saved.base.")
+        XCTAssertNil(state.baseQueryBuilderSaveError)
+        let handle = try session.openBase(path: "Queries/Saved.base")
+        let result = try session.baseExecute(
+            handle: handle, view: 0, thisPath: nil, quickFilter: nil, cancel: CancelToken())
+        XCTAssertEqual(result.rows.map(\.filePath), ["b.md"])
+        XCTAssertTrue(
+            FileManager.default.fileExists(
+                atPath: vault.appendingPathComponent("Queries/Saved.base").path))
+    }
+
+    /// Plan 47 CB-45c (Call D, the owner's answer of 2026-12-09): Save As
+    /// speaks a refusal from core in core's words, as Windows does (#1697),
+    /// not as the binding's reflected error with its type and field names.
+    /// The depth refusal stands for the others (fallback view, random(), an
+    /// unsupported summary such as median).
+    func testSaveAsBaseSpeaksCoresWordsForACoreRefusal() async throws {
+        let (state, vault) = try await makeVault(files: ["a.md": "# A\n"])
+        let model = BaseQueryBuilderModel()
+        model.source = .unsupported(
+            label: "Linked, two links away",
+            queryJSON: #"{"Linked":{"from_path":"a.md","depth":2}}"#)
+        state.activeBaseQueryBuilder = model
+        state.structuralBatchRefreshRunner = { _ in }
+
+        try await XCTUnwrap(
+            state.basesBuilderSaveAsBase(path: "Queries/Deep.base")
+        ).value
+
+        let sentence =
+            "Base file could not be saved: cannot save linked source depth 2 as a .base file"
+        XCTAssertEqual(state.lastMutationAnnouncement, sentence)
+        XCTAssertEqual(state.baseQueryBuilderSaveError, sentence)
+        XCTAssertFalse(
+            FileManager.default.fileExists(
+                atPath: vault.appendingPathComponent("Queries/Deep.base").path))
+    }
+
     func testBuilderSheetShowsPathErrorBesideFieldAndClearsItWhenPathChanges() throws {
         let builder = try source("Bases/BaseQueryBuilderSheet.swift")
         let start = try XCTUnwrap(builder.range(of: "private var footer"))

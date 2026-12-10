@@ -290,11 +290,28 @@ internal sealed class BaseQueryBuilderViewModel : PanelWorkScheduler
         bool synchronousForTests = false) =>
         new(
             session,
-            (JsonObject)JsonNode.Parse(savedQuery.QueryJson)!,
+            SavedQueryDocument(savedQuery.QueryJson),
             new BuilderEditContext(
                 null, 0, savedQuery.Id, savedQuery.Name, savedQuery.Description),
             announce,
             synchronousForTests);
+
+    /// <summary>Plan 47 CB-45c (#1718; a find on the way): core stores a
+    /// saved query in its envelope, <c>{"v":1,"query":{...}}</c>, and
+    /// <c>GetSavedQuery</c> returns it as stored. The builder's document is
+    /// the query inside it, as the Mac's <c>queryRoot</c> reads it. With the
+    /// envelope as the document, the builder listed none of the saved
+    /// filters, its preview and Save as base sent core JSON that is not a
+    /// query, and Update saved query dropped every condition added in the
+    /// builder (core reads only the envelope's query) while saying it had
+    /// updated the query.</summary>
+    internal static JsonObject SavedQueryDocument(string queryJson)
+    {
+        var root = (JsonObject)JsonNode.Parse(queryJson)!;
+        return root["v"] is not null && root["query"] is JsonObject query
+            ? (JsonObject)query.DeepClone()
+            : root;
+    }
 
     public BuilderEditContext Context { get; }
 

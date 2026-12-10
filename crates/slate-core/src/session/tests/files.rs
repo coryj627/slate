@@ -889,27 +889,30 @@ fn tag_tree_page_cancelled_mid_statement_returns_cancelled_not_a_partial_page() 
     assert_eq!(page.total_entries, 600);
 }
 
-/// WB-25 (codex round 1): another connection commits while the page's
-/// statements run. The page is refused as stale — never a page whose
-/// grouped read and nested counts come from two index states — and the
-/// next call reads the new state.
+/// WB-25 (codex round 1), as plan 47 CB-45c leaves it: another connection
+/// commits between two pages. The next page is refused as stale, so a walk
+/// never joins two index states, and a walk started again reads the new
+/// state. (A commit inside a page's statements no longer refuses that page:
+/// the page reads one snapshot on the read connection, whole; the
+/// directory page's facts pin both connections.)
 #[test]
 fn tag_tree_page_refuses_a_page_another_connection_committed_under() {
     let (tmp, session) = tagged_vault(300);
-    let db = tmp.path().join(".slate/cache.sqlite");
-    let fired = std::rc::Rc::new(std::cell::Cell::new(false));
-    let once = fired.clone();
-    crate::session::directory_page::progress_test_hook::install(Box::new(move || {
-        if !once.replace(true) {
-            let other = rusqlite::Connection::open(&db).unwrap();
-            other.execute("CREATE TABLE wb25_probe (x)", []).unwrap();
-        }
-    }));
+    let first = session
+        .tag_tree_page(Paging::first(100), &CancelToken::new())
+        .unwrap();
+    let other = rusqlite::Connection::open(tmp.path().join(".slate/cache.sqlite")).unwrap();
+    other.execute("CREATE TABLE wb25_probe (x)", []).unwrap();
+    drop(other);
 
-    let result = session.tag_tree_page(Paging::first(100), &CancelToken::new());
-    crate::session::directory_page::progress_test_hook::clear();
+    let result = session.tag_tree_page(
+        Paging::after(
+            first.next_cursor.expect("300 tags fill more than a page"),
+            100,
+        ),
+        &CancelToken::new(),
+    );
 
-    assert!(fired.get(), "the probe never ran inside a statement");
     match result {
         Err(VaultError::InvalidArgument { message }) => {
             assert!(message.contains("stale"), "{message}")
@@ -925,10 +928,13 @@ fn tag_tree_page_refuses_a_page_another_connection_committed_under() {
 /// WB-25 (codex round 2): a continuation waits behind a writer that holds
 /// the connection and changes the index, and the caller cancels while it
 /// waits. The answer is `Cancelled` — the cancel takes precedence over the
-/// stale refusal the writer's change would otherwise produce.
+/// stale refusal the writer's change would otherwise produce. Plan 47
+/// CB-45c: the session has no read connection here, so the walk runs on the
+/// session's connection, behind the writer, as before.
 #[test]
 fn tag_tree_page_cancelled_while_waiting_for_a_writer_is_cancelled_not_stale() {
     let (_tmp, session) = tagged_vault(3);
+    session.disable_read_connection_for_tests();
     let cursor = session
         .tag_tree_page(Paging::first(1), &CancelToken::new())
         .unwrap()
@@ -968,6 +974,42 @@ fn tag_tree_page_cancelled_while_waiting_for_a_writer_is_cancelled_not_stale() {
     assert!(
         matches!(stale, Err(VaultError::InvalidArgument { .. })),
         "{stale:?}"
+    );
+}
+
+/// Plan 47 CB-45c, the partner of the fact above: with the session's
+/// connection held by a writer, the tag tree's first page and its
+/// continuation answer from the read connection without waiting.
+#[test]
+fn tag_tree_page_answers_while_a_writer_holds_the_session() {
+    let (_tmp, session) = tagged_vault(3);
+    let session = &session;
+    let writer = session.conn.lock().unwrap();
+    let answer = std::thread::scope(|scope| {
+        let (sent, answered) = std::sync::mpsc::channel();
+        scope.spawn(move || {
+            let first = session.tag_tree_page(Paging::first(1), &CancelToken::new());
+            let second = first
+                .as_ref()
+                .ok()
+                .and_then(|page| page.next_cursor.clone())
+                .map(|cursor| session.tag_tree_page(Paging::after(cursor, 1), &CancelToken::new()));
+            let _ = sent.send((first, second));
+        });
+        let answer = answered.recv_timeout(std::time::Duration::from_secs(1));
+        drop(writer);
+        answer
+    });
+
+    let (first, second) = answer.expect("the tag tree waited for the writer");
+    assert_eq!(first.unwrap().entries.len(), 1);
+    assert_eq!(
+        second
+            .expect("three tags fill more than a page of one")
+            .unwrap()
+            .entries
+            .len(),
+        1
     );
 }
 
@@ -1054,15 +1096,20 @@ fn a_file_summary_is_prepared_once() {
                 .is_some()
         );
     }
-    let conn = session.conn.lock().unwrap();
-    // The whole opening of the summary's CTE: the directory page has a
-    // `WITH candidates AS MATERIALIZED (` of its own.
-    let summary = cached_statement(
-        &conn,
-        "WITH candidates AS ( SELECT id, path, name, mtime_ms, size_bytes, is_markdown, \
-         birthtime_ms FROM files WHERE path = ?1",
-    )
-    .expect("the summary statement is in the statement cache");
+    // Plan 47 CB-45c: the summary reads on the read connection, so its
+    // statement is in that connection's cache. The whole opening of the
+    // summary's CTE: the directory page has a `WITH candidates AS
+    // MATERIALIZED (` of its own.
+    let summary = session
+        .with_read_connection_for_tests(|conn| {
+            cached_statement(
+                conn,
+                "WITH candidates AS ( SELECT id, path, name, mtime_ms, size_bytes, is_markdown, \
+                 birthtime_ms FROM files WHERE path = ?1",
+            )
+        })
+        .expect("the session has a read connection")
+        .expect("the summary statement is in the statement cache");
     assert!(
         summary.runs >= NOTES as i32,
         "the cached summary statement ran {} times for {NOTES} calls",

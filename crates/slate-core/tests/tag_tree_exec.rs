@@ -810,6 +810,22 @@ fn tag_tree_page_refuses_a_foreign_or_malformed_cursor() {
     }
 }
 
+/// Plan 47 CB-45c (Call E (a)): a cursor in the format from before the
+/// source field, `t1:<nonce>:<data_version>:<total_changes>:<key>`, is
+/// refused as malformed, the refusal a host already restarts its walk on.
+#[test]
+fn tag_tree_page_refuses_a_cursor_in_the_format_before_its_source() {
+    let tmp = tempfile::tempdir().unwrap();
+    tiny_fixture(tmp.path());
+    let session = open(tmp.path());
+    let cursor = page(&session, None, 1).unwrap().next_cursor.unwrap();
+    let fields: Vec<&str> = cursor.splitn(6, ':').collect();
+    assert_eq!(fields.len(), 6, "the cursor names no source: {cursor:?}");
+    let before = [fields[0], fields[1], fields[3], fields[4], fields[5]].join(":");
+
+    assert_refused(page(&session, Some(before), 1), "malformed");
+}
+
 #[test]
 fn tag_tree_page_counts_match_the_unpaged_tree() {
     let tmp = tempfile::tempdir().unwrap();

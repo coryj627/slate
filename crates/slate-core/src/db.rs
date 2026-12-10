@@ -351,7 +351,24 @@ pub(crate) enum ReaderOpen {
     /// The connection did not answer read-only for its main database, so
     /// it is not the connection the session asked for.
     NotReadOnly,
+    /// Plan 47 CB-45c (Call F (a)): the file at the cache's name, just
+    /// before the open or just after it, is not the file the session's
+    /// connection opened, as when a sync client replaced it. A connection to
+    /// it would answer from another index, so the session reads on its main
+    /// connection for its whole life.
+    #[cfg(all(
+        any(target_os = "macos", target_os = "linux"),
+        target_pointer_width = "64"
+    ))]
+    NotSameFile,
 }
+
+/// Plan 47 CB-45c (Call F (a)): a file's device and inode.
+#[cfg(all(
+    any(target_os = "macos", target_os = "linux"),
+    target_pointer_width = "64"
+))]
+pub(crate) type FileIdentity = (libc::dev_t, libc::ino_t);
 
 /// A session's read connection (plan 47 CB-45b, #1718; CB-45's design §1
 /// and §2): read-only, through [`open_connection`]'s one exit, with core's
@@ -359,9 +376,47 @@ pub(crate) enum ReaderOpen {
 /// 512 pages, a 250 ms busy timeout, and two checks. An error from either
 /// check is an error, which the caller treats as a failed open it may try
 /// again; only the checks' answers mean the session has no read
-/// connection.
+/// connection. On macOS and Linux the session opens it through
+/// `open_reader_of` instead (CB-45c, Call F (a)).
+#[cfg(not(all(
+    any(target_os = "macos", target_os = "linux"),
+    target_pointer_width = "64"
+)))]
 pub(crate) fn open_reader(path: &Path, cache_size_pages: u32) -> rusqlite::Result<ReaderOpen> {
+    configure_reader(open_connection(path, Access::ReadOnly)?, cache_size_pages)
+}
+
+/// Plan 47 CB-45c (Call F (a)): the session's read connection on macOS and
+/// Linux, configured and checked as `open_reader` does elsewhere, opening
+/// only the file `expected` names. `identity` reads the identity of the file at the
+/// cache's name; it is read just before the open and again just after it,
+/// before any statement reads the file, and a difference, or a failure to
+/// read it, answers [`ReaderOpen::NotSameFile`]. `identity` must read the
+/// file by name, never by opening it: closing a descriptor to the cache
+/// drops every POSIX lock the process holds on it, the session's included.
+#[cfg(all(
+    any(target_os = "macos", target_os = "linux"),
+    target_pointer_width = "64"
+))]
+pub(crate) fn open_reader_of(
+    path: &Path,
+    cache_size_pages: u32,
+    expected: FileIdentity,
+    identity: impl Fn() -> std::io::Result<FileIdentity>,
+) -> rusqlite::Result<ReaderOpen> {
+    let same = || identity().is_ok_and(|found| found == expected);
+    if !same() {
+        return Ok(ReaderOpen::NotSameFile);
+    }
     let conn = open_connection(path, Access::ReadOnly)?;
+    if !same() {
+        return Ok(ReaderOpen::NotSameFile);
+    }
+    configure_reader(conn, cache_size_pages)
+}
+
+/// The read connection's configuration and its two checks.
+fn configure_reader(conn: Connection, cache_size_pages: u32) -> rusqlite::Result<ReaderOpen> {
     // First: `cache_size` reads the schema, which a writer holding a cache
     // not in WAL locked would otherwise keep waiting for under rusqlite's
     // five-second default (Codex round 1).

@@ -1318,6 +1318,16 @@ pub struct VaultSession {
     /// a fact steps the one-second rule instead of sleeping.
     #[cfg(test)]
     read_clock_offset_ms: AtomicU64,
+    /// Plan 47 CB-45c (Call F (a)): the device and inode of the cache file
+    /// the session's connection opened, read at its open; the read
+    /// connection opens only that file. `None` when it could not be read;
+    /// then the session has no read connection, and its own connection
+    /// serves its reads (fail closed; the diff red team's F5).
+    #[cfg(all(
+        any(target_os = "macos", target_os = "linux"),
+        target_pointer_width = "64"
+    ))]
+    cache_identity: Option<db::FileIdentity>,
     conn: Mutex<Connection>,
     /// Plan 44 WB-31 (#1484): the oplog compactor's connection, opened on
     /// its first need as before. It lives here rather than in the worker's
@@ -2759,6 +2769,14 @@ impl VaultSession {
         let db_path = interior.sqlite_path("cache.sqlite")?;
 
         let mut conn = db::open_database(&db_path, config.max_db_cache_pages)?;
+        // Plan 47 CB-45c (Call F (a)): the file this connection opened. A
+        // failure to read it leaves the session without a read connection
+        // (the diff red team's F5); the vault still opens.
+        #[cfg(all(
+            any(target_os = "macos", target_os = "linux"),
+            target_pointer_width = "64"
+        ))]
+        let cache_identity = read_seat::cache_file_identity(&interior).ok();
         // Whether this open CREATED the cache (schema version 0 before
         // migrating) — i.e. a brand-new vault or a deleted/rebuilt
         // cache.sqlite. The oplog reconcile's content salvage is gated
@@ -2854,6 +2872,11 @@ impl VaultSession {
             read_log: Mutex::new(Vec::new()),
             #[cfg(test)]
             read_clock_offset_ms: AtomicU64::new(0),
+            #[cfg(all(
+                any(target_os = "macos", target_os = "linux"),
+                target_pointer_width = "64"
+            ))]
+            cache_identity,
             conn: Mutex::new(conn),
             worker_conn,
             directory_cursor_nonce,
@@ -4379,15 +4402,7 @@ impl VaultSession {
         contents: &str,
         expected_content_hash: Option<&str>,
     ) -> Result<SaveReport, VaultError> {
-        validate_save_path(path)?;
-
-        let new_size = contents.len() as u64;
-        if new_size > self.config.large_file_refuse_bytes {
-            return Err(VaultError::FileTooLarge {
-                path: path.to_string(),
-                size: new_size,
-            });
-        }
+        self.refuse_text_save_beforehand(path, contents)?;
 
         // Hold the connection lock for the entire save. This both
         // serializes the SQLite work and gives the op-log append a
@@ -4395,6 +4410,20 @@ impl VaultSession {
         // the same file_id can never tear a frame.
         let mut conn = self.conn.lock().expect("session connection mutex");
         self.save_text_locked(&mut conn, path, contents, expected_content_hash, &[])
+    }
+
+    /// [`save_text`](Self::save_text)'s checks before it takes the lock: a
+    /// path it may write, and contents under the large-file limit.
+    fn refuse_text_save_beforehand(&self, path: &str, contents: &str) -> Result<(), VaultError> {
+        validate_save_path(path)?;
+        let new_size = contents.len() as u64;
+        if new_size > self.config.large_file_refuse_bytes {
+            return Err(VaultError::FileTooLarge {
+                path: path.to_string(),
+                size: new_size,
+            });
+        }
+        Ok(())
     }
 
     /// [`save_text`](Self::save_text) with a second precondition (plan 44
@@ -6654,6 +6683,7 @@ impl VaultSession {
                 &content,
                 Some(&content),
                 Some(&remnant.stem),
+                &|_| Ok(()),
             )
             .map_err(CreateFailure::into_error)?;
         // The remnant is a remnant no more (one lock hold: retain +
@@ -6697,8 +6727,26 @@ impl VaultSession {
         path: &str,
         content: &str,
     ) -> Result<CreateExclusiveOutcome, VaultError> {
-        match self.create_exclusive_binding(path, content.as_bytes(), content, Some(content), None)
-        {
+        self.create_exclusive_reporting_gated(path, content, &|_| Ok(()))
+    }
+
+    /// [`create_exclusive_reporting`] with `gate` run inside the create's
+    /// IMMEDIATE transaction, after the destination's checks and before the
+    /// publish: an `Err` from it is a refusal, with nothing written.
+    fn create_exclusive_reporting_gated(
+        &self,
+        path: &str,
+        content: &str,
+        gate: &dyn Fn(&Connection) -> Result<(), VaultError>,
+    ) -> Result<CreateExclusiveOutcome, VaultError> {
+        match self.create_exclusive_binding(
+            path,
+            content.as_bytes(),
+            content,
+            Some(content),
+            None,
+            gate,
+        ) {
             Ok(report) => {
                 self.notify_file_change(FileChangeKind::Created, path, None);
                 Ok(CreateExclusiveOutcome::Committed(report))
@@ -6740,7 +6788,14 @@ impl VaultSession {
     ) -> Result<SaveReport, VaultError> {
         let index_contents = String::from_utf8_lossy(bytes);
         let report = self
-            .create_exclusive_binding(path, bytes, index_contents.as_ref(), None, None)
+            .create_exclusive_binding(
+                path,
+                bytes,
+                index_contents.as_ref(),
+                None,
+                None,
+                &|_| Ok(()),
+            )
             .map_err(CreateFailure::into_error)?;
         self.notify_file_change(FileChangeKind::Created, path, None);
         Ok(report)
@@ -6779,7 +6834,10 @@ impl VaultSession {
     /// (identical to the bytes for a text create, a lossy decode for the
     /// #910 bytes create). `oplog_contents` gates history: `Some(text)`
     /// binds a log name and appends the snapshot (text / recovery),
-    /// `None` records no op-log entry (binary create).
+    /// `None` records no op-log entry (binary create). `gate` runs inside
+    /// the transaction after the existence gates and before the publish; an
+    /// `Err` from it is a refusal with nothing written (plan 47 CB-45c,
+    /// Call D: Save As's linked note).
     fn create_exclusive_binding(
         &self,
         path: &str,
@@ -6787,6 +6845,7 @@ impl VaultSession {
         index_contents: &str,
         oplog_contents: Option<&str>,
         bind_log: Option<&str>,
+        gate: &dyn Fn(&Connection) -> Result<(), VaultError>,
     ) -> Result<SaveReport, CreateFailure> {
         validate_save_path(path).map_err(CreateFailure::Refused)?;
         // #1077 (I2/I4): a create keeps the leaf the user chose and binds
@@ -6820,6 +6879,7 @@ impl VaultSession {
                 path: path.to_string(),
             }));
         }
+        gate(&tx).map_err(CreateFailure::Refused)?;
 
         // No-replace publish: the point of no return for user bytes.
         let file_identity = self
@@ -6976,9 +7036,9 @@ impl VaultSession {
     ) -> Result<Page<FileSummary>, VaultError> {
         validate_page_limit(paging.limit, MAX_LIST_FILES_PAGE_LIMIT, "file")?;
         cancel.check()?;
-        let conn = self.conn.lock().expect("session connection mutex");
-        directory_page::with_sqlite_cancellation(&conn, cancel, || {
-            list_files_impl(&conn, filter, paging, cancel)
+        // Plan 47 CB-45c (#1718): on the read connection.
+        self.read_indexed(cancel, |conn| {
+            list_files_impl(conn, filter, paging.clone(), cancel)
         })
     }
 
@@ -7052,12 +7112,20 @@ impl VaultSession {
     /// file's sibling directory.
     pub fn get_file_summary(&self, path: &str) -> Result<Option<FileSummary>, VaultError> {
         validate_save_path(path)?;
-        let conn = self.conn.lock().expect("session connection mutex");
-        get_file_summary_impl(&conn, path)
+        // Plan 47 CB-45c (#1718): on the read connection. The call takes no
+        // cancel token, so the read runs under one that is never cancelled,
+        // as it ran on the session's connection before.
+        self.read_indexed(&CancelToken::new(), |conn| {
+            get_file_summary_impl(conn, path)
+        })
     }
 
     /// Return a resolver-correct complete wikilink for one live indexed
     /// Markdown file. Missing, non-Markdown, and stale index rows fail closed.
+    ///
+    /// Plan 47 CB-45c: it stays on the session's connection, so a copy during
+    /// a scan waits for the scan and resolves against the index the scan
+    /// leaves, never one a new namesake is about to join.
     pub fn wikilink_for_path(&self, path: &str) -> Result<Option<String>, VaultError> {
         validate_save_path(path)?;
         let conn = self.conn.lock().expect("session connection mutex");
@@ -7136,28 +7204,34 @@ impl VaultSession {
     /// (DB truth, never body parsing in the app). Alphabetical, like the
     /// tag tree.
     pub fn tags_for_files(&self, paths: Vec<String>) -> Result<Vec<TagCount>, VaultError> {
-        let conn = self.conn.lock().expect("session connection mutex");
-        let mut counts: std::collections::BTreeMap<String, std::collections::BTreeSet<i64>> =
-            std::collections::BTreeMap::new();
-        // Chunked IN-lists keep parameter counts far under SQLite's
-        // host-parameter ceiling for arbitrarily large selections.
-        for chunk in paths.chunks(500) {
-            let placeholders = vec!["?"; chunk.len()].join(", ");
-            let sql = format!(
-                "SELECT t.tag_norm, t.file_id
-                 FROM file_tags t
-                 JOIN files f ON f.id = t.file_id
-                 WHERE f.path IN ({placeholders})"
-            );
-            let mut stmt = conn.prepare(&sql)?;
-            let rows = stmt.query_map(rusqlite::params_from_iter(chunk.iter()), |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
-            })?;
-            for row in rows {
-                let (tag, file_id) = row?;
-                counts.entry(tag).or_default().insert(file_id);
+        // Plan 47 CB-45c (#1718): on the read connection, every chunk in one
+        // read transaction, so the counts come from one state of the index.
+        // The call takes no cancel token; the read runs under one that is
+        // never cancelled.
+        let counts = self.read_indexed(&CancelToken::new(), |conn| {
+            let mut counts: std::collections::BTreeMap<String, std::collections::BTreeSet<i64>> =
+                std::collections::BTreeMap::new();
+            // Chunked IN-lists keep parameter counts far under SQLite's
+            // host-parameter ceiling for arbitrarily large selections.
+            for chunk in paths.chunks(500) {
+                let placeholders = vec!["?"; chunk.len()].join(", ");
+                let sql = format!(
+                    "SELECT t.tag_norm, t.file_id
+                     FROM file_tags t
+                     JOIN files f ON f.id = t.file_id
+                     WHERE f.path IN ({placeholders})"
+                );
+                let mut stmt = conn.prepare(&sql)?;
+                let rows = stmt.query_map(rusqlite::params_from_iter(chunk.iter()), |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+                })?;
+                for row in rows {
+                    let (tag, file_id) = row?;
+                    counts.entry(tag).or_default().insert(file_id);
+                }
             }
-        }
+            Ok(counts)
+        })?;
         Ok(counts
             .into_iter()
             .map(|(tag, files)| TagCount {
@@ -7169,11 +7243,14 @@ impl VaultSession {
 
     /// Return the distinct normalized tag inventory from the tag index.
     pub fn list_tags(&self) -> Result<Vec<String>, VaultError> {
-        let conn = self.conn.lock().expect("session connection mutex");
-        let mut stmt = conn.prepare("SELECT DISTINCT tag_norm FROM file_tags ORDER BY tag_norm")?;
-        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
-        rows.collect::<Result<Vec<_>, _>>()
-            .map_err(VaultError::from)
+        // Plan 47 CB-45c (#1718): on the read connection.
+        self.read_indexed(&CancelToken::new(), |conn| {
+            let mut stmt =
+                conn.prepare("SELECT DISTINCT tag_norm FROM file_tags ORDER BY tag_norm")?;
+            let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+            rows.collect::<Result<Vec<_>, _>>()
+                .map_err(VaultError::from)
+        })
     }
 
     /// List one level of the file tree: the child directories of
@@ -7199,8 +7276,10 @@ impl VaultSession {
         parent_path: &str,
         paging: Paging,
     ) -> Result<DirListing, VaultError> {
-        let conn = self.conn.lock().expect("session connection mutex");
-        list_dir_children_impl(&conn, parent_path, paging)
+        // Plan 47 CB-45c (#1718): on the read connection.
+        self.read_indexed(&CancelToken::new(), |conn| {
+            list_dir_children_impl(conn, parent_path, paging.clone())
+        })
     }
 
     /// Every outgoing link from `path`, in document order. Includes
@@ -9495,21 +9574,26 @@ impl VaultSession {
     /// pure in-memory assembly, no caching (rebuilt per call; the
     /// sidebar refreshes on existing scoped-invalidation events).
     pub fn tag_tree(&self) -> Result<crate::TagTree, VaultError> {
-        let conn = self.conn.lock().expect("session connection mutex");
-        let mut stmt = conn.prepare("SELECT tag_norm, file_id FROM file_tags")?;
-        let rows = stmt
-            .query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-        let untagged: u32 = conn.query_row(
-            "SELECT COUNT(*) FROM files f
-             WHERE f.is_markdown = 1
-               AND NOT EXISTS (
-                   SELECT 1 FROM file_tags t WHERE t.file_id = f.id)",
-            [],
-            |row| row.get(0),
-        )?;
+        // Plan 47 CB-45c (#1718): on the read connection, both statements in
+        // one read transaction, so the tree and its untagged count come from
+        // one state of the index.
+        let (rows, untagged) = self.read_indexed(&CancelToken::new(), |conn| {
+            let mut stmt = conn.prepare("SELECT tag_norm, file_id FROM file_tags")?;
+            let rows = stmt
+                .query_map([], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            let untagged: u32 = conn.query_row(
+                "SELECT COUNT(*) FROM files f
+                 WHERE f.is_markdown = 1
+                   AND NOT EXISTS (
+                       SELECT 1 FROM file_tags t WHERE t.file_id = f.id)",
+                [],
+                |row| row.get(0),
+            )?;
+            Ok((rows, untagged))
+        })?;
         Ok(crate::tag_tree::build_tag_tree(&rows, untagged))
     }
 
@@ -9527,6 +9611,9 @@ impl VaultSession {
     /// `Cancelled`, never a partial page. The cursor is opaque and bound to
     /// the session and the index snapshot: after any index change it is
     /// refused (`InvalidArgument`, stale) and the walk starts again.
+    /// Plan 47 CB-45c: the snapshot names the connection that read it, and
+    /// for the read connection its open; another one refuses the cursor as
+    /// stale too.
     pub fn tag_tree_page(
         &self,
         paging: Paging,
@@ -9534,14 +9621,32 @@ impl VaultSession {
     ) -> Result<crate::TagTreePage, VaultError> {
         validate_page_limit(paging.limit, MAX_TAG_TREE_PAGE_LIMIT, "tag tree")?;
         cancel.check()?;
-        let conn = self.conn.lock().expect("session connection mutex");
+        // Plan 47 CB-45c (#1718): on the read connection. A continuation's
+        // snapshot and key are read before the read, which runs only on the
+        // connection, and the open, that issued it.
+        let parsed = paging
+            .cursor
+            .as_deref()
+            .map(|cursor| {
+                directory_page::parse_tag_tree_cursor(cursor, self.directory_cursor_nonce)
+            })
+            .transpose()?;
+        let pinned = parsed.as_ref().map(|(snapshot, _)| {
+            (
+                snapshot.source(),
+                directory_page::stale_tag_tree_cursor_error as fn() -> VaultError,
+            )
+        });
         // Codex round 2: a cancel takes precedence over every answer the
         // page could give — checked as soon as the connection is free (a
         // cancel that landed while this call waited behind a writer), and
         // over a refusal (a stale cursor or snapshot) that the writer's
         // change would otherwise report.
-        cancel.check()?;
-        match self.tag_tree_page_locked(&conn, &paging, cancel) {
+        let answer = self.read_indexed_from(cancel, pinned, |conn, source| {
+            cancel.check()?;
+            self.tag_tree_page_locked(conn, source, &paging, parsed.as_ref(), cancel)
+        });
+        match answer {
             Err(_) if cancel.is_cancelled() => Err(VaultError::Cancelled),
             answer => answer,
         }
@@ -9550,27 +9655,29 @@ impl VaultSession {
     fn tag_tree_page_locked(
         &self,
         conn: &rusqlite::Connection,
+        source: read_seat::ReadSource,
         paging: &Paging,
+        parsed: Option<&(directory_page::DirectorySnapshot, &str)>,
         cancel: &CancelToken,
     ) -> Result<crate::TagTreePage, VaultError> {
         // Codex round 1: every page is bound to the index snapshot it read.
         // A continuation from another snapshot is refused, and so is a page
         // whose own statements straddled another connection's commit — the
         // host restarts from page one instead of joining two index states.
-        let snapshot = directory_page::DirectorySnapshot::capture(conn)?;
-        let cursor = paging
-            .cursor
-            .as_deref()
-            .map(|cursor| {
-                directory_page::decode_tag_tree_cursor(
-                    cursor,
-                    self.directory_cursor_nonce,
-                    snapshot,
-                )
-            })
-            .transpose()?;
+        let snapshot = directory_page::DirectorySnapshot::capture(conn, source)?;
+        let cursor = match parsed {
+            Some((issued, key)) => {
+                if *issued != snapshot {
+                    return Err(directory_page::stale_tag_tree_cursor_error());
+                }
+                Some(*key)
+            }
+            None => None,
+        };
         let mut check = || cancel.check();
-        let page = directory_page::with_sqlite_cancellation(conn, cancel, || {
+        // The progress handler polling `cancel` inside these statements is
+        // the one `read_indexed_from` registers on the connection it runs.
+        let page = {
             let mut groups: Vec<(String, u32)> = Vec::new();
             {
                 let mut stmt = conn.prepare_cached(
@@ -9611,7 +9718,7 @@ impl VaultSession {
                     Ok(nested.query_row(rusqlite::params![key, below, past], |row| row.get(0))?)
                 },
             )?;
-            Ok(crate::TagTreePage {
+            crate::TagTreePage {
                 entries,
                 next_cursor: next_key.map(|key| {
                     directory_page::encode_tag_tree_cursor(
@@ -9623,10 +9730,10 @@ impl VaultSession {
                 total_entries: crate::tag_tree::total_entries(&groups, &mut check)?,
                 untagged_count: untagged,
                 audio_summary: crate::tag_tree::summary(groups.len() as u64, untagged),
-            })
-        })?;
+            }
+        };
         cancel.check()?;
-        if directory_page::DirectorySnapshot::capture(conn)? != snapshot {
+        if directory_page::DirectorySnapshot::capture(conn, source)? != snapshot {
             return Err(directory_page::stale_tag_tree_cursor_error());
         }
         Ok(page)
@@ -20279,13 +20386,18 @@ impl VaultSession {
                 message: "Base paths must end in .base".to_string(),
             });
         }
-        let query = {
-            let conn = self.conn.lock().expect("session connection mutex");
-            let saved = load_saved_query(&conn, id)?;
-            parse_saved_query_envelope(&saved.query_json)?
-        };
+        let mut conn = self.conn.lock().expect("session connection mutex");
+        let saved = load_saved_query(&conn, id)?;
+        let query = parse_saved_query_envelope(&saved.query_json)?;
         let text = query_as_base_text(&query)?;
-        self.save_text(path, &text, None)?;
+        self.refuse_text_save_beforehand(path, &text)?;
+        // Plan 47 CB-45c, Call D, the lead's ruling (A) (the diff red team's
+        // F2): the export refuses what Save As refuses, a note picked from
+        // a note list that the index no longer holds. The check and the
+        // write hold the session's connection lock together, so no scan of
+        // this session commits between them.
+        refuse_a_linked_note_not_in_the_index(&conn, &query.source)?;
+        self.save_text_locked(&mut conn, path, &text, None, &[])?;
         Ok(())
     }
 
@@ -20440,9 +20552,15 @@ impl VaultSession {
         // Save As is create-only. `create_exclusive` holds the cross-process
         // IMMEDIATE lock and publishes through the provider's atomic
         // no-replace primitive, so an indexed occupant, an unindexed file, or
-        // a non-Slate writer racing the publish is never clobbered.
-        self.create_exclusive(path, &text)?;
-        Ok(())
+        // a non-Slate writer racing the publish is never clobbered. The
+        // linked note is checked under the same lock (plan 47 CB-45c, Call
+        // D).
+        match self.create_exclusive_reporting_gated(path, &text, &|conn| {
+            refuse_a_linked_note_not_in_the_index(conn, &query.source)
+        })? {
+            CreateExclusiveOutcome::Committed(_) => Ok(()),
+            CreateExclusiveOutcome::PublishedUnindexed { error, .. } => Err(error),
+        }
     }
 
     pub fn dql_as_base(&self, source: &str) -> Result<String, VaultError> {
@@ -21021,6 +21139,52 @@ enum FilterYaml {
     Not(Vec<FilterYaml>),
 }
 
+/// Plan 47 CB-45c, Call D (e), the owner's answer of 2026-12-09 ("Refuse,
+/// new detail (Recommended)"): Save As refuses a linked source whose note is
+/// no longer in the index. The hosts' note choice lists notes from the read
+/// connection, which during a scan answers from the index as it stood before
+/// the scan, and a saved `link("x.md")` with no folder resolves by name when
+/// the base is opened, so a root note the scan removed would answer as a
+/// surviving namesake.
+///
+/// The lead's ruling (A) (the diff red team's F1): only a source the reader
+/// picked from a builder's note list is checked; the pick marks it
+/// (`chosen_from_list`), and its path is the indexed path with its
+/// extension, checked exactly as the engine reads it (`src.path = ?`). An
+/// unmarked source is an authored link (`link("Note.md")` in a base, DQL's
+/// `outgoing([[x]])`), which the base resolves by name when it is opened, as
+/// Obsidian does: it saves as it did before, whatever its folder, case or
+/// extension. From the path alone the gate cannot tell a root note chosen
+/// from a stale list (`x.md`) from an authored bare name (`x.md`): refusing
+/// both refuses names the owner's answer never covered, and letting both
+/// through lets a surviving namesake answer for the chosen note, the binding
+/// the owner refused.
+fn refuse_a_linked_note_not_in_the_index(
+    conn: &Connection,
+    source: &crate::bases::QuerySource,
+) -> Result<(), VaultError> {
+    let crate::bases::QuerySource::Linked {
+        from_path,
+        chosen_from_list: true,
+        ..
+    } = source
+    else {
+        return Ok(());
+    };
+    let indexed: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM files WHERE path = ?1)",
+        rusqlite::params![from_path],
+        |row| row.get(0),
+    )?;
+    if indexed {
+        Ok(())
+    } else {
+        Err(VaultError::InvalidArgument {
+            message: format!("{from_path} is no longer in the vault; choose the note again."),
+        })
+    }
+}
+
 fn query_as_base_text(query: &crate::bases::SlateQuery) -> Result<String, VaultError> {
     validate_query_as_base(query)?;
     let mut out = String::new();
@@ -21346,7 +21510,10 @@ fn query_source_filter(
             "file.mtime >= now() - duration({})",
             expr_string_literal(&format!("{days}d"))
         ))),
-        QuerySource::Linked { from_path, depth } if *depth == 1 => Some(FilterYaml::Stmt(format!(
+        // The note choice's mark stays out of the `.base` file (ruling (A)).
+        QuerySource::Linked {
+            from_path, depth, ..
+        } if *depth == 1 => Some(FilterYaml::Stmt(format!(
             "link({}).linksTo(file.file)",
             expr_string_literal(from_path)
         ))),
@@ -23528,6 +23695,9 @@ mod tests {
     mod trash_handoff;
     // Plan 47 CB-45b (#1718): Quick Open's rank on the read connection.
     mod read_connection;
+    // Plan 47 CB-45c (#1718): the Files tree and the tag tree on the read
+    // connection.
+    mod tree_read_connection;
     #[cfg(windows)]
     #[path = "windows_long_paths.rs"]
     mod windows_long_paths;
