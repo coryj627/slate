@@ -190,5 +190,8 @@ internal sealed partial class FilesSidebarViewModel
         _pinned.ExceptWith(removed);
         _pinGeneration++;
         _prunedFolders.Add(folder);
+        // Plan 47 CB-41 (F10): Unpin all reads the pins, and nothing else
+        // raises it after the commit.
+        RaiseCommandStates();
     }
 }

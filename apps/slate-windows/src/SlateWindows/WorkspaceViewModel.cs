@@ -696,6 +696,11 @@ internal sealed partial class WorkspaceTabViewModel : BindableBase, IDisposable
                 : PropsCollapsed,
             ActiveCanvasSurface);
 
+    /// <summary>CB-38c test seam (E14): runs where a reload hands an open
+    /// popover to the tab's new coordinator; throwing here is a carry that
+    /// fails.</summary>
+    internal Action? PopoverCarryFaultForTests { get; set; }
+
     public void ReplaceItem(WorkspaceItemState item)
     {
         // W7-7 PR 7 (#1252, R-9; codex's final merge-delta check, note 2;
@@ -706,6 +711,11 @@ internal sealed partial class WorkspaceTabViewModel : BindableBase, IDisposable
         // the fault moves to the new document with the item, and every gate
         // still refuses.
         bool carriesFault = LastSaveFaulted && item == Item;
+        // Plan 47 CB-38c (Design 3): the rescan's same-item reload and a
+        // missing tab's re-seat carry an open popover the keys are in to the
+        // new coordinator, which has it before the host sees that coordinator.
+        EditorInteractionCoordinator.PopoverCarry? popoverCarry =
+            (_reloadingForRescan || _reseatingInPlace) && item == Item ? _editorInteractions?.CarryForReload() : null;
         // WB-22 (#1112): the find bar belongs to the note it searched; an
         // in-place change of item (navigation, a Base or canvas opened here)
         // closes it without moving focus. A same-item reload keeps it open
@@ -769,6 +779,26 @@ internal sealed partial class WorkspaceTabViewModel : BindableBase, IDisposable
         NotifyItemChanged();
         Load();
         InitializeEditorSession();
+        if (popoverCarry is not null)
+        {
+            try
+            {
+                PopoverCarryFaultForTests?.Invoke();
+                _editorInteractions?.AdoptCarriedPopover(popoverCarry);
+            }
+            catch (Exception exception) when (
+                exception is not OutOfMemoryException
+                    and not StackOverflowException
+                    and not AccessViolationException)
+            {
+                // CB-38c (D22, E14): a carry that fails is dropped and the
+                // popover closed, as a reload without a carry leaves it, so no
+                // half-adopted popover stays open and the tab's notifications
+                // below still run. The failure is logged by its type alone.
+                HostLog.Write(HostDiagnosticEvent.EditorPopoverCarryFailed, exception);
+                _editorInteractions?.CloseTransientUi();
+            }
+        }
 
         // Navigation replaces the tab's item IN PLACE; a reading-mode tab
         // must re-project or the surface keeps showing the previous
@@ -2396,6 +2426,26 @@ internal sealed partial class WorkspaceTabViewModel : BindableBase, IDisposable
     // W7-7 PR 7 (codex PR 7 round 4, finding 3): set while a rescan replaces
     // this tab in place.
     private bool _reloadingForRescan;
+
+    // Plan 47 CB-38c (Design 3): set while a Slate-owned Created or Renamed
+    // re-seats this missing tab in place (ReseatMissingTabs).
+    private bool _reseatingInPlace;
+
+    /// <summary>Plan 47 CB-38c: the funnel's re-seat of this missing tab, a
+    /// same-item replace that carries an open popover the keys are in.</summary>
+    internal void ReseatInPlace()
+    {
+        _reseatingInPlace = true;
+        try
+        {
+            ReplaceItem(Item);
+        }
+        finally
+        {
+            _reseatingInPlace = false;
+        }
+    }
+
     private CancellationToken _rescanReload;
 
     /// <summary>The last rescan reload's reading projection — completing at
@@ -3853,7 +3903,7 @@ internal sealed partial class WorkspaceViewModel : BindableBase, IDisposable
             {
                 tab.RetargetPath(stored);
             }
-            tab.ReplaceItem(tab.Item);
+            tab.ReseatInPlace();
         }
     }
 

@@ -2386,6 +2386,398 @@ fn save_query_as_base_and_dql_as_base_write_canonical_executable_base() {
     assert!(median_err.to_string().contains("median"), "{median_err}");
 }
 
+/// A root `x.md` that links to `a.md`, its namesake `sub/x.md` that links to
+/// `b.md`, and the two targets; scanned.
+fn namesake_vault() -> (tempfile::TempDir, VaultSession) {
+    let (tmp, session) = make_vault(|p| {
+        p.write_file("x.md", b"# Root x\n\n[[a]]\n").unwrap();
+        p.write_file("sub/x.md", b"# Sub x\n\n[[b]]\n").unwrap();
+        p.write_file("a.md", b"# A\n").unwrap();
+        p.write_file("b.md", b"# B\n").unwrap();
+    });
+    session.scan_initial(&CancelToken::new()).unwrap();
+    (tmp, session)
+}
+
+/// The JSON of a query whose source is the notes `from_path` links to, with
+/// no note choice's mark: an authored link, and every query written before
+/// the mark. Written on the JSON, as a host writes it.
+fn linked_query_json(from_path: &str) -> String {
+    let (query, warnings) = crate::bases::dql::parse_dql("TABLE WITHOUT ID file.name\n");
+    assert_eq!(warnings, []);
+    let mut value = serde_json::to_value(&query).unwrap();
+    value["source"] = serde_json::json!({ "Linked": { "from_path": from_path, "depth": 1 } });
+    value.to_string()
+}
+
+/// [`linked_query_json`] with the mark the Mac builder sets when the reader
+/// picks the note from its note list (CB-45c, Call D, under the lead's
+/// ruling (A)).
+fn chosen_query_json(from_path: &str) -> String {
+    let mut value: serde_json::Value = serde_json::from_str(&linked_query_json(from_path)).unwrap();
+    value["source"]["Linked"]["chosen_from_list"] = serde_json::Value::Bool(true);
+    value.to_string()
+}
+
+/// `Projects/Note.md`, which links to `b.md`, and `b.md`; scanned. No note
+/// sits at the root.
+fn foldered_note_vault() -> (tempfile::TempDir, VaultSession) {
+    let (tmp, session) = make_vault(|p| {
+        p.write_file("Projects/Note.md", b"# Note\n\n[[b]]\n")
+            .unwrap();
+        p.write_file("b.md", b"# B\n").unwrap();
+    });
+    session.scan_initial(&CancelToken::new()).unwrap();
+    (tmp, session)
+}
+
+/// The query inside the stored envelope of the saved query `id`.
+fn stored_query(session: &VaultSession, id: &str) -> serde_json::Value {
+    let saved = session.get_saved_query(id).unwrap();
+    let envelope: serde_json::Value = serde_json::from_str(&saved.query_json).unwrap();
+    envelope["query"].clone()
+}
+
+/// The rows of the base at `path`, opened again from disk.
+fn reopened_rows(session: &VaultSession, path: &str) -> Vec<String> {
+    let handle = session.open_base(path).unwrap();
+    session
+        .base_execute(handle, 0, None, None, &CancelToken::new())
+        .unwrap()
+        .rows
+        .into_iter()
+        .map(|row| row.file_path)
+        .collect()
+}
+
+/// Plan 47 CB-45c, Call D (e), the owner's answer of 2026-12-09 ("Refuse, new
+/// detail (Recommended)"): a note chosen from a list read before a scan, which
+/// the scan removed, is refused by Save As in core's words, with no file
+/// written. On main the base saves `link("x.md")`, which the surviving
+/// `sub/x.md` answers by name when the base is opened. A chosen note still in
+/// the index saves, and the base opened again lists that note's links. The
+/// source carries the note choice's mark (the lead's ruling (A)).
+#[test]
+fn save_as_base_refuses_a_linked_note_the_scan_removed() {
+    let (tmp, session) = namesake_vault();
+    let listed = session
+        .list_files(
+            FileFilter::MarkdownOnly,
+            Paging::first(100),
+            &CancelToken::new(),
+        )
+        .unwrap();
+    let chosen = listed
+        .items
+        .iter()
+        .find(|file| file.path == "x.md")
+        .expect("the note choice lists the root note before the scan")
+        .path
+        .clone();
+    std::fs::remove_file(tmp.path().join("x.md")).unwrap();
+    session
+        .rescan_with_progress(&CancelToken::new(), None)
+        .unwrap();
+
+    let refused = session.save_query_as_base(&chosen_query_json(&chosen), "Queries/Removed.base");
+    let saved_answers = refused
+        .is_ok()
+        .then(|| reopened_rows(&session, "Queries/Removed.base"));
+    match refused {
+        Err(VaultError::InvalidArgument { message }) => assert_eq!(
+            message,
+            "x.md is no longer in the vault; choose the note again."
+        ),
+        other => panic!(
+            "Save As of the removed root note answered {other:?}; the saved base, opened again, lists {saved_answers:?}"
+        ),
+    }
+    assert!(
+        !tmp.path().join("Queries/Removed.base").exists(),
+        "a refused Save As writes no file"
+    );
+    assert!(
+        session
+            .get_file_summary("Queries/Removed.base")
+            .unwrap()
+            .is_none(),
+        "a refused Save As indexes nothing"
+    );
+
+    session
+        .save_query_as_base(&chosen_query_json("sub/x.md"), "Queries/Sub.base")
+        .unwrap();
+    assert_eq!(
+        reopened_rows(&session, "Queries/Sub.base"),
+        vec!["b.md".to_string()],
+        "the saved base, opened again, lists the links of the note it was saved for"
+    );
+}
+
+/// CB-45c, Call D, the lead's ruling (A) (the diff red team's F1): a linked
+/// source the reader did not pick from the note list is an authored link,
+/// which the base resolves by name when it is opened, so Save As does not
+/// look it up as a path. `link("Note.md")` names `Projects/Note.md`; it saves
+/// as it did on main, and the base opened again lists that note's links.
+#[test]
+fn save_as_base_saves_an_authored_note_name_the_index_holds_under_a_folder() {
+    let (_tmp, session) = foldered_note_vault();
+
+    let saved = session.save_query_as_base(&linked_query_json("Note.md"), "Queries/Authored.base");
+
+    assert!(
+        saved.is_ok(),
+        "Save As of an authored link(\"Note.md\") answered {saved:?}"
+    );
+    assert_eq!(
+        reopened_rows(&session, "Queries/Authored.base"),
+        vec!["b.md".to_string()]
+    );
+}
+
+/// CB-45c, Call D, ruling (A) (F1's case-only twin): an authored path that
+/// differs from the indexed path only in case saves as it did on main.
+#[test]
+fn save_as_base_saves_an_authored_path_that_differs_from_the_index_only_in_case() {
+    let (tmp, session) = foldered_note_vault();
+
+    let saved =
+        session.save_query_as_base(&linked_query_json("projects/note.md"), "Queries/Cased.base");
+
+    assert!(
+        saved.is_ok(),
+        "Save As of an authored link(\"projects/note.md\") answered {saved:?}"
+    );
+    assert!(tmp.path().join("Queries/Cased.base").exists());
+}
+
+/// CB-45c, Call D, ruling (A): the note choice's mark never reaches the
+/// written `.base`, which stays Obsidian's format. A base saved from a chosen
+/// note is the same text as one saved from the same source unmarked.
+#[test]
+fn a_base_saved_from_a_chosen_note_carries_no_trace_of_the_mark() {
+    let (tmp, session) = namesake_vault();
+
+    session
+        .save_query_as_base(&chosen_query_json("sub/x.md"), "Queries/Chosen.base")
+        .unwrap();
+    session
+        .save_query_as_base(&linked_query_json("sub/x.md"), "Queries/Plain.base")
+        .unwrap();
+
+    let chosen = std::fs::read_to_string(tmp.path().join("Queries/Chosen.base")).unwrap();
+    let plain = std::fs::read_to_string(tmp.path().join("Queries/Plain.base")).unwrap();
+    assert_eq!(chosen, plain);
+    assert!(!chosen.contains("chosen"), "{chosen}");
+}
+
+/// CB-45c, Call D, ruling (A): a saved query keeps the note choice's mark
+/// through its save, an update and a reload, so a builder opened on it (the
+/// Windows saved-query route) still has Save As check the note. A saved query
+/// with no mark is stored as on main, with no such field.
+#[test]
+fn a_saved_query_keeps_the_note_choice_mark_through_save_update_and_reload() {
+    let (tmp, session) = namesake_vault();
+    let id = session
+        .save_query(
+            "Chosen x",
+            None,
+            &chosen_query_json("x.md"),
+            SavedQuerySourceSyntax::Builder,
+        )
+        .unwrap();
+    assert_eq!(
+        stored_query(&session, &id)["source"]["Linked"]["chosen_from_list"],
+        serde_json::Value::Bool(true),
+        "the saved query, read back, lost the note choice's mark: {}",
+        stored_query(&session, &id)
+    );
+
+    session
+        .update_saved_query(
+            &id,
+            Some("updated"),
+            &stored_query(&session, &id).to_string(),
+            SavedQuerySourceSyntax::Builder,
+        )
+        .unwrap();
+    let reloaded = stored_query(&session, &id);
+    assert_eq!(
+        reloaded["source"]["Linked"]["chosen_from_list"],
+        serde_json::Value::Bool(true),
+        "the updated saved query lost the mark: {reloaded}"
+    );
+
+    std::fs::remove_file(tmp.path().join("x.md")).unwrap();
+    session
+        .rescan_with_progress(&CancelToken::new(), None)
+        .unwrap();
+    match session.save_query_as_base(&reloaded.to_string(), "Queries/FromSaved.base") {
+        Err(VaultError::InvalidArgument { message }) => assert_eq!(
+            message,
+            "x.md is no longer in the vault; choose the note again."
+        ),
+        other => panic!("Save As from the reloaded saved query answered {other:?}"),
+    }
+
+    let plain = session
+        .save_query(
+            "Plain x",
+            None,
+            &linked_query_json("sub/x.md"),
+            SavedQuerySourceSyntax::Builder,
+        )
+        .unwrap();
+    let stored = session.get_saved_query(&plain).unwrap().query_json;
+    assert!(!stored.contains("chosen_from_list"), "{stored}");
+}
+
+/// CB-45c, Call D, ruling (A) (the diff red team's F2): exporting a saved
+/// query whose chosen note the scan removed is refused as Save As refuses
+/// it, and writes nothing. On the gate before the ruling the export wrote
+/// `link("x.md")`, which the surviving `sub/x.md` answers by name. A saved
+/// query with no mark, as every query saved before the mark, exports as it
+/// did on main.
+#[test]
+fn export_refuses_a_chosen_note_the_scan_removed() {
+    let (tmp, session) = namesake_vault();
+    let id = session
+        .save_query(
+            "Chosen x",
+            None,
+            &chosen_query_json("x.md"),
+            SavedQuerySourceSyntax::Builder,
+        )
+        .unwrap();
+    let authored = session
+        .save_query(
+            "Authored x",
+            None,
+            &linked_query_json("x.md"),
+            SavedQuerySourceSyntax::Builder,
+        )
+        .unwrap();
+    std::fs::remove_file(tmp.path().join("x.md")).unwrap();
+    session
+        .rescan_with_progress(&CancelToken::new(), None)
+        .unwrap();
+
+    let refused = session.export_saved_query_as_base(&id, "Queries/Export.base");
+    let written = tmp.path().join("Queries/Export.base").exists();
+    match refused {
+        Err(VaultError::InvalidArgument { message }) => assert_eq!(
+            message,
+            "x.md is no longer in the vault; choose the note again."
+        ),
+        other => panic!(
+            "the export of the removed chosen note answered {other:?}; a file written: {written}"
+        ),
+    }
+    assert!(!written, "a refused export writes no file");
+
+    session
+        .export_saved_query_as_base(&authored, "Queries/Authored.base")
+        .unwrap();
+    assert!(tmp.path().join("Queries/Authored.base").exists());
+
+    let kept = session
+        .save_query(
+            "Chosen sub x",
+            None,
+            &chosen_query_json("sub/x.md"),
+            SavedQuerySourceSyntax::Builder,
+        )
+        .unwrap();
+    session
+        .export_saved_query_as_base(&kept, "Queries/Kept.base")
+        .unwrap();
+    assert_eq!(
+        reopened_rows(&session, "Queries/Kept.base"),
+        vec!["b.md".to_string()]
+    );
+}
+
+/// CB-45c, Call D, ruling (A) (F2), Codex round 2: an export whose chosen
+/// note another session's scan removes after the export read its saved
+/// query, and before its write, is refused and writes nothing. Another
+/// session (the CLI beside the app) does not take this session's connection
+/// lock, so the check runs inside the write's own transaction, under the
+/// cache's writer lock. Checked under this session's lock only, before the
+/// write, the export wrote a base whose `link("x.md")` the surviving
+/// `sub/x.md` answers by name.
+#[test]
+fn export_refuses_a_chosen_note_another_sessions_scan_removes_before_its_write() {
+    let (tmp, session) = namesake_vault();
+    let id = session
+        .save_query(
+            "Chosen x",
+            None,
+            &chosen_query_json("x.md"),
+            SavedQuerySourceSyntax::Builder,
+        )
+        .unwrap();
+    let other = VaultSession::from_filesystem(tmp.path().to_path_buf()).unwrap();
+    let note = tmp.path().join("x.md");
+    crate::session::export_write_seam::install(move || {
+        std::fs::remove_file(&note).unwrap();
+        other
+            .rescan_with_progress(&CancelToken::new(), None)
+            .unwrap();
+    });
+
+    let refused = session.export_saved_query_as_base(&id, "Queries/Export.base");
+    let written = tmp.path().join("Queries/Export.base").exists();
+    match refused {
+        Err(VaultError::InvalidArgument { message }) => assert_eq!(
+            message,
+            "x.md is no longer in the vault; choose the note again."
+        ),
+        other => panic!(
+            "the export across another session's removal of the chosen note answered \
+             {other:?}; a file written: {written}"
+        ),
+    }
+    assert!(!written, "a refused export writes no file");
+}
+
+/// CB-45c, Call D (e): an extensionless linked source is an authored link
+/// (DQL's `outgoing([[x]])`), which the engine resolves by name on purpose
+/// (`bases/engine.rs`), so Save As does not look it up as a path. It saves
+/// with the root note removed, and the base opened again lists the links of
+/// the note the link names now.
+#[test]
+fn save_as_base_saves_an_authored_link_source_that_names_no_path() {
+    let (tmp, session) = namesake_vault();
+    std::fs::remove_file(tmp.path().join("x.md")).unwrap();
+    session
+        .rescan_with_progress(&CancelToken::new(), None)
+        .unwrap();
+    let (query, warnings) =
+        crate::bases::dql::parse_dql("TABLE WITHOUT ID file.name\nFROM outgoing([[x]])\n");
+    assert_eq!(warnings, []);
+    assert_eq!(
+        query.source,
+        crate::bases::QuerySource::Linked {
+            from_path: "x".to_string(),
+            depth: 1,
+            chosen_from_list: false,
+        },
+        "premise: DQL writes the authored link without an extension"
+    );
+
+    session
+        .save_query_as_base(
+            &serde_json::to_string(&query).unwrap(),
+            "Queries/Authored.base",
+        )
+        .unwrap();
+
+    assert_eq!(
+        reopened_rows(&session, "Queries/Authored.base"),
+        vec!["b.md".to_string()]
+    );
+}
+
 #[test]
 fn save_query_as_base_requires_base_extension_but_accepts_case_insensitively() {
     let (_tmp, session) = make_vault(|_| {});
@@ -4997,6 +5389,7 @@ fn a_failed_lookup_of_an_extensionless_linked_source_fails_the_query() {
         crate::bases::QuerySource::Linked {
             from_path: "Hub".to_string(),
             depth: 1,
+            chosen_from_list: false,
         },
         &["file.name"],
     );
