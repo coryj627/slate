@@ -41,6 +41,9 @@ internal enum EditorInteractionWorkerKind
     /// <summary>The embed preview resolve (W7-7 R-8): a fault injected
     /// here is the resolver throwing.</summary>
     EmbedPreview,
+    /// <summary>Plan 47 CB-38c: Open source's and Jump to source's check of
+    /// their target; a fault injected here is the check throwing.</summary>
+    SourceCheck,
 }
 
 internal sealed class EditorPreferencesViewModel : BindableBase, IDisposable
@@ -698,6 +701,16 @@ internal sealed class EditorInteractionCoordinator : BindableBase, IDisposable
                 {
                     _hoveredCitationByteOffset = null;
                     _popoverHoldsTheKeys = false;
+                    _presentation = null;
+                    _followOpening = null;
+                    _whenTheKeysLeave = null;
+                    _pendingTurn = null;
+                    _unprovedFollow = null;
+                    _contentHoldsTheKeys = false;
+                    // The request's link and place (the note's whole text) are
+                    // not kept past the popover they were asked for.
+                    _requestLink = null;
+                    _requestPlace = null;
                     RetireEmbedRequest();
                     _popoverFocusPending = false;
                     PopoverEmbedRoot = null;
@@ -1432,11 +1445,1063 @@ internal sealed class EditorInteractionCoordinator : BindableBase, IDisposable
         }
         _pendingHoverUtf16 = null;
         _pendingHoveredCitationByteOffset = null;
-        RetireEmbedRequest();
-        ClosePopover(requestFocus: false);
+        // Plan 47 CB-38c (#1665, rule A): an open popover the keys are in
+        // survives a change the reader did not make with the keys there; its
+        // embed is followed once the note's links are read again. Any other
+        // popover closes, as before.
+        bool keep = KeepsPopoverOverAnOutsideChange;
+        if (!keep)
+        {
+            RetireEmbedRequest();
+            ClosePopover(requestFocus: false);
+        }
+
         QueueArtifactCacheRefresh();
         QueueCitationCacheRefresh();
+        if (keep)
+        {
+            FollowAfterAnOutsideChange();
+        }
     }
+
+    // ---- Plan 47 CB-38c: the popover over an outside change ---------------------
+
+    /// <summary>What an open popover presents.</summary>
+    internal enum PopoverShows
+    {
+        Loading,
+        Card,
+        Unavailable,
+        Citation,
+    }
+
+    /// <summary>What the popover presents and the request it came from (CB-38c
+    /// Design 2): the embed's link, source line and span, the place it was
+    /// taken at (<see cref="EmbedPlace"/>), the outcome shown (an
+    /// <c>EmbedPreviewOutcome</c>), or a citation's offset, preview (a
+    /// <c>CitationPreview</c>) and whether it was hovered.
+    /// Set where a request is taken (<see cref="PreviewEmbed"/>), where an
+    /// outcome or a citation is presented (<see cref="PublishEmbedPreview"/>,
+    /// <see cref="PresentCitation"/>), and where a press finds its target gone;
+    /// cleared on close. An outside change carries it into a new coordinator,
+    /// follows its embed and compares against it.</summary>
+    internal sealed record PopoverPresentation(
+        PopoverShows Kind,
+        OutgoingLink? Link,
+        int SourceLine,
+        uint SpanStartByte,
+        uint SpanEndByte,
+        EmbedPlace? Place,
+        object? Outcome,
+        uint CitationOffset,
+        object? Citation,
+        bool Hovered);
+
+    /// <summary>CB-38c (C1-1): where the popover took its embed: the editor's
+    /// text then, the embed's UTF-16 span in that text, and how many embeds
+    /// its line held. A follow finds the embed in the note as it is now only
+    /// where the two texts prove it is the same one
+    /// (<see cref="FindTheShownEmbed"/>).</summary>
+    internal sealed record EmbedPlace(string Text, int Start, int End, int LineEmbeds)
+    {
+        // The note's text stays out of the printed form.
+        public override string ToString() => $"EmbedPlace {{ Start = {Start}, End = {End}, LineEmbeds = {LineEmbeds} }}";
+    }
+
+    /// <summary>An open popover handed from a coordinator a reload disposes to
+    /// the one that replaces it: what it presents, whether the keys were in its
+    /// content, the source its Open source opened, the opening a press's
+    /// answer belongs to (E7), and a press's turn of the card that still waits
+    /// for the keys to leave its content (C3-1). The keys were in the popover,
+    /// or nothing is carried.</summary>
+    internal sealed record PopoverCarry(
+        PopoverPresentation Presentation,
+        bool ContentHoldsTheKeys,
+        string? SourcePath,
+        object? PressScope,
+        CarriedTurn? Turn = null);
+
+    /// <summary>CB-38c (C3-1): a press's turn of the card to core's unavailable
+    /// outcome, as data: the anchored target and the path the press checked,
+    /// and the reason it said.</summary>
+    internal sealed record CarriedTurn(string AnchoredTarget, string Path, EmbedUnresolvedReason Reason);
+
+    /// <summary>CB-38c (C3-1): a press's turn that waits for the keys to leave
+    /// the content: the outcome the popover showed when the press was answered,
+    /// the opening it was pressed in, what the press checked
+    /// (<see cref="TurnTheCardOnItsPress"/>), and the request generation when
+    /// it was answered, so an outcome asked for after it is known to be newer
+    /// (<see cref="PublishEmbedPreview"/>).</summary>
+    private sealed record PendingTurn(object Outcome, object? Opening, CarriedTurn Checked, int Answered);
+
+    private PopoverPresentation? _presentation;
+    // CB-38c (C3-2): the opening an outside change kept, while a follow waits
+    // for the note's links to be read again before it follows its embed; null
+    // when none. The follow acts while that opening stands, wherever the keys
+    // are by then.
+    private object? _followOpening;
+    // CB-38c (red team 2's M2): the note's text, and the session's generation,
+    // at the last follow that proved nothing; null after a follow that proved
+    // its embed, and when the popover closes or opens again.
+    private (string Text, ulong Generation)? _unprovedFollow;
+    // Whether the keys are in the popover's content (the card, or the body that
+    // shows a loading, unavailable or citation text), as the host says; and
+    // what waits for them to leave it, so nothing collapses or rebuilds what
+    // holds them: a refresh's outcome, and a press's turn of the card to
+    // unavailable (C3-1).
+    private bool _contentHoldsTheKeys;
+    private Action? _whenTheKeysLeave;
+    private PendingTurn? _pendingTurn;
+    // E7: the popover as the reader opened it, a new one at each open, kept
+    // while a preview still loading is asked for again (C3-2), and the old
+    // one's after a reload carried it, so a press's answer, and work an
+    // outside change queued, acts only on the popover it belongs to.
+    private object? _pressScope;
+    // The request in flight: its own inputs, whether its outcome is a refresh
+    // (compared, and said with nothing), and whether a carried outcome is
+    // being presented again (said with nothing, Open source kept).
+    private OutgoingLink? _requestLink;
+    private uint _requestStart;
+    private uint _requestEnd;
+    private EmbedPlace? _requestPlace;
+    private bool _requestIsRefresh;
+    // CB-38c (C3-2): the request asks again for what the popover shows, which
+    // the reader did not ask for this time: its outcome is said only while the
+    // keys are in the popover.
+    private bool _requestAskedAgain;
+    private bool _replaying;
+    private string? _replaySourcePath;
+
+    private bool KeepsPopoverOverAnOutsideChange => IsPopoverOpen && _popoverHoldsTheKeys && !_disposed;
+
+    /// <summary>CB-38c (C3-2): whether <paramref name="opening"/>, the opening
+    /// some queued work was queued for, still stands: work an outside change
+    /// queued acts in that opening, wherever the keys are when it runs, and in
+    /// no other.</summary>
+    private bool StillTheOpening(object? opening) =>
+        !_disposed && IsPopoverOpen && opening is not null && ReferenceEquals(opening, _pressScope);
+
+    /// <summary>CB-38c test seams: each follow that ran, each refresh outcome
+    /// this coordinator handled (unchanged, moved, waiting for the keys, or
+    /// shown), each press whose check was answered, and, apart, whether a
+    /// refresh's outcome and whether a press's turn wait for the keys to leave
+    /// the popover's content.</summary>
+    internal int FollowsSettledForTests { get; private set; }
+
+    internal int RefreshesSettledForTests { get; private set; }
+
+    internal int SourceChecksAnsweredForTests { get; private set; }
+
+    internal bool RefreshWaitsForTheKeysForTests => _whenTheKeysLeave is not null;
+
+    internal bool PressTurnWaitsForTheKeysForTests => _pendingTurn is not null;
+
+    internal bool ContentHoldsTheKeysForTests => _contentHoldsTheKeys;
+
+    /// <summary>CB-38c Design 4: an outside change while the keys are in the
+    /// popover. A citation keeps what it shows (#1955 carries its refresh). An
+    /// embed is followed once the note's links are read again; a preview still
+    /// loading is first asked for again with the embed it shows (D6). A
+    /// request's key holds the editor's revision (<see cref="RequestKey"/>), so
+    /// a request the change made stale, whether it moved the note's saved bytes
+    /// or only the editor's text (a mirrored peer edit, E1), is another request
+    /// and is asked for again, never left loading. What this queues acts in the
+    /// opening the change kept, wherever the keys are when it runs (C3-2).</summary>
+    private void FollowAfterAnOutsideChange()
+    {
+        if (_presentation is not { Kind: not PopoverShows.Citation } shown || _tab.SavedContentHash is null)
+        {
+            return;
+        }
+
+        object? opening = _pressScope;
+        _followOpening = opening;
+        bool shutting = _dispatcher.HasShutdownStarted || _dispatcher.HasShutdownFinished;
+        if (shown.Kind is PopoverShows.Loading && !shutting)
+        {
+            // A turn later, once the change that called this has finished and
+            // the editor's revision is the note's.
+            _ = _dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() => AskAgainForTheLoadingPreview(opening)));
+        }
+
+        bool loading;
+        bool current;
+        lock (_artifactCacheGate)
+        {
+            loading = _artifactCacheLoading;
+            current = !loading
+                && string.Equals(_artifactCachePath, _tab.Path, StringComparison.Ordinal)
+                && string.Equals(_artifactCacheHash, _tab.SavedContentHash, StringComparison.Ordinal)
+                && _artifactCacheSessionGeneration == _session.InteractionGeneration();
+        }
+
+        if (current)
+        {
+            // The links already describe the saved note (a mirrored peer edit
+            // leaves the saved hash as it was): follow a turn later, once the
+            // change that called this has finished.
+            if (!shutting)
+            {
+                _ = _dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(FollowTheEmbed));
+            }
+        }
+        else if (!loading)
+        {
+            // A load in flight publishes and follows; otherwise one is asked
+            // for (a document change leaves the cache to the next gesture).
+            QueueArtifactCacheRefresh();
+        }
+    }
+
+    /// <summary>CB-38c (C3-2): a preview still loading is asked for again in
+    /// the opening the change kept, while that opening stands, wherever the
+    /// keys are by then; its outcome is said only if they are in the popover
+    /// when it lands. A popover closed or opened again since asks for
+    /// nothing.</summary>
+    private void AskAgainForTheLoadingPreview(object? opening)
+    {
+        if (StillTheOpening(opening) && _presentation is { Kind: PopoverShows.Loading, Link: { } link } shown)
+        {
+            _ = PreviewEmbed(null, (link, shown.SourceLine, shown.SpanStartByte, shown.SpanEndByte, shown.Place));
+        }
+    }
+
+    /// <summary>CB-38c Design 4 and 5: the embed found again in the note's
+    /// links, just published, only where the note's text proves it is the one
+    /// the popover shows (C1-1, <see cref="FindTheShownEmbed"/>); else none,
+    /// and the popover keeps what it shows (a preview still loading has
+    /// already been asked for again with the embed it shows). A preview still
+    /// loading is asked for again; a card or an unavailable outcome is resolved
+    /// again and compared (<see cref="PublishEmbedPreview"/>). A dirty tab keeps
+    /// what it shows: its links describe the saved note, not the editor's text,
+    /// so no place in that text is proved by them. The follow acts in the
+    /// opening the change kept, wherever the keys are by then (C3-2). After a
+    /// follow that proved nothing, the note's text then is the baseline for
+    /// the next: while the text is still that text, a later run resolves the
+    /// shown link again in place (red team 2's M2).</summary>
+    private void FollowTheEmbed()
+    {
+        // Links that do not yet describe the saved note (the index behind it)
+        // are not followed; the next publication is.
+        if (_followOpening is not { } opening || !_artifactCacheSourceCurrent)
+        {
+            return;
+        }
+
+        _followOpening = null;
+        FollowsSettledForTests++;
+        if (!StillTheOpening(opening)
+            || _presentation is not { Link: not null, Place: { } place } shown
+            || shown.Kind is PopoverShows.Citation
+            || _tab.EditorSession is not { } editorSession
+            || _tab.EditorDocument is not { } document
+            || _tab.IsDirty)
+        {
+            return;
+        }
+
+        string now = document.Text;
+        ulong sessionGeneration = _session.InteractionGeneration();
+        if (_unprovedFollow is { } unproved && string.Equals(unproved.Text, now, StringComparison.Ordinal))
+        {
+            // The note's text is the one the last follow proved nothing in, so
+            // what a later run changed lies outside the note: the shown link is
+            // resolved again in place, by its anchored target, as a preview
+            // still loading is asked for again (FollowAfterAnOutsideChange has
+            // asked for one already). It is the same link, so the card cannot
+            // move to another embed. A follow in the same run (the session's
+            // generation unchanged) asks for nothing, so the write that proved
+            // nothing asks for nothing itself.
+            if (unproved.Generation != sessionGeneration)
+            {
+                _unprovedFollow = (now, sessionGeneration);
+                if (shown.Kind is not PopoverShows.Loading)
+                {
+                    RefreshTheShownLinkInPlace(shown, place, editorSession);
+                }
+            }
+
+            return;
+        }
+
+        if (FindTheShownEmbed(place, editorSession, now) is not { } embed)
+        {
+            _unprovedFollow = (now, sessionGeneration);
+            return;
+        }
+
+        _unprovedFollow = null;
+        string requestKey = RequestKey(
+            _tab.Path, _tab.SavedContentHash!, editorSession.Revision, sessionGeneration, embed.Start, embed.End);
+        if (string.Equals(_embedRequestKey, requestKey, StringComparison.Ordinal))
+        {
+            // That very request, at this revision of the editor's text, is in
+            // flight (or waits for the keys to leave the content): its outcome
+            // is current when it lands, and it publishes as it is.
+            return;
+        }
+
+        if (shown.Kind is PopoverShows.Loading)
+        {
+            // Red team 2's L6: the follow proved the very embed the preview
+            // was asked for again with, at the same span and line, and that
+            // request, asked for the note as it is now, is in flight: it stands,
+            // and its outcome keeps the place the follow proved. The very embed
+            // is every input the resolve and its publication read from the
+            // link: the target as written, the anchored target, and the display
+            // text, which core gives an image as its alt (Codex round 5: an
+            // alias or alt rewritten at the same length is another request).
+            if (shown.SpanStartByte == embed.Start
+                && shown.SpanEndByte == embed.End
+                && shown.SourceLine == embed.SourceLine
+                && shown.Link is { } asked
+                && string.Equals(asked.TargetRaw, embed.Link.TargetRaw, StringComparison.Ordinal)
+                && string.Equals(ComposeAnchoredTarget(asked), ComposeAnchoredTarget(embed.Link), StringComparison.Ordinal)
+                && string.Equals(asked.DisplayText, embed.Link.DisplayText, StringComparison.Ordinal)
+                && string.Equals(
+                    _embedRequestKey,
+                    ShownEmbedKey(place, _tab.Path, _tab.SavedContentHash!, editorSession.Revision, sessionGeneration, shown.SpanStartByte, shown.SpanEndByte),
+                    StringComparison.Ordinal))
+            {
+                _requestPlace = embed.Place;
+                return;
+            }
+
+            _ = PreviewEmbed(null, (embed.Link, embed.SourceLine, embed.Start, embed.End, embed.Place));
+            return;
+        }
+
+        StartRefresh(embed.Link, embed.SourceLine, embed.Start, embed.End, embed.Place);
+    }
+
+    /// <summary>CB-38c (red team 2's M2): the shown link resolved again where
+    /// the popover shows it, keyed apart from Ctrl+E's while the note's text is
+    /// not the one the embed was taken from (<see cref="ShownEmbedKey"/>), and
+    /// compared as every refresh is.</summary>
+    private void RefreshTheShownLinkInPlace(PopoverPresentation shown, EmbedPlace place, AvalonDocumentBufferSession editorSession)
+    {
+        if (shown.Link is not { } link || _tab.SavedContentHash is not { } savedHash)
+        {
+            return;
+        }
+
+        string requestKey = ShownEmbedKey(
+            place, _tab.Path, savedHash, editorSession.Revision, _session.InteractionGeneration(), shown.SpanStartByte, shown.SpanEndByte);
+        if (string.Equals(_embedRequestKey, requestKey, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        StartRefresh(link, shown.SourceLine, shown.SpanStartByte, shown.SpanEndByte, place, requestKey);
+    }
+
+    /// <summary>CB-38c (R20, E1): a request's key, Ctrl+E's span shape with the
+    /// editor's revision, so a request is the one in flight only while the note's
+    /// saved bytes, the editor's text, the session and the span are all as they
+    /// were when it was asked for.</summary>
+    private static string RequestKey(string path, string savedHash, long revision, ulong sessionGeneration, uint start, uint end) =>
+        $"{path}:{savedHash}:{revision}:{sessionGeneration}:{start}:{end}";
+
+    /// <summary>CB-38c (C1-1): the key of a request a popover asks for again
+    /// with the embed it shows (a carried card presented again, a preview still
+    /// loading asked for again). Its span is the embed's place in the text it
+    /// was taken from; while the editor's text is still that text the key is
+    /// Ctrl+E's, and once the text has changed nothing proves the embed sits
+    /// there now, so the key is set apart and no gesture on what sits there
+    /// now is taken for the request the popover shows.</summary>
+    private string ShownEmbedKey(EmbedPlace? place, string path, string savedHash, long revision, ulong sessionGeneration, uint start, uint end)
+    {
+        string key = RequestKey(path, savedHash, revision, sessionGeneration, start, end);
+        return place is not null && _tab.EditorDocument is { } document && string.Equals(place.Text, document.Text, StringComparison.Ordinal)
+            ? key
+            : "unproved:" + key;
+    }
+
+    /// <summary>CB-38c (C1-1): the embed the popover shows, in the note as it
+    /// is now, only where the text it was taken from and the text now prove it
+    /// is the same one; else null. The proofs, the first that finds an embed
+    /// exactly where it points: (1) its line is kept by the note's line diff
+    /// (the lines the two texts share at either end, then the lines each holds
+    /// once, in an order both keep, again between each two of those), and an
+    /// embed sits at the same columns of the line it is kept as; (2) nothing
+    /// outside the embed changed, and an embed sits at exactly the span its
+    /// rewrite takes; (3) nothing outside its line changed, the line held that
+    /// embed alone, and what replaced the line holds exactly one embed.
+    /// Anything else, a rewrite of its line together with any other change in
+    /// the same write among them, proves nothing.</summary>
+    private (OutgoingLink Link, uint Start, uint End, int SourceLine, EmbedPlace Place)? FindTheShownEmbed(
+        EmbedPlace shown,
+        AvalonDocumentBufferSession session,
+        string now)
+    {
+        string was = shown.Text;
+        (int Start, int End, uint StartByte, uint EndByte, OutgoingLink Link)[] embeds =
+        [
+            .. _linksBySpan
+                .Where(entry => entry.Key.Embed)
+                .Select(entry => (
+                    Math.Clamp(session.ByteToUtf16(entry.Key.Start), 0, now.Length),
+                    Math.Clamp(session.ByteToUtf16(entry.Key.End), 0, now.Length),
+                    entry.Key.Start,
+                    entry.Key.End,
+                    entry.Value)),
+        ];
+        (int Start, int Length)[] wasLines = LinesOf(was);
+        (int Start, int Length)[] nowLines = LinesOf(now);
+        int line = LineAt(wasLines, shown.Start);
+        (int lineStart, int lineLength) = wasLines[line];
+        if ((EmbedAt(KeptPlace()) ?? EmbedAt(Unchanged(was, now, shown.Start, shown.End)) ?? EmbedAt(AlonePlace())) is not { } match)
+        {
+            return null;
+        }
+
+        int nowLine = LineAt(nowLines, match.Start);
+        int lineEmbeds = embeds.Count(embed => LineAt(nowLines, embed.Start) == nowLine);
+        return (match.Link, match.StartByte, match.EndByte, nowLine + 1, new EmbedPlace(now, match.Start, match.End, lineEmbeds));
+
+        (int Start, int End)? KeptPlace()
+        {
+            int kept = shown.End <= lineStart + lineLength ? KeptLine(TextsOf(was, wasLines), TextsOf(now, nowLines), line) : -1;
+            return kept < 0 ? null : (nowLines[kept].Start + (shown.Start - lineStart), nowLines[kept].Start + (shown.End - lineStart));
+        }
+
+        (int Start, int End)? AlonePlace() =>
+            shown.LineEmbeds == 1
+            && Unchanged(was, now, lineStart, lineStart + lineLength) is { } region
+            && embeds.Where(embed => embed.Start >= region.Start && embed.End <= region.End).ToArray() is [var only]
+                ? (only.Start, only.End)
+                : null;
+
+        (int Start, int End, uint StartByte, uint EndByte, OutgoingLink Link)? EmbedAt((int Start, int End)? place) =>
+            place is { } at && embeds.Where(embed => embed.Start == at.Start && embed.End == at.End).ToArray() is [var only]
+                ? only
+                : null;
+    }
+
+    /// <summary>Where <paramref name="from"/> to <paramref name="to"/> lies in
+    /// <paramref name="now"/> when everything before and after it in
+    /// <paramref name="was"/> is unchanged there; else null.</summary>
+    private static (int Start, int End)? Unchanged(string was, string now, int from, int to)
+    {
+        int after = was.Length - to;
+        return from + after <= now.Length
+            && was.AsSpan(0, from).SequenceEqual(now.AsSpan(0, from))
+            && was.AsSpan(to).SequenceEqual(now.AsSpan(now.Length - after))
+            ? (from, now.Length - after)
+            : null;
+    }
+
+    /// <summary>Each line's start and length (its line break left out), as the
+    /// editor splits lines: at "\r\n", "\n" or "\r".</summary>
+    private static (int Start, int Length)[] LinesOf(string text)
+    {
+        var lines = new List<(int Start, int Length)>();
+        int start = 0;
+        for (int i = 0; i < text.Length; i++)
+        {
+            if (text[i] is not ('\r' or '\n'))
+            {
+                continue;
+            }
+
+            lines.Add((start, i - start));
+            if (text[i] == '\r' && i + 1 < text.Length && text[i + 1] == '\n')
+            {
+                i++;
+            }
+
+            start = i + 1;
+        }
+
+        lines.Add((start, text.Length - start));
+        return [.. lines];
+    }
+
+    private static string[] TextsOf(string text, (int Start, int Length)[] lines) =>
+        [.. lines.Select(line => text.Substring(line.Start, line.Length))];
+
+    /// <summary>The index of the line that holds <paramref name="offset"/>.</summary>
+    private static int LineAt((int Start, int Length)[] lines, int offset)
+    {
+        int low = 0;
+        int high = lines.Length - 1;
+        while (low < high)
+        {
+            int middle = (low + high + 1) / 2;
+            if (lines[middle].Start <= offset)
+            {
+                low = middle;
+            }
+            else
+            {
+                high = middle - 1;
+            }
+        }
+
+        return low;
+    }
+
+    // A note whose line diff needs more rounds than this proves nothing: each
+    // round is a pass over the lines between two anchors, on the dispatcher.
+    private const int LineDiffRounds = 64;
+
+    /// <summary>The index in <paramref name="now"/> of line <paramref name="line"/>
+    /// of <paramref name="was"/> when a patience line diff keeps it, else -1:
+    /// the lines both share at either end are kept; between them, the lines
+    /// that each side holds exactly once are kept in the longest order both
+    /// sides share; and the same again between the two of those around the
+    /// line.</summary>
+    private static int KeptLine(string[] was, string[] now, int line)
+    {
+        int wasLow = 0;
+        int wasHigh = was.Length;
+        int nowLow = 0;
+        int nowHigh = now.Length;
+        for (int round = 0; round < LineDiffRounds; round++)
+        {
+            while (wasLow < wasHigh && nowLow < nowHigh && string.Equals(was[wasLow], now[nowLow], StringComparison.Ordinal))
+            {
+                if (wasLow == line)
+                {
+                    return nowLow;
+                }
+
+                wasLow++;
+                nowLow++;
+            }
+
+            while (wasLow < wasHigh && nowLow < nowHigh && string.Equals(was[wasHigh - 1], now[nowHigh - 1], StringComparison.Ordinal))
+            {
+                wasHigh--;
+                nowHigh--;
+                if (wasHigh == line)
+                {
+                    return nowHigh;
+                }
+            }
+
+            if (line < wasLow || line >= wasHigh || nowLow >= nowHigh)
+            {
+                return -1;
+            }
+
+            List<(int Was, int Now)> anchors = UniqueLinesInOrder(was, wasLow, wasHigh, now, nowLow, nowHigh);
+            if (anchors.Count == 0)
+            {
+                return -1;
+            }
+
+            foreach ((int anchorWas, int anchorNow) in anchors)
+            {
+                if (anchorWas == line)
+                {
+                    return anchorNow;
+                }
+
+                if (anchorWas < line)
+                {
+                    wasLow = anchorWas + 1;
+                    nowLow = anchorNow + 1;
+                }
+                else
+                {
+                    wasHigh = anchorWas;
+                    nowHigh = anchorNow;
+                    break;
+                }
+            }
+        }
+
+        return -1;
+    }
+
+    /// <summary>The lines each range holds exactly once, with the same text on
+    /// both sides, in the longest run whose places rise on both sides.</summary>
+    private static List<(int Was, int Now)> UniqueLinesInOrder(string[] was, int wasLow, int wasHigh, string[] now, int nowLow, int nowHigh)
+    {
+        var seen = new Dictionary<string, (int InWas, int InNow, int Now)>(StringComparer.Ordinal);
+        for (int i = wasLow; i < wasHigh; i++)
+        {
+            _ = seen.TryGetValue(was[i], out (int InWas, int InNow, int Now) counts);
+            seen[was[i]] = (counts.InWas + 1, counts.InNow, counts.Now);
+        }
+
+        for (int i = nowLow; i < nowHigh; i++)
+        {
+            if (seen.TryGetValue(now[i], out (int InWas, int InNow, int Now) counts))
+            {
+                seen[now[i]] = (counts.InWas, counts.InNow + 1, i);
+            }
+        }
+
+        var pairs = new List<(int Was, int Now)>();
+        for (int i = wasLow; i < wasHigh; i++)
+        {
+            if (seen[was[i]] is (1, 1, int at))
+            {
+                pairs.Add((i, at));
+            }
+        }
+
+        // The longest run of pairs whose places in now rise (patience sorting).
+        var tails = new List<int>();
+        int[] previous = new int[pairs.Count];
+        for (int i = 0; i < pairs.Count; i++)
+        {
+            int low = 0;
+            int high = tails.Count;
+            while (low < high)
+            {
+                int middle = (low + high) / 2;
+                if (pairs[tails[middle]].Now < pairs[i].Now)
+                {
+                    low = middle + 1;
+                }
+                else
+                {
+                    high = middle;
+                }
+            }
+
+            previous[i] = low > 0 ? tails[low - 1] : -1;
+            if (low == tails.Count)
+            {
+                tails.Add(i);
+            }
+            else
+            {
+                tails[low] = i;
+            }
+        }
+
+        var run = new List<(int Was, int Now)>();
+        for (int i = tails.Count > 0 ? tails[^1] : -1; i >= 0; i = previous[i])
+        {
+            run.Add(pairs[i]);
+        }
+
+        run.Reverse();
+        return run;
+    }
+
+    /// <summary>How many of the note's embeds, as this coordinator holds its
+    /// links, start on <paramref name="line"/>.</summary>
+    private int EmbedsOnLine(AvalonDocumentBufferSession session, ICSharpCode.AvalonEdit.Document.TextDocument document, int line) =>
+        _linksBySpan.Count(entry => entry.Key.Embed && LineOf(session, document, entry.Key.Start) == line);
+
+    private static int LineOf(AvalonDocumentBufferSession session, ICSharpCode.AvalonEdit.Document.TextDocument document, uint startByte)
+    {
+        int utf16 = Math.Clamp(session.ByteToUtf16(startByte), 0, document.TextLength);
+        return document.GetLineByOffset(utf16).LineNumber;
+    }
+
+    /// <summary>CB-38c Design 6: a card's refresh is one request like
+    /// Ctrl+E's: keyed by the span as Ctrl+E's is, its walk cancelled where
+    /// every request's is (<see cref="RetireEmbedRequest"/>, <see cref="Dispose"/>),
+    /// its worker tracked for the close's drain. A link resolved again in
+    /// place (red team 2's M2) brings its own key, set apart from Ctrl+E's
+    /// (<see cref="ShownEmbedKey"/>).</summary>
+    private void StartRefresh(OutgoingLink link, int sourceLine, uint start, uint end, EmbedPlace place, string? key = null)
+    {
+        if (_tab.SavedContentHash is not { } savedHash || _tab.EditorSession is not { } editorSession)
+        {
+            return;
+        }
+
+        string path = _tab.Path;
+        long revision = editorSession.Revision;
+        ulong sessionGeneration = _session.InteractionGeneration();
+        string requestKey = key ?? RequestKey(path, savedHash, revision, sessionGeneration, start, end);
+        _embedResolve?.Cancel();
+        var resolve = new CoreRequestCancellation();
+        _embedResolve = resolve;
+        int generation = ++_embedGeneration;
+        _embedRequestKey = requestKey;
+        TakeRequest(link, start, end, refresh: true, place);
+        TrackWorker(Task.Run(() => ResolveEmbedPreview(
+            generation, requestKey, path, savedHash, revision, sessionGeneration, sourceLine, link, resolve)));
+    }
+
+    /// <summary>A new request supersedes a refresh's outcome that waited for
+    /// the keys to leave the content: its own outcome decides. A press's turn
+    /// of the card is not dropped by the request itself: the request's outcome
+    /// decides when it lands, an outcome that shows the target dropping it
+    /// however it is handled, and an unavailable one keeping it
+    /// (<see cref="PublishEmbedPreview"/>, C3-1 and red team 2's M1).</summary>
+    private void TakeRequest(OutgoingLink link, uint start, uint end, bool refresh, EmbedPlace? place)
+    {
+        _requestLink = link;
+        _requestStart = start;
+        _requestEnd = end;
+        _requestPlace = place;
+        _requestIsRefresh = refresh;
+        _requestAskedAgain = false;
+        _whenTheKeysLeave = null;
+    }
+
+    /// <summary>CB-38c Design 3: a same-item reload is about to dispose this
+    /// coordinator; an open popover the keys are in is handed to the one that
+    /// replaces it, with whether they were in its content (D7), and with a
+    /// press's turn of the card that still waits for them to leave it, while
+    /// it belongs to what the popover shows and to this opening (C3-1).</summary>
+    internal PopoverCarry? CarryForReload()
+    {
+        if (!KeepsPopoverOverAnOutsideChange || _presentation is not { } presentation)
+        {
+            return null;
+        }
+
+        CarriedTurn? turn = _pendingTurn is { } pending
+            && ReferenceEquals(pending.Outcome, presentation.Outcome)
+            && ReferenceEquals(pending.Opening, _pressScope)
+                ? pending.Checked
+                : null;
+        PopoverHandedOn = true;
+        return new PopoverCarry(presentation, _contentHoldsTheKeys, PopoverSourcePath, _pressScope, turn);
+    }
+
+    /// <summary>CB-38c (found by E9's fix): this coordinator handed its open
+    /// popover to the one a reload puts in its place. Until the popover's host
+    /// sees that one, the host still holds this one, disposed and still saying
+    /// its popover is open, and the window's modal read counts it as open, so
+    /// nothing the reload notifies on the way turns the menu on for a
+    /// moment.</summary>
+    internal bool PopoverHandedOn { get; private set; }
+
+    /// <summary>CB-38c Design 3: a same-item reload gives the old coordinator's
+    /// popover to this one before the host sees this one. It opens with no
+    /// focus request; it holds the keys as the old one did (the host's re-read
+    /// waits while the keys are away or in a surface over the popover, and the
+    /// same run's resync would otherwise close it), and knows whether they were
+    /// in its content; it presents again through the popover's own writer for
+    /// its kind, with nothing said and Open source kept; it keeps the opening a
+    /// press's answer belongs to (E7); it keeps a press's turn of the card that
+    /// waits for the keys, checked again here and when it would act (C3-1);
+    /// and it follows its embed once this coordinator's links are read.</summary>
+    internal void AdoptCarriedPopover(PopoverCarry carry)
+    {
+        ThrowIfDisposed();
+        PopoverPresentation shown = carry.Presentation;
+        _contentHoldsTheKeys = carry.ContentHoldsTheKeys;
+        bool follow = false;
+        switch (shown.Kind)
+        {
+            case PopoverShows.Citation when shown.Citation is CitationPreview citation:
+                PresentCitation(shown.CitationOffset, citation, requestPopoverFocus: false, speak: false, hovered: shown.Hovered);
+                _popoverHoldsTheKeys = true;
+                break;
+            case PopoverShows.Loading when shown.Link is { } loading:
+                _ = PreviewEmbed(null, (loading, shown.SourceLine, shown.SpanStartByte, shown.SpanEndByte, shown.Place));
+                _popoverHoldsTheKeys = IsPopoverOpen;
+                follow = IsPopoverOpen;
+                break;
+            case PopoverShows.Card or PopoverShows.Unavailable
+                when shown.Link is { } link
+                    && shown.Outcome is EmbedPreviewOutcome outcome
+                    && _tab.EditorSession is { } editorSession
+                    && _tab.SavedContentHash is { } savedHash:
+                {
+                    OpenPopover(requestFocus: false);
+                    _popoverHoldsTheKeys = true;
+                    // Ctrl+E's span shape (R20) while the note's text is the
+                    // one the embed was taken from, so a later Ctrl+E on the
+                    // same embed is the request the popover shows; set apart
+                    // once the text has changed (C1-1).
+                    string requestKey = ShownEmbedKey(
+                        shown.Place,
+                        _tab.Path,
+                        savedHash,
+                        editorSession.Revision,
+                        _session.InteractionGeneration(),
+                        shown.SpanStartByte,
+                        shown.SpanEndByte);
+                    int generation = ++_embedGeneration;
+                    _embedRequestKey = requestKey;
+                    TakeRequest(link, shown.SpanStartByte, shown.SpanEndByte, refresh: false, shown.Place);
+                    _replaying = true;
+                    _replaySourcePath = carry.SourcePath;
+                    try
+                    {
+                        PublishEmbedPreview(
+                            generation,
+                            requestKey,
+                            _tab.Path,
+                            savedHash,
+                            editorSession.Revision,
+                            _session.InteractionGeneration(),
+                            shown.SourceLine,
+                            link.TargetRaw,
+                            outcome);
+                    }
+                    finally
+                    {
+                        _replaying = false;
+                        _replaySourcePath = null;
+                    }
+
+                    follow = IsPopoverOpen;
+                    break;
+                }
+        }
+
+        if (!IsPopoverOpen)
+        {
+            return;
+        }
+
+        _pressScope = carry.PressScope;
+        _followOpening = follow ? _pressScope : null;
+        // C3-1: the turn is kept while the popover presented again shows the
+        // outcome it was carried with and points where the press pointed; it
+        // acts when the keys leave the content, checked again then, unless an
+        // outcome this coordinator asks for after it shows the target first.
+        if (carry.Turn is { } turn
+            && _presentation is { Link: { } replayedLink, Outcome: { } replayedOutcome }
+            && ReferenceEquals(replayedOutcome, shown.Outcome)
+            && string.Equals(ComposeAnchoredTarget(replayedLink), turn.AnchoredTarget, StringComparison.Ordinal)
+            && PointsWhereThePressPointed(turn.Path, null))
+        {
+            _pendingTurn = new PendingTurn(replayedOutcome, _pressScope, turn, _embedGeneration);
+            if (!_contentHoldsTheKeys)
+            {
+                TakeThePendingTurn();
+            }
+        }
+    }
+
+    /// <summary>CB-38c option B (the owner's answer to Call 1): the popover's
+    /// host says whether the keys are in the popover's content. A refresh or a
+    /// press that would collapse or rebuild what holds them waits until they
+    /// leave it: a refresh's outcome first, then a press's turn, which an
+    /// outcome asked for after it that shows the target has dropped (C3-1). A
+    /// closed popover has no content to hold them (E13).</summary>
+    internal void PopoverContentKeys(bool inside)
+    {
+        if (_disposed || !IsPopoverOpen || _contentHoldsTheKeys == inside)
+        {
+            return;
+        }
+
+        _contentHoldsTheKeys = inside;
+        if (inside)
+        {
+            return;
+        }
+
+        if (_whenTheKeysLeave is { } waiting)
+        {
+            _whenTheKeysLeave = null;
+            waiting();
+        }
+
+        TakeThePendingTurn();
+    }
+
+    /// <summary>CB-38c (C3-1): a press's turn that waited for the keys, taken
+    /// now (<see cref="TurnTheCardOnItsPress"/>).</summary>
+    private void TakeThePendingTurn()
+    {
+        if (_pendingTurn is { } turn)
+        {
+            _pendingTurn = null;
+            TurnTheCardOnItsPress(turn);
+        }
+    }
+
+    /// <summary>CB-38c (C3-1, D4): the card's own Open source or Jump to source
+    /// found its target gone while the keys were in the content; the sentence
+    /// was said then, and the card turns to core's unavailable outcome now, with
+    /// nothing said and Open source kept. It turns only in the opening it was
+    /// pressed in, while the popover shows the outcome it showed then, for the
+    /// same anchored target, and points where the press pointed (C2-1);
+    /// otherwise nothing changes and nothing is said. An outcome asked for
+    /// after the press that shows the target has dropped it already
+    /// (<see cref="PublishEmbedPreview"/>). In a coordinator a reload put in
+    /// place it is the carried turn, checked the same way.</summary>
+    private void TurnTheCardOnItsPress(PendingTurn turn)
+    {
+        if (!StillTheOpening(turn.Opening)
+            || _presentation is not { Link: { } link, Outcome: { } outcome } shown
+            || !ReferenceEquals(outcome, turn.Outcome)
+            || !string.Equals(ComposeAnchoredTarget(link), turn.Checked.AnchoredTarget, StringComparison.Ordinal)
+            || !PointsWhereThePressPointed(turn.Checked.Path, null))
+        {
+            return;
+        }
+
+        _presentation = shown with
+        {
+            Kind = PopoverShows.Unavailable,
+            Outcome = new EmbedPreviewOutcome.Unavailable(turn.Checked.Reason),
+        };
+        PresentUnavailableEmbed(link.TargetRaw, shown.SourceLine, turn.Checked.Reason, speak: false, keepSourcePath: turn.Checked.Path);
+    }
+
+    /// <summary>Whether a refresh resolved to what the popover shows, wherever
+    /// the embed sits in the note: the same anchored target (D1), and the same
+    /// resolved data, body and card data (core's resolution, each image's
+    /// source bytes by their hash, each nested reason, computed with the card
+    /// on the worker, D11), or the same unavailable reason. No A11yEvent is
+    /// built here and no card's title is read (the trigger ledger and the
+    /// embed-title census): the reasons and the resolved data compare as
+    /// records.</summary>
+    private bool SameOutcome(PopoverPresentation shown, EmbedPreviewOutcome outcome) =>
+        shown.Outcome is EmbedPreviewOutcome current
+        && shown.Link is { } shownLink
+        && _requestLink is { } requestLink
+        && string.Equals(ComposeAnchoredTarget(shownLink), ComposeAnchoredTarget(requestLink), StringComparison.Ordinal)
+        && (current, outcome) switch
+        {
+            (EmbedPreviewOutcome.Unavailable { Reason: var a }, EmbedPreviewOutcome.Unavailable { Reason: var b }) => Equals(a, b),
+            (EmbedPreviewOutcome.Shown { Content: var a }, EmbedPreviewOutcome.Shown { Content: var b }) =>
+                Equals(a.Resolved, b.Resolved)
+                    && string.Equals(a.Body, b.Body, StringComparison.Ordinal)
+                    && string.Equals(a.Signature, b.Signature, StringComparison.Ordinal),
+            _ => false,
+        };
+
+    /// <summary>CB-38c Design 7 (Call 8): Open source and a card's Jump to
+    /// source check, off the dispatcher, that their target is still there
+    /// before they open it. A check that throws opens the target as before
+    /// (D10): the workspace's open says what failed. The answer comes back at
+    /// Input priority to this coordinator, or, when a reload replaced it while
+    /// the check was out, to the tab's current one (D25), with the opening it
+    /// was pressed in and the embed the popover showed (E7).</summary>
+    private void OpenSourceAfterACheck(string path, string? nestedTarget)
+    {
+        object? scope = _pressScope;
+        string? pressed = _presentation?.Link is { } shownLink ? ComposeAnchoredTarget(shownLink) : null;
+        TrackWorker(Task.Run(() =>
+        {
+            bool gone;
+            try
+            {
+                if (_backgroundFaultForTests?.Invoke(EditorInteractionWorkerKind.SourceCheck) is Exception injected)
+                {
+                    throw injected;
+                }
+
+                gone = _session.CanonicalPath(path) is null;
+            }
+            catch (Exception exception) when (
+                exception is not OutOfMemoryException
+                    and not StackOverflowException
+                    and not AccessViolationException)
+            {
+                gone = false;
+            }
+
+            if (_dispatcher.HasShutdownStarted || _dispatcher.HasShutdownFinished)
+            {
+                return;
+            }
+
+            _ = _dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(() =>
+            {
+                if (!_disposed)
+                {
+                    AnswerTheSourceCheck(path, nestedTarget, gone, scope, pressed);
+                }
+                else if (_tab.EditorInteractions is { } current && !ReferenceEquals(current, this))
+                {
+                    current.AnswerTheSourceCheck(path, nestedTarget, gone, scope, pressed);
+                }
+            }));
+        }));
+    }
+
+    /// <summary>The press's answer, acted on only in the popover it was pressed
+    /// in, while that popover shows the embed it showed then (E7) and still
+    /// points where the press pointed (C2-1); otherwise it is dropped, and the
+    /// reader presses again in what the popover shows now. A target there is
+    /// opened. A nested card's target that is gone has its unavailable
+    /// sentence said and the card is unchanged. The card's own target that is
+    /// gone has core's unavailable outcome said; the card turns to it with
+    /// Open source kept, at once, or, while the keys are in the popover's
+    /// content (the card's own Jump to source, D4), once they leave it
+    /// (<see cref="TurnTheCardOnItsPress"/>).</summary>
+    private void AnswerTheSourceCheck(string path, string? nestedTarget, bool gone, object? scope, string? pressed)
+    {
+        SourceChecksAnsweredForTests++;
+        if (_disposed
+            || !IsPopoverOpen
+            || !ReferenceEquals(scope, _pressScope)
+            || (pressed is not null
+                && (_presentation?.Link is not { } showing
+                    || !string.Equals(ComposeAnchoredTarget(showing), pressed, StringComparison.Ordinal)))
+            || !PointsWhereThePressPointed(path, nestedTarget))
+        {
+            return;
+        }
+
+        if (!gone)
+        {
+            ClosePopover(requestFocus: false);
+            _navigate(new EditorNavigationRequest(path, null, null));
+            return;
+        }
+
+        if (nestedTarget is not null)
+        {
+            PresentUnavailableEmbed(
+                nestedTarget,
+                sourceLine: 0,
+                new EmbedUnresolvedReason.TargetNotFound(nestedTarget),
+                onTheCard: false);
+            return;
+        }
+
+        if (_presentation is not { Link: { } link } shown)
+        {
+            ClosePopover(requestFocus: false);
+            _navigate(new EditorNavigationRequest(path, null, null));
+            return;
+        }
+
+        // Core's reason for a target that is not there names the embed's
+        // whole target, its anchor included, as a resolve does.
+        string anchored = ComposeAnchoredTarget(link);
+        var reason = new EmbedUnresolvedReason.TargetNotFound(anchored);
+        if (_contentHoldsTheKeys)
+        {
+            // C3-1: the turn waits as data, so a reload's carry can hand it on.
+            // Only a card or an unavailable outcome has Open source to press.
+            PresentUnavailableEmbed(link.TargetRaw, shown.SourceLine, reason, onTheCard: false);
+            if (shown.Outcome is { } outcome)
+            {
+                _pendingTurn = new PendingTurn(outcome, _pressScope, new CarriedTurn(anchored, path, reason), _embedGeneration);
+            }
+
+            return;
+        }
+
+        _presentation = shown with
+        {
+            Kind = PopoverShows.Unavailable,
+            Outcome = new EmbedPreviewOutcome.Unavailable(reason),
+        };
+        PresentUnavailableEmbed(link.TargetRaw, shown.SourceLine, reason, speak: true, keepSourcePath: path);
+    }
+
+    /// <summary>CB-38c C2-1 (Codex round 2): whether the popover still points
+    /// where the press pointed. The card's own Open source or Jump to source
+    /// pressed on <see cref="PopoverSourcePath"/>, which a refresh moves when
+    /// the embed resolves to another note and keeps when the target is gone
+    /// (Call 8); a nested card's Jump to source pressed on a nested card of its
+    /// target on that path, which a card built again may no longer hold. The
+    /// paths compare as the card spelled them.</summary>
+    private bool PointsWhereThePressPointed(string path, string? nestedTarget) =>
+        nestedTarget is null
+            ? string.Equals(PopoverSourcePath, path, StringComparison.Ordinal)
+            : HoldsNestedCard(PopoverEmbedRoot, nestedTarget, path);
+
+    private static bool HoldsNestedCard(EditorEmbedPreviewNode? node, string nestedTarget, string path) =>
+        node is not null
+        && node.Parts.Any(part => part.Nested is { } nested
+            && ((string.Equals(nested.NestedTarget, nestedTarget, StringComparison.Ordinal)
+                    && string.Equals(nested.SourcePath, path, StringComparison.Ordinal))
+                || HoldsNestedCard(nested, nestedTarget, path)));
+
     private bool FollowLink(EditorSemanticSpan span)
     {
         if (_tab.IsDirty)
@@ -1480,35 +2545,68 @@ internal sealed class EditorInteractionCoordinator : BindableBase, IDisposable
         return true;
     }
 
-    private bool PreviewEmbed(EditorSemanticSpan span)
+    /// <summary>Ctrl+E's preview of the embed at <paramref name="span"/>; or,
+    /// for CB-38c's loading preview asked for again after an outside change
+    /// (<paramref name="followed"/>), the embed it shows or the embed the
+    /// follow proved it to be, without the gesture's checks and with no focus
+    /// request.</summary>
+    private bool PreviewEmbed(
+        EditorSemanticSpan? span,
+        (OutgoingLink Link, int SourceLine, uint Start, uint End, EmbedPlace? Place)? followed = null)
     {
-        if (_tab.IsDirty)
+        OutgoingLink? link;
+        int sourceLine;
+        uint startByte;
+        uint endByte;
+        EmbedPlace? place;
+        if (followed is { } found)
         {
-            AnnounceSaveBeforeInteraction();
-            return true;
+            if (_tab.SavedContentHash is null || _tab.EditorSession is null)
+            {
+                return true;
+            }
+
+            (link, sourceLine, startByte, endByte, place) = found;
         }
-        if (!EnsureArtifactCacheReady(announceWhenUnavailable: true)
-            || !RequireCurrentSavedNote())
+        else
         {
-            return true;
+            if (_tab.IsDirty)
+            {
+                AnnounceSaveBeforeInteraction();
+                return true;
+            }
+            if (!EnsureArtifactCacheReady(announceWhenUnavailable: true)
+                || !RequireCurrentSavedNote())
+            {
+                return true;
+            }
+
+            link = LinkRecordFor(span!, expectEmbed: true);
+            if (link is null)
+            {
+                HostLog.WriteUiAutomationDiagnostic(
+                    HostDiagnosticEvent.EditorEmbedPreviewRejectedNoLink);
+                _announce(new A11yEvent.NoResolvedEmbedAtCursor());
+                return true;
+            }
+
+            sourceLine = _tab.EditorDocument!.GetLineByOffset(span!.StartUtf16).LineNumber;
+            startByte = span.StartByte;
+            endByte = span.EndByte;
+            place = new EmbedPlace(
+                _tab.EditorDocument.Text,
+                span.StartUtf16,
+                span.StartUtf16 + span.LengthUtf16,
+                EmbedsOnLine(_tab.EditorSession!, _tab.EditorDocument, sourceLine));
         }
 
-        OutgoingLink? link = LinkRecordFor(span, expectEmbed: true);
-        if (link is null)
-        {
-            HostLog.WriteUiAutomationDiagnostic(
-                HostDiagnosticEvent.EditorEmbedPreviewRejectedNoLink);
-            _announce(new A11yEvent.NoResolvedEmbedAtCursor());
-            return true;
-        }
-
-        int sourceLine = _tab.EditorDocument!.GetLineByOffset(span.StartUtf16).LineNumber;
         string path = _tab.Path;
         string savedHash = _tab.SavedContentHash!;
         long revision = _tab.EditorSession!.Revision;
         ulong sessionGeneration = _session.InteractionGeneration();
-        string requestKey =
-            $"{path}:{savedHash}:{sessionGeneration}:{span.StartByte}:{span.EndByte}";
+        string requestKey = followed is null
+            ? RequestKey(path, savedHash, revision, sessionGeneration, startByte, endByte)
+            : ShownEmbedKey(place, path, savedHash, revision, sessionGeneration, startByte, endByte);
         if (string.Equals(_embedRequestKey, requestKey, StringComparison.Ordinal)
             || (IsPopoverOpen
                 && string.Equals(
@@ -1535,7 +2633,13 @@ internal sealed class EditorInteractionCoordinator : BindableBase, IDisposable
         PopoverSourcePath = null;
         HostLog.WriteUiAutomationDiagnostic(
             HostDiagnosticEvent.EditorEmbedPreviewOpened);
-        OpenPopover();
+        TakeRequest(link, startByte, endByte, refresh: false, place);
+        _requestAskedAgain = followed is not null;
+        _presentation = new PopoverPresentation(
+            PopoverShows.Loading, link, sourceLine, startByte, endByte, place, null, 0, null, false);
+        // C3-2: a preview asked for again stays in the opening it is asked
+        // for in, so the follow queued with it still acts there.
+        OpenPopover(requestFocus: followed is null, newOpening: followed is null || !IsPopoverOpen);
         TrackWorker(Task.Run(() => ResolveEmbedPreview(
             generation,
             requestKey,
@@ -1608,12 +2712,19 @@ internal sealed class EditorInteractionCoordinator : BindableBase, IDisposable
     /// it resolved to, as data (#1278): core words the card's title from it
     /// for the announcement, the visible header and the popover's name, so
     /// the host carries no title of its own.</summary>
+    /// <remarks>Plan 47 CB-38c (D11, D23, E11): <paramref name="Signature"/> is
+    /// what core resolved, as data: the resolution's targets, headings and
+    /// text, each image's alt and source bytes by their hash, and each nested
+    /// embed's reason, with each image's decode outcome on the built card,
+    /// computed with the card on the worker, so a refresh compares strings on
+    /// the dispatcher and never reads pixels.</remarks>
     private sealed record EmbedPreviewContent(
         ResolvedEmbed Resolved,
         string Body,
         string? SourcePath,
         ImageSource? Image,
-        EditorEmbedPreviewNode Root);
+        EditorEmbedPreviewNode Root,
+        string Signature);
 
     /// <summary>What one preview resolve produced (W7-7 R-8): a card to
     /// show, or the reason there is none. Never neither — the reason is the
@@ -1727,15 +2838,105 @@ internal sealed class EditorInteractionCoordinator : BindableBase, IDisposable
             return;
         }
 
+        // Plan 47 CB-38c (option B, the owner's answer to Call 1): a refresh
+        // after an outside change is said with nothing, as a carried outcome
+        // presented again is. A refresh that resolved to what the card shows
+        // changes nothing; one that only moved the embed keeps the card and
+        // names its new line; one that would rebuild the card under the keys
+        // waits until they leave it.
+        bool refresh = _requestIsRefresh;
+        // C3-2: a preview asked for again after an outside change is said only
+        // while the keys are in the popover; the reader did not ask for it
+        // again, as for a refresh.
+        bool silent = refresh || _replaying || (_requestAskedAgain && !_popoverHoldsTheKeys);
+        // C3-1 (red team 2's M1): the newer state wins. An outcome that shows
+        // the target, for a request asked after a press's turn was answered,
+        // drops the turn with nothing said, however it is handled below
+        // (unchanged, moved, waiting for the keys, or presented); an
+        // unavailable outcome agrees with the press and keeps it. An outcome
+        // lands only while the note's bytes, the editor's text and the
+        // session's generation it was asked at still stand (above), and a
+        // change a press's check could see runs a scan, which moves that
+        // generation, so the outcome that decides is always asked after it.
+        if (_pendingTurn is { } turn && generation > turn.Answered && outcome is EmbedPreviewOutcome.Shown)
+        {
+            _pendingTurn = null;
+        }
+
+        if (refresh)
+        {
+            RefreshesSettledForTests++;
+        }
+        if (refresh && _presentation is { } presented && SameOutcome(presented, outcome))
+        {
+            if (presented.SourceLine == sourceLine)
+            {
+                _requestIsRefresh = false;
+                _embedRequestKey = null;
+                _activeEmbedRequestKey = requestKey;
+                _presentation = presented with
+                {
+                    SpanStartByte = _requestStart,
+                    SpanEndByte = _requestEnd,
+                    Place = _requestPlace,
+                };
+                return;
+            }
+
+            // Only the embed's place moved: the same card under a header that
+            // names its new line, nothing in the content touched.
+            outcome = (EmbedPreviewOutcome)presented.Outcome!;
+        }
+        else if (refresh && _contentHoldsTheKeys)
+        {
+            // The keys are in the popover's content, which this outcome would
+            // collapse or rebuild: it waits until they leave, and is presented
+            // then if nothing newer superseded it, with the session generation
+            // it was resolved at (D17).
+            _whenTheKeysLeave = () =>
+            {
+                if (generation == _embedGeneration)
+                {
+                    _requestIsRefresh = true;
+                    PublishEmbedPreview(generation, requestKey, path, savedHash, revision, sessionGeneration, sourceLine, targetRaw, outcome);
+                }
+            };
+            return;
+        }
+
+        _requestIsRefresh = false;
+        _whenTheKeysLeave = null;
         _embedRequestKey = null;
         _activeEmbedRequestKey = requestKey;
+        if (_requestLink is { } requestLink)
+        {
+            _presentation = new PopoverPresentation(
+                outcome is EmbedPreviewOutcome.Shown ? PopoverShows.Card : PopoverShows.Unavailable,
+                requestLink,
+                sourceLine,
+                _requestStart,
+                _requestEnd,
+                _requestPlace,
+                outcome,
+                0,
+                null,
+                false);
+        }
+
         // W7-7 R-8 (#1251): the outcome is announced here, when the result
         // lands — focus has sat on Close since the open, where the pane's
         // name is not read, and announcing at open would have said
         // "Loading". A superseded result returned above, unspoken.
         if (outcome is EmbedPreviewOutcome.Unavailable { Reason: var reason })
         {
-            PresentUnavailableEmbed(targetRaw, sourceLine, reason);
+            // A refresh keeps Open source shown, so no button goes off under
+            // the keys; its press answers (Call 8).
+            PresentUnavailableEmbed(
+                targetRaw,
+                sourceLine,
+                reason,
+                speak: !silent,
+                keepSourcePath: refresh ? PopoverSourcePath : _replaying ? _replaySourcePath : null);
             return;
         }
         if (outcome is not EmbedPreviewOutcome.Shown { Content: var content })
@@ -1757,7 +2958,10 @@ internal sealed class EditorInteractionCoordinator : BindableBase, IDisposable
         PopoverImage = content.Image;
         PopoverEmbedRoot = content.Root;
         PopoverSourcePath = content.SourcePath;
-        _announce(shown);
+        if (!silent)
+        {
+            _announce(shown);
+        }
     }
 
     /// <summary>The host's one addition to a card title (#1278): the
@@ -1772,20 +2976,37 @@ internal sealed class EditorInteractionCoordinator : BindableBase, IDisposable
     /// reader asks for and the announcement cannot drift apart, and none
     /// of them is host copy — the card's Describe wording stays on the
     /// embeds leaf and nested cards, off this surface.</summary>
+    /// <remarks>Plan 47 CB-38c: a refresh after an outside change presents
+    /// with nothing said (<paramref name="speak"/>), and a refresh or a press
+    /// keeps Open source shown (<paramref name="keepSourcePath"/>), so no
+    /// button goes off under the keys. A nested card's Jump to source on a
+    /// target that is gone says the outcome for that target and leaves the
+    /// card as it is (<paramref name="onTheCard"/> false), so the event keeps
+    /// this one construction.</remarks>
     private void PresentUnavailableEmbed(
         string targetRaw,
         int sourceLine,
-        EmbedUnresolvedReason reason)
+        EmbedUnresolvedReason reason,
+        bool speak = true,
+        string? keepSourcePath = null,
+        bool onTheCard = true)
     {
         var unavailable = new A11yEvent.EmbedPreviewUnavailable(targetRaw, reason);
-        string sentence = SlateUniffiMethods.A11yRender(unavailable).Text;
-        PopoverTitle = $"Embed preview unavailable — source line {sourceLine}";
-        PopoverBody = sentence;
-        PopoverAutomationName = sentence;
-        PopoverImage = null;
-        PopoverEmbedRoot = null;
-        PopoverSourcePath = null;
-        _announce(unavailable);
+        if (onTheCard)
+        {
+            string sentence = SlateUniffiMethods.A11yRender(unavailable).Text;
+            PopoverTitle = $"Embed preview unavailable — source line {sourceLine}";
+            PopoverBody = sentence;
+            PopoverAutomationName = sentence;
+            PopoverImage = null;
+            PopoverEmbedRoot = null;
+            PopoverSourcePath = keepSourcePath;
+        }
+
+        if (speak)
+        {
+            _announce(unavailable);
+        }
     }
 
     /// <summary>W7-7 R-8 test seam: the unavailable surface through the
@@ -1844,7 +3065,134 @@ internal sealed class EditorInteractionCoordinator : BindableBase, IDisposable
             body,
             root.SourcePath,
             root.Image,
-            root);
+            root,
+            ResolutionSignature(resolution, truncated, root));
+    }
+
+    /// <summary>CB-38c test seam (E11): the signature a card built as
+    /// <paramref name="root"/> from <paramref name="resolution"/> carries.</summary>
+    internal static string EmbedSignatureForTests(EmbedResolution resolution, bool truncated, EditorEmbedPreviewNode root) =>
+        ResolutionSignature(resolution, truncated, root);
+
+    /// <summary>Plan 47 CB-38c (D11, D23, E11): what core resolved, as a hash
+    /// of its data, and what the card built from it shows of each image's
+    /// decode: whether it has a picture, whether it is a warning, and its
+    /// text (the image's type, or why it is not shown). Every field is
+    /// length-prefixed, a nested reason field by field, so no two cards spell
+    /// the same string.</summary>
+    private static string ResolutionSignature(EmbedResolution resolution, bool truncated, EditorEmbedPreviewNode root)
+    {
+        var text = new StringBuilder();
+        AppendResolution(resolution, text);
+        _ = text.Append(truncated ? "|truncated" : "|whole");
+        AppendBuilt(root, text);
+        return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(text.ToString())));
+    }
+
+    private static void SignatureField(StringBuilder text, string? value) =>
+        text.Append(value?.Length ?? -1).Append(':').Append(value).Append('|');
+
+    /// <summary>The built card's decode outcomes, node by node; no title is
+    /// read (EmbedPreviewTitleCensus).</summary>
+    private static void AppendBuilt(EditorEmbedPreviewNode node, StringBuilder text)
+    {
+        _ = text.Append("built{").Append(node.Image is null ? '-' : '+').Append(node.IsWarning ? '!' : '.').Append('|');
+        foreach (EditorEmbedPreviewPart part in node.Parts)
+        {
+            SignatureField(text, part.Text);
+            if (part.Nested is { } nested)
+            {
+                AppendBuilt(nested, text);
+            }
+        }
+
+        _ = text.Append('}');
+    }
+
+    /// <summary>An unresolved reason, its kind and each of its fields.</summary>
+    private static void AppendReason(EmbedUnresolvedReason reason, StringBuilder text)
+    {
+        switch (reason)
+        {
+            case EmbedUnresolvedReason.TargetNotFound notFound:
+                _ = text.Append("target-not-found|");
+                SignatureField(text, notFound.Target);
+                break;
+            case EmbedUnresolvedReason.HeadingNotFound heading:
+                _ = text.Append("heading-not-found|");
+                SignatureField(text, heading.TargetPath);
+                SignatureField(text, heading.Heading);
+                break;
+            case EmbedUnresolvedReason.BlockNotFound block:
+                _ = text.Append("block-not-found|");
+                SignatureField(text, block.TargetPath);
+                SignatureField(text, block.BlockId);
+                break;
+            case EmbedUnresolvedReason.DepthLimitReached:
+                _ = text.Append("depth-limit|");
+                break;
+            case EmbedUnresolvedReason.ReadError error:
+                _ = text.Append("read-error|");
+                SignatureField(text, error.Message);
+                break;
+            default:
+                SignatureField(text, reason.GetType().Name);
+                break;
+        }
+    }
+
+    private static void AppendResolution(EmbedResolution resolution, StringBuilder text)
+    {
+        switch (resolution)
+        {
+            case EmbedResolution.FullNote full:
+                _ = text.Append("note|");
+                SignatureField(text, full.TargetPath);
+                SignatureField(text, full.Text);
+                AppendNested(full.Nested, text);
+                break;
+            case EmbedResolution.Section section:
+                _ = text.Append("section|");
+                SignatureField(text, section.TargetPath);
+                SignatureField(text, section.Heading);
+                SignatureField(text, section.Text);
+                AppendNested(section.Nested, text);
+                break;
+            case EmbedResolution.Block block:
+                _ = text.Append("block|");
+                SignatureField(text, block.TargetPath);
+                SignatureField(text, block.BlockId);
+                SignatureField(text, block.Text);
+                break;
+            case EmbedResolution.Image image:
+                _ = text.Append("image|");
+                SignatureField(text, image.TargetPath);
+                SignatureField(text, image.Mime);
+                SignatureField(text, image.Alt);
+                SignatureField(text, Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(image.Bytes)));
+                break;
+            case EmbedResolution.Unresolved unresolved:
+                _ = text.Append("unresolved|");
+                AppendReason(unresolved.Reason, text);
+                break;
+            default:
+                SignatureField(text, resolution.GetType().Name);
+                break;
+        }
+    }
+
+    private static void AppendNested(IReadOnlyList<NestedEmbed> nested, StringBuilder text)
+    {
+        _ = text.Append('[');
+        foreach (NestedEmbed item in nested)
+        {
+            _ = text.Append(item.ByteOffsetInParent).Append(',').Append(item.ByteEndInParent).Append(',');
+            _ = text.Append(item.RawTarget.Length).Append(':').Append(item.RawTarget).Append('{');
+            AppendResolution(item.Resolution, text);
+            _ = text.Append('}');
+        }
+
+        _ = text.Append(']');
     }
 
     /// <summary>The decoded-pixel bound for one built card (W4-2
@@ -2044,7 +3392,10 @@ internal sealed class EditorInteractionCoordinator : BindableBase, IDisposable
             }
             parts.Add(new EditorEmbedPreviewPart(
                 null,
-                BuildEmbedNode(item.Resolution, childDepth, reserveDecodedBytes, deadline)));
+                BuildEmbedNode(item.Resolution, childDepth, reserveDecodedBytes, deadline) with
+                {
+                    NestedTarget = item.RawTarget,
+                }));
             cursor = Math.Clamp(
                 checked((int)item.ByteEndInParent),
                 offset,
@@ -2092,15 +3443,23 @@ internal sealed class EditorInteractionCoordinator : BindableBase, IDisposable
         return true;
     }
 
+    /// <remarks>Plan 47 CB-38c: a citation carried into a new coordinator by a
+    /// reload is presented again with nothing said (<paramref name="speak"/>)
+    /// and keeps whether it was hovered (<paramref name="hovered"/>).</remarks>
     private void PresentCitation(
         uint byteOffset,
         CitationPreview preview,
-        bool requestPopoverFocus)
+        bool requestPopoverFocus,
+        bool speak = true,
+        bool? hovered = null)
     {
         _citationCloseTimer.Stop();
-        _hoveredCitationByteOffset = requestPopoverFocus
-            ? null
-            : checked((int)byteOffset);
+        bool isHovered = hovered ?? !requestPopoverFocus;
+        _hoveredCitationByteOffset = isHovered
+            ? checked((int)byteOffset)
+            : null;
+        _presentation = new PopoverPresentation(
+            PopoverShows.Citation, null, 0, 0, 0, null, null, byteOffset, preview, isHovered);
         // W7-7 R-8 (#1251): core renders the whole sentence from the
         // preview's speech exactly as it arrived, prefix rule included, and
         // the popover's name IS that rendering — the host neither composes
@@ -2113,7 +3472,7 @@ internal sealed class EditorInteractionCoordinator : BindableBase, IDisposable
         PopoverEmbedRoot = null;
         PopoverSourcePath = null;
         OpenPopover(requestPopoverFocus);
-        if (requestPopoverFocus)
+        if (requestPopoverFocus && speak)
         {
             // An activation lands focus on Close, where the popover's name
             // is not read, so the outcome is announced. A pointer hover is
@@ -2763,6 +4122,9 @@ internal sealed class EditorInteractionCoordinator : BindableBase, IDisposable
 
         if (failedCurrentRequest)
         {
+            // CB-38c: a kept popover whose links could not be read keeps what
+            // it shows.
+            _followOpening = null;
             bool announce = _artifactLoadRequestedByUser
                 || _pendingEmbedPreview is not null;
             _artifactLoadRequestedByUser = false;
@@ -2785,6 +4147,7 @@ internal sealed class EditorInteractionCoordinator : BindableBase, IDisposable
         {
             _artifactLoadRequestedByUser = false;
             _ = TryReplayPendingEmbedPreview();
+            FollowTheEmbed();
         }
     }
     private void QueueCitationCacheRefresh()
@@ -4255,11 +5618,12 @@ internal sealed class EditorInteractionCoordinator : BindableBase, IDisposable
         OpenEmbedSource(path);
     }
 
-    internal void OpenEmbedSource(string path)
-    {
-        ClosePopover(requestFocus: false);
-        _navigate(new EditorNavigationRequest(path, null, null));
-    }
+    /// <summary>Open source, or a card's Jump to source. Plan 47 CB-38c
+    /// (Call 8): the target is checked first (<see cref="OpenSourceAfterACheck"/>);
+    /// <paramref name="nestedTarget"/> is a nested card's target as its embed
+    /// wrote it, null for the popover's own card.</summary>
+    internal void OpenEmbedSource(string path, string? nestedTarget = null) =>
+        OpenSourceAfterACheck(path, nestedTarget);
 
     private void ClosePopover(bool requestFocus)
     {
@@ -4288,20 +5652,41 @@ internal sealed class EditorInteractionCoordinator : BindableBase, IDisposable
 
     private void EditorSession_HighlightInvalidated(object? sender, EventArgs e)
     {
-        _hoveredCitationByteOffset = null;
-        RetireEmbedRequest();
+        // Plan 47 CB-38c: while the keys are in the open popover, no change to
+        // this document is the reader typing here, so it is an outside change:
+        // the popover stays and follows its embed once the links are read.
+        bool keep = KeepsPopoverOverAnOutsideChange;
+        if (!keep)
+        {
+            _hoveredCitationByteOffset = null;
+            RetireEmbedRequest();
+        }
+
         CancelPendingEmbedPreview();
         _mathRangesRevision = -1;
         QueueMathRefresh(TimeSpan.FromMilliseconds(250));
+        if (keep)
+        {
+            FollowAfterAnOutsideChange();
+            return;
+        }
+
         if (IsPopoverOpen)
         {
             ClosePopover(requestFocus: false);
         }
     }
 
-    private void OpenPopover(bool requestFocus = true)
+    private void OpenPopover(bool requestFocus = true, bool newOpening = true)
     {
         _focusRequestGeneration++;
+        if (newOpening)
+        {
+            _pressScope = new object();
+            _pendingTurn = null;
+            _unprovedFollow = null;
+        }
+
         _popoverFocusPending = requestFocus;
         IsPopoverOpen = true;
         if (requestFocus)

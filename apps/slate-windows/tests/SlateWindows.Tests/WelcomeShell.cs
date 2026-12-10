@@ -23,6 +23,10 @@ internal sealed class WelcomeShell : IDisposable
 {
     private static readonly TimeSpan ParkBound = TimeSpan.FromSeconds(30);
 
+    /// <summary>How long <see cref="Dispose"/> pumps after the close for WPF
+    /// to raise Unloaded through the closed window.</summary>
+    private static readonly TimeSpan UnloadBound = TimeSpan.FromSeconds(10);
+
     private readonly FixtureVault _fixture = FixtureVault.Create(2, "welcome-shell");
     private readonly string _state = Path.Combine(Path.GetTempPath(), $"slate-welcome-shell-{Guid.NewGuid():N}");
     private readonly ManualResetEventSlim _openSessionGate = new(false);
@@ -283,6 +287,7 @@ internal sealed class WelcomeShell : IDisposable
             // A window whose open still runs refuses its own close.
             _ = PumpedDispatcher.PumpUntil(() => !Lifecycle.IsBusy, ParkBound);
             Shell.Close();
+            LetTheWindowGo();
         }
         finally
         {
@@ -295,5 +300,36 @@ internal sealed class WelcomeShell : IDisposable
             {
             }
         }
+    }
+
+    /// <summary>CB-38c (#1665): leave nothing on this thread that keeps the
+    /// closed window (WelcomeShellTests). Before, every shell's window stayed
+    /// reachable for the rest of the run through what its thread left, and
+    /// each full collection after it paid for all of them.</summary>
+    private void LetTheWindowGo()
+    {
+        // WPF raises Unloaded from a render callback the close queues, not
+        // inside the close, and the window's elements leave the theme
+        // manager's static event only on Unloaded (the graph diagram, the
+        // editor's highlighting, a field's prompt). A thread that ends with
+        // the callback still queued leaves them in the event for good.
+        if (!PumpedDispatcher.PumpUntil(() => !Shell.IsLoaded, UnloadBound))
+        {
+            // Still loaded is still shown: the close was refused, and the
+            // window stays up until the thread ends, as it always has.
+            return;
+        }
+
+        // Then the dispatcher. A timer still enabled on it (the announcer's
+        // poll and its epoch watch) stays in its list after the thread ends,
+        // and WPF keeps an ended thread's dispatcher through a static event
+        // of its own, so the timer's handler keeps the window too. The
+        // shutdown empties the list. StaThread leaves a fact's dispatcher
+        // running on purpose (its remarks): a shutdown disposes the thread's
+        // windows, taking a shown window down hands the foreground to
+        // another process, and the next fact's Window.Activate is refused.
+        // Here the window is closed already, so no shown window is left for
+        // the shutdown to take down.
+        Shell.Dispatcher.InvokeShutdown();
     }
 }
