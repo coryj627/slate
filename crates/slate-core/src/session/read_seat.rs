@@ -340,7 +340,8 @@ impl VaultSession {
     ///   with no bound, so contention between reads never refuses it. It is
     ///   refused with its refusal, before anything is read, when another
     ///   open of the read connection holds the seat, and when the read falls
-    ///   back, before the session's connection is waited for.
+    ///   back, before the session's connection is waited for. A SQLite
+    ///   failure of its read there retires the connection and is its answer.
     pub(super) fn read_indexed_from<T>(
         &self,
         cancel: &CancelToken,
@@ -476,7 +477,14 @@ impl VaultSession {
                 Some(failure) => {
                     log::debug!("a read on the read connection failed: {failure}");
                     retire = true;
-                    SeatOutcome::Fallback(Fallback::ConnectionFailed)
+                    if pinned.is_some() {
+                        // A continuation this open issued runs nowhere else,
+                        // so it answers the failure, not a stale refusal
+                        // (CB-45c, the merge judge's nit 2).
+                        SeatOutcome::Answered(Err(error))
+                    } else {
+                        SeatOutcome::Fallback(Fallback::ConnectionFailed)
+                    }
                 }
             },
         };
