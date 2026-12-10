@@ -215,9 +215,10 @@ internal sealed partial class FilesSidebarViewModel
             }
 
             DirectoryLevel level;
+            DirectoryOrdering ordering;
             using (lease)
             {
-                DirectoryOrdering ordering = CaptureDirectoryOrdering();
+                ordering = CaptureDirectoryOrdering();
                 level = LoadDirectoryLevel(node.Path, node.Level + 1, ordering: ordering);
                 RestoreExpansionsForRefresh(
                     level.Nodes,
@@ -227,6 +228,7 @@ internal sealed partial class FilesSidebarViewModel
             }
 
             node.ReplaceChildren(level.Nodes);
+            NoteLevelPublished(ordering);
             // Dispatcher publication boundary (codex round 7): the
             // authoritative checks project over the whole published
             // subtree, UI-thread-only.
@@ -329,7 +331,11 @@ internal sealed partial class FilesSidebarViewModel
                             rootNodes,
                             token))
                         {
+                            // Plan 47 CB-41 (Codex round 4): a pin made while
+                            // the folder loaded.
+                            SortListedRows(outcome.Children, ordering);
                             node.ReplaceChildren(outcome.Children);
+                            NoteLevelPublished(ordering);
                             // Dispatcher publication boundary (codex
                             // round 7): recursive check projection.
                             ProjectBatchChecksOnto(outcome.Children);
