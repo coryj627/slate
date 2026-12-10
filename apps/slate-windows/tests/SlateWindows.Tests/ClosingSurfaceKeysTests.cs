@@ -164,9 +164,11 @@ public sealed class ClosingSurfaceKeysTests
 
     /// <summary>#2149's park of Open source's check (CB-38c Call 8) in the workers' fault seam
     /// for every tab the workspace builds from then on, until <see cref="Release"/>. Parked,
-    /// the check answers after the act's own drains, as a slow runner's worker does. The
-    /// events are left to the collector (#1673): a check still waking on the release must not
-    /// meet a disposed event.</summary>
+    /// the check answers after the act's own drains, as a slow runner's worker does. The park
+    /// outlasts the fact's whole budget (RunSta's 90 s and the runner's 10 s unwind grace), so
+    /// inside the fact only Release ends it; Dispose always releases it. The events are left
+    /// to the collector (#1673): a check still waking on the release must not meet a disposed
+    /// event.</summary>
     private sealed class ParkedSourceCheck : IDisposable
     {
         private readonly WorkspaceViewModel _workspace;
@@ -182,7 +184,7 @@ public sealed class ClosingSurfaceKeysTests
                 }
 
                 Parked.Set();
-                _ = Release.Wait(TimeSpan.FromSeconds(30));
+                _ = Release.Wait(TimeSpan.FromMinutes(2));
                 return null;
             };
         }
