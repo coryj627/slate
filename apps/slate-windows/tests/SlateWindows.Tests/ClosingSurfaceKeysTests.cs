@@ -95,13 +95,15 @@ public sealed class ClosingSurfaceKeysTests
 
     /// <summary>The embed preview's Open source, by the peer's Invoke, with the keys on it: the
     /// keys leave it before OpenPopoverSourceCommand goes off as the popover closes, and the
-    /// source note opens with the keys in its editor. The keys-first witness of
-    /// EditorPopoverOpenSource.</summary>
+    /// source note opens with the keys in its editor. Open source closes the popover only when
+    /// its check of the target answers (CB-38c Call 8), and the act waits for that answer. The
+    /// keys-first witness of EditorPopoverOpenSource.</summary>
     [Fact]
     public void ThePopoversOpenSourceLetsTheKeysGoFirst() => RunSta(() =>
     {
         using var host = new ShownShell(("a.md", "Before ![[b]] after\n"), ("b.md", "# B\n\nBody of b.\n"));
         using var sidebar = new ShownShellSidebar(host);
+        using var check = new ParkedSourceCheck(host.Workspace);
         EditorInteractionCoordinator interactions = OpenThePreview(host);
         Button openSource = PopoverButton(host, "EditorPopoverOpenSource");
         Assert.Same(interactions.OpenPopoverSourceCommand, openSource.Command);
@@ -109,10 +111,21 @@ public sealed class ClosingSurfaceKeysTests
             openSource.Focus() && ReferenceEquals(openSource, Keyboard.FocusedElement),
             $"keyboard premise: Open source could not take the keys (they are on {Describe(Keyboard.FocusedElement)})");
 
+        int answered = interactions.SourceChecksAnsweredForTests;
         KeysFirstRecorder.AssertTheKeysLeaveFirst("the popover's Open source", openSource, () =>
         {
             ((IInvokeProvider)new ButtonAutomationPeer(openSource).GetPattern(PatternInterface.Invoke)).Invoke();
             host.Settle();
+            host.Settle();
+
+            // Open source checks its target off the dispatcher (CB-38c Call 8). ParkedSourceCheck,
+            // which the fact installs before the preview opens, parks that check past the act's
+            // own drains, as on a slow runner. The act waits for its answer, which closes the
+            // popover and turns Open source off (#2149).
+            Assert.True(PumpedDispatcher.PumpUntil(() => check.Parked.IsSet, TimeSpan.FromSeconds(10)), "premise: Open source's check never started");
+            Assert.True(ReferenceEquals(openSource, Keyboard.FocusedElement), $"premise: the keys left Open source before its check answered (they are on {Describe(Keyboard.FocusedElement)})");
+            check.Release.Set();
+            Assert.True(PumpedDispatcher.PumpUntil(() => interactions.SourceChecksAnsweredForTests > answered, TimeSpan.FromSeconds(10)), "Open source's check never answered");
             host.Settle();
         });
 
@@ -148,6 +161,42 @@ public sealed class ClosingSurfaceKeysTests
     private static Button PopoverButton(ShownShell host, string id) =>
         ShownShell.Descendants(host.Shell).OfType<Button>()
             .Single(button => button.IsVisible && AutomationProperties.GetAutomationId(button) == id);
+
+    /// <summary>#2149's park of Open source's check (CB-38c Call 8) in the workers' fault seam
+    /// for every tab the workspace builds from then on, until <see cref="Release"/>. Parked,
+    /// the check answers after the act's own drains, as a slow runner's worker does. The
+    /// events are left to the collector (#1673): a check still waking on the release must not
+    /// meet a disposed event.</summary>
+    private sealed class ParkedSourceCheck : IDisposable
+    {
+        private readonly WorkspaceViewModel _workspace;
+
+        public ParkedSourceCheck(WorkspaceViewModel workspace)
+        {
+            _workspace = workspace;
+            workspace.InteractionBackgroundFaultForTests = kind =>
+            {
+                if (kind != EditorInteractionWorkerKind.SourceCheck)
+                {
+                    return null;
+                }
+
+                Parked.Set();
+                _ = Release.Wait(TimeSpan.FromSeconds(30));
+                return null;
+            };
+        }
+
+        internal ManualResetEventSlim Parked { get; } = new(false);
+
+        internal ManualResetEventSlim Release { get; } = new(false);
+
+        public void Dispose()
+        {
+            Release.Set();
+            _workspace.InteractionBackgroundFaultForTests = null;
+        }
+    }
 
     /// <summary>A Quick Open the window resolves, through the lifecycle's own setter, over the
     /// shell's session (the palette shell host's shape).</summary>
