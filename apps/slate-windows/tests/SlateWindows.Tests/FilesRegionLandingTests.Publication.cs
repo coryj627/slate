@@ -1021,7 +1021,7 @@ public sealed partial class FilesRegionLandingTests
 
     /// <summary>Replaces the fixture's notes with <paramref name="notes"/>,
     /// each modified at its time (a note's date group reads it).</summary>
-    private static void SeedNotes(Host host, params (string Path, DateTime Modified)[] notes)
+    internal static void SeedNotes(Host host, params (string Path, DateTime Modified)[] notes)
     {
         foreach (string note in Directory.EnumerateFiles(host.Root, "note*.md"))
         {
@@ -1037,7 +1037,7 @@ public sealed partial class FilesRegionLandingTests
         }
     }
 
-    private static IEnumerable<FileTreeNodeViewModel> EveryRow(IEnumerable<FileTreeNodeViewModel> level) =>
+    internal static IEnumerable<FileTreeNodeViewModel> EveryRow(IEnumerable<FileTreeNodeViewModel> level) =>
         level.SelectMany(node => EveryRow(node.Children).Prepend(node));
 
     /// <summary>A list's row holds the selection, as when the reader selects
@@ -1045,7 +1045,7 @@ public sealed partial class FilesRegionLandingTests
     /// <paramref name="path"/>, set as the sidebar's selection the way the
     /// list's selection handler sets it. The tree keeps its own selected row
     /// and the keys.</summary>
-    private static void HoldAListSelection(Host host, string path)
+    internal static void HoldAListSelection(Host host, string path)
     {
         var listRow = new FileTreeNodeViewModel(host.Sidebar, path, Path.GetFileName(path), isDirectory: false, level: 0, hasChildren: false);
         host.Sidebar.DualPaneFiles.Add(listRow);
@@ -1087,7 +1087,7 @@ public sealed partial class FilesRegionLandingTests
 
     /// <summary>Group by date on (it sets a newest-first sort in place of a
     /// name sort), published and laid out; its sort sentence forgotten.</summary>
-    private static void UseDateGroups(Host host)
+    internal static void UseDateGroups(Host host)
     {
         host.Sidebar.GroupByDate = true;
         Settle(host);
@@ -1097,7 +1097,7 @@ public sealed partial class FilesRegionLandingTests
 
     /// <summary>The sidebar's latest publication, and the layout and
     /// landings it schedules.</summary>
-    private static void Settle(Host host)
+    internal static void Settle(Host host)
     {
         PumpedDispatcher.PumpUntilDrained(host.Sidebar.TreeRefreshCompletion);
         for (int round = 0; round < 2; round++)
@@ -1107,7 +1107,7 @@ public sealed partial class FilesRegionLandingTests
         }
     }
 
-    private static FileTreeNodeViewModel GroupHeader(Host host, string label) =>
+    internal static FileTreeNodeViewModel GroupHeader(Host host, string label) =>
         host.Sidebar.RootNodes.Single(node => node.IsGroupHeader && node.Name == label);
 
     private static FileTreeNodeViewModel RowIn(FileTreeNodeViewModel parent, string path) =>
@@ -1118,7 +1118,7 @@ public sealed partial class FilesRegionLandingTests
 
     /// <summary>The realized container of <paramref name="node"/>, reached
     /// through each ancestor's own container.</summary>
-    private static TreeViewItem ContainerOf(Host host, FileTreeNodeViewModel node)
+    internal static TreeViewItem ContainerOf(Host host, FileTreeNodeViewModel node)
     {
         var path = new List<FileTreeNodeViewModel>();
         Assert.True(PathTo(host.Sidebar.RootNodes, node, path), $"{node} is not in the tree");
@@ -1152,7 +1152,7 @@ public sealed partial class FilesRegionLandingTests
 
     /// <summary>The keys are on <paramref name="row"/>'s container, which is
     /// not selected.</summary>
-    private static void AssertKeysOnUnselected(FileTreeNodeViewModel row)
+    internal static void AssertKeysOnUnselected(FileTreeNodeViewModel row)
     {
         Assert.True(
             Keyboard.FocusedElement is TreeViewItem { DataContext: FileTreeNodeViewModel focused } && ReferenceEquals(focused, row),
