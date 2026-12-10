@@ -594,7 +594,10 @@ public sealed class ReadingTextRangeArrayTests
     /// The decorator answers the visible lines: rectangles, each a line clipped to the view as
     /// WPF clips it, so each has height or lies zero high on an edge the line only touches
     /// (#2139), no rectangle twice, and among them each line WPF answers for the long cell's
-    /// text, which WPF does answer (#2139's Codex review, round 2).</summary>
+    /// text, which WPF does answer (#2139's Codex review, round 2). A line is matched by its
+    /// left, top and width: WPF answers the cell's first line 44 pixels high at scale 2 for a
+    /// range that starts on its first character and 52 for one that starts before it
+    /// (measured on #2139).</summary>
     [Fact]
     public void ATableFirstNotesDocumentRangeAnswersItsVisibleLines() => TableFirstDocumentRange(onTheBottomEdge: false);
 
@@ -635,8 +638,9 @@ public sealed class ReadingTextRangeArrayTests
         {
             double scale = Scale(surface);
             Rect firstLine = cellLines[0];
+            double pitch = cellLines[1].Top - firstLine.Top;
             double start = surface.VerticalOffset;
-            double target = start + (((firstLine.Top - view.Top) + (3 * firstLine.Height)) / scale);
+            double target = start + (((firstLine.Top - view.Top) + (3 * pitch)) / scale);
             surface.ScrollToVerticalOffset(target);
             host.Settle();
             if (Math.Abs(surface.VerticalOffset - target) > 0.5)
@@ -646,7 +650,7 @@ public sealed class ReadingTextRangeArrayTests
 
             (view, Rect touching) = PutALineOnTheBottomEdge(host, surface, theCell.GetBoundingRectangles);
             edge = touching;
-            double firstLineBottom = firstLine.Bottom - ((surface.VerticalOffset - start) * scale);
+            double firstLineBottom = firstLine.Top + pitch - ((surface.VerticalOffset - start) * scale);
             if (firstLineBottom > view.Top + 0.5)
             {
                 Assert.Skip($"this view ({view.Height / scale} DIP tall) is taller than the long cell below its first line, whose bottom now lies at {firstLineBottom}, inside the view {view}, so the row's other cells show");
@@ -660,7 +664,7 @@ public sealed class ReadingTextRangeArrayTests
         double[] wpfs = theCell.GetBoundingRectangles();
         double[] served = document.GetBoundingRectangles();
         TestContext.Current.TestOutputHelper?.WriteLine(
-            $"the view {view} at offset {surface.VerticalOffset}; WPF answers the long cell's text {string.Join("; ", Quads(wpfs))}; the document range {string.Join("; ", Quads(served))}");
+            $"the view {view} at offset {surface.VerticalOffset} at scale {Scale(surface)}, the viewport {surface.ViewportWidth} by {surface.ViewportHeight} DIP, the extent {surface.ExtentHeight} DIP, the long cell {CellHeight(surface)} DIP high; WPF answers the long cell's text {string.Join("; ", Quads(wpfs))}; the document range {string.Join("; ", Quads(served))}");
         Assert.True(served.Length > 0, "the document range answered no rectangle, as WPF's own does");
         string[] stray = Stray(Quads(served), view);
         Assert.True(
@@ -676,22 +680,43 @@ public sealed class ReadingTextRangeArrayTests
         }
     });
 
-    /// <summary><paramref name="served"/> answers no rectangle twice and answers each of the
-    /// lines in <paramref name="wpfs"/>, WPF's own answer for part of the range.</summary>
+    /// <summary><paramref name="served"/> answers no line twice and answers each of the lines in
+    /// <paramref name="wpfs"/>, WPF's own answer for part of the range. Lines are matched by
+    /// <see cref="SameLine"/>.</summary>
     private static void AssertEachLineOnce(double[] wpfs, double[] served, string what)
     {
         List<Rect> answered = Quads(served);
-        string[] twice = answered.Where((rect, index) => answered.Skip(index + 1).Any(other => Near(rect, other))).Select(rect => rect.ToString()).ToArray();
-        Assert.True(twice.Length == 0, $"{what} answers {twice.Length} rectangles twice: {string.Join("; ", twice)}");
-        string[] missing = Quads(wpfs).Where(line => !answered.Any(rect => Near(rect, line))).Select(line => line.ToString()).ToArray();
+        string[] twice = answered.Where((rect, index) => answered.Skip(index + 1).Any(other => SameLine(rect, other))).Select(rect => rect.ToString()).ToArray();
+        Assert.True(twice.Length == 0, $"{what} answers {twice.Length} lines twice: {string.Join("; ", twice)}");
+        string[] missing = Quads(wpfs).Where(line => !answered.Any(rect => SameLine(rect, line))).Select(line => line.ToString()).ToArray();
         Assert.True(
             missing.Length == 0,
             $"{what} does not answer {missing.Length} of WPF's {wpfs.Length / 4} lines: {string.Join("; ", missing)}; it answers {string.Join("; ", answered)}");
     }
 
-    private static bool Near(Rect one, Rect other) =>
+    /// <summary>Two rectangles of one line: the same left, top and width, and both with height
+    /// or both zero high. The height is left out because WPF answers a paragraph's first line
+    /// shorter for a range that starts on its first character than for one that starts before
+    /// it.</summary>
+    private static bool SameLine(Rect one, Rect other) =>
         Math.Abs(one.X - other.X) <= 0.5 && Math.Abs(one.Y - other.Y) <= 0.5
-        && Math.Abs(one.Width - other.Width) <= 0.5 && Math.Abs(one.Height - other.Height) <= 0.5;
+        && Math.Abs(one.Width - other.Width) <= 0.5 && (one.Height > 0) == (other.Height > 0);
+
+    private static bool Near(Rect one, Rect other) =>
+        SameLine(one, other) && Math.Abs(one.Height - other.Height) <= 0.5;
+
+    /// <summary>The height in DIP of the table cell that holds <c>long first column words</c>,
+    /// from the top of its first character to the bottom of its last, for a fact's output;
+    /// NaN where the note holds no such cell.</summary>
+    private static double CellHeight(ReadingSurface surface)
+    {
+        System.Windows.Documents.TableCell? cell = surface.Document.Blocks.OfType<System.Windows.Documents.Table>()
+            .SelectMany(table => table.RowGroups).SelectMany(group => group.Rows).SelectMany(row => row.Cells)
+            .FirstOrDefault(each => new TextRange(each.ContentStart, each.ContentEnd).Text.Contains("long first column words", StringComparison.Ordinal));
+        return cell is null
+            ? double.NaN
+            : cell.ContentEnd.GetCharacterRect(LogicalDirection.Backward).Bottom - cell.ContentStart.GetCharacterRect(LogicalDirection.Forward).Top;
+    }
 
     private static bool SameAsWpf(HeadingStyleTextRange range, out string? why)
     {
