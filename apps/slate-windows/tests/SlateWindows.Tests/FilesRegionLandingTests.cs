@@ -419,14 +419,16 @@ public sealed partial class FilesRegionLandingTests
     });
 
     /// <summary>
-    /// W7-7 PR 4b (the completeness sweep's G7): Pin Note re-sorts the tree
-    /// (FilesSidebarViewModel.Resort: its rows cleared and re-added) under
-    /// the reader's row. WPF ejected the keys (the W5-4 red team measured
-    /// the window), and Down then did nothing. They land on the selected note's row, once, without opening
-    /// anything; the bare tree never holds them.
+    /// Plan 47 CB-41 (#1668), in place of W7-7 PR 4b's fact for the sweep's
+    /// G7: Pin Note used to re-sort the tree by clearing and re-adding its
+    /// rows under the reader's row, and the keys had to land on the selected
+    /// note's new row. The pin now reorders the reader's level in memory and
+    /// keeps the pinned row's container, so the keys stay on that container
+    /// with no focus change at all; nothing opens and the bare tree never
+    /// holds them.
     /// </summary>
     [Fact]
-    public void PinNoteRebuildsTheTreeUnderTheKeysAndTheyStayOnTheRow() => RunSta(() =>
+    public void PinNoteKeepsTheKeysOnTheRowWithNoFocusChange() => RunSta(() =>
     {
         using var host = new Host();
         host.Initialize();
@@ -444,11 +446,15 @@ public sealed partial class FilesRegionLandingTests
 
         sidebar.PinCommand.Execute(null);
         PumpedDispatcher.Drain();
+        host.Pane.UpdateLayout();
+        PumpedDispatcher.Drain();
 
-        Assert.Same(note, FocusedNode());
+        Assert.Same(note, sidebar.RootNodes[0]);
+        Assert.Same(row, host.Tree.ItemContainerGenerator.ContainerFromItem(note));
+        Assert.Same(row, Keyboard.FocusedElement);
+        Assert.True(host.FocusChanges.Count == 0, $"the keys moved: {string.Join(" -> ", host.FocusChanges)}");
         Assert.Empty(opened);
         host.AssertTreeNeverFocused();
-        Assert.True(Keyboard.FocusedElement is TreeViewItem, $"the keys ended on {Keyboard.FocusedElement}");
     });
 
     /// <summary>
@@ -701,7 +707,7 @@ public sealed partial class FilesRegionLandingTests
         return target;
     }
 
-    private static FileTreeNodeViewModel? FocusedNode() =>
+    internal static FileTreeNodeViewModel? FocusedNode() =>
         (Keyboard.FocusedElement as TreeViewItem)?.DataContext as FileTreeNodeViewModel;
 
     private static void SetState(object target, string name, object? value) =>
@@ -713,7 +719,7 @@ public sealed partial class FilesRegionLandingTests
     /// lifted into a shown window of its own. No Application and no shown
     /// MainWindow (the MoveToFocusTests fixture's reasons): its constructor
     /// still builds the shipped XAML and wires the pane's bindings.</summary>
-    private sealed partial class Host : IDisposable
+    internal sealed partial class Host : IDisposable
     {
         private readonly FixtureVault _fixture = FixtureVault.Create(3, "files-landing");
         private readonly Func<bool> _priorOverlayProbe = CanvasSurfaceView.ShellOverlayIsOpen;
