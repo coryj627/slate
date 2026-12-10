@@ -2768,15 +2768,25 @@ impl VaultSession {
         let vault_structural_lock = VaultStructuralLock::acquire(&interior)?;
         let db_path = interior.sqlite_path("cache.sqlite")?;
 
-        let mut conn = db::open_database(&db_path, config.max_db_cache_pages)?;
-        // Plan 47 CB-45c (Call F (a)): the file this connection opened. A
-        // failure to read it leaves the session without a read connection
-        // (the diff red team's F5); the vault still opens.
+        // Plan 47 CB-45c (Call F (a)): on macOS and Linux, the identity of the
+        // file this connection opened, as SQLite reported it while it opened,
+        // never the file at the cache's name afterwards (Codex round 1). None
+        // leaves the session without a read connection (the diff red team's
+        // F5); the vault still opens.
         #[cfg(all(
             any(target_os = "macos", target_os = "linux"),
             target_pointer_width = "64"
         ))]
-        let cache_identity = read_seat::cache_file_identity(&interior).ok();
+        let (mut conn, cache_identity) = {
+            let (conn, identity) =
+                db::open_database_identified(&db_path, config.max_db_cache_pages)?;
+            (conn, read_seat::identity_at_open(identity))
+        };
+        #[cfg(not(all(
+            any(target_os = "macos", target_os = "linux"),
+            target_pointer_width = "64"
+        )))]
+        let mut conn = db::open_database(&db_path, config.max_db_cache_pages)?;
         // Whether this open CREATED the cache (schema version 0 before
         // migrating) — i.e. a brand-new vault or a deleted/rebuilt
         // cache.sqlite. The oplog reconcile's content salvage is gated

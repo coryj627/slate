@@ -259,7 +259,38 @@ const MIGRATIONS: &[Migration] = &[
 /// `cache_size_pages` sets the SQLite page cache; per `SessionConfig` defaults
 /// this is 4096 on desktop and 512 on mobile (see `docs/plans/05` §9.3.5).
 pub fn open_database(path: &Path, cache_size_pages: u32) -> Result<Connection, DbError> {
-    let conn = open_connection(path, Access::ReadWrite).inspect_err(|error| {
+    finish_database(
+        open_connection(path, Access::ReadWrite),
+        path,
+        cache_size_pages,
+    )
+}
+
+/// Plan 47 CB-45c (Call F (a); Codex round 1): [`open_database`], with the
+/// device and inode of the file the connection opened, as SQLite's own
+/// `fstat` of its descriptor reported them while it opened
+/// ([`anchored::opened_file`]); `None` when it reported none. The identity
+/// is the open file's, never the name's, so a file replaced at the cache's
+/// name after the open is not taken for it.
+#[cfg(all(
+    any(target_os = "macos", target_os = "linux"),
+    target_pointer_width = "64"
+))]
+pub(crate) fn open_database_identified(
+    path: &Path,
+    cache_size_pages: u32,
+) -> Result<(Connection, Option<FileIdentity>), DbError> {
+    let (opened, identity) = anchored::opened_file(|| open_connection(path, Access::ReadWrite));
+    Ok((finish_database(opened, path, cache_size_pages)?, identity))
+}
+
+/// The rest of [`open_database`] after its open.
+fn finish_database(
+    opened: rusqlite::Result<Connection>,
+    path: &Path,
+    cache_size_pages: u32,
+) -> Result<Connection, DbError> {
+    let conn = opened.inspect_err(|error| {
         // A session's cache opens by its synthetic anchored path; the
         // diagnostic names the cache a person would recognise (plan 43 PR
         // 22a, design §4.2), and only at `debug` (the #507 privacy rule).
@@ -387,13 +418,16 @@ pub(crate) fn open_reader(path: &Path, cache_size_pages: u32) -> rusqlite::Resul
 }
 
 /// Plan 47 CB-45c (Call F (a)): the session's read connection on macOS and
-/// Linux, configured and checked as `open_reader` does elsewhere, opening
-/// only the file `expected` names. `identity` reads the identity of the file at the
-/// cache's name; it is read just before the open and again just after it,
-/// before any statement reads the file, and a difference, or a failure to
-/// read it, answers [`ReaderOpen::NotSameFile`]. `identity` must read the
-/// file by name, never by opening it: closing a descriptor to the cache
-/// drops every POSIX lock the process holds on it, the session's included.
+/// Linux, configured and checked as `open_reader` does elsewhere, reading
+/// only the file `expected` names: the file the session's connection opened
+/// ([`open_database_identified`]). The identity compared is the one of the
+/// file this open reached, as SQLite's own `fstat` of its descriptor
+/// reported it ([`anchored::opened_file`]), never the one of the file at the
+/// cache's name, so no replacement at the name before, during or after the
+/// open can pass (Codex round 1). A different file, or none reported,
+/// answers [`ReaderOpen::NotSameFile`] before any statement reads it, and
+/// the connection is closed through SQLite, which keeps the process's locks
+/// on the session's file.
 #[cfg(all(
     any(target_os = "macos", target_os = "linux"),
     target_pointer_width = "64"
@@ -402,17 +436,42 @@ pub(crate) fn open_reader_of(
     path: &Path,
     cache_size_pages: u32,
     expected: FileIdentity,
-    identity: impl Fn() -> std::io::Result<FileIdentity>,
 ) -> rusqlite::Result<ReaderOpen> {
-    let same = || identity().is_ok_and(|found| found == expected);
-    if !same() {
-        return Ok(ReaderOpen::NotSameFile);
-    }
-    let conn = open_connection(path, Access::ReadOnly)?;
-    if !same() {
+    let (opened, identity) = anchored::opened_file(|| open_connection(path, Access::ReadOnly));
+    let conn = opened?;
+    #[cfg(test)]
+    reader_open_seam::fire();
+    if identity != Some(expected) {
         return Ok(ReaderOpen::NotSameFile);
     }
     configure_reader(conn, cache_size_pages)
+}
+
+/// Test seam (CB-45c, Codex round 1): runs once on this thread right after
+/// [`open_reader_of`]'s open and before its check, so a fact can put the
+/// session's file back at the cache's name after the read connection opened
+/// another one.
+#[cfg(all(
+    test,
+    any(target_os = "macos", target_os = "linux"),
+    target_pointer_width = "64"
+))]
+pub(crate) mod reader_open_seam {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static AFTER_OPEN: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+    }
+
+    pub(crate) fn install(after_open: impl FnOnce() + 'static) {
+        AFTER_OPEN.with(|slot| *slot.borrow_mut() = Some(Box::new(after_open)));
+    }
+
+    pub(super) fn fire() {
+        if let Some(after_open) = AFTER_OPEN.with(|slot| slot.borrow_mut().take()) {
+            after_open();
+        }
+    }
 }
 
 /// The read connection's configuration and its two checks.

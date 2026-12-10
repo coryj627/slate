@@ -19,7 +19,7 @@ use crate::session::read_seat::{Fallback, read_seat_test_hook};
 use std::cell::Cell;
 use std::path::Path;
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How long a read may take while a scan holds the session's connection. An
 /// idle read of these vaults takes a few milliseconds (CB-45c's step 0: 2 to
@@ -540,7 +540,9 @@ fn a_commit_between_two_pages_refuses_the_next_and_keeps_the_read_connection() {
 /// served by the read connection. The log is the proof: a read that did not
 /// wait would show no wait, and one held past the bound without a pin would
 /// be served by the session's connection (the diff red team's F9 took out a
-/// clock reading).
+/// clock reading). The holder keeps the seat for `SEAT_HOLD` from the moment
+/// the continuation logs its wait, so the wait outlasts the 250 ms bound
+/// however late the continuation's thread starts (Codex round 1).
 #[test]
 fn a_read_connection_continuation_waits_out_a_held_seat() {
     let (_tmp, session) = tag_vault();
@@ -553,6 +555,12 @@ fn a_read_connection_continuation_waits_out_a_held_seat() {
         scope.spawn(move || {
             let _seat = session.hold_read_seat_for_tests();
             let _ = held_tx.send(());
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !session.read_log_has_for_tests(ReadEvent::WaitingForSeat)
+                && Instant::now() < deadline
+            {
+                std::thread::sleep(Duration::from_millis(5));
+            }
             std::thread::sleep(SEAT_HOLD);
         });
         held_rx.recv().unwrap();
@@ -696,6 +704,100 @@ fn a_cache_replaced_under_the_session_leaves_it_without_a_read_connection() {
 
     tag_page(&session, None).unwrap();
 
+    assert_eq!(
+        session.take_read_log_for_tests(),
+        [
+            ReadEvent::NoReadConnection,
+            ReadEvent::ServedByMain(Fallback::NoReadConnection),
+        ]
+    );
+}
+
+/// CB-45c, Call F (a), Codex round 1: a cache file replaced just after the
+/// session's connection opened it, before the session took its identity, is
+/// never read. The identity the session keeps is the one of the file its own
+/// connection opened, not the one of the file at the cache's name. Before
+/// the fix the session read the identity by name after its open, so it kept
+/// the replacement's, and the read connection opened the replacement and
+/// served the read.
+#[cfg(all(
+    any(target_os = "macos", target_os = "linux"),
+    target_pointer_width = "64"
+))]
+#[test]
+fn a_cache_replaced_as_the_session_opens_it_leaves_it_without_a_read_connection() {
+    let tmp = tempfile::tempdir().unwrap();
+    for index in 0..10 {
+        write(
+            tmp.path(),
+            &format!("t{index}.md"),
+            &note(index, &format!("#tag{index}")),
+        );
+    }
+    let cache = tmp.path().join(".slate/cache.sqlite");
+    let copy = tmp.path().join(".slate/cache-copy.sqlite");
+    let replaced = Cell::new(false);
+    read_seat_test_hook::install(Box::new(move |point| {
+        if point == read_seat_test_hook::Point::Identity && !replaced.replace(true) {
+            std::fs::copy(&cache, &copy).unwrap();
+            std::fs::rename(&copy, &cache).unwrap();
+        }
+        None
+    }));
+    let opened = VaultSession::from_filesystem(tmp.path().to_path_buf());
+    read_seat_test_hook::clear();
+    let session = opened.expect("the vault opens");
+    session.scan_initial(&CancelToken::new()).unwrap();
+    session.take_read_log_for_tests();
+
+    tag_page(&session, None).unwrap();
+
+    assert_eq!(
+        session.take_read_log_for_tests(),
+        [
+            ReadEvent::NoReadConnection,
+            ReadEvent::ServedByMain(Fallback::NoReadConnection),
+        ]
+    );
+}
+
+/// CB-45c, Call F (a), Codex round 1: a read connection that opened another
+/// file is refused even when the session's file is back at the cache's name
+/// by the time of the check: a sync client's replacement, and its undoing,
+/// around the read connection's open. The check compares the file the open
+/// reached, not the file at the name.
+#[cfg(all(
+    any(target_os = "macos", target_os = "linux"),
+    target_pointer_width = "64"
+))]
+#[test]
+fn a_read_connection_that_opened_another_file_is_refused_when_the_name_points_back() {
+    let (tmp, session) = tag_vault();
+    tag_page(&session, None).unwrap();
+    let cache = tmp.path().join(".slate/cache.sqlite");
+    let held = tmp.path().join(".slate/cache-held.sqlite");
+    let copy = tmp.path().join(".slate/cache-copy.sqlite");
+    force_a_reopen(&session);
+    session.take_read_log_for_tests();
+    // At the reopen, the session's file moves aside and a copy takes its
+    // name; once the read connection opened the copy, the session's file
+    // goes back to its name.
+    let replaced = Cell::new(false);
+    let (at_open_cache, at_open_held) = (cache.clone(), held.clone());
+    read_seat_test_hook::install(Box::new(move |point| {
+        if point == read_seat_test_hook::Point::Open && !replaced.replace(true) {
+            std::fs::copy(&at_open_cache, &copy).unwrap();
+            std::fs::rename(&at_open_cache, &at_open_held).unwrap();
+            std::fs::rename(&copy, &at_open_cache).unwrap();
+        }
+        None
+    }));
+    crate::db::reader_open_seam::install(move || std::fs::rename(&held, &cache).unwrap());
+
+    let page = tag_page(&session, None);
+    read_seat_test_hook::clear();
+
+    page.unwrap();
     assert_eq!(
         session.take_read_log_for_tests(),
         [

@@ -169,27 +169,20 @@ fn open_failure(error: &rusqlite::Error) -> String {
     }
 }
 
-/// Plan 47 CB-45c (Call F (a)): the device and inode of the file at the
-/// cache's name beneath the held `.slate`, read by name (`fstatat`, never
-/// following a link). Never by opening the file: closing a descriptor to the
-/// cache drops every POSIX lock the process holds on it.
+/// Plan 47 CB-45c (Call F (a)): the identity the session keeps of the file
+/// its connection opened, as `db::open_database_identified` reported it. A
+/// test hook at `Identity` stands in for an open that reported none (the
+/// diff red team's F5), or acts just after the open (Codex round 1).
 #[cfg(all(
     any(target_os = "macos", target_os = "linux"),
     target_pointer_width = "64"
 ))]
-pub(super) fn cache_file_identity(
-    interior: &crate::vault::fs_root::CacheDir,
-) -> std::io::Result<db::FileIdentity> {
+pub(super) fn identity_at_open(opened: Option<db::FileIdentity>) -> Option<db::FileIdentity> {
     #[cfg(test)]
-    if let Some(error) = read_seat_test_hook::fire(read_seat_test_hook::Point::Identity) {
-        return Err(std::io::Error::other(error.to_string()));
+    if read_seat_test_hook::fire(read_seat_test_hook::Point::Identity).is_some() {
+        return None;
     }
-    let stat = crate::vault::fs_root::sys::stat_at(
-        interior.descriptor(),
-        c"cache.sqlite",
-        libc::AT_SYMLINK_NOFOLLOW,
-    )?;
-    Ok((stat.st_dev, stat.st_ino))
+    opened
 }
 
 /// What a read on the seat came to.
@@ -580,14 +573,11 @@ impl VaultSession {
             target_pointer_width = "64"
         ))]
         let opened = match self.cache_identity {
-            Some(expected) => db::open_reader_of(&path, pages, expected, || {
-                cache_file_identity(&self.interior)
-            }),
-            // The diff red team's F5: the identity of the file the session's
-            // connection opened was not read at the session's open, so no
-            // open can show that it reaches that file. The session has no
-            // read connection; it opened, and its own connection serves its
-            // reads (fail closed).
+            Some(expected) => db::open_reader_of(&path, pages, expected),
+            // The diff red team's F5: SQLite reported no identity for the
+            // file the session's connection opened, so no open can show that
+            // it reaches that file. The session has no read connection; it
+            // opened, and its own connection serves its reads (fail closed).
             None => Ok(db::ReaderOpen::NotSameFile),
         };
         #[cfg(not(all(
@@ -646,6 +636,16 @@ impl VaultSession {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         )
+    }
+
+    /// Test seam (CB-45c, Codex round 1): whether a read has logged `event`
+    /// since the last take, without taking the log.
+    #[cfg(test)]
+    pub(super) fn read_log_has_for_tests(&self, event: ReadEvent) -> bool {
+        self.read_log
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(&event)
     }
 
     /// Test seam (CB-45b): moves the read seat's clock on.
@@ -727,8 +727,9 @@ pub(super) mod read_seat_test_hook {
         Open,
         Read,
         End,
-        /// The read of the cache file's identity, at the session's open and
-        /// at each open of the read connection (CB-45c, Call F (a)).
+        /// Just after the session's connection opened the cache, where the
+        /// session takes the identity SQLite reported (CB-45c, Call F (a)).
+        /// A hook's error stands in for an open that reported none.
         #[cfg(all(
             any(target_os = "macos", target_os = "linux"),
             target_pointer_width = "64"
