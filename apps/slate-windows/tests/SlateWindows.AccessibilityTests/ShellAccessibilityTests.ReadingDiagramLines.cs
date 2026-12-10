@@ -134,7 +134,7 @@ public sealed partial class ShellAccessibilityTests
                     }
                     NoteDiagramLinesRetry(
                         $"{evidence}: attempt 1 landed failed: \"{first.Header}\" / \"{first.Reason}\"; render-thread panics "
-                        + $"in its app log: {DiagramLinesCount(firstPanics)}; relaunched {spent.Elapsed.TotalSeconds:0} s into the fact");
+                        + $"in its app log: {DiagramLinesCount(firstPanics)}; relaunching {spent.Elapsed.TotalSeconds:0} s into the fact");
                     retried = (first.Header, first.Reason, firstPanics);
                     // The fact's finally never ends this process a second
                     // time, even if ending it throws.
@@ -246,7 +246,10 @@ public sealed partial class ShellAccessibilityTests
     }
 
     /// <summary>#2091: opens <c>note.md</c> from the files tree and switches it
-    /// to the reading view. Each wait is bounded by <paramref name="left"/>.</summary>
+    /// to the reading view. Its waits take their bounds from
+    /// <paramref name="left"/>, except two: <c>WaitForTreeItemStartingWith</c>
+    /// waits a fixed 10 s for the tree row, and <c>WaitForMenuItem</c> spends the
+    /// one bound it is handed on three waits in a row.</summary>
     private static Window OpenDiagramLinesInReading(
         Process process, UIA3Automation automation, string attemptRoot, Func<TimeSpan, TimeSpan> left)
     {
