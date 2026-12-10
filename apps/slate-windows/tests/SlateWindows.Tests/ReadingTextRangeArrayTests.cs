@@ -594,10 +594,11 @@ public sealed class ReadingTextRangeArrayTests
     /// The decorator answers the visible lines: rectangles, each a line clipped to the view as
     /// WPF clips it, so each has height or lies zero high on an edge the line only touches
     /// (#2139), no rectangle twice, and among them each line WPF answers for the long cell's
-    /// text, which WPF does answer (#2139's Codex review, round 2). A line is matched by its
-    /// left, top and width: WPF answers the cell's first line 44 pixels high at scale 2 for a
-    /// range that starts on its first character and 52 for one that starts before it
-    /// (measured on #2139).</summary>
+    /// text, which WPF does answer (#2139's Codex review, round 2), at WPF's height. The one
+    /// exception is the line that holds the cell's first character: WPF answers it 44 pixels
+    /// high at scale 2 for a range that starts on that character and 52 for one that starts
+    /// before it (measured on #2139), so that line may be answered taller, never shorter
+    /// (round 3).</summary>
     [Fact]
     public void ATableFirstNotesDocumentRangeAnswersItsVisibleLines() => TableFirstDocumentRange(onTheBottomEdge: false);
 
@@ -625,6 +626,7 @@ public sealed class ReadingTextRangeArrayTests
         // WPF's own range over the long cell's text, from its first word to its last.
         ITextRangeProvider theCell = document.Inner.FindText("long first column words", false, false)
             ?? throw new InvalidOperationException("premise: WPF found no cell text");
+        ITextRangeProvider firstWords = theCell.Clone();
         ITextRangeProvider lastWords = document.Inner.FindText("long first column words", true, false)
             ?? throw new InvalidOperationException("premise: WPF found no cell text backward");
         theCell.MoveEndpointByRange(TextPatternRangeEndpoint.End, lastWords, TextPatternRangeEndpoint.End);
@@ -670,7 +672,8 @@ public sealed class ReadingTextRangeArrayTests
         Assert.True(
             stray.Length == 0,
             $"{stray.Length} of {served.Length / 4} rectangles are not a line clipped to the view {view}: {string.Join("; ", stray)}");
-        AssertEachLineOnce(wpfs, served, "the document range");
+        double? firstCharactersLine = Quads(firstWords.GetBoundingRectangles()).Select(words => (double?)words.Top).FirstOrDefault();
+        AssertEachLineOnce(wpfs, served, "the document range", firstCharactersLine);
         if (edge is Rect line)
         {
             Assert.True(
@@ -681,23 +684,39 @@ public sealed class ReadingTextRangeArrayTests
     });
 
     /// <summary><paramref name="served"/> answers no line twice and answers each of the lines in
-    /// <paramref name="wpfs"/>, WPF's own answer for part of the range. Lines are matched by
-    /// <see cref="SameLine"/>.</summary>
-    private static void AssertEachLineOnce(double[] wpfs, double[] served, string what)
+    /// <paramref name="wpfs"/>, WPF's own answer for part of the range, at WPF's height. Lines
+    /// are matched by <see cref="SameLine"/>. The line whose top is
+    /// <paramref name="startsWpfsRange"/>, where WPF's range starts on the line's first
+    /// character, may be answered taller than WPF answers it there, never shorter: WPF answers
+    /// such a line shorter for a range that starts on that character than for one that starts
+    /// before it.</summary>
+    private static void AssertEachLineOnce(double[] wpfs, double[] served, string what, double? startsWpfsRange)
     {
         List<Rect> answered = Quads(served);
         string[] twice = answered.Where((rect, index) => answered.Skip(index + 1).Any(other => SameLine(rect, other))).Select(rect => rect.ToString()).ToArray();
         Assert.True(twice.Length == 0, $"{what} answers {twice.Length} lines twice: {string.Join("; ", twice)}");
-        string[] missing = Quads(wpfs).Where(line => !answered.Any(rect => SameLine(rect, line))).Select(line => line.ToString()).ToArray();
+        var wrong = new List<string>();
+        foreach (Rect line in Quads(wpfs))
+        {
+            Rect[] same = answered.Where(rect => SameLine(rect, line)).ToArray();
+            bool startsTheRange = startsWpfsRange is double top && Math.Abs(line.Top - top) <= 0.5;
+            if (same.Length == 0)
+            {
+                wrong.Add($"{line} not answered");
+            }
+            else if (startsTheRange ? same[0].Height < line.Height - 0.5 : Math.Abs(same[0].Height - line.Height) > 0.5)
+            {
+                wrong.Add($"{line} answered {same[0].Height} high");
+            }
+        }
+
         Assert.True(
-            missing.Length == 0,
-            $"{what} does not answer {missing.Length} of WPF's {wpfs.Length / 4} lines: {string.Join("; ", missing)}; it answers {string.Join("; ", answered)}");
+            wrong.Count == 0,
+            $"{what} does not answer {wrong.Count} of WPF's {wpfs.Length / 4} lines as WPF does: {string.Join("; ", wrong)}; it answers {string.Join("; ", answered)}");
     }
 
     /// <summary>Two rectangles of one line: the same left, top and width, and both with height
-    /// or both zero high. The height is left out because WPF answers a paragraph's first line
-    /// shorter for a range that starts on its first character than for one that starts before
-    /// it.</summary>
+    /// or both zero high. <see cref="AssertEachLineOnce"/> compares the heights.</summary>
     private static bool SameLine(Rect one, Rect other) =>
         Math.Abs(one.X - other.X) <= 0.5 && Math.Abs(one.Y - other.Y) <= 0.5
         && Math.Abs(one.Width - other.Width) <= 0.5 && (one.Height > 0) == (other.Height > 0);
