@@ -304,11 +304,23 @@ internal sealed class BaseQueryBuilderViewModel : PanelWorkScheduler
     /// filters, its preview and Save as base sent core JSON that is not a
     /// query, and Update saved query dropped every condition added in the
     /// builder (core reads only the envelope's query) while saying it had
-    /// updated the query.</summary>
+    /// updated the query.
+    ///
+    /// Only version 1 is opened, the version core reads (a numeric
+    /// <c>v</c> of 1, as core's <c>parse_saved_query_envelope</c> reads
+    /// it). Any other envelope, which a newer Slate wrote, stays whole as
+    /// the document (Codex round 2): core keeps such a row inert, so the
+    /// builder previews nothing from it and Update saved query sends the
+    /// envelope back, which core refuses in its own words. Opened, its
+    /// inner query went back bare and core stored it as version 1,
+    /// dropping the newer envelope.</summary>
     internal static JsonObject SavedQueryDocument(string queryJson)
     {
         var root = (JsonObject)JsonNode.Parse(queryJson)!;
-        return root["v"] is not null && root["query"] is JsonObject query
+        return root["v"] is JsonValue version
+            && version.TryGetValue(out long v)
+            && v == 1
+            && root["query"] is JsonObject query
             ? (JsonObject)query.DeepClone()
             : root;
     }

@@ -412,6 +412,46 @@ public sealed class BasesBuilderTests : IDisposable
         editor.Shutdown();
     }
 
+    /// <summary>Plan 47 CB-45c (#1718; Codex round 2, on the find above): a
+    /// saved query in an envelope version this build does not know, which a
+    /// newer Slate wrote, stays as core keeps it (inert): Edit in builder
+    /// neither previews it nor rewrites it, and Update saved query is refused
+    /// with core's words in its failure announcement (an existing sentence)
+    /// and the stored row untouched. The builder had opened
+    /// any envelope, so it sent the inner query bare and core stored it as a
+    /// version 1 query, dropping the newer envelope.</summary>
+    [Fact]
+    public void ASavedQueryInAnEnvelopeVersionThisBuildDoesNotKnowIsNotRewritten()
+    {
+        string id = SaveBuilderQuery("Markdown only", MarkdownOnly);
+        SavedQuery stored = _session.GetSavedQuery(id);
+        var newer = new JsonObject { ["v"] = 99, ["query"] = StoredQuery(id).DeepClone() };
+        // What GetSavedQuery answers for a row a newer Slate wrote: the stored
+        // envelope and core's warning (core's
+        // future_saved_query_envelopes_load_as_inert_entries).
+        SavedQuery fromANewerSlate = stored with
+        {
+            QueryJson = newer.ToJsonString(),
+            Warning = "unsupported query_json envelope version 99",
+        };
+        var editor = BaseQueryBuilderViewModel.ForSavedQuery(
+            _session, fromANewerSlate, _announced.Add, synchronousForTests: true);
+        editor.RunPreview();
+        _announced.Clear();
+
+        bool updated = editor.UpdateSavedQuery();
+
+        SavedQuery after = _session.GetSavedQuery(id);
+        Assert.False(
+            updated,
+            $"Update saved query rewrote the newer envelope; stored now {after.QueryJson}, modified {stored.ModifiedAtMs} -> {after.ModifiedAtMs}");
+        var refusal = Assert.IsType<A11yEvent.BasesSavedQueryUpdateFailed>(Assert.Single(_announced));
+        Assert.Contains("unsupported query_json envelope version 99", refusal.Detail, StringComparison.Ordinal);
+        Assert.Equal((stored.QueryJson, stored.ModifiedAtMs), (after.QueryJson, after.ModifiedAtMs));
+        Assert.NotEqual(BuilderPreviewState.Ready, editor.PreviewState);
+        editor.Shutdown();
+    }
+
     /// <summary>A saved query made in a new builder, with
     /// <paramref name="condition"/> as its one condition or with none.</summary>
     private string SaveBuilderQuery(string name, string? condition)
