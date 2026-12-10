@@ -203,7 +203,7 @@ public sealed class ReadingTextRangeArrayTests
         var all = Assert.IsType<HeadingStyleTextRange>(provider.GetSelection()[0]);
         Assert.Contains("Paragraph 300.", all.GetText(-1), StringComparison.Ordinal);
 
-        Rect view = PutALineOnTheBottomEdge(host, surface, all.Inner.GetBoundingRectangles);
+        (Rect view, _) = PutALineOnTheBottomEdge(host, surface, all.Inner.GetBoundingRectangles);
         double[] wpfs = all.Inner.GetBoundingRectangles();
         double[] served = all.GetBoundingRectangles();
         TestContext.Current.TestOutputHelper?.WriteLine(
@@ -214,17 +214,19 @@ public sealed class ReadingTextRangeArrayTests
 
     /// <summary>The view scrolled so that a line only touches its bottom edge: the content moved
     /// down until the top of the lowest line with height lies on that edge. The lines are read
-    /// from <paramref name="rectangles"/>, which WPF has clipped to the view, so the line chosen
-    /// has its top inside the view, where the clip has not moved it. The distance is read in
-    /// screen pixels and scrolled in device-independent pixels; at a whole-number scale both are
-    /// exact, the line lands on the edge, and WPF answers it zero high there. At any other scale
-    /// it may land beside the edge, and the fact skips if no line touches it, saying so. Answers
-    /// the view on screen.</summary>
-    private static Rect PutALineOnTheBottomEdge(ShownShell host, ReadingSurface surface, Func<double[]> rectangles)
+    /// from <paramref name="wpfsOwn"/>, WPF's own answer for a range and never the decorator's,
+    /// so a decorator that drops the touching line fails its fact rather than making it skip
+    /// (#2139's Codex review, round 1). WPF has clipped those lines to the view, so the line chosen has its top
+    /// inside the view, where the clip has not moved it. The distance is read in screen pixels
+    /// and scrolled in device-independent pixels; at a whole-number scale both are exact, the
+    /// line lands on the edge, and WPF answers it zero high there. At any other scale it may land
+    /// beside the edge, and the fact skips if WPF answers no line touching it, saying so. Answers
+    /// the view on screen and WPF's rectangle for the touching line.</summary>
+    private static (Rect View, Rect Edge) PutALineOnTheBottomEdge(ShownShell host, ReadingSurface surface, Func<double[]> wpfsOwn)
     {
         Rect view = ViewOnScreen(surface);
         double scale = Scale(surface);
-        List<Rect> tall = Quads(rectangles()).Where(line => line.Height > 0).ToList();
+        List<Rect> tall = Quads(wpfsOwn()).Where(line => line.Height > 0).ToList();
         List<Rect> candidates = tall.Where(line => line.Top > view.Top).ToList();
         Assert.True(
             tall.Count >= 3 && candidates.Count > 0,
@@ -235,20 +237,21 @@ public sealed class ReadingTextRangeArrayTests
         surface.ScrollToVerticalOffset(before + (pixels / scale));
         host.Settle();
         view = ViewOnScreen(surface);
-        List<Rect> after = Quads(rectangles());
-        string what = $"for the line {chosen}, a scroll of {pixels} px, the offset {before} to {surface.VerticalOffset}; the view {view}; the rectangles {string.Join("; ", after)}";
+        List<Rect> after = Quads(wpfsOwn());
+        string what = $"for the line {chosen}, a scroll of {pixels} px, the offset {before} to {surface.VerticalOffset}; the view {view}; WPF's rectangles {string.Join("; ", after)}";
         TestContext.Current.TestOutputHelper?.WriteLine($"the bottom edge at scale {scale}: {what}");
-        if (!after.Any(line => line.Height == 0 && Math.Abs(line.Top - view.Bottom) <= 0.5))
+        Rect[] touching = after.Where(line => line.Height == 0 && Math.Abs(line.Top - view.Bottom) <= 0.5).ToArray();
+        if (touching.Length == 0)
         {
             if (Math.Abs(scale - Math.Round(scale)) > 1e-9)
             {
-                Assert.Skip($"this desktop's scale ({scale}) put no line exactly on the view's bottom edge, so none only touches it ({what})");
+                Assert.Skip($"this desktop's scale ({scale}) put no line exactly on the view's bottom edge, so WPF answers none only touching it ({what})");
             }
 
-            Assert.Fail($"premise: no line only touches the view's bottom edge: {what}");
+            Assert.Fail($"premise: WPF answers no line only touching the view's bottom edge: {what}");
         }
 
-        return view;
+        return (view, touching[0]);
     }
 
     /// <summary>The select-all facts' premise: WPF clips each visible line to the view, so every
@@ -596,10 +599,12 @@ public sealed class ReadingTextRangeArrayTests
 
     /// <summary>#2139: the same note scrolled 100 DIP down, so that its content can move down,
     /// then scrolled so that the top of a line lies on the view's bottom edge, the edge a view's
-    /// height alone can put on a line, as a GitHub-hosted runner's did for the select-all. The
-    /// decorator answers that line zero high on the edge, and the fact holds there too. The
-    /// scroll is worked out from the decorator's own rectangles, since WPF's own answer for this
-    /// range is empty. At offset 0 the page padding keeps any line off the top edge.</summary>
+    /// height alone can put on a line, as a GitHub-hosted runner's did for the select-all. WPF
+    /// answers that line zero high on the edge, and the decorator's answer includes it, the
+    /// fact's other checks holding there too. WPF's own answer for the document range is empty,
+    /// so the scroll and the touching line are read from WPF's own answer for the long cell's
+    /// text, from its first word to its last. At offset 0 the page padding keeps any line off
+    /// the top edge.</summary>
     [Fact]
     public void ATableFirstNotesDocumentRangeAnswersItsVisibleLinesWithALineOnTheViewsBottomEdge() => TableFirstDocumentRange(onTheBottomEdge: true);
 
@@ -610,6 +615,7 @@ public sealed class ReadingTextRangeArrayTests
         (ReadingSurface surface, ITextProvider provider) = OpenReading(host, "note.md", "End mark.");
         Rect view = ViewOnScreen(surface);
         var document = Assert.IsType<HeadingStyleTextRange>(provider.DocumentRange);
+        Rect? edge = null;
         if (onTheBottomEdge)
         {
             surface.ScrollToVerticalOffset(100);
@@ -617,7 +623,13 @@ public sealed class ReadingTextRangeArrayTests
             Assert.True(
                 Math.Abs(surface.VerticalOffset - 100) <= 0.5,
                 $"premise: the note did not scroll 100 DIP down (offset {surface.VerticalOffset}, extent {surface.ExtentHeight}, viewport {surface.ViewportHeight})");
-            view = PutALineOnTheBottomEdge(host, surface, document.GetBoundingRectangles);
+            ITextRangeProvider theCell = document.Inner.FindText("long first column words", false, false)
+                ?? throw new InvalidOperationException("premise: WPF found no cell text");
+            ITextRangeProvider lastWords = document.Inner.FindText("long first column words", true, false)
+                ?? throw new InvalidOperationException("premise: WPF found no cell text backward");
+            theCell.MoveEndpointByRange(TextPatternRangeEndpoint.End, lastWords, TextPatternRangeEndpoint.End);
+            (view, Rect touching) = PutALineOnTheBottomEdge(host, surface, theCell.GetBoundingRectangles);
+            edge = touching;
         }
 
         Assert.True(
@@ -630,6 +642,13 @@ public sealed class ReadingTextRangeArrayTests
         Assert.True(
             stray.Length == 0,
             $"{stray.Length} of {served.Length / 4} rectangles are not a line clipped to the view {view}: {string.Join("; ", stray)}");
+        if (edge is Rect line)
+        {
+            Assert.True(
+                Quads(served).Any(rect => rect.Height == 0
+                    && Math.Abs(rect.X - line.X) <= 0.5 && Math.Abs(rect.Y - line.Y) <= 0.5 && Math.Abs(rect.Width - line.Width) <= 0.5),
+                $"the document range does not answer the line WPF keeps zero high on the view's bottom edge, {line}: {string.Join("; ", Quads(served))}");
+        }
     });
 
     private static bool SameAsWpf(HeadingStyleTextRange range, out string? why)
