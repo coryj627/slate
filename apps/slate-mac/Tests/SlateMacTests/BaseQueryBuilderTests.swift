@@ -590,6 +590,47 @@ final class BaseQueryBuilderTests: XCTestCase {
         XCTAssertTrue(linkedDraft.rows.isEmpty)
     }
 
+    /// Plan 47 CB-45c, Call D, the lead's ruling (A): a pick from the note
+    /// list marks the linked source, and the query core receives carries the
+    /// mark, which a saved query keeps when the builder reads it back. A
+    /// link read from an authored filter stays unmarked, and the `.base`
+    /// file a marked source saves to carries no trace of the mark.
+    /// `StructuralWriterGateTests.testOnlyTheNoteListPickMarksALinkedSource`
+    /// proves the note list is the one place that sets it.
+    func testTheNoteListPickMarksTheLinkedSourceAndAnAuthoredLinkStaysUnmarked() throws {
+        let (vault, session) = try makeSession()
+        let model = BaseQueryBuilderModel()
+        model.chooseLinkedNote("Projects/Alpha.md")
+        let chosenJSON = try model.draft.queryJSON()
+        XCTAssertEqual(
+            try Self.jsonObject(chosenJSON)["source"] as? NSDictionary,
+            [
+                "Linked": [
+                    "from_path": "Projects/Alpha.md", "depth": 1, "chosen_from_list": true,
+                ]
+            ] as NSDictionary)
+
+        let id = try session.saveQuery(
+            name: "Chosen Alpha", description: nil, queryJson: chosenJSON, sourceSyntax: .builder)
+        let reread = try BaseQueryBuilderDraft(queryJSON: session.getSavedQuery(id: id).queryJson)
+        XCTAssertEqual(
+            reread.source, .linked(fromPath: "Projects/Alpha.md", chosenFromList: true),
+            "the saved query, read back, keeps the note choice's mark")
+
+        try session.saveQueryAsBase(queryJson: chosenJSON, path: "Queries/Chosen.base")
+        let saved = try String(
+            contentsOf: vault.appendingPathComponent("Queries/Chosen.base"), encoding: .utf8)
+        XCTAssertFalse(saved.contains("chosen"), saved)
+        let authored = try BaseQueryBuilderDraft(
+            queryJSON: session.baseViewQueryJson(
+                handle: session.openBase(path: "Queries/Chosen.base"), view: 0))
+        XCTAssertEqual(authored.source, .linked(fromPath: "Projects/Alpha.md"))
+        XCTAssertEqual(
+            try Self.jsonObject(authored.queryJSON())["source"] as? NSDictionary,
+            ["Linked": ["from_path": "Projects/Alpha.md", "depth": 1]] as NSDictionary,
+            "a link read from a base's filter is unmarked")
+    }
+
     func testNonCanonicalSourceLikeMultiTagStaysAdvanced() throws {
         let (_, session) = try makeSession()
         try session.saveText(

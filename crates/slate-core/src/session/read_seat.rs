@@ -10,8 +10,9 @@
 //! the same cache, opened read-only in WAL mode, so it does not wait behind
 //! a scan or a write: it sees the index as of the last commit.
 //!
-//! Every product read on the seat goes through [`VaultSession::read_indexed`],
-//! which holds two rules:
+//! Every product read on the seat goes through [`VaultSession::read_indexed`]
+//! or its sibling [`VaultSession::read_indexed_from`] (CB-45c), which hold two
+//! rules:
 //! - the read connection has no transaction open and no statement in
 //!   progress when it returns, on every way out (a snapshot left open stops
 //!   every checkpoint and grows `-wal`);
@@ -74,7 +75,22 @@ pub(super) enum Fallback {
     Busy,
     /// SQLite failed the read on the read connection; it was retired.
     ConnectionFailed,
+    /// Plan 47 CB-45c (Call J (b)): a continuation the session's connection
+    /// issued; it runs there without taking the seat.
+    IssuedByMain,
 }
+
+/// Plan 47 CB-45c (#1718): the connection that ran a read, and for the read
+/// connection the open that ran it, so a page's snapshot names them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ReadSource {
+    Main,
+    Reader { generation: u64 },
+}
+
+/// Plan 47 CB-45c: a continuation's source, and the refusal it answers when
+/// another source would run the read.
+pub(super) type Pinned = Option<(ReadSource, fn() -> VaultError)>;
 
 /// Test seam (CB-45b): what each read on the seat did, in order.
 #[cfg(test)]
@@ -133,7 +149,7 @@ impl ReadSeat {
         }
         self.logged_working = Some(working);
         if working {
-            log::warn!("the session's read connection is open; Quick Open reads on it");
+            log::warn!("the session's read connection is open; reads use it");
         } else {
             log::warn!(
                 "the session's read connection is not open; reads use the session's connection"
@@ -151,6 +167,22 @@ fn open_failure(error: &rusqlite::Error) -> String {
         }
         _ => "an error that is not a SQLite answer".to_owned(),
     }
+}
+
+/// Plan 47 CB-45c (Call F (a)): the identity the session keeps of the file
+/// its connection opened, as `db::open_database_identified` reported it. A
+/// test hook at `Identity` stands in for an open that reported none (the
+/// diff red team's F5), or acts just after the open (Codex round 1).
+#[cfg(all(
+    any(target_os = "macos", target_os = "linux"),
+    target_pointer_width = "64"
+))]
+pub(super) fn identity_at_open(opened: Option<db::FileIdentity>) -> Option<db::FileIdentity> {
+    #[cfg(test)]
+    if read_seat_test_hook::fire(read_seat_test_hook::Point::Identity).is_some() {
+        return None;
+    }
+    opened
 }
 
 /// What a read on the seat came to.
@@ -296,9 +328,35 @@ impl VaultSession {
         cancel: &CancelToken,
         read: impl Fn(&Connection) -> Result<T, VaultError>,
     ) -> Result<T, VaultError> {
+        self.read_indexed_from(cancel, None, |conn, _| read(conn))
+    }
+
+    /// Plan 47 CB-45c (#1718): [`Self::read_indexed`], telling `read` which
+    /// connection, and which open of the read connection, runs it. With
+    /// `pinned`, a page's continuation runs only on the source that issued
+    /// it (Call J (b)):
+    /// - one the session's connection issued runs there, without the seat;
+    /// - one the read connection issued waits for the seat under `cancel`,
+    ///   with no bound, so contention between reads never refuses it. It is
+    ///   refused with its refusal, before anything is read, when another
+    ///   open of the read connection holds the seat, and when the read falls
+    ///   back, before the session's connection is waited for.
+    pub(super) fn read_indexed_from<T>(
+        &self,
+        cancel: &CancelToken,
+        pinned: Pinned,
+        read: impl Fn(&Connection, ReadSource) -> Result<T, VaultError>,
+    ) -> Result<T, VaultError> {
         cancel.check()?;
-        let fallback = match self.take_read_seat(cancel)? {
-            Some(mut seat) => match self.read_on_seat(&mut seat, cancel, &read) {
+        let bound = match pinned {
+            Some((ReadSource::Main, _)) => {
+                return self.read_on_main(cancel, &read, Fallback::IssuedByMain);
+            }
+            Some((ReadSource::Reader { .. }, _)) => None,
+            None => Some(SEAT_WAIT_BOUND),
+        };
+        let fallback = match self.take_read_seat(cancel, bound)? {
+            Some(mut seat) => match self.read_on_seat(&mut seat, cancel, pinned, &read) {
                 SeatOutcome::Answered(answer) => return answer,
                 // The seat is released here, before the wait for the
                 // session's connection: the two are never held together.
@@ -306,16 +364,21 @@ impl VaultSession {
             },
             None => Fallback::SeatBusy,
         };
+        if let Some((ReadSource::Reader { .. }, refusal)) = pinned {
+            return Err(refusal());
+        }
         self.read_on_main(cancel, &read, fallback)
     }
 
-    /// The seat, within its bound (the design §4 step 2): cancellable, and a
-    /// seat poisoned by a panic inside a read is recovered, its connection
-    /// retired, and its poison cleared, so one panic does not send every
-    /// later read through the recovery (the spec's red team, m3).
+    /// The seat, within `bound` when there is one (the design §4 step 2):
+    /// cancellable, and a seat poisoned by a panic inside a read is
+    /// recovered, its connection retired, and its poison cleared, so one
+    /// panic does not send every later read through the recovery (the
+    /// spec's red team, m3).
     fn take_read_seat(
         &self,
         cancel: &CancelToken,
+        bound: Option<Duration>,
     ) -> Result<Option<MutexGuard<'_, ReadSeat>>, VaultError> {
         let started = Instant::now();
         #[cfg(test)]
@@ -347,11 +410,17 @@ impl VaultSession {
                         logged_wait = true;
                         self.log_read(ReadEvent::WaitingForSeat);
                     }
-                    let waited = started.elapsed();
-                    if waited >= SEAT_WAIT_BOUND {
-                        return Ok(None);
-                    }
-                    std::thread::sleep(WAIT_SLICE.min(SEAT_WAIT_BOUND - waited));
+                    let slice = match bound {
+                        Some(bound) => {
+                            let waited = started.elapsed();
+                            if waited >= bound {
+                                return Ok(None);
+                            }
+                            WAIT_SLICE.min(bound - waited)
+                        }
+                        None => WAIT_SLICE,
+                    };
+                    std::thread::sleep(slice);
                 }
             }
         }
@@ -361,7 +430,8 @@ impl VaultSession {
         &self,
         seat: &mut ReadSeat,
         cancel: &CancelToken,
-        read: &impl Fn(&Connection) -> Result<T, VaultError>,
+        pinned: Pinned,
+        read: &impl Fn(&Connection, ReadSource) -> Result<T, VaultError>,
     ) -> SeatOutcome<T> {
         if let Err(fallback) = self.ensure_read_connection(seat) {
             return SeatOutcome::Fallback(fallback);
@@ -370,7 +440,16 @@ impl VaultSession {
             unreachable!("ensure_read_connection leaves the seat open");
         };
         let generation = *generation;
-        let ran = read_transaction(conn, cancel, read);
+        let source = ReadSource::Reader { generation };
+        if let Some((issued_by, refusal)) = pinned
+            && issued_by != source
+        {
+            // The read's own answer: it keeps the read connection.
+            #[cfg(test)]
+            self.log_read(ReadEvent::ServedByReader { generation });
+            return SeatOutcome::Answered(Err(refusal()));
+        }
+        let ran = read_transaction(conn, cancel, &|conn: &Connection| read(conn, source));
         let mut retire = false;
         if let Some(error) = &ran.end_error {
             // An end that failed keeps the connection only when it is
@@ -439,13 +518,19 @@ impl VaultSession {
                 });
                 Ok(())
             }
+            // Each answer named, so an answer added later is placed by hand
+            // (the diff red team's F8).
             Ok(db::ReaderOpen::NotWal | db::ReaderOpen::NotReadOnly) => {
-                seat.state = SeatState::Never;
-                seat.log_working(false);
-                #[cfg(test)]
-                self.log_read(ReadEvent::NoReadConnection);
-                Err(Fallback::NoReadConnection)
+                Err(self.no_read_connection(seat))
             }
+            // CB-45c, Call F (a): on macOS and Linux, the file at the cache's
+            // name is not the file the session's connection opened, or that
+            // file's identity could not be read.
+            #[cfg(all(
+                any(target_os = "macos", target_os = "linux"),
+                target_pointer_width = "64"
+            ))]
+            Ok(db::ReaderOpen::NotSameFile) => Err(self.no_read_connection(seat)),
             Err(error) => {
                 seat.state = SeatState::Retired {
                     at: self.read_now(),
@@ -457,6 +542,16 @@ impl VaultSession {
                 Err(Fallback::OpenFailed)
             }
         }
+    }
+
+    /// The session has no read connection for its life (the design §3): its
+    /// reads are served by its own connection from then on.
+    fn no_read_connection(&self, seat: &mut ReadSeat) -> Fallback {
+        seat.state = SeatState::Never;
+        seat.log_working(false);
+        #[cfg(test)]
+        self.log_read(ReadEvent::NoReadConnection);
+        Fallback::NoReadConnection
     }
 
     /// Opens the read connection. A failure is described by SQLite's code
@@ -472,7 +567,25 @@ impl VaultSession {
             .interior
             .sqlite_path("cache.sqlite")
             .map_err(|_| "the cache path did not resolve".to_owned())?;
-        db::open_reader(&path, self.config.max_db_cache_pages).map_err(|error| open_failure(&error))
+        let pages = self.config.max_db_cache_pages;
+        #[cfg(all(
+            any(target_os = "macos", target_os = "linux"),
+            target_pointer_width = "64"
+        ))]
+        let opened = match self.cache_identity {
+            Some(expected) => db::open_reader_of(&path, pages, expected),
+            // The diff red team's F5: SQLite reported no identity for the
+            // file the session's connection opened, so no open can show that
+            // it reaches that file. The session has no read connection; it
+            // opened, and its own connection serves its reads (fail closed).
+            None => Ok(db::ReaderOpen::NotSameFile),
+        };
+        #[cfg(not(all(
+            any(target_os = "macos", target_os = "linux"),
+            target_pointer_width = "64"
+        )))]
+        let opened = db::open_reader(&path, pages);
+        opened.map_err(|error| open_failure(&error))
     }
 
     /// The read on the session's connection (the design §4 step 5): the
@@ -483,14 +596,14 @@ impl VaultSession {
     fn read_on_main<T>(
         &self,
         cancel: &CancelToken,
-        read: &impl Fn(&Connection) -> Result<T, VaultError>,
+        read: &impl Fn(&Connection, ReadSource) -> Result<T, VaultError>,
         fallback: Fallback,
     ) -> Result<T, VaultError> {
         log::debug!("a read runs on the session's connection: {fallback:?}");
         #[cfg(test)]
         self.log_read(ReadEvent::ServedByMain(fallback));
         let conn = lock_main_cancellable(&self.conn, cancel)?;
-        directory_page::with_sqlite_cancellation(&conn, cancel, || read(&conn))
+        directory_page::with_sqlite_cancellation(&conn, cancel, || read(&conn, ReadSource::Main))
     }
 
     /// The read seat's clock: the time, plus a fact's step in tests.
@@ -523,6 +636,16 @@ impl VaultSession {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         )
+    }
+
+    /// Test seam (CB-45c, Codex round 1): whether a read has logged `event`
+    /// since the last take, without taking the log.
+    #[cfg(test)]
+    pub(super) fn read_log_has_for_tests(&self, event: ReadEvent) -> bool {
+        self.read_log
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(&event)
     }
 
     /// Test seam (CB-45b): moves the read seat's clock on.
@@ -604,6 +727,14 @@ pub(super) mod read_seat_test_hook {
         Open,
         Read,
         End,
+        /// Just after the session's connection opened the cache, where the
+        /// session takes the identity SQLite reported (CB-45c, Call F (a)).
+        /// A hook's error stands in for an open that reported none.
+        #[cfg(all(
+            any(target_os = "macos", target_os = "linux"),
+            target_pointer_width = "64"
+        ))]
+        Identity,
     }
 
     type PointHook = Box<dyn Fn(Point) -> Option<rusqlite::Error>>;
