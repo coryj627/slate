@@ -124,8 +124,21 @@ pub enum QuerySource {
     All,
     Folder(String),
     Tag(String),
-    Recent { days: u64 },
-    Linked { from_path: String, depth: u8 },
+    Recent {
+        days: u64,
+    },
+    Linked {
+        from_path: String,
+        depth: u8,
+        /// Plan 47 CB-45c, Call D, the lead's ruling (A): set only when the
+        /// reader picked `from_path` from a builder's note list, so it is a
+        /// path the index held, not an authored link. Save As and export
+        /// refuse a marked note the index no longer holds. Absent in JSON
+        /// means unmarked, as every query written before it; never written
+        /// to a `.base` file.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        chosen_from_list: bool,
+    },
     Unsupported(String),
 }
 

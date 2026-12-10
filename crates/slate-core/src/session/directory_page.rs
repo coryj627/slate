@@ -12,6 +12,7 @@
 
 use rusqlite::Connection;
 
+use super::read_seat::ReadSource;
 use super::{
     CancelToken, DirNodeSummary, FileSummary, Paging, VaultSession, decode_file_summary_query_row,
     file_summary_query_projection, normalize_parent_path, tree_sort_key,
@@ -49,25 +50,51 @@ pub struct DirListingPage {
 /// The tag tree's pages bind to it too (WB-25).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct DirectorySnapshot {
+    /// Plan 47 CB-45c: the connection, and the open of the read connection,
+    /// that read it; `data_version` and `total_changes` are that
+    /// connection's own counters.
+    source: ReadSource,
     data_version: i64,
     total_changes: u64,
 }
 
 impl DirectorySnapshot {
-    pub(super) fn capture(conn: &Connection) -> Result<Self, VaultError> {
+    pub(super) fn capture(conn: &Connection, source: ReadSource) -> Result<Self, VaultError> {
         let data_version = conn.pragma_query_value(None, "data_version", |row| row.get(0))?;
         Ok(Self {
+            source,
             data_version,
             total_changes: conn.total_changes(),
         })
     }
 
+    pub(super) fn source(self) -> ReadSource {
+        self.source
+    }
+
     fn id(self, session_nonce: u64) -> String {
         format!(
-            "v2:{session_nonce:016x}:{}:{}",
-            self.data_version, self.total_changes
+            "v2:{session_nonce:016x}:{}:{}:{}",
+            source_tag(self.source),
+            self.data_version,
+            self.total_changes
         )
     }
+}
+
+fn source_tag(source: ReadSource) -> String {
+    match source {
+        ReadSource::Main => "m".to_owned(),
+        ReadSource::Reader { generation } => format!("r{generation}"),
+    }
+}
+
+fn parse_source(text: &str) -> Option<ReadSource> {
+    if text == "m" {
+        return Some(ReadSource::Main);
+    }
+    let generation = text.strip_prefix('r')?.parse::<u64>().ok()?;
+    (generation > 0).then_some(ReadSource::Reader { generation })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -121,7 +148,8 @@ fn encode_cursor(
         }
     };
     format!(
-        "v2:{session_nonce:016x}:{}:{}:{scope_kind}:{:08x}{:08x}{parent}{key}{path}",
+        "v2:{session_nonce:016x}:{}:{}:{}:{scope_kind}:{:08x}{:08x}{parent}{key}{path}",
+        source_tag(snapshot.source),
         snapshot.data_version,
         snapshot.total_changes,
         parent.len(),
@@ -134,12 +162,13 @@ fn decode_cursor(value: &str) -> Result<DirectoryPageCursor, VaultError> {
     if value.len() > MAX_DIRECTORY_CURSOR_BYTES {
         return Err(cursor_error("directory page cursor is too large"));
     }
-    let mut parts = value.splitn(6, ':');
+    let mut parts = value.splitn(7, ':');
     if parts.next() != Some("v2") {
         return Err(malformed());
     }
     let session_nonce =
         u64::from_str_radix(parts.next().ok_or_else(malformed)?, 16).map_err(|_| malformed())?;
+    let source = parse_source(parts.next().ok_or_else(malformed)?).ok_or_else(malformed)?;
     let data_version = parts
         .next()
         .ok_or_else(malformed)?
@@ -185,6 +214,7 @@ fn decode_cursor(value: &str) -> Result<DirectoryPageCursor, VaultError> {
     Ok(DirectoryPageCursor {
         session_nonce,
         snapshot: DirectorySnapshot {
+            source,
             data_version,
             total_changes,
         },
@@ -205,25 +235,28 @@ pub(super) fn encode_tag_tree_cursor(
     key: &str,
 ) -> String {
     format!(
-        "t1:{session_nonce:016x}:{}:{}:{key}",
-        snapshot.data_version, snapshot.total_changes
+        "t1:{session_nonce:016x}:{}:{}:{}:{key}",
+        source_tag(snapshot.source),
+        snapshot.data_version,
+        snapshot.total_changes
     )
 }
 
-/// The key of a tag tree continuation, refused (`InvalidArgument`) when it
-/// is malformed, from another session, or read from another snapshot.
-pub(super) fn decode_tag_tree_cursor(
+/// Plan 47 CB-45c: a tag tree continuation's snapshot and key, refused
+/// (`InvalidArgument`) when it is malformed or from another session. The
+/// snapshot is compared by the read, on the connection that runs it.
+pub(super) fn parse_tag_tree_cursor(
     value: &str,
     session_nonce: u64,
-    snapshot: DirectorySnapshot,
-) -> Result<&str, VaultError> {
+) -> Result<(DirectorySnapshot, &str), VaultError> {
     let malformed = || cursor_error("malformed tag tree page cursor");
-    let mut parts = value.splitn(5, ':');
+    let mut parts = value.splitn(6, ':');
     if parts.next() != Some("t1") {
         return Err(malformed());
     }
     let nonce =
         u64::from_str_radix(parts.next().ok_or_else(malformed)?, 16).map_err(|_| malformed())?;
+    let source = parse_source(parts.next().ok_or_else(malformed)?).ok_or_else(malformed)?;
     let data_version = parts
         .next()
         .ok_or_else(malformed)?
@@ -240,14 +273,14 @@ pub(super) fn decode_tag_tree_cursor(
             "tag tree page cursor belongs to a different session",
         ));
     }
-    let cursor_snapshot = DirectorySnapshot {
-        data_version,
-        total_changes,
-    };
-    if cursor_snapshot != snapshot {
-        return Err(stale_tag_tree_cursor_error());
-    }
-    Ok(key)
+    Ok((
+        DirectorySnapshot {
+            source,
+            data_version,
+            total_changes,
+        },
+        key,
+    ))
 }
 
 pub(super) fn stale_tag_tree_cursor_error() -> VaultError {
@@ -487,24 +520,42 @@ impl VaultSession {
     ) -> Result<DirListingPage, VaultError> {
         super::validate_page_limit(paging.limit, MAX_DIRECTORY_PAGE_LIMIT, "directory")?;
         check_cancel(cancel)?;
-        let conn = self.conn.lock().expect("session connection mutex");
-        let snapshot = DirectorySnapshot::capture(&conn)?;
-        let page = with_sqlite_cancellation(&conn, cancel, || {
-            list_dir_children_page_impl(
-                &conn,
+        // Plan 47 CB-45c (#1718): one read transaction on the read
+        // connection, whose snapshot starts at the capture, its first
+        // statement; a continuation runs only on the connection, and the
+        // open, that issued it.
+        let pinned = match paging.cursor.as_deref() {
+            Some(value) => {
+                let cursor = decode_cursor(value)?;
+                if cursor.session_nonce != self.directory_cursor_nonce {
+                    return Err(cursor_error(
+                        "directory page cursor belongs to a different session",
+                    ));
+                }
+                Some((
+                    cursor.snapshot.source(),
+                    stale_cursor_error as fn() -> VaultError,
+                ))
+            }
+            None => None,
+        };
+        self.read_indexed_from(cancel, pinned, |conn, source| {
+            let snapshot = DirectorySnapshot::capture(conn, source)?;
+            let page = list_dir_children_page_impl(
+                conn,
                 parent_path,
-                paging,
+                paging.clone(),
                 cancel,
                 snapshot,
                 self.directory_cursor_nonce,
                 scope,
-            )
-        })?;
-        check_cancel(cancel)?;
-        if DirectorySnapshot::capture(&conn)? != snapshot {
-            return Err(stale_cursor_error());
-        }
-        Ok(page)
+            )?;
+            check_cancel(cancel)?;
+            if DirectorySnapshot::capture(conn, source)? != snapshot {
+                return Err(stale_cursor_error());
+            }
+            Ok(page)
+        })
     }
 }
 

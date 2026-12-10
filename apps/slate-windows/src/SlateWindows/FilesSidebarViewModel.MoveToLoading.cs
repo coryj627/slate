@@ -123,7 +123,12 @@ internal sealed partial class FilesSidebarViewModel
                     {
                         throw new InvalidOperationException("Destination listing cursor did not advance.");
                     }
-                    cursor = page.NextCursor;
+                    // Plan 47 CB-45c (#1718; Call B (c)): a combined page lists
+                    // a parent's folders before its files, so a page that
+                    // reaches files has listed every subfolder; the walk stops
+                    // there, as the Mac's does, and only a parent of 1,000 or
+                    // more subfolders walks a second page.
+                    cursor = page.Files.Length == 0 ? page.NextCursor : null;
                 }
                 while (cursor is not null && !truncated);
             }
