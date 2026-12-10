@@ -1200,6 +1200,34 @@ pub(crate) fn fire_open_swap_seam(point: OpenSwapPoint) {
     }
 }
 
+/// Test seam (plan 47 CB-45c, Codex round 2): runs once on this thread in
+/// `export_saved_query_as_base`, after the saved query is read and before
+/// its write begins, so a fact can commit another session's scan in
+/// between.
+#[cfg(test)]
+pub(crate) mod export_write_seam {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static BEFORE_WRITE: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+    }
+
+    pub(crate) fn install(before_write: impl FnOnce() + 'static) {
+        BEFORE_WRITE.with(|slot| *slot.borrow_mut() = Some(Box::new(before_write)));
+    }
+
+    pub(super) fn fire() {
+        if let Some(before_write) = BEFORE_WRITE.with(|slot| slot.borrow_mut().take()) {
+            before_write();
+        }
+    }
+}
+
+/// Plan 47 CB-45c (Codex round 2): a check a text save runs inside its own
+/// transaction, under the cache's writer lock, before it writes
+/// (`save_text_locked_checked`'s `gate`).
+type SaveGate<'a> = &'a dyn Fn(&Connection) -> Result<(), VaultError>;
+
 /// One in-flight diagram render (W3-3 rounds 2–3): waiters attach to
 /// the flight for THEIR key and receive that flight's completed
 /// result, so traffic on other keys can never detach them (the
@@ -4473,6 +4501,7 @@ impl VaultSession {
             expected_content_hash,
             expected_file_identity,
             &[],
+            None,
         )
     }
 
@@ -4964,11 +4993,17 @@ impl VaultSession {
             expected_content_hash,
             None,
             annotations,
+            None,
         )
     }
 
     /// `save_text_locked` with WB-29a's identity precondition, checked
-    /// beside the hash inside the same cross-process transaction.
+    /// beside the hash inside the same cross-process transaction. `gate`, when
+    /// given, runs in that transaction too, once the cache's writer lock is
+    /// held and before anything is written (plan 47 CB-45c, Codex round 2):
+    /// another session's commit cannot land between it and the write. Its
+    /// refusal writes nothing and clears this save's intent.
+    #[allow(clippy::too_many_arguments)]
     fn save_text_locked_checked(
         &self,
         conn: &mut Connection,
@@ -4977,6 +5012,7 @@ impl VaultSession {
         expected_content_hash: Option<&str>,
         expected_file_identity: Option<&str>,
         annotations: &[crate::oplog::OpAnnotation],
+        gate: Option<SaveGate<'_>>,
     ) -> Result<SaveReport, VaultError> {
         // #1077 (I2/I3): bind the stored spelling BEFORE anything keys on
         // `path` — the intent marker below, the index row, the epoch.
@@ -5168,6 +5204,15 @@ impl VaultSession {
             return Err(VaultError::InvalidArgument {
                 message: "could not secure a durable write intent".into(),
             });
+        }
+        // Plan 47 CB-45c (Codex round 2): the caller's gate, under the writer
+        // lock this transaction holds. A refusal is a provable no-write.
+        if let Some(gate) = gate
+            && let Err(refusal) = gate(&tx)
+        {
+            drop(tx);
+            self.clear_own_intent_registration(conn, path, intent_token);
+            return Err(refusal);
         }
 
         // `old_contents` is `Some(text)` only on the Some(expected_hash)
@@ -20403,11 +20448,15 @@ impl VaultSession {
         self.refuse_text_save_beforehand(path, &text)?;
         // Plan 47 CB-45c, Call D, the lead's ruling (A) (the diff red team's
         // F2): the export refuses what Save As refuses, a note picked from
-        // a note list that the index no longer holds. The check and the
-        // write hold the session's connection lock together, so no scan of
-        // this session commits between them.
-        refuse_a_linked_note_not_in_the_index(&conn, &query.source)?;
-        self.save_text_locked(&mut conn, path, &text, None, &[])?;
+        // a note list that the index no longer holds. The check runs inside
+        // the write's own transaction, under the cache's writer lock, so no
+        // scan commits between it and the write: not this session's, and
+        // not another session's, which this session's connection lock does
+        // not exclude (Codex round 2).
+        #[cfg(test)]
+        export_write_seam::fire();
+        let gate = |tx: &Connection| refuse_a_linked_note_not_in_the_index(tx, &query.source);
+        self.save_text_locked_checked(&mut conn, path, &text, None, None, &[], Some(&gate))?;
         Ok(())
     }
 

@@ -2697,6 +2697,49 @@ fn export_refuses_a_chosen_note_the_scan_removed() {
     );
 }
 
+/// CB-45c, Call D, ruling (A) (F2), Codex round 2: an export whose chosen
+/// note another session's scan removes after the export read its saved
+/// query, and before its write, is refused and writes nothing. Another
+/// session (the CLI beside the app) does not take this session's connection
+/// lock, so the check runs inside the write's own transaction, under the
+/// cache's writer lock. Checked under this session's lock only, before the
+/// write, the export wrote a base whose `link("x.md")` the surviving
+/// `sub/x.md` answers by name.
+#[test]
+fn export_refuses_a_chosen_note_another_sessions_scan_removes_before_its_write() {
+    let (tmp, session) = namesake_vault();
+    let id = session
+        .save_query(
+            "Chosen x",
+            None,
+            &chosen_query_json("x.md"),
+            SavedQuerySourceSyntax::Builder,
+        )
+        .unwrap();
+    let other = VaultSession::from_filesystem(tmp.path().to_path_buf()).unwrap();
+    let note = tmp.path().join("x.md");
+    crate::session::export_write_seam::install(move || {
+        std::fs::remove_file(&note).unwrap();
+        other
+            .rescan_with_progress(&CancelToken::new(), None)
+            .unwrap();
+    });
+
+    let refused = session.export_saved_query_as_base(&id, "Queries/Export.base");
+    let written = tmp.path().join("Queries/Export.base").exists();
+    match refused {
+        Err(VaultError::InvalidArgument { message }) => assert_eq!(
+            message,
+            "x.md is no longer in the vault; choose the note again."
+        ),
+        other => panic!(
+            "the export across another session's removal of the chosen note answered \
+             {other:?}; a file written: {written}"
+        ),
+    }
+    assert!(!written, "a refused export writes no file");
+}
+
 /// CB-45c, Call D (e): an extensionless linked source is an authored link
 /// (DQL's `outgoing([[x]])`), which the engine resolves by name on purpose
 /// (`bases/engine.rs`), so Save As does not look it up as a path. It saves
