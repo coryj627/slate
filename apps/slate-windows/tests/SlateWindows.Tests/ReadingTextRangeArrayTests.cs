@@ -148,11 +148,12 @@ public sealed class ReadingTextRangeArrayTests
     /// of a range, and its answer stays WPF's: for a select-all on a note scrolled to its middle,
     /// exactly WPF's own rectangles, the partly visible lines at both edges included; for a
     /// paragraph wholly above or below the view, none, as WPF answers. WPF clips each line to the
-    /// view and keeps a line that only touches its top or bottom edge, zero high on that edge.
+    /// view and keeps a line whose top only touches its bottom edge, zero high on that edge.
     /// Whether a line does depends on the view's height (#2139: a GitHub-hosted runner's
-    /// 409-pixel view put the top of a line on its bottom edge), so the premise takes either, and
-    /// <see cref="TheSelectAllRectanglesAreWpfsOwnWithALineOnAnEdgeOfTheView"/> puts a line on
-    /// each edge on any desktop.</summary>
+    /// 409-pixel view put the top of a line on its bottom edge), so the premise takes a line
+    /// zero high on an edge, and
+    /// <see cref="TheSelectAllRectanglesAreWpfsOwnWithALineOnTheViewsBottomEdge"/> puts one there
+    /// on any desktop.</summary>
     [Fact]
     public void TheSelectAllRectanglesAreWpfsOwnThatMeetTheView() => RunSta(() =>
     {
@@ -184,16 +185,15 @@ public sealed class ReadingTextRangeArrayTests
     });
 
     /// <summary>#2139: the select-all of <see cref="TheSelectAllRectanglesAreWpfsOwnThatMeetTheView"/>
-    /// with the view scrolled so that a line only touches one of its edges, where WPF answers
-    /// that line zero high: the top of the lowest line with height put on the bottom edge (what
-    /// a GitHub-hosted runner's 409-pixel view met by chance), or the bottom of the highest line
-    /// with height put on the top edge. The decorator's rectangles are WPF's own there too, the
-    /// touching line included. The scroll is worked out from WPF's own rectangles, so the edge
-    /// is met at any view size.</summary>
-    [Theory]
-    [InlineData("bottom")]
-    [InlineData("top")]
-    public void TheSelectAllRectanglesAreWpfsOwnWithALineOnAnEdgeOfTheView(string edge) => RunSta(() =>
+    /// with the view scrolled so that the top of its lowest line with height lies on the view's
+    /// bottom edge, the geometry a GitHub-hosted runner's 409-pixel view met by chance. WPF
+    /// answers that line zero high on the edge, and the decorator's rectangles are WPF's own
+    /// there too, the touching line included. The scroll is worked out from WPF's own
+    /// rectangles, so the edge is met at any view size. The top edge has no such fact: a line
+    /// whose bottom only touches it gets no rectangle from WPF (measured on #2139), and
+    /// <see cref="ShowTheMiddle"/>'s 7-pixel cut keeps the line there partly visible.</summary>
+    [Fact]
+    public void TheSelectAllRectanglesAreWpfsOwnWithALineOnTheViewsBottomEdge() => RunSta(() =>
     {
         using var host = new ShownShell(("long.md", LongNote(300)));
         (ReadingSurface surface, ITextProvider provider) = OpenReading(host, "long.md", "Paragraph 300.");
@@ -203,56 +203,49 @@ public sealed class ReadingTextRangeArrayTests
         var all = Assert.IsType<HeadingStyleTextRange>(provider.GetSelection()[0]);
         Assert.Contains("Paragraph 300.", all.GetText(-1), StringComparison.Ordinal);
 
-        Rect view = PutALineOnTheEdge(host, surface, all.Inner.GetBoundingRectangles, edge);
+        Rect view = PutALineOnTheBottomEdge(host, surface, all.Inner.GetBoundingRectangles);
         double[] wpfs = all.Inner.GetBoundingRectangles();
         double[] served = all.GetBoundingRectangles();
         TestContext.Current.TestOutputHelper?.WriteLine(
-            $"the {edge} edge: WPF answers {wpfs.Length / 4} rectangles, the decorator {served.Length / 4}: {string.Join("; ", Quads(served))}");
+            $"WPF answers {wpfs.Length / 4} rectangles, the decorator {served.Length / 4}: {string.Join("; ", Quads(served))}");
         AssertWpfsClipOfTheView(wpfs, view);
-        AssertSameRectangles(wpfs, served, $"the select-all range with a line on the view's {edge} edge");
+        AssertSameRectangles(wpfs, served, "the select-all range with a line on the view's bottom edge");
     });
 
-    /// <summary>The view scrolled so that a line only touches its <paramref name="edge"/> edge:
-    /// the content moved down until the top of the lowest line with height lies on the bottom
-    /// edge, or up until the bottom of the highest line with height lies on the top edge. The
-    /// lines are read from <paramref name="rectangles"/>, which WPF has clipped to the view, so
-    /// the line chosen has that edge of its own inside the view, where the clip has not moved it.
-    /// The distance is read in screen pixels and scrolled in device-independent pixels; at a
-    /// whole-number scale both are exact, the line lands on the edge, and WPF answers it zero
-    /// high there. At any other scale a line may land beside the edge, and the fact skips if
-    /// none touches it, saying so. Answers the view on screen.</summary>
-    private static Rect PutALineOnTheEdge(ShownShell host, ReadingSurface surface, Func<double[]> rectangles, string edge)
+    /// <summary>The view scrolled so that a line only touches its bottom edge: the content moved
+    /// down until the top of the lowest line with height lies on that edge. The lines are read
+    /// from <paramref name="rectangles"/>, which WPF has clipped to the view, so the line chosen
+    /// has its top inside the view, where the clip has not moved it. The distance is read in
+    /// screen pixels and scrolled in device-independent pixels; at a whole-number scale both are
+    /// exact, the line lands on the edge, and WPF answers it zero high there. At any other scale
+    /// it may land beside the edge, and the fact skips if no line touches it, saying so. Answers
+    /// the view on screen.</summary>
+    private static Rect PutALineOnTheBottomEdge(ShownShell host, ReadingSurface surface, Func<double[]> rectangles)
     {
         Rect view = ViewOnScreen(surface);
         double scale = Scale(surface);
         List<Rect> tall = Quads(rectangles()).Where(line => line.Height > 0).ToList();
-        List<Rect> candidates = edge switch
-        {
-            "bottom" => tall.Where(line => line.Top > view.Top).ToList(),
-            "top" => tall.Where(line => line.Bottom < view.Bottom).ToList(),
-            _ => throw new ArgumentOutOfRangeException(nameof(edge)),
-        };
+        List<Rect> candidates = tall.Where(line => line.Top > view.Top).ToList();
         Assert.True(
             tall.Count >= 3 && candidates.Count > 0,
-            $"premise: {tall.Count} lines with height in the view {view}, {candidates.Count} with their {edge} edge inside it: {string.Join("; ", tall)}");
-        Rect chosen = edge == "bottom" ? candidates.MaxBy(line => line.Top) : candidates.MinBy(line => line.Bottom);
-        double pixels = edge == "bottom" ? chosen.Top - view.Bottom : chosen.Bottom - view.Top;
+            $"premise: {tall.Count} lines with height in the view {view}, {candidates.Count} with their top inside it: {string.Join("; ", tall)}");
+        Rect chosen = candidates.MaxBy(line => line.Top);
+        double pixels = chosen.Top - view.Bottom;
         double before = surface.VerticalOffset;
         surface.ScrollToVerticalOffset(before + (pixels / scale));
         host.Settle();
         view = ViewOnScreen(surface);
-        double on = edge == "bottom" ? view.Bottom : view.Top;
         List<Rect> after = Quads(rectangles());
         string what = $"for the line {chosen}, a scroll of {pixels} px, the offset {before} to {surface.VerticalOffset}; the view {view}; the rectangles {string.Join("; ", after)}";
-        TestContext.Current.TestOutputHelper?.WriteLine($"the {edge} edge at scale {scale}: {what}");
-        if (!after.Any(line => line.Height == 0 && Math.Abs(line.Top - on) <= 0.5))
+        TestContext.Current.TestOutputHelper?.WriteLine($"the bottom edge at scale {scale}: {what}");
+        if (!after.Any(line => line.Height == 0 && Math.Abs(line.Top - view.Bottom) <= 0.5))
         {
             if (Math.Abs(scale - Math.Round(scale)) > 1e-9)
             {
-                Assert.Skip($"this desktop's scale ({scale}) put no line exactly on the view's {edge} edge, so none only touches it ({what})");
+                Assert.Skip($"this desktop's scale ({scale}) put no line exactly on the view's bottom edge, so none only touches it ({what})");
             }
 
-            Assert.Fail($"premise: no line only touches the view's {edge} edge: {what}");
+            Assert.Fail($"premise: no line only touches the view's bottom edge: {what}");
         }
 
         return view;
@@ -260,8 +253,8 @@ public sealed class ReadingTextRangeArrayTests
 
     /// <summary>The select-all facts' premise: WPF clips each visible line to the view, so every
     /// rectangle it answers lies inside the view, its edges included, and either has height or
-    /// lies zero high on the view's top or bottom edge, where WPF keeps a line that only touches
-    /// it (#2139). At least two of them have height.</summary>
+    /// lies zero high on the view's top or bottom edge, as a line that only touches an edge does
+    /// where WPF keeps it (the bottom edge, #2139). At least two of them have height.</summary>
     private static void AssertWpfsClipOfTheView(double[] wpfs, Rect view)
     {
         List<Rect> lines = Quads(wpfs);
@@ -599,34 +592,32 @@ public sealed class ReadingTextRangeArrayTests
     /// WPF clips it, so each has height or lies zero high on an edge the line only touches
     /// (#2139).</summary>
     [Fact]
-    public void ATableFirstNotesDocumentRangeAnswersItsVisibleLines() => TableFirstDocumentRange(edge: null);
+    public void ATableFirstNotesDocumentRangeAnswersItsVisibleLines() => TableFirstDocumentRange(onTheBottomEdge: false);
 
-    /// <summary>#2139: the same note scrolled 100 DIP down, so that its content can move either
-    /// way, then scrolled so that a line only touches the view's <paramref name="edge"/> edge.
-    /// The bottom edge is the one a view's height alone can put on a line, as a GitHub-hosted
-    /// runner's did for the select-all. The decorator answers that line zero high on the edge,
-    /// and the fact holds there too. The scroll is worked out from the decorator's own
-    /// rectangles, since WPF's own answer for this range is empty.</summary>
-    [Theory]
-    [InlineData("bottom")]
-    [InlineData("top")]
-    public void ATableFirstNotesDocumentRangeAnswersItsVisibleLinesWithALineOnAnEdgeOfTheView(string edge) => TableFirstDocumentRange(edge);
+    /// <summary>#2139: the same note scrolled 100 DIP down, so that its content can move down,
+    /// then scrolled so that the top of a line lies on the view's bottom edge, the edge a view's
+    /// height alone can put on a line, as a GitHub-hosted runner's did for the select-all. The
+    /// decorator answers that line zero high on the edge, and the fact holds there too. The
+    /// scroll is worked out from the decorator's own rectangles, since WPF's own answer for this
+    /// range is empty. At offset 0 the page padding keeps any line off the top edge.</summary>
+    [Fact]
+    public void ATableFirstNotesDocumentRangeAnswersItsVisibleLinesWithALineOnTheViewsBottomEdge() => TableFirstDocumentRange(onTheBottomEdge: true);
 
-    private static void TableFirstDocumentRange(string? edge) => RunSta(() =>
+    private static void TableFirstDocumentRange(bool onTheBottomEdge) => RunSta(() =>
     {
         string cell = string.Concat(Enumerable.Repeat("long first column words ", 60));
         using var host = new ShownShell(("note.md", $"| A | B | C |\n|---|---|---|\n| {cell}| b | c |\n\nEnd mark.\n"));
         (ReadingSurface surface, ITextProvider provider) = OpenReading(host, "note.md", "End mark.");
         Rect view = ViewOnScreen(surface);
         var document = Assert.IsType<HeadingStyleTextRange>(provider.DocumentRange);
-        if (edge is not null)
+        if (onTheBottomEdge)
         {
             surface.ScrollToVerticalOffset(100);
             host.Settle();
             Assert.True(
                 Math.Abs(surface.VerticalOffset - 100) <= 0.5,
                 $"premise: the note did not scroll 100 DIP down (offset {surface.VerticalOffset}, extent {surface.ExtentHeight}, viewport {surface.ViewportHeight})");
-            view = PutALineOnTheEdge(host, surface, document.GetBoundingRectangles, edge);
+            view = PutALineOnTheBottomEdge(host, surface, document.GetBoundingRectangles);
         }
 
         Assert.True(
