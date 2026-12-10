@@ -698,6 +698,47 @@ final class StructuralWriterGateTests: XCTestCase {
                 atPath: vault.appendingPathComponent("Queries/Deep.base").path))
     }
 
+    /// Plan 47 CB-45c, Call D (the merge judge's finding 1 on #2147): a
+    /// root note picked from the note list, kept as a saved query, and then
+    /// removed by a scan, is refused by the saved query's export as core
+    /// refuses it, and the Mac speaks the refusal in core's words, not as
+    /// the binding's reflected error with its type and field names. No file
+    /// is written. Core's twin has the same name.
+    func testExportRefusesAChosenNoteTheScanRemoved() async throws {
+        let (state, vault) = try await makeVault(files: [
+            "x.md": "# Root x\n\n[[a]]\n",
+            "sub/x.md": "# Sub x\n\n[[b]]\n",
+            "a.md": "# A\n",
+            "b.md": "# B\n",
+        ])
+        let session = try XCTUnwrap(state.currentSession)
+        let model = BaseQueryBuilderModel()
+        model.chooseLinkedNote("x.md")
+        let queryID = try session.saveQuery(
+            name: "Chosen x",
+            description: nil,
+            queryJson: try model.draft.queryJSON(),
+            sourceSyntax: .builder)
+        state.structuralBatchRefreshRunner = { _ in }
+        try FileManager.default.removeItem(at: vault.appendingPathComponent("x.md"))
+        _ = try session.rescan(cancel: CancelToken())
+        state.lastBaseActionAnnouncement = nil
+
+        try await XCTUnwrap(
+            state.exportSavedQuery(id: queryID, path: "Queries/Export.base")
+        ).value
+
+        XCTAssertEqual(
+            state.lastBaseActionAnnouncement,
+            "Saved query could not be exported: x.md is no longer in the vault; choose the note again."
+        )
+        XCTAssertFalse(
+            FileManager.default.fileExists(
+                atPath: vault.appendingPathComponent("Queries/Export.base").path),
+            "a refused export writes no file")
+        XCTAssertFalse(state.isMutatingStructure)
+    }
+
     func testBuilderSheetShowsPathErrorBesideFieldAndClearsItWhenPathChanges() throws {
         let builder = try source("Bases/BaseQueryBuilderSheet.swift")
         let start = try XCTUnwrap(builder.range(of: "private var footer"))

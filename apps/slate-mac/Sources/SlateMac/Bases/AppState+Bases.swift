@@ -894,6 +894,11 @@ extension AppState {
                     nativeThreadObserver?(BaseWriterThreadProbe.isMainThread())
                     try session.exportSavedQueryAsBase(id: id, path: trimmed)
                     return BaseVaultWriteOutcome.success(existedBefore: existedBefore)
+                } catch let error as VaultError {
+                    // Core's words, as Save As says them: a binding error's
+                    // localizedDescription is its reflected form, with its
+                    // type and field names (plan 47 CB-45c, Call D).
+                    return BaseVaultWriteOutcome.failure(vaultErrorDetail(error: error))
                 } catch {
                     return BaseVaultWriteOutcome.failure(error.localizedDescription)
                 }
