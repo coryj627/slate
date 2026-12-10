@@ -2917,6 +2917,11 @@ public sealed class TestWaitCensus
             "quiesce: 40 drains of the leaf, then no row has been resolved"),
         ("CitationAsyncInterleavingTests.cs", "AReloadPublishesTheClearBeforeTheNewReadLands", 1,
             "quiesce: 40 drains of the leaf, so the first load's publications are all in before they are counted"),
+        ("EditorPopoverOutsideChangeTests.cs", "AwayAndBack", 1,
+            "timeout-under-test: away past ForegroundRescanRoute.MinimumAway (2 s), so the return runs what waited"),
+        ("EditorPopoverOutsideChangeTests.cs", "EveryRunReasonKeepsThePopover", 1,
+            "timeout-under-test: past the open scan's 5 s Foreground cooldown, so the Foreground run is not skipped; "
+            + "the lifecycle's scan clock has no seam the shown window's bench reaches"),
         ("HistoryAsyncInterleavingTests.cs", "QuiesceAsync", 1, "quiesce: 10 drains, since a drained body can queue follow-up work"),
         ("HotExitTests.cs", "AChangedSnapshotIsWrittenAfterTheDebounce", 1,
             "late-arrival: 200 ms into the fact's own 5 s debounce the second edit is not written"),

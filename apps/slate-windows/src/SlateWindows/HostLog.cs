@@ -44,6 +44,7 @@ internal enum HostDiagnosticEvent
     EditorEmbedPreviewRejectedUnavailable,
     EditorEmbedPreviewRequested,
     EditorMathRefreshFailed,
+    EditorPopoverCarryFailed,
     EditorSaveIntegrityBlocked,
     FileRecentsPersistFailed,
     GraphConfigDecodeFailed,
