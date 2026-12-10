@@ -683,20 +683,34 @@ public sealed class ReadingTextRangeArrayTests
         }
     });
 
-    /// <summary><paramref name="served"/> answers no line twice and answers each of the lines in
-    /// <paramref name="wpfs"/>, WPF's own answer for part of the range, at WPF's height. Lines
-    /// are matched by <see cref="SameLine"/>. The line whose top is
-    /// <paramref name="startsWpfsRange"/>, where WPF's range starts on the line's first
-    /// character, may be answered taller than WPF answers it there, never shorter: WPF answers
-    /// such a line shorter for a range that starts on that character than for one that starts
-    /// before it.</summary>
+    /// <summary><paramref name="served"/> answers no line twice, answers each of the lines in
+    /// <paramref name="wpfs"/>, WPF's own answer for part of the range, at WPF's height, and
+    /// answers nothing else over those lines: no rectangle that meets the box they fill
+    /// matches none of them (#2139's Codex review, round 4). Lines are matched by
+    /// <see cref="SameLine"/>. The line whose top is <paramref name="startsWpfsRange"/>, where
+    /// WPF's range starts on the line's first character, may be answered taller than WPF
+    /// answers it there, never shorter: WPF answers such a line shorter for a range that starts
+    /// on that character than for one that starts before it.</summary>
     private static void AssertEachLineOnce(double[] wpfs, double[] served, string what, double? startsWpfsRange)
     {
         List<Rect> answered = Quads(served);
         string[] twice = answered.Where((rect, index) => answered.Skip(index + 1).Any(other => SameLine(rect, other))).Select(rect => rect.ToString()).ToArray();
         Assert.True(twice.Length == 0, $"{what} answers {twice.Length} lines twice: {string.Join("; ", twice)}");
+        List<Rect> lines = Quads(wpfs);
         var wrong = new List<string>();
-        foreach (Rect line in Quads(wpfs))
+        if (lines.Count > 0)
+        {
+            double boxLeft = lines.Min(line => line.Left);
+            double boxRight = lines.Max(line => line.Right);
+            double boxTop = lines.Min(line => line.Top);
+            double boxBottom = lines.Max(line => line.Bottom);
+            wrong.AddRange(answered
+                .Where(rect => rect.Left < boxRight && rect.Right > boxLeft && rect.Top <= boxBottom && rect.Bottom >= boxTop
+                    && !lines.Any(line => SameLine(rect, line)))
+                .Select(rect => $"{rect} answered over WPF's lines, matching none of them"));
+        }
+
+        foreach (Rect line in lines)
         {
             Rect[] same = answered.Where(rect => SameLine(rect, line)).ToArray();
             bool startsTheRange = startsWpfsRange is double top && Math.Abs(line.Top - top) <= 0.5;
@@ -712,7 +726,7 @@ public sealed class ReadingTextRangeArrayTests
 
         Assert.True(
             wrong.Count == 0,
-            $"{what} does not answer {wrong.Count} of WPF's {wpfs.Length / 4} lines as WPF does: {string.Join("; ", wrong)}; it answers {string.Join("; ", answered)}");
+            $"{what} differs from WPF's {wpfs.Length / 4} lines in {wrong.Count} places: {string.Join("; ", wrong)}; it answers {string.Join("; ", answered)}");
     }
 
     /// <summary>Two rectangles of one line: the same left, top and width, and both with height
