@@ -593,18 +593,21 @@ public sealed class ReadingTextRangeArrayTests
     /// at all (Codex, round 1, measured), where UI Automation's contract is the visible lines.
     /// The decorator answers the visible lines: rectangles, each a line clipped to the view as
     /// WPF clips it, so each has height or lies zero high on an edge the line only touches
-    /// (#2139).</summary>
+    /// (#2139), no rectangle twice, and among them each line WPF answers for the long cell's
+    /// text, which WPF does answer (#2139's Codex review, round 2).</summary>
     [Fact]
     public void ATableFirstNotesDocumentRangeAnswersItsVisibleLines() => TableFirstDocumentRange(onTheBottomEdge: false);
 
-    /// <summary>#2139: the same note scrolled 100 DIP down, so that its content can move down,
-    /// then scrolled so that the top of a line lies on the view's bottom edge, the edge a view's
-    /// height alone can put on a line, as a GitHub-hosted runner's did for the select-all. WPF
-    /// answers that line zero high on the edge, and the decorator's answer includes it, the
-    /// fact's other checks holding there too. WPF's own answer for the document range is empty,
-    /// so the scroll and the touching line are read from WPF's own answer for the long cell's
-    /// text, from its first word to its last. At offset 0 the page padding keeps any line off
-    /// the top edge.</summary>
+    /// <summary>#2139: the same note scrolled until the view's top lies three lines below the
+    /// top of the long cell's first line, so the row's other cells, one line tall, lie above the
+    /// view and every visible line is the long cell's; then scrolled so that the top of a line
+    /// lies on the view's bottom edge, the edge a view's height alone can put on a line, as a
+    /// GitHub-hosted runner's did for the select-all. WPF answers that line zero high on the
+    /// edge, and the document range answers exactly WPF's own rectangles for the long cell's
+    /// text, the touching line included. WPF's own answer for the document range is empty, so
+    /// the scrolls and the touching line are read from WPF's own answer for the cell's text. A
+    /// view taller than the cell below its first line skips, saying so. At offset 0 the page
+    /// padding keeps any line off the top edge.</summary>
     [Fact]
     public void ATableFirstNotesDocumentRangeAnswersItsVisibleLinesWithALineOnTheViewsBottomEdge() => TableFirstDocumentRange(onTheBottomEdge: true);
 
@@ -615,41 +618,80 @@ public sealed class ReadingTextRangeArrayTests
         (ReadingSurface surface, ITextProvider provider) = OpenReading(host, "note.md", "End mark.");
         Rect view = ViewOnScreen(surface);
         var document = Assert.IsType<HeadingStyleTextRange>(provider.DocumentRange);
+
+        // WPF's own range over the long cell's text, from its first word to its last.
+        ITextRangeProvider theCell = document.Inner.FindText("long first column words", false, false)
+            ?? throw new InvalidOperationException("premise: WPF found no cell text");
+        ITextRangeProvider lastWords = document.Inner.FindText("long first column words", true, false)
+            ?? throw new InvalidOperationException("premise: WPF found no cell text backward");
+        theCell.MoveEndpointByRange(TextPatternRangeEndpoint.End, lastWords, TextPatternRangeEndpoint.End);
+        List<Rect> cellLines = Quads(theCell.GetBoundingRectangles());
+        Assert.True(
+            cellLines.Count >= 3 && cellLines[0].Height > 0,
+            $"premise: WPF answers the long cell's text {cellLines.Count} rectangles in the view {view}: {string.Join("; ", cellLines)}");
+
         Rect? edge = null;
         if (onTheBottomEdge)
         {
-            surface.ScrollToVerticalOffset(100);
+            double scale = Scale(surface);
+            Rect firstLine = cellLines[0];
+            double start = surface.VerticalOffset;
+            double target = start + (((firstLine.Top - view.Top) + (3 * firstLine.Height)) / scale);
+            surface.ScrollToVerticalOffset(target);
             host.Settle();
-            Assert.True(
-                Math.Abs(surface.VerticalOffset - 100) <= 0.5,
-                $"premise: the note did not scroll 100 DIP down (offset {surface.VerticalOffset}, extent {surface.ExtentHeight}, viewport {surface.ViewportHeight})");
-            ITextRangeProvider theCell = document.Inner.FindText("long first column words", false, false)
-                ?? throw new InvalidOperationException("premise: WPF found no cell text");
-            ITextRangeProvider lastWords = document.Inner.FindText("long first column words", true, false)
-                ?? throw new InvalidOperationException("premise: WPF found no cell text backward");
-            theCell.MoveEndpointByRange(TextPatternRangeEndpoint.End, lastWords, TextPatternRangeEndpoint.End);
+            if (Math.Abs(surface.VerticalOffset - target) > 0.5)
+            {
+                Assert.Skip($"this view cannot scroll the note to {target} DIP (offset {surface.VerticalOffset}, extent {surface.ExtentHeight}, viewport {surface.ViewportHeight}), so the long cell cannot fill it");
+            }
+
             (view, Rect touching) = PutALineOnTheBottomEdge(host, surface, theCell.GetBoundingRectangles);
             edge = touching;
+            double firstLineBottom = firstLine.Bottom - ((surface.VerticalOffset - start) * scale);
+            if (firstLineBottom > view.Top + 0.5)
+            {
+                Assert.Skip($"this view ({view.Height / scale} DIP tall) is taller than the long cell below its first line, whose bottom now lies at {firstLineBottom}, inside the view {view}, so the row's other cells show");
+            }
         }
 
         Assert.True(
             document.Inner.GetBoundingRectangles().Length == 0,
             "premise: WPF's own answer for a table-first note's document range is no longer empty");
 
+        double[] wpfs = theCell.GetBoundingRectangles();
         double[] served = document.GetBoundingRectangles();
+        TestContext.Current.TestOutputHelper?.WriteLine(
+            $"the view {view} at offset {surface.VerticalOffset}; WPF answers the long cell's text {string.Join("; ", Quads(wpfs))}; the document range {string.Join("; ", Quads(served))}");
         Assert.True(served.Length > 0, "the document range answered no rectangle, as WPF's own does");
         string[] stray = Stray(Quads(served), view);
         Assert.True(
             stray.Length == 0,
             $"{stray.Length} of {served.Length / 4} rectangles are not a line clipped to the view {view}: {string.Join("; ", stray)}");
+        AssertEachLineOnce(wpfs, served, "the document range");
         if (edge is Rect line)
         {
             Assert.True(
-                Quads(served).Any(rect => rect.Height == 0
-                    && Math.Abs(rect.X - line.X) <= 0.5 && Math.Abs(rect.Y - line.Y) <= 0.5 && Math.Abs(rect.Width - line.Width) <= 0.5),
+                Quads(served).Any(rect => rect.Height == 0 && Near(rect, line)),
                 $"the document range does not answer the line WPF keeps zero high on the view's bottom edge, {line}: {string.Join("; ", Quads(served))}");
+            AssertSameRectangles(wpfs, served, "the document range with a line on the view's bottom edge, every visible line the long cell's");
         }
     });
+
+    /// <summary><paramref name="served"/> answers no rectangle twice and answers each of the
+    /// lines in <paramref name="wpfs"/>, WPF's own answer for part of the range.</summary>
+    private static void AssertEachLineOnce(double[] wpfs, double[] served, string what)
+    {
+        List<Rect> answered = Quads(served);
+        string[] twice = answered.Where((rect, index) => answered.Skip(index + 1).Any(other => Near(rect, other))).Select(rect => rect.ToString()).ToArray();
+        Assert.True(twice.Length == 0, $"{what} answers {twice.Length} rectangles twice: {string.Join("; ", twice)}");
+        string[] missing = Quads(wpfs).Where(line => !answered.Any(rect => Near(rect, line))).Select(line => line.ToString()).ToArray();
+        Assert.True(
+            missing.Length == 0,
+            $"{what} does not answer {missing.Length} of WPF's {wpfs.Length / 4} lines: {string.Join("; ", missing)}; it answers {string.Join("; ", answered)}");
+    }
+
+    private static bool Near(Rect one, Rect other) =>
+        Math.Abs(one.X - other.X) <= 0.5 && Math.Abs(one.Y - other.Y) <= 0.5
+        && Math.Abs(one.Width - other.Width) <= 0.5 && Math.Abs(one.Height - other.Height) <= 0.5;
 
     private static bool SameAsWpf(HeadingStyleTextRange range, out string? why)
     {
