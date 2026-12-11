@@ -1220,6 +1220,21 @@ Describe 'windows-ci-pilot.yml home candidate' {
         # (run 48371539603, attempt 2). GitHub-hosted jobs stop at 360.
         [int]$limit.Groups['other'].Value | Should -Be 180
     }
+    It 'leaves the benchmark facts out of the app tests as the lane does, and keeps the model shard on the model facts alone' {
+        # Comment lines go first, as above: a commented filter does not count, and an outdented comment does not end a block.
+        $code = $pilot -replace '(?m)^[ \t]*#[^\n]*\n', ''
+        # The build job's one App tests step, found by its whole name line.
+        $app = @(Get-Steps (Get-JobBlock $code 'build-app') | Where-Object { $_ -cmatch (Get-Lines @('      - name: App tests')) })
+        $app.Count | Should -Be 1 -Because 'the build job has one App tests step'
+        # One filter in the step, on a whole line of its own: windows.yml's app job filter (#1674, plan 44 WB-7).
+        ([regex]::Matches($app[0], '--filter\b')).Count | Should -Be 1 -Because 'the step passes one filter, and that filter decides what runs'
+        $app[0] | Should -MatchExactly (Get-Lines @('          --filter "FullyQualifiedName!~ConnectionsLeafTests.TheModelOf&kind!=benchmark"')) -Because 'facts tagged kind=benchmark stay out of every gate (#1323)'
+        # The model shard runs the model facts alone, and its filter does not take the benchmark term.
+        $model = @(Get-Steps (Get-JobBlock $code 'model-shard') | Where-Object { $_ -cmatch (Get-Lines @('      - name: Execute all three model facts over this complete global-ordinal partition')) })
+        $model.Count | Should -Be 1 -Because 'each model shard has one step that runs the model facts'
+        ([regex]::Matches($model[0], '--filter\b')).Count | Should -Be 1 -Because 'the step passes one filter, and that filter decides what runs'
+        $model[0] | Should -MatchExactly (Get-Lines @('          --filter "FullyQualifiedName~ConnectionsLeafTests.TheModelOf"')) -Because 'the model shard runs the three model facts and nothing else'
+    }
 }
 
 Describe 'windows-runner-tests.yml Pester pin' {

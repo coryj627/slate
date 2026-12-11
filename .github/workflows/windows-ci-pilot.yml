@@ -156,11 +156,14 @@ jobs:
             ${{ runner.temp }}\windows-pilot\isolation.json
           if-no-files-found: warn
           retention-days: 14
+      # Facts tagged kind=benchmark hold wall-clock budgets or run for tens
+      # of seconds, so they stay out of every gate, as in windows.yml (#1323).
+      # #1674 (plan 44 WB-7) gave the lane this term and deferred this copy.
       - name: App tests
         run: >-
           dotnet test apps/slate-windows/tests/SlateWindows.Tests/SlateWindows.Tests.csproj
           --configuration Release --no-build
-          --filter "FullyQualifiedName!~ConnectionsLeafTests.TheModelOf"
+          --filter "FullyQualifiedName!~ConnectionsLeafTests.TheModelOf&kind!=benchmark"
           --logger "trx;LogFileName=app.trx"
           --results-directory "${{ runner.temp }}\windows-pilot\app"
           --blame-hang-timeout 10m --blame-hang-dump-type mini
