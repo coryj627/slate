@@ -1242,6 +1242,18 @@ Describe 'windows-ci-pilot.yml app and model filters' {
         $appLive = @(Get-Steps (Get-JobBlock $live 'build-app') | Where-Object { $_ -cmatch $appName })
         $appLive.Count | Should -Be 1 -Because 'the build job has one App tests step'
         $appLive[0] | Should -Not -Match '(?m)^ {10,}[^\n]*#' -Because 'pwsh would read the rest of the folded command as a comment, the filter included'
+        # The whole step, every key and every line of its run block: a second command, another target, another argument,
+        # another scalar form or another key would change what runs. Trailing spaces fold to spaces and do not count.
+        (($app[0] -split '\r?\n' | ForEach-Object { $_.TrimEnd() }) -join "`n").TrimEnd() | Should -BeExactly (@(
+                '      - name: App tests'
+                '        run: >-'
+                '          dotnet test apps/slate-windows/tests/SlateWindows.Tests/SlateWindows.Tests.csproj'
+                '          --configuration Release --no-build'
+                '          --filter "FullyQualifiedName!~ConnectionsLeafTests.TheModelOf&kind!=benchmark"'
+                '          --logger "trx;LogFileName=app.trx"'
+                '          --results-directory "${{ runner.temp }}\windows-pilot\app"'
+                '          --blame-hang-timeout 10m --blame-hang-dump-type mini'
+            ) -join "`n") -Because 'the step runs one dotnet test over the test project, with these arguments and nothing else'
         # The model shard runs the model facts alone, and its filter does not take the benchmark term.
         $model = @(Get-Steps (Get-JobBlock $code 'model-shard') | Where-Object { $_ -cmatch $modelName })
         $model.Count | Should -Be 1 -Because 'each model shard has one step that runs the model facts'
@@ -1250,6 +1262,22 @@ Describe 'windows-ci-pilot.yml app and model filters' {
         $modelLive = @(Get-Steps (Get-JobBlock $live 'model-shard') | Where-Object { $_ -cmatch $modelName })
         $modelLive.Count | Should -Be 1 -Because 'each model shard has one step that runs the model facts'
         $modelLive[0] | Should -Not -Match '(?m)^ {10,}[^\n]*#' -Because 'pwsh would read the rest of the folded command as a comment, the filter included'
+        (($model[0] -split '\r?\n' | ForEach-Object { $_.TrimEnd() }) -join "`n").TrimEnd() | Should -BeExactly (@(
+                '      - name: Execute all three model facts over this complete global-ordinal partition'
+                '        run: >-'
+                '          dotnet test'
+                '          apps/slate-windows/tests/SlateWindows.Tests/bin/Release/net10.0-windows/SlateWindows.Tests.dll'
+                '          --filter "FullyQualifiedName~ConnectionsLeafTests.TheModelOf"'
+                '          --logger "trx;LogFileName=model.trx"'
+                '          --results-directory "${{ runner.temp }}\windows-pilot\model-diagnostics"'
+                '          --blame-hang-timeout ${{ (inputs.runner || ''hosted'') == ''hosted'' && ''70m'' || ''45m'' }}'
+                '          --blame-hang-dump-type mini'
+                '        env:'
+                '          SLATE_MODEL_SHARD_INDEX: ''${{ matrix.shard }}'''
+                '          SLATE_MODEL_SHARD_COUNT: ''2'''
+                '          SLATE_MODEL_REPORT_DIR: ''${{ runner.temp }}\windows-pilot\model-coverage'''
+                '          SLATE_MODEL_ONLY: '''''
+            ) -join "`n") -Because 'the shard runs one dotnet test over the built test assembly, with these arguments and its shard environment'
     }
 }
 
