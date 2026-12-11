@@ -1220,20 +1220,36 @@ Describe 'windows-ci-pilot.yml home candidate' {
         # (run 48371539603, attempt 2). GitHub-hosted jobs stop at 360.
         [int]$limit.Groups['other'].Value | Should -Be 180
     }
+}
+
+Describe 'windows-ci-pilot.yml app and model filters' {
     It 'leaves the benchmark facts out of the app tests as the lane does, and keeps the model shard on the model facts alone' {
-        # Comment lines go first, as above: a commented filter does not count, and an outdented comment does not end a block.
+        # Comment lines go first, as in the limit fact: a commented filter does not count, and an outdented comment does not end a block.
         $code = $pilot -replace '(?m)^[ \t]*#[^\n]*\n', ''
+        # Inside run: >- every line at ten spaces or more is part of the folded command, a # line too. A # there can start
+        # a pwsh comment (a # line, a trailing # or a <# block) that hides the rest of the command, the filter included, so
+        # no line of the two steps at ten spaces or more holds a #. This copy keeps those lines. It drops only the comment
+        # lines a ten-space run block cannot hold, so an outdented comment still does not end a block.
+        $live = $pilot -replace '(?m)^ {0,9}#[^\n]*\n', ''
+        $appName = Get-Lines @('      - name: App tests')
+        $modelName = Get-Lines @('      - name: Execute all three model facts over this complete global-ordinal partition')
         # The build job's one App tests step, found by its whole name line.
-        $app = @(Get-Steps (Get-JobBlock $code 'build-app') | Where-Object { $_ -cmatch (Get-Lines @('      - name: App tests')) })
+        $app = @(Get-Steps (Get-JobBlock $code 'build-app') | Where-Object { $_ -cmatch $appName })
         $app.Count | Should -Be 1 -Because 'the build job has one App tests step'
         # One filter in the step, on a whole line of its own: windows.yml's app job filter (#1674, plan 44 WB-7).
         ([regex]::Matches($app[0], '--filter\b')).Count | Should -Be 1 -Because 'the step passes one filter, and that filter decides what runs'
         $app[0] | Should -MatchExactly (Get-Lines @('          --filter "FullyQualifiedName!~ConnectionsLeafTests.TheModelOf&kind!=benchmark"')) -Because 'facts tagged kind=benchmark stay out of every gate (#1323)'
+        $appLive = @(Get-Steps (Get-JobBlock $live 'build-app') | Where-Object { $_ -cmatch $appName })
+        $appLive.Count | Should -Be 1 -Because 'the build job has one App tests step'
+        $appLive[0] | Should -Not -Match '(?m)^ {10,}[^\n]*#' -Because 'pwsh would read the rest of the folded command as a comment, the filter included'
         # The model shard runs the model facts alone, and its filter does not take the benchmark term.
-        $model = @(Get-Steps (Get-JobBlock $code 'model-shard') | Where-Object { $_ -cmatch (Get-Lines @('      - name: Execute all three model facts over this complete global-ordinal partition')) })
+        $model = @(Get-Steps (Get-JobBlock $code 'model-shard') | Where-Object { $_ -cmatch $modelName })
         $model.Count | Should -Be 1 -Because 'each model shard has one step that runs the model facts'
         ([regex]::Matches($model[0], '--filter\b')).Count | Should -Be 1 -Because 'the step passes one filter, and that filter decides what runs'
         $model[0] | Should -MatchExactly (Get-Lines @('          --filter "FullyQualifiedName~ConnectionsLeafTests.TheModelOf"')) -Because 'the model shard runs the three model facts and nothing else'
+        $modelLive = @(Get-Steps (Get-JobBlock $live 'model-shard') | Where-Object { $_ -cmatch $modelName })
+        $modelLive.Count | Should -Be 1 -Because 'each model shard has one step that runs the model facts'
+        $modelLive[0] | Should -Not -Match '(?m)^ {10,}[^\n]*#' -Because 'pwsh would read the rest of the folded command as a comment, the filter included'
     }
 }
 
