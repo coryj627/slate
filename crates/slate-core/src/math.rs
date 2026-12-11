@@ -732,7 +732,19 @@ const MATHCAT_MATHML_MAX_BYTES: usize = 1024 * 1024;
 /// — see the comment block above the worker for the rationale.
 /// Synchronous from the caller's perspective: blocks until the
 /// worker thread sends back the rendered block.
+///
+/// The WebAssembly build has no threads to dispatch to: the host's one
+/// Web Worker thread owns MathCAT's per-thread state and renders in place.
 pub fn render_math(raw: &RawMathBlock, prefs: MathPrefs) -> MathBlock {
+    #[cfg(target_family = "wasm")]
+    return render_math_on_worker(raw, prefs);
+    #[cfg(not(target_family = "wasm"))]
+    render_math_via_worker(raw, prefs)
+}
+
+/// [`render_math`] off the caller's thread, through the MathCAT worker.
+#[cfg(not(target_family = "wasm"))]
+fn render_math_via_worker(raw: &RawMathBlock, prefs: MathPrefs) -> MathBlock {
     let worker = worker_handle();
     let (reply_tx, reply_rx) = std::sync::mpsc::sync_channel::<MathBlock>(1);
     let request = RenderRequest {

@@ -60,8 +60,10 @@ use std::sync::Arc;
 ))]
 use std::{fs, io};
 
-use notify::event::{EventKindMask, ModifyKind};
-use notify::{EventKind, RecursiveMode, Watcher};
+use notify::EventKind;
+use notify::event::ModifyKind;
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+use notify::{RecursiveMode, Watcher, event::EventKindMask};
 
 use super::provider::{FileEvent, FileEventSink, WatchEnd, WatchHandle};
 use crate::VaultError;
