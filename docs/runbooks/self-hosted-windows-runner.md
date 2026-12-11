@@ -547,11 +547,11 @@ saw before changing anything.
   `sources` entry points; for the runner, the SHA-256 that its GitHub
   release page lists for `actions-runner-win-x64-<runnerVersion>.zip`. Do that
   before changing either.
-- [ ] The two evergreen downloads pass their signature check: phase 1 gets
-  past `vs_BuildTools.exe` and `dotnet-install.ps1` without `signature of`
-  or `is signed by`. Microsoft serves a new build of each at every release,
-  which no hash can pin, so the build requires a valid Authenticode
-  signature from `Microsoft Corporation` instead. If the check stops the
+- [ ] The evergreen download passes its signature check: phase 1 gets
+  past `vs_BuildTools.exe` without `signature of` or `is signed by`.
+  Microsoft serves a new build of it at every release, which no hash can
+  pin, so the build requires a valid Authenticode signature from
+  `Microsoft Corporation` instead. If the check stops the
   build, do not bypass it: a bad signature means the download was altered
   or redirected, or the image's root certificates or Internet access are
   broken.
@@ -1245,25 +1245,45 @@ Resume:
 ## Refreshing the golden image
 
 Rebuild when one of these changes: the `rust-toolchain.toml` channel,
-`apps/slate-windows/uniffi-bindgen-cs.version`, the runner version (GitHub
-refuses runners outside its support window), or the .NET SDK pin
-(`global.json`, which `versions.json`'s `dotnetVersion` must equal).
+`apps/slate-windows/uniffi-bindgen-cs.version`, or the runner version
+(GitHub refuses runners outside its support window). A move of the .NET SDK
+pin needs no rebuild: provisioning installs no .NET (below).
 
-The image holds exactly the .NET SDK CI pins (#1614). CI pins it through
-`global.json` at the repository root (#1568): every `setup-dotnet` step reads
-it and installs that exact version into `C:\dotnet` when the image lacks it,
-and the step after it fails the job unless `dotnet --version` from the root
-is that version. `versions.json`'s `dotnetVersion` is the same version (the
-Pester suite holds the two equal), phase 1 installs it with
-`dotnet-install.ps1 -Version`, and the build refuses a disk whose
-`C:\dotnet\sdk` holds anything else: the image holds what `versions.json`
-pins and nothing more, and an SDK beside the pin is an install no pin names,
-inside its cooldown if it is newer (`rollForward: patch` would still pick the
-pin beside it). So a home job downloads no SDK. A pin move changes both files in one pull request and
-needs a rebuild; until then each home job downloads the new pin once. Until
-CB-44 lands, `setup-dotnet` still downloads the newest LTS runtime into
-`C:\dotnet` in every job (#1614's runtime half, CD33); the build prints the
-runtimes the image itself holds.
+CI pins the .NET SDK through `global.json` at the repository root (#1568),
+and every job that runs .NET installs that SDK itself (#1614, CB-44):
+`scripts/windows/install-dotnet-sdk.ps1` takes the archive
+`scripts/windows/dotnet-sdk.json` names from the lane's cache disk
+(`NSC_CACHE_PATH`) or downloads it from its exact URL, refuses it unless its
+SHA-512 is that file's, extracts it into the job's `runner.temp`, and puts
+that folder first on `PATH` and in `DOTNET_ROOT` and `DOTNET_ROOT_X64`. The
+step after it, `Record the .NET SDK`, fails the job unless `dotnet --version`
+from the root is the pin and `dotnet --list-runtimes` lists exactly the three
+frameworks of the runtime the archive bundles, under that folder. So no job
+reads `C:\dotnet`. In the app job and the model shards the fetch runs in a
+process of its own, which `Start fetching the .NET SDK` starts before the
+bindings, so a download runs while cargo builds; `Set up .NET 10` follows the
+bindings, waits at most 300 s for that fetch, and fails with its own message
+when the fetch failed, ended without a result, or ran past the wait. It never
+downloads the archive itself. On a home VM the app and model lanes take the
+archive from their cache disk once a trusted `main` run has stored it there;
+the shell lane has no cache disk and downloads it in every job. The runner-owned
+`C:\dotnet` and the machine `DOTNET_ROOT`, `DOTNET_INSTALL_DIR` and `Path`
+entry stay: a re-run of a run made before CB-44 still runs `setup-dotnet`,
+which installs into them.
+
+Provisioning installs no .NET (#2118; the owner's call of 2026-12-09): phase
+1 downloads and installs none, and makes `C:\dotnet` empty for runner. The
+build prints what `C:\dotnet` holds, `C:\dotnet holds SDK none;
+Microsoft.NETCore.App none; Microsoft.WindowsDesktop.App none; entries none`
+on a fresh build, and refuses to seal a fresh build that holds any entry at
+all there. `-VerifyOnly` prints the same line and refuses none of it, so a
+disk built before CB-44, which holds SDK 10.0.402 and its 10.0.13 runtimes,
+still re-verifies: no job reads them. The check reads `C:\dotnet` only.
+`C:\Program Files\dotnet`, where another installer (the Build Tools, for
+example) could put a runtime, is not checked, and no job reads it: the
+install is first on `PATH` and named by `DOTNET_ROOT` and `DOTNET_ROOT_X64`.
+A pin move changes `global.json` and `scripts/windows/dotnet-sdk.json` in
+one pull request and needs no rebuild.
 
 The image arms Windows Error Reporting dumps (#1903). A test process that
 fails fast outside the .NET runtime (exit `0xC0000602`, #1826) never
@@ -1303,12 +1323,13 @@ that Windows acts on them: that WER is not turned off by policy, or that
 its service runs. Only #1903's probe (step 8 below) proves that Windows
 writes a dump there.
 
-The image's downloads follow the dependency cooldown, with three
-exceptions the owner accepted on 2026-11-16 (plan 47, CD32):
-`vs_BuildTools.exe` from `aka.ms/vs/17/release` and `dotnet-install.ps1`
-from `dot.net`, both evergreen (a new build at every release, which no hash
-can pin) and Authenticode-checked against Microsoft Corporation before they
-run; and the floating Python patch of `actions/setup-python`'s
+The image's downloads follow the dependency cooldown, with two of the
+three exceptions the owner accepted on 2026-11-16 (plan 47, CD32; the
+third, `dotnet-install.ps1` from `dot.net`, left with the image's .NET in
+#2118): `vs_BuildTools.exe` from
+`aka.ms/vs/17/release`, evergreen (a new build at every release, which no
+hash can pin) and Authenticode-checked against Microsoft Corporation before
+it runs; and the floating Python patch of `actions/setup-python`'s
 `python-version: '3.13'`. With `check-latest` false, which none of the
 eleven steps that ask for 3.13 sets, the action takes the newest 3.13
 patch in the runner image's tool cache (on Namespace and GitHub-hosted
@@ -1374,14 +1395,16 @@ Each step says what it proves and how to roll it back.
    .\ci\windows-runner\golden\build-golden.ps1 -IsoPath C:\Users\cory\Downloads\Windows11_Client_x64_en-us_26300_9457.iso -Rotate
    ```
 
-   The build prints `The image holds SDK <version>; Microsoft.NETCore.App
-   <version>; Microsoft.WindowsDesktop.App <version>` and refuses to seal a
-   disk that lacks the WER dumps above or holds any SDK but the pin.
-   Proves: the image carries what `versions.json` and phase 1 say. Roll
-   back: "Rolling back a refresh". If a check refuses a disk you believe is
-   right, see "The golden build fails": after a fix to the check,
+   Phase 1 downloads no .NET. The build prints `C:\dotnet holds SDK none;
+   Microsoft.NETCore.App none; Microsoft.WindowsDesktop.App none; entries
+   none` and refuses to seal a disk that lacks the WER dumps above or holds
+   any entry in `C:\dotnet`. Proves: the image carries what `versions.json` and phase
+   1 say. Roll back: "Rolling back a refresh". If a check refuses a disk you
+   believe is right, see "The golden build fails": after a fix to the check,
    `-VerifyOnly` re-verifies that disk without a rebuild and, when the
-   checks pass, seals it as the build would. Go on at step 6.
+   checks pass, seals it as the build would. It prints what `C:\dotnet`
+   holds and refuses none of it, so it also accepts a disk built before
+   CB-44. Go on at step 6.
 6. Check the product key on the rebuilt disk: "Checking the product key in
    the golden image". If it finds the key, roll back (below). Proves: no
    job can read the key.
@@ -1408,8 +1431,10 @@ Each step says what it proves and how to roll it back.
    Proves: every lane is green on the new image. In the app job and both
    model shards the arm step prints `WER dumps armed by the image for <exe>
    into C:\slate-dumps` for each of the three and the collect step prints
-   `no WER dump in C:\slate-dumps`; `setup-dotnet` prints that SDK
-   `<version>` is already installed. The build checked the keys and the
+   `no WER dump in C:\slate-dumps`; `Set up .NET 10` prints
+   `NSC_CACHE_PATH`, the fetch's log and its result (`the fetch: cached` or
+   `the fetch: downloaded`) and the SHA-512 check, and `Record the .NET SDK` prints the
+   pin and the three runtimes under the job's `runner.temp`. The build checked the keys and the
    folder; only the probe proves that Windows writes a dump. So on the
    first refresh with the dumps armed, and after any change to the keys or
    the folder, also run #1903's probe here, before step 9. An agent, on
@@ -1969,8 +1994,9 @@ host:
 A failure in the verification after provisioning names what the sealed
 disk lacks: a phase's error file, the completion marker, the product key,
 OneDrive, the WER dumps (a `LocalDumps` key, `DontShowUI`, or
-`C:\slate-dumps`: its rules, its contents, or runner's Modify on it) or the
-.NET SDK (`C:\dotnet\sdk holds …, not exactly the pinned …`). The build
+`C:\slate-dumps`: its rules, its contents, or runner's Modify on it) or,
+on a fresh build, any entry in `C:\dotnet` (`C:\dotnet holds …, but the
+image installs no .NET`). The build
 then leaves the disk unsealed and its VM off. If the image is wrong,
 rebuild (below). If the check is wrong, a fix to it can be verified on the
 same disk, after the fix is merged and pulled: `-VerifyOnly` mounts the

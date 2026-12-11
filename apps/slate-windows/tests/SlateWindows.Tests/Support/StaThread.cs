@@ -584,7 +584,8 @@ internal static class StaThread
     /// 2 MB with error 0x80070057. The dump is <c>--full</c>, not
     /// <c>--withheap</c>: a heap dump leans on the runtime's registration
     /// to include JIT code and on matching binaries for the modules, and
-    /// CI's runtime is installed unregistered by dotnet-install. A full dump
+    /// CI's runtime is installed unregistered, extracted from the pinned SDK's
+    /// archive by scripts/windows/install-dotnet-sdk.ps1 (#1614). A full dump
     /// carries both, and writes faster.</remarks>
     private static string DumpOnTimeout(string name)
     {

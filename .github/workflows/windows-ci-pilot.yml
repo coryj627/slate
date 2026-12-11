@@ -79,7 +79,9 @@ jobs:
           $metadata | ConvertTo-Json | Set-Content "$env:RUNNER_TEMP\windows-pilot\runner.json"
           rustc --version
           cargo --version
-          dotnet --info
+          # The image's own .NET, before the build installs the pinned SDK.
+          # Provisioning puts none on a home VM's PATH since CB-44 (#2118).
+          if (Get-Command dotnet -CommandType Application -ErrorAction SilentlyContinue) { dotnet --info } else { Write-Host 'No dotnet on PATH: provisioning installs no .NET, and the build step installs the pinned SDK (#1614, #2118)' }
       - name: Isolation evidence (home pool only)
         if: ${{ inputs.runner == 'home' }}
         # The job VM must reach the Internet and nothing else: not the
@@ -271,18 +273,14 @@ jobs:
         with:
           ref: ${{ needs.build-app.outputs.revision }}
           fetch-depth: 0
+      # #1614: windows.yml's install of the pinned SDK, from its exact URL
+      # and SHA-512, into a folder of this job's own.
       - name: Set up .NET 10
-        uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68  # v6.0.0
-        with:
-          global-json-file: global.json
+        run: pwsh -NoProfile -File scripts/windows/install-dotnet-sdk.ps1 -Action Install -Dir '${{ runner.temp }}\dotnet'
       - name: Record the .NET SDK
         # The pin is global.json at the repository root (#1568): every
         # dotnet here runs from the root, so it reads that file.
-        run: |
-          $pinned = (Get-Content -Raw global.json | ConvertFrom-Json).sdk.version
-          $resolved = (dotnet --version).Trim()
-          Write-Host "global.json pins $pinned; dotnet resolves $resolved"
-          if ($resolved -ne $pinned) { throw "dotnet resolved SDK $resolved, not the pinned $pinned" }
+        run: pwsh -NoProfile -File scripts/windows/install-dotnet-sdk.ps1 -Action Check -Dir '${{ runner.temp }}\dotnet'
       - name: Download and verify the pinned producer-attempt binaries
         uses: ./.github/actions/windows-pilot-binaries
         with:
@@ -292,6 +290,10 @@ jobs:
           producer-attempt: ${{ needs.build-app.outputs.producer-attempt }}
           native-sha256: ${{ needs.build-app.outputs.native-sha256 }}
           candidate: ${{ inputs.runner || 'hosted' }}
+      # #1614: as in windows.yml's model shards, the host's trace of one
+      # start of the downloaded test apphost shows the pinned runtime.
+      - name: Check the runtime the tests load
+        run: pwsh -NoProfile -File scripts/windows/install-dotnet-sdk.ps1 -Action CheckApphost -Dir '${{ runner.temp }}\dotnet' -Apphost 'apps/slate-windows/tests/SlateWindows.Tests/bin/Release/net10.0-windows/SlateWindows.Tests.exe'
       - name: Record this shard's runner and verified producer provenance
         env:
           CANDIDATE: ${{ inputs.runner || 'hosted' }}
@@ -455,18 +457,14 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           ref: ${{ needs.build-app.outputs.revision }}
+      # #1614: windows.yml's install of the pinned SDK, from its exact URL
+      # and SHA-512, into a folder of this job's own.
       - name: Set up .NET 10
-        uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68  # v6.0.0
-        with:
-          global-json-file: global.json
+        run: pwsh -NoProfile -File scripts/windows/install-dotnet-sdk.ps1 -Action Install -Dir '${{ runner.temp }}\dotnet'
       - name: Record the .NET SDK
         # The pin is global.json at the repository root (#1568): every
         # dotnet here runs from the root, so it reads that file.
-        run: |
-          $pinned = (Get-Content -Raw global.json | ConvertFrom-Json).sdk.version
-          $resolved = (dotnet --version).Trim()
-          Write-Host "global.json pins $pinned; dotnet resolves $resolved"
-          if ($resolved -ne $pinned) { throw "dotnet resolved SDK $resolved, not the pinned $pinned" }
+        run: pwsh -NoProfile -File scripts/windows/install-dotnet-sdk.ps1 -Action Check -Dir '${{ runner.temp }}\dotnet'
       - name: Download and verify the pinned producer-attempt binaries
         uses: ./.github/actions/windows-pilot-binaries
         with:
@@ -476,6 +474,10 @@ jobs:
           producer-attempt: ${{ needs.build-app.outputs.producer-attempt }}
           native-sha256: ${{ needs.build-app.outputs.native-sha256 }}
           candidate: ${{ inputs.runner || 'hosted' }}
+      # #1614: as in windows.yml's shell gate, the host's trace of one start
+      # of the downloaded test apphost shows the pinned runtime.
+      - name: Check the runtime the tests load
+        run: pwsh -NoProfile -File scripts/windows/install-dotnet-sdk.ps1 -Action CheckApphost -Dir '${{ runner.temp }}\dotnet' -Apphost 'apps/slate-windows/tests/SlateWindows.AccessibilityTests/bin/Release/net10.0-windows/SlateWindows.AccessibilityTests.exe'
       - name: Record the shell's verified producer provenance
         run: |
           $evidenceRoot = Join-Path $env:RUNNER_TEMP 'windows-pilot\shell-provenance'

@@ -16,19 +16,18 @@ runs:
         if ($env:PROCESSOR_ARCHITECTURE -ne 'AMD64') {
           throw 'This build requires Windows x64.'
         }
+    # #1614: as in windows.yml's jobs, the SDK global.json pins, from the
+    # exact URL scripts/windows/dotnet-sdk.json names and refused unless its
+    # SHA-512 is that file's, into a folder of the job's own: first on PATH
+    # and in DOTNET_ROOT and DOTNET_ROOT_X64 for every later step of the job.
     - name: Set up .NET 10
-      uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68  # v6.0.0
-      with:
-        global-json-file: global.json
+      shell: pwsh
+      run: pwsh -NoProfile -File scripts/windows/install-dotnet-sdk.ps1 -Action Install -Dir '${{ runner.temp }}\dotnet'
     - name: Record the .NET SDK
       # The pin is global.json at the repository root (#1568): every
       # dotnet here runs from the root, so it reads that file.
       shell: pwsh
-      run: |
-        $pinned = (Get-Content -Raw global.json | ConvertFrom-Json).sdk.version
-        $resolved = (dotnet --version).Trim()
-        Write-Host "global.json pins $pinned; dotnet resolves $resolved"
-        if ($resolved -ne $pinned) { throw "dotnet resolved SDK $resolved, not the pinned $pinned" }
+      run: pwsh -NoProfile -File scripts/windows/install-dotnet-sdk.ps1 -Action Check -Dir '${{ runner.temp }}\dotnet'
     - name: Restore dependencies and native Release graph
       if: inputs.cache == 'true'
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
@@ -71,3 +70,9 @@ runs:
     - name: Build Release solution
       shell: pwsh
       run: dotnet build apps/slate-windows/SlateWindows.slnx --configuration Release
+    # #1614: nightly's stress families and the pilot's app tests start this
+    # apphost; the host's trace of one start shows NETCore and WindowsDesktop
+    # at the pinned version, from the install. About 3 s.
+    - name: Check the runtime the tests load
+      shell: pwsh
+      run: pwsh -NoProfile -File scripts/windows/install-dotnet-sdk.ps1 -Action CheckApphost -Dir '${{ runner.temp }}\dotnet' -Apphost 'apps/slate-windows/tests/SlateWindows.Tests/bin/Release/net10.0-windows/SlateWindows.Tests.exe'

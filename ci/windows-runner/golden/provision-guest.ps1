@@ -21,8 +21,8 @@ function Write-Log([string]$Message) {
 function Get-Download([string]$Url, [string]$Path, [string]$Sha256, [string]$Signer) {
     # Every download is checked one way or the other: a pinned SHA-256 for
     # a versioned URL, or the Authenticode signature for an evergreen one
-    # (aka.ms/vs and dot.net serve a new build at every release, which no
-    # hash can pin). Both run with administrator rights in the image.
+    # (aka.ms/vs serves a new build at every release, which no hash can
+    # pin). Both run with administrator rights in the image.
     Write-Log "download $Url"
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
     Invoke-WebRequest -Uri $Url -OutFile $Path -UseBasicParsing
@@ -74,13 +74,13 @@ try {
         '--add Microsoft.VisualStudio.Component.VC.Tools.ARM64 ' +
         '--add Microsoft.VisualStudio.Component.Windows11SDK.22621 --includeRecommended')
 
-    # The .NET SDK global.json pins, exactly (versions.json's dotnetVersion,
-    # #1614), into C:\dotnet, owned by runner later, so setup-dotnet can
-    # update it without elevation. A channel would bake the newest SDK of the
-    # rebuild day, inside its cooldown.
-    Get-Download -Url 'https://dot.net/v1/dotnet-install.ps1' -Path (Join-Path $dl 'dotnet-install.ps1') -Signer 'Microsoft Corporation'
-    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $dl 'dotnet-install.ps1') -Version $versions.dotnetVersion -InstallDir 'C:\dotnet' -NoPath
-    if ($LASTEXITCODE -ne 0) { throw "dotnet-install exited $LASTEXITCODE" }
+    # No .NET in the image (#1614, #2118): every CI job installs the SDK
+    # global.json pins itself, from its exact URL and SHA-512, into its own
+    # runner.temp (scripts/windows/install-dotnet-sdk.ps1). C:\dotnet stays,
+    # empty and owned by runner later, with the machine variables below and
+    # its Defender exclusion, for a re-run of a run made before that change:
+    # its setup-dotnet installs into DOTNET_INSTALL_DIR without elevation.
+    New-Item -ItemType Directory -Force -Path 'C:\dotnet' | Out-Null
     [Environment]::SetEnvironmentVariable('DOTNET_ROOT', 'C:\dotnet', 'Machine')
     [Environment]::SetEnvironmentVariable('DOTNET_INSTALL_DIR', 'C:\dotnet', 'Machine')
     [Environment]::SetEnvironmentVariable('DOTNET_CLI_TELEMETRY_OPTOUT', '1', 'Machine')

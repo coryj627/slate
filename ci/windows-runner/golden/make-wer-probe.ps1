@@ -184,6 +184,7 @@ $appJob = @(
     (Get-JobHeader $app)
     (Get-Step $app 'Record the runner')
     (Get-Step $app 'Checkout')
+    (Get-Step $app 'Start fetching the .NET SDK')
     (Get-Step $app 'Set up .NET 10')
     (Get-Step $app 'Record the .NET SDK')
     $build.TrimEnd()
@@ -202,6 +203,7 @@ $shardJob = @(
     $shardHeader
     (Get-Step $shard 'Record the runner')
     (Get-Step $shard 'Checkout')
+    (Get-Step $shard 'Start fetching the .NET SDK')
     (Get-Step $shard 'Set up .NET 10')
     (Get-Step $shard 'Record the .NET SDK')
     $build.TrimEnd()
