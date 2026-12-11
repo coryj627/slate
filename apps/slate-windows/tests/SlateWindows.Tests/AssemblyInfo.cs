@@ -8,6 +8,11 @@
 
 [assembly: Xunit.v3.Parallelization(Mode = Xunit.Sdk.ParallelMode.None)]
 
+// #2113: the facts that inject real input or need the desktop's foreground run after every
+// other fact, so no other fact runs in a process that may set the foreground (see
+// Support/DesktopInputCollection.cs).
+[assembly: Xunit.TestCollectionOrderer(typeof(SlateWindows.Tests.DesktopInputLastOrderer))]
+
 // Every fact, whichever helper started its threads: a WPF dispatcher it
 // abandons (thread ended, never shut down) leaks window classes into the
 // desktop heap for the rest of the run, and CI's non-interactive 768 KB
