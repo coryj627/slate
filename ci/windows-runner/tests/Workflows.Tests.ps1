@@ -1198,8 +1198,86 @@ Describe 'windows-ci-pilot.yml home candidate' {
         $pilot | Should -Match '10\.77\.0\.1'
         $pilot | Should -Match 'github\.com'
     }
-    It 'times a home build out before the host reclaims the app-lane VM' {
-        $pilot.Contains("timeout-minutes: `${{ inputs.runner == 'home' && 100 || 120 }}") | Should -BeTrue
+    It 'times a home build out before the host reclaims the app-lane VM, and gives every other candidate 180 minutes' {
+        # Comment lines go first: YAML ignores their indentation, and an outdented one would end the job's block early.
+        $code = $pilot -replace '(?m)^[ \t]*#[^\n]*\n', ''
+        $block = Get-JobBlock $code 'build-app'
+        # The build job's own limit line, whole: a comment, a step's line or another job's line does not count.
+        $limit = [regex]::Match($block, '(?m)^    timeout-minutes: \$\{\{ (?<predicate>.+) && (?<home>\d+) \|\| (?<other>\d+) \}\}[ \t]*\r?$')
+        $limit.Success | Should -BeTrue -Because 'the build job''s limit depends on the candidate'
+        $limit.Groups['predicate'].Value | Should -BeExactly "inputs.runner == 'home'"
+        # The job's own runs-on line, whole: only the home predicate picks the home label, so the limit and the runner cannot disagree.
+        $block | Should -MatchExactly (Get-JobLine "runs-on: `${{ $($limit.Groups['predicate'].Value) && 'slate-win-app' || inputs.runner == 'namespace-4x8' && 'nscloud-windows-2022-amd64-4x8' || inputs.runner == 'namespace-8x16' && 'nscloud-windows-2022-amd64-8x16' || 'windows-latest' }}")
+        # Every timeout-minutes key, quoted or not, a step's included, and its value without a trailing comment.
+        $key = '(?m)^[ \t]*(?:-[ \t]+)?(?:timeout-minutes|"timeout-minutes"|''timeout-minutes'')[ \t]*:[ \t]*(?<value>.*?)(?:[ \t]+#.*)?\r?$'
+        ([regex]::Matches($block, $key)).Count | Should -Be 1 -Because 'no step of the build job has a limit of its own that stops the app tests first'
+        # Only the build job's limit is an expression. Every other limit is a number, and its value is that job's own.
+        @([regex]::Matches($code, $key) | Where-Object { $_.Groups['value'].Value.Contains('${{') }).Count | Should -Be 1 -Because 'no other job or step takes an expression-valued limit, a copy of the build job''s included'
+        $cap = (Get-Content -Raw (Join-Path $PSScriptRoot '..' 'config.json') | ConvertFrom-Json).Lanes.app.MaxMinutes
+        [int]$limit.Groups['home'].Value | Should -BeLessOrEqual ([int]$cap) -Because 'no routed job''s timeout-minutes exceeds its lane''s cap (docs/runbooks/self-hosted-windows-runner.md)'
+        [int]$limit.Groups['home'].Value | Should -Be 100 -Because 'home keeps its limit; the host''s clock is #2134'
+        # A hosted build spent about 44 minutes before its app tests, and they ran 75 minutes before 120 cancelled them
+        # (run 48371539603, attempt 2). GitHub-hosted jobs stop at 360.
+        [int]$limit.Groups['other'].Value | Should -Be 180
+    }
+}
+
+Describe 'windows-ci-pilot.yml app and model filters' {
+    It 'leaves the benchmark facts out of the app tests as the lane does, and keeps the model shard on the model facts alone' {
+        # Comment lines go first, as in the limit fact: a commented filter does not count, and an outdented comment does not end a block.
+        $code = $pilot -replace '(?m)^[ \t]*#[^\n]*\n', ''
+        # Inside run: >- every line at ten spaces or more is part of the folded command, a # line too. A # there can start
+        # a pwsh comment (a # line, a trailing # or a <# block) that hides the rest of the command, the filter included, so
+        # no line of the two steps at ten spaces or more holds a #. This copy keeps those lines. It drops only the comment
+        # lines a ten-space run block cannot hold, so an outdented comment still does not end a block.
+        $live = $pilot -replace '(?m)^ {0,9}#[^\n]*\n', ''
+        $appName = Get-Lines @('      - name: App tests')
+        $modelName = Get-Lines @('      - name: Execute all three model facts over this complete global-ordinal partition')
+        # The build job's one App tests step, found by its whole name line.
+        $app = @(Get-Steps (Get-JobBlock $code 'build-app') | Where-Object { $_ -cmatch $appName })
+        $app.Count | Should -Be 1 -Because 'the build job has one App tests step'
+        # One filter in the step, on a whole line of its own: windows.yml's app job filter (#1674, plan 44 WB-7).
+        ([regex]::Matches($app[0], '--filter\b')).Count | Should -Be 1 -Because 'the step passes one filter, and that filter decides what runs'
+        $app[0] | Should -MatchExactly (Get-Lines @('          --filter "FullyQualifiedName!~ConnectionsLeafTests.TheModelOf&kind!=benchmark"')) -Because 'facts tagged kind=benchmark stay out of every gate (#1323)'
+        $appLive = @(Get-Steps (Get-JobBlock $live 'build-app') | Where-Object { $_ -cmatch $appName })
+        $appLive.Count | Should -Be 1 -Because 'the build job has one App tests step'
+        $appLive[0] | Should -Not -Match '(?m)^ {10,}[^\n]*#' -Because 'pwsh would read the rest of the folded command as a comment, the filter included'
+        # The whole step, every key and every line of its run block: a second command, another target, another argument,
+        # another scalar form or another key would change what runs. Trailing spaces fold to spaces and do not count.
+        (($app[0] -split '\r?\n' | ForEach-Object { $_.TrimEnd() }) -join "`n").TrimEnd() | Should -BeExactly (@(
+                '      - name: App tests'
+                '        run: >-'
+                '          dotnet test apps/slate-windows/tests/SlateWindows.Tests/SlateWindows.Tests.csproj'
+                '          --configuration Release --no-build'
+                '          --filter "FullyQualifiedName!~ConnectionsLeafTests.TheModelOf&kind!=benchmark"'
+                '          --logger "trx;LogFileName=app.trx"'
+                '          --results-directory "${{ runner.temp }}\windows-pilot\app"'
+                '          --blame-hang-timeout 10m --blame-hang-dump-type mini'
+            ) -join "`n") -Because 'the step runs one dotnet test over the test project, with these arguments and nothing else'
+        # The model shard runs the model facts alone, and its filter does not take the benchmark term.
+        $model = @(Get-Steps (Get-JobBlock $code 'model-shard') | Where-Object { $_ -cmatch $modelName })
+        $model.Count | Should -Be 1 -Because 'each model shard has one step that runs the model facts'
+        ([regex]::Matches($model[0], '--filter\b')).Count | Should -Be 1 -Because 'the step passes one filter, and that filter decides what runs'
+        $model[0] | Should -MatchExactly (Get-Lines @('          --filter "FullyQualifiedName~ConnectionsLeafTests.TheModelOf"')) -Because 'the model shard runs the three model facts and nothing else'
+        $modelLive = @(Get-Steps (Get-JobBlock $live 'model-shard') | Where-Object { $_ -cmatch $modelName })
+        $modelLive.Count | Should -Be 1 -Because 'each model shard has one step that runs the model facts'
+        $modelLive[0] | Should -Not -Match '(?m)^ {10,}[^\n]*#' -Because 'pwsh would read the rest of the folded command as a comment, the filter included'
+        (($model[0] -split '\r?\n' | ForEach-Object { $_.TrimEnd() }) -join "`n").TrimEnd() | Should -BeExactly (@(
+                '      - name: Execute all three model facts over this complete global-ordinal partition'
+                '        run: >-'
+                '          dotnet test'
+                '          apps/slate-windows/tests/SlateWindows.Tests/bin/Release/net10.0-windows/SlateWindows.Tests.dll'
+                '          --filter "FullyQualifiedName~ConnectionsLeafTests.TheModelOf"'
+                '          --logger "trx;LogFileName=model.trx"'
+                '          --results-directory "${{ runner.temp }}\windows-pilot\model-diagnostics"'
+                '          --blame-hang-timeout ${{ (inputs.runner || ''hosted'') == ''hosted'' && ''70m'' || ''45m'' }}'
+                '          --blame-hang-dump-type mini'
+                '        env:'
+                '          SLATE_MODEL_SHARD_INDEX: ''${{ matrix.shard }}'''
+                '          SLATE_MODEL_SHARD_COUNT: ''2'''
+                '          SLATE_MODEL_REPORT_DIR: ''${{ runner.temp }}\windows-pilot\model-coverage'''
+                '          SLATE_MODEL_ONLY: '''''
+            ) -join "`n") -Because 'the shard runs one dotnet test over the built test assembly, with these arguments and its shard environment'
     }
 }
 
