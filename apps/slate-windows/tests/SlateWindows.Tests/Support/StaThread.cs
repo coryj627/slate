@@ -4,6 +4,7 @@
 using System.Globalization;
 using System.Reflection;
 using System.Runtime.ExceptionServices;
+using System.Windows;
 using System.Windows.Threading;
 
 namespace SlateWindows.Tests;
@@ -40,21 +41,38 @@ namespace SlateWindows.Tests;
 /// unregister fails the fact, naming it and any window that still has it.
 /// </para>
 /// <para>
-/// After its body. The thread runs one thing more before it ends,
-/// <see cref="ReleaseTextServices"/>: WPF's own teardown of the thread's
-/// text services and render context (#1855), and then WPF's own
-/// <c>StopListening</c> on the thread's shut-down listeners, which takes
-/// them off the process's exit (#1826). The window and layout handlers are
-/// left alone, so no window the fact showed is taken down and the
-/// foreground stays where it was, and the dispatcher of a body that
-/// returned in time is not shut down. Tearing
-/// a thread's windows down while it lives (a dispatcher shutdown disposes
-/// them) hands the foreground to another process's window, after which the
-/// next fact's <c>Window.Activate</c> is refused and every focus-dependent
-/// fact after it fails (measured: ReadingFocusTests, 6–9 of 21 facts),
-/// whereas a thread that simply ends leaves the foreground for the next
-/// fact to take. The thread's windows therefore still go as they always
-/// have, when the thread ends.
+/// After its body. A thread that still shows a window at its end keeps
+/// its dispatcher running, so no window the fact showed is taken down and
+/// the foreground stays where it was. Tearing a thread's windows down
+/// while it lives (a dispatcher shutdown disposes them) hands the
+/// foreground to another process's window, after which the next fact's
+/// <c>Window.Activate</c> is refused and every focus-dependent fact after
+/// it fails (measured: ReadingFocusTests, 6–9 of 21 facts), whereas a
+/// thread that simply ends leaves the foreground for the next fact to
+/// take. Such a thread's windows go as they always have, when the thread
+/// ends.
+/// </para>
+/// <para>
+/// A thread that shows no window at its end has its hidden windows
+/// closed, is pumped until no window it loaded is still loaded, and has
+/// its dispatcher shut down (#2141, <see cref="LetClosedWindowsGo"/>): no
+/// shown window goes down with it, so no foreground moves. Left running,
+/// its dispatcher, its closed windows and all they reach stayed alive for
+/// the rest of the process: WPF's weak-event managers on two static
+/// events hold each thread's dispatcher, the dispatcher's unrun queue
+/// holds its windows, and <c>ThemeManager.ResourcesChanged</c> holds the
+/// controls of a closed window whose <c>Unloaded</c> never ran. A late
+/// fact that forces full collections then walked all of it, and on CI the
+/// canvas fact ran past its bound. A body that passed its bound, that shut
+/// its own dispatcher down, or that ends with less than
+/// <see cref="StepFloor"/> of its bound left is left as today too.
+/// </para>
+/// <para>
+/// Then the thread runs <see cref="ReleaseTextServices"/>: WPF's own
+/// teardown of the thread's text services and render context (#1855),
+/// where no shutdown ran it, and then WPF's own <c>StopListening</c> on the
+/// thread's shut-down listeners, which takes them off the process's exit
+/// (#1826).
 /// </para>
 /// <para>
 /// Bounded and fail-fast. The thread is a background thread, so a wedged
@@ -220,17 +238,21 @@ internal static class StaThread
 
     /// <summary>#1855: runs WPF's own teardown of text services and the render
     /// context for the calling thread, and only that. WPF runs it from a
-    /// dispatcher shutdown, which a fact's thread never has (the remarks above
-    /// say why). Without it a strong handle from the text-services hook, COM
-    /// references from native text services and WPF's static list of render
-    /// contexts each keep the thread's resources for the rest of the run:
-    /// about 7 GDI handles a fact, which reached the process's limit of
-    /// 10,000. The window and layout handlers are left alone, so no window is
-    /// taken down and the foreground stays where it was. #1826: it then takes
-    /// the thread's <see cref="ExitListeners"/> off the process's exit
-    /// (<see cref="StopExitListeners"/>). CI's run left 4,674 there, and each
-    /// one removes itself from the whole list as it runs, so the exit took
-    /// up to 10.45 s of xUnit's 11 s limit.</summary>
+    /// dispatcher shutdown, which a thread left running never has: one that
+    /// still shows a window, or whose body passed its bound (the remarks
+    /// above say why). Without it a strong handle from the text-services
+    /// hook, COM references from native text services and WPF's static list
+    /// of render contexts each keep the thread's resources for the rest of
+    /// the run: about 7 GDI handles a fact, which reached the process's limit
+    /// of 10,000. The window and layout handlers are left alone, so no window
+    /// is taken down and the foreground stays where it was. On a thread
+    /// <see cref="LetClosedWindowsGo"/> shut down it runs on, because WPF
+    /// leaves two of its own handlers on the shutdown, and finds nothing to
+    /// do: the shutdown emptied the store list and ran the teardown. #1826:
+    /// it then takes the thread's <see cref="ExitListeners"/> off the
+    /// process's exit (<see cref="StopExitListeners"/>). CI's run left 4,674
+    /// there, and each one removes itself from the whole list as it runs, so
+    /// the exit took up to 10.45 s of xUnit's 11 s limit.</summary>
     private static void ReleaseTextServices()
     {
         if (Dispatcher.FromThread(Thread.CurrentThread) is not { } dispatcher
@@ -304,6 +326,274 @@ internal static class StaThread
                 .FirstOrDefault(type => type is not null) is { } type
             && StopListeningOf(type) is not null);
 
+    /// <summary>#2141: with less than this left of a fact's bound when its
+    /// body ends, the step leaves the thread as today, so a body that ends
+    /// near its bound is never failed by a short step.</summary>
+    internal static readonly TimeSpan StepFloor = TimeSpan.FromSeconds(4);
+
+    /// <summary>#2141: what the step leaves of the fact's bound for the
+    /// dispatcher's shutdown and <see cref="ReleaseTextServices"/>, so a
+    /// step that reaches its own bound fails before the runner's does.</summary>
+    internal static readonly TimeSpan StepMargin = TimeSpan.FromSeconds(2);
+
+    /// <summary>The running body's bound and the moment it was counted from
+    /// (a <see cref="System.Diagnostics.Stopwatch"/> timestamp); 0 outside a
+    /// body.</summary>
+    [ThreadStatic]
+    private static TimeSpan t_limit;
+
+    [ThreadStatic]
+    private static long t_started;
+
+    /// <summary>#2141: how long the step, or <c>TextScaleTests.OnOwnThread</c>'s
+    /// pump, may pump now: <see cref="PumpedDispatcher.DrainBound"/>, or the
+    /// time left in the fact's bound less <see cref="StepMargin"/> when that
+    /// is less. Null when less than <see cref="StepFloor"/> is left: the
+    /// thread is then left as today. Outside a body it is the drain's
+    /// bound.</summary>
+    internal static TimeSpan? StepBound()
+    {
+        if (t_started == 0 || t_limit == Timeout.InfiniteTimeSpan)
+        {
+            return PumpedDispatcher.DrainBound;
+        }
+        TimeSpan left = t_limit - System.Diagnostics.Stopwatch.GetElapsedTime(t_started);
+        if (left < StepFloor)
+        {
+            return null;
+        }
+        TimeSpan bound = left - StepMargin;
+        return bound < PumpedDispatcher.DrainBound ? bound : PumpedDispatcher.DrainBound;
+    }
+
+    private static readonly object s_recordingGate = new();
+
+    private static bool s_recording;
+
+    /// <summary>Every <see cref="Window"/> the calling thread loaded, as
+    /// weak references: what <see cref="LetClosedWindowsUnload"/> waits on.</summary>
+    [ThreadStatic]
+    private static List<WeakReference<Window>>? t_loadedWindows;
+
+    /// <summary>The check of a pump in progress on this thread, run on each
+    /// window's <c>Unloaded</c>.</summary>
+    [ThreadStatic]
+    private static Action? t_onUnloaded;
+
+    /// <summary>#2141: registers, once for the process, the class handlers
+    /// that record each window a thread loads and wake a pump in progress
+    /// when one unloads. WPF raises <c>Loaded</c> only into a tree with an
+    /// instance <c>Loaded</c> or <c>Unloaded</c> handler, a style or a
+    /// template; a window shown with none is not recorded, and the step's
+    /// first drain is its only pump.</summary>
+    private static void RecordTheWindowsThreadsLoad()
+    {
+        lock (s_recordingGate)
+        {
+            if (s_recording)
+            {
+                return;
+            }
+            EventManager.RegisterClassHandler(typeof(Window), FrameworkElement.LoadedEvent, new RoutedEventHandler(OnWindowLoaded), handledEventsToo: true);
+            EventManager.RegisterClassHandler(typeof(Window), FrameworkElement.UnloadedEvent, new RoutedEventHandler(OnWindowUnloaded), handledEventsToo: true);
+            s_recording = true;
+        }
+    }
+
+    private static void OnWindowLoaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Window window)
+        {
+            return;
+        }
+        List<WeakReference<Window>> loaded = t_loadedWindows ??= [];
+        if (!loaded.Any(reference => reference.TryGetTarget(out Window? known) && ReferenceEquals(known, window)))
+        {
+            loaded.Add(new WeakReference<Window>(window));
+        }
+    }
+
+    private static void OnWindowUnloaded(object sender, RoutedEventArgs e) => t_onUnloaded?.Invoke();
+
+    /// <summary>Test seam: how many windows the calling thread has loaded,
+    /// as the class handler recorded them.</summary>
+    internal static int WindowsThisThreadLoaded() => t_loadedWindows?.Count ?? 0;
+
+    /// <summary>The windows the calling thread loaded that are still
+    /// loaded.</summary>
+    private static List<Window> StillLoadedWindows() =>
+        [.. (t_loadedWindows ?? []).Select(reference => reference.TryGetTarget(out Window? window) ? window : null)
+            .OfType<Window>()
+            .Where(window => window.IsLoaded)];
+
+    /// <summary>The calling thread's undisposed presentation sources whose
+    /// root is a <see cref="Window"/>, by that window.</summary>
+    private static List<Window> WindowRootsOfThisThread()
+    {
+        var windows = new List<Window>();
+        foreach (object item in PresentationSource.CurrentSources)
+        {
+            if (item is PresentationSource source && source.CheckAccess() && !source.IsDisposed && source.RootVisual is Window window)
+            {
+                windows.Add(window);
+            }
+        }
+        return windows;
+    }
+
+    /// <summary>A window of the calling thread that is still shown, if one
+    /// is. A popup's or a bare <see cref="System.Windows.Interop.HwndSource"/>'s
+    /// root is not a <see cref="Window"/> and does not count: neither takes
+    /// the foreground with it.</summary>
+    internal static Window? ShownWindowOfThisThread() => WindowRootsOfThisThread().FirstOrDefault(window => window.IsVisible);
+
+    /// <summary>Test seam: the calling thread's text-store list, as WPF's
+    /// text-services hook keeps it; null when the thread has no hook. The
+    /// list outlives the thread.</summary>
+    internal static System.Collections.ICollection? TextStoresOfThisThread() =>
+        CurrentTextServicesHost() is { } host && HostWinEvent?.GetValue(host) is { } hook
+            ? HookTextStores?.GetValue(hook) as System.Collections.ICollection
+            : null;
+
+    /// <summary>#2141, the end of a fact's thread that returned in time: when
+    /// no window of the thread is still shown, closes its hidden windows,
+    /// pumps until no window it loaded is still loaded
+    /// (<see cref="LetClosedWindowsUnload"/>), and shuts its dispatcher down.
+    /// A thread with no dispatcher, a body that passed its bound
+    /// (<paramref name="timedOut"/>), a dispatcher whose shutdown has started,
+    /// a window still shown, or less than <see cref="StepFloor"/> of the bound
+    /// left: the thread is left as today. A pump that reaches its bound, or a
+    /// shutdown that throws, fails the fact, and a failure of the body
+    /// wins.</summary>
+    private static void LetClosedWindowsGo(string thread, string fact, bool timedOut)
+    {
+        if (Dispatcher.FromThread(Thread.CurrentThread) is not { } dispatcher
+            || timedOut
+            || dispatcher.HasShutdownStarted
+            || ShownWindowOfThisThread() is not null
+            || StepBound() is not { } bound)
+        {
+            return;
+        }
+        try
+        {
+            LetClosedWindowsUnload(bound);
+        }
+        catch (Exception exception)
+        {
+            throw new Xunit.Sdk.XunitException(
+                $"StaThread's end-of-thread step (#2141) did not let the closed windows of {fact} go on thread {thread}: {exception.Message} Its dispatcher was left running.",
+                exception);
+        }
+        try
+        {
+            dispatcher.InvokeShutdown();
+        }
+        catch (Exception exception)
+        {
+            throw new Xunit.Sdk.XunitException(
+                $"StaThread's end-of-thread step (#2141) could not shut down the dispatcher of {fact} on thread {thread}: {exception.GetType().Name}: {exception.Message}",
+                exception);
+        }
+    }
+
+    /// <summary>#2141, the pump the step and <c>TextScaleTests.OnOwnThread</c>
+    /// share: closes each window of the calling thread that is not shown,
+    /// runs one drain (<see cref="PumpedDispatcher.Drain(TimeSpan)"/>, which
+    /// runs every <c>Unloaded</c> already queued, that of a window the class
+    /// handler never recorded included), then, while a window the thread
+    /// loaded is still loaded, pushes one frame that ends when none is. The
+    /// frame reads that again on each window's <c>Unloaded</c> and each time
+    /// the dispatcher goes idle, because a window's <c>IsLoaded</c> can turn
+    /// false with no <c>Unloaded</c> raised; one operation at
+    /// <see cref="DispatcherPriority.Background"/> makes it read once even
+    /// when nothing else is queued. A watchdog ends the frame at
+    /// <paramref name="bound"/>, as the drain's does, and the pump then
+    /// throws a <see cref="TimeoutException"/> naming the windows still
+    /// loaded, or, if none is, saying that nothing woke the frame to read
+    /// that.</summary>
+    internal static void LetClosedWindowsUnload(TimeSpan bound)
+    {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        foreach (Window hidden in WindowRootsOfThisThread().Where(window => !window.IsVisible))
+        {
+            hidden.Close();
+        }
+        PumpedDispatcher.Drain(bound);
+        if (StillLoadedWindows().Count == 0)
+        {
+            return;
+        }
+        TimeSpan left = bound - clock.Elapsed;
+        if (left > TimeSpan.Zero && PumpUntilNoneLoaded(left))
+        {
+            return;
+        }
+        List<Window> still = StillLoadedWindows();
+        throw new TimeoutException(still.Count == 0
+            ? string.Create(CultureInfo.InvariantCulture, $"the pump's frame reached its bound of {bound.TotalSeconds:0.#} s with no window this thread loaded still loaded: nothing woke the frame to read that.")
+            : string.Create(CultureInfo.InvariantCulture, $"{still.Count} window(s) this thread loaded were still loaded after {bound.TotalSeconds:0.#} s of pumping (")
+                + string.Join(", ", still.Select(window => $"{window.GetType().Name} '{window.Title}'"))
+                + ").");
+    }
+
+    /// <summary>One frame that ends once no window the calling thread loaded
+    /// is still loaded, or at <paramref name="bound"/>; answers whether it
+    /// ended on the condition.</summary>
+    private static bool PumpUntilNoneLoaded(TimeSpan bound)
+    {
+        Dispatcher dispatcher = Dispatcher.CurrentDispatcher;
+        var frame = new DispatcherFrame();
+        bool done = false;
+        void Check()
+        {
+            if (!Volatile.Read(ref done) && StillLoadedWindows().Count == 0)
+            {
+                Volatile.Write(ref done, true);
+                frame.Continue = false;
+            }
+        }
+        EventHandler idle = (_, _) => Check();
+        Action? outer = t_onUnloaded;
+        t_onUnloaded = Check;
+        dispatcher.Hooks.DispatcherInactive += idle;
+        uint threadId = PumpedDispatcher.GetCurrentThreadId();
+        try
+        {
+            _ = dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(Check));
+            using (new Timer(
+                _ =>
+                {
+                    if (Volatile.Read(ref done))
+                    {
+                        return;
+                    }
+                    try
+                    {
+                        frame.Continue = false;
+                    }
+                    catch (Exception)
+                    {
+                        // As the drain's watchdog: the thread message below
+                        // still wakes the loop, which then sees the frame ended.
+                    }
+                    _ = PumpedDispatcher.WakeThread(threadId);
+                },
+                null,
+                bound,
+                Timeout.InfiniteTimeSpan))
+            {
+                Dispatcher.PushFrame(frame);
+            }
+        }
+        finally
+        {
+            dispatcher.Hooks.DispatcherInactive -= idle;
+            t_onUnloaded = outer;
+        }
+        return Volatile.Read(ref done);
+    }
+
     /// <summary><see cref="Run(Action, TimeSpan?, string?, TimeSpan?)"/> under
     /// <see cref="PumpedDispatcher.Run"/>: the body's documents capture the
     /// thread's dispatcher as their owner context.</summary>
@@ -331,14 +621,23 @@ internal static class StaThread
         // reading the source's token, outside the body, and end the process.
         CancellationToken token = cancellation.Token;
         Action? beforeBody = BeforeBodyForTests;
+        TimeSpan limit = timeout ?? DefaultTimeout;
+        // #2141: set once the runner's Join has passed the bound, before
+        // anything else on the timeout path, so the step leaves the thread of
+        // a body that passed its bound as today.
+        int timedOut = 0;
+        long bodyStart = 0;
         var thread = new Thread(() =>
         {
             beforeBody?.Invoke();
             t_timeout = token;
+            t_limit = limit;
+            t_started = Volatile.Read(ref bodyStart);
             Volatile.Write(ref owner, Thread.CurrentThread);
             try
             {
                 Volatile.Write(ref exit, OsThreadExit.OfCurrentThread());
+                RecordTheWindowsThreadsLoad();
                 result = body();
             }
             catch (Exception exception)
@@ -347,6 +646,14 @@ internal static class StaThread
             }
             finally
             {
+                try
+                {
+                    LetClosedWindowsGo(name, fact, Volatile.Read(ref timedOut) != 0);
+                }
+                catch (Exception exception)
+                {
+                    failure ??= ExceptionDispatchInfo.Capture(exception);
+                }
                 try
                 {
                     ReleaseTextServices();
@@ -367,12 +674,15 @@ internal static class StaThread
         // body's time lies inside it and nothing later does.
         Heartbeat.Window beats = Heartbeat.OpenWindow();
         TimeSpan pausedBefore = GC.GetTotalPauseDuration();
+        // #2141: the step's deadline is counted from here, a little before the
+        // Join's own, so the step ends inside the runner's bound.
+        Volatile.Write(ref bodyStart, System.Diagnostics.Stopwatch.GetTimestamp());
         thread.Start();
         AfterStartForTests?.Invoke();
-        TimeSpan limit = timeout ?? DefaultTimeout;
         long joinStarted = System.Diagnostics.Stopwatch.GetTimestamp();
         if (!thread.Join(limit))
         {
+            Volatile.Write(ref timedOut, 1);
             AfterBoundForTests?.Invoke();
             // The heartbeat's window closes at the deadline, not at this
             // moment, which is later by however long this thread took to run
