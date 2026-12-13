@@ -787,9 +787,9 @@ public sealed class StaThreadTests : IDisposable
 
     /// <summary>#2141: the shared pump counts the closes of the hidden windows
     /// against its bound: closes that take all of it end the pump with a
-    /// <see cref="TimeoutException"/>, and the drain is never handed a bound
-    /// of its own on top. The body hides a window whose close takes longer
-    /// than the bound it hands the pump.</summary>
+    /// <see cref="TimeoutException"/> before its drain. The body hides a
+    /// window whose close takes longer than the bound it hands the pump.
+    /// What a drain after shorter closes is handed is the next fact's.</summary>
     [Fact]
     public void TheSharedPumpCountsTheClosesOfItsHiddenWindowsAgainstItsBound()
     {
@@ -807,6 +807,37 @@ public sealed class StaThreadTests : IDisposable
         Assert.True(closed, "premise: the pump did not close the hidden window");
         TimeoutException timeout = Assert.IsType<TimeoutException>(thrown);
         Assert.Contains("closing the thread's hidden windows took all of the pump's bound", timeout.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>#2141: the shared pump's drain is handed only what the closes
+    /// of the hidden windows left of its bound. The body hides a window whose
+    /// close takes 1.5 s of a 4 s bound and, from that close, queues work that
+    /// holds the thread for 3.2 s: a drain handed what was left (2.5 s at
+    /// most) passes its bound before that work ends, fails, and names the
+    /// bound it was handed. A drain handed the whole 4 s would see its frame
+    /// run after the work, and the pump would end with no failure.</summary>
+    [Fact]
+    public void TheSharedPumpsDrainIsHandedWhatTheClosesLeftOfItsBound()
+    {
+        Exception? thrown = StaThread.Run(() =>
+        {
+            Window window = ShownWithAPromptedBox("#2141 part of the bound");
+            Dispatcher dispatcher = window.Dispatcher;
+            window.Closing += (_, _) =>
+            {
+                Thread.Sleep(1500);
+                _ = dispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(() => Thread.Sleep(3200)));
+            };
+            window.Hide();
+            Exception? thrown = Record.Exception(() => { _ = StaThread.LetClosedWindowsUnload(TimeSpan.FromSeconds(4)); });
+            PumpedDispatcher.Drain();
+            return thrown;
+        });
+        TimeoutException timeout = Assert.IsType<TimeoutException>(thrown);
+        Match named = Regex.Match(timeout.Message, @"did not run a background frame within (\d+(?:\.\d+)?) s", RegexOptions.CultureInvariant);
+        Assert.True(named.Success, $"the pump failed, but not in its drain: {timeout.Message}");
+        double handed = double.Parse(named.Groups[1].Value, CultureInfo.InvariantCulture);
+        Assert.True(handed <= 3, $"the drain was handed {handed} s of the pump's 4 s bound after closes that took 1.5 s of it");
     }
 
     /// <summary>#2141: the window class handlers are registered in a run of
