@@ -29,8 +29,9 @@ public sealed partial class ShellAccessibilityTests
     [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
     private static extern bool NoteHeaderGetCursorPos(out Point point);
 
-    /// <summary>How long each read of <see cref="RestingPointerDiagnosis"/> may take.</summary>
-    private static readonly TimeSpan RestingPointerDiagnosisRead = TimeSpan.FromSeconds(2);
+    /// <summary>How long each read of <see cref="RestingPointerDiagnosis"/> may take. It makes
+    /// six reads, so a failing run gains at most about 12 s; a passing run makes none.</summary>
+    internal static readonly TimeSpan RestingPointerDiagnosisRead = TimeSpan.FromSeconds(2);
 
     /// <summary>Every stop in the bar has a name that isn't a glyph; Tab meets each folder,
     /// the switch's checked option once, and ⋯, in that order; an arrow moves the choice and
@@ -381,14 +382,13 @@ public sealed partial class ShellAccessibilityTests
             // takes the first visible window without an owner, which can be a popup. A value
             // is taken only from a read that answered in time, so a read abandoned at its
             // bound changes nothing the later reads use.
-            string mainRead = string.Empty;
-            IntPtr main = TryBoundedDiagnosisRead(() => window.Properties.NativeWindowHandle.ValueOrDefault, out IntPtr handle, out string mainFailure)
-                ? handle
-                : IntPtr.Zero;
-            if (main == IntPtr.Zero)
-            {
-                mainRead = mainFailure.Length == 0 ? "no handle" : mainFailure;
-            }
+            bool mainAnswered = TryBoundedDiagnosisRead(() => window.Properties.NativeWindowHandle.ValueOrDefault, out IntPtr handle, out string mainFailure);
+            IntPtr main = mainAnswered ? handle : IntPtr.Zero;
+            string unnamed = main != IntPtr.Zero
+                ? string.Empty
+                : mainAnswered
+                    ? " The main window's handle, read first, answered no handle, so no window above is named as the main window."
+                    : $" The main window's handle, read first, was not read ({mainFailure.Trim('(', ')')}), so no window above is named as the main window.";
 
             bool pointerAnswered = TryBoundedDiagnosisRead<Point?>(
                 () => NoteHeaderGetCursorPos(out Point found) ? found : null, out Point? now, out string pointerFailure);
@@ -410,8 +410,12 @@ public sealed partial class ShellAccessibilityTests
             });
             string menu = BoundedDiagnosisRead(() =>
             {
+                // A context menu is its own window, so the search leaves the main window's
+                // whole tree out, which could take the read's whole bound. With the main
+                // window unknown, it searches every window of the app.
                 AutomationElement? row = automation.GetDesktop()
                     .FindAllChildren(automation.ConditionFactory.ByProcessId(process.Id))
+                    .Where(top => main == IntPtr.Zero || top.Properties.NativeWindowHandle.ValueOrDefault != main)
                     .Select(top => top.FindFirstDescendant(
                         automation.ConditionFactory.ByControlType(ControlType.MenuItem).And(automation.ConditionFactory.ByAutomationId(rowId))))
                     .FirstOrDefault(found => found is not null);
@@ -422,12 +426,22 @@ public sealed partial class ShellAccessibilityTests
             string keys = BoundedDiagnosisRead(() =>
             {
                 AutomationElement? focused = automation.FocusedElement();
-                return focused is null
-                    ? "nothing"
-                    : $"{focused.Properties.ControlType.ValueOrDefault} id '{focused.Properties.AutomationId.ValueOrDefault}' "
-                        + $"class '{focused.Properties.ClassName.ValueOrDefault}' of {ProcessNamed(focused.Properties.ProcessId.ValueOrDefault, process)}";
+                if (focused is null)
+                {
+                    return "nothing";
+                }
+
+                // Another program's id and class aren't even read: RecordedFocus leaves them out.
+                int owner = focused.Properties.ProcessId.ValueOrDefault;
+                bool own = owner == process.Id;
+                return RecordedFocus(
+                    process.Id,
+                    owner,
+                    focused.Properties.ControlType.ValueOrDefault.ToString(),
+                    own ? focused.Properties.AutomationId.ValueOrDefault : null,
+                    own ? focused.Properties.ClassName.ValueOrDefault : null,
+                    ProcessNamed(owner, process));
             });
-            string unnamed = mainRead.Length == 0 ? string.Empty : $" The main window's handle was unread ({mainRead}), so no window above is named as it.";
             return $" When it failed, read one after another in this order: the pointer was at {at}, over {under}; the foreground window was {foreground}; "
                 + $"{menu}; the keys were on {keys}.{unnamed}";
         }
@@ -439,7 +453,7 @@ public sealed partial class ShellAccessibilityTests
         static string WindowClassOf(IntPtr window)
         {
             var name = new System.Text.StringBuilder(256);
-            return NativeWindowFacts.GetClassName(window, name, name.Capacity) > 0 ? name.ToString() : "(none)";
+            return NativeWindowFacts.GetClassName(window, name, name.Capacity) > 0 ? StableClassName(name.ToString()) : "(none)";
         }
 
         // A top-level window by its class, its rectangle and its process, and whether it is the
@@ -496,7 +510,7 @@ public sealed partial class ShellAccessibilityTests
     /// <paramref name="value"/> when it answered within <see cref="RestingPointerDiagnosisRead"/>,
     /// and false with what kept it from answering, as text, when it didn't. The value comes
     /// only from the task's own result, so a read abandoned at its bound changes nothing.</summary>
-    private static bool TryBoundedDiagnosisRead<T>(Func<T> read, out T value, out string failure)
+    internal static bool TryBoundedDiagnosisRead<T>(Func<T> read, out T value, out string failure)
     {
         value = default!;
         failure = string.Empty;
@@ -535,8 +549,28 @@ public sealed partial class ShellAccessibilityTests
 
     /// <summary>A failed read by its exception's type and HResult only: a message can carry a
     /// provider's text, such as an element's name or a window's title.</summary>
-    private static string DiagnosisFailureOf(Exception exception) =>
+    internal static string DiagnosisFailureOf(Exception exception) =>
         $"{exception.GetType().Name}, HResult 0x{exception.HResult:X8}";
+
+    /// <summary>The element with the keys as <see cref="RestingPointerDiagnosis"/> records it:
+    /// its control type and process, and its AutomationId and ClassName only when it is in the
+    /// app's own process. Another program can build those two from its content (a web page's
+    /// id and class attributes, for one), so they never reach a log.</summary>
+    internal static string RecordedFocus(int appProcessId, int focusedProcessId, string controlType, string? automationId, string? className, string process) =>
+        focusedProcessId == appProcessId
+            ? $"{controlType} id '{automationId}' class '{className}' of {process}"
+            : $"{controlType} of {process}";
+
+    /// <summary>A window class name as <see cref="RestingPointerDiagnosis"/> records it. WPF
+    /// names each window class HwndWrapper[app;thread;id] with an id that is new each run, so
+    /// the id is cut off and two failures read alike.</summary>
+    internal static string StableClassName(string name)
+    {
+        int last = name.LastIndexOf(';');
+        return name.StartsWith("HwndWrapper[", StringComparison.Ordinal) && last >= 0
+            ? string.Concat(name.AsSpan(0, last + 1), "]")
+            : name;
+    }
 
     /// <summary>Puts the pointer at <paramref name="place"/> and lets it rest there.</summary>
     private static void RestThePointerAt(Point place)
