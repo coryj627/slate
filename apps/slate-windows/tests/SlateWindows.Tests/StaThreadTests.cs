@@ -2018,15 +2018,22 @@ public sealed class StaThreadTests : IDisposable
     /// held 300 ms (an FLS callback the system runs as the thread exits:
     /// kernel32!Sleep). A managed Join then answers at once, with the windows
     /// still alive; the runner must wait for the OS exit before it frees the
-    /// thread's classes, and then leave none.</summary>
+    /// thread's classes, and then leave none. The body leaves a window shown,
+    /// so the end-of-thread step (#2141) leaves the thread as it is: a step
+    /// that shut the dispatcher down would take its windows down before the
+    /// OS exit, and the race would not be set. The fact also reads that the
+    /// OS thread had exited by the time the runner returned.</summary>
     [Fact]
     public void AJoinThatBeginsAfterTheThreadDiedStillWaitsForItsWindowsToGo()
     {
         Thread? fact = null;
         OsThreadExit? observed = null;
         bool osExitedBeforeTheJoin = true;
+        bool osExitedBeforeTheReturn = false;
         string? name = null;
         int registered = 0;
+        Dispatcher? dispatcher = null;
+        Window? shown = null;
         StaThread.AfterStartForTests = () =>
         {
             Assert.True(
@@ -2040,12 +2047,15 @@ public sealed class StaThreadTests : IDisposable
             {
                 name = Thread.CurrentThread.Name;
                 Volatile.Write(ref observed, OsThreadExit.OfCurrentThread());
-                _ = Dispatcher.CurrentDispatcher;
-                _ = new Border { Visibility = Visibility.Collapsed };
+                dispatcher = Dispatcher.CurrentDispatcher;
+                shown = new Window { Width = 200, Height = 100, ShowActivated = false, Title = "#1310 shown at its thread's end" };
+                shown.Show();
+                PumpedDispatcher.Drain();
                 registered = WindowClasses.RegisteredFor(name!).Count;
                 HoldTheOsExit(TimeSpan.FromMilliseconds(300));
                 Volatile.Write(ref fact, Thread.CurrentThread);
             });
+            osExitedBeforeTheReturn = Volatile.Read(ref observed)!.WaitOne(0);
         }
         finally
         {
@@ -2054,9 +2064,12 @@ public sealed class StaThreadTests : IDisposable
         }
 
         Assert.NotNull(name);
-        Assert.True(registered >= 2, $"premise: the fact's thread registered {registered} WPF classes, expected a dispatcher's and a visual's");
+        Assert.True(registered >= 2, $"premise: the fact's thread registered {registered} WPF classes, expected a dispatcher's and a window's");
+        Assert.False(dispatcher!.HasShutdownStarted, "premise: the runner shut the thread's dispatcher down, so its windows went before its OS exit");
         Assert.False(osExitedBeforeTheJoin, "premise: the OS thread had already exited when the runner joined, so the race was not set up");
+        Assert.True(osExitedBeforeTheReturn, "the runner returned before the fact's OS thread had exited");
         Assert.Empty(WindowClasses.RegisteredFor(name));
+        GC.KeepAlive(shown);
     }
 
     private static readonly Lazy<uint> HoldExitSlot = new(() =>
