@@ -45,8 +45,10 @@ namespace SlateWindows.Tests;
 /// builds it there; the thread is MTA, so its dispatcher hosts no window
 /// and costs one class — about a hundred per full run, against the
 /// thousands the STA facts leaked — and the thread is the runner's to end.
-/// Nor are the dispatchers of <see cref="StaThread"/>'s threads, abandoned
-/// by design: the runner frees their classes (which the class witness
+/// Nor are the dispatchers of <see cref="StaThread"/>'s threads: the runner
+/// shuts down the dispatcher of a thread that shows no window at its end
+/// (#2141), leaves running one that still shows a window or whose body
+/// passed its bound, and frees the classes of each (which the class witness
 /// still checks), and every fact that runs beside one of its threads that
 /// never unwound fails (<see cref="StaThread.Wedged"/>).
 /// </para>
@@ -151,9 +153,10 @@ internal sealed class LeakedDispatcherGuardAttribute : Xunit.v3.BeforeAfterTestA
         threadName?.StartsWith(".NET ", StringComparison.Ordinal) == true;
 
     /// <summary>Whether the guard does not judge a dispatcher on a thread of
-    /// this name: the runtime's workers, and <see cref="StaThread"/>'s own
-    /// (abandoned by design — the runner frees their classes, which the
-    /// class witness still checks).</summary>
+    /// this name: the runtime's workers, and <see cref="StaThread"/>'s own.
+    /// The runner shuts down the dispatcher of a thread that shows no window
+    /// at its end (#2141), leaves the others running, and frees the classes
+    /// of each, which the class witness still checks.</summary>
     internal static bool ExemptDispatcher(string? threadName) =>
         RuntimeWorker(threadName)
         || threadName?.StartsWith(StaThread.ThreadNamePrefix, StringComparison.Ordinal) == true;
