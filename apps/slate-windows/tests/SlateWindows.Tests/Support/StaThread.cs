@@ -56,7 +56,9 @@ namespace SlateWindows.Tests;
 /// A thread that shows no window at its end has its hidden windows
 /// closed, is pumped until no window it loaded is still loaded, and has
 /// its dispatcher shut down (#2141, <see cref="LetClosedWindowsGo"/>): no
-/// shown window goes down with it, so no foreground moves. Left running,
+/// shown <see cref="Window"/> goes down with it, so no foreground moves.
+/// A thread whose remaining work shows a window as the step drains it is
+/// left as today too. Left running,
 /// its dispatcher, its closed windows and all they reach stayed alive for
 /// the rest of the process: WPF's weak-event managers on two static
 /// events hold each thread's dispatcher, the dispatcher's unrun queue
@@ -239,7 +241,8 @@ internal static class StaThread
     /// <summary>#1855: runs WPF's own teardown of text services and the render
     /// context for the calling thread, and only that. WPF runs it from a
     /// dispatcher shutdown, which a thread left running never has: one that
-    /// still shows a window, or whose body passed its bound (the remarks
+    /// still shows a window, whose body passed its bound, or whose body ended
+    /// with less than <see cref="StepFloor"/> of its bound left (the remarks
     /// above say why). Without it a strong handle from the text-services
     /// hook, COM references from native text services and WPF's static list
     /// of render contexts each keep the thread's resources for the rest of
@@ -370,6 +373,13 @@ internal static class StaThread
 
     private static bool s_recording;
 
+    /// <summary>#2141: true on the caller's thread while
+    /// <see cref="RecordTheWindowsThreadsLoad"/> runs its registration through
+    /// <see cref="Run{T}"/>, so that run neither registers again nor runs
+    /// <see cref="BeforeBodyForTests"/>.</summary>
+    [ThreadStatic]
+    private static bool t_registering;
+
     /// <summary>Every <see cref="Window"/> the calling thread loaded, as
     /// weak references: what <see cref="LetClosedWindowsUnload"/> waits on.</summary>
     [ThreadStatic]
@@ -382,20 +392,40 @@ internal static class StaThread
 
     /// <summary>#2141: registers, once for the process, the class handlers
     /// that record each window a thread loads and wake a pump in progress
-    /// when one unloads. WPF raises <c>Loaded</c> only into a tree with an
-    /// instance <c>Loaded</c> or <c>Unloaded</c> handler, a style or a
-    /// template; a window shown with none is not recorded, and the step's
-    /// first drain is its only pump.</summary>
+    /// when one unloads. WPF raises <c>Loaded</c> only into a tree in which
+    /// an element has a <c>Loaded</c> or <c>Unloaded</c> handler of its own,
+    /// or one its style or its template sets; a window shown with none is
+    /// not recorded, and the step's first drain is its only pump. The
+    /// registration runs WPF's static initializers, which gave the calling
+    /// thread a dispatcher, so the first body of a test host that never
+    /// touched WPF ended with one. It therefore runs once, before the first
+    /// fact's thread starts, as a body of this runner on a thread of its own:
+    /// the step shuts that thread's dispatcher down and the runner frees its
+    /// window classes, as for any fact's thread (<c>StaThreadCensus</c>: every
+    /// STA thread goes through this runner). <see cref="BeforeBodyForTests"/>
+    /// does not run for it.</summary>
     private static void RecordTheWindowsThreadsLoad()
     {
         lock (s_recordingGate)
         {
-            if (s_recording)
+            if (s_recording || t_registering)
             {
                 return;
             }
-            EventManager.RegisterClassHandler(typeof(Window), FrameworkElement.LoadedEvent, new RoutedEventHandler(OnWindowLoaded), handledEventsToo: true);
-            EventManager.RegisterClassHandler(typeof(Window), FrameworkElement.UnloadedEvent, new RoutedEventHandler(OnWindowUnloaded), handledEventsToo: true);
+            t_registering = true;
+            try
+            {
+                _ = Run(() =>
+                {
+                    EventManager.RegisterClassHandler(typeof(Window), FrameworkElement.LoadedEvent, new RoutedEventHandler(OnWindowLoaded), handledEventsToo: true);
+                    EventManager.RegisterClassHandler(typeof(Window), FrameworkElement.UnloadedEvent, new RoutedEventHandler(OnWindowUnloaded), handledEventsToo: true);
+                    return true;
+                });
+            }
+            finally
+            {
+                t_registering = false;
+            }
             s_recording = true;
         }
     }
@@ -443,8 +473,10 @@ internal static class StaThread
 
     /// <summary>A window of the calling thread that is still shown, if one
     /// is. A popup's or a bare <see cref="System.Windows.Interop.HwndSource"/>'s
-    /// root is not a <see cref="Window"/> and does not count: neither takes
-    /// the foreground with it.</summary>
+    /// root is not a <see cref="Window"/> and does not count. A shutdown
+    /// takes an open popup, or a visible bare source, down with it; neither
+    /// holds the foreground in this suite (a popup is not activated, and the
+    /// suite's bare sources are made invisible), so none moves.</summary>
     internal static Window? ShownWindowOfThisThread() => WindowRootsOfThisThread().FirstOrDefault(window => window.IsVisible);
 
     /// <summary>Test seam: the calling thread's text-store list, as WPF's
@@ -455,16 +487,17 @@ internal static class StaThread
             ? HookTextStores?.GetValue(hook) as System.Collections.ICollection
             : null;
 
-    /// <summary>#2141, the end of a fact's thread that returned in time: when
-    /// no window of the thread is still shown, closes its hidden windows,
-    /// pumps until no window it loaded is still loaded
-    /// (<see cref="LetClosedWindowsUnload"/>), and shuts its dispatcher down.
-    /// A thread with no dispatcher, a body that passed its bound
-    /// (<paramref name="timedOut"/>), a dispatcher whose shutdown has started,
-    /// a window still shown, or less than <see cref="StepFloor"/> of the bound
-    /// left: the thread is left as today. A pump that reaches its bound, or a
-    /// shutdown that throws, fails the fact, and a failure of the body
-    /// wins.</summary>
+    /// <summary>#2141, the end of a fact's thread whose body ended inside its
+    /// bound, by returning or by throwing: when no window of the thread is
+    /// still shown, closes its hidden windows, pumps until no window it
+    /// loaded is still loaded (<see cref="LetClosedWindowsUnload"/>), and
+    /// shuts its dispatcher down. A thread with no dispatcher, a body that
+    /// passed its bound (<paramref name="timedOut"/>), a dispatcher whose
+    /// shutdown has started, a window still shown, before the pump or once
+    /// its first drain has run, or less than <see cref="StepFloor"/> of the
+    /// bound left: the thread is left as today. A pump that reaches its
+    /// bound, an operation it runs that throws, or a shutdown that throws
+    /// fails the fact, and a failure of the body wins.</summary>
     private static void LetClosedWindowsGo(string thread, string fact, bool timedOut)
     {
         if (Dispatcher.FromThread(Thread.CurrentThread) is not { } dispatcher
@@ -477,12 +510,21 @@ internal static class StaThread
         }
         try
         {
-            LetClosedWindowsUnload(bound);
+            if (!LetClosedWindowsUnload(bound))
+            {
+                return;
+            }
+        }
+        catch (TimeoutException exception)
+        {
+            throw new Xunit.Sdk.XunitException(
+                $"StaThread's end-of-thread step (#2141) did not let the closed windows of {fact} go on thread {thread}: {exception.Message} Its dispatcher was left running.",
+                exception);
         }
         catch (Exception exception)
         {
             throw new Xunit.Sdk.XunitException(
-                $"StaThread's end-of-thread step (#2141) did not let the closed windows of {fact} go on thread {thread}: {exception.Message} Its dispatcher was left running.",
+                $"StaThread's end-of-thread step (#2141) ran the work still queued on thread {thread} of {fact}, and a queued operation threw {exception.GetType().FullName} during the step's drain (or a hidden window's close did). A thread left running never runs that work; this one's dispatcher was left running. The exception's message: {exception.Message}",
                 exception);
         }
         try
@@ -497,37 +539,71 @@ internal static class StaThread
         }
     }
 
+    /// <summary>#2141: writes the step's failure to the fact's output when the
+    /// body's own failure stands, so the step's is not lost. Once the fact
+    /// has ended its output takes nothing more, and nothing is
+    /// written.</summary>
+    private static void WriteDroppedFailure(ITestOutputHelper? output, Exception exception)
+    {
+        try
+        {
+            output?.WriteLine($"StaThread's end-of-thread step (#2141) failed after the body had failed, so the body's failure stands: {exception}");
+        }
+        catch (InvalidOperationException)
+        {
+            // The fact has ended: its output takes nothing more.
+        }
+    }
+
     /// <summary>#2141, the pump the step and <c>TextScaleTests.OnOwnThread</c>
-    /// share: closes each window of the calling thread that is not shown,
-    /// runs one drain (<see cref="PumpedDispatcher.Drain(TimeSpan)"/>, which
-    /// runs every <c>Unloaded</c> already queued, that of a window the class
-    /// handler never recorded included), then, while a window the thread
-    /// loaded is still loaded, pushes one frame that ends when none is. The
-    /// frame reads that again on each window's <c>Unloaded</c> and each time
-    /// the dispatcher goes idle, because a window's <c>IsLoaded</c> can turn
-    /// false with no <c>Unloaded</c> raised; one operation at
-    /// <see cref="DispatcherPriority.Background"/> makes it read once even
-    /// when nothing else is queued. A watchdog ends the frame at
-    /// <paramref name="bound"/>, as the drain's does, and the pump then
+    /// share: closes each window of the calling thread that is not shown
+    /// (skipping one an earlier close already took down, as an owner's close
+    /// does the windows it owns), runs one drain
+    /// (<see cref="PumpedDispatcher.Drain(TimeSpan)"/>, which runs every
+    /// <c>Unloaded</c> already queued, that of a window the class handler
+    /// never recorded included, and the rest of the work queued on the
+    /// thread at <see cref="DispatcherPriority.Background"/> or above). If
+    /// that work showed a window of the thread that was not shown when the
+    /// pump began, it answers false and pumps no further: the caller leaves
+    /// the thread as today. Both callers begin with no window shown; a fact
+    /// of this pump may begin with one whose close it has queued. Otherwise,
+    /// while a window the thread loaded is still loaded, it pushes one frame
+    /// that ends when none is, and answers true. The frame reads that again
+    /// on each window's <c>Unloaded</c> and each time the dispatcher goes
+    /// idle, because a window's <c>IsLoaded</c> can turn false with no
+    /// <c>Unloaded</c> raised; it does not read the shown windows again, so
+    /// work queued below <see cref="DispatcherPriority.Background"/> that
+    /// shows a window while the frame runs is not seen. A watchdog ends the
+    /// frame at <paramref name="bound"/>, as the drain's does, and the pump then
     /// throws a <see cref="TimeoutException"/> naming the windows still
     /// loaded, or, if none is, saying that nothing woke the frame to read
     /// that.</summary>
-    internal static void LetClosedWindowsUnload(TimeSpan bound)
+    internal static bool LetClosedWindowsUnload(TimeSpan bound)
     {
         var clock = System.Diagnostics.Stopwatch.StartNew();
-        foreach (Window hidden in WindowRootsOfThisThread().Where(window => !window.IsVisible))
+        List<Window> roots = WindowRootsOfThisThread();
+        HashSet<Window> shownBefore = [.. roots.Where(window => window.IsVisible)];
+        foreach (Window hidden in roots.Where(window => !window.IsVisible))
         {
+            if (PresentationSource.FromVisual(hidden) is not { IsDisposed: false })
+            {
+                continue;
+            }
             hidden.Close();
         }
         PumpedDispatcher.Drain(bound);
+        if (WindowRootsOfThisThread().Any(window => window.IsVisible && !shownBefore.Contains(window)))
+        {
+            return false;
+        }
         if (StillLoadedWindows().Count == 0)
         {
-            return;
+            return true;
         }
         TimeSpan left = bound - clock.Elapsed;
         if (left > TimeSpan.Zero && PumpUntilNoneLoaded(left))
         {
-            return;
+            return true;
         }
         List<Window> still = StillLoadedWindows();
         throw new TimeoutException(still.Count == 0
@@ -560,7 +636,6 @@ internal static class StaThread
         uint threadId = PumpedDispatcher.GetCurrentThreadId();
         try
         {
-            _ = dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(Check));
             using (new Timer(
                 _ =>
                 {
@@ -606,6 +681,10 @@ internal static class StaThread
     internal static T Run<T>(
         Func<T> body, TimeSpan? timeout = null, string? timeoutMessage = null, TimeSpan? unwindGrace = null)
     {
+        // #2141: first, before this run's thread exists: the registration is a
+        // run of its own on a thread of its own, so this run's thread is given
+        // nothing by it.
+        RecordTheWindowsThreadsLoad();
         T result = default!;
         ExceptionDispatchInfo? failure = null;
         Thread? owner = null;
@@ -620,8 +699,11 @@ internal static class StaThread
         // first runs after a wedged run has disposed the source would throw
         // reading the source's token, outside the body, and end the process.
         CancellationToken token = cancellation.Token;
-        Action? beforeBody = BeforeBodyForTests;
+        Action? beforeBody = t_registering ? null : BeforeBodyForTests;
         TimeSpan limit = timeout ?? DefaultTimeout;
+        // Read here too: the step's failure is written there when the body's
+        // own failure stands.
+        ITestOutputHelper? output = TestContext.Current.TestOutputHelper;
         // #2141: set once the runner's Join has passed the bound, before
         // anything else on the timeout path, so the step leaves the thread of
         // a body that passed its bound as today.
@@ -637,7 +719,6 @@ internal static class StaThread
             try
             {
                 Volatile.Write(ref exit, OsThreadExit.OfCurrentThread());
-                RecordTheWindowsThreadsLoad();
                 result = body();
             }
             catch (Exception exception)
@@ -652,6 +733,10 @@ internal static class StaThread
                 }
                 catch (Exception exception)
                 {
+                    if (failure is not null)
+                    {
+                        WriteDroppedFailure(output, exception);
+                    }
                     failure ??= ExceptionDispatchInfo.Capture(exception);
                 }
                 try

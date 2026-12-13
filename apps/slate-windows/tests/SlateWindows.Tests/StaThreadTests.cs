@@ -12,10 +12,14 @@ using System.Windows.Threading;
 namespace SlateWindows.Tests;
 
 /// <summary>
-/// <see cref="StaThread"/>'s timeout path: a body that outlives its bound
-/// still leaves no window class behind when it unwinds within the grace,
-/// and one that never unwinds fails every fact that runs beside it until it
-/// ends — then its classes are freed.
+/// <see cref="StaThread"/>'s two ends of a fact's thread. On the timeout
+/// path, a body that outlives its bound still leaves no window class behind
+/// when it unwinds within the grace, and one that never unwinds fails every
+/// fact that runs beside it until it ends; then its classes are freed. At
+/// the end of a body inside its bound (#2141), a thread that shows no
+/// window has its closed windows unloaded and its dispatcher shut down,
+/// and one that still shows a window, or whose body passed its bound, is
+/// left running.
 /// </summary>
 public sealed class StaThreadTests : IDisposable
 {
@@ -356,6 +360,37 @@ public sealed class StaThreadTests : IDisposable
     private static string ListeningEvents() =>
         string.Join("+", Enum.GetValues<System.Windows.Automation.Peers.AutomationEvents>().Where(System.Windows.Automation.Peers.AutomationPeer.ListenerExists));
 
+    /// <summary>What <see cref="AThreadThatShowsNoWindowAtItsEndHasItsDispatcherShutDownAndNoStaticEventHoldsIt"/>
+    /// reads of its thread once the thread has ended: counts, flags and the
+    /// event map's listeners, and a weak reference to the window, so nothing
+    /// the fact holds keeps the dispatcher while it reads the
+    /// collection.</summary>
+    private sealed record EndedRead(int ThemeBefore, int SystemBefore, int Asked, string Listening, bool ShutDown, int Theme, int System, WeakReference Window);
+
+    /// <summary>Runs <see cref="ShowAndClose"/> on a fact's thread and reads
+    /// what it left. Out of line, so no frame of the caller keeps the
+    /// dispatcher.</summary>
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static EndedRead ShowCloseAndRead()
+    {
+        string listening = string.Empty;
+        Ended ended = StaThread.Run(() =>
+        {
+            listening = ListeningEvents();
+            using var requests = new AccessibilityNotificationDispatcherTests.RootRequests();
+            return ShowAndClose(requests: requests);
+        });
+        return new EndedRead(
+            ended.ThemeBefore,
+            ended.SystemBefore,
+            ended.Asked,
+            listening,
+            ended.Dispatcher.HasShutdownFinished,
+            ThemeHandlersOf(ended.Dispatcher),
+            SystemParametersHandlersOf(ended.Dispatcher),
+            ended.Window);
+    }
+
     /// <summary>#2141: a fact's thread that shows no window at its end has its
     /// dispatcher shut down, so neither static event WPF and the app keep
     /// holds a handler of its thread, and its closed window goes to the
@@ -364,30 +399,28 @@ public sealed class StaThreadTests : IDisposable
     /// that forces full collections walked all of it. The same tree is built
     /// once on a throwaway thread first, so a one-off static takes that
     /// thread. A UI Automation client's proxies can hold the window, so the
-    /// collection is read only where no client reached it by either route
-    /// <c>LayoutItemsControlTests</c> reads.</summary>
+    /// collection is read only where no client reached it by any route
+    /// <c>LayoutItemsControlTests</c> reads: a listener before the window
+    /// showed, one gained while it showed, or a request for its root.</summary>
     [Fact]
     public void AThreadThatShowsNoWindowAtItsEndHasItsDispatcherShutDownAndNoStaticEventHoldsIt()
     {
         _ = StaThread.Run(() => ShowAndClose());
-        string listening = string.Empty;
-        Ended ended = StaThread.Run(() =>
-        {
-            listening = ListeningEvents();
-            using var requests = new AccessibilityNotificationDispatcherTests.RootRequests();
-            return ShowAndClose(requests: requests);
-        });
-        int theme = ThemeHandlersOf(ended.Dispatcher);
-        int system = SystemParametersHandlersOf(ended.Dispatcher);
-        _output.WriteLine($"before the close: theme handlers {ended.ThemeBefore}, SystemParameters handlers {ended.SystemBefore}; after the run: shut down {ended.Dispatcher.HasShutdownFinished}, theme handlers {theme}, SystemParameters handlers {system}; listening '{listening}', WM_GETOBJECT to the window {ended.Asked}");
+        EndedRead ended = ShowCloseAndRead();
+        string listeningAfter = ListeningEvents();
+        _output.WriteLine($"before the close: theme handlers {ended.ThemeBefore}, SystemParameters handlers {ended.SystemBefore}; after the run: shut down {ended.ShutDown}, theme handlers {ended.Theme}, SystemParameters handlers {ended.System}; listening before '{ended.Listening}', after '{listeningAfter}', WM_GETOBJECT to the window {ended.Asked}");
         Assert.True(ended.ThemeBefore > 0, "premise: the box never subscribed to the theme manager, so the read after the run proves nothing");
         Assert.True(ended.SystemBefore > 0, "premise: the binding never subscribed to SystemParameters, so the read after the run proves nothing");
-        Assert.True(ended.Dispatcher.HasShutdownFinished, "the dispatcher of a thread that shows no window at its end was not shut down");
-        Assert.Equal(0, theme);
-        Assert.Equal(0, system);
-        if (listening.Length > 0)
+        Assert.True(ended.ShutDown, "the dispatcher of a thread that shows no window at its end was not shut down");
+        Assert.Equal(0, ended.Theme);
+        Assert.Equal(0, ended.System);
+        if (ended.Listening.Length > 0)
         {
-            Assert.Skip($"a UI Automation client listens in this process ({listening}), and its proxies can hold the window, so its collection is not read here");
+            Assert.Skip($"a UI Automation client listens in this process ({ended.Listening}), and its proxies can hold the window, so its collection is not read here");
+        }
+        if (listeningAfter.Length > 0)
+        {
+            Assert.Skip($"WPF's event map in this process gained a listener ({listeningAfter}) while the window showed, left by a UI Automation client whose proxies can hold the window, so its collection is not read here");
         }
         if (ended.Asked > 0)
         {
@@ -399,13 +432,16 @@ public sealed class StaThreadTests : IDisposable
     /// <summary>#2141: a thread whose focused box registered a text store
     /// ends with no failure and its dispatcher shut down. WPF's shutdown
     /// detaches the stores itself; one taken off the hook first fails the
-    /// shutdown with a NullReferenceException. The window takes keyboard
-    /// focus, so where the foreground is refused the premise fails.</summary>
+    /// shutdown with a NullReferenceException. The box registers a store
+    /// only where it takes keyboard focus and the session loads text
+    /// services for it, so where either is missing the fact skips, saying
+    /// which.</summary>
     [Fact]
     public void AThreadWhoseFocusedTextBoxIsClosedEndsWithoutAFailure()
     {
         System.Collections.ICollection? stores = null;
         int before = 0;
+        bool focused = false;
         Dispatcher dispatcher = StaThread.Run(() =>
         {
             var box = new TextBox { Width = 120 };
@@ -414,14 +450,22 @@ public sealed class StaThreadTests : IDisposable
             _ = window.Activate();
             _ = box.Focus();
             PumpedDispatcher.Drain();
+            focused = box.IsKeyboardFocused;
             stores = StaThread.TextStoresOfThisThread();
             before = stores?.Count ?? 0;
             window.Close();
             return Dispatcher.CurrentDispatcher;
         });
-        _output.WriteLine($"text stores before the close {before}, after the run {stores?.Count}; shut down {dispatcher.HasShutdownFinished}");
-        Assert.True(before > 0, "premise: no text store was registered, because the window did not take keyboard focus");
+        _output.WriteLine($"text stores before the close {before}, after the run {stores?.Count}; keyboard focus {focused}; shut down {dispatcher.HasShutdownFinished}");
         Assert.True(dispatcher.HasShutdownFinished, "the dispatcher of a thread that shows no window at its end was not shut down");
+        if (!focused)
+        {
+            Assert.Skip("the box did not take keyboard focus (this session refused the window the foreground), so it registered no text store and the shutdown had none to detach");
+        }
+        if (before == 0)
+        {
+            Assert.Skip("the focused box registered no text store: this session loads no text services for it, so the shutdown had none to detach");
+        }
     }
 
     /// <summary>#2141: a thread that still shows a window at its end keeps its
@@ -569,7 +613,7 @@ public sealed class StaThreadTests : IDisposable
             int recorded = StaThread.WindowsThisThreadLoaded();
             int themeBefore = ThemeHandlersOf(Dispatcher.CurrentDispatcher);
             _ = Dispatcher.CurrentDispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(window.Close));
-            StaThread.LetClosedWindowsUnload(PumpedDispatcher.DrainBound);
+            _ = StaThread.LetClosedWindowsUnload(PumpedDispatcher.DrainBound);
             var after = new IdleClose(recorded, themeBefore, closed, window.IsLoaded, ThemeHandlersOf(Dispatcher.CurrentDispatcher));
             if (!closed)
             {
@@ -597,6 +641,94 @@ public sealed class StaThreadTests : IDisposable
         Dispatcher left = StaThread.Run(() => Dispatcher.CurrentDispatcher, StaThread.StepFloor - TimeSpan.FromSeconds(0.5));
         Assert.True(shut.HasShutdownFinished, "premise: a thread with a dispatcher and no window was not shut down with the default bound");
         Assert.False(left.HasShutdownStarted, "the step shut down a thread whose body ended with less than its floor left");
+    }
+
+    /// <summary>#2141: a body that fails keeps its own failure when the step
+    /// fails too. The body leaves an operation queued that throws when the
+    /// step's drain runs it, and then throws itself: the fact's exception is
+    /// the body's, and the step's is written to the fact's output.</summary>
+    [Fact]
+    public void ABodyThatFailsKeepsItsOwnFailureWhenTheStepsDrainThrows()
+    {
+        bool ran = false;
+        InvalidOperationException thrown = Assert.Throws<InvalidOperationException>(() => StaThread.Run(() =>
+        {
+            _ = Dispatcher.CurrentDispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
+            {
+                ran = true;
+                throw new FormatException("#2141: queued work that throws when the step's drain runs it");
+            }));
+            throw new InvalidOperationException("the body's own failure");
+        }));
+        Assert.True(ran, "premise: the step's drain never ran the queued operation, so there was no failure of the step to drop");
+        Assert.Equal("the body's own failure", thrown.Message);
+    }
+
+    /// <summary>#2141: the shared pump also ends when a window raises no
+    /// <c>Unloaded</c> as it closes, on the read it makes each time the
+    /// dispatcher goes idle. The window is recorded while a <c>Loaded</c>
+    /// handler of its own makes WPF raise <c>Loaded</c> into it. With that
+    /// handler removed its tree has none (the premise, read from WPF's own
+    /// flag), so the <c>Close</c> posted at
+    /// <see cref="DispatcherPriority.ApplicationIdle"/> unloads it with no
+    /// <c>Unloaded</c> raised: its <c>IsLoaded</c> turns false only because
+    /// its presentation source goes. Taking a box with a handler out of a
+    /// window does not do it: WPF leaves its flag set on the box's former
+    /// ancestors, and the window's close still raises
+    /// <c>Unloaded</c>.</summary>
+    [Fact]
+    public void TheSharedPumpEndsWhenAWindowClosedAtIdleRaisesNoUnloaded()
+    {
+        PropertyInfo subtree = typeof(FrameworkElement).GetProperty("SubtreeHasLoadedChangeHandler", BindingFlags.Instance | BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException("FrameworkElement.SubtreeHasLoadedChangeHandler is not where the fact reads it");
+        (int recorded, bool handlerLeft, bool closed, bool loadedAfter) = StaThread.Run(() =>
+        {
+            var window = new Window { Width = 240, Height = 120, ShowActivated = false, Title = "#2141 idle close, no Unloaded" };
+            RoutedEventHandler loaded = (_, _) => { };
+            window.Loaded += loaded;
+            window.Show();
+            PumpedDispatcher.Drain();
+            window.Loaded -= loaded;
+            bool handlerLeft = (bool)subtree.GetValue(window)!;
+            bool closed = false;
+            window.Closed += (_, _) => closed = true;
+            int recorded = StaThread.WindowsThisThreadLoaded();
+            _ = Dispatcher.CurrentDispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(window.Close));
+            _ = StaThread.LetClosedWindowsUnload(PumpedDispatcher.DrainBound);
+            var after = (recorded, handlerLeft, closed, window.IsLoaded);
+            if (!closed)
+            {
+                window.Close();
+            }
+            return after;
+        });
+        _output.WriteLine($"windows recorded {recorded}; a Loaded or Unloaded handler left in the window's tree once its own was removed: {handlerLeft}; after the pump: closed {closed}, loaded {loadedAfter}");
+        Assert.Equal(1, recorded);
+        Assert.False(handlerLeft, "premise: the window's tree still has a Loaded or Unloaded handler, so its close raises Unloaded and the fact does not read the idle wake");
+        Assert.True(closed, "the Close posted at ApplicationIdle did not run inside the pump");
+        Assert.False(loadedAfter, "the window was still loaded after the pump");
+    }
+
+    /// <summary>#2141: a thread whose remaining work shows a window as the
+    /// step drains it is left as today, like one that shows a window at its
+    /// end: the step reads the shown windows again after its first drain,
+    /// so it never shuts down a thread that shows one then. The body posts
+    /// the window's <c>Show</c> at <see cref="DispatcherPriority.Background"/>
+    /// and returns.</summary>
+    [Fact]
+    public void AThreadWhoseQueuedWorkShowsAWindowIsLeftAsToday()
+    {
+        bool shown = false;
+        (Dispatcher dispatcher, Window window) = StaThread.Run(() =>
+        {
+            var late = new Window { Width = 200, Height = 100, ShowActivated = false, Title = "#2141 shown by queued work" };
+            late.IsVisibleChanged += (_, change) => shown |= (bool)change.NewValue;
+            _ = Dispatcher.CurrentDispatcher.BeginInvoke(DispatcherPriority.Background, new Action(late.Show));
+            return (Dispatcher.CurrentDispatcher, late);
+        });
+        Assert.True(shown, "premise: the step's drain never ran the queued Show");
+        Assert.False(dispatcher.HasShutdownStarted, "the step shut down a thread whose queued work showed a window as it drained");
+        GC.KeepAlive(window);
     }
 
     /// <summary>#1603: a body that does not pump gives no stack, so with a

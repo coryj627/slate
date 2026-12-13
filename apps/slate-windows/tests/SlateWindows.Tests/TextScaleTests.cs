@@ -1647,7 +1647,8 @@ public sealed partial class TextScaleTests
     /// (<see cref="StaThread.LetClosedWindowsUnload"/>). A shutdown with a closed window's
     /// <c>Unloaded</c> still queued left its controls on <c>ThemeManager.ResourcesChanged</c>,
     /// and the window with them, for the rest of the process. The pump is skipped while a
-    /// window of the thread is still shown, which never unloads, and with less than
+    /// window of the thread is still shown, which never unloads, stops where its first drain
+    /// shows one, and is skipped with less than
     /// <see cref="StaThread.StepFloor"/> of the fact's bound left. The shutdown runs
     /// whatever the pump does, and a pump that fails never replaces the body's failure: it
     /// is written to the fact's output instead.</remarks>
@@ -1686,7 +1687,9 @@ public sealed partial class TextScaleTests
         }
         try
         {
-            StaThread.LetClosedWindowsUnload(bound);
+            // False when the drain showed a window: the pump stops there, and
+            // the shutdown runs as it always does.
+            _ = StaThread.LetClosedWindowsUnload(bound);
         }
         catch (Exception exception) when (bodyFailed)
         {
@@ -1730,14 +1733,17 @@ public sealed partial class TextScaleTests
     {
         System.Windows.Threading.Dispatcher? dispatcher = null;
         int before = -1;
+        bool closed = false;
         OnOwnThread(() =>
         {
             Window window = StaThreadTests.ShownWithAPromptedBox("#2141 own thread hidden");
+            window.Closed += (_, _) => closed = true;
             dispatcher = System.Windows.Threading.Dispatcher.CurrentDispatcher;
             before = StaThreadTests.ThemeHandlersOf(dispatcher);
             window.Hide();
         });
         Assert.True(before > 0, "premise: the box never subscribed to the theme manager, so the read after the run proves nothing");
+        Assert.True(closed, "the window the body hid was not closed");
         Assert.True(dispatcher!.HasShutdownFinished);
         Assert.Equal(0, StaThreadTests.ThemeHandlersOf(dispatcher));
     }
@@ -1773,6 +1779,52 @@ public sealed partial class TextScaleTests
         Assert.Equal("the body's own failure", thrown.Message);
         Assert.True(dispatcher!.HasShutdownFinished);
     }
+
+    /// <summary>#2141: when <see cref="OnOwnThread"/>'s pump fails, the shutdown still
+    /// runs, in a <c>finally</c> of its own, and a body's own failure still stands, with
+    /// the pump's written to the fact's output. No window is shown, so the pump runs. The
+    /// body leaves an operation queued that throws each time it runs and queues itself
+    /// again, so a dispatcher <see cref="OnOwnThread"/> left running would fail the
+    /// runner's step as well, and stay running.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void OnOwnThreadShutsDownAndKeepsTheBodysFailureWhenItsPumpFails(bool bodyFails)
+    {
+        System.Windows.Threading.Dispatcher? dispatcher = null;
+        int ran = 0;
+        Exception thrown = Assert.ThrowsAny<Exception>(() => OnOwnThread(() =>
+        {
+            dispatcher = System.Windows.Threading.Dispatcher.CurrentDispatcher;
+            QueueAnOperationThatThrows(dispatcher, () => ran++);
+            if (bodyFails)
+            {
+                throw new InvalidOperationException("the body's own failure");
+            }
+        }));
+        Assert.True(ran > 0, "premise: the pump's drain never ran the queued operation, so the pump never failed");
+        if (bodyFails)
+        {
+            _ = Assert.IsType<InvalidOperationException>(thrown);
+            Assert.Equal("the body's own failure", thrown.Message);
+        }
+        else
+        {
+            _ = Assert.IsType<Xunit.Sdk.XunitException>(thrown);
+            Assert.Contains("OnOwnThread's pump before its shutdown", thrown.Message, StringComparison.Ordinal);
+        }
+        Assert.True(dispatcher!.HasShutdownFinished, "OnOwnThread left its dispatcher running after its pump failed");
+    }
+
+    /// <summary>Queues, at <see cref="System.Windows.Threading.DispatcherPriority.Background"/>,
+    /// an operation that notes its run, queues itself again and throws.</summary>
+    private static void QueueAnOperationThatThrows(System.Windows.Threading.Dispatcher dispatcher, Action ran) =>
+        _ = dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, new Action(() =>
+        {
+            ran();
+            QueueAnOperationThatThrows(dispatcher, ran);
+            throw new FormatException("#2141: queued work that throws each time it runs");
+        }));
 
     private sealed class Box
     {
