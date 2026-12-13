@@ -23,6 +23,12 @@ public sealed partial class ShellAccessibilityTests
     [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "WindowFromPoint")]
     private static extern IntPtr NoteHeaderWindowFromPoint(Point point);
 
+    // FlaUI's Mouse.Position ignores GetCursorPos's answer, which is false off the input
+    // desktop (a locked or switched desktop), so the diagnosis reads it itself.
+    [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "GetCursorPos")]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool NoteHeaderGetCursorPos(out Point point);
+
     /// <summary>How long each read of <see cref="RestingPointerDiagnosis"/> may take.</summary>
     private static readonly TimeSpan RestingPointerDiagnosisRead = TimeSpan.FromSeconds(2);
 
@@ -360,13 +366,13 @@ public sealed partial class ShellAccessibilityTests
     }
 
     /// <summary>What a click with the pointer resting left behind when it worked nothing
-    /// (#2096): whether the menu row <paramref name="rowId"/> is still open and where, which
-    /// element has the keys, where the pointer is, and the window under it and the foreground
-    /// window by class, rectangle and process. It records no window title, no element name and
-    /// no exception message, since any of them can carry a user's content: a read that throws
-    /// is told by its exception's type and HResult. Each read is bounded, and a read that
-    /// doesn't answer in time is told as such, so this never throws and the journey's own
-    /// failure stands.</summary>
+    /// (#2096), read one after another and told in that order: where the pointer is and the
+    /// window under it, the foreground window, both by class, rectangle and process, whether
+    /// the menu row <paramref name="rowId"/> is still open and where, and which element has the
+    /// keys. It records no window title, no element name and no exception message, since any
+    /// of them can carry a user's content: a read that throws is told by its exception's type
+    /// and HResult. Each read is bounded, and a read that doesn't answer in time is told as
+    /// such, so this never throws and the journey's own failure stands.</summary>
     private static string RestingPointerDiagnosis(Process process, Window window, UIA3Automation automation, string rowId)
     {
         try
@@ -384,8 +390,10 @@ public sealed partial class ShellAccessibilityTests
                 mainRead = mainFailure.Length == 0 ? "no handle" : mainFailure;
             }
 
-            Point? pointer = TryBoundedDiagnosisRead(() => Mouse.Position, out Point now, out string pointerFailure) ? now : null;
-            string at = pointer?.ToString() ?? pointerFailure;
+            bool pointerAnswered = TryBoundedDiagnosisRead<Point?>(
+                () => NoteHeaderGetCursorPos(out Point found) ? found : null, out Point? now, out string pointerFailure);
+            Point? pointer = pointerAnswered ? now : null;
+            string at = pointer?.ToString() ?? (pointerAnswered ? "(unreadable: GetCursorPos answered false)" : pointerFailure);
             string under = pointer is { } place
                 ? BoundedDiagnosisRead(() =>
                 {
@@ -420,7 +428,8 @@ public sealed partial class ShellAccessibilityTests
                         + $"class '{focused.Properties.ClassName.ValueOrDefault}' of {ProcessNamed(focused.Properties.ProcessId.ValueOrDefault, process)}";
             });
             string unnamed = mainRead.Length == 0 ? string.Empty : $" The main window's handle was unread ({mainRead}), so no window above is named as it.";
-            return $" When it failed: {menu}; the keys were on {keys}; the pointer was at {at}, over {under}; the foreground window was {foreground}.{unnamed}";
+            return $" When it failed, read one after another in this order: the pointer was at {at}, over {under}; the foreground window was {foreground}; "
+                + $"{menu}; the keys were on {keys}.{unnamed}";
         }
         catch (Exception exception)
         {
