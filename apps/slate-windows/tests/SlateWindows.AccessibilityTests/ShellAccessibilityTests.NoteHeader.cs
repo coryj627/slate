@@ -20,6 +20,12 @@ public sealed partial class ShellAccessibilityTests
     [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "GetDpiForWindow")]
     private static extern uint NoteHeaderDpiForWindow(IntPtr window);
 
+    [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "WindowFromPoint")]
+    private static extern IntPtr NoteHeaderWindowFromPoint(Point point);
+
+    /// <summary>How long each read of <see cref="RestingPointerDiagnosis"/> may take.</summary>
+    private static readonly TimeSpan RestingPointerDiagnosisRead = TimeSpan.FromSeconds(2);
+
     /// <summary>Every stop in the bar has a name that isn't a glyph; Tab meets each folder,
     /// the switch's checked option once, and ⋯, in that order; an arrow moves the choice and
     /// keeps the keys on the switch; Ctrl+Shift+E still lands in the note.</summary>
@@ -246,9 +252,14 @@ public sealed partial class ShellAccessibilityTests
             more.Patterns.Invoke.Pattern.Invoke();
             AssertRestingOn(window, automation, "NoteHeaderBulkRename", resting, $"⋯ opened by its Invoke pattern for the still click. {said}");
             Mouse.Click();
-            Assert.True(
-                TryWaitForElement(window, "BulkRenameSheet", TimeSpan.FromSeconds(10)) is not null,
-                $"A click on Bulk Rename Properties… with the pointer resting didn't open its sheet. {said}");
+            if (TryWaitForElement(window, "BulkRenameSheet", TimeSpan.FromSeconds(10)) is null)
+            {
+                // #2096: the hosted gate has met this miss and nothing in it said why, so the
+                // failure reads what the click left behind.
+                string found = RestingPointerDiagnosis(process, automation, "NoteHeaderBulkRename");
+                Assert.Fail($"A click on Bulk Rename Properties… with the pointer resting didn't open its sheet. {said}{found}");
+            }
+
             PressKey(VirtualKeyShort.ESCAPE);
             AssertElementDisappears(window, automation, "BulkRenameSheet");
         });
@@ -346,6 +357,124 @@ public sealed partial class ShellAccessibilityTests
             settled.Contains(resting),
             $"{rowId} settled at {settled} in this open, not under the pointer resting at {resting}: {context}");
         Assert.Equal(resting, Mouse.Position);
+    }
+
+    /// <summary>What a click with the pointer resting left behind when it worked nothing
+    /// (#2096): whether the menu row <paramref name="rowId"/> is still open and where, which
+    /// element has the keys, where the pointer is, and the window under it and the foreground
+    /// window by class, rectangle and process. It records no window title and no element name,
+    /// since a title can carry a user's content. Each read is bounded, and a read that throws or
+    /// doesn't answer in time is told as text, so this never throws and the journey's own
+    /// failure stands.</summary>
+    private static string RestingPointerDiagnosis(Process process, UIA3Automation automation, string rowId)
+    {
+        try
+        {
+            Point? pointer = null;
+            string at = BoundedDiagnosisRead(() =>
+            {
+                Point now = Mouse.Position;
+                pointer = now;
+                return now.ToString();
+            });
+            string under = pointer is { } place
+                ? BoundedDiagnosisRead(() =>
+                {
+                    IntPtr hit = NoteHeaderWindowFromPoint(place);
+                    return hit == IntPtr.Zero
+                        ? "no window"
+                        : $"a window of class '{WindowClassOf(hit)}' in {TopLevelOf(NativeWindowFacts.GetAncestor(hit, 2), process)}";
+                })
+                : "unread, since the pointer's place is unknown";
+            string foreground = BoundedDiagnosisRead(() =>
+            {
+                IntPtr front = NativeWindowFacts.GetForegroundWindow();
+                return front == IntPtr.Zero ? "no window" : TopLevelOf(front, process);
+            });
+            string menu = BoundedDiagnosisRead(() =>
+            {
+                AutomationElement? row = automation.GetDesktop()
+                    .FindAllChildren(automation.ConditionFactory.ByProcessId(process.Id))
+                    .Select(top => top.FindFirstDescendant(
+                        automation.ConditionFactory.ByControlType(ControlType.MenuItem).And(automation.ConditionFactory.ByAutomationId(rowId))))
+                    .FirstOrDefault(found => found is not null);
+                return row is null
+                    ? $"no open menu has the row {rowId}"
+                    : $"the row {rowId} is still open at {row.BoundingRectangle} (enabled {row.IsEnabled}, offscreen {row.IsOffscreen})";
+            });
+            string keys = BoundedDiagnosisRead(() =>
+            {
+                AutomationElement? focused = automation.FocusedElement();
+                return focused is null
+                    ? "nothing"
+                    : $"{focused.Properties.ControlType.ValueOrDefault} id '{focused.Properties.AutomationId.ValueOrDefault}' "
+                        + $"class '{focused.Properties.ClassName.ValueOrDefault}' of {ProcessNamed(focused.Properties.ProcessId.ValueOrDefault, process)}";
+            });
+            return $" When it failed: {menu}; the keys were on {keys}; the pointer was at {at}, over {under}; the foreground window was {foreground}.";
+        }
+        catch (Exception exception)
+        {
+            return $" The failure's own diagnosis broke: {exception.GetType().Name}: {exception.Message}";
+        }
+
+        static string WindowClassOf(IntPtr window)
+        {
+            var name = new System.Text.StringBuilder(256);
+            return NativeWindowFacts.GetClassName(window, name, name.Capacity) > 0 ? name.ToString() : "(none)";
+        }
+
+        // A top-level window by its class, its rectangle and its process, and whether it is the
+        // app's main window: every WPF window's class is an HwndWrapper, so the class alone
+        // doesn't tell the main window from an open menu's or a tooltip's popup.
+        static string TopLevelOf(IntPtr top, Process app)
+        {
+            _ = NativeWindowFacts.GetWindowThreadProcessId(top, out uint owner);
+            string place = NativePrint.GetWindowRect(top, out NativePrint.Rect frame)
+                ? $"{{X={frame.Left},Y={frame.Top},Width={frame.Right - frame.Left},Height={frame.Bottom - frame.Top}}}"
+                : "(no rectangle)";
+            return (int)owner == app.Id && top == app.MainWindowHandle
+                ? $"the app's main window (class '{WindowClassOf(top)}') at {place}"
+                : $"a top-level window of class '{WindowClassOf(top)}' at {place} of {ProcessNamed((int)owner, app)}";
+        }
+
+        static string ProcessNamed(int id, Process app)
+        {
+            if (id == app.Id)
+            {
+                return "the app's process";
+            }
+
+            try
+            {
+                using var found = Process.GetProcessById(id);
+                return $"the process {found.ProcessName}";
+            }
+            catch (Exception exception) when (exception is ArgumentException or InvalidOperationException)
+            {
+                return $"process {id}, which has gone";
+            }
+        }
+    }
+
+    /// <summary>One read of <see cref="RestingPointerDiagnosis"/>: its answer, or what kept it
+    /// from answering within <see cref="RestingPointerDiagnosisRead"/>, as text.</summary>
+    private static string BoundedDiagnosisRead(Func<string> read)
+    {
+        try
+        {
+            Task<string> answer = Task.Run(read);
+            return answer.Wait(RestingPointerDiagnosisRead)
+                ? answer.Result
+                : $"(no answer within {RestingPointerDiagnosisRead.TotalSeconds:F0} s)";
+        }
+        catch (AggregateException exception) when (exception.InnerException is { } inner)
+        {
+            return $"(unreadable: {inner.GetType().Name}: {inner.Message})";
+        }
+        catch (Exception exception)
+        {
+            return $"(unreadable: {exception.GetType().Name}: {exception.Message})";
+        }
     }
 
     /// <summary>Puts the pointer at <paramref name="place"/> and lets it rest there.</summary>
