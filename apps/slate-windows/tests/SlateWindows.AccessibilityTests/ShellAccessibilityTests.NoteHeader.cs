@@ -372,20 +372,20 @@ public sealed partial class ShellAccessibilityTests
         try
         {
             // The main window by the journey's own window's handle: Process.MainWindowHandle
-            // takes the first visible window without an owner, which can be a popup.
-            IntPtr main = IntPtr.Zero;
-            string mainRead = BoundedDiagnosisRead(() =>
+            // takes the first visible window without an owner, which can be a popup. A value
+            // is taken only from a read that answered in time, so a read abandoned at its
+            // bound changes nothing the later reads use.
+            string mainRead = string.Empty;
+            IntPtr main = TryBoundedDiagnosisRead(() => window.Properties.NativeWindowHandle.ValueOrDefault, out IntPtr handle, out string mainFailure)
+                ? handle
+                : IntPtr.Zero;
+            if (main == IntPtr.Zero)
             {
-                main = window.Properties.NativeWindowHandle.ValueOrDefault;
-                return main == IntPtr.Zero ? "no handle" : string.Empty;
-            });
-            Point? pointer = null;
-            string at = BoundedDiagnosisRead(() =>
-            {
-                Point now = Mouse.Position;
-                pointer = now;
-                return now.ToString();
-            });
+                mainRead = mainFailure.Length == 0 ? "no handle" : mainFailure;
+            }
+
+            Point? pointer = TryBoundedDiagnosisRead(() => Mouse.Position, out Point now, out string pointerFailure) ? now : null;
+            string at = pointer?.ToString() ?? pointerFailure;
             string under = pointer is { } place
                 ? BoundedDiagnosisRead(() =>
                 {
@@ -438,7 +438,13 @@ public sealed partial class ShellAccessibilityTests
         // doesn't tell the main window from an open menu's or a tooltip's popup.
         static string TopLevelOf(IntPtr top, Process app, IntPtr main)
         {
-            _ = NativeWindowFacts.GetWindowThreadProcessId(top, out uint owner);
+            // A window destroyed since its handle was read has no thread, and its owner
+            // would read as process 0.
+            if (top == IntPtr.Zero || NativeWindowFacts.GetWindowThreadProcessId(top, out uint owner) == 0)
+            {
+                return "a top-level window that has gone";
+            }
+
             string place = NativePrint.GetWindowRect(top, out NativePrint.Rect frame)
                 ? $"{{X={frame.Left},Y={frame.Top},Width={frame.Right - frame.Left},Height={frame.Bottom - frame.Top}}}"
                 : "(no rectangle)";
@@ -452,6 +458,12 @@ public sealed partial class ShellAccessibilityTests
             if (id == app.Id)
             {
                 return "the app's process";
+            }
+
+            // An unread process id is 0, which would name the Idle process.
+            if (id <= 0)
+            {
+                return "a process it couldn't read";
             }
 
             try
@@ -468,30 +480,47 @@ public sealed partial class ShellAccessibilityTests
 
     /// <summary>One read of <see cref="RestingPointerDiagnosis"/>: its answer, or what kept it
     /// from answering within <see cref="RestingPointerDiagnosisRead"/>, as text.</summary>
-    private static string BoundedDiagnosisRead(Func<string> read)
+    private static string BoundedDiagnosisRead(Func<string> read) =>
+        TryBoundedDiagnosisRead(read, out string answer, out string failure) ? answer : failure;
+
+    /// <summary>One read of <see cref="RestingPointerDiagnosis"/>, true with its
+    /// <paramref name="value"/> when it answered within <see cref="RestingPointerDiagnosisRead"/>,
+    /// and false with what kept it from answering, as text, when it didn't. The value comes
+    /// only from the task's own result, so a read abandoned at its bound changes nothing.</summary>
+    private static bool TryBoundedDiagnosisRead<T>(Func<T> read, out T value, out string failure)
     {
+        value = default!;
+        failure = string.Empty;
         try
         {
             // The read answers its own failure, so a read that outlives its bound and fails
             // later leaves no faulted task behind.
-            Task<string> answer = Task.Run(() =>
+            Task<(bool Read, T Value, string Failure)> answer = Task.Run(() =>
             {
                 try
                 {
-                    return read();
+                    return (true, read(), string.Empty);
                 }
                 catch (Exception exception)
                 {
-                    return $"(unreadable: {DiagnosisFailureOf(exception)})";
+                    return (false, default(T)!, $"(unreadable: {DiagnosisFailureOf(exception)})");
                 }
             });
-            return answer.Wait(RestingPointerDiagnosisRead)
-                ? answer.Result
-                : $"(no answer within {RestingPointerDiagnosisRead.TotalSeconds:F0} s)";
+            if (!answer.Wait(RestingPointerDiagnosisRead))
+            {
+                failure = $"(no answer within {RestingPointerDiagnosisRead.TotalSeconds:F0} s)";
+                return false;
+            }
+
+            (bool answered, T found, string failed) = answer.Result;
+            value = found;
+            failure = failed;
+            return answered;
         }
         catch (Exception exception)
         {
-            return $"(unreadable: {DiagnosisFailureOf(exception)})";
+            failure = $"(unreadable: {DiagnosisFailureOf(exception)})";
+            return false;
         }
     }
 
