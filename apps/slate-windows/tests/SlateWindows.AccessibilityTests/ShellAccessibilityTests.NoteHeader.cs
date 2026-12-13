@@ -29,9 +29,15 @@ public sealed partial class ShellAccessibilityTests
     [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
     private static extern bool NoteHeaderGetCursorPos(out Point point);
 
-    /// <summary>How long each read of <see cref="RestingPointerDiagnosis"/> may take. It makes
-    /// six reads, so a failing run gains at most about 12 s; a passing run makes none.</summary>
+    /// <summary>How long each read of <see cref="RestingPointerDiagnosis"/> but the menu read
+    /// may take. It makes five such reads and the menu read, so a failing run gains at most
+    /// about 15 s (five reads at 2 s and the menu read at <see cref="RestingPointerMenuRead"/>);
+    /// a passing run makes none.</summary>
     internal static readonly TimeSpan RestingPointerDiagnosisRead = TimeSpan.FromSeconds(2);
+
+    /// <summary>How long the menu read of <see cref="RestingPointerDiagnosis"/> may take. It
+    /// walks every window of the app, the main window's whole tree included.</summary>
+    internal static readonly TimeSpan RestingPointerMenuRead = TimeSpan.FromSeconds(5);
 
     /// <summary>Every stop in the bar has a name that isn't a glyph; Tab meets each folder,
     /// the switch's checked option once, and ⋯, in that order; an arrow moves the choice and
@@ -382,7 +388,8 @@ public sealed partial class ShellAccessibilityTests
             // takes the first visible window without an owner, which can be a popup. A value
             // is taken only from a read that answered in time, so a read abandoned at its
             // bound changes nothing the later reads use.
-            bool mainAnswered = TryBoundedDiagnosisRead(() => window.Properties.NativeWindowHandle.ValueOrDefault, out IntPtr handle, out string mainFailure);
+            bool mainAnswered = TryBoundedDiagnosisRead(
+                () => window.Properties.NativeWindowHandle.ValueOrDefault, RestingPointerDiagnosisRead, out IntPtr handle, out string mainFailure);
             IntPtr main = mainAnswered ? handle : IntPtr.Zero;
             string unnamed = main != IntPtr.Zero
                 ? string.Empty
@@ -391,7 +398,7 @@ public sealed partial class ShellAccessibilityTests
                     : $" The main window's handle, read first, was not read ({mainFailure.Trim('(', ')')}), so no window above is named as the main window.";
 
             bool pointerAnswered = TryBoundedDiagnosisRead<Point?>(
-                () => NoteHeaderGetCursorPos(out Point found) ? found : null, out Point? now, out string pointerFailure);
+                () => NoteHeaderGetCursorPos(out Point found) ? found : null, RestingPointerDiagnosisRead, out Point? now, out string pointerFailure);
             Point? pointer = pointerAnswered ? now : null;
             string at = pointer?.ToString() ?? (pointerAnswered ? "(unreadable: GetCursorPos answered false)" : pointerFailure);
             string under = pointer is { } place
@@ -401,28 +408,29 @@ public sealed partial class ShellAccessibilityTests
                     return hit == IntPtr.Zero
                         ? "no window"
                         : $"a window of class '{WindowClassOf(hit)}' in {TopLevelOf(NativeWindowFacts.GetAncestor(hit, 2), process, main)}";
-                })
+                }, RestingPointerDiagnosisRead)
                 : "a window it didn't read, since the pointer's place is unknown";
             string foreground = BoundedDiagnosisRead(() =>
             {
                 IntPtr front = NativeWindowFacts.GetForegroundWindow();
                 return front == IntPtr.Zero ? "no window" : TopLevelOf(front, process, main);
-            });
+            }, RestingPointerDiagnosisRead);
             string menu = BoundedDiagnosisRead(() =>
             {
-                // A context menu is its own window, so the search leaves the main window's
-                // whole tree out, which could take the read's whole bound. With the main
-                // window unknown, it searches every window of the app.
+                // Every window of the app is searched, the main window's whole tree included.
+                // Win32 makes WPF's context menu popup a top-level window, but UI Automation
+                // puts it under its owner, the main window: on #2096, a search that left the
+                // main window out missed a row that was still open. The walk can be long, so
+                // this read alone has RestingPointerMenuRead.
                 AutomationElement? row = automation.GetDesktop()
                     .FindAllChildren(automation.ConditionFactory.ByProcessId(process.Id))
-                    .Where(top => main == IntPtr.Zero || top.Properties.NativeWindowHandle.ValueOrDefault != main)
                     .Select(top => top.FindFirstDescendant(
                         automation.ConditionFactory.ByControlType(ControlType.MenuItem).And(automation.ConditionFactory.ByAutomationId(rowId))))
                     .FirstOrDefault(found => found is not null);
                 return row is null
                     ? $"no open menu has the row {rowId}"
                     : $"the row {rowId} is still open at {row.BoundingRectangle} (enabled {row.IsEnabled}, offscreen {row.IsOffscreen})";
-            });
+            }, RestingPointerMenuRead);
             string keys = BoundedDiagnosisRead(() =>
             {
                 AutomationElement? focused = automation.FocusedElement();
@@ -441,7 +449,7 @@ public sealed partial class ShellAccessibilityTests
                     own ? focused.Properties.AutomationId.ValueOrDefault : null,
                     own ? focused.Properties.ClassName.ValueOrDefault : null,
                     ProcessNamed(owner, process));
-            });
+            }, RestingPointerDiagnosisRead);
             return $" When it failed, read one after another in this order: the pointer was at {at}, over {under}; the foreground window was {foreground}; "
                 + $"{menu}; the keys were on {keys}.{unnamed}";
         }
@@ -502,15 +510,15 @@ public sealed partial class ShellAccessibilityTests
     }
 
     /// <summary>One read of <see cref="RestingPointerDiagnosis"/>: its answer, or what kept it
-    /// from answering within <see cref="RestingPointerDiagnosisRead"/>, as text.</summary>
-    private static string BoundedDiagnosisRead(Func<string> read) =>
-        TryBoundedDiagnosisRead(read, out string answer, out string failure) ? answer : failure;
+    /// from answering within <paramref name="bound"/>, as text.</summary>
+    private static string BoundedDiagnosisRead(Func<string> read, TimeSpan bound) =>
+        TryBoundedDiagnosisRead(read, bound, out string answer, out string failure) ? answer : failure;
 
     /// <summary>One read of <see cref="RestingPointerDiagnosis"/>, true with its
-    /// <paramref name="value"/> when it answered within <see cref="RestingPointerDiagnosisRead"/>,
-    /// and false with what kept it from answering, as text, when it didn't. The value comes
-    /// only from the task's own result, so a read abandoned at its bound changes nothing.</summary>
-    internal static bool TryBoundedDiagnosisRead<T>(Func<T> read, out T value, out string failure)
+    /// <paramref name="value"/> when it answered within <paramref name="bound"/>, and false
+    /// with what kept it from answering, as text, when it didn't. The value comes only from
+    /// the task's own result, so a read abandoned at its bound changes nothing.</summary>
+    internal static bool TryBoundedDiagnosisRead<T>(Func<T> read, TimeSpan bound, out T value, out string failure)
     {
         value = default!;
         failure = string.Empty;
@@ -529,9 +537,9 @@ public sealed partial class ShellAccessibilityTests
                     return (false, default(T)!, $"(unreadable: {DiagnosisFailureOf(exception)})");
                 }
             });
-            if (!answer.Wait(RestingPointerDiagnosisRead))
+            if (!answer.Wait(bound))
             {
-                failure = $"(no answer within {RestingPointerDiagnosisRead.TotalSeconds:F0} s)";
+                failure = $"(no answer within {bound.TotalSeconds:F0} s)";
                 return false;
             }
 

@@ -15,19 +15,27 @@ public sealed class RestingPointerDiagnosisTests
     [Fact]
     public void ABoundedReadThatAnswersGivesItsValue()
     {
-        bool answered = ShellAccessibilityTests.TryBoundedDiagnosisRead(() => 42, out int value, out string failure);
+        bool answered = ShellAccessibilityTests.TryBoundedDiagnosisRead(
+            () => 42, ShellAccessibilityTests.RestingPointerDiagnosisRead, out int value, out string failure);
 
         Assert.True(answered);
         Assert.Equal(42, value);
         Assert.Equal(string.Empty, failure);
     }
 
-    /// <summary>The read is held until the fact lets it go, so a bounded read that answers
-    /// while the read is still held has not waited for it: no clock ceiling is needed.</summary>
-    [Fact]
-    public void ABoundedReadPastItsBoundAnswersNoAnswerAndLeavesTheReadBehind()
+    /// <summary>The menu read walks every window of the app, the main window's whole tree
+    /// included, so it alone has 5 s; every other read has 2 s. The read is held until the
+    /// fact lets it go, so a bounded read that answers while the read is still held has not
+    /// waited for it: no clock ceiling is needed.</summary>
+    [Theory]
+    [InlineData("the menu read", 5)]
+    [InlineData("every other read", 2)]
+    public void ABoundedReadPastItsBoundAnswersNoAnswerAndLeavesTheReadBehind(string which, int seconds)
     {
-        TimeSpan bound = ShellAccessibilityTests.RestingPointerDiagnosisRead;
+        TimeSpan bound = which == "the menu read"
+            ? ShellAccessibilityTests.RestingPointerMenuRead
+            : ShellAccessibilityTests.RestingPointerDiagnosisRead;
+        Assert.Equal(TimeSpan.FromSeconds(seconds), bound);
         var release = new TaskCompletionSource();
         bool finished = false;
         try
@@ -40,6 +48,7 @@ public sealed class RestingPointerDiagnosisTests
                     Volatile.Write(ref finished, true);
                     return 42;
                 },
+                bound,
                 out int value,
                 out string failure);
             TimeSpan took = watch.Elapsed;
@@ -63,6 +72,7 @@ public sealed class RestingPointerDiagnosisTests
 
         bool answered = ShellAccessibilityTests.TryBoundedDiagnosisRead<int>(
             () => throw new COMException(Marker, unchecked((int)0x80040201)),
+            ShellAccessibilityTests.RestingPointerDiagnosisRead,
             out int value,
             out string failure);
 
