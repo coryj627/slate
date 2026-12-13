@@ -737,4 +737,25 @@ public sealed partial class ShellAccessibilityTests
     [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "SystemParametersInfoW")]
     [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
     private static extern bool NoteHeaderSystemParameters(uint action, uint parameter, out int value, uint update);
+
+    /// <summary>PROBE for #2096, never to be merged: the moved-pointer journey thirty more
+    /// times on the hosted gate, so a still click that opens no sheet says what it met.</summary>
+    [Theory]
+    [MemberData(nameof(Probe2096Repeats))]
+    public void Probe2096_TheMovedPointerJourneyAgain(int repeat)
+    {
+        TestContext.Current.TestOutputHelper?.WriteLine($"probe 2096: repeat {repeat} of 30");
+        NoteHeader_AMovedPointerHoversAndAStillClickWorksTheRow();
+    }
+
+    public static TheoryData<int> Probe2096Repeats()
+    {
+        var repeats = new TheoryData<int>();
+        foreach (int repeat in Enumerable.Range(1, 30))
+        {
+            repeats.Add(repeat);
+        }
+
+        return repeats;
+    }
 }
