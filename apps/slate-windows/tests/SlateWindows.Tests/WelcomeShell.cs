@@ -325,11 +325,14 @@ internal sealed class WelcomeShell : IDisposable
         // and WPF keeps an ended thread's dispatcher through a static event
         // of its own, so the timer's handler keeps the window too. The
         // shutdown empties the list. StaThread leaves a fact's dispatcher
-        // running on purpose (its remarks): a shutdown disposes the thread's
-        // windows, taking a shown window down hands the foreground to
-        // another process, and the next fact's Window.Activate is refused.
-        // Here the window is closed already, so no shown window is left for
-        // the shutdown to take down.
+        // running only while the thread still shows a window (its remarks):
+        // a shutdown disposes the thread's windows, taking a shown window
+        // down hands the foreground to another process, and the next fact's
+        // Window.Activate is refused. A thread that shows none has its
+        // dispatcher shut down at its end (#2141). Here the window is closed
+        // already, so no shown window is left for the shutdown to take down,
+        // and this shutdown comes first: the runner's step then finds it
+        // started and leaves the thread alone.
         Shell.Dispatcher.InvokeShutdown();
     }
 }
