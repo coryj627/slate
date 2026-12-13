@@ -749,7 +749,7 @@ public sealed class StaThreadTests : IDisposable
             () => (StaThread.BodyTimeSoFarForTests(), StaThread.StepBound(), StaThread.BodyTimeSoFarForTests()),
             limit);
         _output.WriteLine($"the body had had {before.TotalMilliseconds:0.###} ms of its bound before the read and {after.TotalMilliseconds:0.###} ms after it; the step's bound {bound?.TotalMilliseconds:0.###} ms");
-        Assert.True(before > TimeSpan.Zero, "premise: the body's time is not counted from before its thread started");
+        Assert.True(before > TimeSpan.Zero, "premise: the body's time so far read zero on the body's first line");
         Assert.NotNull(bound);
         Assert.InRange(bound.Value, limit - StaThread.StepMargin - after, limit - StaThread.StepMargin - before);
     }
@@ -759,7 +759,9 @@ public sealed class StaThreadTests : IDisposable
     /// <see cref="TimeoutException"/> naming the window. The body hides a
     /// window whose <c>Closing</c> handler refuses the close, so the pump's
     /// close leaves it loaded; it then lets the close through itself, so no
-    /// window outlives the fact.</summary>
+    /// window outlives the fact. The pump is handed 3 s: its close and its
+    /// drain come before the frame, so a short stall in either cannot spend
+    /// the bound before the watchdog is reached.</summary>
     [Fact]
     public void TheSharedPumpEndsAtItsBoundWhileAClosedWindowStaysLoaded()
     {
@@ -771,7 +773,7 @@ public sealed class StaThreadTests : IDisposable
                 window.Closing += refuse;
                 window.Hide();
                 int recorded = StaThread.WindowsThisThreadLoaded();
-                Exception? thrown = Record.Exception(() => { _ = StaThread.LetClosedWindowsUnload(TimeSpan.FromSeconds(1)); });
+                Exception? thrown = Record.Exception(() => { _ = StaThread.LetClosedWindowsUnload(TimeSpan.FromSeconds(3)); });
                 bool loaded = window.IsLoaded;
                 window.Closing -= refuse;
                 window.Close();

@@ -425,7 +425,11 @@ internal static class StaThread
     /// window classes, as for any fact's thread (<c>StaThreadCensus</c>: every
     /// STA thread goes through this runner). Its thread is named
     /// <see cref="RegistrationThreadName"/>, and the runner's test seams do
-    /// not run for it.</summary>
+    /// not run for it. A registration run that fails after it has registered
+    /// the handlers fails the fact that started it and is not recorded, so
+    /// the next run registers them again. That is harmless:
+    /// <c>OnWindowLoaded</c> records a window only once, and a second wake of
+    /// a pump in progress only checks again.</summary>
     private static void RecordTheWindowsThreadsLoad()
     {
         lock (s_recordingGate)
@@ -520,7 +524,11 @@ internal static class StaThread
     /// its first drain has run, or less than <see cref="StepFloor"/> of the
     /// bound left: the thread is left as today. A pump that reaches its
     /// bound, an operation it runs that throws, or a shutdown that throws
-    /// fails the fact, and a failure of the body wins.</summary>
+    /// fails the fact, and a failure of the body wins. The pump's bound is
+    /// told from other failures by the exception's type, so a
+    /// <see cref="TimeoutException"/> that queued product work throws during
+    /// the step's drain is reported with the sentence for the pump's bound;
+    /// that exception's own message follows the sentence.</summary>
     private static void LetClosedWindowsGo(string thread, string fact, bool timedOut)
     {
         if (Dispatcher.FromThread(Thread.CurrentThread) is not { } dispatcher
@@ -743,7 +751,10 @@ internal static class StaThread
         ITestOutputHelper? output = TestContext.Current.TestOutputHelper;
         // #2141: set once the runner's Join has passed the bound, before
         // anything else on the timeout path, so the step leaves the thread of
-        // a body that passed its bound as today.
+        // a body that passed its bound as today. It is a second guard only:
+        // bodyStart is taken before the thread starts, so a body that passed
+        // its bound has less than StepFloor left, and StepBound already
+        // leaves its thread alone. No fact pins this flag.
         int timedOut = 0;
         long bodyStart = 0;
         var thread = new Thread(() =>
