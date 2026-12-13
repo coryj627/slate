@@ -402,7 +402,7 @@ public sealed partial class ShellAccessibilityTests
                         ? "no window"
                         : $"a window of class '{WindowClassOf(hit)}' in {TopLevelOf(NativeWindowFacts.GetAncestor(hit, 2), process, main)}";
                 })
-                : "unread, since the pointer's place is unknown";
+                : "a window it didn't read, since the pointer's place is unknown";
             string foreground = BoundedDiagnosisRead(() =>
             {
                 IntPtr front = NativeWindowFacts.GetForegroundWindow();
