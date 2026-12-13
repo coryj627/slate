@@ -662,6 +662,10 @@ public sealed class StaThreadTests : IDisposable
         }));
         Assert.True(ran, "premise: the step's drain never ran the queued operation, so there was no failure of the step to drop");
         Assert.Equal("the body's own failure", thrown.Message);
+        Assert.Contains(
+            "StaThread's end-of-thread step (#2141) failed after the body had failed, so the body's failure stands",
+            TestContext.Current.TestOutputHelper?.Output ?? string.Empty,
+            StringComparison.Ordinal);
     }
 
     /// <summary>#2141: the shared pump also ends when a window raises no
@@ -729,6 +733,96 @@ public sealed class StaThreadTests : IDisposable
         Assert.True(shown, "premise: the step's drain never ran the queued Show");
         Assert.False(dispatcher.HasShutdownStarted, "the step shut down a thread whose queued work showed a window as it drained");
         GC.KeepAlive(window);
+    }
+
+    /// <summary>#2141: the step's bound is what is left of the body's bound,
+    /// counted from the body's start, less <see cref="StaThread.StepMargin"/>,
+    /// so a step that runs to its bound still ends inside the runner's. The
+    /// body reads how much of its bound it has had on each side of its read
+    /// of the step's bound, so the bound lies between the two it
+    /// implies.</summary>
+    [Fact]
+    public void TheStepsBoundIsWhatIsLeftOfTheBodysBoundLessItsMargin()
+    {
+        TimeSpan limit = TimeSpan.FromSeconds(20);
+        (TimeSpan before, TimeSpan? bound, TimeSpan after) = StaThread.Run(
+            () => (StaThread.BodyTimeSoFarForTests(), StaThread.StepBound(), StaThread.BodyTimeSoFarForTests()),
+            limit);
+        _output.WriteLine($"the body had had {before.TotalMilliseconds:0.###} ms of its bound before the read and {after.TotalMilliseconds:0.###} ms after it; the step's bound {bound?.TotalMilliseconds:0.###} ms");
+        Assert.True(before > TimeSpan.Zero, "premise: the body's time is not counted from before its thread started");
+        Assert.NotNull(bound);
+        Assert.InRange(bound.Value, limit - StaThread.StepMargin - after, limit - StaThread.StepMargin - before);
+    }
+
+    /// <summary>#2141: the shared pump ends at its bound while a closed window
+    /// stays loaded: its watchdog ends the frame, and it throws a
+    /// <see cref="TimeoutException"/> naming the window. The body hides a
+    /// window whose <c>Closing</c> handler refuses the close, so the pump's
+    /// close leaves it loaded; it then lets the close through itself, so no
+    /// window outlives the fact.</summary>
+    [Fact]
+    public void TheSharedPumpEndsAtItsBoundWhileAClosedWindowStaysLoaded()
+    {
+        (int recorded, Exception? thrown, bool loadedAtTheBound) = StaThread.Run(
+            () =>
+            {
+                Window window = ShownWithAPromptedBox("#2141 refuses its close");
+                System.ComponentModel.CancelEventHandler refuse = (_, closing) => closing.Cancel = true;
+                window.Closing += refuse;
+                window.Hide();
+                int recorded = StaThread.WindowsThisThreadLoaded();
+                Exception? thrown = Record.Exception(() => { _ = StaThread.LetClosedWindowsUnload(TimeSpan.FromSeconds(1)); });
+                bool loaded = window.IsLoaded;
+                window.Closing -= refuse;
+                window.Close();
+                PumpedDispatcher.Drain();
+                return (recorded, thrown, loaded);
+            },
+            TimeSpan.FromSeconds(20));
+        Assert.Equal(1, recorded);
+        Assert.True(loadedAtTheBound, "premise: the window whose close was refused was no longer loaded at the pump's bound");
+        TimeoutException timeout = Assert.IsType<TimeoutException>(thrown);
+        Assert.Contains("1 window(s) this thread loaded were still loaded", timeout.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>#2141: the shared pump counts the closes of the hidden windows
+    /// against its bound: closes that take all of it end the pump with a
+    /// <see cref="TimeoutException"/>, and the drain is never handed a bound
+    /// of its own on top. The body hides a window whose close takes longer
+    /// than the bound it hands the pump.</summary>
+    [Fact]
+    public void TheSharedPumpCountsTheClosesOfItsHiddenWindowsAgainstItsBound()
+    {
+        (bool closed, Exception? thrown) = StaThread.Run(() =>
+        {
+            Window window = ShownWithAPromptedBox("#2141 slow close");
+            bool closed = false;
+            window.Closing += (_, _) => Thread.Sleep(1500);
+            window.Closed += (_, _) => closed = true;
+            window.Hide();
+            Exception? thrown = Record.Exception(() => { _ = StaThread.LetClosedWindowsUnload(TimeSpan.FromSeconds(1)); });
+            PumpedDispatcher.Drain();
+            return (closed, thrown);
+        });
+        Assert.True(closed, "premise: the pump did not close the hidden window");
+        TimeoutException timeout = Assert.IsType<TimeoutException>(thrown);
+        Assert.Contains("closing the thread's hidden windows took all of the pump's bound", timeout.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>#2141: the window class handlers are registered in a run of
+    /// their own, on a thread no fact's body runs on, and that run's
+    /// dispatcher is shut down by its end. Registered on a fact's thread, the
+    /// static initializers they run would give a body that never touches WPF
+    /// a dispatcher, when that body is the first of its test host. Which run
+    /// is first is not up to this fact, so it reads what the registration
+    /// left.</summary>
+    [Fact]
+    public void TheWindowClassHandlersAreRegisteredInARunOfTheirOwn()
+    {
+        _ = StaThread.Run(() => true);
+        (string? thread, bool shutDown) = StaThread.RegistrationForTests;
+        Assert.Equal(StaThread.RegistrationThreadName, thread);
+        Assert.True(shutDown, "the registration's run left its dispatcher running");
     }
 
     /// <summary>#1603: a body that does not pump gives no stack, so with a

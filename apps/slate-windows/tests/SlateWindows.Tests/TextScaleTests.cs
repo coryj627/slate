@@ -1646,7 +1646,9 @@ public sealed partial class TextScaleTests
     /// the body hid and runs until the closed ones have unloaded
     /// (<see cref="StaThread.LetClosedWindowsUnload"/>). A shutdown with a closed window's
     /// <c>Unloaded</c> still queued left its controls on <c>ThemeManager.ResourcesChanged</c>,
-    /// and the window with them, for the rest of the process. The pump is skipped while a
+    /// and the window with them, for the rest of the process. The pump is skipped on a
+    /// thread with no dispatcher, or one whose shutdown the body has started, which no
+    /// frame can be pushed on; it is skipped while a
     /// window of the thread is still shown, which never unloads, stops where its first drain
     /// shows one, and is skipped with less than
     /// <see cref="StaThread.StepFloor"/> of the fact's bound left. The shutdown runs
@@ -1681,7 +1683,9 @@ public sealed partial class TextScaleTests
     /// <summary><see cref="OnOwnThread"/>'s pump before its shutdown.</summary>
     private static void LetClosedWindowsUnload(bool bodyFailed, ITestOutputHelper? output)
     {
-        if (StaThread.ShownWindowOfThisThread() is not null || StaThread.StepBound() is not { } bound)
+        if (System.Windows.Threading.Dispatcher.FromThread(Thread.CurrentThread) is not { HasShutdownStarted: false }
+            || StaThread.ShownWindowOfThisThread() is not null
+            || StaThread.StepBound() is not { } bound)
         {
             return;
         }
@@ -1807,6 +1811,10 @@ public sealed partial class TextScaleTests
         {
             _ = Assert.IsType<InvalidOperationException>(thrown);
             Assert.Equal("the body's own failure", thrown.Message);
+            Assert.Contains(
+                "OnOwnThread's pump before its shutdown failed after the body had failed, so the body's failure stands",
+                TestContext.Current.TestOutputHelper?.Output ?? string.Empty,
+                StringComparison.Ordinal);
         }
         else
         {
@@ -1814,6 +1822,22 @@ public sealed partial class TextScaleTests
             Assert.Contains("OnOwnThread's pump before its shutdown", thrown.Message, StringComparison.Ordinal);
         }
         Assert.True(dispatcher!.HasShutdownFinished, "OnOwnThread left its dispatcher running after its pump failed");
+    }
+
+    /// <summary>#2141: a body run through <see cref="OnOwnThread"/> that shuts its own
+    /// dispatcher down ends with no failure. <see cref="OnOwnThread"/>'s pump is skipped for
+    /// a dispatcher whose shutdown has started: no frame can be pushed on it, and the pump
+    /// would fail a body that passed.</summary>
+    [Fact]
+    public void OnOwnThreadSkipsItsPumpForABodyThatShutItsDispatcherDown()
+    {
+        System.Windows.Threading.Dispatcher? dispatcher = null;
+        OnOwnThread(() =>
+        {
+            dispatcher = System.Windows.Threading.Dispatcher.CurrentDispatcher;
+            dispatcher.InvokeShutdown();
+        });
+        Assert.True(dispatcher!.HasShutdownFinished);
     }
 
     /// <summary>Queues, at <see cref="System.Windows.Threading.DispatcherPriority.Background"/>,

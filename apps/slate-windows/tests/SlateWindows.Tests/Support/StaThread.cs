@@ -376,9 +376,30 @@ internal static class StaThread
     /// <summary>#2141: true on the caller's thread while
     /// <see cref="RecordTheWindowsThreadsLoad"/> runs its registration through
     /// <see cref="Run{T}"/>, so that run neither registers again nor runs
-    /// <see cref="BeforeBodyForTests"/>.</summary>
+    /// <see cref="BeforeBodyForTests"/>, <see cref="AfterStartForTests"/> or
+    /// <see cref="AfterBoundForTests"/>: those belong to the fact whose run
+    /// started the registration.</summary>
     [ThreadStatic]
     private static bool t_registering;
+
+    /// <summary>The name the registration's run gives its thread.</summary>
+    internal const string RegistrationThreadName = ThreadNamePrefix + "window-load-record";
+
+    /// <summary>What the registration's run left: the name of the thread the
+    /// class handlers were registered on, and whether that thread's
+    /// dispatcher, if it had one, was shut down by the time the run
+    /// ended.</summary>
+    private static (string? Thread, bool DispatcherShutDown) s_registration;
+
+    /// <summary>Test seam (#2141): <see cref="s_registration"/>, once the
+    /// first run of the process has registered the class handlers.</summary>
+    internal static (string? Thread, bool DispatcherShutDown) RegistrationForTests => s_registration;
+
+    /// <summary>Test seam (#2141): how much of its bound the running body has
+    /// had, counted as <see cref="StepBound"/> counts it; zero outside a
+    /// body.</summary>
+    internal static TimeSpan BodyTimeSoFarForTests() =>
+        t_started == 0 ? TimeSpan.Zero : System.Diagnostics.Stopwatch.GetElapsedTime(t_started);
 
     /// <summary>Every <see cref="Window"/> the calling thread loaded, as
     /// weak references: what <see cref="LetClosedWindowsUnload"/> waits on.</summary>
@@ -402,8 +423,9 @@ internal static class StaThread
     /// fact's thread starts, as a body of this runner on a thread of its own:
     /// the step shuts that thread's dispatcher down and the runner frees its
     /// window classes, as for any fact's thread (<c>StaThreadCensus</c>: every
-    /// STA thread goes through this runner). <see cref="BeforeBodyForTests"/>
-    /// does not run for it.</summary>
+    /// STA thread goes through this runner). Its thread is named
+    /// <see cref="RegistrationThreadName"/>, and the runner's test seams do
+    /// not run for it.</summary>
     private static void RecordTheWindowsThreadsLoad()
     {
         lock (s_recordingGate)
@@ -415,12 +437,13 @@ internal static class StaThread
             t_registering = true;
             try
             {
-                _ = Run(() =>
+                (string? thread, Dispatcher? dispatcher) = Run(() =>
                 {
                     EventManager.RegisterClassHandler(typeof(Window), FrameworkElement.LoadedEvent, new RoutedEventHandler(OnWindowLoaded), handledEventsToo: true);
                     EventManager.RegisterClassHandler(typeof(Window), FrameworkElement.UnloadedEvent, new RoutedEventHandler(OnWindowUnloaded), handledEventsToo: true);
-                    return true;
+                    return (Thread.CurrentThread.Name, Dispatcher.FromThread(Thread.CurrentThread));
                 });
+                s_registration = (thread, dispatcher is null || dispatcher.HasShutdownFinished);
             }
             finally
             {
@@ -558,11 +581,13 @@ internal static class StaThread
     /// <summary>#2141, the pump the step and <c>TextScaleTests.OnOwnThread</c>
     /// share: closes each window of the calling thread that is not shown
     /// (skipping one an earlier close already took down, as an owner's close
-    /// does the windows it owns), runs one drain
-    /// (<see cref="PumpedDispatcher.Drain(TimeSpan)"/>, which runs every
+    /// does the windows it owns), and runs one drain with what is left of
+    /// <paramref name="bound"/>; closes that took all of it end the pump with
+    /// a <see cref="TimeoutException"/> before the drain. The drain
+    /// (<see cref="PumpedDispatcher.Drain(TimeSpan)"/>) runs every
     /// <c>Unloaded</c> already queued, that of a window the class handler
     /// never recorded included, and the rest of the work queued on the
-    /// thread at <see cref="DispatcherPriority.Background"/> or above). If
+    /// thread at <see cref="DispatcherPriority.Background"/> or above. If
     /// that work showed a window of the thread that was not shown when the
     /// pump began, it answers false and pumps no further: the caller leaves
     /// the thread as today. Both callers begin with no window shown; a fact
@@ -574,7 +599,7 @@ internal static class StaThread
     /// <c>Unloaded</c> raised; it does not read the shown windows again, so
     /// work queued below <see cref="DispatcherPriority.Background"/> that
     /// shows a window while the frame runs is not seen. A watchdog ends the
-    /// frame at <paramref name="bound"/>, as the drain's does, and the pump then
+    /// frame at what is left of <paramref name="bound"/>, as the drain's does, and the pump then
     /// throws a <see cref="TimeoutException"/> naming the windows still
     /// loaded, or, if none is, saying that nothing woke the frame to read
     /// that.</summary>
@@ -591,7 +616,14 @@ internal static class StaThread
             }
             hidden.Close();
         }
-        PumpedDispatcher.Drain(bound);
+        TimeSpan drainBound = bound - clock.Elapsed;
+        if (drainBound <= TimeSpan.Zero)
+        {
+            throw new TimeoutException(string.Create(
+                CultureInfo.InvariantCulture,
+                $"closing the thread's hidden windows took all of the pump's bound of {bound.TotalSeconds:0.#} s, so it drained nothing."));
+        }
+        PumpedDispatcher.Drain(drainBound);
         if (WindowRootsOfThisThread().Any(window => window.IsVisible && !shownBefore.Contains(window)))
         {
             return false;
@@ -685,11 +717,16 @@ internal static class StaThread
         // run of its own on a thread of its own, so this run's thread is given
         // nothing by it.
         RecordTheWindowsThreadsLoad();
+        // True only for the registration's own run: the test seams below
+        // belong to the fact whose run started it.
+        bool registering = t_registering;
         T result = default!;
         ExceptionDispatchInfo? failure = null;
         Thread? owner = null;
         OsThreadExit? exit = null;
-        string name = ThreadNamePrefix + Interlocked.Increment(ref s_sequence).ToString(CultureInfo.InvariantCulture);
+        string name = registering
+            ? RegistrationThreadName
+            : ThreadNamePrefix + Interlocked.Increment(ref s_sequence).ToString(CultureInfo.InvariantCulture);
         // Read here, on the caller's thread, where xUnit keeps the running
         // test: the helpers that forward to this runner would all be named
         // by a caller-member name.
@@ -699,7 +736,7 @@ internal static class StaThread
         // first runs after a wedged run has disposed the source would throw
         // reading the source's token, outside the body, and end the process.
         CancellationToken token = cancellation.Token;
-        Action? beforeBody = t_registering ? null : BeforeBodyForTests;
+        Action? beforeBody = registering ? null : BeforeBodyForTests;
         TimeSpan limit = timeout ?? DefaultTimeout;
         // Read here too: the step's failure is written there when the body's
         // own failure stands.
@@ -763,12 +800,18 @@ internal static class StaThread
         // Join's own, so the step ends inside the runner's bound.
         Volatile.Write(ref bodyStart, System.Diagnostics.Stopwatch.GetTimestamp());
         thread.Start();
-        AfterStartForTests?.Invoke();
+        if (!registering)
+        {
+            AfterStartForTests?.Invoke();
+        }
         long joinStarted = System.Diagnostics.Stopwatch.GetTimestamp();
         if (!thread.Join(limit))
         {
             Volatile.Write(ref timedOut, 1);
-            AfterBoundForTests?.Invoke();
+            if (!registering)
+            {
+                AfterBoundForTests?.Invoke();
+            }
             // The heartbeat's window closes at the deadline, not at this
             // moment, which is later by however long this thread took to run
             // again. The wait for a stack and the dump come after both, so a
