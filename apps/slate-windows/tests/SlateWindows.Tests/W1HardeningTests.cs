@@ -486,7 +486,7 @@ public sealed class W1VaultCloseBarrierTests
             treeWorker: (work, _) => Task.Run(() =>
             {
                 providerStarted.Set();
-                _ = releaseProvider.Wait(Parks.Bound);
+                releaseProvider.Wait(Parks.Bound);
                 work();
             }));
         try
