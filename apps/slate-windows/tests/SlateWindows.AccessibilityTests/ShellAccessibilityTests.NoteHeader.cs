@@ -20,6 +20,25 @@ public sealed partial class ShellAccessibilityTests
     [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "GetDpiForWindow")]
     private static extern uint NoteHeaderDpiForWindow(IntPtr window);
 
+    [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "WindowFromPoint")]
+    private static extern IntPtr NoteHeaderWindowFromPoint(Point point);
+
+    // FlaUI's Mouse.Position ignores GetCursorPos's answer, which is false off the input
+    // desktop (a locked or switched desktop), so the diagnosis reads it itself.
+    [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "GetCursorPos")]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool NoteHeaderGetCursorPos(out Point point);
+
+    /// <summary>How long each read of <see cref="RestingPointerDiagnosis"/> but the menu read
+    /// may take. It makes five such reads and the menu read, so a failing run gains at most
+    /// about 15 s (five reads at 2 s and the menu read at <see cref="RestingPointerMenuRead"/>);
+    /// a passing run makes none.</summary>
+    internal static readonly TimeSpan RestingPointerDiagnosisRead = TimeSpan.FromSeconds(2);
+
+    /// <summary>How long the menu read of <see cref="RestingPointerDiagnosis"/> may take. It
+    /// walks every window of the app, the main window's whole tree included.</summary>
+    internal static readonly TimeSpan RestingPointerMenuRead = TimeSpan.FromSeconds(5);
+
     /// <summary>Every stop in the bar has a name that isn't a glyph; Tab meets each folder,
     /// the switch's checked option once, and ⋯, in that order; an arrow moves the choice and
     /// keeps the keys on the switch; Ctrl+Shift+E still lands in the note.</summary>
@@ -246,9 +265,14 @@ public sealed partial class ShellAccessibilityTests
             more.Patterns.Invoke.Pattern.Invoke();
             AssertRestingOn(window, automation, "NoteHeaderBulkRename", resting, $"⋯ opened by its Invoke pattern for the still click. {said}");
             Mouse.Click();
-            Assert.True(
-                TryWaitForElement(window, "BulkRenameSheet", TimeSpan.FromSeconds(10)) is not null,
-                $"A click on Bulk Rename Properties… with the pointer resting didn't open its sheet. {said}");
+            if (TryWaitForElement(window, "BulkRenameSheet", TimeSpan.FromSeconds(10)) is null)
+            {
+                // #2096: the hosted gate has met this miss and nothing in it said why, so the
+                // failure reads what the click left behind.
+                string found = RestingPointerDiagnosis(process, window, automation, "NoteHeaderBulkRename");
+                Assert.Fail($"A click on Bulk Rename Properties… with the pointer resting didn't open its sheet. {said}{found}");
+            }
+
             PressKey(VirtualKeyShort.ESCAPE);
             AssertElementDisappears(window, automation, "BulkRenameSheet");
         });
@@ -346,6 +370,214 @@ public sealed partial class ShellAccessibilityTests
             settled.Contains(resting),
             $"{rowId} settled at {settled} in this open, not under the pointer resting at {resting}: {context}");
         Assert.Equal(resting, Mouse.Position);
+    }
+
+    /// <summary>What a click with the pointer resting left behind when it worked nothing
+    /// (#2096), read one after another and told in that order: where the pointer is and the
+    /// window under it, the foreground window, both by class, rectangle and process, whether
+    /// the menu row <paramref name="rowId"/> is still open and where, and which element has the
+    /// keys. It records no window title, no element name and no exception message, since any
+    /// of them can carry a user's content: a read that throws is told by its exception's type
+    /// and HResult. Each read is bounded, and a read that doesn't answer in time is told as
+    /// such, so this never throws and the journey's own failure stands.</summary>
+    private static string RestingPointerDiagnosis(Process process, Window window, UIA3Automation automation, string rowId)
+    {
+        try
+        {
+            // The main window by the journey's own window's handle: Process.MainWindowHandle
+            // takes the first visible window without an owner, which can be a popup. A value
+            // is taken only from a read that answered in time, so a read abandoned at its
+            // bound changes nothing the later reads use.
+            bool mainAnswered = TryBoundedDiagnosisRead(
+                () => window.Properties.NativeWindowHandle.ValueOrDefault, RestingPointerDiagnosisRead, out IntPtr handle, out string mainFailure);
+            IntPtr main = mainAnswered ? handle : IntPtr.Zero;
+            string unnamed = main != IntPtr.Zero
+                ? string.Empty
+                : mainAnswered
+                    ? " The main window's handle, read first, answered no handle, so no window above is named as the main window."
+                    : $" The main window's handle, read first, was not read ({mainFailure.Trim('(', ')')}), so no window above is named as the main window.";
+
+            bool pointerAnswered = TryBoundedDiagnosisRead<Point?>(
+                () => NoteHeaderGetCursorPos(out Point found) ? found : null, RestingPointerDiagnosisRead, out Point? now, out string pointerFailure);
+            Point? pointer = pointerAnswered ? now : null;
+            string at = pointer?.ToString() ?? (pointerAnswered ? "(unreadable: GetCursorPos answered false)" : pointerFailure);
+            string under = pointer is { } place
+                ? BoundedDiagnosisRead(() =>
+                {
+                    IntPtr hit = NoteHeaderWindowFromPoint(place);
+                    return hit == IntPtr.Zero
+                        ? "no window"
+                        : $"a window of class '{WindowClassOf(hit)}' in {TopLevelOf(NativeWindowFacts.GetAncestor(hit, 2), process, main)}";
+                }, RestingPointerDiagnosisRead)
+                : "a window it didn't read, since the pointer's place is unknown";
+            string foreground = BoundedDiagnosisRead(() =>
+            {
+                IntPtr front = NativeWindowFacts.GetForegroundWindow();
+                return front == IntPtr.Zero ? "no window" : TopLevelOf(front, process, main);
+            }, RestingPointerDiagnosisRead);
+            string menu = BoundedDiagnosisRead(() =>
+            {
+                // Every window of the app is searched, the main window's whole tree included.
+                // Win32 makes WPF's context menu popup a top-level window, but UI Automation
+                // puts it under its owner, the main window: on #2096, a search that left the
+                // main window out missed a row that was still open. The walk can be long, so
+                // this read alone has RestingPointerMenuRead.
+                AutomationElement? row = automation.GetDesktop()
+                    .FindAllChildren(automation.ConditionFactory.ByProcessId(process.Id))
+                    .Select(top => top.FindFirstDescendant(
+                        automation.ConditionFactory.ByControlType(ControlType.MenuItem).And(automation.ConditionFactory.ByAutomationId(rowId))))
+                    .FirstOrDefault(found => found is not null);
+                return row is null
+                    ? $"no open menu has the row {rowId}"
+                    : $"the row {rowId} is still open at {row.BoundingRectangle} (enabled {row.IsEnabled}, offscreen {row.IsOffscreen})";
+            }, RestingPointerMenuRead);
+            string keys = BoundedDiagnosisRead(() =>
+            {
+                AutomationElement? focused = automation.FocusedElement();
+                if (focused is null)
+                {
+                    return "nothing";
+                }
+
+                // Another program's id and class aren't even read: RecordedFocus leaves them out.
+                int owner = focused.Properties.ProcessId.ValueOrDefault;
+                bool own = owner == process.Id;
+                return RecordedFocus(
+                    process.Id,
+                    owner,
+                    focused.Properties.ControlType.ValueOrDefault.ToString(),
+                    own ? focused.Properties.AutomationId.ValueOrDefault : null,
+                    own ? focused.Properties.ClassName.ValueOrDefault : null,
+                    ProcessNamed(owner, process));
+            }, RestingPointerDiagnosisRead);
+            return $" When it failed, read one after another in this order: the pointer was at {at}, over {under}; the foreground window was {foreground}; "
+                + $"{menu}; the keys were on {keys}.{unnamed}";
+        }
+        catch (Exception exception)
+        {
+            return $" The failure's own diagnosis broke: {DiagnosisFailureOf(exception)}.";
+        }
+
+        static string WindowClassOf(IntPtr window)
+        {
+            var name = new System.Text.StringBuilder(256);
+            return NativeWindowFacts.GetClassName(window, name, name.Capacity) > 0 ? StableClassName(name.ToString()) : "(none)";
+        }
+
+        // A top-level window by its class, its rectangle and its process, and whether it is the
+        // app's main window: every WPF window's class is an HwndWrapper, so the class alone
+        // doesn't tell the main window from an open menu's or a tooltip's popup.
+        static string TopLevelOf(IntPtr top, Process app, IntPtr main)
+        {
+            // A window destroyed since its handle was read has no thread, and its owner
+            // would read as process 0.
+            if (top == IntPtr.Zero || NativeWindowFacts.GetWindowThreadProcessId(top, out uint owner) == 0)
+            {
+                return "a top-level window that has gone";
+            }
+
+            string place = NativePrint.GetWindowRect(top, out NativePrint.Rect frame)
+                ? $"{{X={frame.Left},Y={frame.Top},Width={frame.Right - frame.Left},Height={frame.Bottom - frame.Top}}}"
+                : "(no rectangle)";
+            return main != IntPtr.Zero && top == main
+                ? $"the app's main window (class '{WindowClassOf(top)}') at {place}"
+                : $"a top-level window of class '{WindowClassOf(top)}' at {place} of {ProcessNamed((int)owner, app)}";
+        }
+
+        static string ProcessNamed(int id, Process app)
+        {
+            if (id == app.Id)
+            {
+                return "the app's process";
+            }
+
+            // An unread process id is 0, which would name the Idle process.
+            if (id <= 0)
+            {
+                return "a process it couldn't read";
+            }
+
+            try
+            {
+                using var found = Process.GetProcessById(id);
+                return $"the process {found.ProcessName}";
+            }
+            catch (Exception exception) when (exception is ArgumentException or InvalidOperationException)
+            {
+                return $"process {id}, which has gone";
+            }
+        }
+    }
+
+    /// <summary>One read of <see cref="RestingPointerDiagnosis"/>: its answer, or what kept it
+    /// from answering within <paramref name="bound"/>, as text.</summary>
+    private static string BoundedDiagnosisRead(Func<string> read, TimeSpan bound) =>
+        TryBoundedDiagnosisRead(read, bound, out string answer, out string failure) ? answer : failure;
+
+    /// <summary>One read of <see cref="RestingPointerDiagnosis"/>, true with its
+    /// <paramref name="value"/> when it answered within <paramref name="bound"/>, and false
+    /// with what kept it from answering, as text, when it didn't. The value comes only from
+    /// the task's own result, so a read abandoned at its bound changes nothing.</summary>
+    internal static bool TryBoundedDiagnosisRead<T>(Func<T> read, TimeSpan bound, out T value, out string failure)
+    {
+        value = default!;
+        failure = string.Empty;
+        try
+        {
+            // The read answers its own failure, so a read that outlives its bound and fails
+            // later leaves no faulted task behind.
+            Task<(bool Read, T Value, string Failure)> answer = Task.Run(() =>
+            {
+                try
+                {
+                    return (true, read(), string.Empty);
+                }
+                catch (Exception exception)
+                {
+                    return (false, default(T)!, $"(unreadable: {DiagnosisFailureOf(exception)})");
+                }
+            });
+            if (!answer.Wait(bound))
+            {
+                failure = $"(no answer within {bound.TotalSeconds:F0} s)";
+                return false;
+            }
+
+            (bool answered, T found, string failed) = answer.Result;
+            value = found;
+            failure = failed;
+            return answered;
+        }
+        catch (Exception exception)
+        {
+            failure = $"(unreadable: {DiagnosisFailureOf(exception)})";
+            return false;
+        }
+    }
+
+    /// <summary>A failed read by its exception's type and HResult only: a message can carry a
+    /// provider's text, such as an element's name or a window's title.</summary>
+    internal static string DiagnosisFailureOf(Exception exception) =>
+        $"{exception.GetType().Name}, HResult 0x{exception.HResult:X8}";
+
+    /// <summary>The element with the keys as <see cref="RestingPointerDiagnosis"/> records it:
+    /// its control type and process, and its AutomationId and ClassName only when it is in the
+    /// app's own process. Another program can build those two from its content (a web page's
+    /// id and class attributes, for one), so they never reach a log.</summary>
+    internal static string RecordedFocus(int appProcessId, int focusedProcessId, string controlType, string? automationId, string? className, string process) =>
+        focusedProcessId == appProcessId
+            ? $"{controlType} id '{automationId}' class '{className}' of {process}"
+            : $"{controlType} of {process}";
+
+    /// <summary>A window class name as <see cref="RestingPointerDiagnosis"/> records it. WPF
+    /// names each window class HwndWrapper[app;thread;id] with an id that is new each run, so
+    /// the id is cut off and two failures read alike.</summary>
+    internal static string StableClassName(string name)
+    {
+        int last = name.LastIndexOf(';');
+        return name.StartsWith("HwndWrapper[", StringComparison.Ordinal) && last >= 0
+            ? string.Concat(name.AsSpan(0, last + 1), "]")
+            : name;
     }
 
     /// <summary>Puts the pointer at <paramref name="place"/> and lets it rest there.</summary>
