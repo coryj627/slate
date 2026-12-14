@@ -510,10 +510,17 @@ public sealed class NoteHeaderTests
     {
         using var host = new ShownShell(("Lecture.md", "# Lecture\n"));
         using var outlineRead = new ManualResetEventSlim(initialState: !outlineLandsLate);
-        host.Workspace.Panels.OutlineReadHookForTests = () => outlineRead.Wait(TimeSpan.FromSeconds(10));
-        host.Workspace.OpenPath("Lecture.md");
-        host.Settle();
-        outlineRead.Set();
+        host.Workspace.Panels.OutlineReadHookForTests = () => outlineRead.Wait(Parks.Bound);
+        try
+        {
+            host.Workspace.OpenPath("Lecture.md");
+            host.Settle();
+        }
+        finally
+        {
+            outlineRead.Set();
+        }
+
         Assert.True(
             PumpedDispatcher.PumpUntil(
                 () => host.Announced.OfType<A11yEvent.OutlineCount>().Any(), TimeSpan.FromSeconds(10)),
@@ -647,7 +654,7 @@ public sealed class NoteHeaderTests
         using var gate = new ManualResetEventSlim(false);
         tab.Reading!.FetchFaultForTests = () =>
         {
-            _ = gate.Wait(TimeSpan.FromSeconds(30));
+            _ = gate.Wait(Parks.Bound);
             return null;
         };
         Assert.True(EditorOf(content).Focus());

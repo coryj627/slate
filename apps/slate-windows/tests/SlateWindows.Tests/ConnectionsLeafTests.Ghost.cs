@@ -247,6 +247,7 @@ public sealed partial class ConnectionsLeafTests
         using var insideOperation = new ManualResetEventSlim(false);
         using var releaseOperation = new ManualResetEventSlim(false);
         using var queued = new ManualResetEventSlim(false);
+        bool operationRanOut = false;
         var thread = new Thread(() =>
         {
             dispatcher = Dispatcher.CurrentDispatcher;
@@ -273,7 +274,10 @@ public sealed partial class ConnectionsLeafTests
                 new Action(() =>
                 {
                     insideOperation.Set();
-                    _ = releaseOperation.Wait(TimeSpan.FromSeconds(10));
+                    if (!releaseOperation.Wait(TimeSpan.FromSeconds(20)))
+                    {
+                        Volatile.Write(ref operationRanOut, true);
+                    }
                     dispatcher.InvokeShutdown();
                 }));
             Assert.True(insideOperation.Wait(TimeSpan.FromSeconds(10)), "the dispatcher never entered the blocking operation");
@@ -291,6 +295,7 @@ public sealed partial class ConnectionsLeafTests
             Assert.True(await Task.WhenAny(drain, Task.Delay(TimeSpan.FromSeconds(10))) == drain, "the create's drain waited on an aborted operation");
             await drain;
             Assert.Equal(0, Volatile.Read(ref completions));
+            Assert.False(Volatile.Read(ref operationRanOut), "the blocking operation ran out before its release: the create's completion or drain waited for it");
         }
         finally
         {
@@ -332,29 +337,41 @@ public sealed partial class ConnectionsLeafTests
             ConnectionsLeafViewModel leaf = host.Leaf;
             using var gate = new ManualResetEventSlim(false);
             using var reached = new ManualResetEventSlim(false);
+            bool createRanOut = false;
             var creator = new RecordingCreator(host.Session, () =>
             {
                 reached.Set();
-                gate.Wait(TimeSpan.FromSeconds(10));
+                if (!gate.Wait(TimeSpan.FromSeconds(80)))
+                {
+                    Volatile.Write(ref createRanOut, true);
+                }
             });
-            host.Workspace.GraphNoteCreator = creator;
-            host.ActivateLeaf();
-            host.OpenNote(Hub);
-            host.Settle();
-            (GraphConnectionRow ghost, string expectedPath) = FirstGhost(leaf);
-            host.Clear();
+            try
+            {
+                host.Workspace.GraphNoteCreator = creator;
+                host.ActivateLeaf();
+                host.OpenNote(Hub);
+                host.Settle();
+                (GraphConnectionRow ghost, string expectedPath) = FirstGhost(leaf);
+                host.Clear();
 
-            leaf.Activate(ghost, newTab: false);
-            Assert.True(reached.Wait(TimeSpan.FromSeconds(10)), "the create never reached the gate");
-            host.OpenNote(Two);
-            host.Settle();
-            gate.Set();
-            DrainCreate(host);
+                leaf.Activate(ghost, newTab: false);
+                Assert.True(reached.Wait(TimeSpan.FromSeconds(10)), "the create never reached the gate");
+                host.OpenNote(Two);
+                host.Settle();
+                gate.Set();
+                DrainCreate(host);
+                Assert.False(Volatile.Read(ref createRanOut), "the parked create ran out before its release: a step waited for it");
 
-            Assert.Equal([expectedPath], creator.Landed);
-            Assert.Single(host.ShellEvents, IsNoteCreated);
-            Assert.Equal(Two, host.Workspace.ActiveGroup.ActiveTab!.Path);
-            Assert.Equal(Two, leaf.Root);
+                Assert.Equal([expectedPath], creator.Landed);
+                Assert.Single(host.ShellEvents, IsNoteCreated);
+                Assert.Equal(Two, host.Workspace.ActiveGroup.ActiveTab!.Path);
+                Assert.Equal(Two, leaf.Root);
+            }
+            finally
+            {
+                gate.Set();
+            }
         });
     }
 
@@ -368,33 +385,45 @@ public sealed partial class ConnectionsLeafTests
             ConnectionsLeafViewModel leaf = host.Leaf;
             using var gate = new ManualResetEventSlim(false);
             using var reached = new ManualResetEventSlim(false);
+            bool createRanOut = false;
             var creator = new RecordingCreator(host.Session, () =>
             {
                 reached.Set();
-                gate.Wait(TimeSpan.FromSeconds(10));
+                if (!gate.Wait(TimeSpan.FromSeconds(80)))
+                {
+                    Volatile.Write(ref createRanOut, true);
+                }
             });
-            host.Workspace.GraphNoteCreator = creator;
-            host.ActivateLeaf();
-            host.OpenNote(Hub);
-            host.Settle();
-            (GraphConnectionRow ghost, string expectedPath) = FirstGhost(leaf);
-            int epoch = leaf.RootEpoch;
-            host.Clear();
+            try
+            {
+                host.Workspace.GraphNoteCreator = creator;
+                host.ActivateLeaf();
+                host.OpenNote(Hub);
+                host.Settle();
+                (GraphConnectionRow ghost, string expectedPath) = FirstGhost(leaf);
+                int epoch = leaf.RootEpoch;
+                host.Clear();
 
-            leaf.Activate(ghost, newTab: false);
-            Assert.True(reached.Wait(TimeSpan.FromSeconds(10)), "the create never reached the gate");
-            // A → B → A: the root is restored, the epoch is not.
-            host.OpenNote(Two);
-            host.OpenNote(Hub);
-            host.Settle();
-            Assert.Equal(epoch + 2, leaf.RootEpoch);
-            gate.Set();
-            DrainCreate(host);
+                leaf.Activate(ghost, newTab: false);
+                Assert.True(reached.Wait(TimeSpan.FromSeconds(10)), "the create never reached the gate");
+                // A → B → A: the root is restored, the epoch is not.
+                host.OpenNote(Two);
+                host.OpenNote(Hub);
+                host.Settle();
+                Assert.Equal(epoch + 2, leaf.RootEpoch);
+                gate.Set();
+                DrainCreate(host);
+                Assert.False(Volatile.Read(ref createRanOut), "the parked create ran out before its release: a step waited for it");
 
-            Assert.Equal([expectedPath], creator.Landed);
-            Assert.Single(host.ShellEvents, IsNoteCreated);
-            Assert.Equal(Hub, host.Workspace.ActiveGroup.ActiveTab!.Path);
-            Assert.DoesNotContain(host.Workspace.ActiveGroup.Tabs, tab => tab.Path == expectedPath);
+                Assert.Equal([expectedPath], creator.Landed);
+                Assert.Single(host.ShellEvents, IsNoteCreated);
+                Assert.Equal(Hub, host.Workspace.ActiveGroup.ActiveTab!.Path);
+                Assert.DoesNotContain(host.Workspace.ActiveGroup.Tabs, tab => tab.Path == expectedPath);
+            }
+            finally
+            {
+                gate.Set();
+            }
         });
     }
 
@@ -408,34 +437,46 @@ public sealed partial class ConnectionsLeafTests
             ConnectionsLeafViewModel leaf = host.Leaf;
             using var gate = new ManualResetEventSlim(false);
             using var reached = new ManualResetEventSlim(false);
+            bool createRanOut = false;
             var creator = new RecordingCreator(host.Session, () =>
             {
                 reached.Set();
-                gate.Wait(TimeSpan.FromSeconds(10));
+                if (!gate.Wait(TimeSpan.FromSeconds(10)))
+                {
+                    Volatile.Write(ref createRanOut, true);
+                }
             });
-            host.Workspace.GraphNoteCreator = creator;
-            host.ActivateLeaf();
-            host.OpenNote(Hub);
-            host.Settle();
-            (GraphConnectionRow ghost, string expectedPath) = FirstGhost(leaf);
-            host.Clear();
+            try
+            {
+                host.Workspace.GraphNoteCreator = creator;
+                host.ActivateLeaf();
+                host.OpenNote(Hub);
+                host.Settle();
+                (GraphConnectionRow ghost, string expectedPath) = FirstGhost(leaf);
+                host.Clear();
 
-            leaf.Activate(ghost, newTab: false);
-            Assert.True(reached.Wait(TimeSpan.FromSeconds(10)), "the create never reached the gate");
-            host.Workspace.ActiveLeaf = Host.OutlineLeaf;
-            int loads = host.Loads;
-            gate.Set();
-            DrainCreate(host);
+                leaf.Activate(ghost, newTab: false);
+                Assert.True(reached.Wait(TimeSpan.FromSeconds(10)), "the create never reached the gate");
+                host.Workspace.ActiveLeaf = Host.OutlineLeaf;
+                int loads = host.Loads;
+                gate.Set();
+                DrainCreate(host);
+                Assert.False(Volatile.Read(ref createRanOut), "the parked create ran out before its release: a step waited for it");
 
-            // B-D10: the leaf's ACTIVE state is not consulted — the open
-            // runs; the root change then loads NOTHING audibly (inactive),
-            // and the presentation is STALE until the next mount or switch.
-            Assert.Equal(expectedPath, host.Workspace.ActiveGroup.ActiveTab!.Path);
-            Assert.Equal(expectedPath, leaf.Root);
-            Assert.Equal(loads, host.Loads);
-            Assert.Single(host.ShellEvents, IsNoteCreated);
-            Assert.Empty(host.RelayLines);
-            Assert.True(leaf.IsStale);
+                // B-D10: the leaf's ACTIVE state is not consulted — the open
+                // runs; the root change then loads NOTHING audibly (inactive),
+                // and the presentation is STALE until the next mount or switch.
+                Assert.Equal(expectedPath, host.Workspace.ActiveGroup.ActiveTab!.Path);
+                Assert.Equal(expectedPath, leaf.Root);
+                Assert.Equal(loads, host.Loads);
+                Assert.Single(host.ShellEvents, IsNoteCreated);
+                Assert.Empty(host.RelayLines);
+                Assert.True(leaf.IsStale);
+            }
+            finally
+            {
+                gate.Set();
+            }
         });
     }
 }

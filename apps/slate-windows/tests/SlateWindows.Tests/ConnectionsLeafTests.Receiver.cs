@@ -176,18 +176,18 @@ public sealed partial class ConnectionsLeafTests
             host.OpenNote(Hub);
             host.Settle();
             Assert.Equal(ConnectionsLoadState.Ready, leaf.Publication.State);
-            (ManualResetEventSlim gate, ManualResetEventSlim reached) = Park(leaf);
-            using (gate)
-            using (reached)
+            ParkedFetch parked = Park(leaf);
+            using (parked)
             {
                 // The depth-2 load parks; the depth-3 load lands first; the
                 // parked one is stale by seq when released.
                 host.Clear();
                 leaf.SetDepth(2);
-                Assert.True(reached.Wait(TimeSpan.FromSeconds(10)), "the load never reached the gate");
+                Assert.True(parked.Reached.Wait(TimeSpan.FromSeconds(10)), "the load never reached the gate");
                 leaf.SetDepth(3);
-                gate.Set();
+                parked.Gate.Set();
                 host.Settle();
+                Assert.False(parked.TimedOut, "the parked fetch ran out before its release: a step waited for it");
 
                 Assert.Equal(3u, leaf.Publication.Tree!.Depth);
                 Assert.Equal([Summary(leaf)], host.RelayLines);
@@ -208,20 +208,20 @@ public sealed partial class ConnectionsLeafTests
             host.OpenNote(Two);
             host.Settle();
             host.Clear();
-            (ManualResetEventSlim gate, ManualResetEventSlim reached) = Park(leaf);
-            using (gate)
-            using (reached)
+            ParkedFetch parked = Park(leaf);
+            using (parked)
             {
                 // A's load parks; the pane collapses; the editor moves to B
                 // (no load: unmounted); A's result must not install or speak
                 // (IGH-3: the live root and epoch).
                 host.OpenNote(Hub);
-                Assert.True(reached.Wait(TimeSpan.FromSeconds(10)), "the load never reached the gate");
+                Assert.True(parked.Reached.Wait(TimeSpan.FromSeconds(10)), "the load never reached the gate");
                 host.Workspace.IsRightPaneVisible = false;
                 host.OpenNote(Two);
                 int loads = host.Loads;
-                gate.Set();
+                parked.Gate.Set();
                 host.Settle();
+                Assert.False(parked.TimedOut, "the parked fetch ran out before its release: a step waited for it");
 
                 // A's result is foreign: the presentation stays what the
                 // start transition installed for A — Loading(A), now STALE
@@ -303,15 +303,15 @@ public sealed partial class ConnectionsLeafTests
             host.OpenNote(Hub);
             host.Settle();
             host.Clear();
-            (ManualResetEventSlim gate, ManualResetEventSlim reached) = Park(leaf);
-            using (gate)
-            using (reached)
+            ParkedFetch parked = Park(leaf);
+            using (parked)
             {
                 host.Workspace.ShowConnections();
-                Assert.True(reached.Wait(TimeSpan.FromSeconds(10)), "the load never reached the gate");
+                Assert.True(parked.Reached.Wait(TimeSpan.FromSeconds(10)), "the load never reached the gate");
                 host.Workspace.ShowConnections();
-                gate.Set();
+                parked.Gate.Set();
                 host.Settle();
+                Assert.False(parked.TimedOut, "the parked fetch ran out before its release: a step waited for it");
 
                 Assert.Equal([PanelLine(), PanelLine(), Summary(leaf)], host.RelayLines);
             }

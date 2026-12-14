@@ -683,6 +683,7 @@ public sealed class QuickSwitcherViewModelTests
                 hold.Release.Set();
                 await scan.WaitAsync(TimeSpan.FromSeconds(60));
             }
+            Assert.False(hold.RanOut, "the held scan ran out before its release: the keystroke's rank waited for the writer");
         }
     }
 
@@ -714,15 +715,22 @@ public sealed class QuickSwitcherViewModelTests
     private sealed class HoldingListener : ScanProgressListener
     {
         private int _first;
+        private bool _ranOut;
         public ManualResetEventSlim Held { get; } = new();
         public ManualResetEventSlim Release { get; } = new();
+
+        /// <summary>Whether the hold ran out before the fact released it.</summary>
+        public bool RanOut => Volatile.Read(ref _ranOut);
 
         public void OnProgress(ScanProgress @event)
         {
             if (@event is ScanProgress.FileIndexed && Interlocked.Exchange(ref _first, 1) == 0)
             {
                 Held.Set();
-                Release.Wait(TimeSpan.FromSeconds(60));
+                if (!Release.Wait(TimeSpan.FromSeconds(60)))
+                {
+                    Volatile.Write(ref _ranOut, true);
+                }
             }
         }
     }

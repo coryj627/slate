@@ -95,20 +95,33 @@ public sealed class HistoryAsyncInterleavingTests : IDisposable
         history.NoteChanged("a.md");
         await QuiesceAsync(history);
         Assert.NotEmpty(Rows(history));
+        bool ranOut = false;
         using var gate = new ManualResetEventSlim(false);
-        history.LoadInterleaveForTests = () => gate.Wait(TimeSpan.FromSeconds(10));
+        history.LoadInterleaveForTests = () =>
+        {
+            if (!gate.Wait(TimeSpan.FromSeconds(10)))
+            {
+                Volatile.Write(ref ranOut, true);
+            }
+        };
+        try
+        {
+            history.NoteChanged("b.md");
 
-        history.NoteChanged("b.md");
-
-        // While b's page-one load is in flight (log-length-
-        // proportional, HR-1), note a's rows must not render
-        // actionable under b's path — the switch clears NOW, not at
-        // publish time.
-        Assert.Empty(history.DayGroups);
-        Assert.Equal("b.md", history.Path);
-        gate.Set();
+            // While b's page-one load is in flight (log-length-
+            // proportional, HR-1), note a's rows must not render
+            // actionable under b's path — the switch clears NOW, not at
+            // publish time.
+            Assert.Empty(history.DayGroups);
+            Assert.Equal("b.md", history.Path);
+        }
+        finally
+        {
+            gate.Set();
+        }
         history.LoadInterleaveForTests = null;
         await QuiesceAsync(history);
+        Assert.False(Volatile.Read(ref ranOut), "the parked page-one load ran out before its release");
         Assert.Single(Rows(history));
         history.Shutdown();
     }
@@ -124,22 +137,37 @@ public sealed class HistoryAsyncInterleavingTests : IDisposable
         history.NoteChanged("pager.md");
         await QuiesceAsync(history);
         Assert.True(history.CanLoadOlder);
+        bool ranOut = false;
         using var gate = new ManualResetEventSlim(false);
-        history.LoadInterleaveForTests = () => gate.Wait(TimeSpan.FromSeconds(10));
-        string newestHash = SaveVersion("pager.md", "# Pager\n\nFinal body.\n");
+        history.LoadInterleaveForTests = () =>
+        {
+            if (!gate.Wait(TimeSpan.FromSeconds(10)))
+            {
+                Volatile.Write(ref ranOut, true);
+            }
+        };
+        string newestHash;
+        try
+        {
+            newestHash = SaveVersion("pager.md", "# Pager\n\nFinal body.\n");
 
-        history.NoteSaved("pager.md");
+            history.NoteSaved("pager.md");
 
-        // The reload invalidated the cursor SYNCHRONOUSLY: core
-        // cursors survive appends, so a concurrent "Show older
-        // versions" click would otherwise append the pre-save page
-        // onto a stale snapshot while the reload is dropped by
-        // generation — and the just-saved version never appears.
-        Assert.False(history.CanLoadOlder);
-        history.LoadOlder();
-        gate.Set();
+            // The reload invalidated the cursor SYNCHRONOUSLY: core
+            // cursors survive appends, so a concurrent "Show older
+            // versions" click would otherwise append the pre-save page
+            // onto a stale snapshot while the reload is dropped by
+            // generation — and the just-saved version never appears.
+            Assert.False(history.CanLoadOlder);
+            history.LoadOlder();
+        }
+        finally
+        {
+            gate.Set();
+        }
         history.LoadInterleaveForTests = null;
         await QuiesceAsync(history);
+        Assert.False(Volatile.Read(ref ranOut), "the parked reload ran out before its release");
         List<HistoryVersionRow> rows = Rows(history);
         Assert.Equal(newestHash, rows.First().ContentHashAfter);
         Assert.Equal(
@@ -160,28 +188,40 @@ public sealed class HistoryAsyncInterleavingTests : IDisposable
         history.NoteChanged("diff.md");
         await QuiesceAsync(history);
         HistoryVersionRow oldest = Rows(history).Last(row => !row.IsMarker);
+        bool ranOut = false;
         using var gate = new ManualResetEventSlim(false);
-        history.DiffInterleaveForTests = () => gate.Wait(TimeSpan.FromSeconds(10));
-
-        history.CompareAgainstCurrent(oldest);
-        // A → B → A while the diff worker is still in flight: its
-        // (generation, path) both match again on the return leg, so
-        // only the reset's generation bump can drop the stale publish
-        // (HINV-5, H6's reset-on-switch rule).
-        history.NoteChanged("other.md");
-        Assert.True(SpinWait.SpinUntil(
-            () => string.Equals(history.Path, "other.md", StringComparison.Ordinal)
-                && history.DayGroups.Count > 0,
-            TimeSpan.FromSeconds(5)));
-        history.NoteChanged("diff.md");
-        Assert.True(SpinWait.SpinUntil(
-            () => string.Equals(history.Path, "diff.md", StringComparison.Ordinal)
-                && history.DayGroups.Count > 0,
-            TimeSpan.FromSeconds(5)));
-
-        gate.Set();
+        history.DiffInterleaveForTests = () =>
+        {
+            if (!gate.Wait(TimeSpan.FromSeconds(20)))
+            {
+                Volatile.Write(ref ranOut, true);
+            }
+        };
+        try
+        {
+            history.CompareAgainstCurrent(oldest);
+            // A → B → A while the diff worker is still in flight: its
+            // (generation, path) both match again on the return leg, so
+            // only the reset's generation bump can drop the stale publish
+            // (HINV-5, H6's reset-on-switch rule).
+            history.NoteChanged("other.md");
+            Assert.True(SpinWait.SpinUntil(
+                () => string.Equals(history.Path, "other.md", StringComparison.Ordinal)
+                    && history.DayGroups.Count > 0,
+                TimeSpan.FromSeconds(5)));
+            history.NoteChanged("diff.md");
+            Assert.True(SpinWait.SpinUntil(
+                () => string.Equals(history.Path, "diff.md", StringComparison.Ordinal)
+                    && history.DayGroups.Count > 0,
+                TimeSpan.FromSeconds(5)));
+        }
+        finally
+        {
+            gate.Set();
+        }
         history.DiffInterleaveForTests = null;
         await QuiesceAsync(history);
+        Assert.False(Volatile.Read(ref ranOut), "the parked diff ran out before its release");
         Assert.Null(history.InlineDiff);
         history.Shutdown();
     }
@@ -197,16 +237,29 @@ public sealed class HistoryAsyncInterleavingTests : IDisposable
         _ = SaveVersion("so.md", "# So\n\nSecond.\n");
         history.NoteChanged(null);
         await QuiesceAsync(history);
+        bool ranOut = false;
         using var gate = new ManualResetEventSlim(false);
-        history.LoadInterleaveForTests = () => gate.Wait(TimeSpan.FromSeconds(10));
-
-        history.NoteChanged("so.md");
-        // The verdict (a Diff against the marked baseline) is already
-        // computed and parked; the user opts out before it publishes.
-        history.ShowChangesSinceOpen = false;
-        gate.Set();
+        history.LoadInterleaveForTests = () =>
+        {
+            if (!gate.Wait(TimeSpan.FromSeconds(10)))
+            {
+                Volatile.Write(ref ranOut, true);
+            }
+        };
+        try
+        {
+            history.NoteChanged("so.md");
+            // The verdict (a Diff against the marked baseline) is already
+            // computed and parked; the user opts out before it publishes.
+            history.ShowChangesSinceOpen = false;
+        }
+        finally
+        {
+            gate.Set();
+        }
         history.LoadInterleaveForTests = null;
         await QuiesceAsync(history);
+        Assert.False(Volatile.Read(ref ranOut), "the parked load ran out before its release");
 
         // The section must not reappear after the opt-out (H8) …
         Assert.Equal(HistorySinceOpenKind.None, history.SinceOpen.Kind);
@@ -233,20 +286,33 @@ public sealed class HistoryAsyncInterleavingTests : IDisposable
         _ = SaveVersion("rv.md", "# Rv\n\nSecond.\n");
         history.NoteChanged(null);
         await QuiesceAsync(history);
+        bool ranOut = false;
         using var gate = new ManualResetEventSlim(false);
-        history.LoadInterleaveForTests = () => gate.Wait(TimeSpan.FromSeconds(10));
-
-        // The activation's funnel load is in flight when a reveal
-        // reload (or a quick save / vault-event refresh) REPLACES it:
-        // the replaced load's publish drops by generation, so without
-        // the carry-over the verdict — and the mark — are silently
-        // cancelled for exactly the activation the opt-in section
-        // exists for (H8, round 2).
-        history.NoteChanged("rv.md");
-        history.Reload();
-        gate.Set();
+        history.LoadInterleaveForTests = () =>
+        {
+            if (!gate.Wait(TimeSpan.FromSeconds(10)))
+            {
+                Volatile.Write(ref ranOut, true);
+            }
+        };
+        try
+        {
+            // The activation's funnel load is in flight when a reveal
+            // reload (or a quick save / vault-event refresh) REPLACES it:
+            // the replaced load's publish drops by generation, so without
+            // the carry-over the verdict — and the mark — are silently
+            // cancelled for exactly the activation the opt-in section
+            // exists for (H8, round 2).
+            history.NoteChanged("rv.md");
+            history.Reload();
+        }
+        finally
+        {
+            gate.Set();
+        }
         history.LoadInterleaveForTests = null;
         await QuiesceAsync(history);
+        Assert.False(Volatile.Read(ref ranOut), "a parked funnel load ran out before its release");
 
         Assert.Equal(HistorySinceOpenKind.Diff, history.SinceOpen.Kind);
         // The mark rode the surviving load exactly once: a fresh
@@ -271,34 +337,47 @@ public sealed class HistoryAsyncInterleavingTests : IDisposable
         _ = SaveVersion("mk.md", "# Mk\n\nSecond.\n");
         history.NoteChanged(null);
         await QuiesceAsync(history);
+        bool ranOut = false;
         using var markGate = new ManualResetEventSlim(false);
-        history.MarkInterleaveForTests = () => markGate.Wait(TimeSpan.FromSeconds(10));
-
-        // Activation two SHOWS the diff; its MarkOpened parks at the
-        // gate. (No quiesce while the gate is held — the drain would
-        // wait on the parked mark.)
-        history.NoteChanged("mk.md");
-        Assert.True(SpinWait.SpinUntil(
-            () => history.SinceOpen.Kind == HistorySinceOpenKind.Diff,
-            TimeSpan.FromSeconds(5)));
-        // The note re-activates rapidly (A→B→A) while the mark is
-        // still pending. The new verdict must OBSERVE that mark: the
-        // user was ALREADY shown these changes, so re-reporting them
-        // against the stale baseline is the defect (HINV-8's
-        // cross-activation half).
-        history.NoteChanged(null);
-        history.NoteChanged("mk.md");
-        // Give the unserialized (pre-fix) verdict time to publish its
-        // re-report BEFORE the mark releases — without this window a
-        // lucky pre-fix interleaving could mark first and pass
-        // vacuously. Post-fix the load is parked on the pending mark
-        // and the window simply elapses.
-        _ = SpinWait.SpinUntil(
-            () => history.SinceOpen.Kind == HistorySinceOpenKind.Diff,
-            TimeSpan.FromMilliseconds(500));
-        markGate.Set();
+        history.MarkInterleaveForTests = () =>
+        {
+            if (!markGate.Wait(TimeSpan.FromSeconds(20)))
+            {
+                Volatile.Write(ref ranOut, true);
+            }
+        };
+        try
+        {
+            // Activation two SHOWS the diff; its MarkOpened parks at the
+            // gate. (No quiesce while the gate is held — the drain would
+            // wait on the parked mark.)
+            history.NoteChanged("mk.md");
+            Assert.True(SpinWait.SpinUntil(
+                () => history.SinceOpen.Kind == HistorySinceOpenKind.Diff,
+                TimeSpan.FromSeconds(5)));
+            // The note re-activates rapidly (A→B→A) while the mark is
+            // still pending. The new verdict must OBSERVE that mark: the
+            // user was ALREADY shown these changes, so re-reporting them
+            // against the stale baseline is the defect (HINV-8's
+            // cross-activation half).
+            history.NoteChanged(null);
+            history.NoteChanged("mk.md");
+            // Give the unserialized (pre-fix) verdict time to publish its
+            // re-report BEFORE the mark releases — without this window a
+            // lucky pre-fix interleaving could mark first and pass
+            // vacuously. Post-fix the load is parked on the pending mark
+            // and the window simply elapses.
+            _ = SpinWait.SpinUntil(
+                () => history.SinceOpen.Kind == HistorySinceOpenKind.Diff,
+                TimeSpan.FromMilliseconds(500));
+        }
+        finally
+        {
+            markGate.Set();
+        }
         history.MarkInterleaveForTests = null;
         await QuiesceAsync(history);
+        Assert.False(Volatile.Read(ref ranOut), "the parked mark ran out before its release");
 
         Assert.Equal(HistorySinceOpenKind.None, history.SinceOpen.Kind);
         history.Shutdown();

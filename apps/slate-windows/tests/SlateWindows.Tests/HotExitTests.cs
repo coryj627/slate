@@ -181,17 +181,22 @@ public sealed class HotExitTests
         tab.Text += "typed";
         PumpedDispatcher.Drain();
         using var release = new ManualResetEventSlim(false);
+        bool ranOut = false;
         host.Store.BeforeCallForTests = call =>
         {
             if (call.Kind == HotExitCallKind.Epoch)
             {
-                _ = release.Wait(TimeSpan.FromSeconds(10));
+                if (!release.Wait(TimeSpan.FromSeconds(10)))
+                {
+                    Volatile.Write(ref ranOut, true);
+                }
             }
             return null;
         };
         try
         {
             Assert.Equal(WorkspaceTeardown.Refused, host.Close(TeardownRoute.ApplicationClose));
+            Assert.False(Volatile.Read(ref ranOut), "the parked epoch check ran out before its release: the close waited for it");
 
             Assert.Equal(1, host.ClosePrompts);
             A11yEvent.UnsavedNotesNotKept notKept =

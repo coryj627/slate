@@ -113,5 +113,6 @@ public sealed class UnhurriedSvgDecodesTests
                 SpinWait.SpinUntil(() => Volatile.Read(ref process.Live) == liveBefore, TimeSpan.FromSeconds(10)),
                 "the parked decode never ended");
         }
+        decodes.AssertNoneRanOut();
     }
 }

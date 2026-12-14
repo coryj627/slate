@@ -28,14 +28,21 @@ public sealed partial class RescanTests
         using var w = new BackgroundReadingWorkspace("retired-by-detach");
         using var parked = new ManualResetEventSlim(false);
         using var release = new ManualResetEventSlim(false);
-        ParkTheFirstStage(w.Reading, parked, release);
-        w.Announced.Clear();
         using var cancellation = new CancellationTokenSource();
+        ParkTheFirstStage(w.Reading, parked, release);
+        Task<ulong> dependents;
+        try
+        {
+            w.Announced.Clear();
 
-        Task<ulong> dependents = w.ReSyncDependentsAsync(cancellation.Token);
-        Assert.True(PumpedDispatcher.PumpUntil(() => parked.IsSet), "the rescan's fetch parking");
-        w.Reading.OnSurfaceDetached();
-        release.Set();
+            dependents = w.ReSyncDependentsAsync(cancellation.Token);
+            Assert.True(PumpedDispatcher.PumpUntil(() => parked.IsSet), "the rescan's fetch parking");
+            w.Reading.OnSurfaceDetached();
+        }
+        finally
+        {
+            release.Set();
+        }
 
         Assert.True(
             PumpedDispatcher.PumpUntil(() => dependents.IsCompleted, TimeSpan.FromSeconds(20)),
@@ -55,14 +62,21 @@ public sealed partial class RescanTests
         using var w = new BackgroundReadingWorkspace("retired-by-refresh");
         using var parked = new ManualResetEventSlim(false);
         using var release = new ManualResetEventSlim(false);
-        ParkTheFirstStage(w.Reading, parked, release);
-        w.Announced.Clear();
         using var cancellation = new CancellationTokenSource();
+        ParkTheFirstStage(w.Reading, parked, release);
+        Task<ulong> dependents;
+        try
+        {
+            w.Announced.Clear();
 
-        Task<ulong> dependents = w.ReSyncDependentsAsync(cancellation.Token);
-        Assert.True(PumpedDispatcher.PumpUntil(() => parked.IsSet), "the rescan's fetch parking");
-        w.Reading.Refresh();
-        release.Set();
+            dependents = w.ReSyncDependentsAsync(cancellation.Token);
+            Assert.True(PumpedDispatcher.PumpUntil(() => parked.IsSet), "the rescan's fetch parking");
+            w.Reading.Refresh();
+        }
+        finally
+        {
+            release.Set();
+        }
 
         Assert.True(
             PumpedDispatcher.PumpUntil(() => dependents.IsCompleted, TimeSpan.FromSeconds(20)),
@@ -90,7 +104,7 @@ public sealed partial class RescanTests
         x.SaveWrittenHookForTests = () =>
         {
             written.Set();
-            _ = release.Wait(TimeSpan.FromSeconds(30));
+            _ = release.Wait(Parks.Bound);
         };
         try
         {
@@ -142,7 +156,7 @@ public sealed partial class RescanTests
         x.SaveWriteHookForTests = () =>
         {
             writing.Set();
-            _ = release.Wait(TimeSpan.FromSeconds(30));
+            _ = release.Wait(Parks.Bound);
         };
         try
         {
@@ -213,7 +227,7 @@ public sealed partial class RescanTests
             if (!parked.IsSet)
             {
                 parked.Set();
-                _ = release.Wait(TimeSpan.FromSeconds(30));
+                _ = release.Wait(Parks.Bound);
             }
         };
 }

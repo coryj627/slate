@@ -294,6 +294,7 @@ public sealed class ReadingSvgEmbedDecodeTests
                             SpinWait.SpinUntil(() => Volatile.Read(ref slots.Live) == 0, TimeSpan.FromSeconds(10)),
                             "the parked decode never ended");
                     }
+                    decodes.AssertNoneRanOut();
 
                     // An 8x8 SVG rasterises to 64 pixels: the real a.svg spends
                     // the whole pool.
@@ -370,6 +371,7 @@ public sealed class ReadingSvgEmbedDecodeTests
                         SpinWait.SpinUntil(() => Volatile.Read(ref slots.Live) == 0, TimeSpan.FromSeconds(10)),
                         "the parked decode never ended");
                 }
+                decodes.AssertNoneRanOut();
             });
         }
         finally
@@ -459,6 +461,7 @@ public sealed class ReadingSvgEmbedDecodeTests
                     SpinWait.SpinUntil(() => Volatile.Read(ref slots.Live) == 0, TimeSpan.FromSeconds(10)),
                     "the parked decodes never ended");
             }
+            decodes.AssertNoneRanOut();
         });
     }
 
@@ -622,6 +625,7 @@ public sealed class ReadingSvgEmbedDecodeTests
                     SpinWait.SpinUntil(() => Volatile.Read(ref slots.Live) == 0, TimeSpan.FromSeconds(10)),
                     "the parked decodes never ended");
             }
+            decodes.AssertNoneRanOut();
         });
     }
 

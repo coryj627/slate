@@ -209,28 +209,38 @@ public sealed class SyncDiagnosticsLifecycleTests : IDisposable
         string root = NewVault("arm-hop");
         using var armEntered = new ManualResetEventSlim();
         using var releaseArm = new ManualResetEventSlim();
+        bool ranOut = false;
         using VaultLifecycleViewModel lifecycle = NewLifecycle(
             root,
             syncArmWorker: work => Task.Run(() =>
             {
                 armEntered.Set();
-                _ = releaseArm.Wait(Bound);
+                if (!releaseArm.Wait(Bound))
+                {
+                    Volatile.Write(ref ranOut, true);
+                }
                 work();
             }));
+        WorkspaceViewModel workspace;
+        try
+        {
+            await lifecycle.OpenVaultAsync(root);
 
-        await lifecycle.OpenVaultAsync(root);
-
-        Assert.True(
-            armEntered.Wait(Bound),
-            "the arm must be handed to a worker, not run on the opening thread");
-        WorkspaceViewModel workspace = Assert.IsType<WorkspaceViewModel>(lifecycle.Workspace);
-        // The open completed with the arm still parked: nothing about
-        // the vault-open path waits on filesystem handles.
-        Assert.Equal(0, lifecycle.SyncMarkerWatchForTests?.ArmedWatchCountForTests);
-        Assert.Null(workspace.SyncDiagnostics.Report);
-        Assert.False(workspace.SyncDiagnostics.IsLoading);
-
-        releaseArm.Set();
+            Assert.True(
+                armEntered.Wait(Bound),
+                "the arm must be handed to a worker, not run on the opening thread");
+            workspace = Assert.IsType<WorkspaceViewModel>(lifecycle.Workspace);
+            // The open completed with the arm still parked: nothing about
+            // the vault-open path waits on filesystem handles.
+            Assert.Equal(0, lifecycle.SyncMarkerWatchForTests?.ArmedWatchCountForTests);
+            Assert.Null(workspace.SyncDiagnostics.Report);
+            Assert.False(workspace.SyncDiagnostics.IsLoading);
+            Assert.False(Volatile.Read(ref ranOut), "the parked arm ran out before its release: the open waited for it");
+        }
+        finally
+        {
+            releaseArm.Set();
+        }
 
         // SD4's ordering survives the move: the handles are open BEFORE
         // the probe runs, so a marker landing between them still emits
@@ -307,6 +317,7 @@ public sealed class SyncDiagnosticsLifecycleTests : IDisposable
         int blockUi = 0;
         using var uiEntered = new ManualResetEventSlim();
         using var releaseUi = new ManualResetEventSlim();
+        bool ranOut = false;
         VaultLifecycleViewModel lifecycle = NewLifecycle(
             root,
             enqueueUi: action =>
@@ -314,7 +325,10 @@ public sealed class SyncDiagnosticsLifecycleTests : IDisposable
                 if (Volatile.Read(ref blockUi) == 1)
                 {
                     uiEntered.Set();
-                    _ = releaseUi.Wait(TimeSpan.FromSeconds(30));
+                    if (!releaseUi.Wait(TimeSpan.FromSeconds(30)))
+                    {
+                        Volatile.Write(ref ranOut, true);
+                    }
                 }
 
                 action();
@@ -344,6 +358,7 @@ public sealed class SyncDiagnosticsLifecycleTests : IDisposable
             Assert.True(
                 teardown.Wait(TimeSpan.FromSeconds(5)),
                 "vault teardown must not wait on a blocked UI hop");
+            Assert.False(Volatile.Read(ref ranOut), "the blocked UI hop ran out before its release: the teardown waited for it");
         }
         finally
         {

@@ -660,32 +660,44 @@ public sealed partial class ConnectionsLeafTests
             BumpTheVault(host, 1);
             using var reached = new ManualResetEventSlim(false);
             using var gate = new ManualResetEventSlim(false);
+            bool pairRanOut = false;
             document.FetchGateForTests = () =>
             {
                 reached.Set();
-                gate.Wait(TimeSpan.FromSeconds(30));
+                if (!gate.Wait(TimeSpan.FromSeconds(40)))
+                {
+                    Volatile.Write(ref pairRanOut, true);
+                }
             };
-            host.Workspace.NotifyGraphOfVaultChange();
-            // The probe's generation read lands on the dispatcher before the
-            // pair is issued: pump until the fetch parks.
-            Assert.True(PumpedDispatcher.PumpUntil(() => reached.IsSet, TimeSpan.FromSeconds(10)), "the graph's pair never parked");
-            document.FetchGateForTests = null;
+            try
+            {
+                host.Workspace.NotifyGraphOfVaultChange();
+                // The probe's generation read lands on the dispatcher before the
+                // pair is issued: pump until the fetch parks.
+                Assert.True(PumpedDispatcher.PumpUntil(() => reached.IsSet, TimeSpan.FromSeconds(10)), "the graph's pair never parked");
+                document.FetchGateForTests = null;
 
-            // The pin renamed meanwhile: the key moves to the new pin.
-            host.Session.RenameFile(Deep, "deep-renamed.md");
-            host.Workspace.RetargetPath(Deep, "notes/nested/deep-renamed.md");
-            Assert.Equal(StableKey("notes/nested/deep-renamed.md"), host.Workspace.GraphViewStateForTests.SelectedKey);
+                // The pin renamed meanwhile: the key moves to the new pin.
+                host.Session.RenameFile(Deep, "deep-renamed.md");
+                host.Workspace.RetargetPath(Deep, "notes/nested/deep-renamed.md");
+                Assert.Equal(StableKey("notes/nested/deep-renamed.md"), host.Workspace.GraphViewStateForTests.SelectedKey);
 
-            // The older pair applies: the new key survives it.
-            gate.Set();
-            SettleTheDocuments(host);
-            Assert.Equal(StableKey("notes/nested/deep-renamed.md"), host.Workspace.GraphViewStateForTests.SelectedKey);
+                // The older pair applies: the new key survives it.
+                gate.Set();
+                SettleTheDocuments(host);
+                Assert.False(Volatile.Read(ref pairRanOut), "the parked pair ran out before its release: a step waited for it");
+                Assert.Equal(StableKey("notes/nested/deep-renamed.md"), host.Workspace.GraphViewStateForTests.SelectedKey);
 
-            // A publication over the vault as it now stands carries the node
-            // and keeps the key; one over a vault where it is gone clears it.
-            host.Workspace.NotifyGraphOfVaultChange();
-            SettleTheDocuments(host);
-            Assert.Equal(StableKey("notes/nested/deep-renamed.md"), host.Workspace.GraphViewStateForTests.SelectedKey);
+                // A publication over the vault as it now stands carries the node
+                // and keeps the key; one over a vault where it is gone clears it.
+                host.Workspace.NotifyGraphOfVaultChange();
+                SettleTheDocuments(host);
+                Assert.Equal(StableKey("notes/nested/deep-renamed.md"), host.Workspace.GraphViewStateForTests.SelectedKey);
+            }
+            finally
+            {
+                gate.Set();
+            }
         });
     }
 
@@ -718,25 +730,37 @@ public sealed partial class ConnectionsLeafTests
             // Attachments out: the pair issued and parked BEFORE its compute.
             using var reached = new ManualResetEventSlim(false);
             using var gate = new ManualResetEventSlim(false);
+            bool pairRanOut = false;
             document.BeforeComputeForTests = () =>
             {
                 reached.Set();
-                gate.Wait(TimeSpan.FromSeconds(30));
+                if (!gate.Wait(TimeSpan.FromSeconds(30)))
+                {
+                    Volatile.Write(ref pairRanOut, true);
+                }
             };
-            document.ViewState.Filter = GraphViewState.DefaultFilter();
-            _ = document.Load(GraphLoadKind.Pair, GraphAnnouncePolicy.Silent);
-            Assert.True(reached.Wait(TimeSpan.FromSeconds(10)), "the pair never parked before its compute");
-            document.BeforeComputeForTests = null;
-            // The key written while the pair waits: the image, from the
-            // publication still held.
-            Assert.True(document.SelectRow(image.StableKey));
+            try
+            {
+                document.ViewState.Filter = GraphViewState.DefaultFilter();
+                _ = document.Load(GraphLoadKind.Pair, GraphAnnouncePolicy.Silent);
+                Assert.True(reached.Wait(TimeSpan.FromSeconds(10)), "the pair never parked before its compute");
+                document.BeforeComputeForTests = null;
+                // The key written while the pair waits: the image, from the
+                // publication still held.
+                Assert.True(document.SelectRow(image.StableKey));
 
-            // The pair fetches AFTER the write: its snapshot lacks the image and
-            // judges the key — cleared.
-            gate.Set();
-            SettleTheDocuments(host);
-            Assert.False(document.Publication.ContainsNode(image.StableKey));
-            Assert.Null(host.Workspace.GraphViewStateForTests.SelectedKey);
+                // The pair fetches AFTER the write: its snapshot lacks the image and
+                // judges the key — cleared.
+                gate.Set();
+                SettleTheDocuments(host);
+                Assert.False(Volatile.Read(ref pairRanOut), "the parked pair ran out before its release: a step waited for it");
+                Assert.False(document.Publication.ContainsNode(image.StableKey));
+                Assert.Null(host.Workspace.GraphViewStateForTests.SelectedKey);
+            }
+            finally
+            {
+                gate.Set();
+            }
         });
     }
 
@@ -823,6 +847,7 @@ public sealed partial class ConnectionsLeafTests
             parked.Gate.Set();
             host.Settle();
             parked.Dispose();
+            Assert.False(parked.TimedOut, "Deeper's parked reload ran out before its release: a step waited for it");
             Assert.Equal(Hub, host.Leaf.Pin);
             Assert.Equal(Hub, host.Leaf.Root);
             Assert.Equal([(null, Hub)], host.Leaf.BackStack);

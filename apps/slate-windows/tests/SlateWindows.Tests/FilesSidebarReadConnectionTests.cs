@@ -461,7 +461,7 @@ public sealed class FilesSidebarReadConnectionTests
             if (@event is ScanProgress.FileIndexed && Interlocked.Exchange(ref _first, 1) == 0)
             {
                 Held.Set();
-                _ = Release.Wait(TimeSpan.FromSeconds(60));
+                _ = Release.Wait(Parks.Bound);
             }
         }
     }

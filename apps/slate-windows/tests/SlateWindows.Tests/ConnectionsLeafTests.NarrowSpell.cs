@@ -88,7 +88,7 @@ public sealed partial class ConnectionsLeafTests
             host.Clear();
 
             host.Workspace.WorkspaceRowWidth = Narrow;
-            (ManualResetEventSlim gate, ManualResetEventSlim reached) = Park(leaf);
+            ParkedFetch parked = Park(leaf);
             File.WriteAllText(Path.Combine(vault.Root, "narrow-new.md"), "[[hub]]\n");
             using (var cancel = new CancelToken())
             {
@@ -99,13 +99,14 @@ public sealed partial class ConnectionsLeafTests
                 SpinWait.SpinUntil(() =>
                 {
                     PumpedDispatcher.Drain();
-                    return reached.IsSet;
+                    return parked.Reached.IsSet;
                 }, TimeSpan.FromSeconds(10)),
                 "no load was issued for the publication");
 
             host.Workspace.WorkspaceRowWidth = Wide;
-            gate.Set();
+            parked.Gate.Set();
             host.Settle();
+            Assert.False(parked.TimedOut, "the parked fetch ran out before its release: a step waited for it");
 
             Assert.True(leaf.IsCurrent);
             Assert.Equal(ConnectionsLoadState.Ready, leaf.Publication.State);

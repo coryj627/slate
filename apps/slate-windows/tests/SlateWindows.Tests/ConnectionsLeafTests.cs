@@ -758,9 +758,9 @@ public sealed partial class ConnectionsLeafTests
             // EQUAL: the fetch parks after its crossing (its tree carries the
             // current generation), the probe marks that same generation, and
             // the install finds the mark not above the tree — no reload.
-            (ManualResetEventSlim gate, ManualResetEventSlim reached) = Park(leaf);
+            ParkedFetch parked = Park(leaf);
             host.OpenNote(Hub);
-            Assert.True(reached.Wait(TimeSpan.FromSeconds(10)), "the fetch never parked");
+            Assert.True(parked.Reached.Wait(TimeSpan.FromSeconds(10)), "the fetch never parked");
             host.Workspace.NotifyGraphOfVaultChange();
             Assert.True(
                 SpinWait.SpinUntil(() =>
@@ -771,8 +771,9 @@ public sealed partial class ConnectionsLeafTests
                 "the probe marked nothing while the load was in flight");
             ulong marked = leaf.HighWaterForTests;
             int loads = host.Loads;
-            gate.Set();
+            parked.Gate.Set();
             host.Settle();
+            Assert.False(parked.TimedOut, "the parked fetch ran out before its release: a step waited for it");
             Assert.Equal(loads, host.Loads);
             Assert.Equal(marked, leaf.HighWaterForTests);
             Assert.Equal(ConnectionsLoadState.Ready, leaf.Publication.State);
@@ -783,9 +784,9 @@ public sealed partial class ConnectionsLeafTests
             // reloads silently ONCE, installs the new tree and clears the mark.
             string spokenForTheOldTree = Render(new GraphA11yEvent.GraphNeighborhoodSummary(
                 host.Session.GraphConnectionsTree(Two, 1, SlateUniffiMethods.GraphConnectionsFilter()).SummaryCounts));
-            (gate, reached) = Park(leaf);
+            ParkedFetch parkedAgain = Park(leaf);
             host.OpenNote(Two);
-            Assert.True(reached.Wait(TimeSpan.FromSeconds(10)), "the second fetch never parked");
+            Assert.True(parkedAgain.Reached.Wait(TimeSpan.FromSeconds(10)), "the second fetch never parked");
             File.WriteAllText(Path.Combine(vault.Root, "high-water-new.md"), "[[2]]\n");
             using (var cancel = new CancelToken())
             {
@@ -801,8 +802,9 @@ public sealed partial class ConnectionsLeafTests
                 "the probe did not mark the moved generation");
             loads = host.Loads;
             host.Clear();
-            gate.Set();
+            parkedAgain.Gate.Set();
             host.Settle();
+            Assert.False(parkedAgain.TimedOut, "the second parked fetch ran out before its release: a step waited for it");
             Assert.Equal(loads + 1, host.Loads);
             Assert.Equal(0UL, leaf.HighWaterForTests);
             // An explicit array here, not the collection expression the rest

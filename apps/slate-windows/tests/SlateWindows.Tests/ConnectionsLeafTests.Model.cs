@@ -989,6 +989,11 @@ public sealed partial class ConnectionsLeafTests
             : tabs[0];
     }
 
+    /// <summary>The create <see cref="Route.GhostCreateSourceMoved"/>
+    /// parks until <see cref="Drive"/> releases it. A release that never
+    /// came within the bound is RECORDED in <see cref="TimedOut"/>, which
+    /// the cell runner that made the creator reads after its last
+    /// release.</summary>
     private sealed class ParkedCreator(VaultSession session) : FileManagement.ISurfaceNoteCreator
     {
         private readonly RecordingCreator _inner = new(session);
@@ -997,10 +1002,15 @@ public sealed partial class ConnectionsLeafTests
 
         public ManualResetEventSlim Gate { get; } = new(false);
 
+        public bool TimedOut { get; private set; }
+
         public FileManagement.NoteCreateResult TryCreateNote(string path, string content)
         {
             Reached.Set();
-            Gate.Wait(TimeSpan.FromSeconds(10));
+            if (!Gate.Wait(TimeSpan.FromSeconds(80)))
+            {
+                TimedOut = true;
+            }
             return _inner.TryCreateNote(path, content);
         }
 
@@ -1010,6 +1020,12 @@ public sealed partial class ConnectionsLeafTests
 
         public void SpeakCaveat(string caveat) => _inner.SpeakCaveat(caveat);
     }
+
+    /// <summary>The parked creator a cell's route needs, made by the cell
+    /// runner that reads its record: one for
+    /// <see cref="Route.GhostCreateSourceMoved"/>, none otherwise.</summary>
+    private static ParkedCreator? NewParkedCreator(Host host, Cell cell) =>
+        cell.Route == Route.GhostCreateSourceMoved ? new ParkedCreator(host.Session) : null;
 
     /// <summary>A model host: a production-like lifecycle generation (a
     /// restored graph tab publishes under the lifecycle's counter, PR A).</summary>
@@ -1109,7 +1125,7 @@ public sealed partial class ConnectionsLeafTests
     /// a tab beside, a split, the depth at its bound, a creator, a dirty
     /// tab, a canvas. Asserts the arranged state. Returns the parked
     /// fetch. Under a pin, <see cref="ArrangePinned"/>.</summary>
-    private static ParkedFetch? Arrange(Host host, Cell cell, Fixture fixture, int stamp, Action<ParkedFetch>? ownParkedFetch = null)
+    private static ParkedFetch? Arrange(Host host, Cell cell, Fixture fixture, int stamp, Action<ParkedFetch>? ownParkedFetch = null, ParkedCreator? creator = null)
     {
         host.Workspace.ActiveLeaf = Host.OutlineLeaf;
         bool rootInNewTab = false;
@@ -1144,7 +1160,8 @@ public sealed partial class ConnectionsLeafTests
                 host.Workspace.GraphNoteCreator = new FailingCreator(InjectedFailure);
                 break;
             case Route.GhostCreateSourceMoved:
-                host.Workspace.GraphNoteCreator = new ParkedCreator(host.Session);
+                host.Workspace.GraphNoteCreator = creator
+                    ?? throw new InvalidOperationException("the route parks its create: pass the creator NewParkedCreator made");
                 break;
         }
         host.Settle();
@@ -1763,7 +1780,7 @@ public sealed partial class ConnectionsLeafTests
 
     /// <summary>Drive the route; returns the line captured mid-route where
     /// the derivation names one.</summary>
-    private static string? Drive(Host host, Cell cell, Fixture fixture, ParkedFetch? parked, Action? disposeWorkspace = null)
+    private static string? Drive(Host host, Cell cell, Fixture fixture, ParkedFetch? parked, Action? disposeWorkspace = null, ParkedCreator? creator = null)
     {
         switch (cell.Route)
         {
@@ -1842,7 +1859,10 @@ public sealed partial class ConnectionsLeafTests
                 break;
             case Route.GhostCreateSourceMoved:
                 {
-                    var creator = (ParkedCreator)host.Workspace.GraphNoteCreator!;
+                    if (creator is null)
+                    {
+                        throw new InvalidOperationException("the route parks its create: pass the creator NewParkedCreator made");
+                    }
                     host.Leaf.Activate(FirstGhost(host.Leaf).Ghost, newTab: false);
                     Assert.True(creator.Reached.Wait(TimeSpan.FromSeconds(10)), "the create never reached the gate");
                     host.OpenNote(Two);
@@ -2063,7 +2083,7 @@ public sealed partial class ConnectionsLeafTests
         {
             _ = SpinWait.SpinUntil(
                 () => host.Leaf.IsRetired || stop.IsCancellationRequested,
-                TimeSpan.FromSeconds(10));
+                Parks.Bound);
             bool retired = host.Leaf.IsRetired;
             parked.Gate.Set();
             return retired;
@@ -2260,6 +2280,7 @@ public sealed partial class ConnectionsLeafTests
                     string? lineBefore = null;
                     string? captured = null;
                     ParkedFetch? parked = null;
+                    ParkedCreator? creator = null;
                     try
                     {
                         timing.Phase("sessionSetup");
@@ -2280,10 +2301,11 @@ public sealed partial class ConnectionsLeafTests
                         {
                             timing.Phase("sessionSetup");
                             host = resources.Host = ModelHost(vault.Root);
+                            creator = NewParkedCreator(host, cell);
                             try
                             {
                                 timing.Phase("arrangement");
-                                parked = Arrange(host, cell, fixture, driven, fetch => resources.Parked = fetch);
+                                parked = Arrange(host, cell, fixture, driven, fetch => resources.Parked = fetch, creator);
                             }
                             catch (Exception arrangement) when (arrangement is Xunit.Sdk.XunitException or InvalidOperationException)
                             {
@@ -2301,7 +2323,7 @@ public sealed partial class ConnectionsLeafTests
                             host.Clear();
                             before = host.Loads;
                             timing.Phase("drive");
-                            captured = Drive(host, cell, fixture, parked, resources.DisposeWorkspace);
+                            captured = Drive(host, cell, fixture, parked, resources.DisposeWorkspace, creator);
                             parked?.Gate.Set();
                         }
                     }
@@ -2310,6 +2332,12 @@ public sealed partial class ConnectionsLeafTests
                         timing.Phase("cleanup");
                         failures.Add($"{cell}: the drive failed — {drive.Message.ReplaceLineEndings(" ")}");
                         return;
+                    }
+                    finally
+                    {
+                        // Every path releases the parked create, the
+                        // arrangement's early return included.
+                        creator?.Gate.Set();
                     }
                     timing.Phase("settleAndVerify");
                     SettleTheDocuments(host);
@@ -2330,6 +2358,10 @@ public sealed partial class ConnectionsLeafTests
                     if (parked is { TimedOut: true })
                     {
                         mismatch.Add("the parked fetch resumed on its own before the route released it");
+                    }
+                    if (creator is { TimedOut: true })
+                    {
+                        mismatch.Add("the parked create resumed on its own before the route released it");
                     }
                     if (loads != expected.Loads && loads != expected.LoadsOr)
                     {

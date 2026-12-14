@@ -7573,12 +7573,84 @@ public sealed class TestWaitCensus
                 {
                     return Run(branch.Statement, 0) == PathEnd.Counts;
                 }
+                if (around is ArgumentSyntax { Parent: ArgumentListSyntax { Parent: InvocationExpressionSyntax collect } } argument
+                    && !IsAnAssertCall(collect)
+                    && CollectorAsserts(collect, argument))
+                {
+                    return true;
+                }
                 if (around is StatementSyntax or AnonymousFunctionExpressionSyntax)
                 {
                     if (around is not ExpressionStatementSyntax and not LocalDeclarationStatementSyntax)
                     {
                         return false;
                     }
+                }
+            }
+            return false;
+        }
+
+        /// <summary>A record read in a collector's argument, as
+        /// <c>findings.Expect(!held.RanOut, ...)</c>: the collector's member,
+        /// in the test assembly, reads that parameter in an <c>if</c> whose
+        /// branch adds to a field of its type, and the same function calls
+        /// afterwards, on the same collector, a member of that type that reads
+        /// the field in an Assert (one level each way).</summary>
+        private bool CollectorAsserts(InvocationExpressionSyntax collect, ArgumentSyntax argument)
+        {
+            SemanticModel model = ModelOf(collect);
+            if (collect.Expression is not MemberAccessExpressionSyntax access
+                || model.GetSymbolInfo(collect).Symbol is not IMethodSymbol method
+                || !SymbolEqualityComparer.Default.Equals(method.ContainingAssembly, compilation.Assembly)
+                || model.GetSymbolInfo(ClockSyntax.Bare(access.Expression)).Symbol is not { } collector
+                || collector is not (ILocalSymbol or IFieldSymbol or IPropertySymbol or IParameterSymbol)
+                || model.GetOperation(argument) is not IArgumentOperation { Parameter: { } parameter }
+                || BodyOf(method.OriginalDefinition) is not { } body
+                || ClockSyntax.FunctionAround(collect) is not { } function)
+            {
+                return false;
+            }
+            SemanticModel inner = ModelOf(body);
+            HashSet<ISymbol> fields = new(SymbolEqualityComparer.Default);
+            foreach (IdentifierNameSyntax name in body.DescendantNodes().OfType<IdentifierNameSyntax>())
+            {
+                if (!SymbolEqualityComparer.Default.Equals(inner.GetSymbolInfo(name).Symbol, parameter.OriginalDefinition)
+                    || name.Ancestors().OfType<IfStatementSyntax>().FirstOrDefault(branch => branch.Condition.Span.Contains(name.Span)) is not { } branch)
+                {
+                    continue;
+                }
+                foreach (InvocationExpressionSyntax add in branch.Statement.DescendantNodesAndSelf().OfType<InvocationExpressionSyntax>())
+                {
+                    if (add.Expression is MemberAccessExpressionSyntax { Name.Identifier.ValueText: "Add" } adds
+                        && inner.GetSymbolInfo(ClockSyntax.Bare(adds.Expression)).Symbol is { } field
+                        && field is IFieldSymbol or IPropertySymbol
+                        && SymbolEqualityComparer.Default.Equals(field.ContainingType?.OriginalDefinition, method.ContainingType.OriginalDefinition))
+                    {
+                        fields.Add(field.OriginalDefinition);
+                    }
+                }
+            }
+            if (fields.Count == 0)
+            {
+                return false;
+            }
+            foreach (InvocationExpressionSyntax later in function.DescendantNodes().OfType<InvocationExpressionSyntax>())
+            {
+                if (later.SpanStart < collect.Span.End
+                    || later.Expression is not MemberAccessExpressionSyntax on
+                    || !SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(ClockSyntax.Bare(on.Expression)).Symbol, collector)
+                    || model.GetSymbolInfo(later).Symbol is not IMethodSymbol check
+                    || BodyOf(check.OriginalDefinition) is not { } checkBody)
+                {
+                    continue;
+                }
+                SemanticModel checkModel = ModelOf(checkBody);
+                if (checkBody.DescendantNodes().OfType<IdentifierNameSyntax>().Any(name =>
+                    checkModel.GetSymbolInfo(name).Symbol is { } read
+                    && fields.Contains(read.OriginalDefinition)
+                    && name.Ancestors().OfType<InvocationExpressionSyntax>().Any(IsAnAssertCall)))
+                {
+                    return true;
                 }
             }
             return false;
@@ -8264,6 +8336,8 @@ public sealed class TestWaitCensus
         { "a read before the holder's last release", UnitProject, HeldOwner + "[Fact] public void F() { using var held = Make(seam); held.AssertHeld(); held.Release(); }", "5d" },
         { "a read through a method group after the release", UnitProject, HeldOwner + "[Fact] public void F() { using var held = Make(seam); held.Release(); Assert.ThrowsAny<Exception>(held.AssertHeld); }", "clean" },
         { "an asserting member that releases before it reads", UnitProject, HeldOwner + "[Fact] public void F() { using var held = Make(seam); held.ReleaseAndAssert(); }", "clean" },
+        { "a record read in findings.Expect, the collector's AssertNone called", UnitProject, HeldOwner + "sealed class Findings { private readonly List<string> missed = new(); public void Expect(bool held, string what) { if (!held) { missed.Add(what); } } public void AssertNone() => Assert.Empty(missed); } [Fact] public void F() { var findings = new Findings(); using var held = Make(seam); held.Release(); findings.Expect(!held.RanOut, \"the hold ran out\"); findings.AssertNone(); }", "clean" },
+        { "a record read in findings.Expect, AssertNone not called", UnitProject, HeldOwner + "sealed class Findings { private readonly List<string> missed = new(); public void Expect(bool held, string what) { if (!held) { missed.Add(what); } } public void AssertNone() => Assert.Empty(missed); } [Fact] public void F() { var findings = new Findings(); using var held = Make(seam); held.Release(); findings.Expect(!held.RanOut, \"the hold ran out\"); }", "5d" },
         { "two creations, each read", UnitProject, HeldOwner + "[Fact] public void F() { using var first = Make(seam); using var second = Make(seam); first.Release(); second.Release(); first.AssertHeld(); second.AssertHeld(); }", "clean" },
         { "two creations, one read", UnitProject, HeldOwner + "[Fact] public void F() { using var first = Make(seam); using var second = Make(seam); first.Release(); second.Release(); first.AssertHeld(); }", "5d" },
         { "two creations in one local reassigned between them", UnitProject, HeldOwner + "[Fact] public void F() { var held = Make(seam); held.Release(); held = Make(seam); held.Release(); held.AssertHeld(); }", "5d" },

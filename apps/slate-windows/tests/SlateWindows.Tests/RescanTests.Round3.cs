@@ -42,14 +42,21 @@ public sealed partial class RescanTests
             if (operation == "reseat")
             {
                 parked.Set();
-                _ = release.Wait(TimeSpan.FromSeconds(30));
+                _ = release.Wait(Parks.Bound);
             }
         };
 
-        Task run = h.Lifecycle.RescanAsync(RescanReason.Explicit);
-        h.Context.RunUntil(() => parked.IsSet, "the re-seat's worker call");
-        Assert.Equal("ghost.md", tab.Path);
-        release.Set();
+        Task run;
+        try
+        {
+            run = h.Lifecycle.RescanAsync(RescanReason.Explicit);
+            h.Context.RunUntil(() => parked.IsSet, "the re-seat's worker call");
+            Assert.Equal("ghost.md", tab.Path);
+        }
+        finally
+        {
+            release.Set();
+        }
         h.Context.Await(run);
 
         Assert.Equal("Ghost.md", tab.Path);
@@ -125,38 +132,45 @@ public sealed partial class RescanTests
             if (path == "ghost.md" && !parked.IsSet)
             {
                 parked.Set();
-                _ = release.Wait(TimeSpan.FromSeconds(30));
+                _ = release.Wait(Parks.Bound);
             }
 
             return null;
         };
 
-        CacheSql.TrimTheFeedPastTheCursor(h.Root);
-        h.Now += TimeSpan.FromMinutes(1);
-
-        Task run = h.Lifecycle.RescanAsync(RescanReason.Foreground);
-        h.Context.RunUntil(() => parked.IsSet, "the hash read parked in its disk probe");
-
-        long releasedAt = 0;
-        _ = Task.Run(async () =>
+        try
         {
-            await Task.Delay(800);
-            Volatile.Write(ref releasedAt, h.Clock.ElapsedMilliseconds);
-            release.Set();
-        });
-        h.Lifecycle.CloseVault();
-        long closedAt = h.Clock.ElapsedMilliseconds;
-        h.Context.Await(run, "the closed rescan");
+            CacheSql.TrimTheFeedPastTheCursor(h.Root);
+            h.Now += TimeSpan.FromMinutes(1);
 
-        (string Operation, Exception? Failure, long At) hashes =
-            Assert.Single(h.CoreCallOutcomes, outcome => outcome.Operation == "hashes");
-        Assert.True(hashes.At <= closedAt, $"the close returned at {closedAt} ms, before the hash read ended at {hashes.At} ms");
-        Assert.True(Volatile.Read(ref releasedAt) > 0);
-        Assert.True(
-            hashes.Failure is null or VaultException.Cancelled,
-            $"the hash read ran on a closed session: {hashes.Failure?.GetType().Name}");
-        Assert.DoesNotContain(h.CoreCallOutcomes, outcome => outcome.Operation == "list");
-        Assert.DoesNotContain(h.Events, e => e is A11yEvent.VaultRescanFinished or A11yEvent.VaultRescanIncomplete);
+            Task run = h.Lifecycle.RescanAsync(RescanReason.Foreground);
+            h.Context.RunUntil(() => parked.IsSet, "the hash read parked in its disk probe");
+
+            long releasedAt = 0;
+            _ = Task.Run(async () =>
+            {
+                await Task.Delay(800);
+                Volatile.Write(ref releasedAt, h.Clock.ElapsedMilliseconds);
+                release.Set();
+            });
+            h.Lifecycle.CloseVault();
+            long closedAt = h.Clock.ElapsedMilliseconds;
+            h.Context.Await(run, "the closed rescan");
+
+            (string Operation, Exception? Failure, long At) hashes =
+                Assert.Single(h.CoreCallOutcomes, outcome => outcome.Operation == "hashes");
+            Assert.True(hashes.At <= closedAt, $"the close returned at {closedAt} ms, before the hash read ended at {hashes.At} ms");
+            Assert.True(Volatile.Read(ref releasedAt) > 0);
+            Assert.True(
+                hashes.Failure is null or VaultException.Cancelled,
+                $"the hash read ran on a closed session: {hashes.Failure?.GetType().Name}");
+            Assert.DoesNotContain(h.CoreCallOutcomes, outcome => outcome.Operation == "list");
+            Assert.DoesNotContain(h.Events, e => e is A11yEvent.VaultRescanFinished or A11yEvent.VaultRescanIncomplete);
+        }
+        finally
+        {
+            release.Set();
+        }
     });
 
     // --- (4) a cancelled run stops awaiting at once -----------------------------
@@ -206,38 +220,45 @@ public sealed partial class RescanTests
         w.Reading.FetchFaultForTests = () =>
         {
             parked.Set();
-            _ = release.Wait(TimeSpan.FromSeconds(30));
+            _ = release.Wait(Parks.Bound);
             return null;
         };
-        using var cancellation = new CancellationTokenSource();
-        Task dependents = w.ReSyncDependentsAsync(cancellation.Token);
-        Assert.True(PumpedDispatcher.PumpUntil(() => parked.IsSet), "the reading fetch parking");
-
-        // The close cancels the run: the re-sync stops awaiting at once.
-        cancellation.Cancel();
-        Assert.True(PumpedDispatcher.PumpUntil(() => dependents.IsCompleted), "the cancelled re-sync ending");
-        Assert.True(dependents.IsCanceled);
-        Assert.False(w.Reading.WhenRefreshWorkDrained().IsCompleted);
-
-        var clock = System.Diagnostics.Stopwatch.StartNew();
-        long releasedAt = 0;
-        _ = Task.Run(async () =>
+        try
         {
-            await Task.Delay(800);
-            Volatile.Write(ref releasedAt, clock.ElapsedMilliseconds);
-            release.Set();
-        });
-        w.DisposeWorkspace();
-        long returnedAt = clock.ElapsedMilliseconds;
-        // What the lifecycle does next.
-        w.Session.Dispose();
-        Assert.True(PumpedDispatcher.PumpUntil(() => w.Reading.WhenRefreshWorkDrained().IsCompleted));
+            using var cancellation = new CancellationTokenSource();
+            Task dependents = w.ReSyncDependentsAsync(cancellation.Token);
+            Assert.True(PumpedDispatcher.PumpUntil(() => parked.IsSet), "the reading fetch parking");
 
-        long released = Volatile.Read(ref releasedAt);
-        Assert.True(
-            released > 0 && returnedAt >= released,
-            $"the teardown returned at {returnedAt} ms, before the fetch was released at {released} ms");
-        Assert.Null(w.Reading.LastTerminalFailureForTests);
+            // The close cancels the run: the re-sync stops awaiting at once.
+            cancellation.Cancel();
+            Assert.True(PumpedDispatcher.PumpUntil(() => dependents.IsCompleted), "the cancelled re-sync ending");
+            Assert.True(dependents.IsCanceled);
+            Assert.False(w.Reading.WhenRefreshWorkDrained().IsCompleted);
+
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            long releasedAt = 0;
+            _ = Task.Run(async () =>
+            {
+                await Task.Delay(800);
+                Volatile.Write(ref releasedAt, clock.ElapsedMilliseconds);
+                release.Set();
+            });
+            w.DisposeWorkspace();
+            long returnedAt = clock.ElapsedMilliseconds;
+            // What the lifecycle does next.
+            w.Session.Dispose();
+            Assert.True(PumpedDispatcher.PumpUntil(() => w.Reading.WhenRefreshWorkDrained().IsCompleted));
+
+            long released = Volatile.Read(ref releasedAt);
+            Assert.True(
+                released > 0 && returnedAt >= released,
+                $"the teardown returned at {returnedAt} ms, before the fetch was released at {released} ms");
+            Assert.Null(w.Reading.LastTerminalFailureForTests);
+        }
+        finally
+        {
+            release.Set();
+        }
     }));
 
     // --- (5) a reading failure is counted, and silent ---------------------------
@@ -414,19 +435,26 @@ public sealed partial class RescanTests
                 {
                     work();
                     read.Set();
-                    _ = unpark.Wait(TimeSpan.FromSeconds(30));
+                    _ = unpark.Wait(Parks.Bound);
                 },
                 CancellationToken.None)
             : Task.Run(work, token);
 
-        Task run = h.Lifecycle.RescanAsync(RescanReason.Explicit);
-        h.Context.RunUntil(() => read.IsSet, "the rescan's tree snapshot");
-        // The replacement's tag tree fails.
-        h.Sidebar.AfterTagTreeForTests = () => throw new VaultException.Io("injected tag tree failure");
-        int batches = h.QuickOpen.AppliedChangeBatchesForTests;
-        h.CreateInCore("made.md", "# Made\n");
-        h.Context.RunUntil(() => h.QuickOpen.AppliedChangeBatchesForTests > batches, "the Slate write's event");
-        unpark.Set();
+        Task run;
+        try
+        {
+            run = h.Lifecycle.RescanAsync(RescanReason.Explicit);
+            h.Context.RunUntil(() => read.IsSet, "the rescan's tree snapshot");
+            // The replacement's tag tree fails.
+            h.Sidebar.AfterTagTreeForTests = () => throw new VaultException.Io("injected tag tree failure");
+            int batches = h.QuickOpen.AppliedChangeBatchesForTests;
+            h.CreateInCore("made.md", "# Made\n");
+            h.Context.RunUntil(() => h.QuickOpen.AppliedChangeBatchesForTests > batches, "the Slate write's event");
+        }
+        finally
+        {
+            unpark.Set();
+        }
         h.Context.Await(run);
 
         Assert.Equal([OneError], h.Spoken);

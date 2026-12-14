@@ -239,6 +239,7 @@ public sealed class FinalMergeDeltaTests
         Assert.True(PumpedDispatcher.PumpUntil(() => loads.Second.IsSet, TimeSpan.FromSeconds(10)), "the rerun parking");
 
         CloseWhileTheRerunIsParked(host, loads.ReleaseSecond);
+        loads.AssertTheFirstLoadHeld();
     }
 
     /// <summary>#1673's sibling: a tab built while the park stood keeps
@@ -262,6 +263,7 @@ public sealed class FinalMergeDeltaTests
         // Both calls went through the park, not round it.
         Assert.True(loads.First.IsSet, "premise: the first call was the park's first load");
         Assert.True(loads.Second.IsSet, "premise: the second call was the park's second load");
+        loads.AssertTheFirstLoadHeld();
     }
 
     /// <summary>Finding 3, the gap itself: the load's worker has ended but
@@ -322,6 +324,7 @@ public sealed class FinalMergeDeltaTests
         Assert.True(PumpedDispatcher.PumpUntil(() => loads.Second.IsSet, TimeSpan.FromSeconds(10)), "the rerun parking");
 
         CloseWhileTheRerunIsParked(host, loads.ReleaseSecond);
+        loads.AssertTheFirstLoadHeld();
     }
 
     /// <summary>A note that does not exist, opened (its load reads nothing,
@@ -350,10 +353,14 @@ public sealed class FinalMergeDeltaTests
     {
         using var parked = new ManualResetEventSlim(false);
         using var release = new ManualResetEventSlim(false);
+        bool createRanOut = false;
         tab.SaveWriteHookForTests = () =>
         {
             parked.Set();
-            _ = release.Wait(TimeSpan.FromSeconds(30));
+            if (!release.Wait(TimeSpan.FromSeconds(40)))
+            {
+                Volatile.Write(ref createRanOut, true);
+            }
         };
         try
         {
@@ -365,6 +372,7 @@ public sealed class FinalMergeDeltaTests
             release.Set();
             Assert.True(PumpedDispatcher.PumpUntil(() => save.IsCompleted, TimeSpan.FromSeconds(20)), "the save's publication");
             host.Settle();
+            Assert.False(Volatile.Read(ref createRanOut), "the parked create ran out before its release: the undo or the save waited for it");
             return save;
         }
         finally
@@ -455,6 +463,7 @@ public sealed class FinalMergeDeltaTests
     {
         private readonly PumpedSaveReentrancyTests.Host _host;
         private int _loads;
+        private bool _firstRanOut;
 
         internal ParkedLoads(PumpedSaveReentrancyTests.Host host)
         {
@@ -469,11 +478,14 @@ public sealed class FinalMergeDeltaTests
                     {
                         case 1:
                             First.Set();
-                            _ = ReleaseFirst.Wait(TimeSpan.FromSeconds(30));
+                            if (!ReleaseFirst.Wait(TimeSpan.FromSeconds(220)))
+                            {
+                                Volatile.Write(ref _firstRanOut, true);
+                            }
                             break;
                         case 2:
                             Second.Set();
-                            _ = ReleaseSecond.Wait(TimeSpan.FromSeconds(30));
+                            _ = ReleaseSecond.Wait(Parks.Bound);
                             break;
                     }
                 }
@@ -497,6 +509,12 @@ public sealed class FinalMergeDeltaTests
             Assert.True(PumpedDispatcher.PumpUntil(() => First.IsSet, TimeSpan.FromSeconds(10)), "the cache load parking");
             return tab.EditorInteractions!;
         }
+
+        /// <summary>The first park's record: a release that never came
+        /// within its bound. Each fact that builds the park calls this after
+        /// its last release.</summary>
+        internal void AssertTheFirstLoadHeld() =>
+            Assert.False(Volatile.Read(ref _firstRanOut), "the first parked cache load ran out before its release: a step waited for it");
 
         /// <summary>Releases both parks and takes the hook off the
         /// workspace; the events are left to the collector (#1673). A tab

@@ -361,7 +361,7 @@ public sealed class ReadingEmbedTests
             EditorInteractionCoordinator.SvgDecodeSlotsForTests = slots;
             EditorInteractionCoordinator.SvgDecodeBodyForTests = (_, _) =>
             {
-                release.Wait(TimeSpan.FromSeconds(10));
+                _ = release.Wait(Parks.Bound);
                 return null;
             };
             EditorInteractionCoordinator.SvgDecodeWaitForTests = (_, _) => 0x102;

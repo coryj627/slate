@@ -58,7 +58,7 @@ public sealed class SaveChainAdmissionTests
         tab.SaveWriteHookForTests = () =>
         {
             parked.Set();
-            _ = release.Wait(TimeSpan.FromSeconds(30));
+            _ = release.Wait(Parks.Bound);
         };
         try
         {
@@ -117,12 +117,12 @@ public sealed class SaveChainAdmissionTests
         tab.SaveWriteHookForTests = () =>
         {
             saveParked.Set();
-            _ = saveRelease.Wait(TimeSpan.FromSeconds(30));
+            _ = saveRelease.Wait(Parks.Bound);
         };
         h.Workspace.HistoryRestoreHookForTests = () =>
         {
             restoreParked.Set();
-            _ = restoreRelease.Wait(TimeSpan.FromSeconds(30));
+            _ = restoreRelease.Wait(Parks.Bound);
         };
         try
         {
@@ -174,7 +174,7 @@ public sealed class SaveChainAdmissionTests
         tab.SaveWriteHookForTests = () =>
         {
             parked.Set();
-            _ = release.Wait(TimeSpan.FromSeconds(30));
+            _ = release.Wait(Parks.Bound);
         };
         try
         {
@@ -257,7 +257,7 @@ public sealed class SaveChainAdmissionTests
         h.Workspace.HistoryRestoreHookForTests = () =>
         {
             parked.Set();
-            _ = release.Wait(TimeSpan.FromSeconds(30));
+            _ = release.Wait(Parks.Bound);
         };
         try
         {
@@ -302,7 +302,7 @@ public sealed class SaveChainAdmissionTests
         h.Workspace.HistoryRestoreHookForTests = () =>
         {
             parked.Set();
-            _ = release.Wait(TimeSpan.FromSeconds(30));
+            _ = release.Wait(Parks.Bound);
         };
         try
         {
@@ -339,7 +339,7 @@ public sealed class SaveChainAdmissionTests
         tab.SaveWriteHookForTests = () =>
         {
             parked.Set();
-            _ = release.Wait(TimeSpan.FromSeconds(30));
+            _ = release.Wait(Parks.Bound);
         };
         try
         {
@@ -390,7 +390,7 @@ public sealed class SaveChainAdmissionTests
         ghost.SaveWriteHookForTests = () =>
         {
             parked.Set();
-            _ = release.Wait(TimeSpan.FromSeconds(30));
+            _ = release.Wait(Parks.Bound);
         };
         try
         {
@@ -883,7 +883,7 @@ public sealed class SaveChainAdmissionTests
         tab.TaskToggleReadBackFaultForTests = () =>
         {
             entered.Set();
-            _ = release.Wait(TimeSpan.FromSeconds(30));
+            _ = release.Wait(Parks.Bound);
         };
         Environment.SetEnvironmentVariable("SLATE_TEST_FAULT_AFTER_WRITE", "cb14-renamed-midflight");
         try
@@ -936,7 +936,7 @@ public sealed class SaveChainAdmissionTests
         tab.TaskToggleBeforePublishForTests = () =>
         {
             entered.Set();
-            _ = release.Wait(TimeSpan.FromSeconds(30));
+            _ = release.Wait(Parks.Bound);
         };
         try
         {
@@ -994,7 +994,7 @@ public sealed class SaveChainAdmissionTests
             a.TaskToggleBeforePublishForTests = () =>
             {
                 entered.Set();
-                _ = release.Wait(TimeSpan.FromSeconds(30));
+                _ = release.Wait(Parks.Bound);
             };
             try
             {
@@ -1056,7 +1056,7 @@ public sealed class SaveChainAdmissionTests
         tab.TaskToggleReadBackFaultForTests = () =>
         {
             entered.Set();
-            _ = release.Wait(TimeSpan.FromSeconds(30));
+            _ = release.Wait(Parks.Bound);
         };
         Environment.SetEnvironmentVariable("SLATE_TEST_FAULT_AFTER_WRITE", "cb14-renamed-throws");
         try
@@ -1784,7 +1784,7 @@ public sealed class SaveChainAdmissionTests
             {
                 _ = Interlocked.Increment(ref writes);
                 parked.Set();
-                _ = release.Wait(TimeSpan.FromSeconds(30));
+                _ = release.Wait(Parks.Bound);
             };
         }
         try
@@ -4007,7 +4007,7 @@ public sealed class SaveChainAdmissionTests
         restoring.HistoryRestoreHookForTests = () =>
         {
             parked.Set();
-            _ = release.Wait(TimeSpan.FromSeconds(30));
+            _ = release.Wait(Parks.Bound);
             Thread.Sleep(200);
             Volatile.Write(ref workerFinished, true);
         };
@@ -4017,11 +4017,18 @@ public sealed class SaveChainAdmissionTests
             trackedAtJoin = restoring.SavesForTests.TrackedWorkersForTests;
             release.Set();
         };
-        restoring.RequestRestoreVersion(target);
-        Assert.True(PumpedDispatcher.PumpUntil(() => parked.IsSet, Hold), "premise: the restore never parked before its write");
-        restoring.Dispose();
-        Assert.Equal(1, trackedAtJoin);
-        Assert.True(Volatile.Read(ref workerFinished), "teardown returned while the restore's worker still ran");
+        try
+        {
+            restoring.RequestRestoreVersion(target);
+            Assert.True(PumpedDispatcher.PumpUntil(() => parked.IsSet, Hold), "premise: the restore never parked before its write");
+            restoring.Dispose();
+            Assert.Equal(1, trackedAtJoin);
+            Assert.True(Volatile.Read(ref workerFinished), "teardown returned while the restore's worker still ran");
+        }
+        finally
+        {
+            release.Set();
+        }
 
         // The property write, parked in its header wait when teardown begins.
         var spoken = new List<A11yEvent>();
@@ -4039,7 +4046,7 @@ public sealed class SaveChainAdmissionTests
         b.SaveWriteHookForTests = () =>
         {
             saveParked.Set();
-            _ = saveRelease.Wait(TimeSpan.FromSeconds(30));
+            _ = saveRelease.Wait(Parks.Bound);
         };
         try
         {
@@ -4054,7 +4061,7 @@ public sealed class SaveChainAdmissionTests
             header.RefreshReadHookForTests = () =>
             {
                 readParked.Set();
-                _ = readRelease.Wait(TimeSpan.FromSeconds(30));
+                _ = readRelease.Wait(Parks.Bound);
             };
             saveRelease.Set();
             Assert.True(PumpedDispatcher.PumpUntil(() => readParked.IsSet, Hold), "the save's header refresh never read");
@@ -4086,7 +4093,7 @@ public sealed class SaveChainAdmissionTests
         c.PropertyWriteHookForTests = () =>
         {
             writeParked.Set();
-            _ = writeRelease.Wait(TimeSpan.FromSeconds(30));
+            _ = writeRelease.Wait(Parks.Bound);
             Thread.Sleep(200);
             Volatile.Write(ref writeFinished, true);
         };
@@ -6789,7 +6796,7 @@ public sealed class SaveChainAdmissionTests
             B.SaveWriteHookForTests = () =>
             {
                 _saveParked.Set();
-                _ = _saveRelease.Wait(TimeSpan.FromSeconds(30));
+                _ = _saveRelease.Wait(Parks.Bound);
             };
             Task<bool> save = B.SaveAsync(
                 onSaved: () => H.Workspace.RefreshPropertiesFor(B.Path),
@@ -6817,7 +6824,7 @@ public sealed class SaveChainAdmissionTests
             Properties.RefreshReadHookForTests = () =>
             {
                 HeaderReadParked.Set();
-                _ = _readRelease.Wait(TimeSpan.FromSeconds(30));
+                _ = _readRelease.Wait(Parks.Bound);
                 if (Volatile.Read(ref _holdTheHeaderReadAtTeardown) && Teardown.Hold())
                 {
                     throw new IOException("the header's read ran after the fixture's session was gone (test seam)");

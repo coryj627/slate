@@ -271,6 +271,7 @@ public sealed class PumpedSaveReentrancyTests
         host.Settle();
         Assert.Equal(0, host.Workspace.SavesForTests.LiveWorkersForTests);
         Assert.True(host.Faults.Count == 0, string.Join("\n---\n", host.Faults));
+        host.AssertTheParkHeld();
         // The publication found its tab disposed and said nothing.
         Assert.DoesNotContain(
             host.Announced,
@@ -342,6 +343,7 @@ public sealed class PumpedSaveReentrancyTests
         host.Settle();
 
         Assert.True(host.Faults.Count == 0, string.Join("\n---\n", host.Faults));
+        host.AssertTheParkHeld();
         Assert.Equal(1, host.TabPrompts);
         (int writesAtPrompt, string diskAtPrompt) = Assert.IsType<(int, string)>(atPrompt);
         Assert.Equal(1, writesAtPrompt);
@@ -480,6 +482,7 @@ public sealed class PumpedSaveReentrancyTests
         host.Settle();
 
         Assert.True(host.Faults.Count == 0, string.Join("\n---\n", host.Faults));
+        host.AssertTheParkHeld();
         Assert.Equal(typing ? 2 : 1, host.WritesTo("note0.md"));
         Assert.Equal(2, host.Announced.Count(item => item.Event is A11yEvent.NoteSaved));
         string disk = host.Disk("note0.md");
@@ -526,6 +529,7 @@ public sealed class PumpedSaveReentrancyTests
         }
         host.Settle();
 
+        host.AssertTheParkHeld();
         Assert.True(host.T.IsDirty);
         Assert.DoesNotContain(host.Announced, item => item.Event is A11yEvent.NoteSaved);
         if (failure == "conflict")
@@ -672,6 +676,7 @@ public sealed class PumpedSaveReentrancyTests
                     break;
             }
             host.Settle();
+            host.AssertTheParkHeld();
 
             A11yEvent[] closeLines =
             [
@@ -727,6 +732,7 @@ public sealed class PumpedSaveReentrancyTests
         host.Settle();
 
         Assert.True(host.Faults.Count == 0, string.Join("\n---\n", host.Faults));
+        host.AssertTheParkHeld();
         Assert.DoesNotContain(
             host.Announced,
             item => item.Event is A11yEvent.NoteSaveConflict or A11yEvent.NoteSaveBlocked);
@@ -769,6 +775,7 @@ public sealed class PumpedSaveReentrancyTests
         host.Settle();
 
         Assert.True(host.Faults.Count == 0, string.Join("\n---\n", host.Faults));
+        host.AssertTheParkHeld();
         var saved = Assert.Single(host.Announced, item => item.Event is A11yEvent.NoteSaved);
         Assert.Equal("note3.md", Assert.IsType<A11yEvent.NoteSaved>(saved.Event).Filename);
         Assert.DoesNotContain(
@@ -812,6 +819,7 @@ public sealed class PumpedSaveReentrancyTests
         host.Settle();
 
         Assert.True(host.Faults.Count == 0, string.Join("\n---\n", host.Faults));
+        host.AssertTheParkHeld();
         Assert.DoesNotContain(
             host.Announced,
             item => item.Event is A11yEvent.NoteSaved
@@ -917,6 +925,7 @@ public sealed class PumpedSaveReentrancyTests
         host.Settle();
 
         Assert.True(escaped is null, $"{site}: {escaped}");
+        host.AssertTheParkHeld();
         Assert.Equal(1, log.FaultsLogged);
         // The write landed and was adopted before the publication faulted.
         Assert.False(host.S.IsDirty);
@@ -1048,30 +1057,41 @@ public sealed class PumpedSaveReentrancyTests
         using var parked = new ManualResetEventSlim();
         using var release = new ManualResetEventSlim();
         int targetWrites = 0;
+        bool ranOut = false;
         host.T.SaveWriteHookForTests = () =>
         {
             if (Interlocked.Increment(ref targetWrites) == 1)
             {
                 parked.Set();
-                release.Wait(TimeSpan.FromSeconds(20));
+                if (!release.Wait(TimeSpan.FromSeconds(20)))
+                {
+                    Volatile.Write(ref ranOut, true);
+                }
                 throw new InjectedSaveFault();
             }
         };
 
-        // The target's save parks, then faults.
-        host.Workspace.SaveActiveCommand.Execute(null);
-        Assert.True(parked.Wait(TimeSpan.FromSeconds(10)), "the first save never started");
-        host.Type(host.T, "Marker-B");
-        // The peer's save queues on the file's chain behind it...
-        host.Workspace.SelectGroupFromKeyboardFocus(host.G2);
-        host.G2.ActiveTab = host.P;
-        host.Workspace.SaveActiveCommand.Execute(null);
-        // ...and the target's next save waits for both: the tab's chain ends
-        // at the faulting save, the file's at the peer's.
-        host.Workspace.SelectGroupFromKeyboardFocus(host.G1);
-        host.G1.ActiveTab = host.T;
-        host.Workspace.SaveActiveCommand.Execute(null);
-        release.Set();
+        try
+        {
+            // The target's save parks, then faults.
+            host.Workspace.SaveActiveCommand.Execute(null);
+            Assert.True(parked.Wait(TimeSpan.FromSeconds(10)), "the first save never started");
+            host.Type(host.T, "Marker-B");
+            // The peer's save queues on the file's chain behind it...
+            host.Workspace.SelectGroupFromKeyboardFocus(host.G2);
+            host.G2.ActiveTab = host.P;
+            host.Workspace.SaveActiveCommand.Execute(null);
+            // ...and the target's next save waits for both: the tab's chain
+            // ends at the faulting save, the file's at the peer's.
+            host.Workspace.SelectGroupFromKeyboardFocus(host.G1);
+            host.G1.ActiveTab = host.T;
+            host.Workspace.SaveActiveCommand.Execute(null);
+            Assert.False(Volatile.Read(ref ranOut), "the parked save ran out before its release: a Save command waited for it");
+        }
+        finally
+        {
+            release.Set();
+        }
         host.Settle();
         Assert.True(
             PumpedDispatcher.PumpUntil(() => host.Workspace.LastSaveObservationForTests.IsCompleted),
@@ -1097,6 +1117,7 @@ public sealed class PumpedSaveReentrancyTests
         private readonly Dictionary<string, int> _writes = new(StringComparer.Ordinal);
         private int _parkCandidates;
         private bool _parkAfterWrite;
+        private bool _ranOut;
         private bool _lifecycleDisposed;
         private readonly ManualResetEventSlim _treeReadsOpen = new(initialState: true);
         private int _treeReadsStarted;
@@ -1309,6 +1330,7 @@ public sealed class PumpedSaveReentrancyTests
             string cell = $"{site} × {mutation}";
             Assert.True(Faults.Count == 0, $"{cell}:\n" + string.Join("\n---\n", Faults));
             Assert.True(MutationRanWhileParked, $"{cell}: the mutation did not run while the write was parked");
+            Assert.False(Volatile.Read(ref _ranOut), $"{cell}: the parked write ran out before its release: the site waited for it");
             if (site == "save")
             {
                 Assert.True(SaveReturnedWithoutPumping, $"{cell}: the Save command waited in a frame");
@@ -1370,6 +1392,13 @@ public sealed class PumpedSaveReentrancyTests
             }
             Assert.Equal(0, Workspace.SavesForTests.LiveWorkersForTests);
         }
+
+        /// <summary>The record <see cref="MaybePark"/> keeps, for a fact that
+        /// parks through <see cref="ParkFirstWrite"/> without calling
+        /// <see cref="AssertInvariants"/>: called after the fact's act and
+        /// its last release.</summary>
+        internal void AssertTheParkHeld() =>
+            Assert.False(Volatile.Read(ref _ranOut), "the parked write ran out before its release: a step waited for it");
 
         internal bool WaitParked() => _parked.Wait(TimeSpan.FromSeconds(10));
 
@@ -1567,7 +1596,10 @@ public sealed class PumpedSaveReentrancyTests
             if (Interlocked.Increment(ref _parkCandidates) == 1)
             {
                 _parked.Set();
-                _release.Wait(TimeSpan.FromSeconds(20));
+                if (!_release.Wait(TimeSpan.FromSeconds(20)))
+                {
+                    Volatile.Write(ref _ranOut, true);
+                }
             }
         }
 

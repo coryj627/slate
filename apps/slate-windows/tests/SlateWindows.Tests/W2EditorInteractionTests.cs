@@ -403,6 +403,7 @@ public sealed class W2EditorInteractionTests
         var announcements = new List<A11yEvent>();
         using var parked = new ManualResetEventSlim();
         using var release = new ManualResetEventSlim();
+        bool ranOut = false;
         var tab = new WorkspaceTabViewModel(
             session,
             new WorkspaceTabState(
@@ -415,7 +416,10 @@ public sealed class W2EditorInteractionTests
                 if (worker is EditorInteractionWorkerKind.EmbedPreview)
                 {
                     parked.Set();
-                    release.Wait(TimeSpan.FromSeconds(20));
+                    if (!release.Wait(TimeSpan.FromSeconds(20)))
+                    {
+                        Volatile.Write(ref ranOut, true);
+                    }
                 }
                 return null;
             });
@@ -434,6 +438,9 @@ public sealed class W2EditorInteractionTests
                 case "dispose": tab.Dispose(); break;
                 default: throw new ArgumentOutOfRangeException(nameof(retire), retire, null);
             }
+            Assert.False(
+                Volatile.Read(ref ranOut),
+                "the parked preview ran out before its release: it was not in flight at the retirement");
             release.Set();
 
             // The worker has run to its end and everything it queued has run
@@ -474,6 +481,7 @@ public sealed class W2EditorInteractionTests
         using var parked = new ManualResetEventSlim();
         using var release = new ManualResetEventSlim();
         int starts = 0;
+        bool ranOut = false;
         using var tab = new WorkspaceTabViewModel(
             session,
             new WorkspaceTabState(
@@ -488,7 +496,10 @@ public sealed class W2EditorInteractionTests
                     && Interlocked.Increment(ref starts) == 1)
                 {
                     parked.Set();
-                    release.Wait(TimeSpan.FromSeconds(20));
+                    if (!release.Wait(TimeSpan.FromSeconds(60)))
+                    {
+                        Volatile.Write(ref ranOut, true);
+                    }
                 }
                 return null;
             });
@@ -502,6 +513,9 @@ public sealed class W2EditorInteractionTests
 
             Assert.True(interactions.PreviewEmbedAt(Inside(tab.Text, "![[other]]")));
             WaitForUi(() => announcements.OfType<A11yEvent.EmbedPreviewShown>().Any());
+            Assert.False(
+                Volatile.Read(ref ranOut),
+                "the first preview's park ran out before its release: it was not in flight when the second was shown");
             release.Set();
             SettleWorkers(interactions);
             Assert.Equal(1, interactions.EmbedResolvesCancelledForTests);
@@ -677,7 +691,7 @@ public sealed class W2EditorInteractionTests
                 if (worker is EditorInteractionWorkerKind.EmbedPreview && parking.IsSet)
                 {
                     parked.Set();
-                    release.Wait(TimeSpan.FromSeconds(20));
+                    _ = release.Wait(Parks.Bound);
                 }
                 return null;
             });
@@ -877,7 +891,7 @@ public sealed class W2EditorInteractionTests
                 {
                     _ = Interlocked.Increment(ref resolves);
                     parked.Set();
-                    _ = release.Wait(TimeSpan.FromSeconds(20));
+                    _ = release.Wait(Parks.Bound);
                 }
 
                 return null;
@@ -965,7 +979,7 @@ public sealed class W2EditorInteractionTests
                 if (worker is EditorInteractionWorkerKind.EmbedPreview)
                 {
                     parked.Set();
-                    _ = release.Wait(TimeSpan.FromSeconds(20));
+                    _ = release.Wait(Parks.Bound);
                 }
 
                 return null;
@@ -1048,7 +1062,7 @@ public sealed class W2EditorInteractionTests
                 if (worker is EditorInteractionWorkerKind.EmbedPreview)
                 {
                     parked.Set();
-                    _ = release.Wait(TimeSpan.FromSeconds(20));
+                    _ = release.Wait(Parks.Bound);
                 }
 
                 return null;
