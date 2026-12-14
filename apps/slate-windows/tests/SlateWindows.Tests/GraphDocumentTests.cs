@@ -1364,10 +1364,16 @@ public sealed partial class GraphDocumentTests
             document.PublicationInstalled += _ => installs++;
             using var gate = new ManualResetEventSlim(false);
             using var reached = new ManualResetEventSlim(false);
+            // The park runs out only if nothing released it: the pair then
+            // went on by itself, which this fact must not read as a drain.
+            bool ranOut = false;
             document.FetchGateForTests = () =>
             {
                 reached.Set();
-                gate.Wait(Parks.Bound);
+                if (!gate.Wait(Parks.Bound))
+                {
+                    Volatile.Write(ref ranOut, true);
+                }
             };
             try
             {
@@ -1394,6 +1400,7 @@ public sealed partial class GraphDocumentTests
                 gate.Set();
             }
 
+            Assert.False(Volatile.Read(ref ranOut), "the parked pair's gate ran out before the teardown released it");
             Assert.True(document.IsRetired);
             // Read before anything pumps: the teardown's own bounded drain
             // saw the tracked work end. A teardown that ran out its bound

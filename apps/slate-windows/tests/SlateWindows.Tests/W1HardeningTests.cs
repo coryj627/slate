@@ -477,6 +477,9 @@ public sealed class W1VaultCloseBarrierTests
         using FixtureVault fixture = FixtureVault.Create(2, "tree-open-bound");
         using var providerStarted = new ManualResetEventSlim();
         using var releaseProvider = new ManualResetEventSlim();
+        // The read's park runs out only if nothing released it: the read then
+        // ended by itself, which this fact must not read as the close's await.
+        bool providerRanOut = false;
         var lifecycle = new VaultLifecycleViewModel(
             pickVault: () => Task.FromResult<string?>(fixture.Root),
             enqueueUi: action => action(),
@@ -486,7 +489,10 @@ public sealed class W1VaultCloseBarrierTests
             treeWorker: (work, _) => Task.Run(() =>
             {
                 providerStarted.Set();
-                releaseProvider.Wait(Parks.Bound);
+                if (!releaseProvider.Wait(Parks.Bound))
+                {
+                    Volatile.Write(ref providerRanOut, true);
+                }
                 work();
             }));
         try
@@ -508,6 +514,8 @@ public sealed class W1VaultCloseBarrierTests
         {
             releaseProvider.Set();
         }
+
+        Assert.False(Volatile.Read(ref providerRanOut), "the tree read's park ran out before the close released it");
     }
 
     [Fact]

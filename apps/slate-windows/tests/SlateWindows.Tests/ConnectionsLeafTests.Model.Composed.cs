@@ -1074,13 +1074,17 @@ public sealed partial class ConnectionsLeafTests
                     using Host host = ReRootHost(vault.Root, gate);
                     ComposedDerivation expected = DeriveComposed(cell, fixture);
                     int before;
-                    ParkedFetch? parked = null;
+                    // The arrangement's park and the drive's each keep their own
+                    // local: a drive that parks again must not drop the
+                    // arrangement's, unreleased and unread (#2150, rule 5d).
+                    ParkedFetch? arranged = null;
+                    ParkedFetch? driven = null;
                     string? lineBefore = null;
                     string? pinLineBefore = null;
                     try
                     {
                         timing.Phase("arrangement");
-                        parked = ArrangeComposed(host, cell, fixture, gate);
+                        arranged = ArrangeComposed(host, cell, fixture, gate);
                         if (expected.Root is { } rootBefore && SpeaksTheTreeBefore.Contains(cell.Route))
                         {
                             // The tree the parked load fetched: the target's, as it stands
@@ -1096,8 +1100,9 @@ public sealed partial class ConnectionsLeafTests
                         host.Clear();
                         before = host.Loads;
                         timing.Phase("drive");
-                        parked = DriveComposed(host, cell, gate, parked);
-                        parked?.Gate.Set();
+                        driven = DriveComposed(host, cell, gate, arranged);
+                        arranged?.Gate.Set();
+                        driven?.Gate.Set();
                         timing.Phase("settleAndVerify");
                         if (cell.Route is not (Composed.RetirementInDialog or Composed.RetirementInBackDialog))
                         {
@@ -1111,8 +1116,10 @@ public sealed partial class ConnectionsLeafTests
                     catch (Exception failure) when (failure is Xunit.Sdk.XunitException or InvalidOperationException)
                     {
                         timing.Phase("cleanup");
-                        parked?.Gate.Set();
-                        parked?.Dispose();
+                        arranged?.Gate.Set();
+                        arranged?.Dispose();
+                        driven?.Gate.Set();
+                        driven?.Dispose();
                         failures.Add($"{cell}: failed — {failure.Message.ReplaceLineEndings(" ")}");
                         return;
                     }
@@ -1127,9 +1134,13 @@ public sealed partial class ConnectionsLeafTests
                         }),
                     ];
                     var mismatch = new List<string>();
-                    if (parked is { TimedOut: true })
+                    if (arranged is { TimedOut: true })
                     {
-                        mismatch.Add("the parked fetch resumed on its own before the route released it");
+                        mismatch.Add("the arrangement's parked fetch resumed on its own before the route released it");
+                    }
+                    if (driven is { TimedOut: true })
+                    {
+                        mismatch.Add("the drive's parked fetch resumed on its own before the route released it");
                     }
                     if (loads != expected.Loads && loads != expected.LoadsOr)
                     {
