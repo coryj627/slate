@@ -1209,7 +1209,6 @@ public sealed partial class ConnectionsLeafTests
                         failures.Add($"{cell}: {string.Join("; ", mismatch)}{tabs}");
                     }
                     timing.Phase("cleanup");
-                    parked?.Dispose();
                     timing.Complete();
                 });
             }

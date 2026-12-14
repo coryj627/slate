@@ -2268,7 +2268,7 @@ public sealed partial class ConnectionsLeafTests
                             using (Host first = ModelHost(vault.Root))
                             {
                                 timing.Phase("arrangement");
-                                _ = Arrange(first, cell, fixture, driven);
+                                Assert.Null(Arrange(first, cell, fixture, driven));
                                 SettleTheDocuments(first);
                             }
                             // The launch IS the construction: its timeline from the start.
