@@ -5144,10 +5144,13 @@ public sealed class TestWaitCensus
     // fault the expiry hands back (a lambda returning an Exception), a loop
     // condition whose exit path counts, an if or ?: through the expiry's
     // path, a local followed to its reads, a record (a local an Assert in
-    // its declaring function reads, or a field or property, which 5d holds
-    // to its holders), a return followed to every call, or a test member's
-    // parameter; five steps at most. A path that branches counts only when
-    // every branch it reaches counts.
+    // its declaring function reads, or a field or property of a test-assembly
+    // type, which 5d holds to its holders), a return followed to every call,
+    // or a test member's parameter; five steps at most. A path that
+    // branches (an if, a switch, a try and its catches, a loop body that may
+    // not run, the arms of a ?: or a switch expression, the right side of
+    // &&, ||, ?? and ?.) counts only when every branch it reaches counts; a
+    // goto fails it.
     //
     // 5a: a park's bound folds to exactly its project's park bound
     //     (Parks.Bound in the unit project, GateParkBound in the gate's).
@@ -6296,9 +6299,11 @@ public sealed class TestWaitCensus
         /// it makes another wait or leaves its function without a value, it
         /// asserts, throws, writes a record that counts, or returns a value
         /// that is used; it falls through when it does none of these. An
-        /// <c>if</c> or a <c>switch</c> on the path is walked branch by
-        /// branch: it counts only when every branch counts, and fails when one
-        /// fails, so the answer does not hang on source order (ruling (d)).</summary>
+        /// <c>if</c>, a <c>switch</c>, a <c>try</c> and its catches, and a loop
+        /// body that may run no time are walked branch by branch: the path
+        /// counts only when every branch counts, and fails when one fails, so
+        /// the answer does not hang on source order (ruling (d); pass 2-3
+        /// fixes, m3). A <c>goto</c> fails it.</summary>
         private PathEnd Run(StatementSyntax statement, int steps)
         {
             switch (statement)
@@ -6349,6 +6354,51 @@ public sealed class TestWaitCensus
                     }
                     return all;
                 }
+                case TryStatementSyntax attempt:
+                {
+                    // The try body and each catch are branches; a finally
+                    // runs after whichever ran.
+                    PathEnd body = Run(attempt.Block, steps);
+                    foreach (CatchClauseSyntax handler in attempt.Catches)
+                    {
+                        body = Every(body, Run(handler.Block, steps));
+                    }
+                    if (attempt.Finally is { } last)
+                    {
+                        PathEnd closing = Run(last.Block, steps);
+                        if (closing == PathEnd.Fails || body == PathEnd.Falls)
+                        {
+                            return closing;
+                        }
+                    }
+                    return body;
+                }
+                case WhileStatementSyntax or ForStatementSyntax or CommonForEachStatementSyntax or DoStatementSyntax:
+                {
+                    // A loop on the path: its head runs first; a body that may
+                    // run no time is a branch beside the loop's end.
+                    PathEnd head = statement switch
+                    {
+                        WhileStatementSyntax whileLoop => Scan(whileLoop.Condition, steps),
+                        ForStatementSyntax forLoop => InOrder(
+                            [forLoop.Declaration, .. forLoop.Initializers, forLoop.Condition], steps),
+                        CommonForEachStatementSyntax eachLoop => Scan(eachLoop.Expression, steps),
+                        _ => PathEnd.Falls,
+                    };
+                    if (head != PathEnd.Falls)
+                    {
+                        return head;
+                    }
+                    PathEnd body = Run(BodyOf(statement)!, steps);
+                    if (statement is DoStatementSyntax doLoop)
+                    {
+                        return body != PathEnd.Falls ? body : Scan(doLoop.Condition, steps);
+                    }
+                    return RunsOnlyAgain(statement) ? body : Every(body, PathEnd.Falls);
+                }
+                case GotoStatementSyntax:
+                    // Too complex to walk: fail closed.
+                    return PathEnd.Fails;
                 case UsingStatementSyntax or LockStatementSyntax or LabeledStatementSyntax or CheckedStatementSyntax or FixedStatementSyntax:
                 {
                     StatementSyntax inner = statement switch
@@ -6383,63 +6433,126 @@ public sealed class TestWaitCensus
             : PathEnd.Falls;
 
         /// <summary>The events of a statement or an expression with no
-        /// branch the walk splits, in source order.</summary>
-        private PathEnd Scan(SyntaxNode statement, int steps)
+        /// branch <see cref="Run"/> splits, in the order they run. The arms of
+        /// a <c>?:</c> or a <c>switch</c> expression are branches, and the
+        /// right side of <c>&amp;&amp;</c>, <c>||</c>, <c>??</c>, <c>??=</c> and
+        /// <c>?.</c> may not run, so it is a branch beside nothing.</summary>
+        private PathEnd Scan(SyntaxNode node, int steps)
         {
-            IEnumerable<SyntaxNode> events = statement
-                .DescendantNodesAndSelf(node => node is not (AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax))
-                .Where(node => node is InvocationExpressionSyntax or ThrowStatementSyntax or ThrowExpressionSyntax
-                    or ReturnStatementSyntax or BreakStatementSyntax or ContinueStatementSyntax
-                    or AssignmentExpressionSyntax or PrefixUnaryExpressionSyntax or PostfixUnaryExpressionSyntax)
-                .OrderBy(node => node.Span.End);
-            foreach (SyntaxNode node in events)
+            switch (node)
             {
-                switch (node)
+                case AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax:
+                    return PathEnd.Falls;
+                case ConditionalExpressionSyntax choice:
                 {
-                    case InvocationExpressionSyntax call when IsAWaitCall(call) && !IsAPoll(call):
-                        return PathEnd.Fails;
-                    case InvocationExpressionSyntax call when IsAnAssertCall(call):
-                        return PathEnd.Counts;
-                    case ThrowStatementSyntax or ThrowExpressionSyntax:
-                        return PathEnd.Counts;
-                    case ReturnStatementSyntax { Expression: null }:
-                        return PathEnd.Fails;
-                    case ReturnStatementSyntax returned:
-                        return ReturnUses(returned, null, steps) ? PathEnd.Counts : PathEnd.Fails;
-                    case BreakStatementSyntax leave:
-                        return LoopAround(leave) is { } broken and not SwitchStatementSyntax
-                            ? After(broken, steps)
-                            : PathEnd.Falls;
-                    case ContinueStatementSyntax again:
-                        return LoopAround(again) is { } looped and not SwitchStatementSyntax
-                            ? Again(looped, steps)
-                            : PathEnd.Fails;
-                    default:
-                        // A write that does not count is not an end: the path
-                        // goes on to what follows it (M1).
-                        if (RecordWritten(node) is { } record && RecordCounts(record))
-                        {
-                            return PathEnd.Counts;
-                        }
-                        break;
+                    PathEnd head = Scan(choice.Condition, steps);
+                    return head != PathEnd.Falls ? head : Every(Scan(choice.WhenTrue, steps), Scan(choice.WhenFalse, steps));
+                }
+                case BinaryExpressionSyntax shortCircuit when shortCircuit.IsKind(SyntaxKind.LogicalAndExpression)
+                    || shortCircuit.IsKind(SyntaxKind.LogicalOrExpression)
+                    || shortCircuit.IsKind(SyntaxKind.CoalesceExpression):
+                {
+                    PathEnd head = Scan(shortCircuit.Left, steps);
+                    return head != PathEnd.Falls ? head : Every(Scan(shortCircuit.Right, steps), PathEnd.Falls);
+                }
+                case AssignmentExpressionSyntax coalescing when coalescing.IsKind(SyntaxKind.CoalesceAssignmentExpression):
+                {
+                    PathEnd head = Scan(coalescing.Left, steps);
+                    return head != PathEnd.Falls ? head : Every(Scan(coalescing.Right, steps), PathEnd.Falls);
+                }
+                case ConditionalAccessExpressionSyntax access:
+                {
+                    PathEnd head = Scan(access.Expression, steps);
+                    return head != PathEnd.Falls ? head : Every(Scan(access.WhenNotNull, steps), PathEnd.Falls);
+                }
+                case SwitchExpressionSyntax choice:
+                {
+                    PathEnd head = Scan(choice.GoverningExpression, steps);
+                    if (head != PathEnd.Falls || choice.Arms.Count == 0)
+                    {
+                        return head;
+                    }
+                    PathEnd all = PathEnd.Counts;
+                    foreach (SwitchExpressionArmSyntax arm in choice.Arms)
+                    {
+                        PathEnd guard = arm.WhenClause is { } guardClause ? Scan(guardClause.Condition, steps) : PathEnd.Falls;
+                        all = Every(all, guard != PathEnd.Falls ? guard : Scan(arm.Expression, steps));
+                    }
+                    return all;
+                }
+            }
+            foreach (SyntaxNode child in node.ChildNodes())
+            {
+                PathEnd end = Scan(child, steps);
+                if (end != PathEnd.Falls)
+                {
+                    return end;
+                }
+            }
+            return EventOf(node, steps);
+        }
+
+        /// <summary>Nodes that run one after another.</summary>
+        private PathEnd InOrder(IEnumerable<SyntaxNode?> nodes, int steps)
+        {
+            foreach (SyntaxNode? node in nodes)
+            {
+                PathEnd end = node is null ? PathEnd.Falls : Scan(node, steps);
+                if (end != PathEnd.Falls)
+                {
+                    return end;
                 }
             }
             return PathEnd.Falls;
         }
 
-        /// <summary>The loop (or switch) a <c>break</c> or
-        /// <c>continue</c> leaves.</summary>
-        private static StatementSyntax? LoopAround(SyntaxNode leave) =>
+        /// <summary>What one node does to the path, after its children ran.</summary>
+        private PathEnd EventOf(SyntaxNode node, int steps)
+        {
+            switch (node)
+            {
+                case InvocationExpressionSyntax call when IsAWaitCall(call) && !IsAPoll(call):
+                    return PathEnd.Fails;
+                case InvocationExpressionSyntax call when IsAnAssertCall(call):
+                    return PathEnd.Counts;
+                case ThrowStatementSyntax or ThrowExpressionSyntax:
+                    return PathEnd.Counts;
+                case ReturnStatementSyntax { Expression: null }:
+                    return PathEnd.Fails;
+                case ReturnStatementSyntax returned:
+                    return ReturnUses(returned, null, steps) ? PathEnd.Counts : PathEnd.Fails;
+                case BreakStatementSyntax leave:
+                    return LoopAround(leave, throughSwitch: false) is { } broken and not SwitchStatementSyntax
+                        ? After(broken, steps)
+                        : PathEnd.Falls;
+                case ContinueStatementSyntax again:
+                    return LoopAround(again, throughSwitch: true) is { } looped
+                        ? Again(looped, steps)
+                        : PathEnd.Fails;
+                case GotoStatementSyntax:
+                    return PathEnd.Fails;
+                case AssignmentExpressionSyntax or PrefixUnaryExpressionSyntax or PostfixUnaryExpressionSyntax or InvocationExpressionSyntax:
+                    // A write that does not count is not an end: the path
+                    // goes on to what follows it (M1).
+                    return RecordWritten(node) is { } record && RecordCounts(record) ? PathEnd.Counts : PathEnd.Falls;
+                default:
+                    return PathEnd.Falls;
+            }
+        }
+
+        /// <summary>The loop (or, for a <c>break</c>, the switch) a
+        /// <c>break</c> or <c>continue</c> leaves: a <c>continue</c> passes
+        /// through a switch to its loop.</summary>
+        private static StatementSyntax? LoopAround(SyntaxNode leave, bool throughSwitch) =>
             leave.Ancestors()
                 .TakeWhile(around => !ClockSyntax.IsFunction(around))
                 .OfType<StatementSyntax>()
-                .FirstOrDefault(around => around is SwitchStatementSyntax or WhileStatementSyntax or DoStatementSyntax
+                .FirstOrDefault(around => (!throughSwitch && around is SwitchStatementSyntax) || around is WhileStatementSyntax or DoStatementSyntax
                     or CommonForEachStatementSyntax or ForStatementSyntax);
 
-        /// <summary>The end of a loop's body, or a <c>continue</c>: a loop
-        /// whose condition is absent or the constant true only runs again,
-        /// which counts; any other may end, so its exit path is read (M2).</summary>
-        private PathEnd Again(StatementSyntax loop, int steps)
+        /// <summary>A loop that only runs again: not a foreach, and its
+        /// condition absent or the constant true.</summary>
+        private bool RunsOnlyAgain(StatementSyntax loop)
         {
             ExpressionSyntax? condition = loop switch
             {
@@ -6448,10 +6561,14 @@ public sealed class TestWaitCensus
                 ForStatementSyntax forLoop => forLoop.Condition,
                 _ => null,
             };
-            bool onlyAgain = loop is not CommonForEachStatementSyntax
+            return loop is not CommonForEachStatementSyntax
                 && (condition is null || ModelOf(condition).GetConstantValue(condition) is { HasValue: true, Value: true });
-            return onlyAgain ? PathEnd.Counts : After(loop, steps);
         }
+        /// <summary>The end of a loop's body, or a <c>continue</c>: a loop
+        /// whose condition is absent or the constant true only runs again,
+        /// which counts; any other may end, so its exit path is read (M2).</summary>
+        private PathEnd Again(StatementSyntax loop, int steps) =>
+            RunsOnlyAgain(loop) ? PathEnd.Counts : After(loop, steps);
 
         /// <summary>What follows a statement on its path, out to its
         /// function's end: the end of a loop's body runs the loop again or
@@ -6526,13 +6643,19 @@ public sealed class TestWaitCensus
 
         /// <summary>A record counts when an Assert reads it: a local, in the
         /// function that declares it (or through one collection it adds to,
-        /// read by an Assert); a field or property, by every holder 5d names,
-        /// so it is kept for 5d.</summary>
+        /// read by an Assert); a field or property of a test-assembly type,
+        /// by every holder 5d names, so it is kept for 5d. A product type's
+        /// field or property is not a record: 5d holds only test-assembly
+        /// owners, so it does not count.</summary>
         private bool RecordCounts(ISymbol record)
         {
             if (record is ILocalSymbol local)
             {
                 return LocalReadByAnAssert(local, 2);
+            }
+            if (!SymbolEqualityComparer.Default.Equals(record.ContainingType?.OriginalDefinition.ContainingAssembly, compilation.Assembly))
+            {
+                return false;
             }
             Records.Add(record.OriginalDefinition);
             if (_reading is not null)
@@ -7458,7 +7581,7 @@ public sealed class TestWaitCensus
                 // Named at its first recorded wait, so a pin can name the
                 // member that records it.
                 SyntaxNode named = RecordWaits[records[0]][0];
-                yield return new RecordFault(named, $"{owner.Type.Name} records an expiry no function holds: no creation of it ends in a holder");
+                yield return new RecordFault(named, $"{owner.Type.Name} records an expiry and nothing creates it, so no holder reads its record");
                 yield break;
             }
             foreach (IGrouping<(SyntaxNode Function, ISymbol? Local), HolderEnd> held in ends
@@ -8467,6 +8590,9 @@ public sealed class TestWaitCensus
         { "var p = arranger; Assert.Null(p)", UnitProject, HeldOwner + "[Fact] public void F() { var p = MakeOrNull(seam); Assert.Null(p); }", "clean" },
         { "Assert.Null round the arranger", UnitProject, HeldOwner + "[Fact] public void F() { Assert.Null(MakeOrNull(seam)); }", "clean" },
         { "the arranger's answer discarded", UnitProject, HeldOwner + "[Fact] public void F() { _ = MakeOrNull(seam); }", "5d" },
+        // 5d, an owner nothing creates (n2).
+        { "an owner with a recorded park that nothing creates", UnitProject, "sealed class Orphan { private readonly ManualResetEventSlim gate = new(false); private bool ranOut; public void Hook() { if (!gate.Wait(SlateWindows.Tests.Parks.Bound)) { ranOut = true; } } public void AssertHeld() => Assert.False(ranOut); }", "5d" },
+        { "a static record, as StaThread.s_wedged", UnitProject, "static class Shared { private static readonly ManualResetEventSlim gate = new(false); private static bool ranOut; public static void Hook() { if (!gate.Wait(SlateWindows.Tests.Parks.Bound)) { ranOut = true; } } public static void AssertHeld() => Assert.False(ranOut); }", "5d" },
         // 5d, the order and the creations.
         { "a read before the holder's last release", UnitProject, HeldOwner + "[Fact] public void F() { using var held = Make(seam); held.AssertHeld(); held.Release(); }", "5d" },
         { "a read through a method group after the release", UnitProject, HeldOwner + "[Fact] public void F() { using var held = Make(seam); held.Release(); Assert.ThrowsAny<Exception>(held.AssertHeld); }", "clean" },
@@ -8537,15 +8663,18 @@ public sealed class TestWaitCensus
         { "an int bound of 0, a poll (ruling (a))", UnitProject, "void F() { seam.HookForTests = () => { _ = gate.Wait(0); }; }", "clean" },
         { "a poll on the expiry's path is not another wait (ruling (a))", UnitProject, "void F() { seam.HookForTests = () => { if (!gate.Wait(TimeSpan.FromSeconds(30))) { _ = other.Wait(0); throw new TimeoutException(); } }; }", "clean" },
         { "a negative int bound, read as infinite (ruling (c))", UnitProject, "void F() { seam.HookForTests = () => { _ = gate.Wait(-5); }; }", "clean" },
-        // Each wait kind, a 30 s park in a double's member whose Dispose
-        // releases what it waits on.
+        // Each wait kind, a 30 s park in a double's member. Where the wait
+        // has a gate 5c can name, the double's Dispose releases it, so the
+        // row is 5a alone. Thread.Join and SpinWait.SpinUntil name no gate,
+        // so 5c does not read them; a Barrier is a gate with no release 5c
+        // counts (ReleaseNames has no Barrier member), so its row is 5a+5c.
         { "SemaphoreSlim.Wait", UnitProject, "sealed class W : IDisposable { private readonly SemaphoreSlim held = new(0); public void Hook() { _ = held.Wait(TimeSpan.FromSeconds(30)); } public void Dispose() => held.Release(); }", "5a" },
         { "CountdownEvent.Wait (ruling (c))", UnitProject, "sealed class W : IDisposable { private readonly CountdownEvent held = new(1); public void Hook() { _ = held.Wait(TimeSpan.FromSeconds(30)); } public void Dispose() => held.Signal(); }", "5a" },
         { "Task.Wait", UnitProject, "sealed class W : IDisposable { private readonly TaskCompletionSource held = new(); public void Hook() { _ = held.Task.Wait(TimeSpan.FromSeconds(30)); } public void Dispose() => held.TrySetResult(); }", "5a" },
         { "Task.WaitAll", UnitProject, "sealed class W : IDisposable { private readonly TaskCompletionSource held = new(); public void Hook() { _ = Task.WaitAll([held.Task], TimeSpan.FromSeconds(30)); } public void Dispose() => held.TrySetResult(); }", "5a" },
         { "WaitHandle.WaitOne", UnitProject, "sealed class W : IDisposable { private readonly ManualResetEvent held = new(false); public void Hook() { _ = held.WaitOne(TimeSpan.FromSeconds(30)); } public void Dispose() => held.Set(); }", "5a" },
         { "WaitHandle.WaitAll (ruling (c))", UnitProject, "sealed class W : IDisposable { private readonly ManualResetEvent[] held = [new(false)]; public void Hook() { _ = WaitHandle.WaitAll(held, TimeSpan.FromSeconds(30)); } public void Dispose() { foreach (ManualResetEvent each in held) { each.Set(); } } }", "5a" },
-        { "Barrier.SignalAndWait", UnitProject, "sealed class W { private readonly Barrier held = new(2); public void Hook() { _ = held.SignalAndWait(TimeSpan.FromSeconds(30)); } }", "5a" },
+        { "Barrier.SignalAndWait", UnitProject, "sealed class W { private readonly Barrier held = new(2); public void Hook() { _ = held.SignalAndWait(TimeSpan.FromSeconds(30)); } }", "5a+5c" },
         { "Thread.Join", UnitProject, "sealed class W { private readonly Thread held = new(() => { }); public void Hook() { _ = held.Join(TimeSpan.FromSeconds(30)); } }", "5a" },
         { "SpinWait.SpinUntil", UnitProject, "sealed class W { private bool done; public void Hook() { _ = SpinWait.SpinUntil(() => done, TimeSpan.FromSeconds(30)); } }", "5a" },
         { "a worker park", UnitProject, "void F() { _ = Task.Run(() => { _ = gate.Wait(TimeSpan.FromSeconds(30)); g = false; }); }", "5a" },
@@ -8586,14 +8715,30 @@ public sealed class TestWaitCensus
         { "an expiry that falls through", UnitProject, "void F() { seam.HookForTests = () => { if (gate.Wait(TimeSpan.FromSeconds(30))) { Thread.Sleep(500); } }; }", "5a" },
         { "a bare return on expiry in a void worker", UnitProject, "void F() { seam.HookForTests = () => { if (!gate.Wait(TimeSpan.FromSeconds(30))) { return; } g = false; }; }", "5a" },
         { "a return when opened, a throw after", UnitProject, "void F() { seam.HookForTests = () => { if (gate.Wait(TimeSpan.FromSeconds(30))) { return; } throw new TimeoutException(); }; }", "clean" },
+        { "the same if ending a for body", UnitProject, "void F() { seam.HookForTests = () => { for (int i = 0; i < 3; i++) { if (gate.Wait(TimeSpan.FromSeconds(30))) { return; } } throw new TimeoutException(); }; }", "clean" },
         { "an expiry that presses at a for body's end, the loop then ending the lambda (M2)", UnitProject, "void F() { seam.HookForTests = () => { for (int i = 0; i < 3; i++) { if (!gate.Wait(TimeSpan.FromSeconds(30))) { Press(); } } }; }", "5a" },
         { "the same at a while (true) body's end, which only runs again", UnitProject, "void F() { seam.HookForTests = () => { while (true) { if (!gate.Wait(TimeSpan.FromSeconds(30))) { Press(); } else { return; } } }; }", "clean" },
         { "a continue in a for loop that then ends the lambda (M2)", UnitProject, "void F() { seam.HookForTests = () => { for (int i = 0; i < 3; i++) { if (!gate.Wait(TimeSpan.FromSeconds(30))) { continue; } return; } }; }", "5a" },
         { "a continue in a for (;;) loop", UnitProject, "void F() { seam.HookForTests = () => { for (;;) { if (!gate.Wait(TimeSpan.FromSeconds(30))) { continue; } return; } }; }", "clean" },
+        { "a continue in a switch inside a for (;;) loop goes to the loop", UnitProject, "void F() { int k = 1; seam.HookForTests = () => { for (;;) { switch (k) { case 1: if (!gate.Wait(TimeSpan.FromSeconds(30))) { continue; } return; default: return; } } }; }", "clean" },
+        { "the expiry's path: a try that presses, its catch rethrows", UnitProject, "void F() { seam.HookForTests = () => { if (!gate.Wait(TimeSpan.FromSeconds(30))) { try { Press(); } catch { throw; } } }; }", "5a" },
+        { "the expiry's path: a try that throws, its catch throws", UnitProject, "void F() { seam.HookForTests = () => { if (!gate.Wait(TimeSpan.FromSeconds(30))) { try { throw new TimeoutException(); } catch (InvalidOperationException) { throw; } } }; }", "clean" },
+        { "the expiry's path: a throw in a try whose catch swallows it", UnitProject, "void F() { seam.HookForTests = () => { if (!gate.Wait(TimeSpan.FromSeconds(30))) { try { throw new TimeoutException(); } catch (TimeoutException) { Press(); } } }; }", "5a" },
+        { "the expiry's path: a throw in a finally", UnitProject, "void F() { seam.HookForTests = () => { if (!gate.Wait(TimeSpan.FromSeconds(30))) { try { Press(); } finally { throw new TimeoutException(); } } }; }", "clean" },
+        { "the expiry's path: a throw in a while body that may not run", UnitProject, "void F() { seam.HookForTests = () => { if (!gate.Wait(TimeSpan.FromSeconds(30))) { while (g) { throw new TimeoutException(); } } }; }", "5a" },
+        { "the expiry's path: a throw in a do body, which runs once", UnitProject, "void F() { seam.HookForTests = () => { if (!gate.Wait(TimeSpan.FromSeconds(30))) { do { throw new TimeoutException(); } while (g); } }; }", "clean" },
+        { "the expiry's path: a throw in one ?: arm", UnitProject, "void F() { seam.HookForTests = () => { if (!gate.Wait(TimeSpan.FromSeconds(30))) { _ = g ? 1 : throw new TimeoutException(); } }; }", "5a" },
+        { "the expiry's path: a throw in one ?: arm, an Assert in the other", UnitProject, "void F() { seam.HookForTests = () => { if (!gate.Wait(TimeSpan.FromSeconds(30))) { _ = g ? throw new TimeoutException() : Assert.IsType<int>(1); } }; }", "clean" },
+        { "the expiry's path: an Assert on the right of &&", UnitProject, "void F() { seam.HookForTests = () => { if (!gate.Wait(TimeSpan.FromSeconds(30))) { _ = g && Assert.IsType<bool>(true); } }; }", "5a" },
+        { "the expiry's path: a throw on the right of ??", UnitProject, "void F() { string? name = null; seam.HookForTests = () => { if (!gate.Wait(TimeSpan.FromSeconds(30))) { _ = name ?? throw new TimeoutException(); } }; }", "5a" },
+        { "the expiry's path: a goto", UnitProject, "void F() { seam.HookForTests = () => { if (!gate.Wait(TimeSpan.FromSeconds(30))) { goto late; } return; late: throw new TimeoutException(); }; }", "5a" },
+        { "the expiry writes a product type's static property (m5)", UnitProject, "void F() { seam.HookForTests = () => { if (!gate.Wait(TimeSpan.FromSeconds(30))) { global::SlateWindows.Canvas.CanvasSurfaceView.ShellOverlayIsOpen = static () => true; } }; }", "5a" },
         { "a local counted, then a throw (M1)", UnitProject, "void F() { int tries = 0; seam.HookForTests = () => { if (!gate.Wait(TimeSpan.FromSeconds(30))) { tries++; throw new TimeoutException(); } }; }", "clean" },
         { "a nested if whose one branch throws (ruling (d))", UnitProject, "void F() { seam.HookForTests = () => { if (!gate.Wait(TimeSpan.FromSeconds(30))) { if (g) { throw new TimeoutException(); } } }; }", "5a" },
         { "a nested if: press, else throw (ruling (d))", UnitProject, "void F() { seam.HookForTests = () => { if (!gate.Wait(TimeSpan.FromSeconds(30))) { if (g) { Press(); } else { throw new TimeoutException(); } } }; }", "5a" },
         { "the same branches swapped (ruling (d))", UnitProject, "void F() { seam.HookForTests = () => { if (!gate.Wait(TimeSpan.FromSeconds(30))) { if (g) { throw new TimeoutException(); } else { Press(); } } }; }", "5a" },
+        { "a nested if: throw, else another wait (n3)", UnitProject, "void F() { seam.HookForTests = () => { if (!gate.Wait(TimeSpan.FromSeconds(30))) { if (g) { throw new TimeoutException(); } else { Assert.True(other.Wait(TimeSpan.FromSeconds(1))); } } }; }", "5a" },
+        { "the same branches swapped (n3)", UnitProject, "void F() { seam.HookForTests = () => { if (!gate.Wait(TimeSpan.FromSeconds(30))) { if (g) { Assert.True(other.Wait(TimeSpan.FromSeconds(1))); } else { throw new TimeoutException(); } } }; }", "5a" },
         { "a nested if whose branches both count (ruling (d))", UnitProject, "void F() { seam.HookForTests = () => { if (!gate.Wait(TimeSpan.FromSeconds(30))) { if (g) { throw new TimeoutException(); } else { Assert.Fail(\"ran out\"); } } }; }", "clean" },
         { "CommandPaletteTests.Lane.cs:1005's five-step shape", UnitProject, "private static Task<bool> ReleaseOnce(ManualResetEventSlim asked, ManualResetEventSlim held) => Task.Run(() => { bool waited = asked.Wait(TimeSpan.FromSeconds(30)); held.Set(); return waited; }); private static void AssertReleased(Task<bool> release) => Assert.True(release.Wait(TimeSpan.FromSeconds(30)) && release.Result, \"never asked\"); [Fact] public void F() { Task<bool> release = ReleaseOnce(other, gate); AssertReleased(release); }", "clean" },
         { "an expiry that presses, then another wait", UnitProject, "void F() { seam.HookForTests = () => { if (!gate.Wait(TimeSpan.FromSeconds(30))) { Press(); } Assert.True(other.Wait(TimeSpan.FromSeconds(1))); }; }", "5a" },

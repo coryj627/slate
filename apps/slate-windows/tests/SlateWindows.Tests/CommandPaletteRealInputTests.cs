@@ -910,7 +910,7 @@ public sealed class CommandPaletteRealInputTests
                 // stopped waiting for it is a refused press, as one that never
                 // reached it.
                 Assert.False(
-                    refusalFails && Volatile.Read(ref startedRanOut),
+                    refusalFails && Volatile.Read(ref startedRanOut) && started.IsSet,
                     "the press reached the drag source only after the driver had stopped waiting for it, after this desktop had delivered a drag");
                 return started.IsSet && !Volatile.Read(ref startedRanOut) && !cancelled ? effect : null;
             }
