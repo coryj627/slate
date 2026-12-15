@@ -4068,6 +4068,7 @@ internal sealed partial class WorkspaceViewModel : BindableBase, IDisposable
             ? new MovedRow(caughtUp, lastSeq, moves, lastSeq)
             : new MovedRow(row, rowSeq, moves, lastSeq);
     }
+
     /// <summary>#1077 (contract I6): after a Created or Renamed
     /// publication, a tab whose file vanished may find it back under
     /// ANOTHER spelling — <c>Ghost.md</c> deleted, <c>ghost.md</c>

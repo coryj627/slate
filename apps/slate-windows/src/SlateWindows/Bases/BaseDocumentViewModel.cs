@@ -930,9 +930,9 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
         internal set
         {
             // The lead's R5: a surface writes a row it shows, current through no held move.
-            if (SetField(ref _selectedRow, value))
+            if (!EqualityComparer<BasesRow?>.Default.Equals(_selectedRow, value))
             {
-                SelectedRowSeq = Moves.Count > 0 ? Moves[0].Seq - 1 : LastMoveSeq;
+                KeepRow(value, Moves.Count > 0 ? Moves[0].Seq - 1 : LastMoveSeq);
             }
         }
     }
@@ -987,11 +987,18 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
     internal long SelectedRowSeq { get; private set; }
 
     /// <summary>Plan 47 CB-35b (#2070), the lead's R5: the kept row <paramref name="row"/>,
-    /// current through the move <paramref name="seq"/>, as a rename or a seed writes it.</summary>
+    /// current through the move <paramref name="seq"/>, as a rename or a seed writes it. The red
+    /// team's n2: the row's change is raised after its sequence is set, so a listener reads the
+    /// two together.</summary>
     internal void KeepRow(BasesRow? row, long seq)
     {
-        _ = SetField(ref _selectedRow, row, nameof(SelectedRow));
+        bool changed = !EqualityComparer<BasesRow?>.Default.Equals(_selectedRow, row);
+        _selectedRow = row;
         SelectedRowSeq = seq;
+        if (changed)
+        {
+            OnPropertyChanged(nameof(SelectedRow));
+        }
     }
 
     /// <summary>Plan 47 CB-35b (#2070), the lead's R5: the moves <paramref name="moves"/> and the
@@ -1080,6 +1087,7 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
 
         Moves = waiting ?? [];
     }
+
     public bool ShowEmptyState =>
         State is BaseLoadState.Ready or BaseLoadState.Degraded
         && Result is { Rows.Length: 0 };
@@ -1542,7 +1550,7 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
             }
             QuickFilterActive = quickFilter is not null;
             _executedQuickFilter = quickFilter;
-            PublishResult(result, summary);
+            PublishResult(result, summary, generation);
             if (announceQuickFilterCount)
             {
                 _announce(new A11yEvent.BaseQuickFilterResult(
@@ -1593,7 +1601,7 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
         return trimmed.Length == 0 ? null : trimmed;
     }
 
-    private void PublishResult(BasesResultSet result, BaseViewSummary? summary)
+    private void PublishResult(BasesResultSet result, BaseViewSummary? summary, int generation)
     {
         _failedWithItsHandle = false;
         Result = result;
@@ -1627,7 +1635,8 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
         RecordTerminalOutcome(null);
         // Plan 47 CB-35b (#2070), Codex round 3 on NVDA route 7D: a rename's moves retire with
         // the publication that brings their rows, whether or not a surface shows this document.
-        RetireTheArrivedMoves(result.Rows.Select(row => row.FilePath), Volatile.Read(ref _generation));
+        // The red team's n1: the generation the caller checked, not a second read.
+        RetireTheArrivedMoves(result.Rows.Select(row => row.FilePath), generation);
         ResultPublished?.Invoke(this, EventArgs.Empty);
         SettleFunnelOutcomes(result);
     }
