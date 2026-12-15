@@ -1399,6 +1399,82 @@ public sealed partial class SearchFieldPublicationTests
         findings.AssertNone($"A base renamed under the reader ({where}) did not keep the reader's row and column");
     });
 
+    /// <summary>CB-35b, Codex round 1's finding: a folder renamed under the reader keeps the
+    /// reader's row and column. The folder holds the base and its notes, so the rename moves
+    /// every note row's path as well as the base's: Projects/topic-45.md becomes
+    /// Archive/topic-45.md. The new document at the base's new path starts from the retired one's
+    /// row with that row's path moved the same way, so the surface finds it among the new rows.
+    /// Before, the seed kept the old path, matched no new row, and the keys and the selection fell
+    /// to the first row. The reader sits on topic-45's cell in the second of three columns. In a
+    /// tab and in the Bases dock, the keys stay in the grid through the rename. From the quick
+    /// filter, the keys are in the base's quick filter when the folder is renamed, where WPF's
+    /// grid has dropped its current cell (#2158); a landing the surface makes on the rows it
+    /// still shows, while the new document loads, must find the kept row under its old path, and
+    /// the first publication under its new one. Then the keys, the grid's current cell and the
+    /// new document's selected row are on Archive/topic-45.md, in the second column. Where the
+    /// keys went and what the grid said go to the test output.</summary>
+    [Theory]
+    [InlineData("open in a tab")]
+    [InlineData("docked")]
+    [InlineData("open in a tab, from the quick filter")]
+    public void TabLanding_AFolderRenamedUnderTheReaderKeepsTheReadersRow(string where) => Sta(() =>
+    {
+        const string before = "Projects/topic-45.md";
+        const string after = "Archive/topic-45.md";
+        using var host = new ShownShell(FolderBaseFixture());
+        WindowActivation.Activate(host.Shell);
+        (BaseSurfaceView surface, BaseDocumentViewModel retired) = where == "docked"
+            ? OpenTheDockedBase(host, "Projects/Notes.base")
+            : OpenTheBase(host, basePath: "Projects/Notes.base");
+        AccessibleDataGrid grid = surface.GridForTests;
+        Assert.True(grid.Grid.Columns.Count == 3, $"premise: {where}, the view shows {grid.Grid.Columns.Count} columns, not 3");
+        SeatTheReaderOn(host, grid, retired, before);
+        int readersIndex = grid.Grid.Columns.IndexOf(MoveTheReaderRight(host, grid, retired, before));
+        if (where.EndsWith("from the quick filter", StringComparison.Ordinal))
+        {
+            Assert.True(surface.QuickFilterForTests.Focus(), $"premise: {where}, the base's quick filter refused the keys");
+            host.Settle();
+            Assert.True(
+                grid.Grid.CurrentCell.Column is null,
+                $"premise: {where}, with the keys in the quick filter the grid's current cell is still in a column; this case reads the rename after WPF's drop (#2158)");
+        }
+
+        using var landing = new KeptRowLanding(host, surface, retired);
+
+        _ = host.Session.RenameFolder("Projects", "Archive");
+        host.Workspace.RetargetPath("Projects", "Archive");
+        host.Settle();
+        SettleUntil(
+            host,
+            () => surface.Model is { Path: "Archive/Notes.base", State: BaseLoadState.Ready }
+                && grid.Grid.Items.Count == 60
+                && surface.IsLoaded
+                && surface.IsVisible,
+            $"premise: {where}, the base never showed its 60 rows at Archive/Notes.base in the same surface, loaded and shown");
+        BaseDocumentViewModel renamed = surface.Model!;
+        Assert.False(ReferenceEquals(renamed, retired), $"premise: {where}, the rename kept the retired document");
+        Assert.True(
+            grid.Grid.Items.Cast<object>().Any(row => row is BaseGridRowViewModel { Row.FilePath: after }),
+            $"premise: {where}, the renamed base shows no row of {after}");
+        DrainTheBase(host, renamed);
+        _ = PumpedDispatcher.PumpUntil(() => KeysOnRow(grid, after), TimeSpan.FromSeconds(5));
+        host.Settle();
+        host.Settle();
+
+        TellTheRun($"{where}: after the folder rename Archive/Notes.base keeps {renamed.SelectedRow?.FilePath ?? "no row"} selected, its current row is {CurrentAt(grid)} in {grid.Grid.CurrentCell.Column?.Header ?? "no column"}; the keys are on {KeysAt(grid)}; {landing.Line()}");
+        var findings = new Findings();
+        findings.Expect(renamed.SelectedRow?.FilePath == after, $"{where}: after the folder rename Archive/Notes.base keeps {renamed.SelectedRow?.FilePath ?? "no row"} selected, not {after}");
+        findings.Expect(KeysOnRow(grid, after), $"{where}: after the folder rename the keys are on {KeysAt(grid)}, not on {after}'s row");
+        findings.Expect(CurrentIs(grid, after), $"{where}: after the folder rename the grid's current row is {CurrentAt(grid)}, not {after}");
+        findings.Expect(
+            Keyboard.FocusedElement is DataGridCell { Column: var column } && grid.Grid.Columns.IndexOf(column) == readersIndex,
+            $"{where}: after the folder rename the keys are on {Describe(Keyboard.FocusedElement)}, not in the reader's column, the second");
+        findings.Expect(
+            grid.Grid.CurrentCell.Column is { } current && grid.Grid.Columns.IndexOf(current) == readersIndex,
+            $"{where}: after the folder rename the grid's current column is {grid.Grid.CurrentCell.Column?.Header ?? "none"}, not the reader's, the second");
+        findings.AssertNone($"A folder renamed under the reader ({where}) did not keep the reader's row and column");
+    });
+
     /// <summary>CB-35b, a defect found on the way: a base tab marked missing keeps its base and
     /// the reader's row when its file is found again. A Slate-owned Created or Renamed event
     /// re-seats each missing tab whose file is back (<c>ReseatMissingTabs</c>). Before this chunk
@@ -2548,6 +2624,12 @@ public sealed partial class SearchFieldPublicationTests
         return withOther ? [.. notes, ("Other.base", table)] : notes;
     }
 
+    /// <summary>CB-35b, Codex round 1: <see cref="BaseFixture"/>'s sixty topics and its base with
+    /// three columns, all in the folder Projects, so a rename of the folder moves the base and
+    /// every note row's path.</summary>
+    private static (string Path, string Text)[] FolderBaseFixture() =>
+        [.. BaseFixture(threeColumns: true).Select(file => ("Projects/" + file.Path, file.Text))];
+
     /// <summary>CB-35b, the lead's R3: three topics and a table base over them with three
     /// columns, the file's name, folder and extension, so every row is realized and the last row
     /// is the last realized one. With <paramref name="withOther"/>, a second base,
@@ -2573,9 +2655,9 @@ public sealed partial class SearchFieldPublicationTests
         Watch(findings, stages);
     }
 
-    private static (BaseSurfaceView Surface, BaseDocumentViewModel Model) OpenTheBase(ShownShell host, int rows = 60)
+    private static (BaseSurfaceView Surface, BaseDocumentViewModel Model) OpenTheBase(ShownShell host, int rows = 60, string basePath = "Notes.base")
     {
-        host.Workspace.OpenPath("Notes.base");
+        host.Workspace.OpenPath(basePath);
         host.Settle();
         BaseSurfaceView surface = Descendants<BaseSurfaceView>(host.Shell).Single(view => view.IsVisible);
         BaseDocumentViewModel model = Assert.IsType<BaseDocumentViewModel>(surface.Model);
@@ -2586,9 +2668,9 @@ public sealed partial class SearchFieldPublicationTests
 
     /// <summary>Notes.base docked to the sidebar: the Bases dock (<c>BasesDockSurface</c>) shows
     /// its 60 rows and its work has drained.</summary>
-    private static (BaseSurfaceView Surface, BaseDocumentViewModel Model) OpenTheDockedBase(ShownShell host)
+    private static (BaseSurfaceView Surface, BaseDocumentViewModel Model) OpenTheDockedBase(ShownShell host, string basePath = "Notes.base")
     {
-        host.Workspace.DockBaseFileToSidebar("Notes.base", "Notes");
+        host.Workspace.DockBaseFileToSidebar(basePath, "Notes");
         host.Settle();
         BaseSurfaceView dock = host.Shell.BasesDockSurface;
         BaseDocumentViewModel model = Assert.IsType<BaseDocumentViewModel>(host.Workspace.BasesDockDocument);
