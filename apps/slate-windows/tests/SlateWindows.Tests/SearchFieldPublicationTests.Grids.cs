@@ -1475,6 +1475,137 @@ public sealed partial class SearchFieldPublicationTests
         findings.AssertNone($"A folder renamed under the reader ({where}) did not keep the reader's row and column");
     });
 
+    /// <summary>CB-35b, Codex round 2's finding: only the pane that holds the keys moves the
+    /// reader's row and column. Both panes on one base share its document, and with it the
+    /// reader's row and column. In two groups, Split Right shows the base again in a second
+    /// group. The keys go back to the first group's base, and a filter and its clear from its
+    /// quick filter give the second group's grid a current cell on topic-45 (ruling 4's
+    /// re-seat), while the keys stay in the first group. In the first group the reader then moves
+    /// Right, to the second column, or Down, to topic-46, goes to the quick filter, and types a
+    /// filter that keeps that row. Each publication binds both panes. The idle pane's restore
+    /// put its own older cell back, and as its current cell moved it wrote that row and column
+    /// into the document, whichever pane bound first; Escape then landed the reader there. Now
+    /// the base keeps the reader's row and column through the filter, and Escape lands the keys
+    /// on them. In one group, the reader moves Right and types the filter in the quick filter:
+    /// the re-seat, with the keys in the quick filter, still puts the grid's current cell on the
+    /// reader's row in the reader's column, and Escape lands there. That case guards the gate's
+    /// exception; it cannot tell a gate that drops the re-seat's own write, since the re-seat
+    /// writes back the column it read. The record, the selected row and each pane's current cell
+    /// after the filter go to the test output.</summary>
+    [Theory]
+    [InlineData("two groups, after a Right")]
+    [InlineData("two groups, after a Down")]
+    [InlineData("one group, after a Right: the re-seat with the keys in the quick filter")]
+    public void TabLanding_OnlyThePaneThatHoldsTheKeysMovesTheReadersRowAndColumn(string route) => Sta(() =>
+    {
+        const string below = "topic-46.md";
+        bool twoGroups = route.StartsWith("two groups", StringComparison.Ordinal);
+        bool down = route.EndsWith("after a Down", StringComparison.Ordinal);
+        using var host = new ShownShell(BaseFixture(threeColumns: true));
+        WindowActivation.Activate(host.Shell);
+        (BaseSurfaceView surface, BaseDocumentViewModel model) = OpenTheBase(host);
+        AccessibleDataGrid grid = surface.GridForTests;
+        TextBox field = surface.QuickFilterForTests;
+        Assert.True(grid.Grid.Columns.Count == 3, $"premise: {route}, the view shows {grid.Grid.Columns.Count} columns, not 3");
+        WorkspaceGroupViewModel firstGroup = host.Workspace.ActiveGroup;
+        SeatTheReader(host, grid, model);
+        AccessibleDataGrid? idle = null;
+        if (twoGroups)
+        {
+            host.Workspace.SplitRightCommand.Execute(null);
+            host.Settle();
+            host.Settle();
+            WorkspaceGroupViewModel secondGroup = host.Workspace.ActiveGroup;
+            Assert.False(ReferenceEquals(secondGroup, firstGroup), $"premise: {route}, Split Right made no second group");
+            WorkspaceTabViewModel secondBase = Assert.Single(secondGroup.Tabs, tab => tab.Path.EndsWith("Notes.base", StringComparison.Ordinal));
+            Assert.True(ReferenceEquals(secondBase.Base, model), $"premise: {route}, the second group's base tab does not share the first group's base document");
+            BaseSurfaceView other = Assert.Single(
+                Descendants<BaseSurfaceView>(host.Shell),
+                view => !ReferenceEquals(view, surface) && view.IsVisible && ReferenceEquals(view.Model, model));
+            AccessibleDataGrid second = other.GridForTests;
+            idle = second;
+            SettleUntil(host, () => second.Grid.Items.Count == 60, $"premise: {route}, the second group's base never showed its 60 rows");
+            DrainTheBase(host, model);
+
+            SeatTheReader(host, grid, model);
+            Assert.True(field.Focus(), $"premise: {route}, the first group's quick filter refused the keys");
+            host.Settle();
+            field.Text = "topic-4";
+            SettleUntil(host, () => model.QuickFilterActive && grid.Grid.Items.Count == 10 && second.Grid.Items.Count == 10, $"premise: {route}, the filter 'topic-4' never published its ten rows in both groups");
+            DrainTheBase(host, model);
+            field.Text = string.Empty;
+            SettleUntil(host, () => !model.QuickFilterActive && grid.Grid.Items.Count == 60 && second.Grid.Items.Count == 60, $"premise: {route}, the cleared filter never showed the 60 rows again in both groups");
+            DrainTheBase(host, model);
+            SeatTheReader(host, grid, model);
+            Assert.False(second.Grid.IsKeyboardFocusWithin, $"premise: {route}, the keys are in the second group's grid");
+            Assert.True(
+                CurrentIsKeptRow(second),
+                $"premise: {route}, the second group's grid has its current row on {CurrentAt(second)}, not {KeptNote}: the re-seat gave it no current cell");
+        }
+
+        string readersRow;
+        int readersIndex;
+        if (down)
+        {
+            PressThroughTheWindow(host, Key.Down, ModifierKeys.None);
+            host.Settle();
+            host.Settle();
+            Assert.True(KeysOnRow(grid, below), $"premise: {route}, Down from {KeptNote} left the keys on {KeysAt(grid)}, not on {below}'s row");
+            Assert.Equal(below, model.SelectedRow?.FilePath);
+            readersRow = below;
+            readersIndex = grid.Grid.CurrentCell.Column is { } column ? grid.Grid.Columns.IndexOf(column) : -1;
+            Assert.True(readersIndex >= 0, $"premise: {route}, after Down the grid has no current column");
+        }
+        else
+        {
+            readersRow = KeptNote;
+            readersIndex = grid.Grid.Columns.IndexOf(MoveTheReaderRight(host, grid, model, KeptNote));
+            Assert.True(
+                idle is null || (idle.Grid.CurrentCell.Column is { } idleColumn && idle.Grid.Columns.IndexOf(idleColumn) != readersIndex),
+                $"premise: {route}, the second group's current cell is in {idle?.Grid.CurrentCell.Column?.Header ?? "no column"}, already the reader's column, so this case cannot tell");
+        }
+
+        Assert.True(field.Focus(), $"premise: {route}, the first group's quick filter refused the keys");
+        host.Settle();
+        field.Text = "topic-4";
+        SettleUntil(
+            host,
+            () => model.QuickFilterActive && grid.Grid.Items.Count == 10 && (idle is null || idle.Grid.Items.Count == 10),
+            $"premise: {route}, the filter 'topic-4' never published its ten rows");
+        DrainTheBase(host, model);
+        TellTheRun(
+            $"{route}: after the filter the base keeps {model.SelectedRow?.FilePath ?? "no row"} selected and records {model.ReadersColumn?.Header ?? "no column"} ({model.ReadersColumn?.Index ?? -1}); "
+            + $"the first group's current cell is {CurrentAt(grid)} in {grid.Grid.CurrentCell.Column?.Header ?? "no column"}"
+            + (idle is null ? string.Empty : $", the second group's {CurrentAt(idle)} in {idle.Grid.CurrentCell.Column?.Header ?? "no column"}"));
+        var findings = new Findings();
+        findings.Expect(ReferenceEquals(Keyboard.FocusedElement, field), $"{route}: after the filter the keys are on {Describe(Keyboard.FocusedElement)}, not in the first group's quick filter");
+        findings.Expect(model.SelectedRow?.FilePath == readersRow, $"{route}: after the filter the base keeps {model.SelectedRow?.FilePath ?? "no row"} selected, not {readersRow}");
+        findings.Expect(model.ReadersColumn?.Index == readersIndex, $"{route}: after the filter the base records column {model.ReadersColumn?.Index ?? -1} as the reader's, not {readersIndex}");
+        findings.Expect(
+            CurrentIs(grid, readersRow) && grid.Grid.CurrentCell.Column is { } reseated && grid.Grid.Columns.IndexOf(reseated) == readersIndex,
+            $"{route}: after the filter the first group's current cell is {CurrentAt(grid)} in {grid.Grid.CurrentCell.Column?.Header ?? "no column"}, not {readersRow} in column {readersIndex}");
+
+        int published = 0;
+        model.ResultPublished += (_, _) => published++;
+        Press(field, Key.Escape);
+        SettleUntil(
+            host,
+            () => published > 0 && !model.QuickFilterActive && grid.Grid.Items.Count == 60,
+            $"premise: {route}, Escape's publication never landed with every row");
+        DrainTheBase(host, model);
+        _ = PumpedDispatcher.PumpUntil(() => KeysOnRow(grid, readersRow), TimeSpan.FromSeconds(5));
+        host.Settle();
+        host.Settle();
+
+        TellTheRun($"{route}: after Escape the keys are on {KeysAt(grid)} in {(Keyboard.FocusedElement as DataGridCell)?.Column?.Header ?? "no column"}; the base keeps {model.SelectedRow?.FilePath ?? "no row"} selected");
+        findings.Expect(KeysOnRow(grid, readersRow), $"{route}: Escape left the keys on {KeysAt(grid)}, not on {readersRow}'s row");
+        findings.Expect(
+            Keyboard.FocusedElement is DataGridCell { Column: var landed } && grid.Grid.Columns.IndexOf(landed) == readersIndex,
+            $"{route}: Escape left the keys on {Describe(Keyboard.FocusedElement)}, not in the reader's column, {readersIndex}");
+        findings.Expect(model.SelectedRow?.FilePath == readersRow, $"{route}: after Escape the base keeps {model.SelectedRow?.FilePath ?? "no row"} selected, not {readersRow}");
+        findings.AssertNone($"The reader's row and column did not stay the reader's ({route})");
+    });
+
     /// <summary>CB-35b, a defect found on the way: a base tab marked missing keeps its base and
     /// the reader's row when its file is found again. A Slate-owned Created or Renamed event
     /// re-seats each missing tab whose file is back (<c>ReseatMissingTabs</c>). Before this chunk
