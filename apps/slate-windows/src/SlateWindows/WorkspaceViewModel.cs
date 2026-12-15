@@ -2684,7 +2684,8 @@ internal sealed partial class WorkspaceViewModel : BindableBase, IDisposable
         string path,
         bool load = true,
         BasesRow? seedRow = null,
-        (string Header, int Index)? seedColumn = null)
+        (string Header, int Index)? seedColumn = null,
+        (string Source, string Destination)? seedMove = null)
     {
         string key = "file:" + path;
         if (!_baseDocuments.TryGetValue(key, out Bases.BaseDocumentViewModel? document))
@@ -2702,6 +2703,7 @@ internal sealed partial class WorkspaceViewModel : BindableBase, IDisposable
             }
 
             document.ReadersColumn = seedColumn;
+            document.RowsMovedBy = seedMove;
 
             // W7-7 PR 7 (codex PR 7 round 5, fix 3): a caller that loads the
             // document itself (the rescan's re-seat) constructs it unloaded.
@@ -3865,10 +3867,15 @@ internal sealed partial class WorkspaceViewModel : BindableBase, IDisposable
                 // and the surface finds that row among the new rows by its key. The
                 // lead's ruling (i): its reader's column comes with the row, seeded
                 // with it (the lead's ruling on R4-1).
+                // Codex round 1: a folder renamed under the reader moves the row's note
+                // too, so the row's path moves with it, as the base's own does.
+                (BasesRow? seedRow, (string, string)? seedMove) =
+                    MovedReaderRow(oldDocument.SelectedRow, source, destination);
                 tab.AttachBaseDocument(BaseDocumentFor(
                     newPath,
-                    seedRow: oldDocument.SelectedRow,
-                    seedColumn: oldDocument.ReadersColumn));
+                    seedRow: seedRow,
+                    seedColumn: oldDocument.ReadersColumn,
+                    seedMove: seedMove));
             }
         }
         if (BasesDockDocument is { } dockDocument
@@ -3877,9 +3884,22 @@ internal sealed partial class WorkspaceViewModel : BindableBase, IDisposable
         {
             // Silent re-dock at the new path: the target moved, the
             // user did nothing — no announcement (INV-4).
-            RedockBaseFileSilently(dockPath);
+            RedockBaseFileSilently(dockPath, source, destination);
         }
     }
+
+    /// <summary>Plan 47 CB-35b (#2070), Codex round 1: the reader's row for a document made at a
+    /// renamed path, and the move that took it there. A rename from <paramref name="source"/>
+    /// to <paramref name="destination"/> that covers the row's note (a folder that holds the
+    /// base and its notes) moves the row's path as it moves the base's, keeping its task
+    /// ordinal; the move is returned so the surface can still find the row under its old path
+    /// until it binds the new document's rows. A row the rename does not cover is returned as
+    /// it is, with no move.</summary>
+    internal static (BasesRow? Row, (string Source, string Destination)? Move) MovedReaderRow(
+        BasesRow? row, string source, string destination) =>
+        row is not null && TryRetargetPath(row.FilePath, source, destination, out string moved)
+            ? (row with { FilePath = moved }, (source, destination))
+            : (row, null);
 
     /// <summary>#1077 (contract I6): after a Created or Renamed
     /// publication, a tab whose file vanished may find it back under
@@ -4732,7 +4752,7 @@ internal sealed partial class WorkspaceViewModel : BindableBase, IDisposable
             || normalized.StartsWith(ancestor + "/", StringComparison.Ordinal);
     }
 
-    private static bool TryRetargetPath(
+    internal static bool TryRetargetPath(
         string path,
         string source,
         string destination,

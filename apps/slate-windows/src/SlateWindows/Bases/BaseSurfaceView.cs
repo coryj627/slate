@@ -1140,13 +1140,26 @@ internal sealed class BaseSurfaceView : UserControl
 
     /// <summary>The bound row that is <paramref name="selected"/>'s note-row
     /// (C9's identity, FilePath and TaskOrdinal), if any.</summary>
-    private static BaseGridRowViewModel? MatchOf(IEnumerable<object> rows, BasesRow selected) =>
+    private static BaseGridRowViewModel? MatchOf(
+        IEnumerable<object> rows, BasesRow selected, (string Source, string Destination)? moved = null) =>
         rows
             .OfType<BaseGridRowViewModel>()
             .FirstOrDefault(candidate =>
-                string.Equals(
-                    candidate.Row.FilePath, selected.FilePath, StringComparison.Ordinal)
+                SamePath(candidate.Row.FilePath, selected.FilePath, moved)
                 && candidate.Row.TaskOrdinal == selected.TaskOrdinal);
+
+    /// <summary>Plan 47 CB-35b (#2070), Codex round 1: whether two row paths name the same note.
+    /// With a rename's <paramref name="moved"/>, a path the rename covers also names the note at
+    /// its moved path, either way round: a row the surface still shows at its old path, and the
+    /// kept row seeded at its new one, or the reverse once a landing on the old rows wrote the old
+    /// row back as the selection.</summary>
+    private static bool SamePath(string row, string kept, (string Source, string Destination)? moved) =>
+        string.Equals(row, kept, StringComparison.Ordinal)
+        || (moved is var (source, destination)
+            && ((WorkspaceViewModel.TryRetargetPath(row, source, destination, out string rowMoved)
+                    && string.Equals(rowMoved, kept, StringComparison.Ordinal))
+                || (WorkspaceViewModel.TryRetargetPath(kept, source, destination, out string keptMoved)
+                    && string.Equals(keptMoved, row, StringComparison.Ordinal))));
 
     /// <summary>Plan 47 CB-35b (#2070), the lead's D1: true from a model change until the
     /// grid's first bind of the new document (<see cref="TheNewDocumentsRow"/>).</summary>
@@ -1167,15 +1180,28 @@ internal sealed class BaseSurfaceView : UserControl
         }
 
         _nextBindIsANewDocument = false;
-        BaseGridRowViewModel? kept = model.SelectedRow is { } selected ? MatchOf(rows, selected) : null;
+        BaseGridRowViewModel? kept = model.SelectedRow is { } selected ? MatchOf(rows, selected, model.RowsMovedBy) : null;
+        if (model.RowsMovedBy is not null)
+        {
+            // Codex round 1: from this bind on only the new paths count. A landing on the old
+            // rows may have written the old row back as the selection; the new row replaces it.
+            model.RowsMovedBy = null;
+            if (kept is not null)
+            {
+                model.SelectedRow = kept.Row;
+            }
+        }
+
         return row => kept is not null && ReferenceEquals(row, kept);
     }
 
     /// <summary>Plan 47 CB-35b (ruling 4): the grid's row the base keeps
-    /// selected, while the grid holds it.</summary>
+    /// selected, while the grid holds it. Codex round 1: before the grid's first bind of a
+    /// document made for a rename, the rows it holds are the last document's, at their old
+    /// paths, so the kept row is found under either path (<see cref="BaseDocumentViewModel.RowsMovedBy"/>).</summary>
     private BaseGridRowViewModel? KeptGridRow() =>
         Model?.SelectedRow is { } selected
-            ? MatchOf(_grid.Grid.Items.Cast<object>(), selected)
+            ? MatchOf(_grid.Grid.Items.Cast<object>(), selected, _nextBindIsANewDocument ? Model.RowsMovedBy : null)
             : null;
 
     /// <summary>Plan 47 CB-35b (#2070), the lead's (c''), record P (Rule B): whether the press WPF

@@ -1343,14 +1343,17 @@ internal sealed partial class WorkspaceViewModel
     /// retired one's reader row, as a tab's does
     /// (<see cref="BaseDocumentFor"/>'s seedRow), and the lead's ruling (i):
     /// with the row comes the reader's column, set before the dock shows the
-    /// new document.</summary>
-    internal void RedockBaseFileSilently(string path)
+    /// new document. Codex round 1: the rename from <paramref name="source"/> to
+    /// <paramref name="destination"/> moves the row's path too when it covers the row's note
+    /// (<see cref="MovedReaderRow"/>).</summary>
+    internal void RedockBaseFileSilently(string path, string source, string destination)
     {
         if (BasesDockTarget is not { Kind: BasesDockTargetKind.File } target)
         {
             return;
         }
-        BasesRow? readerRow = BasesDockDocument?.SelectedRow;
+        (BasesRow? readerRow, (string Source, string Destination)? rowsMovedBy) =
+            MovedReaderRow(BasesDockDocument?.SelectedRow, source, destination);
         (string Header, int Index)? readersColumn = BasesDockDocument?.ReadersColumn;
         ClearBasesDockDocuments();
         BasesDockTarget = target with
@@ -1370,6 +1373,7 @@ internal sealed partial class WorkspaceViewModel
         }
 
         fileDocument.ReadersColumn = readersColumn;
+        fileDocument.RowsMovedBy = rowsMovedBy;
         fileDocument.MembershipChanged += OnBaseMembershipChanged;
         BasesDockDocument = fileDocument;
         fileDocument.Load();

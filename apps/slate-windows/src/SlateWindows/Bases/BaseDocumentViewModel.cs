@@ -942,6 +942,16 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
     /// it raises no change.</summary>
     internal (string Header, int Index)? ReadersColumn { get; set; }
 
+    /// <summary>Plan 47 CB-35b (#2070), Codex round 1: the move (a folder or a file renamed,
+    /// from <c>Source</c> to <c>Destination</c>) that took the retired document's rows to this
+    /// one's paths, when this document was made for a rename that moved the reader's row. Its
+    /// <see cref="SelectedRow"/> starts at the moved path. Until a surface's first bind of this
+    /// document, a landing there is on the rows the surface still shows, at their old paths, so
+    /// the surface finds the kept row under either path while this is set; that first bind clears
+    /// it, and from then on only the new path counts. Nothing binds it, so it raises no
+    /// change.</summary>
+    internal (string Source, string Destination)? RowsMovedBy { get; set; }
+
     public bool ShowEmptyState =>
         State is BaseLoadState.Ready or BaseLoadState.Degraded
         && Result is { Rows.Length: 0 };
