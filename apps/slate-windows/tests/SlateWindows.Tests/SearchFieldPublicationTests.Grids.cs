@@ -2513,6 +2513,59 @@ public sealed partial class SearchFieldPublicationTests
         findings.AssertNone("A rename whose new path never showed kept its move for a note made again at the old path");
     });
 
+    /// <summary>CB-35b, NVDA route 7D, a guard for the stamp redesign's writer 2: a folder renamed
+    /// after a row's own rename, chosen on its old row, carries the reader's row through both.
+    /// Notes.base, at the root, shows the 60 notes in Projects. Projects/topic-45.md is renamed
+    /// to Projects/topic-98.md and, before the refresh, the reader chooses topic-45's old row;
+    /// then Projects is renamed to Archive and the listener's refresh shows the rows there. The
+    /// rename of the kept row catches the row up through the moves it has not gone through before
+    /// it applies the folder's pair, which today's code does too: this fact is green on 74ae76f3,
+    /// and it guards that behaviour through the redesign. Then the base keeps
+    /// Archive/topic-98.md and the grid's current row is on it.</summary>
+    [Fact]
+    public void TabLanding_AFolderRenamedAfterARowsOwnRenameCarriesARowChosenOnItsOldRowThroughBoth() => Sta(() =>
+    {
+        const string chosen = "Projects/topic-45.md";
+        const string chosenRenamed = "Projects/topic-98.md";
+        const string after = "Archive/topic-98.md";
+        using var host = new ShownShell(FolderRowsFixture());
+        WindowActivation.Activate(host.Shell);
+        (BaseSurfaceView surface, BaseDocumentViewModel model) = OpenTheBase(host);
+        AccessibleDataGrid grid = surface.GridForTests;
+        SeatTheReaderOn(host, grid, model, "Projects/topic-10.md");
+
+        host.Session.RenameFile(chosen, chosenRenamed);
+        host.Workspace.RetargetPath(chosen, chosenRenamed);
+        host.Settle();
+        SeatTheReaderOn(host, grid, model, chosen);
+
+        List<(string Old, string New)> pairs = [.. Enumerable.Range(0, 60)
+            .Select(index => index == 45 ? "topic-98.md" : $"topic-{index:D2}.md")
+            .Order(StringComparer.Ordinal)
+            .Select(name => ($"Projects/{name}", $"Archive/{name}"))];
+        host.Session.RenameFolder("Projects", "Archive");
+        ReplayTheListenersRetargets(host, pairs);
+        host.Settle();
+        string keptAfterTheRetargets = DescribeTheMoves(model);
+        ReplayTheListenersNotifies(host, pairs);
+        host.Settle();
+        SettleUntil(
+            host,
+            () => model.State == BaseLoadState.Ready
+                && grid.Grid.Items.Count == 60
+                && grid.Grid.Items.Cast<object>().Any(row => row is BaseGridRowViewModel { Row.FilePath: after }),
+            $"premise: the base never republished its 60 rows with {after}");
+        DrainTheBase(host, model);
+        _ = PumpedDispatcher.PumpUntil(() => CurrentIs(grid, after), TimeSpan.FromSeconds(5));
+        host.Settle();
+
+        TellTheRun($"a folder renamed after a row's own rename, chosen on its old row: after the listener's retargets the base kept {keptAfterTheRetargets}; after the refresh it keeps {model.SelectedRow?.FilePath ?? "no row"} selected, the current row is {CurrentAt(grid)}, the keys are on {KeysAt(grid)} ({Describe(Keyboard.FocusedElement)})");
+        var findings = new Findings();
+        findings.Expect(model.SelectedRow?.FilePath == after, $"after the refresh the base keeps {model.SelectedRow?.FilePath ?? "no row"} selected, not {after}, the row chosen at {chosen}");
+        findings.Expect(CurrentIs(grid, after), $"after the refresh the grid's current row is {CurrentAt(grid)}, not {after}");
+        findings.AssertNone("A folder renamed after a row's own rename did not carry a row chosen on its old row through both");
+    });
+
     /// <summary>CB-35b, Codex round 3 on route 7D: <paramref name="note"/> opened in a new tab
     /// beside the active base's, which it hides. Returns the group and the base's tab.</summary>
     private static (WorkspaceGroupViewModel Group, WorkspaceTabViewModel BaseTab) GoToANewNoteTab(ShownShell host, string note)
