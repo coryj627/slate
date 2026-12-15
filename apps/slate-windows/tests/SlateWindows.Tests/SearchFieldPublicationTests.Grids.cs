@@ -2261,6 +2261,51 @@ public sealed partial class SearchFieldPublicationTests
         findings.AssertNone("A row chosen on the old rows of a base shown again after a hidden rename's refresh was not kept through the next refresh");
     });
 
+    /// <summary>CB-35b, NVDA route 7D, Codex round 3 on route 7D (c): a base in an inactive tab
+    /// keeps no move past the refresh of a folder's rename, so separate renames do not pile them
+    /// up. Notes.base, at the root, shows the 60 notes in Projects; the reader goes to topic-01's
+    /// tab. Projects is renamed to Archive, reported one pair per file as the Files tree reports
+    /// it, and the hidden base refreshes; then Archive is renamed to Shelf the same way. Only a
+    /// surface's bind ended the moves, so a hidden base kept a move per note after the first
+    /// refresh and two per note after the second. Then it keeps none after each.</summary>
+    [Fact]
+    public void ABaseInAnInactiveTabKeepsNoMovePastEachFolderRenamesRefresh()
+    {
+        Sta(() =>
+        {
+            using var host = new ShownShell(FolderRowsFixture());
+            WindowActivation.Activate(host.Shell);
+            (_, BaseDocumentViewModel model) = OpenTheBase(host);
+            _ = GoToANewNoteTab(host, "Projects/topic-01.md");
+            var findings = new Findings();
+            foreach ((string from, string to) in new[] { ("Projects", "Archive"), ("Archive", "Shelf") })
+            {
+                List<(string Old, string New)> pairs = [.. model.Result!.Rows
+                    .Select(row => row.FilePath)
+                    .Where(path => path.StartsWith(from + "/", StringComparison.Ordinal))
+                    .Distinct(StringComparer.Ordinal)
+                    .Select(path => (path, to + path[from.Length..]))];
+                Assert.True(pairs.Count == 60, $"premise: before {from} became {to} the hidden base shows {pairs.Count} rows in {from}, not 60");
+                host.Session.RenameFolder(from, to);
+                ReplayTheListenersRetargets(host, pairs);
+                ReplayTheListenersNotifies(host, pairs);
+                host.Settle();
+                SettleUntil(
+                    host,
+                    () => model.State == BaseLoadState.Ready
+                        && model.Result is { } result
+                        && result.Rows.Length == 60
+                        && result.Rows.All(row => row.FilePath.StartsWith(to + "/", StringComparison.Ordinal)),
+                    $"premise: the hidden base never refreshed its rows into {to}");
+                DrainTheBase(host, model);
+                TellTheRun($"after {from} became {to} and the hidden base refreshed, it keeps {DescribeTheMoves(model)}");
+                findings.Expect(model.RowsMovedBy.Count == 0, $"after {from} became {to} and the hidden base refreshed, it keeps {DescribeTheMoves(model)}, not none");
+            }
+
+            findings.AssertNone("A base in an inactive tab kept a folder rename's moves past its refresh");
+        });
+    }
+
     /// <summary>CB-35b, Codex round 3 on route 7D: <paramref name="note"/> opened in a new tab
     /// beside the active base's, which it hides. Returns the group and the base's tab.</summary>
     private static (WorkspaceGroupViewModel Group, WorkspaceTabViewModel BaseTab) GoToANewNoteTab(ShownShell host, string note)
