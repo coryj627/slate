@@ -2617,7 +2617,7 @@ public sealed partial class SearchFieldPublicationTests
         AccessibleDataGrid grid = surface.GridForTests;
         SeatTheReaderOn(host, grid, model, "Projects/topic-10.md");
 
-        host.Session.RenameFile(chosen, chosenRenamed);
+        host.Session.RenameFile(chosen, "topic-98.md");
         host.Workspace.RetargetPath(chosen, chosenRenamed);
         host.Settle();
         SeatTheReaderOn(host, grid, model, chosen);
@@ -2670,7 +2670,7 @@ public sealed partial class SearchFieldPublicationTests
         AccessibleDataGrid grid = surface.GridForTests;
         SeatTheReaderOn(host, grid, model, "Projects/topic-10.md");
 
-        host.Session.RenameFile(chosen, chosenRenamed);
+        host.Session.RenameFile(chosen, "topic-98.md");
         host.Workspace.RetargetPath(chosen, chosenRenamed);
         host.Settle();
         SeatTheReaderOn(host, grid, model, chosen);
@@ -2904,7 +2904,7 @@ public sealed partial class SearchFieldPublicationTests
         AccessibleDataGrid grid = surface.GridForTests;
         SeatTheReaderOn(host, grid, retired, "Projects/topic-45.md");
 
-        _ = host.Session.RenameFile("Projects/topic-44.md", hidden);
+        _ = host.Session.RenameFile("Projects/topic-44.md", "topic-44.txt");
         host.Workspace.RetargetPath("Projects/topic-44.md", hidden);
         Assert.True(
             retired.Moves is [{ Source: "Projects/topic-44.md", Destination: hidden, Seq: 1 }],
