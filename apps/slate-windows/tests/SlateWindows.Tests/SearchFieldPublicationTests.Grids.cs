@@ -2881,29 +2881,33 @@ public sealed partial class SearchFieldPublicationTests
         findings.AssertNone("A refresh running across a rename did not end its move for a note made again at the old path");
     });
 
-    /// <summary>CB-35b, NVDA route 7D, the red team's round 6 m-1: a document made for a rename
-    /// numbers the moves it starts from again, in their order, from 1, with generation 0, and its
-    /// kept row is current through the last, so its first query retires them all. The base sits
-    /// in Projects and the reader on topic-45; Projects/topic-44.md becomes Projects/topic-97.md
-    /// (a move the base keeps, numbered 1 with the base's generation), then Projects becomes
-    /// Archive, which moves the base. Its new document starts from the joined move and the
-    /// folder's, numbered 1 and 2 with generation 0, keeps Archive/topic-45.md through move 2,
-    /// and after its first query holds no move. A document that kept the retired one's numbers
-    /// and generations would carry a move a query requested before it was made, and its first
-    /// publication, not bringing the move's rows, would keep it.</summary>
+    /// <summary>CB-35b, NVDA route 7D, the red team's round 6 m-1, and m3 on 9069d5a7: a document
+    /// made for a rename numbers the moves it starts from again, in their order, from 1, with
+    /// generation 0, and its kept row is current through the last, so its first query retires
+    /// them all, even a move whose new path never shows. The base sits in Projects and the reader
+    /// on topic-45; Projects/topic-44.md becomes Projects/topic-44.txt, which the base does not
+    /// list (a move the base keeps, numbered 1 with the base's generation), then Projects becomes
+    /// Archive, which moves the base. Its new document starts from the joined move, to
+    /// Archive/topic-44.txt, and the folder's, numbered 1 and 2 with generation 0, keeps
+    /// Archive/topic-45.md through move 2, and after its first query holds no move. A document
+    /// that kept the retired one's generations would carry the joined move past its first query,
+    /// as no row ever arrives under Archive/topic-44.txt and the query is of its own first
+    /// generation, not one after the move's.</summary>
     [Fact]
     public void TabLanding_ABaseMovedByARenameNumbersTheMovesItStartsFromAgain() => Sta(() =>
     {
+        const string hidden = "Projects/topic-44.txt";
+        const string hiddenAfter = "Archive/topic-44.txt";
         using var host = new ShownShell(FolderBaseFixture());
         WindowActivation.Activate(host.Shell);
         (BaseSurfaceView surface, BaseDocumentViewModel retired) = OpenTheBase(host, basePath: "Projects/Notes.base");
         AccessibleDataGrid grid = surface.GridForTests;
         SeatTheReaderOn(host, grid, retired, "Projects/topic-45.md");
 
-        _ = host.Session.RenameFile("Projects/topic-44.md", "Projects/topic-97.md");
-        host.Workspace.RetargetPath("Projects/topic-44.md", "Projects/topic-97.md");
+        _ = host.Session.RenameFile("Projects/topic-44.md", hidden);
+        host.Workspace.RetargetPath("Projects/topic-44.md", hidden);
         Assert.True(
-            retired.Moves is [{ Source: "Projects/topic-44.md", Destination: "Projects/topic-97.md", Seq: 1 }],
+            retired.Moves is [{ Source: "Projects/topic-44.md", Destination: hidden, Seq: 1 }],
             $"premise: after the file's rename the base keeps {DescribeTheMoves(retired)}, not one move numbered 1");
         _ = host.Session.RenameFolder("Projects", "Archive");
         host.Workspace.RetargetPath("Projects", "Archive");
@@ -2916,19 +2920,24 @@ public sealed partial class SearchFieldPublicationTests
         host.Settle();
         SettleUntil(
             host,
-            () => renamed.State == BaseLoadState.Ready && grid.Grid.Items.Count == 60,
-            "premise: the base never showed its 60 rows at Archive/Notes.base");
+            () => renamed.State == BaseLoadState.Ready
+                && grid.Grid.Items.Cast<object>().Any(row => row is BaseGridRowViewModel { Row.FilePath: "Archive/topic-45.md" }),
+            "premise: the base never showed its rows at Archive/Notes.base");
         DrainTheBase(host, renamed);
+        Assert.True(
+            !grid.Grid.Items.Cast<object>().Any(row => row is BaseGridRowViewModel { Row.FilePath: hiddenAfter }),
+            $"premise: the base lists {hiddenAfter}; this fact reads a move whose new path never shows");
 
         TellTheRun($"a base moved by a rename: its new document started from {string.Join(", ", seeded.Select(move => $"{move.Source} to {move.Destination} (seq {move.Seq}, generation {move.Gen})"))}, keeping {seededRow} through seq {seededRowSeq}; after its first query it keeps {DescribeTheMoves(renamed)}");
         var findings = new Findings();
         findings.Expect(
-            seeded is [{ Source: "Projects/topic-44.md", Destination: "Archive/topic-97.md", Seq: 1, Gen: 0 }, { Source: "Projects", Destination: "Archive", Seq: 2, Gen: 0 }],
+            seeded is [{ Source: "Projects/topic-44.md", Destination: hiddenAfter, Seq: 1, Gen: 0 }, { Source: "Projects", Destination: "Archive", Seq: 2, Gen: 0 }],
             "the new document did not start from the joined move and the folder's, numbered 1 and 2 with generation 0");
         findings.Expect(seededRow == "Archive/topic-45.md" && seededRowSeq == 2, $"the new document started from {seededRow} through seq {seededRowSeq}, not Archive/topic-45.md through seq 2");
         findings.Expect(renamed.Moves.Count == 0, $"after its first query the new document keeps {DescribeTheMoves(renamed)}, not none");
         findings.AssertNone("A base moved by a rename did not number the moves it starts from again");
     });
+
     /// <summary>CB-35b, NVDA route 7D, the red team's round 2 Finding 5: a folder renamed from
     /// the Files tree keeps the reader's row of a base in the list layout shown again before the
     /// refresh, as <see cref="TabLanding_AFolderRenamedFromTheFilesTreeKeepsTheRowOfABaseShownAgainBeforeTheRefresh"/>
