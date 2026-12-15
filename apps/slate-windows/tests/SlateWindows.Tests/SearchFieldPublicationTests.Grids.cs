@@ -2649,6 +2649,59 @@ public sealed partial class SearchFieldPublicationTests
         findings.AssertNone("A folder renamed after a row's own rename did not carry a row chosen on its old row through both");
     });
 
+    /// <summary>CB-35b, NVDA route 7D, the red team's read of 9069d5a7, m1: as the fact before
+    /// this one, but the workspace hears the folder's rename as the one pair Projects to Archive,
+    /// so the rename covers the kept row itself. The base stays at the vault's root; the reader
+    /// sits on Projects/topic-10, Projects/topic-45.md becomes Projects/topic-98.md, and the
+    /// reader chooses the old row of Projects/topic-45.md, which has not gone through that move.
+    /// The folder's rename catches the kept row up through it first, to Projects/topic-98.md, and
+    /// then moves it to Archive/topic-98.md. Moved without the catch-up, the row read
+    /// Archive/topic-45.md, current through every move, a path no row has after the refresh.
+    /// Then the base keeps Archive/topic-98.md and the grid's current row is on it.</summary>
+    [Fact]
+    public void TabLanding_AFolderPairAfterARowsOwnRenameCarriesARowChosenOnItsOldRowThroughBoth() => Sta(() =>
+    {
+        const string chosen = "Projects/topic-45.md";
+        const string chosenRenamed = "Projects/topic-98.md";
+        const string after = "Archive/topic-98.md";
+        using var host = new ShownShell(FolderRowsFixture());
+        WindowActivation.Activate(host.Shell);
+        (BaseSurfaceView surface, BaseDocumentViewModel model) = OpenTheBase(host);
+        AccessibleDataGrid grid = surface.GridForTests;
+        SeatTheReaderOn(host, grid, model, "Projects/topic-10.md");
+
+        host.Session.RenameFile(chosen, chosenRenamed);
+        host.Workspace.RetargetPath(chosen, chosenRenamed);
+        host.Settle();
+        SeatTheReaderOn(host, grid, model, chosen);
+
+        host.Session.RenameFolder("Projects", "Archive");
+        host.Workspace.RetargetPath("Projects", "Archive");
+        host.Settle();
+        Assert.True(model.Path == "Notes.base", $"premise: the folder's rename moved the base to {model.Path}");
+        string keptAfterTheRetarget = DescribeTheMoves(model);
+        List<(string Old, string New)> pairs = [.. Enumerable.Range(0, 60)
+            .Select(index => index == 45 ? "topic-98.md" : $"topic-{index:D2}.md")
+            .Order(StringComparer.Ordinal)
+            .Select(name => ($"Projects/{name}", $"Archive/{name}"))];
+        ReplayTheListenersNotifies(host, pairs);
+        host.Settle();
+        SettleUntil(
+            host,
+            () => model.State == BaseLoadState.Ready
+                && grid.Grid.Items.Count == 60
+                && grid.Grid.Items.Cast<object>().Any(row => row is BaseGridRowViewModel { Row.FilePath: after }),
+            $"premise: the base never republished its 60 rows with {after}");
+        DrainTheBase(host, model);
+        _ = PumpedDispatcher.PumpUntil(() => CurrentIs(grid, after), TimeSpan.FromSeconds(5));
+        host.Settle();
+
+        TellTheRun($"a folder pair after a row's own rename, chosen on its old row: after the retarget the base kept {keptAfterTheRetarget}; after the refresh it keeps {model.SelectedRow?.FilePath ?? "no row"} selected, the current row is {CurrentAt(grid)}, the keys are on {KeysAt(grid)} ({Describe(Keyboard.FocusedElement)})");
+        var findings = new Findings();
+        findings.Expect(model.SelectedRow?.FilePath == after, $"after the refresh the base keeps {model.SelectedRow?.FilePath ?? "no row"} selected, not {after}, the row chosen at {chosen}");
+        findings.Expect(CurrentIs(grid, after), $"after the refresh the grid's current row is {CurrentAt(grid)}, not {after}");
+        findings.AssertNone("A folder pair after a row's own rename did not carry a row chosen on its old row through both");
+    });
     /// <summary>CB-35b, NVDA route 7D, the red team's round 6 m-2, a guard: a rename of another
     /// shown row, after a row is chosen on its old path, leaves the chosen row to be caught up
     /// at the refresh. The base keeps topic-10; topic-45.md is renamed to topic-98.md and, before
