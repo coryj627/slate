@@ -902,8 +902,16 @@ public sealed class SaveChainAdmissionTests
         }
         finally
         {
-            Environment.SetEnvironmentVariable("SLATE_TEST_FAULT_AFTER_WRITE", null);
-            release.Set();
+            // The fault switch is cleared first, and the release still runs if
+            // clearing it throws (#2150, H2's finally rule).
+            try
+            {
+                Environment.SetEnvironmentVariable("SLATE_TEST_FAULT_AFTER_WRITE", null);
+            }
+            finally
+            {
+                release.Set();
+            }
             tab.TaskToggleReadBackFaultForTests = null;
         }
         h.Settle();
@@ -1074,8 +1082,16 @@ public sealed class SaveChainAdmissionTests
         }
         finally
         {
-            Environment.SetEnvironmentVariable("SLATE_TEST_FAULT_AFTER_WRITE", null);
-            release.Set();
+            // The fault switch is cleared first, and the release still runs if
+            // clearing it throws (#2150, H2's finally rule).
+            try
+            {
+                Environment.SetEnvironmentVariable("SLATE_TEST_FAULT_AFTER_WRITE", null);
+            }
+            finally
+            {
+                release.Set();
+            }
             tab.TaskToggleReadBackFaultForTests = null;
             h.BeforeAnnounce = null;
         }
