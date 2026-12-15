@@ -7715,11 +7715,51 @@ public sealed class TestWaitCensus
             return _releases;
         }
 
+        /// <summary>Whether a site in a <c>finally</c> runs whenever the
+        /// <c>finally</c> does (the lead's ruling on Codex round 1, H2): no
+        /// <c>if</c>, <c>switch</c>, <c>?:</c>, <c>&amp;&amp;</c>, <c>||</c>,
+        /// <c>??</c> or lambda stands between them, and nothing before it in
+        /// the <c>finally</c> can throw: no <c>throw</c>, and no call that is
+        /// not itself a release. A loop around it is read by ruling 3, and a
+        /// <c>?.</c> receiver by the release itself.</summary>
+        private bool FirstInItsFinally(SyntaxNode site, FinallyClauseSyntax around)
+        {
+            foreach (SyntaxNode step in site.Ancestors().TakeWhile(node => node != around))
+            {
+                if (step is IfStatementSyntax or SwitchStatementSyntax or SwitchExpressionSyntax or ConditionalExpressionSyntax
+                    or AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax or CatchClauseSyntax
+                    || (step is BinaryExpressionSyntax binary && binary.Kind() is SyntaxKind.LogicalAndExpression
+                        or SyntaxKind.LogicalOrExpression or SyntaxKind.CoalesceExpression))
+                {
+                    return false;
+                }
+                if (step is not StatementSyntax statement || statement.Parent is not BlockSyntax block)
+                {
+                    continue;
+                }
+                foreach (StatementSyntax before in block.Statements.TakeWhile(each => each != statement))
+                {
+                    if (before.DescendantNodesAndSelf().Any(node => node is ThrowStatementSyntax or ThrowExpressionSyntax))
+                    {
+                        return false;
+                    }
+                    SemanticModel model = ModelOf(before);
+                    if (before.DescendantNodes().OfType<InvocationExpressionSyntax>().Any(call =>
+                        !(ClockSyntax.NameCalled(call.Expression) is { } called && ReleaseNames.Contains(called)
+                            && model.GetSymbolInfo(call).Symbol is IMethodSymbol method && IsARelease(method))))
+                    {
+                        return false;
+                    }
+                }
+            }
+            return true;
+        }
+
         private bool StandsWhereItCounts(SyntaxNode site, HashSet<GateKey> keys, int level)
         {
-            if (site.Ancestors().Any(ancestor => ancestor is FinallyClauseSyntax))
+            if (site.Ancestors().OfType<FinallyClauseSyntax>().FirstOrDefault() is { } around)
             {
-                return true;
+                return FirstInItsFinally(site, around);
             }
             SyntaxNode? member = site.Ancestors().FirstOrDefault(ancestor => ancestor is BaseMethodDeclarationSyntax or LocalFunctionStatementSyntax or AccessorDeclarationSyntax);
             if (member is not BaseMethodDeclarationSyntax method || ModelOf(method).GetDeclaredSymbol(method) is not IMethodSymbol declared)
