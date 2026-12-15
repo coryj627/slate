@@ -6556,7 +6556,16 @@ public sealed class TestWaitCensus
                 case ReturnStatementSyntax { Expression: null }:
                     return PathEnd.Fails;
                 case ReturnStatementSyntax returned:
+                {
+                    // A return leaves each try or catch around it through its
+                    // finally, which runs before the value goes out.
+                    PathEnd closing = FinallysOnTheWayOut(returned, steps);
+                    if (closing != PathEnd.Falls)
+                    {
+                        return closing;
+                    }
                     return ReturnUses(returned, null, steps) ? PathEnd.Counts : PathEnd.Fails;
+                }
                 case BreakStatementSyntax leave:
                     return LoopAround(leave, throughSwitch: false) is { } broken and not SwitchStatementSyntax
                         ? After(broken, steps)
@@ -6628,6 +6637,30 @@ public sealed class TestWaitCensus
                         }
                         current = block;
                         continue;
+                    // The rest of a switch section runs after the statement
+                    // (its break then leaves the switch).
+                    case SwitchSectionSyntax section when current is StatementSyntax:
+                        foreach (StatementSyntax next in section.Statements.SkipWhile(candidate => candidate != current).Skip(1))
+                        {
+                            PathEnd end = Run(next, steps);
+                            if (end != PathEnd.Falls)
+                            {
+                                return end;
+                            }
+                        }
+                        current = section;
+                        continue;
+                    // Leaving a try body or a catch runs the finally first.
+                    case TryStatementSyntax attempt when attempt.Finally is { } last && current != last:
+                    {
+                        PathEnd closing = Run(last.Block, steps);
+                        if (closing != PathEnd.Falls)
+                        {
+                            return closing;
+                        }
+                        current = attempt;
+                        continue;
+                    }
                     case WhileStatementSyntax or DoStatementSyntax or ForStatementSyntax or CommonForEachStatementSyntax
                         when parent is StatementSyntax loop && BodyOf(loop) == current:
                         return Again(loop, steps);
@@ -6639,6 +6672,27 @@ public sealed class TestWaitCensus
                 }
             }
             return PathEnd.Fails;
+        }
+
+        /// <summary>The finallys a return passes on its way out of its
+        /// function, innermost first: the first that does not fall through
+        /// ends the path.</summary>
+        private PathEnd FinallysOnTheWayOut(SyntaxNode leaving, int steps)
+        {
+            SyntaxNode current = leaving;
+            foreach (SyntaxNode around in leaving.Ancestors().TakeWhile(node => !ClockSyntax.IsFunction(node)))
+            {
+                if (around is TryStatementSyntax attempt && attempt.Finally is { } last && current != last)
+                {
+                    PathEnd closing = Run(last.Block, steps);
+                    if (closing != PathEnd.Falls)
+                    {
+                        return closing;
+                    }
+                }
+                current = around;
+            }
+            return PathEnd.Falls;
         }
 
         private static StatementSyntax? BodyOf(StatementSyntax loop) => loop switch
@@ -6868,6 +6922,32 @@ public sealed class TestWaitCensus
                 ? [.. named.Where(call => ModelOf(call).GetSymbolInfo(call).Symbol is IMethodSymbol bound
                     && SymbolEqualityComparer.Default.Equals((bound.ReducedFrom ?? bound).OriginalDefinition, declared))]
                 : [];
+        }
+
+        private Dictionary<string, List<SimpleNameSyntax>>? _namesByText;
+
+        /// <summary>Every use of a method as a method group (a name that is
+        /// not called where it stands: a delegate made of it), by symbol.</summary>
+        public List<SimpleNameSyntax> MethodGroupUses(IMethodSymbol method)
+        {
+            _namesByText ??= sources
+                .SelectMany(tree => tree.GetRoot().DescendantNodes().OfType<SimpleNameSyntax>())
+                .GroupBy(name => name.Identifier.ValueText, StringComparer.Ordinal)
+                .ToDictionary(group => group.Key, group => group.ToList(), StringComparer.Ordinal);
+            ISymbol declared = method.OriginalDefinition;
+            if (!_namesByText.TryGetValue(method.Name, out List<SimpleNameSyntax>? named))
+            {
+                return [];
+            }
+            return [.. named.Where(name =>
+            {
+                ExpressionSyntax used = name.Parent is MemberAccessExpressionSyntax access && access.Name == name ? access : name;
+                return !(used.Parent is InvocationExpressionSyntax call && call.Expression == used)
+                    && name.Parent is not (MethodDeclarationSyntax or LocalFunctionStatementSyntax)
+                    && ModelOf(name).GetSymbolInfo(name) is var info
+                    && (info.Symbol ?? info.CandidateSymbols.FirstOrDefault()) is IMethodSymbol bound
+                    && SymbolEqualityComparer.Default.Equals(bound.OriginalDefinition, declared);
+            })];
         }
 
         // ---- 5c: a gate's identity, and where it is released ----
@@ -7695,7 +7775,9 @@ public sealed class TestWaitCensus
                     // Ends that land at one site (the same call, reached by
                     // alternative paths through the members it calls) are one
                     // value: one run of that site yields one owner.
-                    int same = ends.FindIndex(known => known.Site == end.Site && known.Function == end.Function
+                    // By tree and span, not node identity: one site reached
+                    // through two declarations' syntax is still one site.
+                    int same = ends.FindIndex(known => SameNode(known.Site, end.Site) && SameNode(known.Function, end.Function)
                         && known.How == end.How && SymbolEqualityComparer.Default.Equals(known.Local, end.Local));
                     if (same < 0)
                     {
@@ -7752,11 +7834,15 @@ public sealed class TestWaitCensus
         private sealed class HolderComparer : IEqualityComparer<(SyntaxNode Function, ISymbol? Local)>
         {
             public bool Equals((SyntaxNode Function, ISymbol? Local) x, (SyntaxNode Function, ISymbol? Local) y) =>
-                x.Function == y.Function && SymbolEqualityComparer.Default.Equals(x.Local, y.Local);
+                SameNode(x.Function, y.Function) && SymbolEqualityComparer.Default.Equals(x.Local, y.Local);
 
             public int GetHashCode((SyntaxNode Function, ISymbol? Local) key) =>
-                HashCode.Combine(key.Function, key.Local is null ? 0 : SymbolEqualityComparer.Default.GetHashCode(key.Local));
+                HashCode.Combine(key.Function.SyntaxTree, key.Function.Span, key.Local is null ? 0 : SymbolEqualityComparer.Default.GetHashCode(key.Local));
         }
+
+        /// <summary>One node by its tree and span, whichever object holds it.</summary>
+        private static bool SameNode(SyntaxNode one, SyntaxNode other) =>
+            one.SyntaxTree == other.SyntaxTree && one.Span == other.Span && one.RawKind == other.RawKind;
 
         private static string FunctionName(SyntaxNode function) => function switch
         {
@@ -8314,11 +8400,16 @@ public sealed class TestWaitCensus
             {
                 return moved;
             }
-            if (returned && handOffs < HandOffLimit && declaring is BaseMethodDeclarationSyntax or LocalFunctionStatementSyntax)
+            if (returned && handOffs < HandOffLimit && declaring is BaseMethodDeclarationSyntax or LocalFunctionStatementSyntax
+                && ModelOf(declaring).GetDeclaredSymbol(declaring) is IMethodSymbol factory
+                && MethodGroupUses(factory).Count == 0)
             {
                 // Returned from a member or local function nothing calls: no
                 // run makes it, so no one holds it. A lambda's return still
-                // holds here, as the product may call it.
+                // holds here, as the product may call it, and so does a
+                // member used as a method group: the delegate made of it may
+                // be called where this reading cannot follow, so the member
+                // stays the holder.
                 return [];
             }
             return [new HolderEnd(declaring, local, site, "holds", installed)];
@@ -8858,6 +8949,9 @@ public sealed class TestWaitCensus
         { "an owner released through ?. and never asserted", UnitProject, HeldOwner + "[Fact] public void F() { Held? held = null; try { held = Make(seam); } finally { held?.Release(); } }", "5d" },
         { "one call that returns either of two creations, asserted", UnitProject, HeldOwner + "static Held Either(Seam s, bool b) { if (b) { return Make(s); } return Make(s); } [Fact] public void F() { var held = Either(seam, g); held.Release(); held.AssertHeld(); }", "clean" },
         { "the same call discarded", UnitProject, HeldOwner + "static Held Either(Seam s, bool b) { if (b) { return Make(s); } return Make(s); } [Fact] public void F() { _ = Either(seam, g); }", "5d" },
+        // A factory nothing calls holds nothing; one used as a method group
+        // stays the holder, as the delegate made of it may be called.
+        { "a factory used only as a method group", UnitProject, HeldOwner + "[Fact] public void F() { Func<Seam, Held> make = Make; seam.AskForTests = () => make is not null; }", "5d" },
         { "an owner assigned to a parameter and returned, asserted by the caller", UnitProject, HeldOwner + "static Held Drive(Seam s, Held? held) { held = Make(s); return held; } [Fact] public void F() { var held = Drive(seam, null); held.Release(); held.AssertHeld(); }", "clean" },
         { "the same driver, its caller discarding the owner", UnitProject, HeldOwner + "static Held Drive(Seam s, Held? held) { held = Make(s); return held; } [Fact] public void F() { _ = Drive(seam, null); }", "5d" },
         // 5d, precedence: a return or an outward assignment moves the follow on.
@@ -9035,6 +9129,15 @@ public sealed class TestWaitCensus
         { "the expiry's path: a throw in one ?: arm, an Assert in the other", UnitProject, "void F() { seam.HookForTests = () => { if (!gate.Wait(TimeSpan.FromSeconds(30))) { _ = g ? throw new TimeoutException() : Assert.IsType<int>(1); } }; }", "clean" },
         { "the expiry's path: an Assert on the right of &&", UnitProject, "void F() { seam.HookForTests = () => { if (!gate.Wait(TimeSpan.FromSeconds(30))) { _ = g && Assert.IsType<bool>(true); } }; }", "5a" },
         { "the expiry's path: a throw on the right of ??", UnitProject, "void F() { string? name = null; seam.HookForTests = () => { if (!gate.Wait(TimeSpan.FromSeconds(30))) { _ = name ?? throw new TimeoutException(); } }; }", "5a" },
+        // The expiry's path leaves a try through its finally, and goes on
+        // through the rest of a switch section.
+        { "the expiry's path: leaving a try through a finally that waits", UnitProject, "void F() { seam.HookForTests = () => { try { if (gate.Wait(TimeSpan.FromSeconds(30))) { return; } } finally { Assert.True(other.Wait(TimeSpan.FromSeconds(30))); } throw new TimeoutException(); }; }", "5a" },
+        { "the expiry's path: leaving a try through a finally that does not wait", UnitProject, "void F() { seam.HookForTests = () => { try { if (gate.Wait(TimeSpan.FromSeconds(30))) { return; } } finally { Press(); } throw new TimeoutException(); }; }", "clean" },
+        { "the expiry's path: leaving a catch through a finally that waits", UnitProject, "void F() { seam.HookForTests = () => { try { Press(); } catch (InvalidOperationException) { if (gate.Wait(TimeSpan.FromSeconds(30))) { return; } } finally { Assert.True(other.Wait(TimeSpan.FromSeconds(30))); } throw new TimeoutException(); }; }", "5a" },
+        { "the expiry's path: a return through a finally that waits", UnitProject, "void F() { seam.FaultForTests = () => { try { if (!gate.Wait(TimeSpan.FromSeconds(30))) { return new TimeoutException(); } return null; } finally { Assert.True(other.Wait(TimeSpan.FromSeconds(30))); } }; }", "5a" },
+        { "the expiry's path: a return through a finally that does not wait", UnitProject, "void F() { seam.FaultForTests = () => { try { if (!gate.Wait(TimeSpan.FromSeconds(30))) { return new TimeoutException(); } return null; } finally { Press(); } }; }", "clean" },
+        { "the expiry's path: the rest of a switch section throws", UnitProject, "void F() { int k = 1; seam.HookForTests = () => { switch (k) { case 1: if (gate.Wait(TimeSpan.FromSeconds(30))) { return; } throw new TimeoutException(); default: return; } }; }", "clean" },
+        { "the expiry's path: the rest of a switch section presses", UnitProject, "void F() { int k = 1; seam.HookForTests = () => { switch (k) { case 1: if (gate.Wait(TimeSpan.FromSeconds(30))) { return; } Press(); break; default: return; } }; }", "5a" },
         { "the expiry's path: a goto", UnitProject, "void F() { seam.HookForTests = () => { if (!gate.Wait(TimeSpan.FromSeconds(30))) { goto late; } return; late: throw new TimeoutException(); }; }", "5a" },
         { "the expiry writes a product type's static property (m5)", UnitProject, "void F() { seam.HookForTests = () => { if (!gate.Wait(TimeSpan.FromSeconds(30))) { global::SlateWindows.Canvas.CanvasSurfaceView.ShellOverlayIsOpen = static () => true; } }; }", "5a" },
         { "a local counted, then a throw (M1)", UnitProject, "void F() { int tries = 0; seam.HookForTests = () => { if (!gate.Wait(TimeSpan.FromSeconds(30))) { tries++; throw new TimeoutException(); } }; }", "clean" },
