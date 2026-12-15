@@ -1345,8 +1345,10 @@ internal sealed partial class WorkspaceViewModel
     /// with the row comes the reader's column, set before the dock shows the
     /// new document. Codex round 1: the rename from <paramref name="source"/> to
     /// <paramref name="destination"/> moves the row's path too when it covers the row's note
-    /// (<see cref="MovedReaderRow"/>).</summary>
-    internal void RedockBaseFileSilently(string path, string? source = null, string? destination = null)
+    /// (<see cref="MovedReaderRow"/>). The merge judge's reviews of #2174: another session's
+    /// rename (<see cref="BaseRetargetOrigin.ChangeFeed"/>) seeds the kept row as it was and the
+    /// reader's column only, with no move.</summary>
+    internal void RedockBaseFileSilently(string path, string source, string destination, BaseRetargetOrigin origin)
     {
         if (BasesDockTarget is not { Kind: BasesDockTargetKind.File } target)
         {
@@ -1354,9 +1356,9 @@ internal sealed partial class WorkspaceViewModel
         }
         // Codex round 1 on NVDA route 7D: the rows the retired document shows, which the dock keeps
         // showing until the new document's rows arrive, bound the moves it keeps.
-        // The merge judge's blocker on #2174: with no source, another session's rename through the
-        // change feed, the new document starts fresh, as on main: no row, no column, no move.
-        bool seeded = source is not null && destination is not null;
+        // The merge judge's reviews of #2174: another session's rename through the change feed
+        // seeds the kept row as it was and the reader's column only: no move, no catch-up.
+        bool seeded = origin == BaseRetargetOrigin.OwnRename;
         IReadOnlyList<string> shownBefore = seeded && BasesDockDocument is { } retired ? RowPathsShown(retired) : [];
         MovedRow seed = seeded && BasesDockDocument is { } dockDocument
             ? MovedReaderRow(
@@ -1366,11 +1368,11 @@ internal sealed partial class WorkspaceViewModel
                 dockDocument.LastMoveSeq,
                 dockDocument.QueryGeneration,
                 shownBefore,
-                source!,
-                destination!,
+                source,
+                destination,
                 seed: true)
-            : new MovedRow(null, 0, [], 0);
-        (string Header, int Index)? readersColumn = seeded ? BasesDockDocument?.ReadersColumn : null;
+            : new MovedRow(BasesDockDocument?.SelectedRow, 0, [], 0);
+        (string Header, int Index)? readersColumn = BasesDockDocument?.ReadersColumn;
         ClearBasesDockDocuments();
         BasesDockTarget = target with
         {

@@ -3826,7 +3826,7 @@ internal sealed partial class WorkspaceViewModel : BindableBase, IDisposable
         // renamed tab keeps a document whose Retry reopens the OLD
         // path forever, and whose stale key the next release sweep
         // shuts down UNDER the live tab (red team round 2 blocker).
-        RetargetBaseDocuments(source, destination);
+        RetargetBaseDocuments(source, destination, BaseRetargetOrigin.OwnRename);
         // Same reason, same shape, for the canvas registry (CD-32).
         RetargetCanvasDocuments(source, destination);
         // W6-2 PR B2 (rule D, the rename hook; B2D-9): the Connections
@@ -3843,14 +3843,30 @@ internal sealed partial class WorkspaceViewModel : BindableBase, IDisposable
         SyncPanels();
     }
 
-    /// <param name="ownRename">Plan 47 CB-35b (#2070), the merge judge's blocker on #2174: false
-    /// for another Slate session's rename, heard through the change feed
-    /// (<see cref="RetargetPathsForFeedRenames"/>). That path records no move, moves no kept row,
-    /// and gives a moved base a fresh document, as on <c>main</c>: a publication read from the
-    /// shared index after the other session's commit and before this retarget would otherwise
-    /// have the rename replayed onto it twice (core's index revision is the remedy, #2175).</param>
-    private void RetargetBaseDocuments(string source, string destination, bool ownRename = true)
+    /// <summary>Plan 47 CB-35b (#2070), the merge judge's reviews of #2174: whose rename a
+    /// retarget of the Bases documents carries out. Every caller names it; there is no
+    /// default.</summary>
+    internal enum BaseRetargetOrigin
     {
+        /// <summary>A rename of this session's own: the moved base's document is seeded with the
+        /// retired one's moves and its kept row caught up through them, and the kept rows of the
+        /// bases that stay record the move.</summary>
+        OwnRename,
+
+        /// <summary>Another Slate session's rename, heard through the change feed
+        /// (<see cref="RetargetPathsForFeedRenames"/>). It records no move and moves no kept row: a
+        /// publication read from the shared index after the other session's commit and before this
+        /// retarget would otherwise have the rename replayed onto it twice (core's index revision is
+        /// the remedy, #2175). A moved base's document is seeded with the retired one's kept row as
+        /// it was and the reader's column only, so its surface finds the row by its key, as on
+        /// <c>main</c>; a row the rename covered stays at its old path and matches nothing.</summary>
+        ChangeFeed,
+    }
+
+    /// <param name="origin">Whose rename this is (<see cref="BaseRetargetOrigin"/>).</param>
+    private void RetargetBaseDocuments(string source, string destination, BaseRetargetOrigin origin)
+    {
+        bool ownRename = origin == BaseRetargetOrigin.OwnRename;
         foreach (string oldKey in _baseDocuments.Keys
             .Where(key => key.StartsWith("file:", StringComparison.Ordinal)
                 && TryRetargetPath(key["file:".Length..], source, destination, out _))
@@ -3873,7 +3889,14 @@ internal sealed partial class WorkspaceViewModel : BindableBase, IDisposable
             {
                 if (!ownRename)
                 {
-                    tab.AttachBaseDocument(BaseDocumentFor(newPath));
+                    // The merge judge's second blocker on #2174: a fresh document with no kept row
+                    // gave its surface's first bind nothing to match, and the keeper seated the
+                    // first row. The kept row as it was and the reader's column only: no move, no
+                    // catch-up, sequence 0.
+                    tab.AttachBaseDocument(BaseDocumentFor(
+                        newPath,
+                        seedRow: oldDocument.SelectedRow,
+                        seedColumn: oldDocument.ReadersColumn));
                     continue;
                 }
 
@@ -3908,14 +3931,7 @@ internal sealed partial class WorkspaceViewModel : BindableBase, IDisposable
         {
             // Silent re-dock at the new path: the target moved, the
             // user did nothing — no announcement (INV-4).
-            if (ownRename)
-            {
-                RedockBaseFileSilently(dockPath, source, destination);
-            }
-            else
-            {
-                RedockBaseFileSilently(dockPath);
-            }
+            RedockBaseFileSilently(dockPath, source, destination, origin);
         }
 
         if (ownRename)
