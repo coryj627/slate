@@ -5661,18 +5661,9 @@ public sealed class TestWaitCensus
     {
         var reading = new ParkReading(compilation, sources);
         List<ClockSite> found = [];
-        // A park whose expiry is used enters 5c too when its release stands
-        // in the park's own member, the fact's or helper's body (the lead's
-        // ruling on Codex round 1, H1, narrowed after the e539907c run): a
-        // recorded or asserted expiry says the park ran out, not that every
-        // path released it. A recorded park released in another member stays
-        // with 5d alone.
-        HashSet<(SyntaxTree Tree, Microsoft.CodeAnalysis.Text.TextSpan Span)> unused = [.. reading.Parks().Select(park => (park.Call.SyntaxTree, park.Call.Span))];
-        foreach (ParkReading.Park park in reading.Parks(includeUsed: true).ToList())
+        foreach (ParkReading.Park park in reading.Parks().ToList())
         {
-            if (reading.GateOf(park) is not { } gate
-                || (!unused.Contains((park.Call.SyntaxTree, park.Call.Span)) && !reading.ReleasedInItsOwnMember(park, gate))
-                || reading.Unreleased(gate) is not { } shut)
+            if (reading.GateOf(park) is not { } gate || reading.Unreleased(gate) is not { } shut)
             {
                 continue;
             }
@@ -5885,9 +5876,8 @@ public sealed class TestWaitCensus
 
         /// <summary>Every park of the sources: a wait with a bound that is not
         /// infinite, whose answer is not used, outside the fact's own
-        /// thread. With <paramref name="includeUsed"/>, also the waits whose
-        /// answer is used, which 5c reads too.</summary>
-        public IEnumerable<Park> Parks(bool includeUsed = false)
+        /// thread.</summary>
+        public IEnumerable<Park> Parks()
         {
             foreach (SyntaxTree tree in sources)
             {
@@ -5912,11 +5902,6 @@ public sealed class TestWaitCensus
                     }
                     if (!IsParked(call))
                     {
-                        continue;
-                    }
-                    if (includeUsed)
-                    {
-                        yield return new Park(call, method, bound, folded);
                         continue;
                     }
                     _reading = call;
@@ -7854,22 +7839,6 @@ public sealed class TestWaitCensus
             return false;
         }
 
-        /// <summary>Whether a release of a park's gate, counted or not,
-        /// stands in the member the park stands in: the method, constructor,
-        /// property or accessor around it, lambdas and local functions
-        /// included.</summary>
-        public bool ReleasedInItsOwnMember(Park park, ExpressionSyntax gate)
-        {
-            if (park.Call.Ancestors().FirstOrDefault(node => node is BaseMethodDeclarationSyntax or BasePropertyDeclarationSyntax) is not { } member)
-            {
-                return false;
-            }
-            List<HashSet<GateKey>> requirements = RequirementsOf(gate);
-            return Releases().Any(release => release.Site.SyntaxTree == park.Call.SyntaxTree
-                && member.Span.Contains(release.Site.Span)
-                && requirements.Any(requirement => release.Keys.Overlaps(requirement)));
-        }
-
         /// <summary>The first requirement of a park's gate that no counted
         /// release opens, or null where every one is opened.</summary>
         public HashSet<GateKey>? Unreleased(ExpressionSyntax gate)
@@ -9571,10 +9540,12 @@ public sealed class TestWaitCensus
         { "Timeout.InfiniteTimeSpan", UnitProject, "void F() { seam.HookForTests = () => { _ = gate.Wait(Timeout.InfiniteTimeSpan); }; }", "clean" },
         // The answer: round 2's narrowing.
         { "a recorded expiry asserted in the declaring fact", UnitProject, "[Fact] public void F() { bool ranOut = false; seam.HookForTests = () => { if (!gate.Wait(TimeSpan.FromSeconds(30))) { ranOut = true; } }; Assert.False(ranOut); }", "clean" },
-        // The lead's ruling on Codex round 1, H1: a park whose expiry is used
-        // still needs its release on every path (5c).
-        { "a recorded park on a local gate released inline", UnitProject, "[Fact] public void F() { var held = new ManualResetEventSlim(false); bool ranOut = false; seam.HookForTests = () => { if (!held.Wait(TimeSpan.FromSeconds(30))) { ranOut = true; } }; Stack.Clear(); held.Set(); Assert.False(ranOut); }", "5c" },
-        { "an asserted park on a seam's gate released inline after an assert and a product call", UnitProject, "[Fact] public void F() { using var held = new ManualResetEventSlim(false); seam.HookForTests = () => { Assert.True(held.Wait(TimeSpan.FromSeconds(30)), \"never released\"); }; Assert.True(true); Stack.Clear(); held.Set(); }", "5c" },        { "a recorded park on a local gate released in a finally", UnitProject, "[Fact] public void F() { var held = new ManualResetEventSlim(false); bool ranOut = false; seam.HookForTests = () => { if (!held.Wait(TimeSpan.FromSeconds(30))) { ranOut = true; } }; try { Stack.Clear(); } finally { held.Set(); } Assert.False(ranOut); }", "clean" },
+        // A recorded limit (Codex round 1, H1, which the lead took out of this
+        // PR, to be filed): 5c does not read a park whose expiry is used, so a
+        // recorded or asserted park released only inline answers clean.
+        { "a limit: a recorded park on a local gate released inline", UnitProject, "[Fact] public void F() { var held = new ManualResetEventSlim(false); bool ranOut = false; seam.HookForTests = () => { if (!held.Wait(TimeSpan.FromSeconds(30))) { ranOut = true; } }; Stack.Clear(); held.Set(); Assert.False(ranOut); }", "clean" },
+        { "a limit: an asserted park on a seam's gate released inline after an assert and a product call", UnitProject, "[Fact] public void F() { using var held = new ManualResetEventSlim(false); seam.HookForTests = () => { Assert.True(held.Wait(TimeSpan.FromSeconds(30)), \"never released\"); }; Assert.True(true); Stack.Clear(); held.Set(); }", "clean" },
+        { "a recorded park on a local gate released in a finally", UnitProject, "[Fact] public void F() { var held = new ManualResetEventSlim(false); bool ranOut = false; seam.HookForTests = () => { if (!held.Wait(TimeSpan.FromSeconds(30))) { ranOut = true; } }; try { Stack.Clear(); } finally { held.Set(); } Assert.False(ranOut); }", "clean" },
         { "a recorded expiry nothing asserts", UnitProject, "[Fact] public void F() { bool ranOut = false; seam.HookForTests = () => { if (!gate.Wait(TimeSpan.FromSeconds(30))) { ranOut = true; } }; }", "5a" },
         { "an expiry that falls through", UnitProject, "void F() { seam.HookForTests = () => { if (gate.Wait(TimeSpan.FromSeconds(30))) { Thread.Sleep(500); } }; }", "5a" },
         { "a bare return on expiry in a void worker", UnitProject, "void F() { seam.HookForTests = () => { if (!gate.Wait(TimeSpan.FromSeconds(30))) { return; } g = false; }; }", "5a" },
