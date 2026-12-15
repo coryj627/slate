@@ -149,12 +149,15 @@ internal sealed class TeardownWitness
     /// before it said its session was gone.</summary>
     public bool DrainedBeforeGone => Volatile.Read(ref _drainedBeforeGone) == 1;
 
-    /// <summary>The three things an armed fact asserts once its worker has
-    /// left the hold: no late run, no run the drain did not wait for, and
-    /// the drain ended before the session went.</summary>
+    /// <summary>The four things an armed fact asserts once its worker has
+    /// left the hold: no hold ran out, no late run, no run the drain did
+    /// not wait for, and the drain ended before the session went. A hold
+    /// that ran out is also a late run; it is asserted on its own because
+    /// the expiry writes it as its own record (#2150 ruling 4).</summary>
     public void AssertTheTeardownWaited(string what)
     {
         WaitUntilPassed();
+        Assert.False(TimedOut, $"{what}'s hold ran out before the teardown opened it");
         Assert.True(LateRuns == 0, $"{what} ran after the session was gone ({LateRuns} late)");
         Assert.True(
             RunsOutsideTheDrain == 0,

@@ -6967,7 +6967,16 @@ public sealed class TestWaitCensus
         {
             HashSet<GateKey> keys = NoKeys();
             List<HashSet<GateKey>> perCall = [];
-            Name(receiver, keys, perCall, 0, release: true);
+            ExpressionSyntax? outer = _releasing;
+            _releasing = receiver;
+            try
+            {
+                Name(receiver, keys, perCall, 0, release: true);
+            }
+            finally
+            {
+                _releasing = outer;
+            }
             foreach (HashSet<GateKey> alternative in perCall)
             {
                 keys.UnionWith(alternative);
@@ -6975,6 +6984,21 @@ public sealed class TestWaitCensus
             return keys;
         }
 
+        /// <summary>The receiver of the release being named, if any.</summary>
+        private ExpressionSyntax? _releasing;
+
+        /// <summary>Whether a while loop releases the gates its condition
+        /// takes: the release stands in the loop itself, its condition or its
+        /// body, not in a lambda or local function there. A loop that only
+        /// takes, its gate released after it, releases none (#2150 ruling 3).
+        /// A branch in the body may hand a round's gate to a member that
+        /// takes it again (ReadingFocusTests' LetTheHeldFetchRunOut), which
+        /// this reading cannot follow, so a branch around the release is
+        /// allowed.</summary>
+        private static bool ReleasesInTheLoop(WhileStatementSyntax drain, ExpressionSyntax receiver) =>
+            drain.Span.Contains(receiver.Span)
+            && !receiver.Ancestors().TakeWhile(node => node != drain)
+                .Any(node => node is AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax);
         /// <summary>The identities 1 to 10: the names an expression of a
         /// gate goes by. <paramref name="release"/> reads a release's
         /// receiver, where one element of a collection names no gate of it and
@@ -7052,9 +7076,11 @@ public sealed class TestWaitCensus
             }
             // A release in a while loop that takes a gate of a collection in
             // its condition, round after round, until none is left, opens
-            // every element, as a loop over the collection does.
+            // every element, as a loop over the collection does: only when
+            // the release stands in the loop (#2150 ruling 3).
             if (release && call.Ancestors().OfType<WhileStatementSyntax>().FirstOrDefault() is { } drain
-                && drain.Condition.Span.Contains(call.Span))
+                && drain.Condition.Span.Contains(call.Span)
+                && _releasing is { } releasing && ReleasesInTheLoop(drain, releasing))
             {
                 release = false;
             }
@@ -7629,8 +7655,20 @@ public sealed class TestWaitCensus
             /// levels): a use of one installs the park.</summary>
             public HashSet<ISymbol> Installing { get; } = new(SymbolEqualityComparer.Default);
 
-            /// <summary>The members that read a record in an Assert, the
-            /// owner's own and a holding type's (one level).</summary>
+            /// <summary>The records the expiry writes: each must be asserted
+            /// (#2150 ruling 4).</summary>
+            public HashSet<ISymbol> Expiry { get; } = new(records, SymbolEqualityComparer.Default);
+
+            /// <summary>For each record and each property that reads records,
+            /// the expiry's records an assert of it reads.</summary>
+            public Dictionary<ISymbol, HashSet<ISymbol>> Covering { get; } = new(SymbolEqualityComparer.Default);
+
+            /// <summary>For each member that asserts some of the record, the
+            /// expiry's records it asserts.</summary>
+            public Dictionary<ISymbol, HashSet<ISymbol>> AssertsOf { get; } = new(SymbolEqualityComparer.Default);
+
+            /// <summary>The members that assert every record of the expiry,
+            /// the owner's own and a holding type's (one level).</summary>
             public HashSet<ISymbol> Asserting { get; } = new(SymbolEqualityComparer.Default);
 
             /// <summary>The owner's members whose body makes a release.</summary>
@@ -7695,8 +7733,12 @@ public sealed class TestWaitCensus
                     yield return new RecordFault(first.Site, $"{FunctionName(first.Function)} keeps {held.Count()} creations of {owner.Type.Name} in one local; give each its own local and read each");
                     continue;
                 }
-                (int? read, int? release) = ReadAndRelease(owner, first);
-                if (read is null)
+                (int? read, int? release, List<ISymbol> missing) = ReadAndRelease(owner, first);
+                if (read is null && missing.Count < owner.Expiry.Count)
+                {
+                    yield return new RecordFault(first.Site, $"{FunctionName(first.Function)} holds a {owner.Type.Name} and does not assert every record its expiry writes (unasserted: {string.Join(", ", missing.Select(record => record.Name))})");
+                }
+                else if (read is null)
                 {
                     yield return new RecordFault(first.Site, $"{FunctionName(first.Function)} holds a {owner.Type.Name} and asserts none of its record ({string.Join(", ", owner.Records.Select(record => record.Name))})");
                 }
@@ -7755,6 +7797,33 @@ public sealed class TestWaitCensus
                     owner.Records.Add(property.OriginalDefinition);
                 }
             }
+            foreach (ISymbol record in records)
+            {
+                owner.Covering[record] = new HashSet<ISymbol>(SymbolEqualityComparer.Default) { record };
+            }
+            // A property covers the records its body reads, through another
+            // property too (two passes).
+            for (int pass = 0; pass < 2; pass++)
+            {
+                foreach (ISymbol property in owner.Records.Where(record => record is IPropertySymbol && !owner.Expiry.Contains(record)).ToList())
+                {
+                    HashSet<ISymbol> bases = new(SymbolEqualityComparer.Default);
+                    if (BodyOf(property) is { } propertyBody)
+                    {
+                        SemanticModel propertyModel = ModelOf(propertyBody);
+                        foreach (SimpleNameSyntax name in propertyBody.DescendantNodes().OfType<SimpleNameSyntax>())
+                        {
+                            if (propertyModel.GetSymbolInfo(name).Symbol?.OriginalDefinition is { } read
+                                && !SymbolEqualityComparer.Default.Equals(read, property)
+                                && owner.Covering.TryGetValue(read, out HashSet<ISymbol>? under))
+                            {
+                                bases.UnionWith(under);
+                            }
+                        }
+                    }
+                    owner.Covering[property] = bases;
+                }
+            }
             owner.Installing.UnionWith(owner.Waiting);
             for (int level = 0; level < 2; level++)
             {
@@ -7783,9 +7852,9 @@ public sealed class TestWaitCensus
                 {
                     owner.Releasing.Add(member.OriginalDefinition);
                 }
-                if (ReadsARecordInAnAssert(body, owner.Records, receiver: null))
+                if (AssertedRecords(owner, body, receiver: null) is { Count: > 0 } covered)
                 {
-                    owner.Asserting.Add(member.OriginalDefinition);
+                    owner.AssertsOf[member.OriginalDefinition] = covered;
                 }
             }
             // A type that holds the owner in a field or property: its members
@@ -7800,12 +7869,18 @@ public sealed class TestWaitCensus
                         continue;
                     }
                     SemanticModel model = ModelOf(body);
-                    bool asserts = ReadsARecordInAnAssert(body, owner.Records, receiver: null)
-                        || body.DescendantNodes().OfType<InvocationExpressionSyntax>().Any(call =>
-                            model.GetSymbolInfo(call).Symbol is IMethodSymbol called && owner.Asserting.Contains(called.OriginalDefinition));
-                    if (asserts)
+                    HashSet<ISymbol> covered = AssertedRecords(owner, body, receiver: null);
+                    foreach (InvocationExpressionSyntax call in body.DescendantNodes().OfType<InvocationExpressionSyntax>())
                     {
-                        owner.Asserting.Add(member.OriginalDefinition);
+                        if (model.GetSymbolInfo(call).Symbol is IMethodSymbol called
+                            && owner.AssertsOf.TryGetValue(called.OriginalDefinition, out HashSet<ISymbol>? through))
+                        {
+                            covered.UnionWith(through);
+                        }
+                    }
+                    if (covered.Count > 0)
+                    {
+                        owner.AssertsOf[member.OriginalDefinition] = covered;
                     }
                     bool releases = body.DescendantNodesAndSelf().Any(node => IsAReleaseNode(node))
                         || body.DescendantNodes().OfType<InvocationExpressionSyntax>().Any(call =>
@@ -7816,7 +7891,32 @@ public sealed class TestWaitCensus
                     }
                 }
             }
+            foreach ((ISymbol member, HashSet<ISymbol> covered) in owner.AssertsOf)
+            {
+                if (covered.IsSupersetOf(owner.Expiry))
+                {
+                    owner.Asserting.Add(member);
+                }
+            }
             return owner;
+        }
+
+        /// <summary>The expiry's records a body reads in an Assert, each
+        /// read through the record or a property that reads it.</summary>
+        private HashSet<ISymbol> AssertedRecords(RecordOwner owner, SyntaxNode body, ISymbol? receiver)
+        {
+            SemanticModel model = ModelOf(body);
+            HashSet<ISymbol> covered = new(SymbolEqualityComparer.Default);
+            foreach (SyntaxNode read in RecordReads(body, owner.Records, receiver))
+            {
+                if (ReadIsAsserted(read)
+                    && model.GetSymbolInfo(read).Symbol?.OriginalDefinition is { } symbol
+                    && owner.Covering.TryGetValue(symbol, out HashSet<ISymbol>? under))
+                {
+                    covered.UnionWith(under);
+                }
+            }
+            return covered;
         }
 
         private static SyntaxNode? BodyOf(ISymbol member) =>
@@ -7880,9 +7980,6 @@ public sealed class TestWaitCensus
         /// as an Assert's argument, or in an <c>if</c> whose branch asserts,
         /// throws or adds to a collection an Assert reads (one more
         /// <c>Add</c> at most). With a receiver, only a read through it.</summary>
-        private bool ReadsARecordInAnAssert(SyntaxNode body, HashSet<ISymbol> records, ISymbol? receiver) =>
-            RecordReads(body, records, receiver).Any(ReadIsAsserted);
-
         private IEnumerable<SyntaxNode> RecordReads(SyntaxNode body, HashSet<ISymbol> records, ISymbol? receiver)
         {
             SemanticModel model = ModelOf(body);
@@ -8284,13 +8381,27 @@ public sealed class TestWaitCensus
         /// release of it, as text positions (null where there is none). A
         /// call of a member that both releases and asserts is a read after
         /// its own release.</summary>
-        private (int? Read, int? Release) ReadAndRelease(RecordOwner owner, HolderEnd end)
+        private (int? Read, int? Release, List<ISymbol> Missing) ReadAndRelease(RecordOwner owner, HolderEnd end)
+        {
+            (int? read, int? release, HashSet<ISymbol> covered) = ReadsAndReleases(owner, end);
+            List<ISymbol> missing = [.. owner.Expiry.Where(record => !covered.Contains(record))];
+            // Every record the expiry writes is asserted (#2150 ruling 4):
+            // the read is the last of the asserts that cover them.
+            return (missing.Count == 0 ? read : null, release, missing);
+        }
+
+        private (int? Read, int? Release, HashSet<ISymbol> Covered) ReadsAndReleases(RecordOwner owner, HolderEnd end)
         {
             SyntaxNode function = end.Function;
             SemanticModel model = ModelOf(function);
             int? read = null;
             int? release = null;
-            void Read(int at) => read = read is { } before ? Math.Max(before, at) : at;
+            HashSet<ISymbol> covered = new(SymbolEqualityComparer.Default);
+            void Read(int at, IEnumerable<ISymbol> covers)
+            {
+                read = read is { } before ? Math.Max(before, at) : at;
+                covered.UnionWith(covers);
+            }
             void Released(int at) => release = release is { } before ? Math.Max(before, at) : at;
             if (end.Local is null)
             {
@@ -8298,15 +8409,17 @@ public sealed class TestWaitCensus
                 // reads it, or nothing does.
                 if (end.Site is ExpressionSyntax passed && PassedToAMemberThat(owner, passed, asserts: true))
                 {
-                    Read(passed.SpanStart);
+                    Read(passed.SpanStart, owner.Expiry);
                 }
-                return (read, release);
+                return (read, release, covered);
             }
             foreach (SyntaxNode read2 in RecordReads(function, owner.Records, end.Local))
             {
-                if (ReadIsAsserted(read2))
+                if (ReadIsAsserted(read2)
+                    && model.GetSymbolInfo(read2).Symbol?.OriginalDefinition is { } readSymbol
+                    && owner.Covering.TryGetValue(readSymbol, out HashSet<ISymbol>? under))
                 {
-                    Read(read2.SpanStart);
+                    Read(read2.SpanStart, under);
                 }
             }
             foreach (SimpleNameSyntax name in function.DescendantNodes().OfType<SimpleNameSyntax>())
@@ -8326,9 +8439,9 @@ public sealed class TestWaitCensus
                     {
                         Released(binding.SpanStart);
                     }
-                    if (owner.Asserting.Contains(declaredBound))
+                    if (owner.AssertsOf.TryGetValue(declaredBound, out HashSet<ISymbol>? boundCovers))
                     {
-                        Read(binding.SpanStart);
+                        Read(binding.SpanStart, boundCovers);
                     }
                     continue;
                 }
@@ -8344,9 +8457,9 @@ public sealed class TestWaitCensus
                     {
                         Released(access.SpanStart);
                     }
-                    if (owner.Asserting.Contains(declared) && (invoked || handedToAnAssert))
+                    if (owner.AssertsOf.TryGetValue(declared, out HashSet<ISymbol>? memberCovers) && (invoked || handedToAnAssert))
                     {
-                        Read(access.SpanStart);
+                        Read(access.SpanStart, memberCovers);
                     }
                     continue;
                 }
@@ -8361,14 +8474,14 @@ public sealed class TestWaitCensus
                 // Handed to a test member that reads or releases it.
                 if (PassedToAMemberThat(owner, outer, asserts: true))
                 {
-                    Read(outer.SpanStart);
+                    Read(outer.SpanStart, owner.Expiry);
                 }
                 if (PassedToAMemberThat(owner, outer, asserts: false))
                 {
                     Released(outer.SpanStart);
                 }
             }
-            return (read, release);
+            return (read, release, covered);
         }
 
         /// <summary>Whether a test member an expression is handed to asserts
@@ -8384,7 +8497,7 @@ public sealed class TestWaitCensus
                 return false;
             }
             SemanticModel inside = ModelOf(body);
-            if (asserts && RecordReads(body, owner.Records, parameter).Any(ReadIsAsserted))
+            if (asserts && AssertedRecords(owner, body, parameter).IsSupersetOf(owner.Expiry))
             {
                 return true;
             }
@@ -8581,13 +8694,22 @@ public sealed class TestWaitCensus
             }
         }
 
+        /// <summary>Whether the calls after <paramref name="position"/>
+        /// together assert every record the expiry writes (#2150 ruling 4).</summary>
         private bool AssertsAfter(RecordOwner owner, SyntaxNode function, int position)
         {
             SemanticModel model = ModelOf(function);
-            return function.DescendantNodes().OfType<InvocationExpressionSyntax>().Any(call =>
-                call.SpanStart > position
-                && model.GetSymbolInfo(call).Symbol is IMethodSymbol called
-                && owner.Asserting.Contains(called.OriginalDefinition));
+            HashSet<ISymbol> covered = new(SymbolEqualityComparer.Default);
+            foreach (InvocationExpressionSyntax call in function.DescendantNodes().OfType<InvocationExpressionSyntax>())
+            {
+                if (call.SpanStart > position
+                    && model.GetSymbolInfo(call).Symbol is IMethodSymbol called
+                    && owner.AssertsOf.TryGetValue(called.OriginalDefinition, out HashSet<ISymbol>? through))
+                {
+                    covered.UnionWith(through);
+                }
+            }
+            return covered.IsSupersetOf(owner.Expiry);
         }
     }
 
@@ -8707,6 +8829,12 @@ public sealed class TestWaitCensus
         // with a while loop that takes the oldest held one until none is left.
         { "a while loop in Dispose that takes each held gate until none is left", UnitProject, "sealed class C : IDisposable { private readonly List<ManualResetEventSlim> gates = [new(false)]; private ManualResetEventSlim? FirstHeld() => gates.FirstOrDefault(each => !each.IsSet); public void Hook() { ManualResetEventSlim held = gates[^1]; _ = held.Wait(SlateWindows.Tests.Parks.Bound); } public void Dispose() { while (FirstHeld() is { } next) { next.Set(); } } }", "clean" },
         { "the same with an if that takes only the first", UnitProject, "sealed class C : IDisposable { private readonly List<ManualResetEventSlim> gates = [new(false)]; private ManualResetEventSlim? FirstHeld() => gates.FirstOrDefault(each => !each.IsSet); public void Hook() { ManualResetEventSlim held = gates[^1]; _ = held.Wait(SlateWindows.Tests.Parks.Bound); } public void Dispose() { if (FirstHeld() is { } next) { next.Set(); } } }", "5c" },
+        // Ruling 3: the release must stand in the loop; one branch of the
+        // body may hand its round to a member (ReadingFocusTests' awaited
+        // branch). A loop that only takes, leaving each release to a
+        // callback that may never run, releases none.
+        { "a while drain that releases in one branch of its body", UnitProject, "sealed class C : IDisposable { private readonly List<ManualResetEventSlim> gates = [new(false)]; private bool awaited; private ManualResetEventSlim? FirstHeld() => gates.FirstOrDefault(each => !each.IsSet); private void RunOut() => FirstHeld()?.Set(); public void Hook() { ManualResetEventSlim held = gates[^1]; _ = held.Wait(SlateWindows.Tests.Parks.Bound); } public void Dispose() { while (FirstHeld() is { } next) { if (awaited) { RunOut(); } else { next.Set(); } } } }", "clean" },
+        { "a while loop that only takes, each release left to a callback", UnitProject, "sealed class C : IDisposable { private readonly List<ManualResetEventSlim> gates = [new(false)]; private readonly List<Action> later = []; private ManualResetEventSlim? FirstHeld() => gates.FirstOrDefault(each => !each.IsSet); public void Hook() { ManualResetEventSlim held = gates[^1]; _ = held.Wait(SlateWindows.Tests.Parks.Bound); } public void Dispose() { while (FirstHeld() is { } next && later.Count < 1) { later.Add(() => next.Set()); } } }", "5c" },
         // 5d: the record and its holders.
         { "an owner held by a fact that asserts it", UnitProject, HeldOwner + "[Fact] public void F() { using var held = new Held(); seam.HookForTests = held.Hook; held.Release(); held.AssertHeld(); }", "clean" },
         { "a second fact that holds it and calls nothing", UnitProject, HeldOwner + "[Fact] public void F() { using var held = new Held(); seam.HookForTests = held.Hook; held.Release(); held.AssertHeld(); } [Fact] public void G() { using var held = new Held(); seam.HookForTests = held.Hook; held.Release(); }", "5d" },
@@ -8768,14 +8896,24 @@ public sealed class TestWaitCensus
         { "a guard written only by the constructor", UnitProject, WitnessOwner + "sealed class Fixture { public Witness Teardown { get; } = new(); private bool armed; public Fixture() => armed = true; public void Run() { if (Volatile.Read(ref armed)) { _ = Teardown.Hold(); } } }", "5d" },
         { "a hold in neither form", UnitProject, WitnessOwner + "sealed class Fixture { public Witness Teardown { get; } = new(); public void Run() => _ = Teardown.Hold(); }", "5d" },
         // W3 run: a hold armed in a fact's RunSta body, and a witness whose
-        // expiry writes two records, asserted through the second
-        // (TeardownWitness: _timedOut, and _lateRuns through late).
+        // expiry writes two records (TeardownWitness: _timedOut, and
+        // _lateRuns through late). Ruling 4: each record must be asserted,
+        // so asserting only the second is a 5d; one member or two that
+        // together assert both is clean.
         { "a fact whose RunSta body assigns the seam and asserts", UnitProject, WitnessOwner + "sealed class Fixture { public Witness Teardown { get; } = new(); } [Fact] public void F() => RunSta(() => { var fixture = new Fixture(); seam.HookForTests = () => fixture.Teardown.Hold(); fixture.Teardown.AssertTheTeardownWaited(); });", "clean" },
         { "a fact whose RunSta body assigns the seam and does not assert", UnitProject, WitnessOwner + "sealed class Fixture { public Witness Teardown { get; } = new(); } [Fact] public void F() => RunSta(() => { var fixture = new Fixture(); seam.HookForTests = () => fixture.Teardown.Hold(); });", "5d" },
         { "an expiry that writes two records, the holder asserting the second", UnitProject, "sealed class Witness { private readonly ManualResetEventSlim opened = new(false); private bool timedOut; private int lateRuns; public bool TimedOut => timedOut; "
             + "public bool Hold() { bool open = opened.Wait(SlateWindows.Tests.Parks.Bound); if (!open) { timedOut = true; } bool late = !open; if (late) { Interlocked.Increment(ref lateRuns); } return late; } "
             + "public void Open() => opened.Set(); public void AssertTheTeardownWaited() => Assert.Equal(0, Volatile.Read(ref lateRuns)); } "
+            + "sealed class Fixture { public Witness Teardown { get; } = new(); } [Fact] public void F() { var fixture = new Fixture(); seam.HookForTests = () => fixture.Teardown.Hold(); fixture.Teardown.Open(); fixture.Teardown.AssertTheTeardownWaited(); }", "5d" },
+        { "an expiry that writes two records, the holder asserting both", UnitProject, "sealed class Witness { private readonly ManualResetEventSlim opened = new(false); private bool timedOut; private int lateRuns; public bool TimedOut => timedOut; "
+            + "public bool Hold() { bool open = opened.Wait(SlateWindows.Tests.Parks.Bound); if (!open) { timedOut = true; } bool late = !open; if (late) { Interlocked.Increment(ref lateRuns); } return late; } "
+            + "public void Open() => opened.Set(); public void AssertTheTeardownWaited() { Assert.False(TimedOut); Assert.Equal(0, Volatile.Read(ref lateRuns)); } } "
             + "sealed class Fixture { public Witness Teardown { get; } = new(); } [Fact] public void F() { var fixture = new Fixture(); seam.HookForTests = () => fixture.Teardown.Hold(); fixture.Teardown.Open(); fixture.Teardown.AssertTheTeardownWaited(); }", "clean" },
+        { "an expiry that writes two records, the holder asserting each through its own member", UnitProject, "sealed class Witness { private readonly ManualResetEventSlim opened = new(false); private bool timedOut; private int lateRuns; public bool TimedOut => timedOut; "
+            + "public bool Hold() { bool open = opened.Wait(SlateWindows.Tests.Parks.Bound); if (!open) { timedOut = true; } bool late = !open; if (late) { Interlocked.Increment(ref lateRuns); } return late; } "
+            + "public void Open() => opened.Set(); public void AssertNoTimeOut() => Assert.False(TimedOut); public void AssertNoLateRun() => Assert.Equal(0, Volatile.Read(ref lateRuns)); } "
+            + "sealed class Fixture { public Witness Teardown { get; } = new(); } [Fact] public void F() { var fixture = new Fixture(); seam.HookForTests = () => fixture.Teardown.Hold(); fixture.Teardown.Open(); fixture.Teardown.AssertNoTimeOut(); fixture.Teardown.AssertNoLateRun(); }", "clean" },
         // 5e: a plain fact's park after a product call, each a seam park at
         // 10 s released in a finally.
         { "released in a fact after a product call", UnitProject, "[Fact] public void F() { seam.HookForTests = () => { _ = gate.Wait(TimeSpan.FromSeconds(10)); }; try { Stack.Clear(); } finally { gate.Set(); } }", "5a+5e" },
