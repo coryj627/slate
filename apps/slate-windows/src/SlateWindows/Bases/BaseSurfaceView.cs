@@ -1193,7 +1193,12 @@ internal sealed class BaseSurfaceView : UserControl
 
         _nextBindIsANewDocument = false;
         BaseGridRowViewModel? kept = model.SelectedRow is { } selected ? MatchOf(rows, selected, model.RowsMovedBy) : null;
-        if (model.RowsMovedBy is not null)
+        // NVDA route 7D, the red team's F1: a document whose base stayed can come to its first
+        // bind here with its old rows, as when its tab is shown again before the refresh, while
+        // its kept row has moved. A kept row still at the old path leaves the move to the bind of
+        // the new rows (ReconcileGridSelection).
+        if (model.RowsMovedBy is var (source, destination)
+            && (kept is null || !WorkspaceViewModel.TryRetargetPath(kept.Row.FilePath, source, destination, out _)))
         {
             // Codex round 1: from this bind on only the new paths count. A landing on the old
             // rows may have written the old row back as the selection; the new row replaces it.
