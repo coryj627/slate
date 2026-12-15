@@ -259,12 +259,13 @@ internal sealed class BaseSurfaceView : UserControl
         // Plan 47 CB-35b (#2070), the lead's fix (C) for R3-1: the reader's column
         // is the shown document's, kept beside its row, so it outlives WPF's drop
         // of the grid's current cell (#2158) and this surface's switch to another
-        // document. With no document shown (a note tab's) nothing is written.
+        // document. With no document shown (a note tab's) nothing is written, and
+        // nothing is while this surface does not hold the reader (HoldsTheReader).
         _grid.KeepTheReadersColumn(
             () => Model?.ReadersColumn,
             column =>
             {
-                if (Model is { } model)
+                if (Model is { } model && HoldsTheReader)
                 {
                     model.ReadersColumn = column;
                 }
@@ -694,7 +695,7 @@ internal sealed class BaseSurfaceView : UserControl
     internal bool LandInSurface()
     {
         if (_grid.Visibility == Visibility.Visible
-            && (KeptGridRow() is { } kept ? _grid.FocusRowCell(kept, inTheReadersColumn: true) : SelectorFocus.LandOnStop(_grid.Grid)))
+            && SeatForTheReader(() => KeptGridRow() is { } kept ? _grid.FocusRowCell(kept, inTheReadersColumn: true) : SelectorFocus.LandOnStop(_grid.Grid)))
         {
             return true;
         }
@@ -1428,7 +1429,7 @@ internal sealed class BaseSurfaceView : UserControl
         {
             if (cell is not null && onTheKeptCell)
             {
-                _grid.SeatTheCurrentCellOn(cell);
+                SeatForTheReader(() => _grid.SeatTheCurrentCellOn(cell));
                 return;
             }
 
@@ -1442,11 +1443,11 @@ internal sealed class BaseSurfaceView : UserControl
         _tabPressedOutsideTheGrid = false;
         if (cell is not null && onTheKeptCell)
         {
-            _grid.SeatTheCurrentCellOn(cell);
+            SeatForTheReader(() => _grid.SeatTheCurrentCellOn(cell));
             return;
         }
 
-        LandingSeat seat = _grid.SeatRowCell(kept);
+        LandingSeat seat = SeatForTheReader(() => _grid.SeatRowCell(kept));
         if (seat == LandingSeat.Seated)
         {
             e.Handled = true;
@@ -1482,11 +1483,53 @@ internal sealed class BaseSurfaceView : UserControl
         // Null currency churn during a rebind must not wipe the
         // selection before the identity reconcile can use it (red
         // team round 2) — ReconcileGridSelection owns the nulling.
-        if (Model is { } model && row is BaseGridRowViewModel bound)
+        // Codex round 2: only while this surface holds the reader.
+        if (Model is { } model && row is BaseGridRowViewModel bound && HoldsTheReader)
         {
             model.SelectedRow = bound.Row;
         }
     }
+
+    /// <summary>Plan 47 CB-35b (#2070), Codex round 2: the depth of the seats and landings this
+    /// surface is making for its own reader (<see cref="SeatForTheReader{T}"/>).</summary>
+    private int _seatingTheReader;
+
+    /// <summary>Plan 47 CB-35b (#2070), Codex round 2: whether a move of this surface's grid's
+    /// current cell is the reader's, so it goes to the document's selected row and reader's
+    /// column, which every surface showing the document shares. It is while the keys are in this
+    /// surface: in its grid, or in its quick filter, where ruling 4's re-seat and the bind's
+    /// restore move the current cell for the reader in it. It is also during a seat or landing
+    /// this surface makes for its own reader while the keys are still on their way in (its
+    /// landing, and the W and P arms of <see cref="HandALandingToTheKeptCell"/>). A surface
+    /// that does not hold the keys, such as a second group's on the same base, still restores
+    /// and re-seats its own grid on each publication, and writes neither, so its older cell
+    /// never replaces the reader's.</summary>
+    private bool HoldsTheReader =>
+        _seatingTheReader > 0
+        || IsKeyboardFocusWithin
+        || (Keyboard.FocusedElement is System.Windows.Media.Visual focused && IsAncestorOf(focused));
+
+    /// <summary>Runs <paramref name="seat"/>, a seat or landing this surface makes for its own
+    /// reader, as the reader's (<see cref="HoldsTheReader"/>).</summary>
+    private T SeatForTheReader<T>(Func<T> seat)
+    {
+        _seatingTheReader++;
+        try
+        {
+            return seat();
+        }
+        finally
+        {
+            _seatingTheReader--;
+        }
+    }
+
+    private void SeatForTheReader(Action seat) =>
+        _ = SeatForTheReader(() =>
+        {
+            seat();
+            return true;
+        });
 
     /// <summary>The mac commitEdit shape (contract C7): empty draft
     /// deletes the property; a validation refusal announces core's
