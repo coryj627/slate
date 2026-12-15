@@ -1752,6 +1752,98 @@ public sealed partial class SearchFieldPublicationTests
         return "the quick filter";
     }
 
+    /// <summary>CB-35b, NVDA route 7D, the red team's T1 (AGENTS' republish rule): a folder renamed
+    /// from the Files tree under the keys keeps the reader's row and column through the
+    /// republication. The base stays at the vault's root, over the folder's notes, and the keys
+    /// stay on Projects/topic-45.md's cell in the second of three columns through the rename. The
+    /// vault listener's effects follow, and the Bases refresh republishes the rows at their new
+    /// paths under the keys. Then the keys, the grid's current cell and the base's selected row
+    /// are on Archive/topic-45.md, in the second column. Where the keys went goes to the test
+    /// output.</summary>
+    [Fact]
+    public void TabLanding_AFolderRenamedFromTheFilesTreeUnderTheKeysKeepsTheReadersRow() => Sta(() =>
+    {
+        const string before = "Projects/topic-45.md";
+        const string after = "Archive/topic-45.md";
+        using var host = new ShownShell(FolderRowsFixture());
+        WindowActivation.Activate(host.Shell);
+        using var files = new ShownShellSidebar(host);
+        (BaseSurfaceView surface, BaseDocumentViewModel model) = OpenTheBase(host);
+        AccessibleDataGrid grid = surface.GridForTests;
+        Assert.True(grid.Grid.Columns.Count == 3, $"premise: the view shows {grid.Grid.Columns.Count} columns, not 3");
+        SeatTheReaderOn(host, grid, model, before);
+        int readersIndex = grid.Grid.Columns.IndexOf(MoveTheReaderRight(host, grid, model, before));
+
+        List<(string Old, string New)> pairs = RenameProjectsFromTheFilesTree(host, files, "under the keys");
+        host.Settle();
+        Assert.True(ReferenceEquals(surface.Model, model), "premise: the rename replaced the base's document");
+        Assert.True(KeysOnRow(grid, before), $"premise: after the Files tree's rename the keys are on {Describe(Keyboard.FocusedElement)}, not still on the old row of {before}");
+
+        ReplayTheListener(host, pairs);
+        host.Settle();
+        SettleUntil(
+            host,
+            () => model.State == BaseLoadState.Ready
+                && grid.Grid.Items.Count == 60
+                && grid.Grid.Items.Cast<object>().Any(row => row is BaseGridRowViewModel { Row.FilePath: after }),
+            $"premise: the base never republished its 60 rows with {after}");
+        DrainTheBase(host, model);
+        _ = PumpedDispatcher.PumpUntil(() => KeysOnRow(grid, after), TimeSpan.FromSeconds(5));
+        host.Settle();
+        host.Settle();
+
+        TellTheRun($"under the keys: {pairs.Count} moved pairs; after the republication Notes.base keeps {model.SelectedRow?.FilePath ?? "no row"} selected, the current row is {CurrentAt(grid)} in {grid.Grid.CurrentCell.Column?.Header ?? "no column"}; the keys are on {KeysAt(grid)} ({Describe(Keyboard.FocusedElement)})");
+        var findings = new Findings();
+        findings.Expect(model.SelectedRow?.FilePath == after, $"after the republication Notes.base keeps {model.SelectedRow?.FilePath ?? "no row"} selected, not {after}");
+        findings.Expect(KeysOnRow(grid, after), $"after the republication the keys are on {KeysAt(grid)}, not on {after}'s row");
+        findings.Expect(CurrentIs(grid, after), $"after the republication the grid's current row is {CurrentAt(grid)}, not {after}");
+        findings.Expect(
+            Keyboard.FocusedElement is DataGridCell { Column: var column } && grid.Grid.Columns.IndexOf(column) == readersIndex,
+            $"after the republication the keys are on {Describe(Keyboard.FocusedElement)}, not in the reader's column, the second");
+        findings.Expect(
+            grid.Grid.CurrentCell.Column is { } current && grid.Grid.Columns.IndexOf(current) == readersIndex,
+            $"after the republication the grid's current column is {grid.Grid.CurrentCell.Column?.Header ?? "none"}, not the reader's, the second");
+        findings.AssertNone("A folder renamed from the Files tree under the keys did not keep the reader's row and column through the republication");
+    });
+
+    /// <summary>NVDA route 7D: the folder Projects renamed to Archive through the Files tree's own
+    /// rename, wired to the workspace as the vault lifecycle wires it
+    /// (VaultLifecycleViewModel.InitializeWorkspace). Returns core's moved pairs in the order the
+    /// tree handed them over: one per file.</summary>
+    private static List<(string Old, string New)> RenameProjectsFromTheFilesTree(ShownShell host, ShownShellSidebar files, string where)
+    {
+        var pairs = new List<(string Old, string New)>();
+        files.Sidebar.RetargetRequested = (oldPath, newPath) =>
+        {
+            pairs.Add((oldPath, newPath));
+            host.Workspace.RetargetPath(oldPath, newPath);
+        };
+        FileTreeNodeViewModel folder = Assert.Single(files.Sidebar.RootNodes, node => node.Path == "Projects");
+        files.Sidebar.SelectedNode = folder;
+        files.Sidebar.MutationName = "Archive";
+        Assert.True(files.Sidebar.TryRenameSelected(), $"premise: {where}, the Files tree's rename failed: {files.Sidebar.Status}");
+        Assert.True(pairs.Count > 1, $"premise: {where}, the Files tree reported {pairs.Count} moved pair(s), not one per file");
+        Assert.True(pairs.Contains(("Projects/topic-45.md", "Archive/topic-45.md")), $"premise: {where}, the Files tree reported no pair for Projects/topic-45.md");
+        return pairs;
+    }
+
+    /// <summary>NVDA route 7D: the vault listener's effects for each moved pair, in the order
+    /// VaultLifecycleViewModel.FileChanges.cs runs them: the retarget, then the Bases refresh for
+    /// both paths.</summary>
+    private static void ReplayTheListener(ShownShell host, IReadOnlyList<(string Old, string New)> pairs)
+    {
+        foreach ((string oldPath, string newPath) in pairs)
+        {
+            host.Workspace.RetargetPath(oldPath, newPath);
+        }
+
+        foreach ((string oldPath, string newPath) in pairs)
+        {
+            host.Workspace.NotifyBasesOfVaultChange(newPath);
+            host.Workspace.NotifyBasesOfVaultChange(oldPath);
+        }
+    }
+
     /// <summary>CB-35b, Codex round 2's finding: only the pane that holds the keys moves the
     /// reader's row and column. Both panes on one base share its document, and with it the
     /// reader's row and column. In two groups, Split Right shows the base again in a second
