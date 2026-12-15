@@ -2053,36 +2053,45 @@ public sealed partial class SearchFieldPublicationTests
     /// pairs, and N³/2 more over the listener's second pass, so a large folder's rename froze the
     /// window. A pair that changes no move now returns the list as it is, and a rebuild checks
     /// each move once, through a hash set.</summary>
-    /// <remarks>Here N is 3,000 pairs over the 3,000 row paths the base shows, then the second
-    /// pass. Before the fix: about 4.5e9 tuple comparisons in the first pass and 1.35e10 in the
-    /// second, minutes of work at a few nanoseconds each; one call late in the first pass alone
-    /// costs about 4.5e6 of them, tens of milliseconds. After it: about N × (N + N) string
-    /// checks across both passes, near 3.6e7, well under a second. The ceiling, 10 s, sits far
-    /// from both, and the fact checks it after every call, so the code before the fix fails at
-    /// the ceiling within a call's time of it, about 10 s, instead of running for minutes. The
-    /// moves are checked too: one per file, each from its old path to its new one, in the
-    /// report's order, and the second pass changes none. The lead's R5 changed the call's
-    /// shape (each move carries its sequence and generation); the work and the ceiling are as
-    /// they were.</remarks>
+    /// <remarks>The lead's ruling on the wall-clock census: the fact counts path comparisons
+    /// (<c>WorkspaceViewModel.PathComparisonsForTests</c>, the calls of <c>TryRetargetPath</c> on
+    /// this thread), not time. N is 3,000 pairs over the 3,000 row paths the base shows, then the
+    /// second pass; P is the moves held when a call starts, at most N. With no kept row, one call
+    /// compares each shown path with the pair until the first it covers that no move carries (at
+    /// most N), the covered path with each held move (at most P), each held move's destination
+    /// with the pair for a join (P), and, when it rebuilds, each held move again (P): at most
+    /// N + 3P, so at most 4N, and 2N calls make at most 8N², 7.2e7. The code as it is makes
+    /// about 4.5N², near 4e7. The bound is checked after every call, so work that grows as the
+    /// cube fails within a few calls of passing it instead of running for minutes. To see it
+    /// fail, V's mutant: drop the early return (rebuild on every pair) and keep each rebuilt move
+    /// only if no move already in the list has the same source and destination, checked through
+    /// <c>TryRetargetPath</c>, one by one; the dedup then costs about P²/2 comparisons a call,
+    /// about N³/3 over both passes, and the fact fails at the bound early in the first pass. The
+    /// count sees path comparisons only: a linear dedup written with plain tuple equality, as the
+    /// code before Codex's round 2 fix had it, is not counted. The moves are checked too: one per
+    /// file, each from its old path to its new one, in the report's order, and the second pass
+    /// changes none. The elapsed time goes to the test output as information, not as a check.</remarks>
     [Fact]
     public void AFolderRenamedOverThousandsOfShownRowsKeepsItsMovesWithoutCubicWork()
     {
         const int count = 3000;
-        const double ceilingSeconds = 10;
+        const long bound = 8L * count * count;
         string[] shown = [.. Enumerable.Range(0, count).Select(index => $"Projects/topic-{index:D4}.md")];
         (string Old, string New)[] pairs = [.. shown.Select(path => (path, "Archive/" + path["Projects/".Length..]))];
         IReadOnlyList<BaseDocumentViewModel.RowMove> moves = [];
         long lastSeq = 0;
         var clock = System.Diagnostics.Stopwatch.StartNew();
+        long before = WorkspaceViewModel.PathComparisonsForTests;
         for (int pass = 1; pass <= 2; pass++)
         {
             foreach ((string oldPath, string newPath) in pairs)
             {
                 WorkspaceViewModel.MovedRow moved = WorkspaceViewModel.MovedReaderRow(null, 0, moves, lastSeq, 1, shown, oldPath, newPath);
                 (moves, lastSeq) = (moved.Moves, moved.LastSeq);
+                long spent = WorkspaceViewModel.PathComparisonsForTests - before;
                 Assert.True(
-                    clock.Elapsed.TotalSeconds < ceilingSeconds,
-                    $"pass {pass}, the pair for {oldPath}: {clock.Elapsed.TotalSeconds:F1} s spent keeping the moves of {count} pairs over {count} shown rows, past the {ceilingSeconds} s ceiling; the work grows faster than pairs times rows");
+                    spent <= bound,
+                    $"pass {pass}, the pair for {oldPath}: {spent:N0} path comparisons spent keeping the moves of {count} pairs over {count} shown rows, past the bound of 8N², {bound:N0}; the work grows faster than pairs times rows");
             }
 
             Assert.True(moves.Count == count, $"after pass {pass} the base keeps {moves.Count} moves, not one per file, {count}");
@@ -2091,7 +2100,7 @@ public sealed partial class SearchFieldPublicationTests
                 $"after pass {pass} the moves are not each file's own, from its old path to its new one, in the report's order");
         }
 
-        TellTheRun($"{count} pairs over {count} shown rows, twice: {clock.Elapsed.TotalMilliseconds:F0} ms");
+        TellTheRun($"{count} pairs over {count} shown rows, twice: {WorkspaceViewModel.PathComparisonsForTests - before:N0} path comparisons (bound {bound:N0}), {clock.Elapsed.TotalMilliseconds:F0} ms");
     }
 
     /// <summary>CB-35b, the merge judge's review of #2174, minor 4: the surface's match for the
@@ -2100,29 +2109,38 @@ public sealed partial class SearchFieldPublicationTests
     /// rename leaves: 3,000 rows still shown at their old paths, Projects/topic-NNNN.md, 3,000
     /// per-file moves held, Projects to Archive, one per row in the rows' order, and a kept row
     /// already at the last row's new path, current through every move. Each row is brought
-    /// through the moves up to its own, about N²/2 path checks, and only the last row matches.
-    /// The match is checked, and the time goes to the test output.</summary>
-    /// <remarks>The ceiling, 10 s, is the cost fact's, well above the expected time; the lead
-    /// rules on an index of the moves by source if V's run reads more than 250 ms.</remarks>
+    /// through the moves up to its own, and only the last row matches. The match is checked.</summary>
+    /// <remarks>The lead's ruling on the wall-clock census: the fact counts path comparisons
+    /// (<c>WorkspaceViewModel.PathComparisonsForTests</c>), not time. With R rows and M moves the
+    /// kept row is brought through the moves after its sequence, M at most (here none, since it
+    /// is current through all of them), and each row through the moves until the first that
+    /// covers it, M at most: at most R × M + M, 9,003,000 here. The code as it is makes
+    /// R(R + 1)/2, about 4.5e6, since row i is covered by move i. To see it fail, V's mutant:
+    /// bring the kept row through every move for each candidate (<c>TryMovePath</c> with
+    /// <c>long.MinValue</c> inside the loop). No move covers its new path, so each candidate
+    /// adds M comparisons, R × M more, about 1.35e7 in all, past the bound. The elapsed time goes
+    /// to the test output as information, not as a check.</remarks>
     [Fact]
     public void TheKeptRowsMatchOverThousandsOfShownRowsAndHeldMovesStaysCheap()
     {
         const int count = 3000;
-        const double ceilingSeconds = 10;
+        const long bound = (long)count * count + count;
         BasesRow[] shown = [.. Enumerable.Range(0, count).Select(index => new BasesRow($"Projects/topic-{index:D4}.md", null, [], string.Empty))];
         BaseDocumentViewModel.RowMove[] moves = [.. shown.Select((row, index) => new BaseDocumentViewModel.RowMove(
             row.FilePath, "Archive/" + row.FilePath["Projects/".Length..], index + 1, 1))];
         var kept = new BasesRow(moves[^1].Destination, null, [], string.Empty);
 
         var clock = System.Diagnostics.Stopwatch.StartNew();
+        long before = WorkspaceViewModel.PathComparisonsForTests;
         BasesRow? match = BaseSurfaceView.MatchOf(shown, row => row, kept, count, moves);
+        long spent = WorkspaceViewModel.PathComparisonsForTests - before;
         clock.Stop();
 
-        TellTheRun($"the kept row's match over {count} shown rows with {count} held per-file moves: {clock.Elapsed.TotalMilliseconds:F0} ms");
+        TellTheRun($"the kept row's match over {count} shown rows with {count} held per-file moves: {spent:N0} path comparisons (bound {bound:N0}), {clock.Elapsed.TotalMilliseconds:F0} ms");
         Assert.True(ReferenceEquals(match, shown[^1]), $"the match took {match?.FilePath ?? "no row"}, not {shown[^1].FilePath}, the row the kept one was before its move");
         Assert.True(
-            clock.Elapsed.TotalSeconds < ceilingSeconds,
-            $"{clock.Elapsed.TotalSeconds:F1} s spent matching the kept row over {count} shown rows with {count} held moves, past the {ceilingSeconds} s ceiling");
+            spent <= bound,
+            $"{spent:N0} path comparisons spent matching the kept row over {count} shown rows with {count} held moves, past the bound of rows times moves plus moves, {bound:N0}");
     }
 
     /// <summary>CB-35b, the merge judge's review of #2174, its blocker: another Slate session's

@@ -4942,12 +4942,23 @@ internal sealed partial class WorkspaceViewModel : BindableBase, IDisposable
             || normalized.StartsWith(ancestor + "/", StringComparison.Ordinal);
     }
 
+    /// <summary>Plan 47 CB-35b (#2070), the lead's ruling on the wall-clock census: the calls of
+    /// <see cref="TryRetargetPath"/> made on this thread, each one path compared with a rename.
+    /// The cost facts read it before and after the work they measure, so a cost that grows
+    /// faster than they allow fails on a count, not a clock; it is per thread, so facts on other
+    /// threads cannot move it, and nothing else reads it.</summary>
+    [ThreadStatic]
+    private static long t_pathComparisons;
+
+    internal static long PathComparisonsForTests => t_pathComparisons;
+
     internal static bool TryRetargetPath(
         string path,
         string source,
         string destination,
         out string retargeted)
     {
+        t_pathComparisons++;
         string normalized = NormalizeWorkspacePath(path);
         if (string.Equals(normalized, source, StringComparison.Ordinal))
         {
