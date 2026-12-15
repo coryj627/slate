@@ -2163,6 +2163,95 @@ public sealed partial class SearchFieldPublicationTests
         findings.AssertNone("A note made again at a renamed path did not keep the reader after a landing, with no row kept before the rename");
     });
 
+    /// <summary>CB-35b, NVDA route 7D, Codex round 3 on route 7D (a): a base in an inactive tab
+    /// keeps the reader's note through two renames with a refresh between, the second to the path
+    /// the first freed. The base keeps topic-45; the reader goes to topic-01's tab. topic-44.md is
+    /// renamed to topic-99.md and the hidden base refreshes; then topic-45.md is renamed to
+    /// topic-44.md and it refreshes again, so the base keeps topic-44.md, the note that was
+    /// topic-45. Only a surface's bind ended a rename's moves, and a hidden base has none, so the
+    /// first rename's move outlived its refresh; back on the base, the landing read the kept
+    /// topic-44 through it as topic-99 and took the reader to that note, the one that was
+    /// topic-44. Each publication now retires the moves whose rows it shows. Then the keys, the
+    /// grid's current row and the base's selection are on topic-44.md. Where the keys went goes to
+    /// the test output.</summary>
+    [Fact]
+    public void TabLanding_ABaseInAnInactiveTabKeepsTheReadersNoteThroughTwoRenamesWithARefreshBetween() => Sta(() =>
+    {
+        const string first = "topic-44.md";
+        const string firstRenamed = "topic-99.md";
+        using var host = new ShownShell(BaseFixture());
+        WindowActivation.Activate(host.Shell);
+        (BaseSurfaceView surface, BaseDocumentViewModel model) = OpenTheBase(host);
+        SeatTheReaderOn(host, surface.GridForTests, model, KeptNote);
+        (WorkspaceGroupViewModel group, WorkspaceTabViewModel baseTab) = GoToANewNoteTab(host, "topic-01.md");
+
+        RenameARowAndRefreshTheBase(host, model, first, firstRenamed);
+        Assert.True(model.SelectedRow?.FilePath == KeptNote, $"premise: after {first} became {firstRenamed} the hidden base keeps {model.SelectedRow?.FilePath ?? "no row"}, not {KeptNote}");
+        RenameARowAndRefreshTheBase(host, model, KeptNote, first);
+        Assert.True(model.SelectedRow?.FilePath == first, $"premise: after {KeptNote} became {first} the hidden base keeps {model.SelectedRow?.FilePath ?? "no row"}, not the same note at {first}");
+        string movesBefore = DescribeTheMoves(model);
+
+        AccessibleDataGrid shownGrid = BackToTheBase(host, group, baseTab, model);
+
+        TellTheRun($"two renames with a refresh between under a base in an inactive tab, the second to the path the first freed: before the switch back the base kept {movesBefore}; after it the base keeps {model.SelectedRow?.FilePath ?? "no row"} selected, the current row is {CurrentAt(shownGrid)}, the keys are on {KeysAt(shownGrid)} ({Describe(Keyboard.FocusedElement)})");
+        var findings = new Findings();
+        findings.Expect(model.SelectedRow?.FilePath == first, $"back on the base it keeps {model.SelectedRow?.FilePath ?? "no row"} selected, not {first}, the note that was {KeptNote}");
+        findings.Expect(CurrentIs(shownGrid, first), $"back on the base the grid's current row is {CurrentAt(shownGrid)}, not {first}");
+        findings.Expect(!shownGrid.Grid.IsKeyboardFocusWithin || KeysOnRow(shownGrid, first), $"back on the base the keys are in the grid on {KeysAt(shownGrid)}, not on {first}'s row");
+        findings.AssertNone("A base in an inactive tab did not keep the reader's note through two renames with a refresh between");
+    });
+
+    /// <summary>CB-35b, Codex round 3 on route 7D: <paramref name="note"/> opened in a new tab
+    /// beside the active base's, which it hides. Returns the group and the base's tab.</summary>
+    private static (WorkspaceGroupViewModel Group, WorkspaceTabViewModel BaseTab) GoToANewNoteTab(ShownShell host, string note)
+    {
+        WorkspaceGroupViewModel group = host.Workspace.ActiveGroup;
+        WorkspaceTabViewModel baseTab = group.ActiveTab is { IsBase: true } active ? active : throw new InvalidOperationException("premise: no base tab is active");
+        host.Workspace.OpenPath(note, WorkspaceOpenTarget.NewTab);
+        host.Settle();
+        host.Settle();
+        Assert.True(group.ActiveTab is { IsBase: false } && !ReferenceEquals(group.ActiveTab, baseTab), $"premise: {group.ActiveTab?.Path ?? "no tab"} is active, not {note}'s tab");
+        return (group, baseTab);
+    }
+
+    /// <summary>CB-35b, Codex round 3 on route 7D: Ctrl+Tab back to the base's tab, through the
+    /// window. Returns the grid of the surface that shows the base.</summary>
+    private static AccessibleDataGrid BackToTheBase(ShownShell host, WorkspaceGroupViewModel group, WorkspaceTabViewModel baseTab, BaseDocumentViewModel model)
+    {
+        PressThroughTheWindow(host, Key.Tab, ModifierKeys.Control);
+        host.Settle();
+        host.Settle();
+        Assert.True(ReferenceEquals(group.ActiveTab, baseTab), $"premise: Ctrl+Tab left {group.ActiveTab?.Path ?? "no tab"} active, not the base");
+        BaseSurfaceView shown = Assert.Single(Descendants<BaseSurfaceView>(host.Shell), view => view.IsVisible && ReferenceEquals(view.Model, model));
+        return shown.GridForTests;
+    }
+
+    /// <summary>CB-35b, Codex round 3 on route 7D: <paramref name="from"/>, a note at the vault's
+    /// root, renamed to <paramref name="to"/>, as the Files tree and the vault listener run it,
+    /// and the base's refresh awaited: it shows <paramref name="to"/>'s row and none at
+    /// <paramref name="from"/>.</summary>
+    private static void RenameARowAndRefreshTheBase(ShownShell host, BaseDocumentViewModel model, string from, string to)
+    {
+        host.Session.RenameFile(from, to);
+        host.Workspace.RetargetPath(from, to);
+        host.Workspace.NotifyBasesOfVaultChange(to);
+        host.Workspace.NotifyBasesOfVaultChange(from);
+        host.Settle();
+        SettleUntil(
+            host,
+            () => model.State == BaseLoadState.Ready
+                && model.Result is { } result
+                && result.Rows.Any(row => row.FilePath == to)
+                && !result.Rows.Any(row => row.FilePath == from),
+            $"premise: the base never refreshed {from}'s row to {to}");
+        DrainTheBase(host, model);
+    }
+
+    private static string DescribeTheMoves(BaseDocumentViewModel model) =>
+        model.RowsMovedBy.Count == 0
+            ? $"{model.SelectedRow?.FilePath ?? "no row"} with no move"
+            : $"{model.SelectedRow?.FilePath ?? "no row"} with {model.RowsMovedBy.Count} moves: {string.Join(", ", model.RowsMovedBy.Take(4).Select(move => $"{move.Source} to {move.Destination}"))}{(model.RowsMovedBy.Count > 4 ? ", ..." : string.Empty)}";
+
     /// <summary>NVDA route 7D: the folder Projects renamed to Archive through the Files tree's own
     /// rename, wired to the workspace as the vault lifecycle wires it
     /// (VaultLifecycleViewModel.InitializeWorkspace). Returns core's moved pairs in the order the
