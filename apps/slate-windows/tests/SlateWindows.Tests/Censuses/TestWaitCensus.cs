@@ -9247,9 +9247,6 @@ public sealed class TestWaitCensus
             : string.Empty)
         + "private void Press() { } private static TimeSpan Computed() => TimeSpan.FromSeconds(30);\n";
 
-    /// <summary>A planted owner of a record (5d): its wait records the expiry
-    /// in a field, <c>AssertHeld</c> asserts it, <c>Release</c> and
-    /// <c>Dispose</c> open its gate, and <c>RanOut</c> reads the record.</summary>
     /// <summary>A planted owner whose expiry writes two records, each
     /// asserted by its own member, held by the fact that creates it.</summary>
     private const string TwoRecordWitness =
@@ -9265,6 +9262,9 @@ public sealed class TestWaitCensus
         + "public void Release() => gate.Set(); public void Dispose() => gate.Set(); } "
         + "static Cell Make(Seam s) { var made = new Cell(); s.HookForTests = made.Hook; return made; } ";
 
+    /// <summary>A planted owner of a record (5d): its wait records the expiry
+    /// in a field, <c>AssertHeld</c> asserts it, <c>Release</c> and
+    /// <c>Dispose</c> open its gate, and <c>RanOut</c> reads the record.</summary>
     private const string HeldOwner =
         "sealed class Held : IDisposable { private readonly ManualResetEventSlim gate = new(false); private bool ranOut; "
         + "public bool RanOut => ranOut; public void Hook() { if (!gate.Wait(SlateWindows.Tests.Parks.Bound)) { ranOut = true; } } "
