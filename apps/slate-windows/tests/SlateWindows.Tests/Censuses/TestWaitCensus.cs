@@ -3032,6 +3032,9 @@ public sealed class TestWaitCensus
     [Fact]
     public void NoNewFixedDelayStandsBeforeAnAssertion()
     {
+        // Every project's faults are gathered first, so no project's red
+        // hides another's (#2150 W3).
+        List<string> failures = [];
         foreach (TestProject read in Walk.Value)
         {
             string project = read.Name;
@@ -3039,7 +3042,8 @@ public sealed class TestWaitCensus
             foreach ((string _, string name, int floor) in DelayCallsAtLeast.Where(entry => entry.Project == project))
             {
                 int seen = calls.Count(call => call.Name == name);
-                Assert.True(
+                AddUnless(
+                    failures,
                     seen >= floor,
                     $"rule 1 saw {seen} calls to {name} in {project}; it saw at least {floor} when the census was written, so "
                     + "it has lost sight of the name.");
@@ -3049,14 +3053,29 @@ public sealed class TestWaitCensus
                 [.. calls.Where(call => call.Standing == Standing.Site).Select(call => call.At)],
                 project == UnitProject ? UnitFixedDelays : GateFixedDelays,
                 project == UnitProject ? UnitDelayReasons : GateDelayReasons);
-            Assert.True(
+            AddUnless(
+                failures,
                 faults.Count == 0,
                 $"{project}: a fixed delay stands before an assertion, and the pinned list does not hold it as it is.\n"
                 + "new: wait on the condition, or add an entry and say in the PR why none could be waited on.\n"
                 + "stale: lower or remove it.\n"
                 + string.Join("\n", faults));
         }
+        AssertNoneFailed(failures);
     }
+
+    /// <summary>Each fault of a rule fact, gathered across projects.</summary>
+    private static void AddUnless(List<string> failures, bool holds, string message)
+    {
+        if (!holds)
+        {
+            failures.Add(message);
+        }
+    }
+
+    /// <summary>One assert for every project's faults.</summary>
+    private static void AssertNoneFailed(List<string> failures) =>
+        Assert.True(failures.Count == 0, string.Join("\n\n", failures));
 
     /// <summary>Rule 1's reading of every call to a delay's name in
     /// <paramref name="sources"/>.</summary>
@@ -3417,6 +3436,7 @@ public sealed class TestWaitCensus
     [Fact]
     public void AnElapsedCeilingGoesThroughWallClockBudgetOrIsABenchmark()
     {
+        List<string> failures = [];
         foreach (TestProject read in Walk.Value)
         {
             bool unit = read.Name == UnitProject;
@@ -3424,7 +3444,8 @@ public sealed class TestWaitCensus
                 ElapsedCeilings(read.Compilation, read.Sources, FileIn(read.Name)),
                 unit ? UnitElapsedCeilings : GateElapsedCeilings,
                 unit ? UnitCeilingReasons : GateCeilingReasons);
-            Assert.True(
+            AddUnless(
+                failures,
                 faults.Count == 0,
                 $"{read.Name}: a fact asserts that a wall-clock reading stayed under a ceiling, and the pinned list does not "
                 + "hold it as it is. A loaded runner lengthens every reading.\n"
@@ -3434,6 +3455,7 @@ public sealed class TestWaitCensus
                 + "stale: lower or remove it.\n"
                 + string.Join("\n", faults));
         }
+        AssertNoneFailed(failures);
     }
 
     /// <summary>Rule 2: every elapsed-time ceiling a fact asserts in
@@ -5326,36 +5348,46 @@ public sealed class TestWaitCensus
     [Fact]
     public void EveryParkHoldsTheParkBound()
     {
+        List<string> failures = [];
         foreach (TestProject read in Walk.Value)
         {
             TimeSpan bound = ParkBoundOf(read);
-            IReadOnlyList<ClockSite> found = ParksOffTheBound(read.Compilation, read.Sources, FileIn(read.Name), bound);
+            string boundName = BoundNameOf(read.Name);
+            IReadOnlyList<ClockSite> found = ParksOffTheBound(read.Compilation, read.Sources, FileIn(read.Name), bound, boundName);
             IReadOnlyList<string> faults = PinnedListFaults(found, PinsExempting(read.Name, "5a"), WordsExempting("5a"));
-            Assert.True(
+            AddUnless(
+                failures,
                 faults.Count == 0,
                 $"{read.Name}: a park whose answer nothing reads waits with a bound other than "
-                + (read.Name == UnitProject ? "Parks.Bound" : "GateParkBound (3 min)") + $" ({bound}).\n"
+                + boundName + $" ({bound}).\n"
                 + "A shorter bound can run out before its fact releases it, and the work it held goes on early without "
                 + "a word (#2150). new: wait with the park bound; or, where the expiry is the fact's design, record "
                 + "the expiry and assert the record (the recorded form). stale: lower or remove the entry.\n"
                 + string.Join("\n", faults));
         }
+        AssertNoneFailed(failures);
     }
+
+    /// <summary>The name a project's park bound goes by in a fault.</summary>
+    internal static string BoundNameOf(string project) => project == UnitProject ? "Parks.Bound" : "GateParkBound";
 
     [Fact]
     public void NoFactsBudgetReachesTheParkBound()
     {
         TimeSpan unitBound = ParkBoundIn(Walk.Value.Single(project => project.Name == UnitProject).Compilation);
+        List<string> failures = [];
         foreach (TestProject read in Walk.Value)
         {
             Budgets budgets = BudgetsAgainstTheParkBound(read.Compilation, read.Sources, FileIn(read.Name), unitBound, read.Name == GateProject);
-            Assert.True(
+            AddUnless(
+                failures,
                 budgets.Over.Count == 0,
                 $"{read.Name}: a fact's budget plus its unwind grace reaches the park bound, so a park it reaches can run "
                 + "out while it is alive. Shorten the budget, or raise Parks.Bound and check it against the hang limits:\n"
                 + string.Join("\n", budgets.Over));
             IReadOnlyList<string> faults = PinnedListFaults(budgets.Unfolded, PinsExempting(read.Name, "5b"), WordsExempting("5b"));
-            Assert.True(
+            AddUnless(
+                failures,
                 faults.Count == 0,
                 $"{read.Name}: a budget the census cannot fold.\nnew: write it so it folds, or pin it computed-budget "
                 + "with its worst case. stale: remove the entry.\n" + string.Join("\n", faults));
@@ -5363,18 +5395,21 @@ public sealed class TestWaitCensus
             {
                 string[] joins = [.. budgets.Joins.Select(join => $"{join.File} ({join.Member})").Distinct().Order(StringComparer.Ordinal)];
                 string[] listed = [.. GateJoins.Select(join => $"{join.File} ({join.Member})").Order(StringComparer.Ordinal)];
-                Assert.True(
+                AddUnless(
+                    failures,
                     joins.SequenceEqual(listed, StringComparer.Ordinal),
                     "The gate's bounded Thread.Join calls are not the ones GateJoins lists. Read each new one: a thread "
                     + "that runs a fact's body bounds that fact, and GateParkBound must outlast it.\nseen: "
                     + string.Join(", ", joins) + "\nlisted: " + string.Join(", ", listed));
             }
         }
+        AssertNoneFailed(failures);
     }
 
     [Fact]
     public void EveryParkIsReleasedOnEveryPath()
     {
+        List<string> failures = [];
         foreach (TestProject read in Walk.Value)
         {
             // The pins act on 5c as a filter only: their counts are checked
@@ -5383,44 +5418,52 @@ public sealed class TestWaitCensus
             HashSet<(string File, string Member)> pinned = [.. PinsExempting(read.Name, "5c").Select(pin => (pin.File, pin.Member))];
             List<ClockSite> found = [.. ParksNotReleased(read.Compilation, read.Sources, FileIn(read.Name))
                 .Where(site => !pinned.Contains((site.File, site.Member)))];
-            Assert.True(
+            AddUnless(
+                failures,
                 found.Count == 0,
                 $"{read.Name}: a park whose gate a path leaves shut. When its fact ends on an assertion or a throw "
                 + "before the release, the park waits out its whole bound on a thread nothing joins, and the next fact "
                 + "runs beside it (#2150). Release the gate in a finally or in its owner's Dispose, or record the expiry "
                 + "and assert the record.\n" + string.Join("\n", found));
         }
+        AssertNoneFailed(failures);
     }
 
     [Fact]
     public void EveryRecordIsAssertedByEachHolder()
     {
+        List<string> failures = [];
         foreach (TestProject read in Walk.Value)
         {
             IReadOnlyList<ClockSite> found = RecordsNotAsserted(read.Compilation, read.Sources, FileIn(read.Name));
             IReadOnlyList<string> faults = PinnedListFaults(found, PinsExempting(read.Name, "5d"), WordsExempting("5d"));
-            Assert.True(
+            AddUnless(
+                failures,
                 faults.Count == 0,
                 $"{read.Name}: a park records its expiry, and a function that holds the record's owner does not assert "
                 + "it after its last release, once per creation. A record nothing reads is a way round the park bound "
                 + "that no fact sees (#2150). new: assert the record after the release (the owner's asserting member, "
                 + "or the record in an Assert); stale: lower or remove the entry.\n" + string.Join("\n", faults));
         }
+        AssertNoneFailed(failures);
     }
 
     [Fact]
     public void EveryPlainFactsParkAfterAProductCallRecords()
     {
+        List<string> failures = [];
         foreach (TestProject read in Walk.Value)
         {
             IReadOnlyList<ClockSite> found = PlainFactParksAfterAProductCall(read.Compilation, read.Sources, FileIn(read.Name));
-            Assert.True(
+            AddUnless(
+                failures,
                 found.Count == 0,
                 $"{read.Name}: a plain fact releases a park after calling the product. No budget ends a plain fact, "
                 + "so no bound is provably past it: when the product waits on the park, its expiry lets the step go on "
                 + "silently (#2150). Record the expiry and assert the record; no pin clears this rule.\n"
                 + string.Join("\n", found));
         }
+        AssertNoneFailed(failures);
     }
 
     [Fact]
@@ -5499,7 +5542,7 @@ public sealed class TestWaitCensus
 
     /// <summary>5a: every park whose bound is not the park bound.</summary>
     internal static IReadOnlyList<ClockSite> ParksOffTheBound(
-        CSharpCompilation compilation, IReadOnlyList<SyntaxTree> sources, Func<SyntaxTree, string> fileOf, TimeSpan bound)
+        CSharpCompilation compilation, IReadOnlyList<SyntaxTree> sources, Func<SyntaxTree, string> fileOf, TimeSpan bound, string boundName)
     {
         var reading = new ParkReading(compilation, sources);
         List<ClockSite> found = [];
@@ -5509,9 +5552,27 @@ public sealed class TestWaitCensus
             {
                 continue;
             }
-            string said = park.Bound is { } folded
-                ? $"its bound is {folded}, not the park bound {bound}"
-                : "the bound does not fold: use Parks.Bound";
+            // A bound that is the member's own parameter folds at each call
+            // of the member, and each call's bound must be the park bound
+            // (#2150 W3, as ruling 2 sends an answer back to its call).
+            if (park.Bound is null && reading.BoundsAtCalls(park) is { Count: > 0 } calls)
+            {
+                // Named at the park, so a pin keeps its member; the calls
+                // that pass another bound are listed in its text.
+                string[] off = [.. calls
+                    .Where(each => each.Passed != bound)
+                    .Select(each => each.Passed is { } span
+                        ? $"{fileOf(each.Call.SyntaxTree)}:{LineOf(each.Call)} passes {span}"
+                        : $"{fileOf(each.Call.SyntaxTree)}:{LineOf(each.Call)} passes one that does not fold")];
+                if (off.Length > 0)
+                {
+                    found.Add(new ClockSite(fileOf(park.Call.SyntaxTree), ClockSyntax.MemberOf(park.Call), LineOf(park.Call),
+                        $"{TextOf(park.Call)} (its bound is the parameter {calls[0].Parameter}, and each call must pass {boundName} {bound}: {string.Join("; ", off)})"));
+                }
+                continue;
+            }            string said = park.Bound is { } folded
+                ? $"its bound is {folded}, not the park bound {boundName} {bound}"
+                : $"the bound does not fold: use {boundName}";
             found.Add(new ClockSite(fileOf(park.Call.SyntaxTree), ClockSyntax.MemberOf(park.Call), LineOf(park.Call), $"{TextOf(park.Call)} ({said})"));
         }
         return found;
@@ -5766,6 +5827,34 @@ public sealed class TestWaitCensus
                 return null;
             }
             return TimeSpan.FromMilliseconds(milliseconds);
+        }
+
+        /// <summary>Where a park's bound is a parameter of the member it
+        /// stands in (not a lambda's), each call of that member with the
+        /// bound it passes, folded (its default where it passes none). Empty
+        /// where the bound is no such parameter or nothing calls the member.</summary>
+        public List<(InvocationExpressionSyntax Call, string Parameter, TimeSpan? Passed)> BoundsAtCalls(Park park)
+        {
+            SemanticModel model = ModelOf(park.Call);
+            if (model.GetSymbolInfo(ClockSyntax.Bare(park.BoundArgument)).Symbol is not IParameterSymbol { ContainingSymbol: IMethodSymbol { MethodKind: not MethodKind.AnonymousFunction } member } parameter)
+            {
+                return [];
+            }
+            List<(InvocationExpressionSyntax, string, TimeSpan?)> calls = [];
+            foreach (InvocationExpressionSyntax call in CallsOf(member))
+            {
+                SemanticModel callModel = ModelOf(call);
+                TimeSpan? passed = null;
+                if (callModel.GetOperation(call) is IInvocationOperation operation
+                    && operation.Arguments.FirstOrDefault(argument => SymbolEqualityComparer.Default.Equals(argument.Parameter?.OriginalDefinition, parameter.OriginalDefinition)) is { } given)
+                {
+                    passed = given.ArgumentKind == ArgumentKind.DefaultValue || given.Syntax is not ArgumentSyntax syntax
+                        ? null
+                        : FoldBound(syntax.Expression, member, callModel);
+                }
+                calls.Add((call, parameter.Name, passed));
+            }
+            return calls;
         }
 
         /// <summary>Every park of the sources: a wait with a bound that is not
@@ -6161,7 +6250,56 @@ public sealed class TestWaitCensus
 
         /// <summary>Whether a wait's answer is used. The field and property
         /// records it reaches are added to <see cref="Records"/>.</summary>
-        public bool IsUsed(InvocationExpressionSyntax wait) => Flows(wait, false, 0);
+        public bool IsUsed(InvocationExpressionSyntax wait) => Flows(wait, false, 0) || PolledLocalUsed(wait);
+
+        /// <summary>A poll whose condition writes a local of the function
+        /// around it (captured, or an out argument) and answers true once that
+        /// local holds what it looked for: on the expiry the local still holds
+        /// nothing (null, read as false), so a read of it after the poll
+        /// carries the answer (#2150 W3, the gate's AwaitDiagnostic,
+        /// TryWaitForElement and FindDescendantWithin).</summary>
+        private bool PolledLocalUsed(InvocationExpressionSyntax wait)
+        {
+            if (wait.ArgumentList.Arguments.FirstOrDefault()?.Expression is not AnonymousFunctionExpressionSyntax condition
+                || ClockSyntax.FunctionAround(wait) is not { } function)
+            {
+                return false;
+            }
+            SemanticModel model = ModelOf(function);
+            HashSet<ILocalSymbol> written = new(SymbolEqualityComparer.Default);
+            foreach (SyntaxNode node in condition.Body.DescendantNodesAndSelf())
+            {
+                ExpressionSyntax? target = node switch
+                {
+                    AssignmentExpressionSyntax assignment => assignment.Left,
+                    ArgumentSyntax { RefKindKeyword.ValueText: "out" } outArgument => outArgument.Expression,
+                    _ => null,
+                };
+                if (target is not null
+                    && model.GetSymbolInfo(ClockSyntax.Bare(target)).Symbol is ILocalSymbol local
+                    && local.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is { } declared
+                    && function.Span.Contains(declared.Span)
+                    && !condition.Span.Contains(declared.Span))
+                {
+                    written.Add(local);
+                }
+            }
+            foreach (ILocalSymbol local in written)
+            {
+                foreach (IdentifierNameSyntax read in function.DescendantNodes().OfType<IdentifierNameSyntax>())
+                {
+                    if (read.SpanStart > wait.Span.End
+                        && read.Identifier.ValueText == local.Name
+                        && !IsWritten(read)
+                        && SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(read).Symbol, local)
+                        && Flows(read, false, 1))
+                    {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
 
         /// <summary>Where an expression of the answer goes. <paramref
         /// name="expiry"/> is the value it holds when the wait ran out: true,
@@ -6194,8 +6332,23 @@ public sealed class TestWaitCensus
                 // left of ?? it is the whole whenever it is not null.
                 case ConditionalAccessExpressionSyntax access when access.WhenNotNull == expression:
                     return Flows(access, expiry, steps);
+                // x ?? throw: an expiry that leaves x null throws.
+                case BinaryExpressionSyntax thrown when thrown.IsKind(SyntaxKind.CoalesceExpression) && thrown.Left == expression
+                    && ClockSyntax.Bare(thrown.Right) is ThrowExpressionSyntax:
+                    return expiry == false || Flows(thrown, null, steps);
                 case BinaryExpressionSyntax coalesced when coalesced.IsKind(SyntaxKind.CoalesceExpression) && coalesced.Left == expression:
                     return Flows(coalesced, expiry, steps);
+                // A value tested against null: null reads as false (a poll's
+                // local that still holds nothing).
+                case IsPatternExpressionSyntax { Pattern: ConstantPatternSyntax { Expression: LiteralExpressionSyntax nothing } } tested
+                    when tested.Expression == expression && nothing.IsKind(SyntaxKind.NullLiteralExpression):
+                    return Flows(tested, expiry is { } isNull ? !isNull : null, steps);
+                case IsPatternExpressionSyntax { Pattern: UnaryPatternSyntax { Pattern: ConstantPatternSyntax { Expression: LiteralExpressionSyntax nothing } } } tested
+                    when tested.Expression == expression && nothing.IsKind(SyntaxKind.NullLiteralExpression):
+                    return Flows(tested, expiry, steps);
+                case BinaryExpressionSyntax compared when (compared.IsKind(SyntaxKind.EqualsExpression) || compared.IsKind(SyntaxKind.NotEqualsExpression))
+                    && compared.Left == expression && compared.Right.IsKind(SyntaxKind.NullLiteralExpression):
+                    return Flows(compared, compared.IsKind(SyntaxKind.EqualsExpression) ? (expiry is { } isNull2 ? !isNull2 : null) : expiry, steps);
                 case ConditionalExpressionSyntax conditional when conditional.Condition == expression:
                     return ConditionalUses(conditional, expiry);
                 case IfStatementSyntax branch when branch.Condition == expression:
@@ -8837,7 +8990,7 @@ public sealed class TestWaitCensus
         Func<SyntaxTree, string> planted = _ => "Planted.cs";
         TimeSpan unitBound = project == UnitProject ? ParkBoundIn(compilation) : Parks.Bound;
         TimeSpan bound = project == UnitProject ? unitBound : GateParkBound;
-        yield return ("5a", ParksOffTheBound(compilation, [tree], planted, bound));
+        yield return ("5a", ParksOffTheBound(compilation, [tree], planted, bound, BoundNameOf(project)));
         Budgets budgets = BudgetsAgainstTheParkBound(compilation, [tree], planted, unitBound, project == GateProject);
         yield return ("5b", budgets.Over.Concat(budgets.Unfolded).ToList());
         yield return ("5c", ParksNotReleased(compilation, [tree], planted));
@@ -9045,6 +9198,16 @@ public sealed class TestWaitCensus
         { "FromMilliseconds of a constant, 6 min", UnitProject, "void F() { seam.HookForTests = () => { _ = gate.Wait(TimeSpan.FromMilliseconds(360000)); }; }", "clean" },
         { "a const int of 360000 ms", UnitProject, "private const int Ms = 360000; void F() { seam.HookForTests = () => { _ = gate.Wait(Ms); }; }", "clean" },
         { "a const int of 30000 ms", UnitProject, "private const int Ms = 30000; void F() { seam.HookForTests = () => { _ = gate.Wait(Ms); }; }", "5a" },
+        // W3 run, the gate's five: a bound that is the member's parameter
+        // folds at each call, and every call must pass the park bound.
+        { "a parameter bound every call passes as the park bound", UnitProject, "void Park(TimeSpan bound) { seam.HookForTests = () => { _ = gate.Wait(bound); }; } void F() { Park(SlateWindows.Tests.Parks.Bound); Park(TimeSpan.FromMinutes(6)); }", "clean" },
+        { "a parameter bound one call passes shorter", UnitProject, "void Park(TimeSpan bound) { seam.HookForTests = () => { _ = gate.Wait(bound); }; } void F() { Park(SlateWindows.Tests.Parks.Bound); Park(TimeSpan.FromSeconds(30)); }", "5a" },
+        { "a parameter bound nothing passes", UnitProject, "void Park(TimeSpan bound) { seam.HookForTests = () => { _ = gate.Wait(bound); }; }", "5a" },
+        // A poll whose condition writes a local the function reads after it:
+        // the local carries the answer (null on the expiry).
+        { "a poll's local read after it with ?? throw", UnitProject, "static string? Found() => null; void F() { seam.HookForTests = () => { string? line = null; _ = SpinWait.SpinUntil(() => { line = Found(); return line is not null; }, TimeSpan.FromSeconds(30)); _ = line ?? throw new TimeoutException(); }; }", "clean" },
+        { "a poll's local tested is null and thrown on", UnitProject, "static string? Found() => null; void F() { seam.HookForTests = () => { string? line = null; _ = SpinWait.SpinUntil(() => { line = Found(); return line is not null; }, TimeSpan.FromSeconds(30)); if (line is null) { throw new TimeoutException(); } }; }", "clean" },
+        { "a poll's local never read after it", UnitProject, "static string? Found() => null; void F() { seam.HookForTests = () => { string? line = null; _ = SpinWait.SpinUntil(() => { line = Found(); return line is not null; }, TimeSpan.FromSeconds(30)); Press(); }; }", "5a" },
         { "5 min + 1 min", UnitProject, "void F() { seam.HookForTests = () => { _ = gate.Wait(TimeSpan.FromMinutes(5) + TimeSpan.FromMinutes(1)); }; }", "clean" },
         { "3 min * 2", UnitProject, "void F() { seam.HookForTests = () => { _ = gate.Wait(TimeSpan.FromMinutes(3) * 2); }; }", "clean" },
         { "12 min / 2 (ruling (c))", UnitProject, "void F() { seam.HookForTests = () => { _ = gate.Wait(TimeSpan.FromMinutes(12) / 2); }; }", "clean" },
