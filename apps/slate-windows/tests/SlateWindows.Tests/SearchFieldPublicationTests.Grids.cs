@@ -2306,6 +2306,56 @@ public sealed partial class SearchFieldPublicationTests
         });
     }
 
+    /// <summary>CB-35b, NVDA route 7D, Codex round 3 on route 7D: a publication retires only the
+    /// moves whose rows it brings, and keeps the others. The base keeps topic-10; topic-44.md is
+    /// renamed to topic-97.md and topic-45.md to topic-98.md, and before the listener's refresh
+    /// the reader filters the base with 'topic-97', so the filter's publication brings the first
+    /// move's row and not the second's. Then the base keeps the second move, from topic-45.md to
+    /// topic-98.md, and not the first. A publication that retired every move once it saw any
+    /// destination would leave none, and a row chosen at topic-45's old path would no longer be
+    /// found at topic-98 when its rows came; the reader's path to that is a query in flight
+    /// across the second rename, which a fact cannot hold, so this fact reads the moves the
+    /// filter's publication leaves.</summary>
+    [Fact]
+    public void TabLanding_APublicationThatBringsOneRenamesRowsKeepsTheMoveOfAnotherStillWaiting() => Sta(() =>
+    {
+        const string kept = "topic-10.md";
+        using var host = new ShownShell(BaseFixture());
+        WindowActivation.Activate(host.Shell);
+        (BaseSurfaceView surface, BaseDocumentViewModel model) = OpenTheBase(host);
+        AccessibleDataGrid grid = surface.GridForTests;
+        SeatTheReaderOn(host, grid, model, kept);
+        (string Old, string New)[] renames = [("topic-44.md", "topic-97.md"), ("topic-45.md", "topic-98.md")];
+        foreach ((string oldPath, string newPath) in renames)
+        {
+            host.Session.RenameFile(oldPath, newPath);
+            host.Workspace.RetargetPath(oldPath, newPath);
+        }
+
+        host.Settle();
+        Assert.True(
+            renames.All(rename => model.RowsMovedBy.Contains(rename)),
+            $"premise: after the renames, before the refresh, the base keeps {DescribeTheMoves(model)}, not both renames' moves");
+
+        TextBox field = surface.QuickFilterForTests;
+        Assert.True(field.Focus(), "premise: the quick filter refused the keys");
+        host.Settle();
+        field.Text = "topic-97";
+        SettleUntil(
+            host,
+            () => model.QuickFilterActive
+                && grid.Grid.Items.Count == 1
+                && grid.Grid.Items.Cast<object>().Any(row => row is BaseGridRowViewModel { Row.FilePath: "topic-97.md" }),
+            "premise: the filter 'topic-97' never published topic-97.md's row alone");
+        DrainTheBase(host, model);
+
+        TellTheRun($"two renames, then a filter whose publication brings only the first's row: the base keeps {DescribeTheMoves(model)}");
+        var findings = new Findings();
+        findings.Expect(model.RowsMovedBy.Contains(renames[1]), $"after the filter's publication the base keeps {DescribeTheMoves(model)}: it retired the move of topic-45.md to topic-98.md, whose row it did not bring");
+        findings.Expect(!model.RowsMovedBy.Contains(renames[0]), $"after the filter's publication the base keeps {DescribeTheMoves(model)}: it kept the move of topic-44.md to topic-97.md, whose row it brought");
+        findings.AssertNone("A publication that brought one rename's rows did not keep the move of another still waiting");
+    });
+
     /// <summary>CB-35b, Codex round 3 on route 7D: <paramref name="note"/> opened in a new tab
     /// beside the active base's, which it hides. Returns the group and the base's tab.</summary>
     private static (WorkspaceGroupViewModel Group, WorkspaceTabViewModel BaseTab) GoToANewNoteTab(ShownShell host, string note)
