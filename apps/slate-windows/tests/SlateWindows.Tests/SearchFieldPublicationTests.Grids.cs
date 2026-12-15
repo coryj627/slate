@@ -1475,6 +1475,70 @@ public sealed partial class SearchFieldPublicationTests
         findings.AssertNone($"A folder renamed under the reader ({where}) did not keep the reader's row and column");
     });
 
+    /// <summary>CB-35b, Codex round 2's second finding: two folder renames before the first
+    /// base's first bind keep the reader's row and column. The reader sits on topic-45's cell in
+    /// the second of three columns and goes to the quick filter, where WPF's grid drops its
+    /// current cell (#2158). Projects becomes Archive; while the new document loads, the surface
+    /// still shows the old rows, and a landing in it (<c>LandInSurface</c>, the landing Escape
+    /// and every tab landing make) finds the kept row under its old path and writes that row,
+    /// Projects/topic-45.md, back as the selection. Archive then becomes Final before the first
+    /// rename's document publishes. Both renames and the landing run on the dispatcher with
+    /// nothing pumped between them, so no publication binds the surface until the last
+    /// document's. The second document started from the old path, which the second rename does
+    /// not cover, so it dropped the first move, and its rows matched none; the keys and the
+    /// selection fell to the first row. Now the second document's row is the first move's and
+    /// then the second's, Final/topic-45.md, and the keys, the grid's current cell and the
+    /// selection are on it, in the second column. Where the keys went goes to the test
+    /// output.</summary>
+    [Fact]
+    public void TabLanding_TwoFolderRenamesBeforeTheFirstBindKeepTheReadersRow() => Sta(() =>
+    {
+        const string before = "Projects/topic-45.md";
+        const string after = "Final/topic-45.md";
+        using var host = new ShownShell(FolderBaseFixture());
+        WindowActivation.Activate(host.Shell);
+        (BaseSurfaceView surface, BaseDocumentViewModel retired) = OpenTheBase(host, basePath: "Projects/Notes.base");
+        AccessibleDataGrid grid = surface.GridForTests;
+        Assert.True(grid.Grid.Columns.Count == 3, $"premise: the view shows {grid.Grid.Columns.Count} columns, not 3");
+        SeatTheReaderOn(host, grid, retired, before);
+        int readersIndex = grid.Grid.Columns.IndexOf(MoveTheReaderRight(host, grid, retired, before));
+        Assert.True(surface.QuickFilterForTests.Focus(), "premise: the base's quick filter refused the keys");
+        host.Settle();
+        Assert.True(grid.Grid.CurrentCell.Column is null, "premise: with the keys in the quick filter the grid's current cell is still in a column; this fact reads the renames after WPF's drop (#2158)");
+
+        _ = host.Session.RenameFolder("Projects", "Archive");
+        host.Workspace.RetargetPath("Projects", "Archive");
+        BaseDocumentViewModel between = surface.Model ?? throw new InvalidOperationException("premise: the surface shows no base after the first rename");
+        Assert.True(between.Path == "Archive/Notes.base" && !ReferenceEquals(between, retired), $"premise: after the first rename the surface shows {between.Path}, not a new document at Archive/Notes.base");
+        Assert.True(surface.LandInSurface(), "premise: the landing between the renames found nothing to land on");
+        Assert.True(KeysOnRow(grid, before), $"premise: the landing between the renames left the keys on {KeysAt(grid)}, not on the old row of {before}");
+        Assert.True(between.SelectedRow?.FilePath == before, $"premise: the landing between the renames left {between.SelectedRow?.FilePath ?? "no row"} selected, not the old path {before}; this fact reads the old path written back");
+        _ = host.Session.RenameFolder("Archive", "Final");
+        host.Workspace.RetargetPath("Archive", "Final");
+        host.Settle();
+        SettleUntil(
+            host,
+            () => surface.Model is { Path: "Final/Notes.base", State: BaseLoadState.Ready }
+                && grid.Grid.Items.Count == 60
+                && grid.Grid.Items.Cast<object>().Any(row => row is BaseGridRowViewModel { Row.FilePath: after }),
+            "premise: the base never showed its 60 rows at Final/Notes.base in the same surface");
+        BaseDocumentViewModel renamed = surface.Model!;
+        DrainTheBase(host, renamed);
+        _ = PumpedDispatcher.PumpUntil(() => KeysOnRow(grid, after), TimeSpan.FromSeconds(5));
+        host.Settle();
+        host.Settle();
+
+        TellTheRun($"two renames: Final/Notes.base keeps {renamed.SelectedRow?.FilePath ?? "no row"} selected, its current row is {CurrentAt(grid)} in {grid.Grid.CurrentCell.Column?.Header ?? "no column"}; the keys are on {KeysAt(grid)}");
+        var findings = new Findings();
+        findings.Expect(renamed.SelectedRow?.FilePath == after, $"after two renames Final/Notes.base keeps {renamed.SelectedRow?.FilePath ?? "no row"} selected, not {after}");
+        findings.Expect(KeysOnRow(grid, after), $"after two renames the keys are on {KeysAt(grid)}, not on {after}'s row");
+        findings.Expect(CurrentIs(grid, after), $"after two renames the grid's current row is {CurrentAt(grid)}, not {after}");
+        findings.Expect(
+            grid.Grid.CurrentCell.Column is { } current && grid.Grid.Columns.IndexOf(current) == readersIndex,
+            $"after two renames the grid's current column is {grid.Grid.CurrentCell.Column?.Header ?? "none"}, not the reader's, the second");
+        findings.AssertNone("Two folder renames before the first bind did not keep the reader's row and column");
+    });
+
     /// <summary>CB-35b, Codex round 2's finding: only the pane that holds the keys moves the
     /// reader's row and column. Both panes on one base share its document, and with it the
     /// reader's row and column. In two groups, Split Right shows the base again in a second
