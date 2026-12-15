@@ -1112,13 +1112,24 @@ internal sealed class BaseSurfaceView : UserControl
         {
             return;
         }
-        BaseGridRowViewModel? match = MatchOf(rows, selected);
+        // Plan 47 CB-35b (#2070), NVDA route 7D: a rename that moved the kept row under a document
+        // this surface has bound left the move with it (WorkspaceViewModel.MoveTheKeptReaderRows),
+        // so the row is found under either path. Rows still at the old paths keep the kept row and
+        // its move; the first rows at the new paths replace the kept row and end the move.
+        (string Source, string Destination)? moved = model.RowsMovedBy;
+        BaseGridRowViewModel? match = MatchOf(rows, selected, moved);
         if (match is null)
         {
             model.SelectedRow = null;
+            model.RowsMovedBy = null;
             return;
         }
-        model.SelectedRow = match.Row;
+        if (moved is not var (source, destination)
+            || !WorkspaceViewModel.TryRetargetPath(match.Row.FilePath, source, destination, out _))
+        {
+            model.SelectedRow = match.Row;
+            model.RowsMovedBy = null;
+        }
         // NO focus move here (red team round 2): Bind's own
         // RestoreReaderPosition already restored (row, column) under
         // WithoutAnnouncing; FocusRow would snap the reader to column
@@ -1199,10 +1210,13 @@ internal sealed class BaseSurfaceView : UserControl
     /// <summary>Plan 47 CB-35b (ruling 4): the grid's row the base keeps
     /// selected, while the grid holds it. Codex round 1: before the grid's first bind of a
     /// document made for a rename, the rows it holds are the last document's, at their old
-    /// paths, so the kept row is found under either path (<see cref="BaseDocumentViewModel.RowsMovedBy"/>).</summary>
+    /// paths, so the kept row is found under either path (<see cref="BaseDocumentViewModel.RowsMovedBy"/>).
+    /// NVDA route 7D: so it is for a document the grid has bound, whose kept row a rename moved
+    /// before a publication brought the new rows (<see cref="ReconcileGridSelection"/> ends that
+    /// move).</summary>
     private BaseGridRowViewModel? KeptGridRow() =>
         Model?.SelectedRow is { } selected
-            ? MatchOf(_grid.Grid.Items.Cast<object>(), selected, _nextBindIsANewDocument ? Model.RowsMovedBy : null)
+            ? MatchOf(_grid.Grid.Items.Cast<object>(), selected, Model.RowsMovedBy)
             : null;
 
     /// <summary>Plan 47 CB-35b (#2070), the lead's (c''), record P (Rule B): whether the press WPF

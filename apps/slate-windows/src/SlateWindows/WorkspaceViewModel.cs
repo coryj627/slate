@@ -3886,6 +3886,48 @@ internal sealed partial class WorkspaceViewModel : BindableBase, IDisposable
             // user did nothing — no announcement (INV-4).
             RedockBaseFileSilently(dockPath, source, destination);
         }
+
+        MoveTheKeptReaderRows(source, destination);
+    }
+
+    /// <summary>Plan 47 CB-35b (#2070), NVDA route 7D: a rename from <paramref name="source"/> to
+    /// <paramref name="destination"/> moves the reader's row of every live base document whose
+    /// kept row it covers, whether or not it moved the base. The Files tree hands a folder's
+    /// rename over one pair per file, in path order: the base's own pair makes the document at the
+    /// new path from the row's old path, and only the row's own pair, later, covers the row; a base
+    /// outside the folder is never moved at all. The row is first caught up by a move it still
+    /// carries, then moved as <see cref="MovedReaderRow"/> moves a new document's seed, and the
+    /// move goes with it, so a surface still showing the old rows finds the kept row among them,
+    /// and its first rows at the new paths end the move.</summary>
+    private void MoveTheKeptReaderRows(string source, string destination)
+    {
+        var seen = new HashSet<Bases.BaseDocumentViewModel>(ReferenceEqualityComparer.Instance);
+        IEnumerable<Bases.BaseDocumentViewModel> documents = BasesDockDocument is { } dock
+            ? _baseDocuments.Values.Append(dock)
+            : _baseDocuments.Values;
+        foreach (Bases.BaseDocumentViewModel document in documents.ToList())
+        {
+            if (!seen.Add(document) || document.SelectedRow is not { } row)
+            {
+                continue;
+            }
+
+            string current = row.FilePath;
+            if (document.RowsMovedBy is var (from, to) && TryRetargetPath(current, from, to, out string caughtUp))
+            {
+                current = caughtUp;
+            }
+
+            if (!TryRetargetPath(current, source, destination, out _))
+            {
+                continue;
+            }
+
+            (BasesRow? moved, (string Source, string Destination)? move) =
+                MovedReaderRow(row, document.RowsMovedBy, source, destination);
+            document.SelectedRow = moved;
+            document.RowsMovedBy = move;
+        }
     }
 
     /// <summary>Plan 47 CB-35b (#2070), Codex round 1: the reader's row for a document made at a
