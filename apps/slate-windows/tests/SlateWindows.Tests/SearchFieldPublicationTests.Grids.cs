@@ -1539,6 +1539,74 @@ public sealed partial class SearchFieldPublicationTests
         findings.AssertNone("Two folder renames before the first bind did not keep the reader's row and column");
     });
 
+    /// <summary>CB-35b, Codex round 2's second finding, the joined move: a landing after two folder
+    /// renames, before the first bind, finds the kept row. The reader sits on topic-45's cell in
+    /// the second of three columns and goes to the quick filter. Projects becomes Archive, then
+    /// Archive becomes Final, both before either new document publishes, and the reader comes
+    /// back to the base (<c>LandInSurface</c>, the landing Escape and every tab landing make)
+    /// while the surface still shows the Projects rows. The last document keeps
+    /// Final/topic-45.md, and only a move joined from both renames, Projects to Final, matches it
+    /// to the Projects row the surface shows; the second rename's move alone, Archive to Final,
+    /// matches no row there, so the landing found no kept row, went to the grid's current or
+    /// first row and wrote that row as the selection, and the first bind could not find
+    /// topic-45. The renames and the landing run on the dispatcher with nothing pumped between
+    /// them, so no publication binds the surface before the landing. Then the landing is on
+    /// Projects/topic-45.md's row, and after the bind the keys, the grid's current cell and the
+    /// selection are on Final/topic-45.md, in the second column. Where the keys went goes to
+    /// the test output.</summary>
+    [Fact]
+    public void TabLanding_ALandingAfterTwoFolderRenamesBeforeTheFirstBindFindsTheKeptRow() => Sta(() =>
+    {
+        const string before = "Projects/topic-45.md";
+        const string after = "Final/topic-45.md";
+        using var host = new ShownShell(FolderBaseFixture());
+        WindowActivation.Activate(host.Shell);
+        (BaseSurfaceView surface, BaseDocumentViewModel retired) = OpenTheBase(host, basePath: "Projects/Notes.base");
+        AccessibleDataGrid grid = surface.GridForTests;
+        Assert.True(grid.Grid.Columns.Count == 3, $"premise: the view shows {grid.Grid.Columns.Count} columns, not 3");
+        SeatTheReaderOn(host, grid, retired, before);
+        int readersIndex = grid.Grid.Columns.IndexOf(MoveTheReaderRight(host, grid, retired, before));
+        Assert.True(surface.QuickFilterForTests.Focus(), "premise: the base's quick filter refused the keys");
+        host.Settle();
+        Assert.True(grid.Grid.CurrentCell.Column is null, "premise: with the keys in the quick filter the grid's current cell is still in a column; this fact reads the landing after WPF's drop (#2158)");
+
+        _ = host.Session.RenameFolder("Projects", "Archive");
+        host.Workspace.RetargetPath("Projects", "Archive");
+        _ = host.Session.RenameFolder("Archive", "Final");
+        host.Workspace.RetargetPath("Archive", "Final");
+        BaseDocumentViewModel last = surface.Model ?? throw new InvalidOperationException("premise: the surface shows no base after the renames");
+        Assert.True(last.Path == "Final/Notes.base" && !ReferenceEquals(last, retired), $"premise: after the renames the surface shows {last.Path}, not a new document at Final/Notes.base");
+        Assert.True(last.SelectedRow?.FilePath == after, $"premise: after the renames Final/Notes.base keeps {last.SelectedRow?.FilePath ?? "no row"}, not {after}");
+        Assert.True(
+            grid.Grid.Items.Cast<object>().Any(row => row is BaseGridRowViewModel { Row.FilePath: before }),
+            $"premise: before the first bind the surface no longer shows the old row of {before}; this fact reads a landing on the old rows");
+
+        var findings = new Findings();
+        bool landed = surface.LandInSurface();
+        string atTheLanding = KeysAt(grid);
+        findings.Expect(landed && KeysOnRow(grid, before), $"the landing after the renames left the keys on {atTheLanding}, not on the old row of {before}");
+        host.Settle();
+        SettleUntil(
+            host,
+            () => surface.Model is { Path: "Final/Notes.base", State: BaseLoadState.Ready }
+                && grid.Grid.Items.Count == 60
+                && grid.Grid.Items.Cast<object>().Any(row => row is BaseGridRowViewModel { Row.FilePath: after }),
+            "premise: the base never showed its 60 rows at Final/Notes.base in the same surface");
+        BaseDocumentViewModel renamed = surface.Model!;
+        DrainTheBase(host, renamed);
+        _ = PumpedDispatcher.PumpUntil(() => KeysOnRow(grid, after), TimeSpan.FromSeconds(5));
+        host.Settle();
+        host.Settle();
+
+        TellTheRun($"a landing after two renames: at the landing the keys were on {atTheLanding}; Final/Notes.base keeps {renamed.SelectedRow?.FilePath ?? "no row"} selected, its current row is {CurrentAt(grid)} in {grid.Grid.CurrentCell.Column?.Header ?? "no column"}; the keys are on {KeysAt(grid)}");
+        findings.Expect(renamed.SelectedRow?.FilePath == after, $"after the landing and the bind Final/Notes.base keeps {renamed.SelectedRow?.FilePath ?? "no row"} selected, not {after}");
+        findings.Expect(KeysOnRow(grid, after), $"after the landing and the bind the keys are on {KeysAt(grid)}, not on {after}'s row");
+        findings.Expect(CurrentIs(grid, after), $"after the landing and the bind the grid's current row is {CurrentAt(grid)}, not {after}");
+        findings.Expect(
+            grid.Grid.CurrentCell.Column is { } current && grid.Grid.Columns.IndexOf(current) == readersIndex,
+            $"after the landing and the bind the grid's current column is {grid.Grid.CurrentCell.Column?.Header ?? "none"}, not the reader's, the second");
+        findings.AssertNone("A landing after two folder renames, before the first bind, did not find the reader's row and column");
+    });
     /// <summary>CB-35b, Codex round 2's finding: only the pane that holds the keys moves the
     /// reader's row and column. Both panes on one base share its document, and with it the
     /// reader's row and column. In two groups, Split Right shows the base again in a second
