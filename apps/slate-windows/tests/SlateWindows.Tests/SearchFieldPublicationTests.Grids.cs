@@ -2306,18 +2306,18 @@ public sealed partial class SearchFieldPublicationTests
         });
     }
 
-    /// <summary>CB-35b, NVDA route 7D, Codex round 3 on route 7D: a publication retires only the
-    /// moves whose rows it brings, and keeps the others. The base keeps topic-10; topic-44.md is
+    /// <summary>CB-35b, NVDA route 7D, Codex round 3 on route 7D, inverted after the red team's
+    /// round 1 F1 and F2 (the lead's R5 ruling): a filter's query requested after two renames
+    /// retires both moves, and keeps the reader's row. The base keeps topic-10; topic-44.md is
     /// renamed to topic-97.md and topic-45.md to topic-98.md, and before the listener's refresh
-    /// the reader filters the base with 'topic-97', so the filter's publication brings the first
-    /// move's row and not the second's. Then the base keeps the second move, from topic-45.md to
-    /// topic-98.md, and not the first. A publication that retired every move once it saw any
-    /// destination would leave none, and a row chosen at topic-45's old path would no longer be
-    /// found at topic-98 when its rows came; the reader's path to that is a query in flight
-    /// across the second rename, which a fact cannot hold, so this fact reads the moves the
-    /// filter's publication leaves.</summary>
+    /// the reader filters the base with 'topic-1', which shows neither new path. A move retired
+    /// only when its new path's row arrived, so both moves outlived the filter's publication, and
+    /// a move whose new path never shows waited for a note made again there. This fact asserted
+    /// that a publication bringing one rename's rows kept the other's move; it is inverted: a
+    /// move now retires at the first publication of a query requested after it as well. Then the
+    /// base keeps topic-10.md and no move.</summary>
     [Fact]
-    public void TabLanding_APublicationThatBringsOneRenamesRowsKeepsTheMoveOfAnotherStillWaiting() => Sta(() =>
+    public void TabLanding_AFilterRequestedAfterTwoRenamesKeepsTheReadersRowAndNoMove() => Sta(() =>
     {
         const string kept = "topic-10.md";
         using var host = new ShownShell(BaseFixture());
@@ -2340,20 +2340,21 @@ public sealed partial class SearchFieldPublicationTests
         TextBox field = surface.QuickFilterForTests;
         Assert.True(field.Focus(), "premise: the quick filter refused the keys");
         host.Settle();
-        field.Text = "topic-97";
+        field.Text = "topic-1";
         SettleUntil(
             host,
             () => model.QuickFilterActive
-                && grid.Grid.Items.Count == 1
-                && grid.Grid.Items.Cast<object>().Any(row => row is BaseGridRowViewModel { Row.FilePath: "topic-97.md" }),
-            "premise: the filter 'topic-97' never published topic-97.md's row alone");
+                && grid.Grid.Items.Count > 0
+                && grid.Grid.Items.Cast<object>().All(row => row is BaseGridRowViewModel { Row.FilePath: var path } && path.StartsWith("topic-1", StringComparison.Ordinal))
+                && grid.Grid.Items.Cast<object>().Any(row => row is BaseGridRowViewModel { Row.FilePath: kept }),
+            $"premise: the filter 'topic-1' never published its rows with {kept}");
         DrainTheBase(host, model);
 
-        TellTheRun($"two renames, then a filter whose publication brings only the first's row: the base keeps {DescribeTheMoves(model)}");
+        TellTheRun($"two renames, then a filter whose query came after them and shows neither new path: the base keeps {DescribeTheMoves(model)}");
         var findings = new Findings();
-        findings.Expect(model.RowsMovedBy.Contains(renames[1]), $"after the filter's publication the base keeps {DescribeTheMoves(model)}: it retired the move of topic-45.md to topic-98.md, whose row it did not bring");
-        findings.Expect(!model.RowsMovedBy.Contains(renames[0]), $"after the filter's publication the base keeps {DescribeTheMoves(model)}: it kept the move of topic-44.md to topic-97.md, whose row it brought");
-        findings.AssertNone("A publication that brought one rename's rows did not keep the move of another still waiting");
+        findings.Expect(model.SelectedRow?.FilePath == kept, $"after the filter's publication the base keeps {model.SelectedRow?.FilePath ?? "no row"} selected, not {kept}");
+        findings.Expect(model.RowsMovedBy.Count == 0, $"after the filter's publication the base keeps {DescribeTheMoves(model)}: a move outlived the first query requested after it");
+        findings.AssertNone("A filter requested after two renames did not keep the reader's row and no move");
     });
 
     /// <summary>CB-35b, NVDA route 7D, the red team's round 1 schedule A: two renames under a
