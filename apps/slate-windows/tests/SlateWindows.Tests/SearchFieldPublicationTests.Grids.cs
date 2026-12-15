@@ -2201,6 +2201,66 @@ public sealed partial class SearchFieldPublicationTests
         findings.AssertNone("A base in an inactive tab did not keep the reader's note through two renames with a refresh between");
     });
 
+    /// <summary>CB-35b, NVDA route 7D, Codex round 3 on route 7D (b): a row chosen on the old rows
+    /// of a base shown again before a rename's refresh is kept through it, when an earlier rename
+    /// refreshed while the base was hidden. The base keeps topic-10; the reader goes to
+    /// topic-01's tab. topic-44.md is renamed to topic-99.md and the hidden base refreshes;
+    /// topic-45.md is renamed to topic-98.md and, before that refresh, the reader comes back and
+    /// chooses topic-45's old row. The first rename's move outlived its refresh, and the bind of
+    /// the old rows read topic-99's row as the new rows and ended every move, the second's too, so
+    /// the refresh found no row for the chosen topic-45 and the base lost the reader's row. Each
+    /// publication now retires only the moves whose rows it shows, and the bind keeps the others.
+    /// Then the base keeps topic-98.md, and the grid's current row is on it.</summary>
+    [Fact]
+    public void TabLanding_ARowChosenOnTheOldRowsOfABaseShownAgainAfterAHiddenRenamesRefreshIsKeptThroughTheNextRefresh() => Sta(() =>
+    {
+        const string kept = "topic-10.md";
+        const string chosen = KeptNote;
+        const string chosenRenamed = "topic-98.md";
+        using var host = new ShownShell(BaseFixture());
+        WindowActivation.Activate(host.Shell);
+        (BaseSurfaceView surface, BaseDocumentViewModel model) = OpenTheBase(host);
+        SeatTheReaderOn(host, surface.GridForTests, model, kept);
+        (WorkspaceGroupViewModel group, WorkspaceTabViewModel baseTab) = GoToANewNoteTab(host, "topic-01.md");
+
+        RenameARowAndRefreshTheBase(host, model, "topic-44.md", "topic-99.md");
+        host.Session.RenameFile(chosen, chosenRenamed);
+        host.Workspace.RetargetPath(chosen, chosenRenamed);
+        host.Settle();
+        Assert.True(model.SelectedRow?.FilePath == kept, $"premise: after the renames the hidden base keeps {model.SelectedRow?.FilePath ?? "no row"}, not {kept}");
+
+        AccessibleDataGrid shownGrid = BackToTheBase(host, group, baseTab, model);
+        Assert.True(
+            shownGrid.Grid.Items.Cast<object>().Any(row => row is BaseGridRowViewModel { Row.FilePath: chosen }),
+            $"premise: shown again before the refresh, the base no longer shows the old row of {chosen}; this fact reads a choice on the old rows");
+        string movesAtTheSwitch = DescribeTheMoves(model);
+        var findings = new Findings();
+        findings.Expect(
+            model.RowsMovedBy.Contains((chosen, chosenRenamed)),
+            $"shown again before the refresh, the base keeps {movesAtTheSwitch}: the bind of its old rows ended the move of {chosen} to {chosenRenamed}");
+        SeatTheReaderOn(host, shownGrid, model, chosen);
+
+        host.Workspace.NotifyBasesOfVaultChange(chosenRenamed);
+        host.Workspace.NotifyBasesOfVaultChange(chosen);
+        host.Settle();
+        SettleUntil(
+            host,
+            () => model.State == BaseLoadState.Ready
+                && shownGrid.Grid.Items.Count == 60
+                && shownGrid.Grid.Items.Cast<object>().Any(row => row is BaseGridRowViewModel { Row.FilePath: chosenRenamed })
+                && !shownGrid.Grid.Items.Cast<object>().Any(row => row is BaseGridRowViewModel { Row.FilePath: chosen }),
+            $"premise: the refresh after {chosen} became {chosenRenamed} never showed it");
+        DrainTheBase(host, model);
+        _ = PumpedDispatcher.PumpUntil(() => CurrentIs(shownGrid, chosenRenamed), TimeSpan.FromSeconds(5));
+        host.Settle();
+
+        TellTheRun($"a row chosen on the old rows after a hidden rename's refresh: at the switch the base kept {movesAtTheSwitch}; after the refresh it keeps {model.SelectedRow?.FilePath ?? "no row"} selected, the current row is {CurrentAt(shownGrid)}, the keys are on {KeysAt(shownGrid)} ({Describe(Keyboard.FocusedElement)})");
+        findings.Expect(model.SelectedRow?.FilePath == chosenRenamed, $"after the refresh the base keeps {model.SelectedRow?.FilePath ?? "no row"} selected, not {chosenRenamed}, the row chosen at {chosen}");
+        findings.Expect(CurrentIs(shownGrid, chosenRenamed), $"after the refresh the grid's current row is {CurrentAt(shownGrid)}, not {chosenRenamed}");
+        findings.Expect(!shownGrid.Grid.IsKeyboardFocusWithin || KeysOnRow(shownGrid, chosenRenamed), $"after the refresh the keys are in the grid on {KeysAt(shownGrid)}, not on {chosenRenamed}'s row");
+        findings.AssertNone("A row chosen on the old rows of a base shown again after a hidden rename's refresh was not kept through the next refresh");
+    });
+
     /// <summary>CB-35b, Codex round 3 on route 7D: <paramref name="note"/> opened in a new tab
     /// beside the active base's, which it hides. Returns the group and the base's tab.</summary>
     private static (WorkspaceGroupViewModel Group, WorkspaceTabViewModel BaseTab) GoToANewNoteTab(ShownShell host, string note)
