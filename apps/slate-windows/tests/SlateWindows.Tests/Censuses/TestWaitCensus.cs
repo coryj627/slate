@@ -9452,6 +9452,10 @@ public sealed class TestWaitCensus
         { "Timeout.InfiniteTimeSpan", UnitProject, "void F() { seam.HookForTests = () => { _ = gate.Wait(Timeout.InfiniteTimeSpan); }; }", "clean" },
         // The answer: round 2's narrowing.
         { "a recorded expiry asserted in the declaring fact", UnitProject, "[Fact] public void F() { bool ranOut = false; seam.HookForTests = () => { if (!gate.Wait(TimeSpan.FromSeconds(30))) { ranOut = true; } }; Assert.False(ranOut); }", "clean" },
+        // The lead's ruling on Codex round 1, H1: a park whose expiry is used
+        // still needs its release on every path (5c).
+        { "a recorded park on a local gate released inline", UnitProject, "[Fact] public void F() { var held = new ManualResetEventSlim(false); bool ranOut = false; seam.HookForTests = () => { if (!held.Wait(TimeSpan.FromSeconds(30))) { ranOut = true; } }; Stack.Clear(); held.Set(); Assert.False(ranOut); }", "5c" },
+        { "a recorded park on a local gate released in a finally", UnitProject, "[Fact] public void F() { var held = new ManualResetEventSlim(false); bool ranOut = false; seam.HookForTests = () => { if (!held.Wait(TimeSpan.FromSeconds(30))) { ranOut = true; } }; try { Stack.Clear(); } finally { held.Set(); } Assert.False(ranOut); }", "clean" },
         { "a recorded expiry nothing asserts", UnitProject, "[Fact] public void F() { bool ranOut = false; seam.HookForTests = () => { if (!gate.Wait(TimeSpan.FromSeconds(30))) { ranOut = true; } }; }", "5a" },
         { "an expiry that falls through", UnitProject, "void F() { seam.HookForTests = () => { if (gate.Wait(TimeSpan.FromSeconds(30))) { Thread.Sleep(500); } }; }", "5a" },
         { "a bare return on expiry in a void worker", UnitProject, "void F() { seam.HookForTests = () => { if (!gate.Wait(TimeSpan.FromSeconds(30))) { return; } g = false; }; }", "5a" },
