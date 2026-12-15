@@ -256,6 +256,19 @@ internal sealed class BaseSurfaceView : UserControl
         };
         _grid.FilterRequested += FocusQuickFilter;
         _grid.EditSessionEnded += OnGridEditSessionEnded;
+        // Plan 47 CB-35b (#2070), the lead's fix (C) for R3-1: the reader's column
+        // is the shown document's, kept beside its row, so it outlives WPF's drop
+        // of the grid's current cell (#2158) and this surface's switch to another
+        // document. With no document shown (a note tab's) nothing is written.
+        _grid.KeepTheReadersColumn(
+            () => Model?.ReadersColumn,
+            column =>
+            {
+                if (Model is { } model)
+                {
+                    model.ReadersColumn = column;
+                }
+            });
 
         _list = new ListBox
         {
@@ -299,6 +312,17 @@ internal sealed class BaseSurfaceView : UserControl
         layout.Children.Add(contentHost);
         Content = layout;
         RegionFocusGuard.SetLanding(this, LandInSurface);
+        // Plan 47 CB-35b (#2070), the lead's (c''): two records hand a landing in this
+        // surface's grid to the row the base keeps selected (HandALandingToTheKeptCell).
+        // Record P is a Tab press, with any modifiers, that the window hears while the surface
+        // is loaded and shown (HearTheWindow), begun outside its grid. Record W is a move onto
+        // a tab header of the TabControl that hosts this surface, heard while the surface is
+        // loaded (HearTheHostingTabControl): WPF's TabItem hands the keys on into its content
+        // from inside that move.
+        Loaded += (_, _) => HearTheWindowAndTheTabControl();
+        Unloaded += (_, _) => HearTheWindowAndTheTabControl();
+        IsVisibleChanged += (_, _) => HearTheWindow();
+        PreviewGotKeyboardFocus += HandALandingToTheKeptCell;
     }
 
     public BaseDocumentViewModel? Model
@@ -475,6 +499,9 @@ internal sealed class BaseSurfaceView : UserControl
             model.RendererOverrideRequested += view.OnRendererOverrideRequested;
             model.SortCurrentColumnRequested += view.OnSortCurrentColumnRequested;
             model.EditSelectedPropertyRequested += view.OnEditSelectedPropertyRequested;
+            // Plan 47 CB-35b (#2070), the lead's D1: the grid's first bind of this
+            // document restores this document's own row (TheNewDocumentsRow).
+            view._nextBindIsANewDocument = true;
             view.RenderAll();
         }
     }
@@ -652,10 +679,22 @@ internal sealed class BaseSurfaceView : UserControl
     /// cell, silently (a row, never the bare list, from which an arrow
     /// walked into the menu bar, R-5); else the surface's stable stop, the
     /// quick filter, or Refresh while the filter is unavailable.
+    /// Plan 47 CB-35b (#2070, the lead's ruling 4): on every route the grid
+    /// lands first on the row the base keeps selected while it is bound.
+    /// The tab landing is every editor-pane landing: the F6 ring's and each
+    /// of <c>MainWindow.LandEditorForRoute</c>'s (a switch back to this tab,
+    /// Quick Open's commit, the tab switcher's commit, a close's fallback).
+    /// WPF's grid drops its current cell as the keys leave it (#2158), so
+    /// Escape from the quick filter, and a tab landing after the keys had
+    /// gone to the quick filter, fell to the first row. F-1 (the lead's
+    /// ruling): the kept row's cell is in the reader's column
+    /// (<c>AccessibleDataGrid.ReadersColumn</c>), which the same drop sent to
+    /// the first column.
     /// </summary>
     internal bool LandInSurface()
     {
-        if (_grid.Visibility == Visibility.Visible && SelectorFocus.LandOnStop(_grid.Grid))
+        if (_grid.Visibility == Visibility.Visible
+            && (KeptGridRow() is { } kept ? _grid.FocusRowCell(kept, inTheReadersColumn: true) : SelectorFocus.LandOnStop(_grid.Grid)))
         {
             return true;
         }
@@ -679,7 +718,14 @@ internal sealed class BaseSurfaceView : UserControl
         return (_quickFilter.IsEnabled && !RegionFocusGuard.IsLeaving(_quickFilter) && _quickFilter.Focus()) || _refresh.Focus();
     }
 
-    private void OnResultPublished(object? sender, EventArgs e) => RenderAll();
+    /// <summary>Plan 47 CB-35b (#2070): every Bases publication (a filter, Escape's apply, a
+    /// Refresh, a funnel refresh, a sort, a reload, a failure) ends here, laid out, so TSF finds
+    /// nothing of it pending under the quick filter (contract 28's CB-35 rule).</summary>
+    private void OnResultPublished(object? sender, EventArgs e)
+    {
+        RenderAll();
+        PublishedList.Settle(this);
+    }
 
     private void OnModelPropertyChanged(
         object? sender, System.ComponentModel.PropertyChangedEventArgs e)
@@ -938,6 +984,7 @@ internal sealed class BaseSurfaceView : UserControl
         {
             rows.Add(new BaseGridRowViewModel(row));
         }
+        Func<object, bool>? readerRow = TheNewDocumentsRow(model, rows);
         if (IsReadOnlySurface)
         {
             _grid.Bind(
@@ -950,7 +997,8 @@ internal sealed class BaseSurfaceView : UserControl
                 // R-4 (#1246): unnamed, a row read
                 // "SlateWindows.Bases.BaseGridRowViewModel, data item".
                 rowAutomationName: static row => ((BaseGridRowViewModel)row).FileName,
-                rowKey: static row => ((BaseGridRowViewModel)row).RowKey);
+                rowKey: static row => ((BaseGridRowViewModel)row).RowKey,
+                readerRow: readerRow);
             _grid.SetSortIndicator(model.SortState);
             _grid.CurrentRowChanged -= OnCurrentRowChanged;
             _grid.CurrentRowChanged += OnCurrentRowChanged;
@@ -1015,7 +1063,8 @@ internal sealed class BaseSurfaceView : UserControl
             // the dispatcher — a synchronous producer here could do
             // neither (red team round 1), and nothing subscribes the
             // substrate's ExportProduced in production.
-            rowActivated: row => RowCommand(row, result, (m, r) => m.OpenRowFromSurface?.Invoke(r)));
+            rowActivated: row => RowCommand(row, result, (m, r) => m.OpenRowFromSurface?.Invoke(r)),
+            readerRow: readerRow);
         _grid.SetSortIndicator(model.SortState);
         _grid.CurrentRowChanged -= OnCurrentRowChanged;
         _grid.CurrentRowChanged += OnCurrentRowChanged;
@@ -1062,12 +1111,7 @@ internal sealed class BaseSurfaceView : UserControl
         {
             return;
         }
-        BaseGridRowViewModel? match = rows
-            .OfType<BaseGridRowViewModel>()
-            .FirstOrDefault(candidate =>
-                string.Equals(
-                    candidate.Row.FilePath, selected.FilePath, StringComparison.Ordinal)
-                && candidate.Row.TaskOrdinal == selected.TaskOrdinal);
+        BaseGridRowViewModel? match = MatchOf(rows, selected);
         if (match is null)
         {
             model.SelectedRow = null;
@@ -1079,6 +1123,332 @@ internal sealed class BaseSurfaceView : UserControl
         // WithoutAnnouncing; FocusRow would snap the reader to column
         // 0 of the row and speak an unsolicited GridCellMoved on
         // every background publish.
+        // Plan 47 CB-35b (#2070, ruling 4): the grid's currency follows the
+        // kept row too, silently and without the keys, as the graph and
+        // canvas tables re-seat theirs. With the keys in the quick filter the
+        // grid has dropped its current cell (#2158), and Bind's restore
+        // finds none to restore; the grid's current cell then stayed off the
+        // reader's row. SelectRow puts it there, in the reader's column (fix
+        // (C)): the column this document's record names, when the new columns
+        // have it, else the current column, else the first. A seat in any
+        // other column would itself be recorded as the reader's.
+        if (!ReferenceEquals(_grid.Grid.CurrentCell.Item, match))
+        {
+            _ = _grid.SelectRow(row => ReferenceEquals(row, match), inTheReadersColumn: true);
+        }
+    }
+
+    /// <summary>The bound row that is <paramref name="selected"/>'s note-row
+    /// (C9's identity, FilePath and TaskOrdinal), if any.</summary>
+    private static BaseGridRowViewModel? MatchOf(IEnumerable<object> rows, BasesRow selected) =>
+        rows
+            .OfType<BaseGridRowViewModel>()
+            .FirstOrDefault(candidate =>
+                string.Equals(
+                    candidate.Row.FilePath, selected.FilePath, StringComparison.Ordinal)
+                && candidate.Row.TaskOrdinal == selected.TaskOrdinal);
+
+    /// <summary>Plan 47 CB-35b (#2070), the lead's D1: true from a model change until the
+    /// grid's first bind of the new document (<see cref="TheNewDocumentsRow"/>).</summary>
+    private bool _nextBindIsANewDocument;
+
+    /// <summary>Plan 47 CB-35b (#2070), the lead's D1: the reader's row for this bind of the
+    /// grid, as Bind's <c>readerRow</c>. On the grid's first bind of a document since the model
+    /// changed, it is the new document's own kept row, found by its key
+    /// (<see cref="MatchOf"/>), and it matches no row when the document keeps none. Bind's
+    /// restore by the key the grid held would put the reader on the last document's row, and
+    /// the selection would follow it (<see cref="OnCurrentRowChanged"/>). On every later bind
+    /// it is null, and the restore goes by that key, as before.</summary>
+    private Func<object, bool>? TheNewDocumentsRow(BaseDocumentViewModel model, IReadOnlyList<object> rows)
+    {
+        if (!_nextBindIsANewDocument)
+        {
+            return null;
+        }
+
+        _nextBindIsANewDocument = false;
+        BaseGridRowViewModel? kept = model.SelectedRow is { } selected ? MatchOf(rows, selected) : null;
+        return row => kept is not null && ReferenceEquals(row, kept);
+    }
+
+    /// <summary>Plan 47 CB-35b (ruling 4): the grid's row the base keeps
+    /// selected, while the grid holds it.</summary>
+    private BaseGridRowViewModel? KeptGridRow() =>
+        Model?.SelectedRow is { } selected
+            ? MatchOf(_grid.Grid.Items.Cast<object>(), selected)
+            : null;
+
+    /// <summary>Plan 47 CB-35b (#2070), the lead's (c''), record P (Rule B): whether the press WPF
+    /// is processing now is a Tab, with any modifiers (the gate is recorded under [61]: the capture
+    /// hold's part 2 read Control+Tab and Control+Shift+Tab from the Bases dock's quick filter, and
+    /// neither entered the dock's grid), that began while the keys were outside this surface's
+    /// grid. The window's PreviewKeyDown sets or clears it on every press,
+    /// handled ones too (<see cref="RecordAPress"/>), a mouse press clears it
+    /// (<see cref="ForgetTheRecordsOnAMousePress"/>), a post at Input priority clears it once the
+    /// press's navigation has run, and a landing it hands to the kept row's cell consumes it. A
+    /// landing on the summary, which it leaves alone, and one on the kept row's cell itself, which
+    /// it re-seats silently, do not. Rule B reads this record, never the keyboard's state.</summary>
+    private bool _tabPressedOutsideTheGrid;
+
+    /// <summary>Plan 47 CB-35b (#2070), the lead's (c''), record W: a move onto a tab header of
+    /// the TabControl that hosts this surface, while WPF runs it. WPF's TabItem hands the keys on
+    /// into its selected content from inside that move (a MoveFocus(First) on the TabControl's
+    /// selected content), so a landing in this surface heard while it is set is the tab's own
+    /// hand-off. It is that move's own event args. WPF's MoveFocus answers whether the element it
+    /// chose holds the keys, which the summary, or another cell, does not once the kept row's cell
+    /// has them, and on that answer the TabItem takes the keys itself; so a landing handed to the
+    /// kept row's cell cancels the header's move too (<see cref="HandALandingToTheKeptCell"/>).
+    /// The TabControl's PreviewGotKeyboardFocus sets it (<see cref="HearATabHeaderTakingTheKeys"/>).
+    /// A landing consumes it; the header taking the keys clears it
+    /// (<see cref="ForgetTheHeaderOnceItHoldsTheKeys"/>), and so do the window's next press or
+    /// mouse press while the surface is shown, and a post at Input priority.</summary>
+    private KeyboardFocusChangedEventArgs? _tabHeaderTakingTheKeys;
+
+    /// <summary>Plan 47 CB-35b (#2070), Rule B: the window whose presses this surface hears
+    /// (<see cref="HearTheWindow"/>). It is kept so that the surface stops hearing the window it
+    /// subscribed to, whatever window it is in then.</summary>
+    private Window? _keysWindow;
+
+    /// <summary>Plan 47 CB-35b (#2070), the lead's (c''): the TabControl whose header moves this
+    /// surface hears (<see cref="HearTheHostingTabControl"/>). It is kept so that the surface stops
+    /// hearing the TabControl it subscribed to, whatever TabControl hosts it then.</summary>
+    private TabControl? _headersTabControl;
+
+    /// <summary>Plan 47 CB-35b (#2070), Rule B: how many key presses the window has handed this
+    /// surface, of any key, recorded or not.</summary>
+    internal int WindowKeyPressesHeardForTests { get; private set; }
+
+    /// <summary>Plan 47 CB-35b (#2070), the lead's (c''): how many focus moves inside the hosting
+    /// TabControl it has handed this surface, onto a tab header or not.</summary>
+    internal int TabControlFocusMovesHeardForTests { get; private set; }
+
+    /// <summary>Plan 47 CB-35b (#2070), R2: how many mouse presses the window has handed this
+    /// surface.</summary>
+    internal int WindowMousePressesHeardForTests { get; private set; }
+
+    /// <summary>Plan 47 CB-35b (#2070), the lead's (c''), the NotYet arm: how many landings the
+    /// records handed to the kept row's cell found that cell not yet able to take the keys. The
+    /// landing WPF chose then keeps them, and a seat armed once they have landed moves them
+    /// (option (i)).</summary>
+    internal int KeptCellNotYetForTests { get; private set; }
+
+    private void HearTheWindowAndTheTabControl()
+    {
+        HearTheWindow();
+        HearTheHostingTabControl();
+    }
+
+    /// <summary>Plan 47 CB-35b (#2070), Rule B: hears the presses of this surface's window, keys
+    /// and mouse, while the surface is loaded and shown, and only then. It unsubscribes from the
+    /// window it kept, never from the window it is in now: an unloaded surface is in none, and a
+    /// surface whose group is gone must not stay on the window's events (the class of #2141).
+    /// Running it again changes nothing.</summary>
+    private void HearTheWindow()
+    {
+        Window? window = IsLoaded && IsVisible ? Window.GetWindow(this) : null;
+        if (ReferenceEquals(window, _keysWindow))
+        {
+            return;
+        }
+
+        if (_keysWindow is { } kept)
+        {
+            kept.RemoveHandler(Keyboard.PreviewKeyDownEvent, new KeyEventHandler(RecordAPress));
+            kept.RemoveHandler(Mouse.PreviewMouseDownEvent, new MouseButtonEventHandler(ForgetTheRecordsOnAMousePress));
+        }
+
+        _keysWindow = window;
+        if (window is not null)
+        {
+            window.AddHandler(Keyboard.PreviewKeyDownEvent, new KeyEventHandler(RecordAPress), handledEventsToo: true);
+            window.AddHandler(Mouse.PreviewMouseDownEvent, new MouseButtonEventHandler(ForgetTheRecordsOnAMousePress), handledEventsToo: true);
+        }
+    }
+
+    /// <summary>Plan 47 CB-35b (#2070), the lead's (c''): hears the focus moves inside the
+    /// TabControl that hosts this surface while the surface is loaded, shown or not. A tab's
+    /// surface is collapsed while a note tab of its group is shown, and the move that switches
+    /// back to the base tab runs before the surface is shown again. It unsubscribes from the
+    /// TabControl it kept, never through the one that hosts it now: an unloaded surface may have
+    /// none. The Bases dock has no hosting TabControl and hears none. Running it again changes
+    /// nothing.</summary>
+    private void HearTheHostingTabControl()
+    {
+        TabControl? host = IsLoaded ? HostingTabControl() : null;
+        if (ReferenceEquals(host, _headersTabControl))
+        {
+            return;
+        }
+
+        if (_headersTabControl is { } kept)
+        {
+            kept.PreviewGotKeyboardFocus -= HearATabHeaderTakingTheKeys;
+            kept.RemoveHandler(Keyboard.GotKeyboardFocusEvent, new KeyboardFocusChangedEventHandler(ForgetTheHeaderOnceItHoldsTheKeys));
+        }
+
+        _tabHeaderTakingTheKeys = null;
+        _headersTabControl = host;
+        if (host is not null)
+        {
+            host.PreviewGotKeyboardFocus += HearATabHeaderTakingTheKeys;
+            host.AddHandler(Keyboard.GotKeyboardFocusEvent, new KeyboardFocusChangedEventHandler(ForgetTheHeaderOnceItHoldsTheKeys), handledEventsToo: true);
+        }
+    }
+
+    /// <summary>Plan 47 CB-35b (#2070), the lead's (c''): the nearest TabControl above this
+    /// surface in the visual tree. A tab's surface sits in its group's TabControl's selected
+    /// content.</summary>
+    private TabControl? HostingTabControl()
+    {
+        for (DependencyObject? node = System.Windows.Media.VisualTreeHelper.GetParent(this);
+            node is not null;
+            node = System.Windows.Media.VisualTreeHelper.GetParent(node))
+        {
+            if (node is TabControl control)
+            {
+                return control;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>Plan 47 CB-35b (#2070), the lead's (c''): records W, a move onto one of the
+    /// hosting TabControl's own tab headers that no handler before this one cancelled. Every move
+    /// inside the TabControl is counted.</summary>
+    private void HearATabHeaderTakingTheKeys(object sender, KeyboardFocusChangedEventArgs e)
+    {
+        TabControlFocusMovesHeardForTests++;
+        if (e.Handled
+            || e.NewFocus is not TabItem header
+            || !ReferenceEquals(ItemsControl.ItemsControlFromItemContainer(header), sender))
+        {
+            return;
+        }
+
+        _tabHeaderTakingTheKeys = e;
+        _ = Dispatcher.InvokeAsync(() => { _tabHeaderTakingTheKeys = null; }, DispatcherPriority.Input);
+    }
+
+    /// <summary>Plan 47 CB-35b (#2070), the lead's (c''): a tab header took the keys itself, so W
+    /// handed nothing into the content (a move from one header to another, row 7's).</summary>
+    private void ForgetTheHeaderOnceItHoldsTheKeys(object sender, KeyboardFocusChangedEventArgs e)
+    {
+        if (e.NewFocus is TabItem)
+        {
+            _tabHeaderTakingTheKeys = null;
+        }
+    }
+
+    /// <summary>Plan 47 CB-35b (#2070), Rule B and R2: sets record P for a Tab press,
+    /// with any modifiers, that begins while the keys are anywhere outside this
+    /// surface's grid, and clears it for every other press; every press clears
+    /// record W.</summary>
+    private void RecordAPress(object sender, KeyEventArgs e)
+    {
+        WindowKeyPressesHeardForTests++;
+        _tabHeaderTakingTheKeys = null;
+        _tabPressedOutsideTheGrid = !e.Handled
+            && e.Key == Key.Tab
+            && !(Keyboard.FocusedElement is System.Windows.Media.Visual old
+                && (ReferenceEquals(old, _grid.Grid) || _grid.Grid.IsAncestorOf(old)));
+        if (_tabPressedOutsideTheGrid)
+        {
+            _ = Dispatcher.InvokeAsync(() => { _tabPressedOutsideTheGrid = false; }, DispatcherPriority.Input);
+        }
+    }
+
+    /// <summary>Plan 47 CB-35b (#2070), R2: a mouse press clears both records, so a click
+    /// lands where it clicks.</summary>
+    private void ForgetTheRecordsOnAMousePress(object sender, MouseButtonEventArgs e)
+    {
+        WindowMousePressesHeardForTests++;
+        _tabPressedOutsideTheGrid = false;
+        _tabHeaderTakingTheKeys = null;
+    }
+
+    /// <summary>Plan 47 CB-35b (#2070), the lead's (c''): a landing in this surface's grid that a
+    /// record heard goes to the row the base keeps selected, in the reader's column, silently.
+    /// Under W, the tab's own hand-off, a landing on the summary or on any other cell is handed
+    /// to the kept row's cell, and both WPF's move and the header's are cancelled, so the kept
+    /// row's cell is the first and only element to take the keys; a landing on the kept row's
+    /// cell itself stands, with the grid's current cell there first, silently, so that the
+    /// focus change moves no current cell and says no cell move. Under P alone, a Tab press, only
+    /// a landing on a cell other than the kept row's cell in the reader's column (R3) is handed
+    /// on, and that consumes P; the summary stands, and so does the kept row's cell itself, with
+    /// the grid's current cell there first, silently, as under W, and P not consumed (the
+    /// lead's ruling (f)), so head's Tab order is kept whole, the grid is no stop, and a Tab onto
+    /// the kept row says no cell move. With no kept row nothing is handed on. When the kept row's
+    /// cell cannot take the keys yet (NotYet), the landing WPF chose keeps them and a seat armed
+    /// once they have landed moves them (option (i)); when the cell refuses them, the landing WPF
+    /// chose keeps them.</summary>
+    private void HandALandingToTheKeptCell(object sender, KeyboardFocusChangedEventArgs e)
+    {
+        KeyboardFocusChangedEventArgs? tabHeader = _tabHeaderTakingTheKeys;
+        if ((tabHeader is null && !_tabPressedOutsideTheGrid) || e.Handled)
+        {
+            return;
+        }
+
+        bool onTheSummary = ReferenceEquals(e.NewFocus, _grid.SummaryRegion);
+        DataGridCell? cell = e.NewFocus is DataGridCell candidate && _grid.Grid.IsAncestorOf(candidate) ? candidate : null;
+        if ((!onTheSummary && cell is null) || KeptGridRow() is not { } kept)
+        {
+            return;
+        }
+
+        bool onTheKeptCell = cell is not null && _grid.IsRowLandingCell(cell, kept);
+        if (tabHeader is null)
+        {
+            if (cell is not null && onTheKeptCell)
+            {
+                _grid.SeatTheCurrentCellOn(cell);
+                return;
+            }
+
+            if (cell is null)
+            {
+                return;
+            }
+        }
+
+        _tabHeaderTakingTheKeys = null;
+        _tabPressedOutsideTheGrid = false;
+        if (cell is not null && onTheKeptCell)
+        {
+            _grid.SeatTheCurrentCellOn(cell);
+            return;
+        }
+
+        LandingSeat seat = _grid.SeatRowCell(kept);
+        if (seat == LandingSeat.Seated)
+        {
+            e.Handled = true;
+            if (tabHeader is not null)
+            {
+                tabHeader.Handled = true;
+            }
+
+            return;
+        }
+
+        if (seat == LandingSeat.NotYet)
+        {
+            KeptCellNotYetForTests++;
+            IInputElement landing = e.NewFocus;
+            // Fix (C): the reader's column as the landing is heard, before WPF's landing on a
+            // cell makes that cell's column the grid's current one and so the recorded one.
+            DataGridColumn readers = _grid.ReadersColumn();
+            _ = Dispatcher.InvokeAsync(
+                () =>
+                {
+                    if (ReferenceEquals(Keyboard.FocusedElement, landing))
+                    {
+                        _grid.SeatRowCellLater(kept, readers);
+                    }
+                },
+                DispatcherPriority.Input);
+        }
     }
 
     private void OnCurrentRowChanged(object? row)

@@ -2670,8 +2670,21 @@ internal sealed partial class WorkspaceViewModel : BindableBase, IDisposable
     /// constructed here with the retired document's reader row — its
     /// identity, PR 3's row key (the note's path, and a task's place in it)
     /// — so the surfaces' first publication reconciles its selection onto
-    /// that row, as a rename's retarget carries a board's (CD-32).</param>
-    internal Bases.BaseDocumentViewModel BaseDocumentFor(string path, bool load = true, BasesRow? seedRow = null)
+    /// that row, as a rename's retarget carries a board's (CD-32). Plan 47
+    /// CB-35b (#2070), the lead's R2: a base's rename seeds it the same way
+    /// (<see cref="RetargetBaseDocuments"/>).</param>
+    /// <param name="seedColumn">Plan 47 CB-35b (#2070), the lead's ruling on
+    /// the red team's R4-1: the retired document's record of the reader's
+    /// column, which rides with <paramref name="seedRow"/>. Both are set on a
+    /// document constructed here before anything can read them: before the
+    /// load, and before the caller attaches the document, whose surface lands
+    /// the keys on the reader's row in the reader's column. A document the
+    /// registry already holds keeps its own row and column alike.</param>
+    internal Bases.BaseDocumentViewModel BaseDocumentFor(
+        string path,
+        bool load = true,
+        BasesRow? seedRow = null,
+        (string Header, int Index)? seedColumn = null)
     {
         string key = "file:" + path;
         if (!_baseDocuments.TryGetValue(key, out Bases.BaseDocumentViewModel? document))
@@ -2687,6 +2700,8 @@ internal sealed partial class WorkspaceViewModel : BindableBase, IDisposable
             {
                 document.SelectedRow = seedRow;
             }
+
+            document.ReadersColumn = seedColumn;
 
             // W7-7 PR 7 (codex PR 7 round 5, fix 3): a caller that loads the
             // document itself (the rescan's re-seat) constructs it unloaded.
@@ -3845,7 +3860,15 @@ internal sealed partial class WorkspaceViewModel : BindableBase, IDisposable
                 .Where(candidate => candidate.IsBase
                     && string.Equals(candidate.Path, newPath, StringComparison.Ordinal)))
             {
-                tab.AttachBaseDocument(BaseDocumentFor(newPath));
+                // Plan 47 CB-35b (#2070), the lead's R2: the document at the new path
+                // starts from the retired one's reader row, as the rescan's re-seat does,
+                // and the surface finds that row among the new rows by its key. The
+                // lead's ruling (i): its reader's column comes with the row, seeded
+                // with it (the lead's ruling on R4-1).
+                tab.AttachBaseDocument(BaseDocumentFor(
+                    newPath,
+                    seedRow: oldDocument.SelectedRow,
+                    seedColumn: oldDocument.ReadersColumn));
             }
         }
         if (BasesDockDocument is { } dockDocument
@@ -3899,11 +3922,31 @@ internal sealed partial class WorkspaceViewModel : BindableBase, IDisposable
             {
                 continue;
             }
+            // Plan 47 CB-35b (#2070): a base tab gets its base again after the
+            // in-place re-seat, at the stored spelling and seeded with the
+            // reader's row, through the attach funnel the rescan's replace
+            // uses (ReplaceTabItem), and the base sweep retires a document
+            // left at the old spelling. Only the base sweep runs: the
+            // replace's canvas sweep could retire a board that an earlier
+            // canvas re-seat left at its old spelling, and that board's
+            // shutdown can speak a mode's restoration. A canvas tab gets no
+            // board here, because its load and mode-restoration sentences
+            // need a screen-reader pass (#2164).
+            BasesRow? baseSeat = tab.IsBase ? tab.Base?.SelectedRow : null;
+            // The reader's column rides with the row (fix (C), as the lead's ruling
+            // (i) carries it at the other seeds), seeded with it (the lead's ruling
+            // on R4-1).
+            (string Header, int Index)? baseColumn = tab.IsBase ? tab.Base?.ReadersColumn : null;
             if (!string.Equals(stored, tab.Path, StringComparison.Ordinal))
             {
                 tab.RetargetPath(stored);
             }
             tab.ReseatInPlace();
+            if (tab.IsBase)
+            {
+                AttachTabDocumentsIfNeeded(tab, baseSeed: baseSeat, baseColumnSeed: baseColumn);
+                ReleaseUnreferencedBaseDocuments();
+            }
         }
     }
 

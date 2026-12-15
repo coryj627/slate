@@ -1,0 +1,3283 @@
+// Copyright (C) 2026 Cory Joseph
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Automation.Peers;
+using System.Windows.Controls;
+using System.Windows.Input;
+using SlateWindows.Bases;
+using SlateWindows.Canvas;
+using SlateWindows.Graph;
+using SlateWindows.Grids;
+using SlateWindows.Panels;
+using SlateWindows.Reading;
+using uniffi.slate_uniffi;
+
+namespace SlateWindows.Tests;
+
+/// <summary>
+/// Plan 47 CB-35b (#2070): the search and filter fields whose rows live in a grid or the canvas
+/// outline tree. Each member's publication is laid out at the end of the member's own handler
+/// of it, and never inside <c>AccessibleDataGrid.Bind</c>, whose layout was measured moving a
+/// hidden pane's canvas board. The Bases quick filter also keeps the reader's row: Escape lands
+/// on the row the base keeps selected, and each publication re-seats the grid's current cell on
+/// it, silently (the lead's ruling 4).
+/// </summary>
+public sealed partial class SearchFieldPublicationTests
+{
+    private const string KeptNote = "topic-45.md";
+
+    // ------------------------------------------------------------------ nothing pending: the grids and the tree
+
+    /// <summary>The bibliography's every publication under its search box: each keystroke
+    /// publishes in its own operation (typed, cleared, and one letter composed as the keyboard
+    /// delivers it), read as a text change is; and the production Reload, with its background
+    /// work on, read strictly at the end of its posted clear and at the end of the load.</summary>
+    [Fact]
+    public void BibliographyLeavesNothingPendingWhenItPublishes() => Sta(() =>
+    {
+        using var host = new ShownShell(BibliographyFixture());
+        WindowActivation.Activate(host.Shell);
+        (AccessibleDataGrid grid, TextBox field, BibliographyViewModel bibliography) = ShowTheBibliography(host);
+        var findings = new Findings();
+        int published = 0;
+        bibliography.EntriesPublished += (_, _) => published++;
+        Assert.True(field.Focus(), "premise: the search box refused the keys");
+        host.Settle();
+
+        foreach (string query in new[] { "Title 4", string.Empty, "k4", string.Empty })
+        {
+            Clean(host);
+            int before = published;
+            field.Text = query;
+            findings.Expect(published > before, $"premise: '{query}' published nothing in its keystroke");
+            findings.NothingPendingButTheField($"typed '{query}': the keystroke's publication", grid, field);
+            host.Settle();
+        }
+
+        Clean(host);
+        int composedBefore = published;
+        TextCompositionManager.StartComposition(new TextComposition(InputManager.Current, field, "T"));
+        findings.Expect(published > composedBefore && bibliography.SearchText == "T", "premise: the composed 'T' published nothing");
+        findings.NothingPendingButTheField("'T' composed into the field: the keystroke's publication", grid, field);
+        field.Text = string.Empty;
+        SettleUntil(host, () => grid.Grid.Items.Count == 60, "premise: the cleared search never showed every entry");
+
+        Assert.True(field.Focus(), "premise: the search box refused the keys");
+        host.Settle();
+        Clean(host);
+        int reloadBefore = published;
+        host.Workspace.ReloadBibliography();
+        WatchAfterTheAct(
+            findings,
+            new Stage("Reload's clear", () => published > reloadBefore, () => findings.NothingPending("Reload's posted clear", grid)),
+            new Stage("Reload's load", () => published > reloadBefore + 1, () => findings.NothingPending("Reload's load", grid)));
+        SettleUntil(host, () => !bibliography.IsLoadingEntries && grid.Grid.Items.Count == 60, "premise: the reload never showed every entry again");
+
+        findings.AssertNone("The bibliography left layout pending as a publication ended");
+    });
+
+    /// <summary>The Bases quick filter's every publication, each its document's posted
+    /// <c>ResultPublished</c>, read at the end of the operation that raised it: the debounced
+    /// filter (typed, cleared), Escape's, a Refresh, a sort, a funnel refresh after a write, a
+    /// real cell write through the funnel, and a failure; in the table and in the list.</summary>
+    [Theory]
+    [InlineData("Table")]
+    [InlineData("List")]
+    public void BaseFilterLeavesNothingPendingWhenItPublishes(string renderer) => Sta(() =>
+    {
+        using var host = new ShownShell(BaseFixture(withStatus: true));
+        WindowActivation.Activate(host.Shell);
+        (BaseSurfaceView surface, BaseDocumentViewModel model) = OpenTheBase(host);
+        if (renderer == "List")
+        {
+            surface.RendererOverride = BaseRendererOverride.List;
+            SettleUntil(host, () => surface.ListForTests.IsVisible && surface.ListForTests.Items.Count == 60, "premise: the list renderer never showed its rows");
+            DrainTheBase(host, model);
+        }
+
+        DependencyObject rows = renderer == "Table" ? surface.GridForTests : surface.ListForTests;
+        int RowsShown() => renderer == "Table" ? surface.GridForTests.Grid.Items.Count : surface.ListForTests.Items.Count;
+        TextBox field = surface.QuickFilterForTests;
+        BasesRow keptRow = model.Result!.Rows.Single(row => row.FilePath.EndsWith(KeptNote, StringComparison.Ordinal));
+        BasesColumn status = model.Result!.Columns.Single(column => column.Id == "note.status");
+        var findings = new Findings();
+        int published = 0;
+        int membership = 0;
+        model.ResultPublished += (_, _) => published++;
+        model.MembershipChanged += (_, _) => membership++;
+
+        void Publication(string label, Action act)
+        {
+            Assert.True(field.Focus(), "premise: the quick filter refused the keys");
+            host.Settle();
+            Clean(host);
+            int before = published;
+            act();
+            WatchAfterTheAct(findings, new Stage(label, () => published > before, () => findings.NothingPending($"{renderer}: {label}'s publication", rows)));
+            DrainTheBase(host, model);
+        }
+
+        Publication("typed 'topic-4'", () => field.Text = "topic-4");
+        Publication("cleared", () => field.Text = string.Empty);
+        field.Text = "topic-4";
+        SettleUntil(host, () => model.QuickFilterActive, "premise: the filter never published");
+        DrainTheBase(host, model);
+        Publication("Escape", () => Press(field, Key.Escape));
+        Publication("a Refresh", model.Refresh);
+        Publication("a sort", () => findings.Expect(model.ApplySortFromGrid(0, ascending: false), "premise: the sort was refused"));
+        Publication("a funnel refresh", () => model.RefreshForFunnel(1));
+
+        // The red team's M6: a real cell write through the funnel, with the keys in the quick
+        // filter. Its publication settles at the end of the surface's handler, and then the
+        // document runs the funnel's follow-on in the same operation
+        // (BaseDocumentViewModel.SettleFunnelOutcomes): MembershipChanged, then the write's
+        // queued continuation, the cell's outcome. The filter 'todo' shows the nine other notes
+        // that carry the status; the write gives topic-45 the status too, so the membership
+        // changes and both parts of the follow-on run. The stage's condition is the membership
+        // change, so the reading comes at the end of the operation that ran all three.
+        Assert.True(field.Focus(), "premise: the quick filter refused the keys");
+        field.Text = "todo";
+        SettleUntil(host, () => model.QuickFilterActive && RowsShown() == 9, "premise: the filter 'todo' never showed its nine rows");
+        DrainTheBase(host, model);
+        host.Settle();
+        Clean(host);
+        int membershipBefore = membership;
+        int savedBefore = host.Announced.Count(line => line is A11yEvent.BasesCellSaved);
+        model.ApplyPropertyEdit!(keptRow, status, new PropertyValue.Text("todo"));
+        WatchAfterTheAct(findings, new Stage("a cell write", () => membership > membershipBefore, () => findings.NothingPending($"{renderer}: a cell write's publication and the funnel's follow-on", rows)));
+        SettleUntil(host, () => host.Workspace.SavesIdle && RowsShown() == 10, "premise: the cell write never showed topic-45 among the filter's rows");
+        DrainTheBase(host, model);
+        findings.Expect(field.IsKeyboardFocusWithin, $"premise: the cell write moved the keys out of the quick filter, to {Keyboard.FocusedElement?.GetType().Name ?? "nothing"}");
+        findings.Expect(host.Announced.Count(line => line is A11yEvent.BasesCellSaved) > savedBefore, "premise: the cell write's outcome was never said, so its continuation never ran");
+
+        model.DefinitionReadFaultForTests = () => throw new VaultException.Io("cb35b: the definition read fails");
+        try
+        {
+            Publication("a failure", model.Refresh);
+            findings.Expect(model.State == BaseLoadState.Failed, $"premise: the failing Refresh left the base {model.State}");
+        }
+        finally
+        {
+            model.DefinitionReadFaultForTests = null;
+        }
+
+        findings.AssertNone($"The Bases quick filter ({renderer}) left layout pending as a publication ended");
+    });
+
+    /// <summary>The canvas filter's every publication, each reaching
+    /// <c>CanvasSurfaceView.OnOutlinePublished</c>: the keystroke (typed, cleared), read as a
+    /// text change is; the posted answer; a mutation's refresh; a reload; and a failure's state;
+    /// with the outline, the table or the Visual board showing.</summary>
+    [Theory]
+    [InlineData("Outline")]
+    [InlineData("Table")]
+    [InlineData("Visual")]
+    public void CanvasFilterLeavesNothingPendingWhenItPublishes(string shown) => Sta(() =>
+    {
+        using var host = new ShownShell(("board.canvas", Board(60)));
+        WindowActivation.Activate(host.Shell);
+        CanvasDocumentViewModel canvas = OpenCanvas(host, "board.canvas");
+        CanvasSurfaceView surface = Descendants<CanvasSurfaceView>(host.Shell).Single(view => view.IsVisible);
+        (RadioButton choice, DependencyObject root) = shown switch
+        {
+            "Outline" => (surface.OutlineChoiceForTests, (DependencyObject)surface.OutlineForTests),
+            "Table" => (surface.TableChoiceForTests, surface.TableForTests),
+            _ => (surface.VisualChoiceForTests, surface.VisualForTests),
+        };
+        choice.IsChecked = true;
+        host.Settle();
+        canvas.SeatSelectionSilently("c45");
+        host.Settle();
+        host.Settle();
+        TextBox field = surface.FilterFieldForTests;
+        var findings = new Findings();
+        int published = 0;
+        canvas.OutlinePublished += (_, _) => published++;
+
+        void Settled(string what)
+        {
+            SettleUntil(host, () => canvas.State == CanvasLoadState.Ready, $"premise: {what} left the canvas {canvas.State}");
+        }
+
+        foreach (string query in new[] { "item 4", string.Empty })
+        {
+            Assert.True(field.Focus(), "premise: the filter field refused the keys");
+            host.Settle();
+            Clean(host);
+            int before = published;
+            field.Text = query;
+            findings.Expect(published > before, $"premise: '{query}' published nothing in its keystroke");
+            findings.NothingPendingButTheField($"{shown}: typed '{query}': the keystroke's publication", root, field);
+            if (query.Length > 0)
+            {
+                int keystroke = published;
+                WatchAfterTheAct(findings, new Stage($"'{query}': the answer", () => published > keystroke, () => findings.NothingPending($"{shown}: '{query}': the answer's publication", root)));
+            }
+
+            Settled($"'{query}'");
+        }
+
+        canvas.SeatSelectionSilently("c00");
+        host.Settle();
+        canvas.OpenCardPicker(CanvasCardPickerPurpose.PlaceBelow);
+        SettleUntil(host, () => host.Workspace.CanvasCardPickerSheet is not null, "premise: the card picker never opened");
+        ICanvasPickerSheet sheet = host.Workspace.CanvasCardPickerSheet!;
+        sheet.Filter = "Item 59";
+        host.Settle();
+        host.Settle();
+        Clean(host);
+        int mutationBefore = published;
+        Assert.True(sheet.Confirm(), "premise: placing c00 below c59 was refused");
+        WatchAfterTheAct(findings, new Stage("the mutation's refresh", () => published > mutationBefore, () => findings.NothingPending($"{shown}: the mutation's refresh", root)));
+        Settled("the mutation");
+
+        Assert.True(field.Focus(), "premise: the filter field refused the keys");
+        host.Settle();
+        host.Rewrite("board.canvas", Board(61));
+        Clean(host);
+        int reloadBefore = published;
+        Task reload = canvas.ReloadAsync();
+        WatchAfterTheAct(findings, new Stage("the reload", () => published > reloadBefore, () => findings.NothingPending($"{shown}: the reload's publication", root)));
+        SettleUntil(host, () => reload.IsCompleted, "premise: the reload never completed");
+        Settled("the reload");
+
+        host.Rewrite("board.canvas", "{ \"nodes\": [ this is not a canvas");
+        Clean(host);
+        int failureBefore = published;
+        Task failing = canvas.ReloadAsync();
+        WatchAfterTheAct(findings, new Stage("the failure's state", () => published > failureBefore && canvas.State != CanvasLoadState.Ready, () => findings.NothingPending($"{shown}: the failure's state", root)));
+        SettleUntil(host, () => failing.IsCompleted, "premise: the failing reload never completed");
+
+        findings.AssertNone($"The canvas filter ({shown}) left layout pending as a publication ended");
+    });
+
+    /// <summary>The graph filter's every publication: each install (typed, cleared, a silent
+    /// pair load, a sort), read at the end of its operation, which ends in the graph's one
+    /// publication settle, <c>GraphSurfaceView.OnLineageEnded</c> (the document raises an
+    /// install's lineage end straight after <c>PublicationInstalled</c>, in the same call); and
+    /// each other lineage end (a rows-only failure, a pair failure, a rejection), read at the
+    /// end of the operation that ended it.</summary>
+    [Fact]
+    public void GraphFilterLeavesNothingPendingWhenItPublishes() => Sta(() =>
+    {
+        using var host = new ShownShell(Topics(60));
+        WindowActivation.Activate(host.Shell);
+        (GraphDocumentViewModel document, GraphSurfaceView surface) = OpenTheGraph(host);
+        TextBox field = surface.FilterFieldForTests;
+        var findings = new Findings();
+        int installed = 0;
+        GraphLineageEnd? ended = null;
+        document.PublicationInstalled += _ => installed++;
+        document.LineageEnded += end => ended = end;
+
+        void Install(string label, Action act)
+        {
+            Assert.True(field.Focus(), "premise: the filter field refused the keys");
+            host.Settle();
+            Clean(host);
+            int before = installed;
+            act();
+            WatchAfterTheAct(findings, new Stage(label, () => installed > before, () => findings.NothingPending($"{label}'s install", surface)));
+            DrainTheGraph(host, document);
+        }
+
+        void Ended(string label, Action act)
+        {
+            Assert.True(field.Focus(), "premise: the filter field refused the keys");
+            host.Settle();
+            Clean(host);
+            ended = null;
+            act();
+            WatchAfterTheAct(findings, new Stage(label, () => ended is not null, () => findings.NothingPending($"{label}'s lineage end ({ended})", surface)));
+            document.FetchGateForTests = null;
+            DrainTheGraph(host, document);
+        }
+
+        Install("typed 'topic-4'", () => field.Text = "topic-4");
+        Install("cleared", () => field.Text = string.Empty);
+        Install("a silent pair load", () => _ = document.Load(GraphLoadKind.Pair, GraphAnnouncePolicy.Silent));
+        Install("a sort", () => findings.Expect(
+            document.Request(new GraphRequest.Sort(new GraphTableSort(document.ColumnSpecs[0].Column, false))),
+            "premise: the sort was not asked"));
+        Ended("a rows-only failure", () =>
+        {
+            document.FetchGateForTests = () => throw new InvalidOperationException("cb35b: a rows-only failure");
+            field.Text = "topic-1";
+        });
+        Ended("a pair failure", () =>
+        {
+            document.FetchGateForTests = () => throw new InvalidOperationException("cb35b: a pair failure");
+            _ = document.Load(GraphLoadKind.Pair, GraphAnnouncePolicy.Silent);
+        });
+        _ = document.Load(GraphLoadKind.Pair, GraphAnnouncePolicy.Silent);
+        SettleUntil(host, () => !document.IsRequestInFlight && document.Publication.State == GraphLoadState.Ready, "premise: the graph never recovered");
+
+        using (var gate = new ManualResetEventSlim(false))
+        using (var reached = new ManualResetEventSlim(false))
+        {
+            // The park waits 6 min, past the fact's 240 s budget plus its 10 s grace, so a stuck
+            // run ends on the fact's own timeout and never on a park that let the fetch go: the
+            // class of #2150. A wait that runs out is recorded, and the finally reads it.
+            bool ranOut = false;
+            document.FetchGateForTests = () =>
+            {
+                reached.Set();
+                if (!gate.Wait(TimeSpan.FromMinutes(6)))
+                {
+                    Volatile.Write(ref ranOut, true);
+                }
+            };
+            try
+            {
+                Assert.True(field.Focus(), "premise: the filter field refused the keys");
+                field.Text = "topic-2";
+                Assert.True(PumpedDispatcher.PumpUntil(() => reached.IsSet, TimeSpan.FromSeconds(10)), "premise: the fetch never parked");
+                host.Settle();
+                Clean(host);
+                ended = null;
+                GraphLoadToken token = document.CurrentForTests!;
+                GraphVisibilityQuery foreign = token.Request.Query with { NameQuery = "not-the-request" };
+                GraphTableRows foreignRows = host.Session.GraphTableRows(foreign, token.Request.Sort);
+                document.ReceiveForTests(new GraphLoadEnvelope(token, foreign.Filter, foreign, token.Request.Sort, null, foreignRows, null));
+                findings.Expect(ended is not null, "premise: the rejection ended no lineage");
+                findings.NothingPending($"a rejection's lineage end ({ended})", surface);
+            }
+            finally
+            {
+                findings.Expect(!Volatile.Read(ref ranOut), "the fetch's park in FetchGateForTests ran out its 6 min before the fact released it");
+                gate.Set();
+                document.FetchGateForTests = null;
+            }
+        }
+
+        DrainTheGraph(host, document);
+        findings.AssertNone("The graph filter left layout pending as a publication ended");
+    });
+
+    /// <summary>The inspector's name query requests the same installs as the graph filter;
+    /// each is read at the end of its install's operation, typed and cleared.</summary>
+    [Fact]
+    public void InspectorNameQueryLeavesNothingPendingWhenItPublishes() => Sta(() =>
+    {
+        using var host = new ShownShell(Topics(60));
+        WindowActivation.Activate(host.Shell);
+        (GraphDocumentViewModel document, GraphSurfaceView surface) = OpenTheGraph(host);
+        TextBox field = ShowTheInspector(host).NameQueryForTests;
+        var findings = new Findings();
+        int installed = 0;
+        document.PublicationInstalled += _ => installed++;
+
+        foreach (string query in new[] { "topic-4", string.Empty })
+        {
+            Assert.True(field.Focus(), "premise: the name query refused the keys");
+            host.Settle();
+            Clean(host);
+            int before = installed;
+            field.Text = query;
+            WatchAfterTheAct(findings, new Stage($"typed '{query}'", () => installed > before, () => findings.NothingPending($"typed '{query}': the install", surface)));
+            DrainTheGraph(host, document);
+        }
+
+        findings.AssertNone("The inspector's name query left layout pending as a publication ended");
+    });
+
+    /// <summary>Bulk Rename's every publication into its preview grid, each raising
+    /// <c>RunPublished</c>: Enter's preview, a failed preview, an apply whose worker never ran,
+    /// and an apply that ran (the keys moved to Old property key first). The reader fills the
+    /// pair with the keys in each field, Old property key and then New property key; a New
+    /// property key keystroke only disarms the sheet, so it publishes nothing of its own.</summary>
+    [Fact]
+    public void BulkRenameLeavesNothingPendingWhenItPublishes() => Sta(() =>
+    {
+        using var host = new ShownShell(BulkRenameFixture());
+        using var sidebar = new ShownShellSidebar(host);
+        WindowActivation.Activate(host.Shell);
+        BulkRenameViewModel sheet = OpenBulkRename(host);
+        AccessibleDataGrid grid = host.Shell.BulkRenamePreviewGrid;
+        TextBox oldKey = host.Shell.BulkRenameOldKeyTextBox;
+        var findings = new Findings();
+        int published = 0;
+        sheet.RunPublished += () => published++;
+        Assert.True(oldKey.Focus(), "premise: Old property key refused the keys");
+        oldKey.Text = "status";
+        TextBox newKey = Descendants<TextBox>(host.Shell.BulkRenameOverlay).Single(box => AutomationProperties.GetAutomationId(box) == "BulkRenameNewKey");
+        Assert.True(newKey.Focus(), "premise: New property key refused the keys");
+        newKey.Text = "state";
+        Assert.Equal("state", sheet.NewKey);
+        Assert.True(oldKey.Focus(), "premise: Old property key refused the keys back");
+        host.Settle();
+        host.Settle();
+
+        void Run(string label, Action act)
+        {
+            Clean(host);
+            int before = published;
+            act();
+            WatchAfterTheAct(findings, new Stage(label, () => published > before, () => findings.NothingPending($"{label}'s publication", grid)));
+            SettleUntil(host, () => !sheet.WorkInFlight && host.Workspace.SavesIdle, $"premise: {label} never ended");
+        }
+
+        Run("Enter's preview", () => Press(oldKey, Key.Enter));
+        findings.Expect(sheet.CanApply && grid.Grid.Items.Count > 0, "premise: Enter's preview armed nothing");
+        sheet.PreviewHookForTests = () => throw new InvalidOperationException("cb35b: the preview fails");
+        try
+        {
+            Run("a failed preview", sheet.Preview);
+        }
+        finally
+        {
+            sheet.PreviewHookForTests = null;
+        }
+
+        Run("a preview", sheet.Preview);
+        sheet.ApplyHookForTests = () => throw new OutOfMemoryException("cb35b: the apply's worker faults (test seam)");
+        try
+        {
+            Run("an apply that never ran", () => Assert.True(sheet.Apply(), "premise: the apply was refused"));
+        }
+        finally
+        {
+            sheet.ApplyHookForTests = null;
+        }
+
+        Run("a preview again", sheet.Preview);
+        Run("the apply", () =>
+        {
+            Assert.True(sheet.Apply(), "premise: the apply was refused");
+            findings.Expect(oldKey.IsKeyboardFocused, $"premise: the apply left the keys on {Keyboard.FocusedElement?.GetType().Name ?? "nothing"}, not Old property key");
+        });
+
+        findings.AssertNone("Bulk Rename left layout pending as a publication ended");
+    });
+
+    /// <summary>The republish rule (AGENTS.md): a background publication of a member's list
+    /// leaves the reader's field where it was, the same element, still holding the keys, with
+    /// its text. A guard: it holds on <c>main</c>, and the settles must not move the keys.</summary>
+    [Theory]
+    [InlineData("Bibliography")]
+    [InlineData("Base filter")]
+    [InlineData("Canvas filter")]
+    [InlineData("Graph filter")]
+    [InlineData("Inspector name query")]
+    public void AFieldKeepsTheKeysThroughABackgroundPublication(string member) => Sta(() =>
+    {
+        using var host = new ShownShell(member switch
+        {
+            "Bibliography" => BibliographyFixture(),
+            "Base filter" => BaseFixture(),
+            "Canvas filter" => [("board.canvas", Board(60))],
+            _ => Topics(60),
+        });
+        WindowActivation.Activate(host.Shell);
+        TextBox field;
+        Action background;
+        Func<bool> done;
+        string query;
+        switch (member)
+        {
+            case "Bibliography":
+                (_, TextBox search, BibliographyViewModel bibliography) = ShowTheBibliography(host);
+                field = search;
+                query = "Title";
+                int entries = 0;
+                bibliography.EntriesPublished += (_, _) => entries++;
+                int entriesBefore = 0;
+                background = () =>
+                {
+                    entriesBefore = entries;
+                    host.Workspace.ReloadBibliography();
+                };
+                done = () => entries > entriesBefore + 1 && !bibliography.IsLoadingEntries;
+                break;
+            case "Base filter":
+                (BaseSurfaceView surface, BaseDocumentViewModel model) = OpenTheBase(host);
+                field = surface.QuickFilterForTests;
+                query = "topic";
+                int results = 0;
+                model.ResultPublished += (_, _) => results++;
+                int resultsBefore = 0;
+                background = () =>
+                {
+                    resultsBefore = results;
+                    model.RefreshForFunnel(1);
+                };
+                done = () => results > resultsBefore && model.QuickFilterActive;
+                break;
+            case "Canvas filter":
+                CanvasDocumentViewModel canvas = OpenCanvas(host, "board.canvas");
+                field = Descendants<CanvasSurfaceView>(host.Shell).Single(view => view.IsVisible).FilterFieldForTests;
+                query = "item";
+                Task? reload = null;
+                background = () =>
+                {
+                    host.Rewrite("board.canvas", Board(61));
+                    reload = canvas.ReloadAsync();
+                };
+                done = () => reload is { IsCompleted: true } && canvas.State == CanvasLoadState.Ready;
+                break;
+            default:
+                (GraphDocumentViewModel document, GraphSurfaceView graph) = OpenTheGraph(host);
+                field = member == "Graph filter" ? graph.FilterFieldForTests : ShowTheInspector(host).NameQueryForTests;
+                query = "topic";
+                int installs = 0;
+                document.PublicationInstalled += _ => installs++;
+                int installsBefore = 0;
+                background = () =>
+                {
+                    installsBefore = installs;
+                    _ = document.Load(GraphLoadKind.Pair, GraphAnnouncePolicy.Silent);
+                };
+                done = () => installs > installsBefore && !document.IsRequestInFlight;
+                break;
+        }
+
+        Assert.True(field.Focus(), $"premise: the {member} field refused the keys");
+        field.Text = query;
+        field.CaretIndex = query.Length;
+        PumpedDispatcher.Drain();
+        host.Settle();
+        host.Settle();
+        Assert.True(ReferenceEquals(Keyboard.FocusedElement, field), $"premise: the {member} field lost the keys to its own filter");
+
+        background();
+        SettleUntil(host, done, $"premise: the {member} list's background publication never landed");
+        Assert.True(
+            ReferenceEquals(Keyboard.FocusedElement, field) && field.IsKeyboardFocused && field.Text == query,
+            $"{member}: the background publication moved the keys to {Keyboard.FocusedElement?.GetType().Name ?? "nothing"} "
+            + $"(the field holds the keys: {field.IsKeyboardFocused}; its text '{field.Text}', was '{query}')");
+    });
+
+    // ------------------------------------------------------------------ the Bases quick filter keeps the reader's row
+
+    /// <summary>The lead's ruling 4 (CB-35b, S4): Escape from the Bases quick filter lands the
+    /// keys on the row the base keeps selected, the reader's, whatever the grid's current cell
+    /// says. WPF's grid drops its current cell as the keys leave it for the field (#2158), so a
+    /// landing on the current or first row went to the first. Three routes: a filter, its clear
+    /// and the filter again, then Escape (step 0's case; publications ran with the keys in the
+    /// field); typed then Escape inside the 150 ms debounce (no publication ran since the keys
+    /// left); and Escape with a filter already active when the reader took the row. The keys
+    /// land in Escape's own operation, before its posted publication; both are read. The
+    /// landing says nothing.</summary>
+    [Theory]
+    [InlineData("after a filter and its clear")]
+    [InlineData("inside the debounce")]
+    [InlineData("with a filter active")]
+    public void EscapeFromTheBaseFilterLandsOnTheKeptRow(string route) => Sta(() =>
+    {
+        using var host = new ShownShell(BaseFixture());
+        WindowActivation.Activate(host.Shell);
+        (BaseSurfaceView surface, BaseDocumentViewModel model) = OpenTheBase(host);
+        AccessibleDataGrid grid = surface.GridForTests;
+        TextBox field = surface.QuickFilterForTests;
+        var findings = new Findings();
+        int published = 0;
+        model.ResultPublished += (_, _) => published++;
+
+        if (route == "with a filter active")
+        {
+            Assert.True(field.Focus(), "premise: the quick filter refused the keys");
+            field.Text = "topic-4";
+            SettleUntil(host, () => model.QuickFilterActive && grid.Grid.Items.Count == 10, "premise: the filter 'topic-4' never published its ten rows");
+            DrainTheBase(host, model);
+        }
+
+        SeatTheReader(host, grid, model);
+        Assert.True(field.Focus(), "premise: the quick filter refused the keys");
+        host.Settle();
+        Assert.False(CurrentIsKeptRow(grid), CurrencyDropPremise);
+        if (route == "after a filter and its clear")
+        {
+            field.Text = "topic-4";
+            SettleUntil(host, () => model.QuickFilterActive && grid.Grid.Items.Count == 10, "premise: the filter 'topic-4' never published");
+            field.Text = string.Empty;
+            SettleUntil(host, () => !model.QuickFilterActive && grid.Grid.Items.Count == 60, "premise: the cleared filter never published");
+            DrainTheBase(host, model);
+
+            // Escape clears only a field with text or an active filter (contract 25 C5), so
+            // step 0's case filters again after the clear: both publications ran with the keys
+            // in the field.
+            field.Text = "topic-4";
+            SettleUntil(host, () => model.QuickFilterActive && grid.Grid.Items.Count == 10, "premise: the filter 'topic-4' never published again");
+            DrainTheBase(host, model);
+        }
+        else if (route == "inside the debounce")
+        {
+            field.Text = "topic-4";
+            findings.Expect(!model.QuickFilterActive && grid.Grid.Items.Count == 60, "premise: the filter published inside its debounce");
+        }
+
+        findings.Expect(model.SelectedRow?.FilePath == KeptNote, $"premise: the base keeps {model.SelectedRow?.FilePath ?? "no row"} selected before Escape, not {KeptNote}");
+        List<A11yEvent> said = Tap(grid);
+        int beforeEscape = published;
+        Press(field, Key.Escape);
+        findings.Expect(KeysOnKeptRow(grid), $"at Escape's return the keys are on {KeysAt(grid)}, not on {KeptNote}'s row");
+        SettleUntil(
+            host,
+            () => published > beforeEscape && !model.QuickFilterActive && grid.Grid.Items.Count == 60,
+            "Escape's own publication (counted from before Escape) never landed with every row");
+        DrainTheBase(host, model);
+        findings.Expect(KeysOnKeptRow(grid), $"after Escape's publication the keys are on {KeysAt(grid)}, not on {KeptNote}'s row");
+        findings.Expect(CurrentIsKeptRow(grid), $"after Escape's publication the grid's current row is {CurrentAt(grid)}, not {KeptNote}");
+        findings.Expect(model.SelectedRow?.FilePath == KeptNote, $"after Escape the base keeps {model.SelectedRow?.FilePath ?? "no row"} selected, not {KeptNote}");
+        findings.Expect(!said.Any(line => line is A11yEvent.GridRowMoved or A11yEvent.GridCellMoved), $"Escape's landing said a move: {string.Join(" | ", said)}");
+
+        findings.AssertNone($"Escape from the Bases quick filter ({route}) left the reader's row");
+    });
+
+    /// <summary>The lead's ruling 4 (CB-35b, candidate 2): each Bases publication re-seats the
+    /// grid's current cell on the row the base keeps selected, silently and without the keys.
+    /// The keys leave the grid for the quick filter (WPF drops the current cell there, #2158),
+    /// the reader types a filter that keeps the row, then clears it: after each publication the
+    /// grid's current row is the reader's, the keys stay in the field, and nothing is said.</summary>
+    [Fact]
+    public void BaseFilterKeepsTheReadersRowAsTheCurrentCell() => Sta(() =>
+    {
+        using var host = new ShownShell(BaseFixture());
+        WindowActivation.Activate(host.Shell);
+        (BaseSurfaceView surface, BaseDocumentViewModel model) = OpenTheBase(host);
+        AccessibleDataGrid grid = surface.GridForTests;
+        TextBox field = surface.QuickFilterForTests;
+        var findings = new Findings();
+        SeatTheReader(host, grid, model);
+        Assert.True(field.Focus(), "premise: the quick filter refused the keys");
+        host.Settle();
+        Assert.False(CurrentIsKeptRow(grid), CurrencyDropPremise);
+        List<A11yEvent> said = Tap(grid);
+
+        foreach ((string query, int rows) in new[] { ("topic-4", 10), (string.Empty, 60) })
+        {
+            string label = query.Length == 0 ? "the cleared filter" : $"the filter '{query}'";
+            field.Text = query;
+            SettleUntil(host, () => model.QuickFilterActive == (query.Length > 0) && grid.Grid.Items.Count == rows, $"premise: {label} never published");
+            DrainTheBase(host, model);
+            findings.Expect(CurrentIsKeptRow(grid), $"after {label}'s publication the grid's current row is {CurrentAt(grid)}, not {KeptNote}");
+            findings.Expect(model.SelectedRow?.FilePath == KeptNote, $"after {label} the base keeps {model.SelectedRow?.FilePath ?? "no row"} selected, not {KeptNote}");
+            findings.Expect(field.IsKeyboardFocusWithin, $"after {label}'s publication the keys left the quick filter for {KeysAt(grid)}");
+        }
+
+        findings.Expect(!said.Any(line => line is A11yEvent.GridRowMoved or A11yEvent.GridCellMoved), $"the re-seat said a move: {string.Join(" | ", said)}");
+        findings.AssertNone("A Bases publication with the keys in the quick filter did not keep the reader's row as the grid's current cell");
+    });
+
+    /// <summary>The red team's M1 (CB-35b; the lead keeps the broad landing): the surface's one
+    /// landing, <c>BaseSurfaceView.LandInSurface</c>, serves Escape from the quick filter, the
+    /// tab landing (<c>MainWindow</c>'s editor region, F6's ring) and the region guard's
+    /// landing, so each lands on the row the base keeps selected. This is the tab landing. The
+    /// reader takes topic-45, goes to the quick filter (WPF's grid drops its current cell as the
+    /// keys leave it, #2158), leaves the Base tab's surface for the tab bar, and comes back by
+    /// the tab landing: before anything published, and after a filter and its clear, which ran
+    /// with the keys in the field. The keys land on topic-45's row, the grid's current row is
+    /// the reader's, and the landing says nothing.</summary>
+    [Theory]
+    [InlineData("before anything publishes")]
+    [InlineData("after a filter and its clear")]
+    public void TheTabLandingAfterTheBaseFilterLandsOnTheKeptRow(string route) => Sta(() =>
+    {
+        using var host = new ShownShell(BaseFixture());
+        WindowActivation.Activate(host.Shell);
+        (BaseSurfaceView surface, BaseDocumentViewModel model) = OpenTheBase(host);
+        AccessibleDataGrid grid = surface.GridForTests;
+        TextBox field = surface.QuickFilterForTests;
+        var findings = new Findings();
+        SeatTheReader(host, grid, model);
+        Assert.True(field.Focus(), "premise: the quick filter refused the keys");
+        host.Settle();
+        Assert.False(CurrentIsKeptRow(grid), CurrencyDropPremise);
+        if (route == "after a filter and its clear")
+        {
+            field.Text = "topic-4";
+            SettleUntil(host, () => model.QuickFilterActive && grid.Grid.Items.Count == 10, "premise: the filter 'topic-4' never published");
+            field.Text = string.Empty;
+            SettleUntil(host, () => !model.QuickFilterActive && grid.Grid.Items.Count == 60, "premise: the cleared filter never published");
+            DrainTheBase(host, model);
+        }
+
+        Assert.True(host.Land(ShellRegionKind.TabBar), "premise: the tab bar refused the keys");
+        host.Settle();
+        Assert.False(surface.IsKeyboardFocusWithin, $"premise: the keys stayed in the Base's surface, on {Keyboard.FocusedElement?.GetType().Name ?? "nothing"}, after the tab bar took them");
+        findings.Expect(model.SelectedRow?.FilePath == KeptNote, $"premise: the base keeps {model.SelectedRow?.FilePath ?? "no row"} selected before the tab landing, not {KeptNote}");
+        List<A11yEvent> said = Tap(grid);
+        Assert.True(host.Land(ShellRegionKind.Editor), "premise: the editor region refused the Base tab");
+        findings.Expect(KeysOnKeptRow(grid), $"at the tab landing's return the keys are on {KeysAt(grid)}, not on {KeptNote}'s row");
+        host.Settle();
+        host.Settle();
+        findings.Expect(KeysOnKeptRow(grid), $"after the tab landing the keys are on {KeysAt(grid)}, not on {KeptNote}'s row");
+        findings.Expect(CurrentIsKeptRow(grid), $"after the tab landing the grid's current row is {CurrentAt(grid)}, not {KeptNote}");
+        findings.Expect(model.SelectedRow?.FilePath == KeptNote, $"after the tab landing the base keeps {model.SelectedRow?.FilePath ?? "no row"} selected, not {KeptNote}");
+        findings.Expect(!said.Any(line => line is A11yEvent.GridRowMoved or A11yEvent.GridCellMoved), $"the tab landing said a move: {string.Join(" | ", said)}");
+
+        findings.AssertNone($"The tab landing in a Base ({route}) left the reader's row");
+    });
+
+    /// <summary>The CB-35b field pass's tab-switch-next-prev row (NVDA, one run): a switch to
+    /// another tab and back lands on the row the base keeps selected. The reader opens topic-01,
+    /// duplicates its tab, and opens the base in the copy. The reader then arrows down from the
+    /// first row to topic-45, so the grid scrolls the first row out of view. Show Next Tab goes to
+    /// topic-01, and Show Previous Tab comes back to the base, by the workspace's commands and by
+    /// the window's chords. The keys land on topic-45's row, the grid's current row and the base's
+    /// selected row stay topic-45, and the round trip says no move. In the field the keys came
+    /// back on topic-27's row, and the grid said that row's move. Round 6 (facts 1 and 2): the
+    /// return is also read by <see cref="KeptRowLanding"/>, so the keys reach topic-45's cell
+    /// first and only, and the workspace says <c>TabFocused</c> once. The old reads stay as
+    /// guards.</summary>
+    [Theory]
+    [InlineData("by the commands")]
+    [InlineData("by the chords")]
+    public void TabLanding_TheSwitchBackToTheBaseLandsOnTheKeptRow(string route) => Sta(() =>
+    {
+        using var host = new ShownShell(BaseFixture());
+        WindowActivation.Activate(host.Shell);
+        host.Workspace.OpenPath("topic-01.md");
+        host.Settle();
+        host.Settle();
+        host.Workspace.DuplicateTabCommand.Execute(null);
+        host.Settle();
+        host.Settle();
+        (BaseSurfaceView surface, BaseDocumentViewModel model) = OpenTheBase(host);
+        WorkspaceGroupViewModel group = host.Workspace.ActiveGroup;
+        string TabPaths() => string.Join(", ", group.Tabs.Select(tab => tab.Path));
+        Assert.True(
+            group.Tabs.Count == 2
+                && group.Tabs[0].Path.EndsWith("topic-01.md", StringComparison.Ordinal)
+                && ReferenceEquals(group.Tabs[1].Base, model)
+                && ReferenceEquals(group.ActiveTab, group.Tabs[1]),
+            $"premise: the tabs are {TabPaths()} with tab {group.Tabs.IndexOf(group.ActiveTab!) + 1} active, not topic-01 and the base, the base active");
+        WorkspaceTabViewModel noteTab = group.Tabs[0];
+        WorkspaceTabViewModel baseTab = group.Tabs[1];
+        AccessibleDataGrid grid = surface.GridForTests;
+
+        Assert.True(grid.FocusFirstCell(), "premise: the grid's first row refused the keys");
+        host.Settle();
+        host.Settle();
+        Assert.True(
+            Keyboard.FocusedElement is DataGridCell { DataContext: BaseGridRowViewModel { Row.FilePath: "topic-00.md" } },
+            $"premise: the keys are on {KeysAt(grid)}, not on the first row, topic-00.md");
+        for (int press = 0; press < 45; press++)
+        {
+            PressThroughTheWindow(host, Key.Down, ModifierKeys.None);
+            host.Settle();
+        }
+
+        host.Settle();
+        Assert.True(KeysOnKeptRow(grid), $"premise: 45 Downs from the first row left the keys on {KeysAt(grid)}, not on {KeptNote}'s row");
+        Assert.True(CurrentIsKeptRow(grid), $"premise: 45 Downs from the first row left the grid's current row on {CurrentAt(grid)}, not on {KeptNote}");
+        Assert.True(model.SelectedRow?.FilePath == KeptNote, $"premise: 45 Downs from the first row left the base keeping {model.SelectedRow?.FilePath ?? "no row"} selected, not {KeptNote}");
+        int[] shown = RowsInView(grid);
+        int keptIndex = grid.Grid.Items.IndexOf(grid.Grid.CurrentCell.Item);
+        string scrolled = $"the viewport showed rows {(shown.Length == 0 ? "none" : $"{shown[0]} to {shown[^1]}")}, "
+            + $"row 0's container was {(grid.Grid.ItemContainerGenerator.ContainerFromIndex(0) is null ? "not realized" : "realized")}, "
+            + $"and {Descendants<DataGridRow>(grid.Grid).Count()} rows were realized";
+        Assert.True(
+            shown.Length > 0 && shown[0] > 0 && shown.Contains(keptIndex),
+            $"premise: the grid never scrolled the first row out of view and kept row {keptIndex} in it: {scrolled}");
+
+        var findings = new Findings();
+        List<A11yEvent> said = Tap(grid);
+        void Switch(bool next)
+        {
+            if (route == "by the commands")
+            {
+                (next ? host.Workspace.NextTabCommand : host.Workspace.PreviousTabCommand).Execute(null);
+            }
+            else
+            {
+                PressThroughTheWindow(host, next ? Key.OemCloseBrackets : Key.OemOpenBrackets, ModifierKeys.Control | ModifierKeys.Shift);
+            }
+
+            host.Settle();
+            host.Settle();
+        }
+
+        Switch(next: true);
+        Assert.True(
+            ReferenceEquals(group.ActiveTab, noteTab),
+            $"premise: Show Next Tab ({route}) left {group.ActiveTab?.Path ?? "no tab"} active, not topic-01.md");
+        Assert.False(
+            surface.IsKeyboardFocusWithin,
+            $"premise: the keys stayed in the Base's surface, on {Keyboard.FocusedElement?.GetType().Name ?? "nothing"}, after Show Next Tab ({route})");
+        findings.Expect(model.SelectedRow?.FilePath == KeptNote, $"in topic-01's tab the base keeps {model.SelectedRow?.FilePath ?? "no row"} selected, not {KeptNote}");
+
+        // The return's record goes to the test output on every run, red or green.
+        using var landing = new KeptRowLanding(host, surface, model);
+        try
+        {
+            Switch(next: false);
+            Assert.True(
+                ReferenceEquals(group.ActiveTab, baseTab),
+                $"premise: Show Previous Tab ({route}) left {group.ActiveTab?.Path ?? "no tab"} active, not the base");
+            Assert.True(
+                ReferenceEquals(Descendants<BaseSurfaceView>(host.Shell).SingleOrDefault(view => view.IsVisible), surface),
+                "premise: the base came back in another surface than the one whose grid the tap hears");
+            findings.Expect(KeysOnKeptRow(grid), $"after the switch back the keys are on {KeysAt(grid)}, not on {KeptNote}'s row");
+            findings.Expect(CurrentIsKeptRow(grid), $"after the switch back the grid's current row is {CurrentAt(grid)}, not {KeptNote}");
+            findings.Expect(model.SelectedRow?.FilePath == KeptNote, $"after the switch back the base keeps {model.SelectedRow?.FilePath ?? "no row"} selected, not {KeptNote}");
+            findings.Expect(!said.Any(line => line is A11yEvent.GridRowMoved or A11yEvent.GridCellMoved), $"the switch away and back said a move: {string.Join(" | ", said)}");
+            landing.ExpectFirstAndOnly(findings, $"the switch back ({route})", tabFocused: 1);
+
+            findings.AssertNone($"The switch back to the Base tab ({route}) left the reader's row; before the switch {scrolled}; on the return {landing.Line()}");
+        }
+        finally
+        {
+            TellTheRun($"{route}, the return: {landing.Line()}");
+        }
+    });
+
+    // ------------------------------------------------------------------ the tab landing on the kept row (round 6)
+
+    /// <summary>CB-35b round 6, fact 3: a click on the base's tab header, from topic-01's
+    /// editor, lands on the row the base keeps selected, first and only, and the workspace says
+    /// <c>TabFocused</c> once. WPF's tab item selects the tab and moves the keys into the first
+    /// stop of its content, and a click posts no editor landing after it.</summary>
+    [Fact]
+    public void TabLanding_AClickOnTheBaseTabFromTheNoteLandsOnTheKeptRow() => Sta(() =>
+    {
+        using var host = new ShownShell(BaseFixture());
+        WindowActivation.Activate(host.Shell);
+        NoteAndBase tabs = OpenTheNoteAndTheBase(host);
+        GoToTheNote(host, tabs);
+        TabItem header = HeaderOf(host, tabs.BaseTab);
+        var findings = new Findings();
+        using var landing = new KeptRowLanding(host, tabs.Surface, tabs.Model);
+
+        Click(header);
+        host.Settle();
+        host.Settle();
+
+        ExpectTheBaseBack(host, tabs, "the click on the base's tab");
+        landing.ExpectFirstAndOnly(findings, "the click on the base's tab", tabFocused: 1);
+        TellTheRun($"the click on the base's tab: {landing.Line()}");
+        findings.AssertNone("A click on the base's tab from topic-01 did not land on the reader's row first and only");
+    });
+
+    /// <summary>CB-35b round 6, fact 4: a click on the base's tab header while it is already the
+    /// selected tab, with the keys on the kept row's cell, leaves them there. No focus change
+    /// lands anywhere but that cell, the grid says no move, the workspace announces no tab, and
+    /// the base keeps the row. The lead's ruling: the summary is a stray stop. Principal V reads
+    /// head as moving the keys to the summary. WPF's tab item may instead keep them on the
+    /// header for this click; the record in the
+    /// test output says which.</summary>
+    [Fact]
+    public void TabLanding_AClickOnTheSelectedBaseTabKeepsTheKeysOnTheKeptRow() => Sta(() =>
+    {
+        using var host = new ShownShell(BaseFixture());
+        WindowActivation.Activate(host.Shell);
+        NoteAndBase tabs = OpenTheNoteAndTheBase(host);
+        TabItem header = HeaderOf(host, tabs.BaseTab);
+        Assert.True(header.IsSelected, "premise: the base's tab is not the selected one");
+        var findings = new Findings();
+        using var landing = new KeptRowLanding(host, tabs.Surface, tabs.Model);
+
+        Click(header);
+        host.Settle();
+        host.Settle();
+
+        findings.Expect(landing.Changes.All(change => change.OnKeptRow), $"the click on the selected base tab moved the keys: {landing.PathLine()}");
+        landing.ExpectTheEnd(findings, "the click on the selected base tab", tabFocused: 0);
+        TellTheRun($"the click on the selected base tab: {landing.Line()}");
+        findings.AssertNone("A click on the selected base tab took the keys off the reader's row");
+    });
+
+    /// <summary>CB-35b round 6, fact 5: Control+Tab and Control+Shift+Tab from topic-01's editor
+    /// switch to the base (two tabs, so both go there) and land on the kept row, first and only,
+    /// with <c>TabFocused</c> once. AvalonEdit binds only plain Tab and Shift+Tab, so the key
+    /// reaches the tab control; if the editor or the window kept it, the fact says so. WPF's tab
+    /// control moves the keys into the content under Control+Tab navigation, a posted landing
+    /// does not follow, and on head the grid's Control+Tab active element is a stale cell.</summary>
+    [Theory]
+    [InlineData("Control+Tab")]
+    [InlineData("Control+Shift+Tab")]
+    public void TabLanding_ControlTabFromTheNoteLandsOnTheKeptRow(string chord) => Sta(() =>
+    {
+        using var host = new ShownShell(BaseFixture());
+        WindowActivation.Activate(host.Shell);
+        NoteAndBase tabs = OpenTheNoteAndTheBase(host);
+        GoToTheNote(host, tabs);
+        var findings = new Findings();
+        using var landing = new KeptRowLanding(host, tabs.Surface, tabs.Model);
+
+        PressThroughTheWindow(host, Key.Tab, ChordModifiers(chord));
+        host.Settle();
+        host.Settle();
+
+        bool switched = ReferenceEquals(tabs.Group.ActiveTab, tabs.BaseTab);
+        findings.Expect(switched, $"{chord} from topic-01's editor left {tabs.Group.ActiveTab?.Path ?? "no tab"} active, not the base: the editor or the window kept the key");
+        if (switched)
+        {
+            ExpectTheBaseBack(host, tabs, chord);
+            landing.ExpectFirstAndOnly(findings, $"{chord} from topic-01's editor", tabFocused: 1);
+        }
+
+        TellTheRun($"{chord} from topic-01's editor: {landing.Line()}");
+        findings.AssertNone($"{chord} from topic-01 did not land on the reader's row first and only");
+    });
+
+    /// <summary>CB-35b round 6, fact 6: Tab from the base's quick filter lands on the kept row,
+    /// first and only, and says nothing. The quick filter is the last stop of the surface's
+    /// header, so on head WPF's Tab goes to the first realized cell of the grid in tree order.
+    /// Rule B reads its own record of the Tab press, never the keyboard's state, so the press
+    /// holds no VK_TAB in the thread's key state: <see cref="PressThroughTheWindow"/> holds only
+    /// the modifiers.</summary>
+    [Fact]
+    public void TabLanding_TabFromTheBaseFilterLandsOnTheKeptRow() => Sta(() =>
+    {
+        using var host = new ShownShell(BaseFixture());
+        WindowActivation.Activate(host.Shell);
+        (BaseSurfaceView surface, BaseDocumentViewModel model) = OpenTheBase(host);
+        AccessibleDataGrid grid = surface.GridForTests;
+        SeatTheReader(host, grid, model);
+        Assert.True(surface.QuickFilterForTests.Focus(), "premise: the quick filter refused the keys");
+        host.Settle();
+        Assert.False(CurrentIsKeptRow(grid), CurrencyDropPremise);
+        var findings = new Findings();
+        using var landing = new KeptRowLanding(host, surface, model);
+
+        PressThroughTheWindow(host, Key.Tab, ModifierKeys.None);
+        host.Settle();
+        host.Settle();
+
+        landing.ExpectFirstAndOnly(findings, "Tab from the quick filter", tabFocused: 0);
+        TellTheRun($"Tab from the quick filter: {landing.Line()}");
+        findings.AssertNone("Tab from the Bases quick filter did not land on the reader's row first and only");
+    });
+
+    /// <summary>CB-35b, the order guard (the lead's ruling [45]). It replaces fact 7's first half,
+    /// and its backward window cycle takes in fact 7's second half, Shift+Tab into the Bases dock
+    /// from the stop after it: the keys keep head's Tab order, pinned here from a run on head (the
+    /// capture hold's part 1). Four walks, each one press at a time through WPF's input pipeline
+    /// and settled after each press, as a reader's keys come. A base tab's stops forward: Tab from
+    /// its tab header until the keys leave the tab control. The same stops backward: after the
+    /// forward walk, Shift+Tab from where it ended until the keys are back on the header, which
+    /// must be the forward walk reversed. The window's whole cycle with the Bases dock shown: Tab
+    /// from the window's first stop until the keys are back on it, which must be head's cycle. The
+    /// same cycle backward (the lead's ruling (i)): Shift+Tab from the window's first stop until
+    /// the keys are back on it, which must be head's backward cycle; it reads, by name, the stop
+    /// on which Shift+Tab enters the dock (#2165 holds the dock's order). A stop is named by
+    /// <see cref="StopName"/>, and a run of stops with one
+    /// name is one entry, so a grid's cells are one entry: which cells a grid realizes, and so how
+    /// many of them the keys visit, depends on the window's size. Which cell the keys enter a grid
+    /// on is the landing facts' to read, not this guard's. The reader sits on topic-45. Each walk
+    /// goes to the test output. The pins hold head's order, captured on 2026-12-14 by hold C on
+    /// head-c (head-f with M3-A's Grids.cs) in two runs that agreed.</summary>
+    [Theory]
+    [InlineData("a base tab, forward from its header")]
+    [InlineData("a base tab, backward to its header")]
+    [InlineData("the window's cycle with the dock shown")]
+    [InlineData("the window's cycle backward with the dock shown")]
+    public void TabLanding_TheTabOrderIsHeads(string route) => Sta(() =>
+    {
+        using var host = new ShownShell(BaseFixture());
+        WindowActivation.Activate(host.Shell);
+        if (route.StartsWith("the window's cycle", StringComparison.Ordinal))
+        {
+            bool walkBackward = route.Contains("backward", StringComparison.Ordinal);
+            string[] heads = walkBackward ? HeadsWindowCycleBackwardWithTheDock : HeadsWindowCycleWithTheDock;
+            (BaseSurfaceView dock, BaseDocumentViewModel docked) = OpenTheDockedBase(host);
+            SeatTheReader(host, dock.GridForTests, docked);
+            Assert.True(host.Shell.MoveFocus(new TraversalRequest(FocusNavigationDirection.First)), "premise: the window's traversal to its first stop moved nothing");
+            host.Settle();
+            IInputElement start = Keyboard.FocusedElement ?? throw new InvalidOperationException("premise: the window's first stop left the keys nowhere");
+            List<string> cycle = WalkTheStops(host, start, walkBackward ? ModifierKeys.Shift : ModifierKeys.None, () => ReferenceEquals(Keyboard.FocusedElement, start));
+            TellTheRun($"{route}: {string.Join(" -> ", cycle)}");
+            Assert.True(
+                cycle.SequenceEqual(heads),
+                $"{route}: the keys went {string.Join(" -> ", cycle)}, not head's {string.Join(" -> ", heads)}");
+            return;
+        }
+
+        (BaseSurfaceView surface, BaseDocumentViewModel model) = OpenTheBase(host);
+        SeatTheReader(host, surface.GridForTests, model);
+        WorkspaceTabViewModel tab = host.Workspace.ActiveGroup.ActiveTab ?? throw new InvalidOperationException("premise: no tab is active");
+        TabItem header = HeaderOf(host, tab);
+        TabControl tabs = Above<TabControl>(header) ?? throw new InvalidOperationException("premise: the base's tab header is in no tab control");
+        Assert.True(header.Focus(), "premise: the base's tab header refused the keys");
+        host.Settle();
+        List<string> forward = WalkTheStops(host, header, ModifierKeys.None, () => !tabs.IsKeyboardFocusWithin);
+        TellTheRun($"a base tab, forward from its header: {string.Join(" -> ", forward)}");
+        if (route.StartsWith("a base tab, forward", StringComparison.Ordinal))
+        {
+            Assert.True(
+                forward.SequenceEqual(HeadsBaseTabOrder),
+                $"{route}: the keys went {string.Join(" -> ", forward)}, not head's {string.Join(" -> ", HeadsBaseTabOrder)}");
+            return;
+        }
+
+        List<string> backward = WalkTheStops(host, Keyboard.FocusedElement, ModifierKeys.Shift, () => ReferenceEquals(Keyboard.FocusedElement, header));
+        List<string> reversed = [.. Enumerable.Reverse(forward)];
+        TellTheRun($"{route}: {string.Join(" -> ", backward)}");
+        Assert.True(
+            backward.SequenceEqual(reversed),
+            $"{route}: the keys went {string.Join(" -> ", backward)}, not the forward walk reversed, {string.Join(" -> ", reversed)}");
+        Assert.True(
+            forward.SequenceEqual(HeadsBaseTabOrder),
+            $"{route}: the forward walk went {string.Join(" -> ", forward)}, not head's {string.Join(" -> ", HeadsBaseTabOrder)}");
+    });
+
+    /// <summary>CB-35b round 6, fact 7 (the second half): Shift+Tab into the base from the
+    /// region after it lands on the kept row, first and only. The presses start on the status bar
+    /// and go back through the stops between it and the base (P1's record of this route passes
+    /// the right pane's RightPaneMorePanels, a ListBoxItem and PanelOutlineNotice). Shift+Tab is
+    /// pressed until the keys enter the surface, at most 60 times. On
+    /// head the entry from the end lands on the last realized cell; under (c'') record P hands
+    /// that landing to the kept row's cell. The
+    /// order the keys took goes to the test output.</summary>
+    [Fact]
+    public void TabLanding_ShiftTabIntoTheBaseFromTheRegionAfterItLandsOnTheKeptRow() => Sta(() =>
+    {
+        using var host = new ShownShell(BaseFixture());
+        WindowActivation.Activate(host.Shell);
+        (BaseSurfaceView surface, BaseDocumentViewModel model) = OpenTheBase(host);
+        AccessibleDataGrid grid = surface.GridForTests;
+        SeatTheReader(host, grid, model);
+        Assert.True(host.Land(ShellRegionKind.StatusBar), "premise: the status bar refused the keys");
+        host.Settle();
+        Assert.False(surface.IsKeyboardFocusWithin, $"premise: the keys stayed in the base, on {Describe(Keyboard.FocusedElement)}, after the status bar took them");
+        var findings = new Findings();
+        using var landing = new KeptRowLanding(host, surface, model);
+
+        int presses = 0;
+        while (!surface.IsKeyboardFocusWithin && presses < 60)
+        {
+            PressThroughTheWindow(host, Key.Tab, ModifierKeys.Shift);
+            host.Settle();
+            presses++;
+        }
+
+        host.Settle();
+        TellTheRun($"Shift+Tab into the base, {presses} presses from the status bar: {landing.Line()}");
+        Assert.True(surface.IsKeyboardFocusWithin, $"premise: {presses} presses of Shift+Tab from the status bar never entered the base: {landing.PathLine()}");
+        landing.ExpectFirstAndOnly(findings, $"Shift+Tab into the base ({presses} presses from the status bar)", tabFocused: 0);
+        findings.AssertNone("Shift+Tab into the base from the region after it did not land on the reader's row first and only");
+    });
+
+    /// <summary>CB-35b round 6, fact 8 (ruling C): an empty result never puts the keys in the
+    /// grid. The reader takes topic-45, then filters the base with 'zzz', which matches nothing:
+    /// the empty state shows and the grid collapses. A result with no rows binds nothing, so the
+    /// collapsed grid keeps the rows it had, and the premise reads the result, not the grid's
+    /// rows. The filter lasts only while its tab is the active one (contract C5: activating
+    /// another tab clears it), so both routes stay on the base's tab. By Tab from the quick
+    /// filter, and by the editor region's landing (F6's, from the status bar), no focus change is
+    /// a grid or anything inside one, and no tab is announced. The region's landing, with nothing
+    /// to land on in the grid, lands in the quick filter. The order the keys took goes to the
+    /// test output.</summary>
+    [Theory]
+    [InlineData("by Tab from the quick filter")]
+    [InlineData("by the editor region's landing")]
+    public void TabLanding_AnEmptyResultNeverPutsTheKeysInTheGrid(string route) => Sta(() =>
+    {
+        using var host = new ShownShell(BaseFixture());
+        WindowActivation.Activate(host.Shell);
+        (BaseSurfaceView surface, BaseDocumentViewModel model) = OpenTheBase(host);
+        AccessibleDataGrid grid = surface.GridForTests;
+        SeatTheReader(host, grid, model);
+        TextBox field = surface.QuickFilterForTests;
+        Assert.True(field.Focus(), "premise: the quick filter refused the keys");
+        host.Settle();
+        field.Text = "zzz";
+        bool Empty() => model.QuickFilterActive && model.Result is { Rows.Length: 0 } && surface.EmptyStateForTests.IsVisible && !grid.IsVisible;
+        SettleUntil(host, Empty, "premise: the filter 'zzz' never published its empty result, with the grid collapsed");
+        DrainTheBase(host, model);
+        if (route != "by Tab from the quick filter")
+        {
+            Assert.True(host.Land(ShellRegionKind.StatusBar), "premise: the status bar refused the keys");
+            host.Settle();
+            Assert.True(Empty(), "premise: the empty result did not last while the keys were in the status bar");
+        }
+
+        var findings = new Findings();
+        using var landing = new KeptRowLanding(host, surface, model);
+
+        if (route == "by Tab from the quick filter")
+        {
+            PressThroughTheWindow(host, Key.Tab, ModifierKeys.None);
+        }
+        else
+        {
+            findings.Expect(host.Land(ShellRegionKind.Editor), "the editor region's landing was refused");
+        }
+
+        host.Settle();
+        host.Settle();
+
+        Assert.True(Empty(), $"premise: the empty result did not last through the act ({route})");
+        findings.Expect(!landing.Changes.Any(change => change.InAGrid), $"{route}, a grid or a cell held the keys: {landing.PathLine()}");
+        findings.Expect(
+            route == "by Tab from the quick filter" || field.IsKeyboardFocused,
+            $"after the editor region's landing the keys are on {Describe(Keyboard.FocusedElement)}, not in the quick filter");
+        findings.Expect(landing.TabFocused == 0, $"{route}, the workspace said TabFocused {landing.TabFocused} times");
+        TellTheRun($"the empty base, {route}: {landing.Line()}");
+        findings.AssertNone($"An empty grid held the keys ({route})");
+    });
+
+    /// <summary>CB-35b round 6, fact 9 (recast, ruling 2): a click on the second group's base
+    /// tab lands on the kept row. Topic-01 and the base share a group, the reader on topic-45.
+    /// Split Right shows topic-01 in a second group, where the base opens in a new tab on the
+    /// same document, and Show Previous Tab goes back to topic-01. That group shows the base in
+    /// its own surface. A click on that base tab's header, from topic-01's editor, lands on
+    /// topic-45's cell first and only, with no stop inside the base before it, and the workspace
+    /// says <c>TabFocused</c> once. A seat deferred because the kept row's cell was not yet
+    /// realized (the NotYet arm) leaves the keys on the stop WPF chose first, so this fact reads
+    /// it as a stop before the row; the test output gives the surface's NotYet count where the
+    /// tree keeps one. The grid-level fact
+    /// <c>GridLandingTests.ARowCellNotYetRealizedIsSeatedOnceItIs</c> reads the deferred seat, and
+    /// <see cref="TabLanding_AClickOnTheBaseTabSeatsTheKeptRowOnceItsCellCanBeRealized"/> reads it
+    /// through the shell.
+    /// Where the keys were as the click returned goes to the test output.</summary>
+    [Fact]
+    public void TabLanding_AClickOnTheSecondGroupsBaseTabLandsOnTheKeptRow() => Sta(() =>
+    {
+        using var host = new ShownShell(BaseFixture());
+        WindowActivation.Activate(host.Shell);
+        NoteAndBase tabs = OpenTheNoteAndTheBase(host);
+        GoToTheNote(host, tabs);
+        host.Workspace.SplitRightCommand.Execute(null);
+        host.Settle();
+        host.Settle();
+        WorkspaceGroupViewModel second = host.Workspace.ActiveGroup;
+        Assert.False(ReferenceEquals(second, tabs.Group), "premise: Split Right made no second group");
+        host.Workspace.OpenPath("Notes.base", WorkspaceOpenTarget.NewTab);
+        host.Workspace.PreviousTabCommand.Execute(null);
+        host.Settle();
+        host.Settle();
+        WorkspaceTabViewModel secondBase = Assert.Single(second.Tabs, tab => tab.Path.EndsWith("Notes.base", StringComparison.Ordinal));
+        Assert.True(ReferenceEquals(secondBase.Base, tabs.Model), "premise: the second group's base tab does not share the first group's base document");
+        Assert.False(ReferenceEquals(second.ActiveTab, secondBase), "premise: the second group's base tab stayed active");
+        BaseSurfaceView surface = Assert.Single(
+            Descendants<BaseSurfaceView>(host.Shell),
+            view => Above<TabControl>(view) is { } control && control.Items.Contains(secondBase));
+        Assert.True(KeysInAnEditor(), $"premise: the keys are on {Describe(Keyboard.FocusedElement)}, not in the second group's topic-01 editor");
+        TabItem header = HeaderOf(host, secondBase);
+        var findings = new Findings();
+        using var landing = new KeptRowLanding(host, surface, tabs.Model);
+
+        Click(header);
+        string atTheReturn = Describe(Keyboard.FocusedElement);
+        _ = PumpedDispatcher.PumpUntil(() => KeysOnRow(surface.GridForTests, KeptNote), TimeSpan.FromSeconds(5));
+        host.Settle();
+        host.Settle();
+
+        Assert.True(ReferenceEquals(second.ActiveTab, secondBase), $"premise: the click left {second.ActiveTab?.Path ?? "no tab"} active, not the second group's base");
+        landing.ExpectFirstAndOnly(findings, "the click on the second group's base tab", tabFocused: 1);
+        TellTheRun($"the click on the second group's base tab: as the click returned the keys were on {atTheReturn}; {landing.Line()}");
+        findings.AssertNone("A click on the second group's base tab did not land on the reader's row first and only");
+    });
+
+    /// <summary>CB-35b round 6, fact 10: from one base to another in the same group, the keys
+    /// land on the second base's kept row, not the first's. Notes.base keeps topic-45 and
+    /// Other.base keeps topic-12; one surface shows both tabs, so the switch swaps its model.
+    /// Five routes: the chord, from Notes.base's kept cell; Control+Tab, from Notes.base's quick
+    /// filter, because a grid cell keeps Control+Tab (fact 17); a click on Other.base's tab
+    /// header, from Notes.base's kept cell; Control+Tab from the quick filter after a filter and
+    /// its clear; and a click on Other.base's tab from the quick filter after a filter and its
+    /// clear, where only the bind's restore of Other.base's own row keeps it. In the plain
+    /// quick-filter route the grid has dropped its current cell (#2158). After a filter and its
+    /// clear, ruling 4's re-seat has put the grid's current cell back on topic-45, so the switch
+    /// starts with a current row, as from the kept cell. The keys reach topic-12's cell first and
+    /// only, the workspace says <c>TabFocused</c> once, and both bases keep their rows.</summary>
+    [Theory]
+    [InlineData("by the chord")]
+    [InlineData("by Control+Tab from the quick filter")]
+    [InlineData("by a click on Other.base's tab from Notes.base's kept cell")]
+    [InlineData("by Control+Tab from the quick filter after a filter and its clear")]
+    [InlineData("by a click on Other.base's tab from the quick filter after a filter and its clear")]
+    public void TabLanding_FromOneBaseToAnotherLandsOnTheOthersKeptRow(string route) => Sta(() =>
+    {
+        using var host = new ShownShell(BaseFixture(withOther: true));
+        WindowActivation.Activate(host.Shell);
+        (BaseSurfaceView surface, BaseDocumentViewModel first) = OpenTheBase(host);
+        AccessibleDataGrid grid = surface.GridForTests;
+        WorkspaceGroupViewModel group = host.Workspace.ActiveGroup;
+        WorkspaceTabViewModel firstTab = group.ActiveTab ?? throw new InvalidOperationException("premise: no tab is active");
+        SeatTheReader(host, grid, first);
+
+        host.Workspace.OpenPath("Other.base", WorkspaceOpenTarget.NewTab);
+        host.Settle();
+        WorkspaceTabViewModel secondTab = group.ActiveTab ?? throw new InvalidOperationException("premise: no tab is active after Other.base opened");
+        BaseDocumentViewModel second = Assert.IsType<BaseDocumentViewModel>(secondTab.Base);
+        Assert.False(ReferenceEquals(second, first), "premise: Other.base opened on Notes.base's document");
+        SettleUntil(
+            host,
+            () => ReferenceEquals(surface.Model, second) && second.State == BaseLoadState.Ready && grid.Grid.Items.Count == 60,
+            "premise: Other.base never showed its 60 rows in the same surface");
+        DrainTheBase(host, second);
+        SeatTheReaderOn(host, grid, second, OtherKept);
+
+        host.Workspace.PreviousTabCommand.Execute(null);
+        host.Settle();
+        host.Settle();
+        Assert.True(
+            ReferenceEquals(group.ActiveTab, firstTab) && ReferenceEquals(surface.Model, first),
+            "premise: Show Previous Tab did not bring Notes.base back in the same surface");
+        DrainTheBase(host, first);
+        SeatTheReader(host, grid, first);
+        bool fromTheFilter = route.Contains("from the quick filter", StringComparison.Ordinal);
+        if (fromTheFilter)
+        {
+            TextBox field = surface.QuickFilterForTests;
+            Assert.True(field.Focus(), "premise: Notes.base's quick filter refused the keys");
+            host.Settle();
+            if (route.EndsWith("after a filter and its clear", StringComparison.Ordinal))
+            {
+                field.Text = "topic-4";
+                SettleUntil(host, () => first.QuickFilterActive && grid.Grid.Items.Count == 10, "premise: the filter 'topic-4' never published its ten rows");
+                DrainTheBase(host, first);
+                field.Text = string.Empty;
+                SettleUntil(host, () => !first.QuickFilterActive && grid.Grid.Items.Count == 60, "premise: the cleared filter never showed the 60 rows again");
+                DrainTheBase(host, first);
+                Assert.True(
+                    ReferenceEquals(Keyboard.FocusedElement, field),
+                    $"premise: after the filter and its clear the keys are on {Describe(Keyboard.FocusedElement)}, not in Notes.base's quick filter");
+                Assert.True(
+                    CurrentIsKeptRow(grid),
+                    $"premise: after the filter and its clear the grid's current row is {CurrentAt(grid)}, not {KeptNote}: ruling 4's re-seat did not run");
+                Assert.True(first.SelectedRow?.FilePath == KeptNote, $"premise: after the filter and its clear Notes.base keeps {first.SelectedRow?.FilePath ?? "no row"} selected, not {KeptNote}");
+            }
+        }
+
+        var findings = new Findings();
+        using var landing = new KeptRowLanding(host, surface, second, OtherKept);
+        if (route == "by the chord")
+        {
+            PressThroughTheWindow(host, Key.OemCloseBrackets, ModifierKeys.Control | ModifierKeys.Shift);
+        }
+        else if (route.StartsWith("by Control+Tab", StringComparison.Ordinal))
+        {
+            PressThroughTheWindow(host, Key.Tab, ModifierKeys.Control);
+        }
+        else
+        {
+            Click(HeaderOf(host, secondTab));
+        }
+
+        host.Settle();
+        host.Settle();
+
+        Assert.True(
+            ReferenceEquals(group.ActiveTab, secondTab) && ReferenceEquals(surface.Model, second),
+            $"premise: the switch ({route}) left {group.ActiveTab?.Path ?? "no tab"} active, not Other.base in the same surface");
+        landing.ExpectFirstAndOnly(findings, $"the switch to Other.base ({route})", tabFocused: 1);
+        findings.Expect(first.SelectedRow?.FilePath == KeptNote, $"after the switch Notes.base keeps {first.SelectedRow?.FilePath ?? "no row"} selected, not {KeptNote}");
+        TellTheRun($"the switch to Other.base ({route}): {landing.Line()}");
+        findings.AssertNone($"The switch from one base to another ({route}) did not land on the other base's row first and only");
+    });
+
+    /// <summary>CB-35b round 6, the residual of fact 10 (the lead's ruling 4, D1, and amendment
+    /// B): a base that keeps no row takes none from the base before it. The reader sits on
+    /// topic-45 in Notes.base, and Other.base, never opened before, opens in a new tab of the
+    /// same group, so the same surface shows it. The grid's first bind of Other.base restores no
+    /// row: the row the grid held was Notes.base's. The keys take head's path, which amendment B
+    /// keeps: the tab's own hand-off lands on the grid's summary while Other.base has not
+    /// published and keeps no row, and the open's landing then takes them to Other.base's first
+    /// row, topic-00. So for this route only the fact does not read first and only: inside the
+    /// base the keys go to the summary, then to topic-00's cell, and nowhere else. The landing
+    /// makes topic-00 Other.base's selected row, as any landing on a row does, so row commands
+    /// act on the row the reader is on. The lead's four checks under D1: Other.base's selected
+    /// row is never topic-45, from before its first publication to the end; it is topic-00 after
+    /// the landing; the grid says nothing (no row or cell move, nor anything else); and
+    /// Other.base's file is byte for byte as it was. A base's selection is kept only in memory,
+    /// on its document's <c>SelectedRow</c>, and the workspace's saved layout holds no row.
+    /// Notes.base keeps topic-45. How many times the workspace said <c>TabFocused</c>, and each
+    /// selected row Other.base took, go to the test output.</summary>
+    [Fact]
+    public void TabLanding_ABaseOpenedFromAnothersKeptRowLandsOnItsFirstRow() => Sta(() =>
+    {
+        const string firstRow = "topic-00.md";
+        using var host = new ShownShell(BaseFixture(withOther: true));
+        WindowActivation.Activate(host.Shell);
+        (BaseSurfaceView surface, BaseDocumentViewModel first) = OpenTheBase(host);
+        AccessibleDataGrid grid = surface.GridForTests;
+        WorkspaceGroupViewModel group = host.Workspace.ActiveGroup;
+        SeatTheReader(host, grid, first);
+        string otherFile = Path.Combine(host.Root, "Other.base");
+        byte[] otherBytes = File.ReadAllBytes(otherFile);
+        var findings = new Findings();
+        using var landing = new KeptRowLanding(host, surface, first, firstRow);
+
+        host.Workspace.OpenPath("Other.base", WorkspaceOpenTarget.NewTab);
+        WorkspaceTabViewModel secondTab = group.ActiveTab ?? throw new InvalidOperationException("premise: no tab is active after Other.base opened");
+        BaseDocumentViewModel second = Assert.IsType<BaseDocumentViewModel>(secondTab.Base);
+        Assert.False(ReferenceEquals(second, first), "premise: Other.base opened on Notes.base's document");
+        // Other.base loads off the window's thread and publishes on it, so nothing has written
+        // its selection yet; the record below hears every write from here on.
+        Assert.True(
+            second.Result is null && second.SelectedRow is null,
+            $"premise: Other.base published, or kept {second.SelectedRow?.FilePath ?? "no row"}, before its selected row could be heard");
+        List<string> selections = [];
+        second.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(BaseDocumentViewModel.SelectedRow))
+            {
+                selections.Add(second.SelectedRow?.FilePath ?? "no row");
+            }
+        };
+        host.Settle();
+        SettleUntil(
+            host,
+            () => ReferenceEquals(surface.Model, second) && second.State == BaseLoadState.Ready && grid.Grid.Items.Count == 60,
+            "premise: Other.base never showed its 60 rows in the same surface");
+        DrainTheBase(host, second);
+        _ = PumpedDispatcher.PumpUntil(() => KeysOnRow(grid, firstRow), TimeSpan.FromSeconds(5));
+        host.Settle();
+        host.Settle();
+
+        string took = selections.Count == 0 ? "none" : string.Join(" -> ", selections);
+        TellTheRun($"Other.base opened from Notes.base's kept cell: Other.base's selected rows {took}; it keeps {second.SelectedRow?.FilePath ?? "no row"} selected, its current row is {CurrentAt(grid)}; {landing.Line()}");
+        Assert.True(
+            Keyboard.FocusedElement is DataGridCell cell && grid.Grid.IsAncestorOf(cell),
+            $"premise: after the open the keys never reached a cell of the surface's grid; they are on {Describe(Keyboard.FocusedElement)}: {landing.PathLine()}");
+        // Amendment B: head's path, the grid's summary first, then topic-00's cell.
+        List<FocusChange> inside = [.. landing.Changes.Where(change => change.Inside)];
+        findings.Expect(
+            inside.Count == 2 && inside[0].Name == "TextBlock(BaseTabGridSummary)" && inside[1].OnKeptRow,
+            $"the open of Other.base: inside the base the keys went {landing.PathLine()}, not to the grid's summary and then to {firstRow}'s row");
+        findings.Expect(KeysOnRow(grid, firstRow), $"after the open the keys are on {KeysAt(grid)}, not on Other.base's first row, {firstRow}");
+        findings.Expect(CurrentIs(grid, firstRow), $"after the open the grid's current row is {CurrentAt(grid)}, not Other.base's first row, {firstRow}");
+        findings.Expect(!selections.Contains(KeptNote), $"Other.base took Notes.base's row {KeptNote} as its selected row: its selected rows went {took}");
+        findings.Expect(second.SelectedRow?.FilePath == firstRow, $"after the landing Other.base keeps {second.SelectedRow?.FilePath ?? "no row"} selected, not its first row, {firstRow}");
+        findings.Expect(landing.Said.Count == 0, $"the open's landing said something, a row or cell move or another line: {string.Join(" | ", landing.Said)}");
+        findings.Expect(File.ReadAllBytes(otherFile).SequenceEqual(otherBytes), "the open changed Other.base's file");
+        findings.Expect(first.SelectedRow?.FilePath == KeptNote, $"after the open Notes.base keeps {first.SelectedRow?.FilePath ?? "no row"} selected, not {KeptNote}");
+        findings.AssertNone("A base opened from another base's kept row did not land on its own first row, silently, with that row as its selection and its file untouched");
+    });
+
+    /// <summary>CB-35b, the lead's R2 guard: a base renamed under the reader keeps the reader's
+    /// row. The rename retires the base's document and makes one at the new path, for the tab
+    /// that shows it (<c>RetargetBaseDocuments</c>) and for the Bases dock
+    /// (<c>RedockBaseFileSilently</c>), and each surface binds the new document for the first
+    /// time. The new document starts from the retired one's selected row, which the surface
+    /// finds again among the new rows by its key, so the keys stay on the reader's row. The
+    /// reader sits on topic-45; the session renames Notes.base to Renamed.base, as the Files
+    /// sidebar does, and the workspace retargets its paths. Then the keys, the grid's current row
+    /// and the new document's selected row are on topic-45. The lead's ruling (i): the base shows
+    /// three columns and the reader is on topic-45's cell in the second, reached by Right, and the
+    /// new document starts from the retired one's column as from its row, so the keys and the
+    /// grid's current cell are in the second column after the rename too. Where the keys went and
+    /// what the grid said go to the test output.</summary>
+    [Theory]
+    [InlineData("open in a tab")]
+    [InlineData("docked")]
+    public void TabLanding_ARenamedBaseKeepsTheReadersRow(string where) => Sta(() =>
+    {
+        using var host = new ShownShell(BaseFixture(threeColumns: true));
+        WindowActivation.Activate(host.Shell);
+        (BaseSurfaceView surface, BaseDocumentViewModel retired) = where == "docked" ? OpenTheDockedBase(host) : OpenTheBase(host);
+        AccessibleDataGrid grid = surface.GridForTests;
+        Assert.True(grid.Grid.Columns.Count == 3, $"premise: {where}, the view shows {grid.Grid.Columns.Count} columns, not 3");
+        SeatTheReader(host, grid, retired);
+        int readersIndex = grid.Grid.Columns.IndexOf(MoveTheReaderRight(host, grid, retired, KeptNote));
+        using var landing = new KeptRowLanding(host, surface, retired);
+
+        _ = host.Session.RenameFile("Notes.base", "Renamed.base");
+        host.Workspace.RetargetPath("Notes.base", "Renamed.base");
+        host.Settle();
+        SettleUntil(
+            host,
+            () => surface.Model is { Path: "Renamed.base", State: BaseLoadState.Ready }
+                && grid.Grid.Items.Count == 60
+                && surface.IsLoaded
+                && surface.IsVisible,
+            $"premise: {where}, the renamed base never showed its 60 rows in the same surface, loaded and shown");
+        BaseDocumentViewModel renamed = surface.Model!;
+        Assert.False(ReferenceEquals(renamed, retired), $"premise: {where}, the rename kept the retired document");
+        DrainTheBase(host, renamed);
+        _ = PumpedDispatcher.PumpUntil(() => KeysOnKeptRow(grid), TimeSpan.FromSeconds(5));
+        host.Settle();
+        host.Settle();
+
+        TellTheRun($"{where}: after the rename Renamed.base keeps {renamed.SelectedRow?.FilePath ?? "no row"} selected, its current row is {CurrentAt(grid)}; {landing.Line()}");
+        var findings = new Findings();
+        findings.Expect(KeysOnKeptRow(grid), $"{where}: after the rename the keys are on {KeysAt(grid)}, not on {KeptNote}'s row");
+        findings.Expect(CurrentIsKeptRow(grid), $"{where}: after the rename the grid's current row is {CurrentAt(grid)}, not {KeptNote}");
+        findings.Expect(renamed.SelectedRow?.FilePath == KeptNote, $"{where}: after the rename Renamed.base keeps {renamed.SelectedRow?.FilePath ?? "no row"} selected, not {KeptNote}");
+        findings.Expect(
+            Keyboard.FocusedElement is DataGridCell { Column: var column } && grid.Grid.Columns.IndexOf(column) == readersIndex,
+            $"{where}: after the rename the keys are on {Describe(Keyboard.FocusedElement)}, not in the reader's column, the second");
+        findings.Expect(
+            grid.Grid.CurrentCell.Column is { } current && grid.Grid.Columns.IndexOf(current) == readersIndex,
+            $"{where}: after the rename the grid's current column is {grid.Grid.CurrentCell.Column?.Header ?? "none"}, not the reader's, the second");
+        findings.AssertNone($"A base renamed under the reader ({where}) did not keep the reader's row and column");
+    });
+
+    /// <summary>CB-35b, a defect found on the way: a base tab marked missing keeps its base and
+    /// the reader's row when its file is found again. A Slate-owned Created or Renamed event
+    /// re-seats each missing tab whose file is back (<c>ReseatMissingTabs</c>). Before this chunk
+    /// the re-seat replaced the tab's item in place, which drops the tab's base, and nothing gave
+    /// it one again, so the tab showed no rows until it was reopened. Now a base tab gets the
+    /// document at the stored spelling, seeded with the reader's row when it is a new one. With
+    /// the same spelling the file never left: the workspace marks the tab missing, and the
+    /// re-seat finds the file where it was. With another spelling the session renames Notes.base
+    /// to notes.base, one file only on a volume that aliases spellings, so that case returns on a
+    /// volume that keeps case. Then the tab's base is ready in the same surface, the grid's
+    /// current row and the base's selected row are topic-45, nothing is said, and the file is
+    /// unchanged; with another spelling the document at Notes.base is retired. Fix (C): the base
+    /// shows three columns and the reader is on topic-45's cell in the second, reached by Right;
+    /// the grid's current cell is in the second column after the re-seat too, since a new
+    /// document starts from the retired one's column as from its row. The base, the rows and
+    /// where the keys went go to the test output.</summary>
+    [Theory]
+    [InlineData("the same spelling")]
+    [InlineData("another spelling")]
+    public void TabLanding_AMissingBaseFoundAgainKeepsTheReadersRow(string spelling) => Sta(() =>
+    {
+        bool respelled = spelling == "another spelling";
+        using var host = new ShownShell(BaseFixture(threeColumns: true));
+        if (respelled && !VolumeAliasesSpellings(host))
+        {
+            TellTheRun("another spelling: the volume keeps case, so the case does not apply");
+            return;
+        }
+
+        WindowActivation.Activate(host.Shell);
+        (BaseSurfaceView surface, BaseDocumentViewModel retired) = OpenTheBase(host);
+        AccessibleDataGrid grid = surface.GridForTests;
+        Assert.True(grid.Grid.Columns.Count == 3, $"premise: {spelling}, the view shows {grid.Grid.Columns.Count} columns, not 3");
+        SeatTheReader(host, grid, retired);
+        int readersIndex = grid.Grid.Columns.IndexOf(MoveTheReaderRight(host, grid, retired, KeptNote));
+        WorkspaceTabViewModel tab = host.Workspace.ActiveGroup.ActiveTab ?? throw new InvalidOperationException("premise: no tab is active");
+        Assert.True(tab.IsBase && ReferenceEquals(tab.Base, retired), $"premise: the active tab ({tab.Path}) does not hold the base the surface shows");
+        string stored = respelled ? "notes.base" : "Notes.base";
+
+        host.Workspace.InvalidatePath("Notes.base");
+        host.Settle();
+        Assert.True(tab.IsMissingFromDisk, "premise: the workspace did not mark the base's tab missing");
+        if (respelled)
+        {
+            _ = host.Session.RenameFile("Notes.base", stored);
+        }
+
+        string file = Path.Combine(host.Root, stored);
+        byte[] bytes = File.ReadAllBytes(file);
+        int announced = host.Announced.Count;
+        int rendered = host.RenderedAnnounced.Count;
+        List<A11yEvent> said = Tap(grid);
+
+        host.Workspace.ReseatMissingTabs();
+        Assert.True(
+            !tab.IsMissingFromDisk && tab.Path == stored,
+            $"premise: the re-seat did not run: the tab is at {tab.Path}, missing {tab.IsMissingFromDisk}, not at {stored} and back on disk");
+        _ = PumpedDispatcher.PumpUntil(
+            () => tab.Base is { State: BaseLoadState.Ready } ready && ReferenceEquals(surface.Model, ready) && grid.Grid.Items.Count == 60,
+            TimeSpan.FromSeconds(10));
+        if (tab.Base is { } shown)
+        {
+            DrainTheBase(host, shown);
+        }
+
+        if (respelled)
+        {
+            PumpedDispatcher.PumpUntilDrained(retired.WhenHandleClosed());
+        }
+
+        host.Settle();
+        host.Settle();
+
+        BaseDocumentViewModel? found = tab.Base;
+        string which = found is null
+            ? "no base"
+            : $"{found.Path}, {found.State}, {(ReferenceEquals(found, retired) ? "the same document" : "a new document")}";
+        TellTheRun($"{spelling}: after the re-seat the tab's base is {which}; it keeps {found?.SelectedRow?.FilePath ?? "no row"} selected; the grid's current row is {CurrentAt(grid)}; the keys are on {KeysAt(grid)}; the grid said {(said.Count == 0 ? "nothing" : string.Join(" | ", said))}");
+        var findings = new Findings();
+        findings.Expect(found is not null, $"{spelling}: the re-seated tab has no base (Base is null)");
+        findings.Expect(
+            found is { State: BaseLoadState.Ready } && ReferenceEquals(surface.Model, found),
+            $"{spelling}: the surface shows {surface.Model?.Path ?? "no base"} ({surface.Model?.State.ToString() ?? "no state"}), not the tab's base, ready");
+        findings.Expect(found is null || found.Path == stored, $"{spelling}: the tab's base is at {found?.Path}, not {stored}");
+        findings.Expect(CurrentIsKeptRow(grid), $"{spelling}: the grid's current row is {CurrentAt(grid)}, not {KeptNote}");
+        findings.Expect(
+            grid.Grid.CurrentCell.Column is { } current && grid.Grid.Columns.IndexOf(current) == readersIndex,
+            $"{spelling}: the grid's current column is {grid.Grid.CurrentCell.Column?.Header ?? "none"}, not the reader's, the second");
+        findings.Expect(found?.SelectedRow?.FilePath == KeptNote, $"{spelling}: the tab's base keeps {found?.SelectedRow?.FilePath ?? "no row"} selected, not {KeptNote}");
+        findings.Expect(host.Announced.Count == announced, $"{spelling}: the workspace said {string.Join(" | ", host.Announced.Skip(announced))}");
+        findings.Expect(host.RenderedAnnounced.Count == rendered, $"{spelling}: a surface said {string.Join(" | ", host.RenderedAnnounced.Skip(rendered))}");
+        findings.Expect(said.Count == 0, $"{spelling}: the grid said {string.Join(" | ", said)}");
+        findings.Expect(File.ReadAllBytes(file).SequenceEqual(bytes), $"{spelling}: the re-seat changed the base's file");
+        if (respelled)
+        {
+            findings.Expect(!ReferenceEquals(found, retired), "another spelling: the tab kept the document at Notes.base");
+            findings.Expect(!retired.HasHandleForTests, "another spelling: the document at Notes.base was not retired: its handle is still open");
+        }
+
+        findings.AssertNone($"A base tab marked missing whose file was found again ({spelling}) did not show its base on the reader's row, silently, with its file untouched");
+    });
+
+    /// <summary>CB-35b round 6, fact 11 (finding 6): UIA's SetFocus on the base's tab header,
+    /// through the tab control's item peer, with the keys in topic-01's editor, lands on the
+    /// kept row, first and only, with <c>TabFocused</c> once. WPF's peer calls the tab item's
+    /// <c>Focus()</c>, which selects the tab and, from the tab control's selection change, moves
+    /// the keys to the header; record W hears that move and hands what WPF lands in the content
+    /// to the kept row's cell. WPF's peer throws when <c>Focus()</c> answers false: the
+    /// tab item's <c>Focus()</c> answers false when its selection moved the keys on into the
+    /// content, so they never stayed on the header. The lead's ruling E: that refusal is not a
+    /// finding, and it goes to the test output with the landing.</summary>
+    [Fact]
+    public void TabLanding_UiaFocusOnTheBaseTabFromTheNoteLandsOnTheKeptRow() => Sta(() =>
+    {
+        using var host = new ShownShell(BaseFixture());
+        WindowActivation.Activate(host.Shell);
+        NoteAndBase tabs = OpenTheNoteAndTheBase(host);
+        GoToTheNote(host, tabs);
+        TabItem header = HeaderOf(host, tabs.BaseTab);
+        var findings = new Findings();
+        using var landing = new KeptRowLanding(host, tabs.Surface, tabs.Model);
+
+        string? refused = UiaFocus(header, tabs.BaseTab);
+        host.Settle();
+        host.Settle();
+
+        ExpectTheBaseBack(host, tabs, "UIA's SetFocus on the base's tab");
+        landing.ExpectFirstAndOnly(findings, "UIA's SetFocus on the base's tab", tabFocused: 1);
+        TellTheRun($"UIA's SetFocus on the base's tab: {(refused is null ? "accepted" : $"refused ({refused})")}; {landing.Line()}");
+        findings.AssertNone("UIA's SetFocus on the base's tab from topic-01 did not land on the reader's row first and only");
+    });
+
+    /// <summary>CB-35b round 6, fact 11's guard: UIA's SetFocus on the base's tab header while it
+    /// is already the selected tab puts the keys on the header and leaves them there. Nothing
+    /// inside the base takes them, no tab is announced, and the base keeps the row.</summary>
+    [Fact]
+    public void TabLanding_UiaFocusOnTheSelectedBaseTabStaysOnTheTab() => Sta(() =>
+    {
+        using var host = new ShownShell(BaseFixture());
+        WindowActivation.Activate(host.Shell);
+        NoteAndBase tabs = OpenTheNoteAndTheBase(host);
+        TabItem header = HeaderOf(host, tabs.BaseTab);
+        Assert.True(header.IsSelected, "premise: the base's tab is not the selected one");
+        var findings = new Findings();
+        using var landing = new KeptRowLanding(host, tabs.Surface, tabs.Model);
+
+        string? refused = UiaFocus(header, tabs.BaseTab);
+        host.Settle();
+        host.Settle();
+
+        findings.Expect(refused is null, $"UIA's SetFocus on the selected base tab was refused: {refused}");
+        findings.Expect(ReferenceEquals(Keyboard.FocusedElement, header), $"after UIA's SetFocus on the selected base tab the keys are on {Describe(Keyboard.FocusedElement)}, not on the tab");
+        findings.Expect(!landing.Changes.Any(change => change.Inside), $"UIA's SetFocus on the selected base tab moved the keys inside the base: {landing.PathLine()}");
+        findings.Expect(landing.TabFocused == 0, $"UIA's SetFocus on the selected base tab said TabFocused {landing.TabFocused} times");
+        findings.Expect(tabs.Model.SelectedRow?.FilePath == KeptNote, $"after UIA's SetFocus the base keeps {tabs.Model.SelectedRow?.FilePath ?? "no row"} selected, not {KeptNote}");
+        TellTheRun($"UIA's SetFocus on the selected base tab: {landing.Line()}");
+        findings.AssertNone("UIA's SetFocus on the selected base tab did not stay on the tab");
+    });
+
+    /// <summary>CB-35b round 6, fact 12 (Rule B's click guard): a click on another row's cell,
+    /// with the keys in the quick filter, lands on that row: the clicked cell is the first and
+    /// only focus inside the base, and the keys, the grid's current row and the base's selected
+    /// row all follow it. Rule B redirects only a recorded Tab press, never a click.</summary>
+    [Fact]
+    public void TabLanding_AClickOnARowFromTheFilterLandsOnThatRow() => Sta(() =>
+    {
+        using var host = new ShownShell(BaseFixture());
+        WindowActivation.Activate(host.Shell);
+        (BaseSurfaceView surface, BaseDocumentViewModel model) = OpenTheBase(host);
+        AccessibleDataGrid grid = surface.GridForTests;
+        SeatTheReader(host, grid, model);
+        const string clicked = "topic-47.md";
+        object item = grid.Grid.Items.Cast<object>().Single(row => row is BaseGridRowViewModel { Row.FilePath: clicked });
+        DataGridCell cell = Assert.Single(
+            Descendants<DataGridCell>(Assert.IsType<DataGridRow>(grid.Grid.ItemContainerGenerator.ContainerFromItem(item))),
+            candidate => candidate.IsVisible);
+        Assert.True(surface.QuickFilterForTests.Focus(), "premise: the quick filter refused the keys");
+        host.Settle();
+        var findings = new Findings();
+        using var landing = new KeptRowLanding(host, surface, model, clicked);
+
+        Click(cell);
+        host.Settle();
+        host.Settle();
+
+        landing.ExpectInsideFirstAndOnly(findings, $"the click on {clicked}'s row");
+        findings.Expect(KeysOnRow(grid, clicked), $"after the click the keys are on {KeysAt(grid)}, not on {clicked}'s row");
+        findings.Expect(CurrentIs(grid, clicked), $"after the click the grid's current row is {CurrentAt(grid)}, not {clicked}");
+        findings.Expect(model.SelectedRow?.FilePath == clicked, $"after the click the base keeps {model.SelectedRow?.FilePath ?? "no row"} selected, not {clicked}");
+        TellTheRun($"the click on {clicked}'s row: {landing.Line()}");
+        findings.AssertNone("A click on a row from the Bases quick filter did not land on that row");
+    });
+
+    /// <summary>CB-35b round 6, fact 13: with no kept row, head's landing stays. The reader takes
+    /// topic-45, then filters the base with 'topic-0', which drops topic-45 (ten rows, topic-00
+    /// to topic-09), so the base keeps no row. Going to topic-01 clears the filter (contract
+    /// C5) and the base shows its 60 rows again, still keeping none. Coming back, the surface's
+    /// landing has no kept row and lands on the grid's current or first cell: the keys end on
+    /// topic-00's cell, no focus change on the way is the bare grid, and the workspace says
+    /// <c>TabFocused</c> once. The order the keys took goes to the test output.</summary>
+    [Fact]
+    public void TabLanding_WithNoKeptRowTheSwitchBackLandsOnTheFirstRow() => Sta(() =>
+    {
+        using var host = new ShownShell(BaseFixture());
+        WindowActivation.Activate(host.Shell);
+        NoteAndBase tabs = OpenTheNoteAndTheBase(host);
+        TextBox field = tabs.Surface.QuickFilterForTests;
+        Assert.True(field.Focus(), "premise: the quick filter refused the keys");
+        host.Settle();
+        field.Text = "topic-0";
+        SettleUntil(host, () => tabs.Model.QuickFilterActive && tabs.Grid.Grid.Items.Count == 10, "premise: the filter 'topic-0' never published its ten rows");
+        DrainTheBase(host, tabs.Model);
+        Assert.False(tabs.Grid.Grid.Items.Cast<object>().Any(IsKept), $"premise: the filter 'topic-0' kept {KeptNote}'s row");
+        GoToTheNote(host, tabs, keepsTheRow: false);
+        DrainTheBase(host, tabs.Model);
+        Assert.True(
+            !tabs.Model.QuickFilterActive && tabs.Model.SelectedRow is null,
+            $"premise: in topic-01's tab the base's filter is {(tabs.Model.QuickFilterActive ? "still active" : "cleared")} and it keeps {tabs.Model.SelectedRow?.FilePath ?? "no row"} selected; the fact needs the filter cleared and no row kept");
+        const string first = "topic-00.md";
+        var findings = new Findings();
+        using var landing = new KeptRowLanding(host, tabs.Surface, tabs.Model, first);
+
+        host.Workspace.PreviousTabCommand.Execute(null);
+        host.Settle();
+        host.Settle();
+
+        ExpectTheBaseBack(host, tabs, "Show Previous Tab");
+        findings.Expect(KeysOnRow(tabs.Grid, first), $"after the switch back the keys are on {KeysAt(tabs.Grid)}, not on {first}'s row");
+        findings.Expect(!landing.Changes.Any(change => change.OnABareGrid), $"on the way back the bare grid held the keys: {landing.PathLine()}");
+        findings.Expect(landing.TabFocused == 1, $"the switch back said TabFocused {landing.TabFocused} times, not once");
+        TellTheRun($"the switch back with no kept row: {landing.Line()}; the base keeps {tabs.Model.SelectedRow?.FilePath ?? "no row"} selected");
+        findings.AssertNone("The switch back to a base with no kept row did not land on its first row");
+    });
+
+    /// <summary>CB-35b round 6, fact 14: Tab from the kept row's cell (the view's one column, so
+    /// its last cell) moves on. The keys leave topic-45's cell and do not come back to it, no
+    /// focus change is the bare grid, and no tab is announced. Where they went goes to the test
+    /// output (on head, WPF's grid moves them to the next row's cell).</summary>
+    [Fact]
+    public void TabLanding_TabFromTheKeptRowMovesOn() => Sta(() =>
+    {
+        using var host = new ShownShell(BaseFixture());
+        WindowActivation.Activate(host.Shell);
+        (BaseSurfaceView surface, BaseDocumentViewModel model) = OpenTheBase(host);
+        AccessibleDataGrid grid = surface.GridForTests;
+        SeatTheReader(host, grid, model);
+        Assert.Single(grid.Grid.Columns);
+        var findings = new Findings();
+        using var landing = new KeptRowLanding(host, surface, model);
+
+        PressThroughTheWindow(host, Key.Tab, ModifierKeys.None);
+        host.Settle();
+        host.Settle();
+
+        findings.Expect(landing.Changes.Count > 0 && !KeysOnKeptRow(grid), $"Tab from the kept row's cell left the keys on {KeysAt(grid)}");
+        findings.Expect(!landing.Changes.Any(change => change.OnKeptRow || change.OnABareGrid), $"Tab from the kept row's cell came back to it or to the bare grid: {landing.PathLine()}");
+        findings.Expect(landing.TabFocused == 0, $"Tab from the kept row's cell said TabFocused {landing.TabFocused} times");
+        TellTheRun($"Tab from the kept row's cell: {landing.Line()}");
+        findings.AssertNone("Tab from the kept row's cell did not move on");
+    });
+
+    /// <summary>CB-35b round 6, fact 14's twin (a guard): Shift+Tab from the kept row's cell (the
+    /// view's one column, so its first cell) moves back. Rule B never records a press made while
+    /// the keys are in the grid, Shift+Tab included, so WPF's grid moves them itself. The keys
+    /// leave topic-45's cell and do not come back to it, no focus change is the bare grid, and
+    /// no tab is announced. Where they went goes to the test output (on head, WPF's grid moves
+    /// them to the row before's cell, topic-44).</summary>
+    [Fact]
+    public void TabLanding_ShiftTabFromTheKeptRowMovesBack() => Sta(() =>
+    {
+        using var host = new ShownShell(BaseFixture());
+        WindowActivation.Activate(host.Shell);
+        (BaseSurfaceView surface, BaseDocumentViewModel model) = OpenTheBase(host);
+        AccessibleDataGrid grid = surface.GridForTests;
+        SeatTheReader(host, grid, model);
+        Assert.Single(grid.Grid.Columns);
+        var findings = new Findings();
+        using var landing = new KeptRowLanding(host, surface, model);
+
+        PressThroughTheWindow(host, Key.Tab, ModifierKeys.Shift);
+        host.Settle();
+        host.Settle();
+
+        findings.Expect(landing.Changes.Count > 0 && !KeysOnKeptRow(grid), $"Shift+Tab from the kept row's cell left the keys on {KeysAt(grid)}");
+        findings.Expect(!landing.Changes.Any(change => change.OnKeptRow || change.OnABareGrid), $"Shift+Tab from the kept row's cell came back to it or to the bare grid: {landing.PathLine()}");
+        findings.Expect(landing.TabFocused == 0, $"Shift+Tab from the kept row's cell said TabFocused {landing.TabFocused} times");
+        TellTheRun($"Shift+Tab from the kept row's cell: {landing.Line()}");
+        findings.AssertNone("Shift+Tab from the kept row's cell did not move back");
+    });
+
+    /// <summary>CB-35b round 6, fact 15: the Bases dock (<c>BasesDockSurface</c>, the read-only
+    /// surface in the right pane) keeps the same rule. Notes.base docked, the reader on
+    /// topic-45 in the dock's grid, the keys in the dock's quick filter: Tab lands on topic-45's
+    /// cell, first and only, and says nothing.</summary>
+    [Fact]
+    public void TabLanding_TabFromTheDockFilterLandsOnTheKeptRow() => Sta(() =>
+    {
+        using var host = new ShownShell(BaseFixture());
+        WindowActivation.Activate(host.Shell);
+        host.Workspace.DockBaseFileToSidebar("Notes.base", "Notes");
+        host.Settle();
+        BaseSurfaceView dock = host.Shell.BasesDockSurface;
+        BaseDocumentViewModel model = Assert.IsType<BaseDocumentViewModel>(host.Workspace.BasesDockDocument);
+        AccessibleDataGrid grid = dock.GridForTests;
+        SettleUntil(
+            host,
+            () => dock.IsVisible && ReferenceEquals(dock.Model, model) && model.State == BaseLoadState.Ready && grid.Grid.Items.Count == 60,
+            "premise: the Bases dock never showed its 60 rows");
+        DrainTheBase(host, model);
+        SeatTheReader(host, grid, model);
+        Assert.True(dock.QuickFilterForTests.Focus(), "premise: the dock's quick filter refused the keys");
+        host.Settle();
+        Assert.False(CurrentIsKeptRow(grid), CurrencyDropPremise);
+        var findings = new Findings();
+        using var landing = new KeptRowLanding(host, dock, model);
+
+        PressThroughTheWindow(host, Key.Tab, ModifierKeys.None);
+        host.Settle();
+        host.Settle();
+
+        landing.ExpectFirstAndOnly(findings, "Tab from the dock's quick filter", tabFocused: 0);
+        TellTheRun($"Tab from the dock's quick filter: {landing.Line()}");
+        findings.AssertNone("Tab from the Bases dock's quick filter did not land on the reader's row first and only");
+    });
+
+    /// <summary>CB-35b round 6, fact 16 (a guard): the chord from the base's kept cell to
+    /// topic-01 lands in topic-01's editor, and with topic-01 in reading mode in its reading
+    /// surface; the workspace says <c>TabFocused</c> once, and the base keeps the row.</summary>
+    [Theory]
+    [InlineData("its editor")]
+    [InlineData("its reading surface")]
+    public void TabLanding_TheChordToANoteLandsInItsEditorOrReadingSurface(string where) => Sta(() =>
+    {
+        using var host = new ShownShell(BaseFixture());
+        WindowActivation.Activate(host.Shell);
+        NoteAndBase tabs = OpenTheNoteAndTheBase(host);
+        if (where == "its reading surface")
+        {
+            GoToTheNote(host, tabs);
+            host.Workspace.ToggleReadingModeCommand.Execute(null);
+            host.Settle();
+            host.Settle();
+            Assert.True(tabs.NoteTab.IsReadingMode, "premise: topic-01 is not in reading mode");
+            host.Workspace.PreviousTabCommand.Execute(null);
+            host.Settle();
+            host.Settle();
+            ExpectTheBaseBack(host, tabs, "Show Previous Tab");
+            SeatTheReader(host, tabs.Grid, tabs.Model);
+        }
+
+        var findings = new Findings();
+        using var landing = new KeptRowLanding(host, tabs.Surface, tabs.Model);
+
+        PressThroughTheWindow(host, Key.OemCloseBrackets, ModifierKeys.Control | ModifierKeys.Shift);
+        host.Settle();
+        host.Settle();
+        Func<bool> landed = where == "its editor" ? KeysInAnEditor : KeysInReading;
+        _ = PumpedDispatcher.PumpUntil(landed, TimeSpan.FromSeconds(5));
+        host.Settle();
+
+        Assert.True(ReferenceEquals(tabs.Group.ActiveTab, tabs.NoteTab), $"premise: the chord left {tabs.Group.ActiveTab?.Path ?? "no tab"} active, not topic-01");
+        findings.Expect(landed(), $"after the chord the keys are on {Describe(Keyboard.FocusedElement)}, not in topic-01's {where[4..]}");
+        findings.Expect(landing.TabFocused == 1, $"the chord said TabFocused {landing.TabFocused} times, not once");
+        findings.Expect(tabs.Model.SelectedRow?.FilePath == KeptNote, $"in topic-01's tab the base keeps {tabs.Model.SelectedRow?.FilePath ?? "no row"} selected, not {KeptNote}");
+        TellTheRun($"the chord to topic-01 ({where}): {landing.Line()}");
+        findings.AssertNone($"The chord to topic-01 did not land in {where}");
+    });
+
+    /// <summary>CB-35b round 6, fact 17 (found item 3, today's behaviour): Control+Tab and
+    /// Control+Shift+Tab from the base's kept cell do not switch tabs. WPF's grid handles Tab
+    /// with any modifier while it has a current cell (<c>DataGrid.OnKeyDown</c>, its Tab
+    /// handling) and moves the keys itself, so the tab control never sees the key: the base
+    /// stays the active tab and no tab is announced. Where the keys went goes to the test
+    /// output; the fact does not pin it.</summary>
+    [Theory]
+    [InlineData("Control+Tab")]
+    [InlineData("Control+Shift+Tab")]
+    public void TabLanding_ControlTabFromABaseCellStaysInTheBaseTab(string chord) => Sta(() =>
+    {
+        using var host = new ShownShell(BaseFixture());
+        WindowActivation.Activate(host.Shell);
+        NoteAndBase tabs = OpenTheNoteAndTheBase(host);
+        var findings = new Findings();
+        using var landing = new KeptRowLanding(host, tabs.Surface, tabs.Model);
+
+        PressThroughTheWindow(host, Key.Tab, ChordModifiers(chord));
+        host.Settle();
+        host.Settle();
+
+        findings.Expect(ReferenceEquals(tabs.Group.ActiveTab, tabs.BaseTab), $"{chord} from the kept row's cell switched to {tabs.Group.ActiveTab?.Path ?? "no tab"}: the grid no longer keeps it");
+        findings.Expect(landing.TabFocused == 0, $"{chord} from the kept row's cell said TabFocused {landing.TabFocused} times");
+        TellTheRun($"{chord} from the kept row's cell: the active tab is {tabs.Group.ActiveTab?.Path ?? "none"}; {landing.Line()}");
+        findings.AssertNone($"{chord} from a base cell no longer stays in the base's tab");
+    });
+
+    /// <summary>CB-35b round 6: Control+Tab from the base's quick filter, with the reader on
+    /// topic-45, switches to topic-01 as it does on head. Record P takes this press (a Tab with
+    /// any modifiers), and the landing is outside the base, so nothing consumes it. The press
+    /// holds Control in the thread's key state, as the chord facts do, and the surface's own
+    /// PreviewKeyDown reads it as Tab with Control held. The tab control takes the key and
+    /// selects topic-01, the workspace says <c>TabFocused</c> once, no focus change on the way
+    /// is a grid or a cell in one, and the keys end in topic-01's content: not on the tab
+    /// control or a tab header, and in no base surface. The base keeps topic-45. Where in
+    /// topic-01's content the keys end goes to the test output, to be pinned once a run has
+    /// shown it.</summary>
+    [Fact]
+    public void TabLanding_ControlTabFromTheBaseFilterSwitchesToTheNote() => Sta(() =>
+    {
+        using var host = new ShownShell(BaseFixture());
+        WindowActivation.Activate(host.Shell);
+        NoteAndBase tabs = OpenTheNoteAndTheBase(host);
+        Assert.True(tabs.Surface.QuickFilterForTests.Focus(), "premise: the quick filter refused the keys");
+        host.Settle();
+        Assert.True(
+            ReferenceEquals(Keyboard.FocusedElement, tabs.Surface.QuickFilterForTests),
+            $"premise: the keys are on {Describe(Keyboard.FocusedElement)}, not in the base's quick filter");
+        TabControl strip = Assert.Single(Descendants<TabControl>(host.Shell), control => control.Items.Contains(tabs.BaseTab));
+        var findings = new Findings();
+        using var landing = new KeptRowLanding(host, tabs.Surface, tabs.Model);
+        PressTab(host, tabs.Surface, ModifierKeys.Control);
+
+        string where = Describe(Keyboard.FocusedElement);
+        findings.Expect(
+            ReferenceEquals(tabs.Group.ActiveTab, tabs.NoteTab) && ReferenceEquals(strip.SelectedItem, tabs.NoteTab),
+            $"Control+Tab from the quick filter left {tabs.Group.ActiveTab?.Path ?? "no tab"} active, not topic-01");
+        findings.Expect(!landing.Changes.Any(change => change.InAGrid), $"on the way to topic-01 a grid or a cell in one took the keys: {landing.PathLine()}");
+        findings.Expect(
+            Keyboard.FocusedElement is DependencyObject focused
+                && !ReferenceEquals(focused, strip)
+                && ReferenceEquals(Above<TabControl>(focused), strip)
+                && Above<TabItem>(focused) is null
+                && Above<BaseSurfaceView>(focused) is null,
+            $"after Control+Tab from the quick filter the keys are on {where}, not in topic-01's content");
+        findings.Expect(landing.TabFocused == 1, $"Control+Tab from the quick filter said TabFocused {landing.TabFocused} times, not once");
+        findings.Expect(tabs.Model.SelectedRow?.FilePath == KeptNote, $"after Control+Tab the base keeps {tabs.Model.SelectedRow?.FilePath ?? "no row"} selected, not {KeptNote}");
+        TellTheRun($"Control+Tab from the quick filter: the keys end on {where}{(KeysInAnEditor() ? ", in topic-01's editor" : string.Empty)}; {landing.Line()}");
+        findings.AssertNone("Control+Tab from the Bases quick filter did not switch to topic-01 as on head");
+    });
+
+    /// <summary>CB-35b round 6, fact 20: Control+Tab from the quick filter of a base that is the
+    /// only tab in its group lands on the kept row, first and only, and says nothing. The
+    /// workspace's tab control takes the press even with one tab: it calls SetFocus on its only
+    /// header, which moves the keys to the first stop in the tab's content
+    /// (<c>TabControl.OnKeyDown</c>, <c>TabItem.OnPreviewGotKeyboardFocus</c>). Hold 1's record:
+    /// on head the keys reach topic-45 and the grid says <c>GridCellMoved</c>. The reader sits on
+    /// topic-45, the keys are in the quick filter, and the surface's own PreviewKeyDown reads
+    /// one Tab press with Control alone. The keys reach topic-45's cell first and only, the grid
+    /// says no move, no tab is announced, and the base keeps topic-45.</summary>
+    [Fact]
+    public void TabLanding_ControlTabFromTheOnlyTabsFilterLandsOnTheKeptRow() => Sta(() =>
+    {
+        using var host = new ShownShell(BaseFixture());
+        WindowActivation.Activate(host.Shell);
+        (BaseSurfaceView surface, BaseDocumentViewModel model) = OpenTheBase(host);
+        WorkspaceGroupViewModel group = host.Workspace.ActiveGroup;
+        Assert.True(
+            group.Tabs.Count == 1 && ReferenceEquals(group.ActiveTab?.Base, model),
+            $"premise: the group holds {string.Join(", ", group.Tabs.Select(tab => tab.Path))}, not the base alone");
+        AccessibleDataGrid grid = surface.GridForTests;
+        SeatTheReader(host, grid, model);
+        TextBox field = surface.QuickFilterForTests;
+        Assert.True(field.Focus(), "premise: the quick filter refused the keys");
+        host.Settle();
+        Assert.True(
+            ReferenceEquals(Keyboard.FocusedElement, field),
+            $"premise: the keys are on {Describe(Keyboard.FocusedElement)}, not in the quick filter");
+        Assert.False(CurrentIsKeptRow(grid), CurrencyDropPremise);
+        Assert.True(Above<TabControl>(field) is not null, "premise: the base's quick filter is not in the workspace's tab control");
+        var findings = new Findings();
+        using var landing = new KeptRowLanding(host, surface, model);
+        PressTab(host, surface, ModifierKeys.Control);
+
+        landing.ExpectFirstAndOnly(findings, "Control+Tab from the only tab's quick filter", tabFocused: 0);
+        TellTheRun($"Control+Tab from the only tab's quick filter: the keys end on {Describe(Keyboard.FocusedElement)}; {landing.Line()}");
+        findings.AssertNone("Control+Tab from the quick filter of the only tab did not land on the reader's row first and only");
+    });
+
+    /// <summary>CB-35b round 6, fact 21: plain Shift+Tab from the Bases dock's quick filter
+    /// never puts the keys in the grid, says nothing, and leaves the kept row as it was. The
+    /// reader sits on topic-45 in the dock's grid, the keys are in the dock's quick filter, no
+    /// tab control stands above it, and the surface's own PreviewKeyDown reads one Tab press
+    /// with Shift alone. No focus change is a grid or a cell in one, the grid says nothing and
+    /// no tab is announced, the base keeps topic-45, and the grid's current row is the one it
+    /// had before the press (WPF's grid drops its current cell as the keys leave it, #2158, so
+    /// the fact compares the two). Where the keys end goes to the test output only: hold 1's
+    /// record has them on the base's Refresh button, and a toolbar change may move it.</summary>
+    [Fact]
+    public void TabLanding_ShiftTabFromTheDockFilterNeverEntersTheGrid() => Sta(() =>
+    {
+        using var host = new ShownShell(BaseFixture());
+        WindowActivation.Activate(host.Shell);
+        (BaseSurfaceView dock, BaseDocumentViewModel model) = OpenTheDockedBase(host);
+        AccessibleDataGrid grid = dock.GridForTests;
+        SeatTheReader(host, grid, model);
+        TextBox field = dock.QuickFilterForTests;
+        Assert.True(field.Focus(), "premise: the dock's quick filter refused the keys");
+        host.Settle();
+        Assert.True(
+            ReferenceEquals(Keyboard.FocusedElement, field),
+            $"premise: the keys are on {Describe(Keyboard.FocusedElement)}, not in the dock's quick filter");
+        Assert.True(Above<TabControl>(field) is null, "premise: a tab control stands above the dock's quick filter");
+        object? currentBefore = grid.Grid.CurrentCell.Item;
+        string currentBeforeText = CurrentAt(grid);
+        var findings = new Findings();
+        using var landing = new KeptRowLanding(host, dock, model);
+        PressTab(host, dock, ModifierKeys.Shift);
+
+        findings.Expect(!landing.Changes.Any(change => change.InAGrid), $"Shift+Tab from the dock's quick filter put the keys in a grid: {landing.PathLine()}");
+        findings.Expect(landing.Said.Count == 0, $"after Shift+Tab from the dock's quick filter the grid said: {string.Join(" | ", landing.Said)}");
+        findings.Expect(landing.TabFocused == 0, $"Shift+Tab from the dock's quick filter said TabFocused {landing.TabFocused} times");
+        findings.Expect(model.SelectedRow?.FilePath == KeptNote, $"after Shift+Tab the base keeps {model.SelectedRow?.FilePath ?? "no row"} selected, not {KeptNote}");
+        findings.Expect(
+            ReferenceEquals(grid.Grid.CurrentCell.Item, currentBefore),
+            $"Shift+Tab moved the grid's current row from {currentBeforeText} to {CurrentAt(grid)}");
+        TellTheRun($"Shift+Tab from the dock's quick filter: the keys end on {Describe(Keyboard.FocusedElement)}; the grid's current row was {currentBeforeText}, is {CurrentAt(grid)}; {landing.Line()}");
+        findings.AssertNone("Shift+Tab from the Bases dock's quick filter entered the grid or moved the reader's row");
+    });
+
+    /// <summary>CB-35b round 6, the lead's probe (ruling 8), a record only: where the window's
+    /// tab order wraps while the Bases dock shows. Notes.base is docked and the reader sits on
+    /// topic-45 in the dock's grid. The window's own traversal moves the keys to its last stop,
+    /// then one Tab is pressed; or to its first stop, then one Shift+Tab. The window cycles its
+    /// tab order, and no group of the dock's own stands between its grid and the window, so the
+    /// tab indexes of the dock's grid and summary are ordered with the window's other stops and
+    /// the wrap may land in the dock. The record names the stop the keys started on, the path
+    /// they took, and where they ended. The fact asserts nothing beyond its premises. The lead
+    /// rules on a local tab order for the dock after the run.</summary>
+    [Theory]
+    [InlineData("Tab past the window's last stop")]
+    [InlineData("Shift+Tab from the window's first stop")]
+    public void TabLanding_ProbeWhereTheWindowsTabOrderWrapsWithTheDockShown(string route) => Sta(() =>
+    {
+        using var host = new ShownShell(BaseFixture());
+        WindowActivation.Activate(host.Shell);
+        (BaseSurfaceView dock, BaseDocumentViewModel model) = OpenTheDockedBase(host);
+        AccessibleDataGrid grid = dock.GridForTests;
+        SeatTheReader(host, grid, model);
+        bool forward = route.StartsWith("Tab ", StringComparison.Ordinal);
+        bool moved = host.Shell.MoveFocus(new TraversalRequest(forward ? FocusNavigationDirection.Last : FocusNavigationDirection.First));
+        host.Settle();
+        host.Settle();
+        Assert.True(Keyboard.FocusedElement is not null, $"premise: the window's traversal to its {(forward ? "last" : "first")} stop left the keys nowhere");
+        string start = $"{Describe(Keyboard.FocusedElement)}{(dock.IsKeyboardFocusWithin ? " [in the dock]" : string.Empty)}";
+        using var landing = new KeptRowLanding(host, dock, model);
+
+        PressThroughTheWindow(host, Key.Tab, forward ? ModifierKeys.None : ModifierKeys.Shift);
+        host.Settle();
+        host.Settle();
+
+        TellTheRun(
+            $"{route}, with the dock shown: the window's traversal answered {moved} and left the keys on {start}; "
+            + $"after the press they are on {Describe(Keyboard.FocusedElement)}, {(dock.IsKeyboardFocusWithin ? "in the dock" : "outside the dock")}; "
+            + $"the dock's grid's current row is {CurrentAt(grid)} and the base keeps {model.SelectedRow?.FilePath ?? "no row"} selected; {landing.Line()}");
+    });
+
+    /// <summary>CB-35b, the lead's R2, the press, and ruling (f): a Tab landing on the kept row's
+    /// cell itself says nothing, and a key pressed after it moves as it does on head. The reader
+    /// sits on topic-00, the first row, so it is the row the base keeps: Tab from the base's quick
+    /// filter lands on the first realized cell, which is the kept row's cell itself. WPF's grid
+    /// dropped its current cell when the keys went to the quick filter (#2158), so on head that
+    /// landing puts the current cell back and the grid says a cell move; record P puts the grid's
+    /// current cell there first, silently, and stays set. Down follows through WPF's input
+    /// pipeline with nothing settled between the presses, so the Tab's own clear, a post at Input
+    /// priority, has not run. The grid says nothing on the Tab, read before the Down, and the keys
+    /// end on topic-01. The lead's route began at the tab header; under (c'') Tab from the header
+    /// lands on the grid's summary, from which Down reaches no cell, so the fact takes the quick
+    /// filter's Tab onto the kept row.</summary>
+    [Fact]
+    public void TabLanding_ADownAfterATabOntoTheKeptRowMovesOn() => Sta(() =>
+    {
+        const string kept = "topic-00.md";
+        const string next = "topic-01.md";
+        using var host = new ShownShell(BaseFixture());
+        WindowActivation.Activate(host.Shell);
+        (BaseSurfaceView surface, BaseDocumentViewModel model) = OpenTheBase(host);
+        AccessibleDataGrid grid = surface.GridForTests;
+        SeatTheReaderOn(host, grid, model, kept);
+        Assert.True(surface.QuickFilterForTests.Focus(), "premise: the quick filter refused the keys");
+        host.Settle();
+        Assert.False(CurrentIs(grid, kept), CurrencyDropPremise);
+        var findings = new Findings();
+        using var landing = new KeptRowLanding(host, surface, model, kept);
+
+        PressThroughTheWindow(host, Key.Tab, ModifierKeys.None);
+        Assert.True(KeysOnRow(grid, kept), $"premise: Tab from the quick filter left the keys on {KeysAt(grid)}, not on the kept row, {kept}: {landing.PathLine()}");
+        string saidOnTheTab = landing.Said.Count == 0 ? "nothing" : string.Join(" | ", landing.Said);
+        PressThroughTheWindow(host, Key.Down, ModifierKeys.None);
+        host.Settle();
+        host.Settle();
+
+        TellTheRun($"Tab from the quick filter onto {kept}, then Down: on the Tab the grid said {saidOnTheTab}; {landing.Line()}");
+        findings.Expect(saidOnTheTab == "nothing", $"Tab from the quick filter onto {kept}'s cell: the grid said {saidOnTheTab}, not nothing");
+        findings.Expect(KeysOnRow(grid, next), $"Down after the Tab landing left the keys on {KeysAt(grid)}, not on {next}: {landing.PathLine()}");
+        findings.AssertNone("A Tab onto the kept row was not silent, or a Down after it did not move on");
+    });
+
+    /// <summary>CB-35b, the lead's R2, the click: a click after a Tab landing that record P left
+    /// alone lands where it clicks. The reader sits on topic-45. Head's order from the base's
+    /// tab header is the tab's close button, then the grid's summary, head's first stop of the
+    /// tab's content (<see cref="HeadsBaseTabOrder"/>, pinned by hold C). One Tab from the header,
+    /// settled, puts the keys on the close button (a premise). Tab from the close button lands
+    /// on the summary, which P leaves alone; a click on topic-47's cell follows with nothing
+    /// settled between, so the Tab's own clear has not run. The Tab leaves the keys on the
+    /// summary, and the keys end on topic-47, the grid's current row with them, and the base
+    /// keeps topic-47 selected, as a click does.</summary>
+    [Fact]
+    public void TabLanding_AClickAfterATabLandsWhereItClicks() => Sta(() =>
+    {
+        const string clicked = "topic-47.md";
+        using var host = new ShownShell(BaseFixture());
+        WindowActivation.Activate(host.Shell);
+        (BaseSurfaceView surface, BaseDocumentViewModel model) = OpenTheBase(host);
+        AccessibleDataGrid grid = surface.GridForTests;
+        SeatTheReader(host, grid, model);
+        object item = grid.Grid.Items.Cast<object>().Single(row => row is BaseGridRowViewModel { Row.FilePath: clicked });
+        DataGridCell cell = Assert.Single(
+            Descendants<DataGridCell>(Assert.IsType<DataGridRow>(grid.Grid.ItemContainerGenerator.ContainerFromItem(item))),
+            candidate => candidate.IsVisible);
+        WorkspaceTabViewModel tab = host.Workspace.ActiveGroup.ActiveTab ?? throw new InvalidOperationException("premise: no tab is active");
+        Assert.True(HeaderOf(host, tab).Focus(), "premise: the base's tab header refused the keys");
+        host.Settle();
+        PressThroughTheWindow(host, Key.Tab, ModifierKeys.None);
+        host.Settle();
+        Assert.True(
+            StopName(Keyboard.FocusedElement) == HeadsBaseTabOrder[1],
+            $"premise: Tab from the base's tab header left the keys on {StopName(Keyboard.FocusedElement)}, not on {HeadsBaseTabOrder[1]}, head's next stop");
+        var findings = new Findings();
+        using var landing = new KeptRowLanding(host, surface, model, clicked);
+
+        PressThroughTheWindow(host, Key.Tab, ModifierKeys.None);
+        string afterTheTab = Describe(Keyboard.FocusedElement);
+        Click(cell);
+        host.Settle();
+        host.Settle();
+
+        TellTheRun($"Tab from the tab's close button, then a click on {clicked}'s cell: the Tab left the keys on {afterTheTab}; {landing.Line()}");
+        findings.Expect(afterTheTab == "TextBlock(BaseTabGridSummary)", $"Tab from the tab's close button left the keys on {afterTheTab}, not on the grid's summary, head's first stop of the tab's content");
+        findings.Expect(KeysOnRow(grid, clicked), $"after the click the keys are on {KeysAt(grid)}, not on {clicked}'s row: {landing.PathLine()}");
+        findings.Expect(CurrentIs(grid, clicked), $"after the click the grid's current row is {CurrentAt(grid)}, not {clicked}");
+        findings.Expect(model.SelectedRow?.FilePath == clicked, $"after the click the base keeps {model.SelectedRow?.FilePath ?? "no row"} selected, not {clicked}");
+        findings.AssertNone("A click after a Tab landing did not land where it clicked");
+    });
+
+    /// <summary>CB-35b, the lead's R3, with the red team's R2-4 and the lead's fix (b) for R2-1:
+    /// record P hands a Tab landing to the kept row's cell in the reader's column, not to just
+    /// any cell of the kept row, nor to the first column. A three-column view of three topics
+    /// (<see cref="ThreeColumnFixture"/>), so every row is realized and the kept row, topic-02, is
+    /// the last. The reader sits on topic-02 in the second column, reached from its first cell by
+    /// Right. Shift+Tab into the base from the region after it enters the content on its last
+    /// stop, topic-02's cell in the third column; the presses start on the status bar and go back
+    /// through the stops between it and the base. WPF's grid dropped its current cell as the keys
+    /// left it (#2158), and the base's document keeps the reader's column (fix (C)). Shift+Tab
+    /// is pressed until the keys enter the surface, at most 60 times. The keys reach topic-02's
+    /// cell in the second column first and only, and the grid says no move. The order the keys
+    /// took goes to the test output.</summary>
+    [Fact]
+    public void TabLanding_ShiftTabOntoTheKeptRowLandsInTheReadersColumn() => Sta(() =>
+    {
+        const string kept = "topic-02.md";
+        using var host = new ShownShell(ThreeColumnFixture());
+        WindowActivation.Activate(host.Shell);
+        (BaseSurfaceView surface, BaseDocumentViewModel model) = OpenTheBase(host, rows: 3);
+        AccessibleDataGrid grid = surface.GridForTests;
+        Assert.True(grid.Grid.Columns.Count == 3, $"premise: the view shows {grid.Grid.Columns.Count} columns, not 3");
+        SeatTheReaderOn(host, grid, model, kept);
+        DataGridColumn readers = MoveTheReaderRight(host, grid, model, kept);
+        Assert.True(host.Land(ShellRegionKind.StatusBar), "premise: the status bar refused the keys");
+        host.Settle();
+        Assert.False(surface.IsKeyboardFocusWithin, $"premise: the keys stayed in the base, on {Describe(Keyboard.FocusedElement)}, after the status bar took them");
+        Assert.False(CurrentIs(grid, kept), CurrencyDropPremiseFrom("on the status bar"));
+        var findings = new Findings();
+        using var landing = new KeptRowLanding(host, surface, model, kept);
+
+        int presses = 0;
+        while (!surface.IsKeyboardFocusWithin && presses < 60)
+        {
+            PressThroughTheWindow(host, Key.Tab, ModifierKeys.Shift);
+            host.Settle();
+            presses++;
+        }
+
+        host.Settle();
+        TellTheRun($"Shift+Tab into the three-column base, the reader in {readers.Header}, {presses} presses from the status bar: {landing.Line()}");
+        Assert.True(surface.IsKeyboardFocusWithin, $"premise: {presses} presses of Shift+Tab from the status bar never entered the base: {landing.PathLine()}");
+        landing.ExpectFirstAndOnly(findings, $"Shift+Tab into the base ({presses} presses from the status bar)", tabFocused: 0);
+        findings.Expect(
+            Keyboard.FocusedElement is DataGridCell { Column: var column } && ReferenceEquals(column, readers),
+            $"the keys ended on {Describe(Keyboard.FocusedElement)}, not in the reader's column, {readers.Header}");
+        findings.AssertNone("Shift+Tab onto the kept row did not land in the reader's column");
+    });
+
+    /// <summary>CB-35b, the red team's R2-1 and R3-1 and the lead's fix (C): a switch back to a
+    /// base by Control+Tab or Control+Shift+Tab lands in the reader's own column. A three-column
+    /// view of three topics (<see cref="ThreeColumnFixture"/>), so every row is realized and
+    /// nothing recycles, with topic-01's tab beside the base. The reader sits on topic-01's cell
+    /// in the second column, reached from its first cell by Right. Show Next Tab's chord goes to
+    /// topic-01, and the chord under test comes back (two tabs, so both go there). While topic-01
+    /// is shown the base's surface shows no base (its model is null), and the return binds the
+    /// base again as a new document. WPF's grid dropped its current cell as the keys left it
+    /// (#2158); the base's document keeps the reader's column beside its row, so the tab's
+    /// hand-off lands on topic-01's cell in that column. The keys reach that cell first and only,
+    /// the grid says no row or cell move, the workspace says <c>TabFocused</c> once, and the base
+    /// keeps topic-01. On head the return binds the base as a new document and rebuilds the
+    /// grid's containers, WPF's landing goes to the first realized row's first cell, topic-00's,
+    /// and the grid says a move. The order the keys took goes to the test output.</summary>
+    [Theory]
+    [InlineData("Control+Tab")]
+    [InlineData("Control+Shift+Tab")]
+    public void TabLanding_ControlTabBackToTheBaseLandsInTheReadersColumn(string chord) => Sta(() =>
+    {
+        const string kept = "topic-01.md";
+        using var host = new ShownShell(ThreeColumnFixture());
+        WindowActivation.Activate(host.Shell);
+        NoteAndBase tabs = OpenTheNoteAndTheBase(host, rows: 3, kept: kept);
+        AccessibleDataGrid grid = tabs.Grid;
+        Assert.True(grid.Grid.Columns.Count == 3, $"premise: the view shows {grid.Grid.Columns.Count} columns, not 3");
+        DataGridColumn readers = MoveTheReaderRight(host, grid, tabs.Model, kept);
+        int readersIndex = grid.Grid.Columns.IndexOf(readers);
+        PressThroughTheWindow(host, Key.OemCloseBrackets, ModifierKeys.Control | ModifierKeys.Shift);
+        host.Settle();
+        host.Settle();
+        Assert.True(ReferenceEquals(tabs.Group.ActiveTab, tabs.NoteTab), $"premise: Show Next Tab's chord left {tabs.Group.ActiveTab?.Path ?? "no tab"} active, not topic-01");
+        Assert.True(KeysInAnEditor(), $"premise: in topic-01's tab the keys are on {Describe(Keyboard.FocusedElement)}, not in its editor");
+        Assert.True(tabs.Model.SelectedRow?.FilePath == kept, $"premise: in topic-01's tab the base keeps {tabs.Model.SelectedRow?.FilePath ?? "no row"} selected, not {kept}");
+        Assert.True(tabs.Surface.Model is null, $"premise: in topic-01's tab the base's surface still shows {tabs.Surface.Model?.Path ?? "a base"}, so the return would not bind the base as a new document");
+        Assert.False(CurrentIs(grid, kept), CurrencyDropPremiseFrom("in topic-01's editor"));
+        var findings = new Findings();
+        using var landing = new KeptRowLanding(host, tabs.Surface, tabs.Model, kept);
+
+        PressThroughTheWindow(host, Key.Tab, ChordModifiers(chord));
+        host.Settle();
+        host.Settle();
+
+        bool switched = ReferenceEquals(tabs.Group.ActiveTab, tabs.BaseTab);
+        findings.Expect(switched, $"{chord} from topic-01's editor left {tabs.Group.ActiveTab?.Path ?? "no tab"} active, not the base: the editor or the window kept the key");
+        if (switched)
+        {
+            ExpectTheBaseBack(host, tabs, chord);
+            landing.ExpectFirstAndOnly(findings, $"{chord} back to the base", tabFocused: 1);
+            findings.Expect(
+                Keyboard.FocusedElement is DataGridCell { Column: var column } && grid.Grid.Columns.IndexOf(column) == readersIndex,
+                $"{chord} back to the base: the keys ended on {Describe(Keyboard.FocusedElement)}, not in the reader's column, {readers.Header}");
+        }
+
+        TellTheRun($"{chord} back to the base, the reader in {readers.Header}: {landing.Line()}");
+        findings.AssertNone($"{chord} back to the base did not land on the reader's cell in the reader's column, first and only and silently");
+    });
+
+    /// <summary>CB-35b, the red team's R3-1 and the lead's fix (C): a three-column base keeps the
+    /// reader's column across a round trip to another base in the same group and back. One
+    /// surface shows both tabs, so each switch binds the other base as a new document, and each
+    /// base's document keeps the reader's column beside its row, so neither switch carries the
+    /// column of the base it leaves. Two three-column views of the same three topics
+    /// (<see cref="ThreeColumnFixture"/>), so every row is realized, and the group's only two
+    /// tabs. Other.base keeps topic-02, in the first column. Notes.base keeps topic-01, and the
+    /// reader is on its cell in the second column, reached by Right. Control+Tab from Notes.base's
+    /// quick filter goes to Other.base (a grid cell keeps Control+Tab, fact 17), and the keys land
+    /// on topic-02's cell in the first column, Other.base's own (the red team's R4-2: a record kept
+    /// on the surface, never dropped, would carry Notes.base's second column there);
+    /// Control+Tab from Other.base's quick filter comes back. The keys reach topic-01's cell in
+    /// the second column first and only, the grid says no move, the workspace says
+    /// <c>TabFocused</c> once, and Other.base keeps topic-02. Where the grid kept one record of
+    /// the column for every document it showed, each base's first bind dropped it, and the
+    /// return landed in the first column. The order the keys took goes to the test
+    /// output.</summary>
+    [Fact]
+    public void TabLanding_ARoundTripToAnotherBaseKeepsTheReadersColumn() => Sta(() =>
+    {
+        const string kept = "topic-01.md";
+        const string otherKept = "topic-02.md";
+        using var host = new ShownShell(ThreeColumnFixture(withOther: true));
+        WindowActivation.Activate(host.Shell);
+        (BaseSurfaceView surface, BaseDocumentViewModel notes) = OpenTheBase(host, rows: 3);
+        AccessibleDataGrid grid = surface.GridForTests;
+        Assert.True(grid.Grid.Columns.Count == 3, $"premise: Notes.base shows {grid.Grid.Columns.Count} columns, not 3");
+        WorkspaceGroupViewModel group = host.Workspace.ActiveGroup;
+        WorkspaceTabViewModel notesTab = group.ActiveTab ?? throw new InvalidOperationException("premise: no tab is active");
+
+        host.Workspace.OpenPath("Other.base", WorkspaceOpenTarget.NewTab);
+        host.Settle();
+        WorkspaceTabViewModel otherTab = group.ActiveTab ?? throw new InvalidOperationException("premise: no tab is active after Other.base opened");
+        BaseDocumentViewModel other = Assert.IsType<BaseDocumentViewModel>(otherTab.Base);
+        Assert.False(ReferenceEquals(other, notes), "premise: Other.base opened on Notes.base's document");
+        Assert.True(group.Tabs.Count == 2, $"premise: the group holds {string.Join(", ", group.Tabs.Select(tab => tab.Path))}, not Notes.base and Other.base alone");
+        SettleUntil(
+            host,
+            () => ReferenceEquals(surface.Model, other) && other.State == BaseLoadState.Ready && grid.Grid.Items.Count == 3,
+            "premise: Other.base never showed its 3 rows in the same surface");
+        DrainTheBase(host, other);
+        SeatTheReaderOn(host, grid, other, otherKept);
+        Assert.True(
+            ReferenceEquals(grid.Grid.CurrentCell.Column, grid.Grid.Columns[0]),
+            $"premise: the reader's cell in Other.base is in {grid.Grid.CurrentCell.Column?.Header ?? "no column"}, not in its first column");
+
+        host.Workspace.PreviousTabCommand.Execute(null);
+        host.Settle();
+        host.Settle();
+        Assert.True(
+            ReferenceEquals(group.ActiveTab, notesTab) && ReferenceEquals(surface.Model, notes),
+            "premise: Show Previous Tab did not bring Notes.base back in the same surface");
+        DrainTheBase(host, notes);
+        SeatTheReaderOn(host, grid, notes, kept);
+        int readersIndex = grid.Grid.Columns.IndexOf(MoveTheReaderRight(host, grid, notes, kept));
+
+        var findings = new Findings();
+        Assert.True(surface.QuickFilterForTests.Focus(), "premise: Notes.base's quick filter refused the keys");
+        host.Settle();
+        PressThroughTheWindow(host, Key.Tab, ModifierKeys.Control);
+        host.Settle();
+        host.Settle();
+        Assert.True(
+            ReferenceEquals(group.ActiveTab, otherTab) && ReferenceEquals(surface.Model, other),
+            $"premise: Control+Tab from Notes.base's quick filter left {group.ActiveTab?.Path ?? "no tab"} active, not Other.base in the same surface");
+        Assert.True(KeysOnRow(grid, otherKept), $"premise: after Control+Tab to Other.base the keys are on {KeysAt(grid)}, not on {otherKept}'s row");
+        findings.Expect(
+            Keyboard.FocusedElement is DataGridCell { Column: var othersColumn } && grid.Grid.Columns.IndexOf(othersColumn) == 0,
+            $"Control+Tab to Other.base: the keys are on {Describe(Keyboard.FocusedElement)}, not in Other.base's own column, the first");
+
+        Assert.True(surface.QuickFilterForTests.Focus(), "premise: Other.base's quick filter refused the keys");
+        host.Settle();
+        Assert.False(CurrentIs(grid, otherKept), CurrencyDropPremise);
+        Assert.True(notes.SelectedRow?.FilePath == kept, $"premise: in Other.base's tab Notes.base keeps {notes.SelectedRow?.FilePath ?? "no row"} selected, not {kept}");
+        using var landing = new KeptRowLanding(host, surface, notes, kept);
+
+        PressThroughTheWindow(host, Key.Tab, ModifierKeys.Control);
+        host.Settle();
+        host.Settle();
+
+        Assert.True(
+            ReferenceEquals(group.ActiveTab, notesTab) && ReferenceEquals(surface.Model, notes),
+            $"premise: Control+Tab from Other.base's quick filter left {group.ActiveTab?.Path ?? "no tab"} active, not Notes.base in the same surface");
+        landing.ExpectFirstAndOnly(findings, "Control+Tab back to Notes.base", tabFocused: 1);
+        findings.Expect(
+            Keyboard.FocusedElement is DataGridCell { Column: var column } && grid.Grid.Columns.IndexOf(column) == readersIndex,
+            $"Control+Tab back to Notes.base: the keys ended on {Describe(Keyboard.FocusedElement)}, not in the reader's column, the second");
+        findings.Expect(other.SelectedRow?.FilePath == otherKept, $"after the round trip Other.base keeps {other.SelectedRow?.FilePath ?? "no row"} selected, not {otherKept}");
+        TellTheRun($"the round trip to Other.base and back, the reader in the second column: {landing.Line()}");
+        findings.AssertNone("A round trip to another base and back did not land on the reader's cell in the reader's column, first and only and silently");
+    });
+
+    /// <summary>CB-35b, the red team's round 4 (MDC in the shell): the chord from one base's kept
+    /// cell to another base in the same group lands in the other base's own column, not in the
+    /// column the reader leaves. One surface shows both tabs, so the chord binds Other.base as a
+    /// new document while the grid still has a current cell, in Notes.base's second column. The
+    /// grid's first bind of Other.base restores its kept row in the column its own record names
+    /// (fix (C) with D1), not at the index of the column the grid had. Two three-column views of
+    /// the same three topics (<see cref="ThreeColumnFixture"/>) and the group's only two tabs.
+    /// Other.base keeps topic-02, in the first column. Notes.base keeps topic-01, and the reader
+    /// is on its cell in the second column, reached by Right. The chord, from that cell, puts the
+    /// keys on topic-02's cell in the first column first and only, with the grid's current cell
+    /// there; the grid says no move, the workspace says <c>TabFocused</c> once, and Notes.base
+    /// keeps topic-01. A bind that carried the column by its index restored topic-02 in the
+    /// second column, recorded it as Other.base's, and the landing followed it. The order the
+    /// keys took goes to the test output.</summary>
+    [Fact]
+    public void TabLanding_TheChordToAnotherBaseLandsInThatBasesOwnColumn() => Sta(() =>
+    {
+        const string kept = "topic-01.md";
+        const string otherKept = "topic-02.md";
+        using var host = new ShownShell(ThreeColumnFixture(withOther: true));
+        WindowActivation.Activate(host.Shell);
+        (BaseSurfaceView surface, BaseDocumentViewModel notes) = OpenTheBase(host, rows: 3);
+        AccessibleDataGrid grid = surface.GridForTests;
+        Assert.True(grid.Grid.Columns.Count == 3, $"premise: Notes.base shows {grid.Grid.Columns.Count} columns, not 3");
+        WorkspaceGroupViewModel group = host.Workspace.ActiveGroup;
+        WorkspaceTabViewModel notesTab = group.ActiveTab ?? throw new InvalidOperationException("premise: no tab is active");
+
+        host.Workspace.OpenPath("Other.base", WorkspaceOpenTarget.NewTab);
+        host.Settle();
+        WorkspaceTabViewModel otherTab = group.ActiveTab ?? throw new InvalidOperationException("premise: no tab is active after Other.base opened");
+        BaseDocumentViewModel other = Assert.IsType<BaseDocumentViewModel>(otherTab.Base);
+        Assert.False(ReferenceEquals(other, notes), "premise: Other.base opened on Notes.base's document");
+        Assert.True(group.Tabs.Count == 2, $"premise: the group holds {string.Join(", ", group.Tabs.Select(tab => tab.Path))}, not Notes.base and Other.base alone");
+        SettleUntil(
+            host,
+            () => ReferenceEquals(surface.Model, other) && other.State == BaseLoadState.Ready && grid.Grid.Items.Count == 3,
+            "premise: Other.base never showed its 3 rows in the same surface");
+        DrainTheBase(host, other);
+        SeatTheReaderOn(host, grid, other, otherKept);
+        Assert.True(
+            ReferenceEquals(grid.Grid.CurrentCell.Column, grid.Grid.Columns[0]),
+            $"premise: the reader's cell in Other.base is in {grid.Grid.CurrentCell.Column?.Header ?? "no column"}, not in its first column");
+
+        host.Workspace.PreviousTabCommand.Execute(null);
+        host.Settle();
+        host.Settle();
+        Assert.True(
+            ReferenceEquals(group.ActiveTab, notesTab) && ReferenceEquals(surface.Model, notes),
+            "premise: Show Previous Tab did not bring Notes.base back in the same surface");
+        DrainTheBase(host, notes);
+        SeatTheReaderOn(host, grid, notes, kept);
+        _ = MoveTheReaderRight(host, grid, notes, kept);
+
+        var findings = new Findings();
+        using var landing = new KeptRowLanding(host, surface, other, otherKept);
+        PressThroughTheWindow(host, Key.OemCloseBrackets, ModifierKeys.Control | ModifierKeys.Shift);
+        host.Settle();
+        host.Settle();
+
+        Assert.True(
+            ReferenceEquals(group.ActiveTab, otherTab) && ReferenceEquals(surface.Model, other),
+            $"premise: the chord from Notes.base's kept cell left {group.ActiveTab?.Path ?? "no tab"} active, not Other.base in the same surface");
+        landing.ExpectFirstAndOnly(findings, "the chord to Other.base", tabFocused: 1);
+        findings.Expect(
+            Keyboard.FocusedElement is DataGridCell { Column: var column } && grid.Grid.Columns.IndexOf(column) == 0,
+            $"the chord to Other.base: the keys ended on {Describe(Keyboard.FocusedElement)}, not in Other.base's own column, the first");
+        findings.Expect(
+            ReferenceEquals(grid.Grid.CurrentCell.Column, grid.Grid.Columns[0]),
+            $"the chord to Other.base: the grid's current cell is in {grid.Grid.CurrentCell.Column?.Header ?? "no column"}, not in Other.base's own column, the first");
+        findings.Expect(notes.SelectedRow?.FilePath == kept, $"after the chord Notes.base keeps {notes.SelectedRow?.FilePath ?? "no row"} selected, not {kept}");
+        TellTheRun($"the chord to Other.base, the reader in Notes.base's second column: {landing.Line()}");
+        findings.AssertNone("The chord to another base did not land on its row in its own column, first and only and silently");
+    });
+
+    /// <summary>CB-35b, F-1 (the lead's ruling) with the red team's R3-3: the surface's own
+    /// landing on the kept row (<c>BaseSurfaceView.LandInSurface</c>) lands in the reader's
+    /// column. That landing serves F6's ring and every editor-pane landing, Escape from the quick
+    /// filter, and the region guard's landing. WPF's grid drops its current cell as the keys leave
+    /// it (#2158), so the landing's cell was in the first column. A three-column view of three
+    /// topics (<see cref="ThreeColumnFixture"/>); the reader sits on topic-01's cell in the second
+    /// column, reached by Right. Two routes. F6 out and back: with the ring's host attached as
+    /// the window attaches it, F6 takes the keys to the next region, and Shift+F6 brings them
+    /// back to the editor region, whose landing is the surface's. Escape from an active filter,
+    /// nothing typed: the filter 'topic-01' was active before the reader took the row, the
+    /// keys go back to the quick filter, and Escape clears the filter with nothing typed on this
+    /// visit (Escape does nothing in an empty field with no filter active, contract 25 C5).
+    /// F6's landing is read first and only, with no <c>TabFocused</c>. Escape's is read
+    /// at its end, after its own publication, which binds the grid again and puts the
+    /// keys back on the restored cell, so the keys enter the base twice. On each route
+    /// the keys end on topic-01's cell in the second column, the grid's current cell is
+    /// there, and the grid says no move. The order the keys took goes to the test
+    /// output.</summary>
+    [Theory]
+    [InlineData("F6 out and back")]
+    [InlineData("Escape from an active filter, nothing typed")]
+    public void TabLanding_TheSurfacesLandingOnTheKeptRowLandsInTheReadersColumn(string route) => Sta(() =>
+    {
+        const string kept = "topic-01.md";
+        bool escape = route.StartsWith("Escape", StringComparison.Ordinal);
+        using var host = new ShownShell(ThreeColumnFixture());
+        WindowActivation.Activate(host.Shell);
+        (BaseSurfaceView surface, BaseDocumentViewModel model) = OpenTheBase(host, rows: 3);
+        AccessibleDataGrid grid = surface.GridForTests;
+        TextBox field = surface.QuickFilterForTests;
+        Assert.True(grid.Grid.Columns.Count == 3, $"premise: the view shows {grid.Grid.Columns.Count} columns, not 3");
+        if (escape)
+        {
+            Assert.True(field.Focus(), "premise: the quick filter refused the keys");
+            field.Text = "topic-01";
+            SettleUntil(host, () => model.QuickFilterActive && grid.Grid.Items.Count == 1, "premise: the filter 'topic-01' never published its one row");
+            DrainTheBase(host, model);
+        }
+
+        SeatTheReaderOn(host, grid, model, kept);
+        int readersIndex = grid.Grid.Columns.IndexOf(MoveTheReaderRight(host, grid, model, kept));
+        int published = 0;
+        model.ResultPublished += (_, _) => published++;
+        if (escape)
+        {
+            Assert.True(field.Focus(), "premise: the quick filter refused the keys");
+            host.Settle();
+            Assert.True(model.QuickFilterActive && grid.Grid.Items.Count == 1, "premise: the filter 'topic-01' is no longer active with its one row");
+            Assert.False(CurrentIs(grid, kept), CurrencyDropPremise);
+        }
+        else
+        {
+            // The ring as the window drives it: the shell sets the workspace by reflection, so
+            // the window's WorkspaceReady never attaches the ring's host, and F6 would do nothing
+            // (RightPaneStripTests attaches it the same way).
+            host.Workspace.ShellRegionHost = host.Shell;
+            PressThroughTheWindow(host, Key.F6, ModifierKeys.None);
+            host.Settle();
+            host.Settle();
+            Assert.False(surface.IsKeyboardFocusWithin, $"premise: F6 left the keys in the base, on {Describe(Keyboard.FocusedElement)}");
+            Assert.False(CurrentIs(grid, kept), CurrencyDropPremiseFrom($"on {Describe(Keyboard.FocusedElement)}, where F6 took them"));
+        }
+
+        var findings = new Findings();
+        using var landing = new KeptRowLanding(host, surface, model, kept);
+        if (escape)
+        {
+            int beforeEscape = published;
+            Press(field, Key.Escape);
+            SettleUntil(
+                host,
+                () => published > beforeEscape && !model.QuickFilterActive && grid.Grid.Items.Count == 3,
+                "Escape's own publication (counted from before Escape) never landed with every row");
+            DrainTheBase(host, model);
+        }
+        else
+        {
+            PressThroughTheWindow(host, Key.F6, ModifierKeys.Shift);
+            host.Settle();
+            host.Settle();
+        }
+
+        TellTheRun($"{route}, the reader in the second column: {landing.Line()}");
+        Assert.True(surface.IsKeyboardFocusWithin, $"premise: {route} never brought the keys back into the base: {landing.PathLine()}");
+        if (escape)
+        {
+            landing.ExpectTheEnd(findings, route, tabFocused: 0);
+        }
+        else
+        {
+            landing.ExpectFirstAndOnly(findings, route, tabFocused: 0);
+        }
+
+        findings.Expect(
+            Keyboard.FocusedElement is DataGridCell { Column: var column } && grid.Grid.Columns.IndexOf(column) == readersIndex,
+            $"{route}: the keys ended on {Describe(Keyboard.FocusedElement)}, not in the reader's column, the second");
+        findings.Expect(
+            grid.Grid.CurrentCell.Column is { } current && grid.Grid.Columns.IndexOf(current) == readersIndex,
+            $"{route}: the grid's current column is {grid.Grid.CurrentCell.Column?.Header ?? "none"}, not the reader's, the second");
+        findings.AssertNone($"The surface's landing on the kept row ({route}) did not land in the reader's column");
+    });
+
+    /// <summary>CB-35b, item 1 (the lead's ruling, the red team's fact): each Bases publication
+    /// re-seats the grid's current cell on the kept row in the reader's column, not the first. A
+    /// three-column view of three topics (<see cref="ThreeColumnFixture"/>); the reader sits on
+    /// topic-01's cell in the second column, reached by Right, and goes to the quick filter
+    /// (WPF's grid drops its current cell there, #2158). The reader types a filter that keeps
+    /// topic-01: after its publication the grid's current cell is topic-01's in the second
+    /// column, and the keys stay in the field. Then Escape clears the filter and lands the keys
+    /// on topic-01's cell in the second column, read after Escape's own publication. A re-seat in
+    /// the first column would make the first column the reader's, and Escape would follow it.
+    /// Nothing says a move.</summary>
+    [Fact]
+    public void BaseFilterKeepsTheReadersColumnAsTheCurrentCell() => Sta(() =>
+    {
+        const string kept = "topic-01.md";
+        using var host = new ShownShell(ThreeColumnFixture());
+        WindowActivation.Activate(host.Shell);
+        (BaseSurfaceView surface, BaseDocumentViewModel model) = OpenTheBase(host, rows: 3);
+        AccessibleDataGrid grid = surface.GridForTests;
+        TextBox field = surface.QuickFilterForTests;
+        Assert.True(grid.Grid.Columns.Count == 3, $"premise: the view shows {grid.Grid.Columns.Count} columns, not 3");
+        SeatTheReaderOn(host, grid, model, kept);
+        int readersIndex = grid.Grid.Columns.IndexOf(MoveTheReaderRight(host, grid, model, kept));
+        Assert.True(field.Focus(), "premise: the quick filter refused the keys");
+        host.Settle();
+        Assert.False(CurrentIs(grid, kept), CurrencyDropPremise);
+        var findings = new Findings();
+        int published = 0;
+        model.ResultPublished += (_, _) => published++;
+        List<A11yEvent> said = Tap(grid);
+
+        field.Text = "topic-01";
+        SettleUntil(host, () => model.QuickFilterActive && grid.Grid.Items.Count == 1, "premise: the filter 'topic-01' never published its one row");
+        DrainTheBase(host, model);
+        findings.Expect(CurrentIs(grid, kept), $"after the filter's publication the grid's current row is {CurrentAt(grid)}, not {kept}");
+        findings.Expect(
+            grid.Grid.CurrentCell.Column is { } filtered && grid.Grid.Columns.IndexOf(filtered) == readersIndex,
+            $"after the filter's publication the grid's current column is {grid.Grid.CurrentCell.Column?.Header ?? "none"}, not the reader's, the second");
+        findings.Expect(field.IsKeyboardFocusWithin, $"after the filter's publication the keys left the quick filter for {KeysAt(grid)}");
+
+        int beforeEscape = published;
+        Press(field, Key.Escape);
+        SettleUntil(
+            host,
+            () => published > beforeEscape && !model.QuickFilterActive && grid.Grid.Items.Count == 3,
+            "Escape's own publication (counted from before Escape) never landed with every row");
+        DrainTheBase(host, model);
+        findings.Expect(KeysOnRow(grid, kept), $"after Escape the keys are on {KeysAt(grid)}, not on {kept}'s row");
+        findings.Expect(
+            Keyboard.FocusedElement is DataGridCell { Column: var column } && grid.Grid.Columns.IndexOf(column) == readersIndex,
+            $"after Escape the keys are on {Describe(Keyboard.FocusedElement)}, not in the reader's column, the second");
+        findings.Expect(model.SelectedRow?.FilePath == kept, $"after Escape the base keeps {model.SelectedRow?.FilePath ?? "no row"} selected, not {kept}");
+        findings.Expect(!said.Any(line => line is A11yEvent.GridRowMoved or A11yEvent.GridCellMoved), $"the re-seat or Escape's landing said a move: {string.Join(" | ", said)}");
+        findings.AssertNone("A Bases filter with the keys in the quick filter did not keep the reader's column as the grid's current cell, and Escape's landing with it");
+    });
+
+    /// <summary>CB-35b, the red team's R2-6: the NotYet arm through the shell. A tab's hand-off
+    /// that finds the kept row's cell not yet able to take the keys seats it once it can. The
+    /// reader sits on topic-45 and goes to topic-01's tab. While topic-01 is shown, the base's
+    /// grid takes a bare Border for its template, so it has no rows presenter and no row can be
+    /// realized, as in <c>GridLandingTests.AnUnrealizableCellIsNeverLandedOnTheBareGrid</c>. A
+    /// click on the base's tab header hands the keys into the tab's content, onto the grid's
+    /// summary; record W hands that landing to topic-45's cell, which cannot take the keys yet
+    /// (NotYet), so the summary keeps them and the reader hears the summary first (option (i)).
+    /// Then the grid's template comes back, before anything is settled, because the seat the arm
+    /// defers is tried once. The fact reads where the keys end, not first and
+    /// only: on topic-45's cell, the grid's current row topic-45, no row or cell move said, the
+    /// workspace's <c>TabFocused</c> once, and the base still keeping topic-45. Where the tree
+    /// counts it, the NotYet arm ran at least once. On head the keys stay on the summary. The
+    /// order the keys took goes to the test output.</summary>
+    [Fact]
+    public void TabLanding_AClickOnTheBaseTabSeatsTheKeptRowOnceItsCellCanBeRealized() => Sta(() =>
+    {
+        using var host = new ShownShell(BaseFixture());
+        WindowActivation.Activate(host.Shell);
+        NoteAndBase tabs = OpenTheNoteAndTheBase(host);
+        GoToTheNote(host, tabs);
+        DataGrid grid = tabs.Grid.Grid;
+        grid.Template = new ControlTemplate(typeof(DataGrid)) { VisualTree = new FrameworkElementFactory(typeof(Border)) };
+        TabItem header = HeaderOf(host, tabs.BaseTab);
+        var findings = new Findings();
+        using var landing = new KeptRowLanding(host, tabs.Surface, tabs.Model);
+
+        // Nothing is settled before the template comes back: the deferred seat is tried once,
+        // at Background priority, after the layout the template's return brings.
+        Click(header);
+        string atTheClick = Describe(Keyboard.FocusedElement);
+        int notYet = landing.NotYet;
+        grid.ClearValue(Control.TemplateProperty);
+        Assert.True(notYet != 0, $"premise: the click's landing never found {KeptNote}'s cell not yet realized; the keys were on {atTheClick}: {landing.PathLine()}");
+        _ = PumpedDispatcher.PumpUntil(() => KeysOnKeptRow(tabs.Grid), TimeSpan.FromSeconds(5));
+        host.Settle();
+        host.Settle();
+
+        ExpectTheBaseBack(host, tabs, "the click on the base's tab");
+        TellTheRun($"the click on the base's tab with the grid's template bare: the keys were on {atTheClick} and the NotYet arm ran {notYet} times (-1: not counted); with the template back: {landing.Line()}");
+        landing.ExpectTheEnd(findings, "the click on the base's tab, then the grid's template back", tabFocused: 1);
+        findings.AssertNone("A click on the base's tab whose kept cell could not yet be realized did not end on the reader's row");
+    });
+
+    // ------------------------------------------------------------------ the Bases helpers
+
+    /// <summary>The red team's N1: each Bases fact reads the landing and the re-seat after WPF
+    /// dropped the grid's current cell, so it checks the drop first.</summary>
+    private const string CurrencyDropPremise =
+        "premise: with the keys in the quick filter the grid's current row is still the reader's. WPF's grid drops "
+        + "its current cell as the keys leave it (#2158), and this fact reads the landing and the re-seat after that drop";
+
+    /// <summary>The red team's N1 for a fact whose keys leave the grid for somewhere other than
+    /// the quick filter: <paramref name="where"/> names it.</summary>
+    private static string CurrencyDropPremiseFrom(string where) =>
+        $"premise: with the keys {where} the grid's current row is still the reader's. WPF's grid drops its current "
+        + "cell as the keys leave it (#2158), and this fact reads the landing after that drop";
+
+    /// <summary>Sixty topics and a table base over them. With <paramref name="withStatus"/>, the
+    /// view also shows <c>status</c>, and the topics 40 to 49 but the kept one carry
+    /// <c>status: todo</c> (the M6 stage's cell write). With <paramref name="withOther"/>, a
+    /// second base, <c>Other.base</c>, shows the same rows (round 6, fact 10). With
+    /// <paramref name="threeColumns"/>, each base also shows the file's folder and extension, so
+    /// the reader can sit in a column other than the first (the lead's ruling (i)).</summary>
+    private static (string Path, string Text)[] BaseFixture(bool withStatus = false, bool withOther = false, bool threeColumns = false)
+    {
+        string table = "filters: 'file.ext == \"md\"'\nviews:\n  - type: table\n    name: Main\n    order:\n      - file.name\n"
+            + (threeColumns ? "      - file.folder\n      - file.ext\n" : string.Empty);
+        (string Path, string Text)[] notes =
+        [
+            .. Topics(60).Select(note => withStatus && note.Path.StartsWith("topic-4", StringComparison.Ordinal) && note.Path != KeptNote
+                ? (note.Path, "---\nstatus: todo\n---\n" + note.Text)
+                : note),
+            ("Notes.base", table + (withStatus ? "      - note.status\n" : string.Empty)),
+        ];
+        return withOther ? [.. notes, ("Other.base", table)] : notes;
+    }
+
+    /// <summary>CB-35b, the lead's R3: three topics and a table base over them with three
+    /// columns, the file's name, folder and extension, so every row is realized and the last row
+    /// is the last realized one. With <paramref name="withOther"/>, a second base,
+    /// <c>Other.base</c>, shows the same rows and columns (the red team's R3-1).</summary>
+    private static (string Path, string Text)[] ThreeColumnFixture(bool withOther = false)
+    {
+        const string table = "filters: 'file.ext == \"md\"'\nviews:\n  - type: table\n    name: Main\n    order:\n      - file.name\n      - file.folder\n      - file.ext\n";
+        (string Path, string Text)[] notes = [.. Topics(3), ("Notes.base", table)];
+        return withOther ? [.. notes, ("Other.base", table)] : notes;
+    }
+
+    /// <summary>The red team's N3: <see cref="Watch"/> reads each stage at the end of the first
+    /// operation after which its condition holds, and it is armed after the act. A stage whose
+    /// condition holds already when the act returns published inside the act, so its reading
+    /// would come at a later operation's end, not its own: that is a premise failure.</summary>
+    private static void WatchAfterTheAct(Findings findings, params Stage[] stages)
+    {
+        foreach (Stage stage in stages.Where(stage => stage.Published()))
+        {
+            findings.Expect(false, $"premise: {stage.Label} published inside its own act, before the watch was armed, so it is not read at its own operation's end");
+        }
+
+        Watch(findings, stages);
+    }
+
+    private static (BaseSurfaceView Surface, BaseDocumentViewModel Model) OpenTheBase(ShownShell host, int rows = 60)
+    {
+        host.Workspace.OpenPath("Notes.base");
+        host.Settle();
+        BaseSurfaceView surface = Descendants<BaseSurfaceView>(host.Shell).Single(view => view.IsVisible);
+        BaseDocumentViewModel model = Assert.IsType<BaseDocumentViewModel>(surface.Model);
+        SettleUntil(host, () => model.State == BaseLoadState.Ready && surface.GridForTests.Grid.Items.Count == rows, $"premise: the base never showed its {rows} rows");
+        DrainTheBase(host, model);
+        return (surface, model);
+    }
+
+    /// <summary>Notes.base docked to the sidebar: the Bases dock (<c>BasesDockSurface</c>) shows
+    /// its 60 rows and its work has drained.</summary>
+    private static (BaseSurfaceView Surface, BaseDocumentViewModel Model) OpenTheDockedBase(ShownShell host)
+    {
+        host.Workspace.DockBaseFileToSidebar("Notes.base", "Notes");
+        host.Settle();
+        BaseSurfaceView dock = host.Shell.BasesDockSurface;
+        BaseDocumentViewModel model = Assert.IsType<BaseDocumentViewModel>(host.Workspace.BasesDockDocument);
+        SettleUntil(
+            host,
+            () => dock.IsVisible && ReferenceEquals(dock.Model, model) && model.State == BaseLoadState.Ready && dock.GridForTests.Grid.Items.Count == 60,
+            "premise: the Bases dock never showed its 60 rows");
+        DrainTheBase(host, model);
+        return (dock, model);
+    }
+
+    private static void DrainTheBase(ShownShell host, BaseDocumentViewModel model)
+    {
+        PumpedDispatcher.PumpUntilDrained(model.WhenAllWorkDrained());
+        host.Settle();
+        host.Settle();
+    }
+
+    /// <summary>Whether the vault's volume holds one file under two spellings, probed as
+    /// <c>CanonicalIdentityTests</c> probes it: Probe.md written, probe.md looked for, Probe.md
+    /// deleted. The shell has no watcher, so the probe reaches nothing in Slate.</summary>
+    private static bool VolumeAliasesSpellings(ShownShell host)
+    {
+        string probe = Path.Combine(host.Root, "Probe.md");
+        File.WriteAllText(probe, "p");
+        bool aliasing = File.Exists(Path.Combine(host.Root, "probe.md"));
+        File.Delete(probe);
+        return aliasing;
+    }
+
+    /// <summary>The reader's route to the kept row: the grid's own row landing, which a reader's
+    /// arrow takes, makes it the current row and so the base's selected row.</summary>
+    private static void SeatTheReader(ShownShell host, AccessibleDataGrid grid, BaseDocumentViewModel model)
+    {
+        Assert.True(grid.FocusRow(row => IsKept(row)), $"premise: the grid holds no row of {KeptNote}");
+        host.Settle();
+        host.Settle();
+        Assert.True(KeysOnKeptRow(grid), $"premise: the reader's route left the keys on {KeysAt(grid)}");
+        Assert.Equal(KeptNote, model.SelectedRow?.FilePath);
+    }
+
+    private static bool IsKept(object? row) => row is BaseGridRowViewModel { Row.FilePath: KeptNote };
+
+    private static bool KeysOnKeptRow(AccessibleDataGrid grid) =>
+        Keyboard.FocusedElement is DataGridCell { DataContext: var row } cell && IsKept(row) && grid.Grid.IsAncestorOf(cell);
+
+    private static bool CurrentIsKeptRow(AccessibleDataGrid grid) => IsKept(grid.Grid.CurrentCell.Item);
+
+    private static string KeysAt(AccessibleDataGrid grid) =>
+        Keyboard.FocusedElement is DataGridCell { DataContext: { } row } && grid.Grid.Items.IndexOf(row) is int index and >= 0
+            ? $"row {index} ({(row as BaseGridRowViewModel)?.Row.FilePath})"
+            : Keyboard.FocusedElement?.GetType().Name ?? "nothing";
+
+    private static string CurrentAt(AccessibleDataGrid grid) =>
+        grid.Grid.CurrentCell.Item is { } item && grid.Grid.Items.IndexOf(item) is int index and >= 0
+            ? $"row {index} ({(item as BaseGridRowViewModel)?.Row.FilePath})"
+            : "none";
+
+    /// <summary>The indexes of the rows the grid's viewport shows now, in order: each realized
+    /// row whose container lies at least in part inside the scroll content presenter that holds
+    /// the rows. A row the panel keeps realized outside the viewport does not count.</summary>
+    private static int[] RowsInView(AccessibleDataGrid grid)
+    {
+        ScrollContentPresenter? viewport = Descendants<ScrollContentPresenter>(grid.Grid)
+            .FirstOrDefault(presenter => Descendants<DataGridRow>(presenter).Any());
+        if (viewport is null)
+        {
+            return [];
+        }
+
+        return
+        [
+            .. Descendants<DataGridRow>(viewport)
+                .Where(row => row.IsVisible && grid.Grid.ItemContainerGenerator.IndexFromContainer(row) >= 0)
+                .Where(row =>
+                {
+                    Rect bounds = row.TransformToAncestor(viewport).TransformBounds(new Rect(row.RenderSize));
+                    return bounds.Bottom > 0.5 && bounds.Top < viewport.ActualHeight - 0.5;
+                })
+                .Select(row => grid.Grid.ItemContainerGenerator.IndexFromContainer(row))
+                .Order(),
+        ];
+    }
+
+    /// <summary>A key through WPF's input pipeline, down then up, to the element holding the
+    /// keys, with exactly <paramref name="modifiers"/> held in the thread's key state, so the
+    /// grid and the window's key bindings read it as they read a reader's key.</summary>
+    private static void PressThroughTheWindow(ShownShell host, Key key, ModifierKeys modifiers) =>
+        CommandPaletteTests.ThreadModifiers.Hold(modifiers, () =>
+        {
+            foreach (RoutedEvent direction in new[] { Keyboard.PreviewKeyDownEvent, Keyboard.PreviewKeyUpEvent })
+            {
+                InputManager.Current.ProcessInput(
+                    new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(host.Shell)!, Environment.TickCount, key)
+                    {
+                        RoutedEvent = direction,
+                    });
+            }
+        });
+
+    /// <summary>An element as the facts' failure text and <see cref="KeptRowLanding"/> name it:
+    /// a cell by its row and column, a tab header by its tab's title, else by its type and its
+    /// automation id.</summary>
+    private static string Describe(object? element) => element switch
+    {
+        null => "nothing",
+        DataGridCell cell => $"DataGridCell({(cell.DataContext as BaseGridRowViewModel)?.FileName ?? "no row"}, {cell.Column?.Header ?? "no column"})",
+        TabItem tab => $"TabItem({(tab.Header as WorkspaceTabViewModel)?.Title ?? tab.Header?.ToString() ?? "no header"})",
+        FrameworkElement named when AutomationProperties.GetAutomationId(named) is { Length: > 0 } id => $"{named.GetType().Name}({id})",
+        _ => element.GetType().Name,
+    };
+
+    // ------------------------------------------------------------------ the tab landing's helpers (round 6)
+
+    /// <summary>The row Other.base keeps selected in round 6's fact 10.</summary>
+    private const string OtherKept = "topic-12.md";
+
+    /// <summary>The order guard's pin for a base tab (<see cref="TabLanding_TheTabOrderIsHeads"/>):
+    /// head's order of stops, Tab from the tab's header until the keys leave the tab control, as
+    /// <see cref="WalkTheStops"/> names them. Captured on 2026-12-14 by hold C on head-c (head-f
+    /// with M3-A's Grids.cs), from the guard's test output, in two runs that agreed; in both, the
+    /// backward walk from the last stop was this order reversed.</summary>
+    private static readonly string[] HeadsBaseTabOrder =
+    [
+        "TabItem(Notes)",
+        "Button('Close Notes')",
+        "TextBlock(BaseTabGridSummary)",
+        "Button(BaseRefresh)",
+        "TextBox(BaseQuickFilter)",
+        "cells of BaseTabGrid",
+        "TextBlock(PanelOutlineNotice)"
+    ];
+
+    /// <summary>The order guard's pin for the window's cycle with the Bases dock shown: head's
+    /// order of stops, Tab from the window's first stop until the keys are back on it, so the
+    /// first and the last entry are both that stop. Captured on 2026-12-14 by hold C on head-c
+    /// (head-f with M3-A's Grids.cs), from the guard's test output, in two runs that
+    /// agreed.</summary>
+    private static readonly string[] HeadsWindowCycleWithTheDock =
+    [
+        "TextBlock(BasesDockGridSummary)",
+        "Button(SidebarNewNote)",
+        "Button(SidebarSortAndGroup)",
+        "Button(SidebarCollapseAll)",
+        "Button(SidebarExpandLoaded)",
+        "Button(SidebarRefresh)",
+        "Button(SidebarSettingsRetry)",
+        "TextBox(SidebarFilter)",
+        "Button(SidebarFilterClear)",
+        "LandingTreeView(SidebarTagTree)",
+        "ToggleButton",
+        "LandingTreeView(FilesTree)",
+        "Button(EmptyPaneQuickOpen)",
+        "Button(EmptyPaneNewFromTemplate)",
+        "Button(EmptyPaneSearchVault)",
+        "Button(BaseRefresh)",
+        "TextBox(BaseQuickFilter)",
+        "cells of BasesDockGrid",
+        "ListBoxItem('Outline')",
+        "Button(RightPaneMorePanels)",
+        "TextBlock(BasesDockGridSummary)"
+    ];
+
+    /// <summary>The order guard's pin for the window's cycle backward with the Bases dock shown
+    /// (the lead's ruling (i)): head's order of stops, Shift+Tab from the window's first stop
+    /// until the keys are back on it. Shift+Tab enters the dock from ListBoxItem('Outline'), on
+    /// its grid's cells. Captured on 2026-12-14 by hold C on head-c (head-f with M3-A's
+    /// Grids.cs), from the guard's test output, in two runs that agreed; it is the forward cycle
+    /// reversed.</summary>
+    private static readonly string[] HeadsWindowCycleBackwardWithTheDock =
+    [
+        "TextBlock(BasesDockGridSummary)",
+        "Button(RightPaneMorePanels)",
+        "ListBoxItem('Outline')",
+        "cells of BasesDockGrid",
+        "TextBox(BaseQuickFilter)",
+        "Button(BaseRefresh)",
+        "Button(EmptyPaneSearchVault)",
+        "Button(EmptyPaneNewFromTemplate)",
+        "Button(EmptyPaneQuickOpen)",
+        "LandingTreeView(FilesTree)",
+        "ToggleButton",
+        "LandingTreeView(SidebarTagTree)",
+        "Button(SidebarFilterClear)",
+        "TextBox(SidebarFilter)",
+        "Button(SidebarSettingsRetry)",
+        "Button(SidebarRefresh)",
+        "Button(SidebarExpandLoaded)",
+        "Button(SidebarCollapseAll)",
+        "Button(SidebarSortAndGroup)",
+        "Button(SidebarNewNote)",
+        "TextBlock(BasesDockGridSummary)"
+    ];
+
+    /// <summary>A stop as the order guard names it: a cell by its grid's automation id, so the
+    /// cells of one grid read alike; a tab header by its tab's title; an element with no
+    /// automation id but an automation name by its type and that name; else as
+    /// <see cref="Describe"/> names it, by its type and automation id, or its type
+    /// alone.</summary>
+    private static string StopName(object? element) => element switch
+    {
+        DataGridCell cell => $"cells of {(Above<DataGrid>(cell) is { } grid ? AutomationProperties.GetAutomationId(grid) : "no grid")}",
+        TabItem => Describe(element),
+        FrameworkElement named when AutomationProperties.GetAutomationId(named) is not { Length: > 0 }
+            && AutomationProperties.GetName(named) is { Length: > 0 } name => $"{named.GetType().Name}('{name}')",
+        _ => Describe(element),
+    };
+
+    /// <summary>The order guard's walk: from <paramref name="start"/>, Tab with
+    /// <paramref name="modifiers"/> through the window, settled after each press, until
+    /// <paramref name="done"/> holds after a press, or 400 presses have gone. Each stop is named
+    /// by <see cref="StopName"/>, and a run of stops with one name is one entry.</summary>
+    private static List<string> WalkTheStops(ShownShell host, IInputElement? start, ModifierKeys modifiers, Func<bool> done)
+    {
+        List<string> stops = [StopName(start)];
+        for (int presses = 0; presses < 400; presses++)
+        {
+            PressThroughTheWindow(host, Key.Tab, modifiers);
+            host.Settle();
+            string stop = StopName(Keyboard.FocusedElement);
+            if (stop != stops[^1])
+            {
+                stops.Add(stop);
+            }
+
+            if (done())
+            {
+                return stops;
+            }
+        }
+
+        stops.Add("(no end after 400 presses)");
+        return stops;
+    }
+
+    /// <summary>CB-35b, the lead's NotYet counter: how many times <paramref name="surface"/>'s
+    /// records found the kept row's cell not yet able to take the keys, where the tree's surface
+    /// counts it (<see cref="ReadTheKeptCellNotYet"/>), else -1.</summary>
+    private static int NotYetSoFar(BaseSurfaceView surface)
+    {
+        int count = -1;
+        ReadTheKeptCellNotYet(surface, ref count);
+        return count;
+    }
+
+    /// <summary>Implemented only where the tree's surfaces count the NotYet arm, in
+    /// SearchFieldPublicationTests.GridsKeys.cs; elsewhere the compiler drops the call.</summary>
+    static partial void ReadTheKeptCellNotYet(BaseSurfaceView surface, ref int count);
+
+    /// <summary>CB-35b round 6: the lead's measure of a landing on a kept row, first and only.
+    /// From its creation to <see cref="Dispose"/> it hears every keyboard focus change in the
+    /// window, handled ones too, each read as it happens: what took the keys, whether it sits
+    /// inside the surface, whether it is a cell of the kept row, and whether it is a grid or
+    /// inside one. From its creation it also hears the grid's lines and counts the workspace's
+    /// <c>TabFocused</c>. <see cref="ExpectFirstAndOnly"/> reads the lead's four measures: the
+    /// changes inside the surface are exactly one, onto the kept row's cell; the grid says no
+    /// row or cell move; the workspace says <c>TabFocused</c> the expected number of times, in
+    /// either order with the landing; and the base still keeps the row. UIA's focus-changed
+    /// events are not counted. WPF raises one only while a UIA client listens
+    /// (<c>AutomationPeer.ListenerExists</c>), and it hands it to UIAutomationCore for clients
+    /// in other processes, so the unit host, which has no client, cannot read one back. WPF
+    /// raises that event from the keyboard focus change this record hears, one per change onto
+    /// an element with a peer, so the record stands in for it.</summary>
+    private sealed class KeptRowLanding : IDisposable
+    {
+        private readonly ShownShell _host;
+        private readonly BaseSurfaceView _surface;
+        private readonly AccessibleDataGrid _grid;
+        private readonly BaseDocumentViewModel _model;
+        private readonly string _kept;
+        private readonly int _announcedBefore;
+        private readonly int _notYetBefore;
+        private readonly List<A11yEvent> _said;
+        private readonly KeyboardFocusChangedEventHandler _changed;
+        private readonly List<FocusChange> _changes = [];
+
+        public KeptRowLanding(ShownShell host, BaseSurfaceView surface, BaseDocumentViewModel model, string kept = KeptNote)
+        {
+            _host = host;
+            _surface = surface;
+            _grid = surface.GridForTests;
+            _model = model;
+            _kept = kept;
+            _announcedBefore = host.Announced.Count;
+            _notYetBefore = NotYetSoFar(surface);
+            _said = Tap(_grid);
+            _changed = (_, e) => _changes.Add(new FocusChange(
+                Describe(e.NewFocus),
+                e.NewFocus is System.Windows.Media.Visual visual && (ReferenceEquals(visual, surface) || surface.IsAncestorOf(visual)),
+                OnRow(_grid, e.NewFocus, _kept),
+                e.NewFocus is DataGrid,
+                e.NewFocus is DependencyObject element && Above<DataGrid>(element) is not null));
+            host.Shell.AddHandler(Keyboard.GotKeyboardFocusEvent, _changed, handledEventsToo: true);
+        }
+
+        /// <summary>Every focus change heard so far, in order.</summary>
+        public IReadOnlyList<FocusChange> Changes => _changes;
+
+        /// <summary>How many times the workspace said <c>TabFocused</c> since the record
+        /// began.</summary>
+        public int TabFocused => _host.Announced.Skip(_announcedBefore).OfType<A11yEvent.TabFocused>().Count();
+
+        /// <summary>What the grid said since the record began.</summary>
+        public IReadOnlyList<A11yEvent> Said => _said;
+
+        /// <summary>The lead's four measures: the first and only change inside the surface, then
+        /// <see cref="ExpectTheEnd"/>.</summary>
+        public void ExpectFirstAndOnly(Findings findings, string act, int tabFocused)
+        {
+            ExpectInsideFirstAndOnly(findings, act);
+            ExpectTheEnd(findings, act, tabFocused);
+        }
+
+        /// <summary>The changes inside the surface are exactly one, onto the kept row's
+        /// cell.</summary>
+        public void ExpectInsideFirstAndOnly(Findings findings, string act)
+        {
+            List<FocusChange> inside = [.. _changes.Where(change => change.Inside)];
+            findings.Expect(
+                inside.Count == 1 && inside[0].OnKeptRow,
+                $"{act}: inside the base the keys went {Names(inside)}, not to {_kept}'s row first and only");
+        }
+
+        /// <summary>Where the act ends: the keys and the grid's current row on the kept row, no
+        /// row or cell move said, <c>TabFocused</c> said <paramref name="tabFocused"/> times, and
+        /// the base still keeping the row.</summary>
+        public void ExpectTheEnd(Findings findings, string act, int tabFocused)
+        {
+            findings.Expect(KeysOnRow(_grid, _kept), $"{act}: the keys end on {KeysAt(_grid)}, not on {_kept}'s row");
+            findings.Expect(CurrentIs(_grid, _kept), $"{act}: the grid's current row is {CurrentAt(_grid)}, not {_kept}");
+            findings.Expect(!_said.Any(line => line is A11yEvent.GridRowMoved or A11yEvent.GridCellMoved), $"{act}: the grid said a move: {string.Join(" | ", _said)}");
+            findings.Expect(TabFocused == tabFocused, $"{act}: the workspace said TabFocused {TabFocused} times, not {tabFocused}");
+            findings.Expect(_model.SelectedRow?.FilePath == _kept, $"{act}: the base keeps {_model.SelectedRow?.FilePath ?? "no row"} selected, not {_kept}");
+        }
+
+        /// <summary>Where the keys went, in order, each change inside the base marked.</summary>
+        public string PathLine() => Names(_changes);
+
+        /// <summary>How many times the surface's records found the kept row's cell not yet
+        /// realized since the record began, or -1 where the tree's surface does not count
+        /// it.</summary>
+        public int NotYet => _notYetBefore < 0 ? -1 : NotYetSoFar(_surface) - _notYetBefore;
+
+        /// <summary>The record for the test output.</summary>
+        public string Line() =>
+            $"the keys went {PathLine()}; TabFocused {TabFocused} times; the grid said {(_said.Count == 0 ? "nothing" : string.Join(" | ", _said))}"
+            + (NotYet < 0 ? string.Empty : $"; the kept row's cell was not yet realized {NotYet} times");
+
+        public void Dispose() => _host.Shell.RemoveHandler(Keyboard.GotKeyboardFocusEvent, _changed);
+
+        private static string Names(IReadOnlyCollection<FocusChange> changes) =>
+            changes.Count == 0
+                ? "nowhere"
+                : string.Join(" -> ", changes.Select(change => change.Inside ? $"{change.Name} [in the base]" : change.Name));
+    }
+
+    /// <summary>One keyboard focus change as <see cref="KeptRowLanding"/> read it when it
+    /// happened.</summary>
+    private sealed record FocusChange(string Name, bool Inside, bool OnKeptRow, bool OnABareGrid, bool InAGrid);
+
+    /// <summary>Topic-01's tab and the base's, in one group, and the base's surface.</summary>
+    private sealed record NoteAndBase(
+        WorkspaceGroupViewModel Group,
+        WorkspaceTabViewModel NoteTab,
+        WorkspaceTabViewModel BaseTab,
+        BaseSurfaceView Surface,
+        BaseDocumentViewModel Model)
+    {
+        public AccessibleDataGrid Grid => Surface.GridForTests;
+    }
+
+    /// <summary>The field pass's tabs: topic-01 opened, its tab duplicated, the base opened in
+    /// the copy, showing <paramref name="rows"/> rows. The base is active and the reader is
+    /// seated on <paramref name="kept"/>'s row, <see cref="KeptNote"/>'s unless a fact names
+    /// another, in the first column.</summary>
+    private static NoteAndBase OpenTheNoteAndTheBase(ShownShell host, int rows = 60, string kept = KeptNote)
+    {
+        host.Workspace.OpenPath("topic-01.md");
+        host.Settle();
+        host.Settle();
+        host.Workspace.DuplicateTabCommand.Execute(null);
+        host.Settle();
+        host.Settle();
+        (BaseSurfaceView surface, BaseDocumentViewModel model) = OpenTheBase(host, rows);
+        WorkspaceGroupViewModel group = host.Workspace.ActiveGroup;
+        Assert.True(
+            group.Tabs.Count == 2
+                && group.Tabs[0].Path.EndsWith("topic-01.md", StringComparison.Ordinal)
+                && ReferenceEquals(group.Tabs[1].Base, model)
+                && ReferenceEquals(group.ActiveTab, group.Tabs[1]),
+            $"premise: the tabs are {string.Join(", ", group.Tabs.Select(tab => tab.Path))}, not topic-01 and the base with the base active");
+        SeatTheReaderOn(host, surface.GridForTests, model, kept);
+        return new NoteAndBase(group, group.Tabs[0], group.Tabs[1], surface, model);
+    }
+
+    /// <summary>Show Next Tab from the base to topic-01, by the workspace's command: topic-01 is
+    /// active, the keys are in its editor, and (with <paramref name="keepsTheRow"/>) the base
+    /// keeps the reader's row.</summary>
+    private static void GoToTheNote(ShownShell host, NoteAndBase tabs, bool keepsTheRow = true)
+    {
+        host.Workspace.NextTabCommand.Execute(null);
+        host.Settle();
+        host.Settle();
+        Assert.True(ReferenceEquals(tabs.Group.ActiveTab, tabs.NoteTab), $"premise: Show Next Tab left {tabs.Group.ActiveTab?.Path ?? "no tab"} active, not topic-01");
+        Assert.True(KeysInAnEditor(), $"premise: in topic-01's tab the keys are on {Describe(Keyboard.FocusedElement)}, not in its editor");
+        Assert.True(
+            !keepsTheRow || tabs.Model.SelectedRow?.FilePath == KeptNote,
+            $"premise: in topic-01's tab the base keeps {tabs.Model.SelectedRow?.FilePath ?? "no row"} selected, not {KeptNote}");
+    }
+
+    /// <summary>The base is the active tab again, shown in the same surface the record
+    /// hears.</summary>
+    private static void ExpectTheBaseBack(ShownShell host, NoteAndBase tabs, string act)
+    {
+        Assert.True(ReferenceEquals(tabs.Group.ActiveTab, tabs.BaseTab), $"premise: {act} left {tabs.Group.ActiveTab?.Path ?? "no tab"} active, not the base");
+        Assert.True(
+            ReferenceEquals(Descendants<BaseSurfaceView>(host.Shell).SingleOrDefault(view => view.IsVisible), tabs.Surface),
+            $"premise: after {act} the base shows in another surface than the one the record hears");
+    }
+
+    /// <summary><see cref="SeatTheReader"/> for any row: the grid's own row landing on
+    /// <paramref name="path"/>'s row makes it the current row and the base's selected
+    /// row.</summary>
+    private static void SeatTheReaderOn(ShownShell host, AccessibleDataGrid grid, BaseDocumentViewModel model, string path)
+    {
+        Assert.True(grid.FocusRow(row => row is BaseGridRowViewModel { Row.FilePath: var file } && file == path), $"premise: the grid holds no row of {path}");
+        host.Settle();
+        host.Settle();
+        Assert.True(KeysOnRow(grid, path), $"premise: the reader's route left the keys on {KeysAt(grid)}, not on {path}'s row");
+        Assert.Equal(path, model.SelectedRow?.FilePath);
+    }
+
+    /// <summary>CB-35b, the red team's R2-1 and R2-4: the reader's Right from
+    /// <paramref name="path"/>'s first cell, through WPF's input pipeline, puts the keys and the
+    /// grid's current cell on that row's cell in the second column, and the base keeps the row.
+    /// Returns that column.</summary>
+    private static DataGridColumn MoveTheReaderRight(ShownShell host, AccessibleDataGrid grid, BaseDocumentViewModel model, string path)
+    {
+        PressThroughTheWindow(host, Key.Right, ModifierKeys.None);
+        host.Settle();
+        host.Settle();
+        DataGridColumn second = grid.Grid.Columns[1];
+        Assert.True(
+            KeysOnRow(grid, path) && Keyboard.FocusedElement is DataGridCell { Column: var column } && ReferenceEquals(column, second),
+            $"premise: Right from {path}'s first cell left the keys on {Describe(Keyboard.FocusedElement)}, not on its cell in the second column, {second.Header}");
+        Assert.True(
+            CurrentIs(grid, path) && ReferenceEquals(grid.Grid.CurrentCell.Column, second),
+            $"premise: after Right the grid's current cell is on {CurrentAt(grid)} in {grid.Grid.CurrentCell.Column?.Header ?? "no column"}, not on {path} in {second.Header}");
+        Assert.Equal(path, model.SelectedRow?.FilePath);
+        return second;
+    }
+
+    /// <summary>Whether <paramref name="element"/> is a cell of <paramref name="path"/>'s row in
+    /// <paramref name="grid"/>.</summary>
+    private static bool OnRow(AccessibleDataGrid grid, object? element, string path) =>
+        element is DataGridCell { DataContext: BaseGridRowViewModel { Row.FilePath: var file } } cell
+            && file == path
+            && grid.Grid.IsAncestorOf(cell);
+
+    private static bool KeysOnRow(AccessibleDataGrid grid, string path) => OnRow(grid, Keyboard.FocusedElement, path);
+
+    private static bool CurrentIs(AccessibleDataGrid grid, string path) =>
+        grid.Grid.CurrentCell.Item is BaseGridRowViewModel { Row.FilePath: var file } && file == path;
+
+    /// <summary>Whether the keys are in a shown note editor.</summary>
+    private static bool KeysInAnEditor() =>
+        Keyboard.FocusedElement is DependencyObject focused && Above<SlateTextEditor>(focused) is { IsVisible: true };
+
+    /// <summary>Whether the keys are in a shown reading surface.</summary>
+    private static bool KeysInReading() =>
+        Keyboard.FocusedElement is DependencyObject focused && Above<ReadingSurface>(focused) is { IsVisible: true };
+
+    /// <summary>The first <typeparamref name="T"/> at or above <paramref name="element"/>: up
+    /// the visual tree, and up the logical tree from a content element.</summary>
+    private static T? Above<T>(DependencyObject element)
+        where T : DependencyObject
+    {
+        for (DependencyObject? current = element;
+            current is not null;
+            current = current is System.Windows.Media.Visual or System.Windows.Media.Media3D.Visual3D
+                ? System.Windows.Media.VisualTreeHelper.GetParent(current)
+                : LogicalTreeHelper.GetParent(current))
+        {
+            if (current is T found)
+            {
+                return found;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>The tab control's header for <paramref name="tab"/>.</summary>
+    private static TabItem HeaderOf(ShownShell host, WorkspaceTabViewModel tab)
+    {
+        TabControl tabs = Assert.Single(Descendants<TabControl>(host.Shell), control => control.Items.Contains(tab));
+        return Assert.IsType<TabItem>(tabs.ItemContainerGenerator.ContainerFromItem(tab));
+    }
+
+    /// <summary>The modifiers of a Control+Tab chord as the facts name it.</summary>
+    private static ModifierKeys ChordModifiers(string chord) =>
+        chord.Contains("Shift", StringComparison.Ordinal) ? ModifierKeys.Control | ModifierKeys.Shift : ModifierKeys.Control;
+
+    /// <summary>Tab with <paramref name="modifiers"/> through the window
+    /// (<see cref="PressThroughTheWindow"/>, which holds them in the thread's key state as the
+    /// chord facts do), settled twice. The premise after it: <paramref name="surface"/>'s own
+    /// <c>PreviewKeyDown</c>, handled presses too, read exactly one Tab press with
+    /// <paramref name="modifiers"/> alone; record P takes a Tab with any modifiers.</summary>
+    private static void PressTab(ShownShell host, BaseSurfaceView surface, ModifierKeys modifiers)
+    {
+        var seen = new List<ModifierKeys>();
+        var heard = new KeyEventHandler((_, e) =>
+        {
+            if (e.Key == Key.Tab)
+            {
+                seen.Add(e.KeyboardDevice.Modifiers);
+            }
+        });
+        surface.AddHandler(Keyboard.PreviewKeyDownEvent, heard, handledEventsToo: true);
+        try
+        {
+            PressThroughTheWindow(host, Key.Tab, modifiers);
+            host.Settle();
+            host.Settle();
+        }
+        finally
+        {
+            surface.RemoveHandler(Keyboard.PreviewKeyDownEvent, heard);
+        }
+
+        Assert.True(
+            seen.Count == 1 && seen[0] == modifiers,
+            $"premise: the surface's PreviewKeyDown read {(seen.Count == 0 ? "no Tab press at all" : $"the Tab press with {string.Join(", then ", seen)}")}, not one Tab press with {modifiers} alone");
+    }
+
+    /// <summary>A left-button click on <paramref name="target"/> as the input manager raises it
+    /// (<c>ShippedShellHost.PressPointer</c>'s shape): the press, then the release, each preview
+    /// first and its bubbling twin only when the preview stayed unhandled, with a click count of
+    /// one. WPF's button state is left as it is, and a mouse capture the click took is released
+    /// after it.</summary>
+    private static void Click(UIElement target)
+    {
+        try
+        {
+            foreach ((RoutedEvent preview, RoutedEvent twin) in new[]
+            {
+                (Mouse.PreviewMouseDownEvent, Mouse.MouseDownEvent),
+                (Mouse.PreviewMouseUpEvent, Mouse.MouseUpEvent),
+            })
+            {
+                MouseButtonEventArgs first = LeftButton(preview);
+                target.RaiseEvent(first);
+                if (!first.Handled)
+                {
+                    target.RaiseEvent(LeftButton(twin));
+                }
+            }
+        }
+        finally
+        {
+            if (Mouse.Captured is not null)
+            {
+                _ = Mouse.Capture(null);
+            }
+        }
+    }
+
+    private static MouseButtonEventArgs LeftButton(RoutedEvent routed)
+    {
+        var args = new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left)
+        {
+            RoutedEvent = routed,
+        };
+
+        // What the mouse device stamps on a first click; internal set.
+        (typeof(MouseButtonEventArgs).GetProperty(nameof(MouseButtonEventArgs.ClickCount))?.GetSetMethod(nonPublic: true)
+                ?? throw new InvalidOperationException("MouseButtonEventArgs.ClickCount has no setter"))
+            .Invoke(args, [1]);
+        return args;
+    }
+
+    /// <summary>UIA's SetFocus on <paramref name="header"/>, through its tab control's item peer
+    /// for <paramref name="tab"/>, as a screen reader asks it. Returns null, or the refusal WPF's
+    /// peer threw.</summary>
+    private static string? UiaFocus(TabItem header, WorkspaceTabViewModel tab)
+    {
+        TabControl tabs = Assert.IsAssignableFrom<TabControl>(ItemsControl.ItemsControlFromItemContainer(header));
+        AutomationPeer peer = UIElementAutomationPeer.CreatePeerForElement(tabs)
+            ?? throw new InvalidOperationException("premise: the tab control has no automation peer");
+        ItemAutomationPeer item = Assert.Single(
+            (peer.GetChildren() ?? new List<AutomationPeer>()).OfType<ItemAutomationPeer>(),
+            child => ReferenceEquals(child.Item, tab));
+        try
+        {
+            item.SetFocus();
+            return null;
+        }
+        catch (InvalidOperationException refused)
+        {
+            return refused.Message;
+        }
+    }
+
+    /// <summary>A line in the test output, on every run, red or green.</summary>
+    private static void TellTheRun(string line) => TestContext.Current.TestOutputHelper?.WriteLine(line);
+
+    // ------------------------------------------------------------------ the other members' helpers
+
+    private static (string Path, string Text)[] BibliographyFixture() =>
+    [
+        ("note.md", "# Note\n\nA citation [@k00].\n"),
+        ("library.bib", string.Concat(Enumerable.Range(0, 60).Select(index =>
+            $"@article{{k{index:D2},\n title={{Title {index:D2}}},\n author={{Author, Ann}},\n year={{19{index:D2}}}\n}}\n"))),
+        ("slate.json", "{\"citations\":{\"bibliography\":\"library.bib\"}}"),
+    ];
+
+    /// <summary>The right pane's Bibliography leaf, its 60 entries loaded in the Entries segment.</summary>
+    private static (AccessibleDataGrid Grid, TextBox Field, BibliographyViewModel Bibliography) ShowTheBibliography(ShownShell host)
+    {
+        BibliographyViewModel bibliography = host.Workspace.Bibliography;
+        host.Workspace.ActiveLeaf = WorkspaceViewModel.Leaves.First(option => option.Id == "bibliography");
+        host.Workspace.IsRightPaneVisible = true;
+        PumpedDispatcher.PumpUntilDrained(host.Workspace.SeedWorkForTests);
+        bibliography.EnsureLoaded();
+        AccessibleDataGrid grid = host.Shell.BibliographyEntriesGrid;
+        SettleUntil(
+            host,
+            () => bibliography.Entries.Count == 60 && grid.Grid.Items.Count == 60 && !bibliography.IsLoadingEntries,
+            $"premise: the bibliography never showed its 60 entries ({bibliography.Entries.Count})");
+        TextBox field = host.Shell.BibliographySearchBox;
+        Assert.True(field.IsVisible, "premise: the bibliography's search box does not show");
+        return (grid, field, bibliography);
+    }
+
+    private static (GraphDocumentViewModel Document, GraphSurfaceView Surface) OpenTheGraph(ShownShell host)
+    {
+        host.Workspace.OpenGraph();
+        GraphDocumentViewModel document = host.Workspace.GraphDocument!;
+        DrainTheGraph(host, document);
+        GraphSurfaceView surface = Descendants<GraphSurfaceView>(host.Shell).Single(view => view.IsVisible);
+        SettleUntil(host, () => surface.TableForTests.GridForTests.Grid.Items.Count >= 20, "premise: the graph table never showed its rows");
+        return (document, surface);
+    }
+
+    private static void DrainTheGraph(ShownShell host, GraphDocumentViewModel document)
+    {
+        PumpedDispatcher.PumpUntilDrained(document.WhenAllWorkDrained());
+        host.Settle();
+        host.Settle();
+    }
+
+    /// <summary>The right pane's graph inspector, its name query showing.</summary>
+    private static GraphInspectorView ShowTheInspector(ShownShell host)
+    {
+        host.Workspace.ActiveLeaf = WorkspaceViewModel.Leaves.First(option => option.Id == "inspector");
+        host.Workspace.IsRightPaneVisible = true;
+        host.Settle();
+        host.Settle();
+        var view = Assert.IsType<GraphInspectorView>(host.Shell.FindName("GraphInspectorSurface"));
+        Assert.True(view.NameQueryForTests.IsVisible, "premise: the inspector's name query does not show");
+        return view;
+    }
+
+    private static (string Path, string Text)[] BulkRenameFixture() =>
+        [.. Enumerable.Range(0, 30).Select(index => ($"n-{index:D2}.md", $"---\nstatus: draft\n---\n# N {index:D2}\n"))];
+
+    /// <summary>The Bulk Rename sheet, opened from a note with the keys in the editor.</summary>
+    private static BulkRenameViewModel OpenBulkRename(ShownShell host)
+    {
+        host.Workspace.OpenPath("n-00.md");
+        host.Settle();
+        Assert.True(host.Land(ShellRegionKind.Editor), "premise: the editor did not take the keys");
+        host.Settle();
+        host.Workspace.OpenBulkRenameSheet();
+        host.Settle();
+        host.Settle();
+        return host.Workspace.BulkRenameSheet ?? throw new InvalidOperationException("premise: the Bulk Rename sheet never opened");
+    }
+
+    /// <summary>Every line the grid announces from now on, still passed on.</summary>
+    private static List<A11yEvent> Tap(AccessibleDataGrid grid)
+    {
+        var said = new List<A11yEvent>();
+        Action<A11yEvent> original = grid.Announce;
+        grid.Announce = line =>
+        {
+            said.Add(line);
+            original(line);
+        };
+        return said;
+    }
+}

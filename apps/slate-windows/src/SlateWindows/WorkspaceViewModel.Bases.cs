@@ -1338,13 +1338,20 @@ internal sealed partial class WorkspaceViewModel
     }
 
     /// <summary>Rebuild the dock's FILE document at a renamed path —
-    /// silent (INV-4: the user did nothing; the target moved).</summary>
+    /// silent (INV-4: the user did nothing; the target moved). Plan 47
+    /// CB-35b (#2070), the lead's R2: the new document starts from the
+    /// retired one's reader row, as a tab's does
+    /// (<see cref="BaseDocumentFor"/>'s seedRow), and the lead's ruling (i):
+    /// with the row comes the reader's column, set before the dock shows the
+    /// new document.</summary>
     internal void RedockBaseFileSilently(string path)
     {
         if (BasesDockTarget is not { Kind: BasesDockTargetKind.File } target)
         {
             return;
         }
+        BasesRow? readerRow = BasesDockDocument?.SelectedRow;
+        (string Header, int Index)? readersColumn = BasesDockDocument?.ReadersColumn;
         ClearBasesDockDocuments();
         BasesDockTarget = target with
         {
@@ -1357,6 +1364,12 @@ internal sealed partial class WorkspaceViewModel
         {
             ThisPath = BasesDockActiveNotePath(),
         };
+        if (readerRow is not null)
+        {
+            fileDocument.SelectedRow = readerRow;
+        }
+
+        fileDocument.ReadersColumn = readersColumn;
         fileDocument.MembershipChanged += OnBaseMembershipChanged;
         BasesDockDocument = fileDocument;
         fileDocument.Load();
@@ -1473,15 +1486,19 @@ internal sealed partial class WorkspaceViewModel
     /// CD-32 retarget's seed).</param>
     /// <param name="baseSeed">The re-seat's too: a file-backed base
     /// constructed here starts from the retired document's reader row.</param>
+    /// <param name="baseColumnSeed">Plan 47 CB-35b (#2070), the lead's ruling
+    /// on R4-1: and from its record of the reader's column, set with the row
+    /// (<see cref="BaseDocumentFor"/>'s seedColumn).</param>
     private void AttachTabDocumentsIfNeeded(
         WorkspaceTabViewModel tab,
         bool load = true,
         SlateWindows.Canvas.CanvasSelection? canvasSeed = null,
-        BasesRow? baseSeed = null)
+        BasesRow? baseSeed = null,
+        (string Header, int Index)? baseColumnSeed = null)
     {
         if (tab.IsBase)
         {
-            tab.AttachBaseDocument(BaseDocumentFor(tab.Path, load, baseSeed));
+            tab.AttachBaseDocument(BaseDocumentFor(tab.Path, load, baseSeed, baseColumnSeed));
         }
         else if (tab.IsSavedQueryTab && tab.Item.Id is { Length: > 0 } id)
         {

@@ -38,7 +38,7 @@ namespace SlateWindows.Tests;
 /// matched the rows' type names, CB-34's class); and a picker keeps a selection when its filter
 /// drops the selected row.
 /// </remarks>
-public sealed class SearchFieldPublicationTests
+public sealed partial class SearchFieldPublicationTests
 {
     private const string FailingQuery = "cb35-the-rank-fails";
 
@@ -1387,7 +1387,8 @@ public sealed class SearchFieldPublicationTests
     /// typing), rather than the field's text set whole. Real typing reaches the binding from
     /// inside the field's own text-container change, before its TextChanged. Read at the
     /// keystroke's end as a text change is: nothing under the list, and nothing in the window
-    /// outside the field.</summary>
+    /// outside the field. CB-35b (#2070) adds the grid and tree members; the Bases quick filter's
+    /// and Bulk Rename's keystrokes publish nothing, so their rows are guards.</summary>
     [Theory]
     [InlineData("Quick Open")]
     [InlineData("Search")]
@@ -1395,12 +1396,22 @@ public sealed class SearchFieldPublicationTests
     [InlineData("Move To")]
     [InlineData("Card picker")]
     [InlineData("File picker")]
+    [InlineData("Bibliography")]
+    [InlineData("Base filter")]
+    [InlineData("Canvas filter")]
+    [InlineData("Graph filter")]
+    [InlineData("Inspector name query")]
+    [InlineData("Bulk Rename")]
     public void AKeystrokeInTheFieldLeavesNothingPendingButTheField(string member) => Sta(() =>
     {
         using var host = new ShownShell(member switch
         {
             "Move To" => NestedFolders(20),
             "Card picker" or "File picker" => [("board.canvas", Board(20)), .. Topics(20)],
+            "Bibliography" => BibliographyFixture(),
+            "Base filter" => BaseFixture(),
+            "Canvas filter" => [("board.canvas", Board(60))],
+            "Bulk Rename" => BulkRenameFixture(),
             _ => Topics(20),
         });
         WindowActivation.Activate(host.Shell);
@@ -1448,6 +1459,45 @@ public sealed class SearchFieldPublicationTests
                     list = host.Shell.MoveToList;
                     text = () => picker.FilterText;
                     letter = "d";
+                    break;
+                case "Bibliography":
+                    (Grids.AccessibleDataGrid entries, TextBox searchBox, Panels.BibliographyViewModel bibliography) = ShowTheBibliography(host);
+                    field = searchBox;
+                    list = entries;
+                    text = () => bibliography.SearchText;
+                    letter = "t";
+                    break;
+                case "Base filter":
+                    (Bases.BaseSurfaceView baseSurface, Bases.BaseDocumentViewModel baseModel) = OpenTheBase(host);
+                    field = baseSurface.QuickFilterForTests;
+                    list = baseSurface.GridForTests;
+                    text = () => baseModel.QuickFilterText;
+                    letter = "t";
+                    break;
+                case "Canvas filter":
+                    CanvasDocumentViewModel board = OpenCanvas(host, "board.canvas");
+                    CanvasSurfaceView canvasSurface = Descendants<CanvasSurfaceView>(host.Shell).Single(view => view.IsVisible);
+                    field = canvasSurface.FilterFieldForTests;
+                    list = canvasSurface.OutlineForTests;
+                    text = () => board.FilterText;
+                    letter = "i";
+                    break;
+                case "Graph filter":
+                case "Inspector name query":
+                    (Graph.GraphDocumentViewModel graph, Graph.GraphSurfaceView graphSurface) = OpenTheGraph(host);
+                    field = member == "Graph filter" ? graphSurface.FilterFieldForTests : ShowTheInspector(host).NameQueryForTests;
+                    list = graphSurface.TableForTests;
+                    text = () => graph.ViewState.NameQuery;
+                    letter = "t";
+                    break;
+                case "Bulk Rename":
+                    cleanup.Push(new ShownShellSidebar(host));
+                    Panels.BulkRenameViewModel renameSheet = OpenBulkRename(host);
+                    field = host.Shell.BulkRenameOldKeyTextBox;
+                    field.Text = string.Empty;
+                    list = host.Shell.BulkRenamePreviewGrid;
+                    text = () => renameSheet.OldKey;
+                    letter = "s";
                     break;
                 default:
                     CanvasDocumentViewModel canvas = OpenCanvas(host, "board.canvas");

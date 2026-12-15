@@ -514,6 +514,10 @@ internal sealed class BibliographyViewModel : PanelWorkScheduler
         UnresolvedError = null;
         _matchedEntryCount = 0;
         _totalUnresolvedCount = 0;
+        // Plan 47 CB-35b (#2070): the loading line goes up BEFORE the clear
+        // publishes, not with the read below, so nothing the clear's
+        // operation changes comes after the view's settle at the raise.
+        IsLoadingEntries = true;
         NotifyStateChanged();
         // Publish the CLEAR before starting the new read. Contract 3
         // requires rows to be cleared synchronously so nothing stale is

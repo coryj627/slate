@@ -930,6 +930,18 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
         internal set => SetField(ref _selectedRow, value);
     }
 
+    /// <summary>Plan 47 CB-35b (#2070), the lead's fix (C) for R3-1: the reader's
+    /// column in this document's grid, by its header and its index, kept beside
+    /// <see cref="SelectedRow"/>. The surface that shows this document records the
+    /// column each time the grid's current cell moves to one, and WPF's drop of the
+    /// current cell as the keys leave the grid (#2158) records nothing, so the
+    /// column outlives the drop and the surface itself; a landing in the grid reads
+    /// it (<c>AccessibleDataGrid.ReadersColumn</c>). A document the workspace makes
+    /// for a base renamed, re-docked or re-seated under the reader starts from the
+    /// retired document's column, as it starts from its row. Nothing binds it, so
+    /// it raises no change.</summary>
+    internal (string Header, int Index)? ReadersColumn { get; set; }
+
     public bool ShowEmptyState =>
         State is BaseLoadState.Ready or BaseLoadState.Degraded
         && Result is { Rows.Length: 0 };
