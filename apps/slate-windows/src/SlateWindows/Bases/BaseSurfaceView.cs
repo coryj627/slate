@@ -1179,7 +1179,7 @@ internal sealed class BaseSurfaceView : UserControl
     /// before one a move covers, so a note made again at the old path, listed ahead of the moved
     /// one, does not take the reader; a row under a source is taken only when no other matches,
     /// as while the surface still shows the old rows.</summary>
-    private static T? MatchOf<T>(
+    internal static T? MatchOf<T>(
         IEnumerable<T> candidates,
         Func<T, BasesRow?> rowOf,
         BasesRow selected,
