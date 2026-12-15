@@ -6013,32 +6013,34 @@ public sealed class TestWaitCensus
                         continue;
                     }
                     ExpressionSyntax? body = ClockSyntax.ArgumentFor(call, model, "body");
-                    if (body is not null
-                        && HandedParameter(ClockSyntax.Bare(body), model) is { } parameter
-                        && parameter.ContainingSymbol is IMethodSymbol wrapper
-                        && !IsStaRun(wrapper))
+                    foreach (IParameterSymbol parameter in body is null ? [] : HandedParameters(ClockSyntax.Bare(body), model))
                     {
-                        wrappers.Add((wrapper.OriginalDefinition, parameter.Ordinal));
+                        if (parameter.ContainingSymbol is IMethodSymbol wrapper && !IsStaRun(wrapper))
+                        {
+                            wrappers.Add((wrapper.OriginalDefinition, parameter.Ordinal));
+                        }
                     }
                 }
             }
             return _staWrappers = wrappers;
         }
 
-        /// <summary>The wrapper's own parameter a StaThread body hands on:
-        /// the parameter itself, or a lambda that invokes it, as
-        /// <c>OnOwnThread</c>'s <c>() =&gt; { ... body(); ... }</c> does
-        /// (one level; a lambda nested in that lambda does not count).</summary>
-        private static IParameterSymbol? HandedParameter(ExpressionSyntax body, SemanticModel model)
+        /// <summary>The wrapper's own delegate parameters a StaThread body
+        /// runs: the parameter itself, or each one a lambda invokes in its own
+        /// code, as <c>OnOwnThread</c>'s <c>() =&gt; { ... body(); ... }</c>
+        /// does (one level; a lambda or local function nested in that lambda
+        /// does not count). A body that calls <c>log(); body();</c> runs both.</summary>
+        private static List<IParameterSymbol> HandedParameters(ExpressionSyntax body, SemanticModel model)
         {
             if (model.GetSymbolInfo(body).Symbol is IParameterSymbol direct)
             {
-                return direct;
+                return [direct];
             }
             if (body is not AnonymousFunctionExpressionSyntax lambda)
             {
-                return null;
+                return [];
             }
+            List<IParameterSymbol> handed = [];
             foreach (InvocationExpressionSyntax invoked in lambda.Body
                 .DescendantNodesAndSelf(node => node == lambda.Body || node is not (AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax))
                 .OfType<InvocationExpressionSyntax>())
@@ -6047,12 +6049,13 @@ public sealed class TestWaitCensus
                     ? access.Expression
                     : invoked.Expression;
                 if (model.GetSymbolInfo(ClockSyntax.Bare(callee)).Symbol is IParameterSymbol parameter
-                    && parameter.ContainingSymbol is IMethodSymbol { MethodKind: not MethodKind.AnonymousFunction })
+                    && parameter.ContainingSymbol is IMethodSymbol { MethodKind: not MethodKind.AnonymousFunction }
+                    && !handed.Contains(parameter, SymbolEqualityComparer.Default))
                 {
-                    return parameter;
+                    handed.Add(parameter);
                 }
             }
-            return null;
+            return handed;
         }
 
         private sealed class WrapperComparer : IEqualityComparer<(ISymbol Method, int Parameter)>
@@ -8715,6 +8718,14 @@ public sealed class TestWaitCensus
                     Released(gateCall.SpanStart);
                     continue;
                 }
+                // The same through ?.: local?.Gate.Set().
+                if (outer.Parent is ConditionalAccessExpressionSyntax { WhenNotNull: InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax { Expression: MemberBindingExpressionSyntax } } boundGateCall } boundGate
+                    && boundGate.Expression == outer
+                    && model.GetSymbolInfo(boundGateCall).Symbol is IMethodSymbol boundGateRelease && IsARelease(boundGateRelease))
+                {
+                    Released(boundGateCall.SpanStart);
+                    continue;
+                }
                 // Handed to a test member that reads or releases it.
                 if (PassedToAMemberThat(owner, outer, asserts: true))
                 {
@@ -9078,6 +9089,7 @@ public sealed class TestWaitCensus
         // branch). A loop that only takes, leaving each release to a
         // callback that may never run, releases none.
         { "a while drain that releases in one branch of its body", UnitProject, "sealed class C : IDisposable { private readonly List<ManualResetEventSlim> gates = [new(false)]; private bool awaited; private ManualResetEventSlim? FirstHeld() => gates.FirstOrDefault(each => !each.IsSet); private void RunOut() => FirstHeld()?.Set(); public void Hook() { ManualResetEventSlim held = gates[^1]; _ = held.Wait(SlateWindows.Tests.Parks.Bound); } public void Dispose() { while (FirstHeld() is { } next) { if (awaited) { RunOut(); } else { next.Set(); } } } }", "clean" },
+        { "a while drain whose release stands in a lambda it runs", UnitProject, "sealed class C : IDisposable { private readonly List<ManualResetEventSlim> gates = [new(false)]; private ManualResetEventSlim? FirstHeld() => gates.FirstOrDefault(each => !each.IsSet); public void Hook() { ManualResetEventSlim held = gates[^1]; _ = held.Wait(SlateWindows.Tests.Parks.Bound); } public void Dispose() { while (FirstHeld() is { } next) { Action open = () => next.Set(); open(); } } }", "5c" },
         { "a while loop that only takes, each release left to a callback", UnitProject, "sealed class C : IDisposable { private readonly List<ManualResetEventSlim> gates = [new(false)]; private readonly List<Action> later = []; private ManualResetEventSlim? FirstHeld() => gates.FirstOrDefault(each => !each.IsSet); public void Hook() { ManualResetEventSlim held = gates[^1]; _ = held.Wait(SlateWindows.Tests.Parks.Bound); } public void Dispose() { while (FirstHeld() is { } next && later.Count < 1) { later.Add(() => next.Set()); } } }", "5c" },
         // 5d: the record and its holders.
         { "an owner held by a fact that asserts it", UnitProject, HeldOwner + "[Fact] public void F() { using var held = new Held(); seam.HookForTests = held.Hook; held.Release(); held.AssertHeld(); }", "clean" },
@@ -9098,6 +9110,8 @@ public sealed class TestWaitCensus
         // creations (ConnectionsLeafTests.Model's Arrange).
         { "an owner through Assert.IsType, asserted", UnitProject, HeldOwner + "[Fact] public void F() { Held held = Assert.IsType<Held>(Make(seam)); held.Release(); held.AssertHeld(); }", "clean" },
         { "an owner through Assert.IsType, not asserted", UnitProject, HeldOwner + "[Fact] public void F() { Held held = Assert.IsType<Held>(Make(seam)); held.Release(); }", "5d" },
+        { "an owner released through ?.Gate.Set(), then asserted", UnitProject, "sealed class G { public ManualResetEventSlim Gate { get; } = new(false); private bool ranOut; public void Hook() { if (!Gate.Wait(SlateWindows.Tests.Parks.Bound)) { ranOut = true; } } public void AssertHeld() => Assert.False(ranOut); } static G Make(Seam s) { var made = new G(); s.HookForTests = made.Hook; return made; } [Fact] public void F() { G? held = Make(seam); held?.Gate.Set(); held?.AssertHeld(); }", "clean" },
+        { "an owner asserted, then released through ?.Gate.Set()", UnitProject, "sealed class G { public ManualResetEventSlim Gate { get; } = new(false); private bool ranOut; public void Hook() { if (!Gate.Wait(SlateWindows.Tests.Parks.Bound)) { ranOut = true; } } public void AssertHeld() => Assert.False(ranOut); } static G Make(Seam s) { var made = new G(); s.HookForTests = made.Hook; return made; } [Fact] public void F() { G? held = Make(seam); held?.AssertHeld(); held?.Gate.Set(); }", "5d" },
         { "an owner released and asserted through ?.", UnitProject, HeldOwner + "[Fact] public void F() { Held? held = null; try { held = Make(seam); } finally { held?.Release(); } held?.AssertHeld(); }", "clean" },
         { "an owner released through ?. and never asserted", UnitProject, HeldOwner + "[Fact] public void F() { Held? held = null; try { held = Make(seam); } finally { held?.Release(); } }", "5d" },
         { "one call that returns either of two creations, asserted", UnitProject, HeldOwner + "static Held Either(Seam s, bool b) { if (b) { return Make(s); } return Make(s); } [Fact] public void F() { var held = Either(seam, g); held.Release(); held.AssertHeld(); }", "clean" },
@@ -9258,6 +9272,7 @@ public sealed class TestWaitCensus
         // W3 run: TextScaleTests.OnOwnThread hands StaThread.Run a lambda
         // that invokes its body, a one-level wrapper by the spec's name.
         { "in a lambda handed to a wrapper whose StaThread body invokes it", UnitProject, "private static void OnOwn(Action body) => SlateWindows.Tests.StaThread.Run(() => { body(); }, TimeSpan.FromSeconds(180)); [Fact] public void F() => OnOwn(() => { _ = gate.Wait(TimeSpan.FromSeconds(30)); });", "clean" },
+        { "in a lambda handed as the second delegate a wrapper's StaThread body invokes", UnitProject, "private static void OnOwn(Action log, Action body) => SlateWindows.Tests.StaThread.Run(() => { log(); body(); }, TimeSpan.FromSeconds(180)); [Fact] public void F() => OnOwn(() => { }, () => { _ = gate.Wait(TimeSpan.FromSeconds(30)); });", "clean" },
         { "in a lambda handed to that wrapper wrapped again", UnitProject, "private static void OnOwn(Action body) => SlateWindows.Tests.StaThread.Run(() => { body(); }, TimeSpan.FromSeconds(180)); private static void OnOwnTwice(Action body) => OnOwn(() => body()); [Fact] public void F() => OnOwnTwice(() => { _ = gate.Wait(TimeSpan.FromSeconds(30)); });", "5a" },
         { "in a Dispose that implements nothing", UnitProject, "sealed class Owner { private readonly ManualResetEventSlim held = new(false); public void Dispose() { _ = held.Wait(TimeSpan.FromSeconds(30)); } public void Let() { try { } finally { held.Set(); } } }", "5a" },
         // The answer: round 1's shapes.
