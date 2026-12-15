@@ -1903,19 +1903,22 @@ public sealed partial class SearchFieldPublicationTests
     /// the new paths arrive. The cases: the base stays and the reader goes Down to a sibling
     /// reported after the kept row's pair; the base stays and the reader goes Up to one reported
     /// before it; the base moves with the folder and the reader goes Down; and the base stays,
-    /// keeps no row before the rename, and the reader's first row is chosen on the old rows after
-    /// it. Then the base's selected row, the grid's current cell and the keys are on the sibling's
-    /// new path, in the reader's column. Where the keys went goes to the test output.</summary>
+    /// opened fresh with the keys never in its grid, so it keeps only its first row, and the
+    /// reader's row is seated on the old rows after the rename, not reached by a key. A moved
+    /// base's own load may publish its rows while the choice settles; the choice is then kept at
+    /// either path. Then the base's selected row, the grid's current cell and the keys are on the
+    /// sibling's new path, in the reader's column. Where the keys went goes to the test
+    /// output.</summary>
     [Theory]
     [InlineData("the base stays, Down to a sibling reported after")]
     [InlineData("the base stays, Up to a sibling reported before")]
     [InlineData("the base moves, Down to a sibling")]
-    [InlineData("the base stays, a first row chosen after the rename")]
+    [InlineData("the base stays, a row seated after the rename")]
     public void TabLanding_ARowChosenOnTheOldRowsAfterAFolderRenameIsKeptThroughTheRefresh(string where) => Sta(() =>
     {
         const string before = "Projects/topic-45.md";
         bool baseMoves = where.StartsWith("the base moves", StringComparison.Ordinal);
-        bool firstAfter = where.EndsWith("a first row chosen after the rename", StringComparison.Ordinal);
+        bool firstAfter = where.EndsWith("a row seated after the rename", StringComparison.Ordinal);
         bool up = where.Contains("Up to", StringComparison.Ordinal);
         string basePath = baseMoves ? "Projects/Notes.base" : "Notes.base";
         string renamedBasePath = baseMoves ? "Archive/Notes.base" : "Notes.base";
@@ -1928,7 +1931,8 @@ public sealed partial class SearchFieldPublicationTests
         int readersIndex;
         if (firstAfter)
         {
-            Assert.True(opened.SelectedRow is null, $"premise: {where}, the base keeps {opened.SelectedRow?.FilePath} before the rename");
+            // A base opened fresh keeps its first row; the reader has chosen none.
+            Assert.True(opened.SelectedRow?.FilePath == "Projects/topic-00.md", $"premise: {where}, the base opened fresh keeps {opened.SelectedRow?.FilePath ?? "no row"}, not its first row, Projects/topic-00.md");
             Assert.True(surface.QuickFilterForTests.Focus(), $"premise: {where}, the base's quick filter refused the keys");
             host.Settle();
             readersIndex = -1;
@@ -1955,9 +1959,10 @@ public sealed partial class SearchFieldPublicationTests
         Assert.True(
             grid.Grid.Items.Cast<object>().Any(row => row is BaseGridRowViewModel { Row.FilePath: before }),
             $"premise: {where}, after the rename the surface no longer shows the old row of {before}; this case reads a row chosen on the old rows");
+        string keptAfterTheRetargets = firstAfter ? "Archive/topic-00.md" : "Archive/topic-45.md";
         Assert.True(
-            firstAfter || shownNow.SelectedRow?.FilePath == "Archive/topic-45.md",
-            $"premise: {where}, after the listener's retargets the base keeps {shownNow.SelectedRow?.FilePath ?? "no row"}, not Archive/topic-45.md");
+            shownNow.SelectedRow?.FilePath == keptAfterTheRetargets,
+            $"premise: {where}, after the listener's retargets the base keeps {shownNow.SelectedRow?.FilePath ?? "no row"}, not {keptAfterTheRetargets}");
 
         // The reader chooses a row on the rows still shown, at their old paths, before the
         // listener's refresh: nothing is pumped between the rename and the choice, so a moved
@@ -1987,8 +1992,22 @@ public sealed partial class SearchFieldPublicationTests
         Assert.True(
             chosen.StartsWith("Projects/", StringComparison.Ordinal) && chosen != before,
             $"premise: {where}, the reader's choice landed on {chosen}, not on a sibling's old row");
-        Assert.True(shownNow.SelectedRow?.FilePath == chosen, $"premise: {where}, the base keeps {shownNow.SelectedRow?.FilePath ?? "no row"} after the choice, not the old path {chosen}");
         string expected = "Archive/" + chosen["Projects/".Length..];
+        // A moved base's own load may publish its new rows while the choice settles, and then it
+        // keeps the chosen row at its new path already; any other row is the loss itself.
+        var findings = new Findings();
+        string keptAfterTheChoice = shownNow.SelectedRow?.FilePath ?? "no row";
+        if (baseMoves)
+        {
+            findings.Expect(
+                keptAfterTheChoice == chosen || keptAfterTheChoice == expected,
+                $"{where}: after the choice the base keeps {keptAfterTheChoice}, not the chosen row at {chosen} or {expected}");
+        }
+        else
+        {
+            Assert.True(keptAfterTheChoice == chosen, $"premise: {where}, the base keeps {keptAfterTheChoice} after the choice, not the old path {chosen}");
+        }
+
         int chosenPair = pairs.IndexOf((chosen, expected));
         int keptPair = pairs.IndexOf((before, "Archive/topic-45.md"));
         Assert.True(chosenPair >= 0, $"premise: {where}, the Files tree reported no pair for {chosen}");
@@ -2011,8 +2030,7 @@ public sealed partial class SearchFieldPublicationTests
         host.Settle();
         host.Settle();
 
-        TellTheRun($"{where}: {pairs.Count} moved pairs, the choice {chosen} (pair {chosenPair}, the kept row's {keptPair}); after the refresh {renamedBasePath} keeps {model.SelectedRow?.FilePath ?? "no row"} selected, the current row is {CurrentAt(grid)} in {grid.Grid.CurrentCell.Column?.Header ?? "no column"}; the keys are on {KeysAt(grid)} ({Describe(Keyboard.FocusedElement)})");
-        var findings = new Findings();
+        TellTheRun($"{where}: {pairs.Count} moved pairs, the choice {chosen} (pair {chosenPair}, the kept row's {keptPair}); after the choice the base kept {keptAfterTheChoice}; after the refresh {renamedBasePath} keeps {model.SelectedRow?.FilePath ?? "no row"} selected, the current row is {CurrentAt(grid)} in {grid.Grid.CurrentCell.Column?.Header ?? "no column"}; the keys are on {KeysAt(grid)} ({Describe(Keyboard.FocusedElement)})");
         findings.Expect(model.SelectedRow?.FilePath == expected, $"{where}: after the refresh {renamedBasePath} keeps {model.SelectedRow?.FilePath ?? "no row"} selected, not {expected}");
         findings.Expect(CurrentIs(grid, expected), $"{where}: after the refresh the grid's current row is {CurrentAt(grid)}, not {expected}");
         findings.Expect(
