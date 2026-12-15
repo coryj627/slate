@@ -2108,25 +2108,30 @@ public sealed partial class SearchFieldPublicationTests
     /// shows through the held moves, so it costs rows times moves. Here the worst case a folder
     /// rename leaves: 3,000 rows still shown at their old paths, Projects/topic-NNNN.md, 3,000
     /// per-file moves held, Projects to Archive, one per row in the rows' order, and a kept row
-    /// already at the last row's new path, current through every move. Each row is brought
-    /// through the moves up to its own, and only the last row matches. The match is checked.</summary>
+    /// already at the last row's new path, current through every move. Ahead of them the base
+    /// shows 3,000 rows no move covers, Other/note-NNNN.md, each brought through the whole list
+    /// of moves (the judge's second review). Each moved row is brought through the moves up to
+    /// its own, and only the last row matches. The match is checked.</summary>
     /// <remarks>The lead's ruling on the wall-clock census: the fact counts path comparisons
     /// (<c>WorkspaceViewModel.PathComparisonsForTests</c>), not time. With R rows and M moves the
     /// kept row is brought through the moves after its sequence, M at most (here none, since it
     /// is current through all of them), and each row through the moves until the first that
-    /// covers it, M at most: at most R × M + M, 9,003,000 here. The code as it is makes
-    /// R(R + 1)/2, about 4.5e6, since row i is covered by move i. To see it fail, V's mutant:
+    /// covers it, M at most: at most R × M + M. Here R is 6,000 and M 3,000, so 18,003,000. The
+    /// code as it is makes 3,000 × 3,000 for the rows no move covers and 3,000 × 3,001 / 2 for
+    /// the moved ones, since row i is covered by move i: 13,501,500. To see it fail, V's mutant:
     /// bring the kept row through every move for each candidate (<c>TryMovePath</c> with
     /// <c>long.MinValue</c> inside the loop). No move covers its new path, so each candidate
-    /// adds M comparisons, R × M more, about 1.35e7 in all, past the bound. The elapsed time goes
+    /// adds M comparisons, R × M more, about 3.15e7 in all, past the bound. The elapsed time goes
     /// to the test output as information, not as a check.</remarks>
     [Fact]
     public void TheKeptRowsMatchOverThousandsOfShownRowsAndHeldMovesStaysCheap()
     {
         const int count = 3000;
-        const long bound = (long)count * count + count;
-        BasesRow[] shown = [.. Enumerable.Range(0, count).Select(index => new BasesRow($"Projects/topic-{index:D4}.md", null, [], string.Empty))];
-        BaseDocumentViewModel.RowMove[] moves = [.. shown.Select((row, index) => new BaseDocumentViewModel.RowMove(
+        const long bound = 2L * count * count + count;
+        BasesRow[] moving = [.. Enumerable.Range(0, count).Select(index => new BasesRow($"Projects/topic-{index:D4}.md", null, [], string.Empty))];
+        BasesRow[] staying = [.. Enumerable.Range(0, count).Select(index => new BasesRow($"Other/note-{index:D4}.md", null, [], string.Empty))];
+        BasesRow[] shown = [.. staying, .. moving];
+        BaseDocumentViewModel.RowMove[] moves = [.. moving.Select((row, index) => new BaseDocumentViewModel.RowMove(
             row.FilePath, "Archive/" + row.FilePath["Projects/".Length..], index + 1, 1))];
         var kept = new BasesRow(moves[^1].Destination, null, [], string.Empty);
 
@@ -2136,11 +2141,11 @@ public sealed partial class SearchFieldPublicationTests
         long spent = WorkspaceViewModel.PathComparisonsForTests - before;
         clock.Stop();
 
-        TellTheRun($"the kept row's match over {count} shown rows with {count} held per-file moves: {spent:N0} path comparisons (bound {bound:N0}), {clock.Elapsed.TotalMilliseconds:F0} ms");
+        TellTheRun($"the kept row's match over {shown.Length} shown rows ({count} under a move) with {count} held per-file moves: {spent:N0} path comparisons (bound {bound:N0}), {clock.Elapsed.TotalMilliseconds:F0} ms");
         Assert.True(ReferenceEquals(match, shown[^1]), $"the match took {match?.FilePath ?? "no row"}, not {shown[^1].FilePath}, the row the kept one was before its move");
         Assert.True(
             spent <= bound,
-            $"{spent:N0} path comparisons spent matching the kept row over {count} shown rows with {count} held moves, past the bound of rows times moves plus moves, {bound:N0}");
+            $"{spent:N0} path comparisons spent matching the kept row over {shown.Length} shown rows with {count} held moves, past the bound of rows times moves plus moves, {bound:N0}");
     }
 
     /// <summary>CB-35b, the merge judge's review of #2174, its blocker: another Slate session's
@@ -2179,20 +2184,23 @@ public sealed partial class SearchFieldPublicationTests
         findings.AssertNone($"Another session's rename moved the kept row of a base that stays ({where})");
     });
 
-    /// <summary>CB-35b, the merge judge's review of #2174, its blocker: a base moved by another
-    /// Slate session's rename, heard through the change feed, gets a fresh document at its new
-    /// path, as on <c>main</c>: no seeded row, no column, no move. The seed a rename of this
-    /// session's own gives the new document carries the retired one's moves and catches the row
-    /// up through them, which the feed's path cannot do safely without core's index revision
-    /// (#2175). Notes.base and its 60 notes are in Projects; the reader sits on
-    /// Projects/topic-45.md in the second of three columns, in a tab or docked. Another session
-    /// renames Projects to Archive, and the feed retargets the base's file and the kept row's
-    /// note, in path order. Then the document at Archive/Notes.base keeps no row, no column and
-    /// no move.</summary>
+    /// <summary>CB-35b, the merge judge's reviews of #2174: a base moved by another Slate
+    /// session's rename, heard through the change feed, starts its document at the new path from
+    /// the retired one's kept row and the reader's column only: the kept row's path as it was,
+    /// once, with no move held and the row's sequence 0. The seed a rename of this session's own
+    /// gives carries the retired document's moves and catches the row up through them, which the
+    /// feed's path cannot do safely without core's index revision (#2175); a fresh document with
+    /// no row (c62ffa50) dropped the reader to the first row (the judge's second blocker). A row
+    /// the rename covered stays at its old path and matches nothing, as on <c>main</c>.
+    /// Notes.base and its 60 notes are in Projects; the reader sits on Projects/topic-45.md in the
+    /// second of three columns, in a tab or docked. Another session renames Projects to Archive,
+    /// and the feed retargets the base's file and the kept row's note, in path order. Then the
+    /// document at Archive/Notes.base keeps Projects/topic-45.md, through no move, holds no move,
+    /// and records the reader's column.</summary>
     [Theory]
     [InlineData("open in a tab")]
     [InlineData("docked")]
-    public void AnotherSessionsRenameOfABasesFolderStartsItsDocumentFresh(string where) => Sta(() =>
+    public void AnotherSessionsRenameOfABasesFolderSeedsItsDocumentWithTheKeptPathOnce(string where) => Sta(() =>
     {
         const string chosen = "Projects/topic-45.md";
         using var host = new ShownShell(FolderBaseFixture());
@@ -2203,7 +2211,8 @@ public sealed partial class SearchFieldPublicationTests
         AccessibleDataGrid grid = surface.GridForTests;
         SeatTheReaderOn(host, grid, retired, chosen);
         _ = MoveTheReaderRight(host, grid, retired, chosen);
-        Assert.True(retired.ReadersColumn is not null, $"premise: {where}, the base records no column for the reader");
+        (string Header, int Index)? readersColumn = retired.ReadersColumn;
+        Assert.True(readersColumn is not null, $"premise: {where}, the base records no column for the reader");
 
         _ = host.Session.RenameFolder("Projects", "Archive");
         _ = host.Workspace.RetargetPathsForFeedRenames(
@@ -2216,14 +2225,68 @@ public sealed partial class SearchFieldPublicationTests
             ? host.Workspace.BasesDockDocument
             : host.Workspace.Groups.SelectMany(group => group.Tabs).Single(tab => tab.IsBase).Base;
         Assert.True(moved is { Path: "Archive/Notes.base" } && !ReferenceEquals(moved, retired), $"premise: {where}, the feed's rename left the base at {moved?.Path ?? "no document"}");
-        TellTheRun($"{where}: after another session's rename the document at Archive/Notes.base keeps {DescribeTheMoves(moved!)}, column {moved!.ReadersColumn?.Header ?? "none"}");
+        TellTheRun($"{where}: after another session's rename the document at Archive/Notes.base keeps {DescribeTheMoves(moved!)}, through seq {moved!.SelectedRowSeq}, column {moved.ReadersColumn?.Header ?? "none"}");
         var findings = new Findings();
-        findings.Expect(moved.SelectedRow is null, $"{where}: the document at Archive/Notes.base starts from {moved.SelectedRow?.FilePath}, not from no row, as on main");
+        findings.Expect(moved.SelectedRow?.FilePath == chosen, $"{where}: the document at Archive/Notes.base starts from {moved.SelectedRow?.FilePath ?? "no row"}, not from {chosen}, the kept row's path as it was");
         findings.Expect(moved.Moves.Count == 0, $"{where}: the document at Archive/Notes.base holds {DescribeTheMoves(moved)}, not no move");
-        findings.Expect(moved.ReadersColumn is null, $"{where}: the document at Archive/Notes.base records {moved.ReadersColumn?.Header} as the reader's column, not none, as on main");
-        findings.AssertNone($"A base moved by another session's rename did not start fresh ({where})");
+        findings.Expect(moved.SelectedRowSeq == 0, $"{where}: the document at Archive/Notes.base keeps its row through seq {moved.SelectedRowSeq}, not 0");
+        findings.Expect(moved.ReadersColumn == readersColumn, $"{where}: the document at Archive/Notes.base records {moved.ReadersColumn?.Header ?? "no column"} as the reader's column, not {readersColumn?.Header}");
+        findings.AssertNone($"A base moved by another session's rename did not start from the kept path once ({where})");
     });
 
+    /// <summary>CB-35b, the merge judge's second review of #2174, its blocker: another Slate
+    /// session renames only the base's file while the keys are in its grid, and the reader keeps
+    /// their row and column, as on <c>main</c>, where the grid's bind restored its current row by
+    /// the row's key. The reader sits on topic-45's cell in the second of three columns, in a tab
+    /// or docked; another session renames Notes.base to Renamed.base, and the feed retargets the
+    /// workspace. A fresh document with no kept row (c62ffa50) gave the new document's first bind
+    /// nothing to match, so the keeper seated the first row. Then, once the new document has
+    /// published, the keys, the grid's current cell and the new document's selected row are on
+    /// topic-45, in the second column. Where the keys went goes to the test output.</summary>
+    [Theory]
+    [InlineData("open in a tab")]
+    [InlineData("docked")]
+    public void AnotherSessionsRenameOfTheBaseAloneKeepsTheReadersRowAndColumn(string where) => Sta(() =>
+    {
+        using var host = new ShownShell(BaseFixture(threeColumns: true));
+        WindowActivation.Activate(host.Shell);
+        (BaseSurfaceView surface, BaseDocumentViewModel retired) = where == "docked" ? OpenTheDockedBase(host) : OpenTheBase(host);
+        AccessibleDataGrid grid = surface.GridForTests;
+        Assert.True(grid.Grid.Columns.Count == 3, $"premise: {where}, the view shows {grid.Grid.Columns.Count} columns, not 3");
+        SeatTheReader(host, grid, retired);
+        int readersIndex = grid.Grid.Columns.IndexOf(MoveTheReaderRight(host, grid, retired, KeptNote));
+        using var landing = new KeptRowLanding(host, surface, retired);
+
+        _ = host.Session.RenameFile("Notes.base", "Renamed.base");
+        _ = host.Workspace.RetargetPathsForFeedRenames([new WorkspaceViewModel.FeedRename("Notes.base", "Renamed.base", null, OldIsGone: true)]);
+        host.Settle();
+        SettleUntil(
+            host,
+            () => surface.Model is { Path: "Renamed.base", State: BaseLoadState.Ready }
+                && grid.Grid.Items.Count == 60
+                && surface.IsLoaded
+                && surface.IsVisible,
+            $"premise: {where}, the renamed base never showed its 60 rows in the same surface, loaded and shown");
+        BaseDocumentViewModel renamed = surface.Model!;
+        Assert.False(ReferenceEquals(renamed, retired), $"premise: {where}, the feed's rename kept the retired document");
+        DrainTheBase(host, renamed);
+        _ = PumpedDispatcher.PumpUntil(() => KeysOnKeptRow(grid), TimeSpan.FromSeconds(5));
+        host.Settle();
+        host.Settle();
+
+        TellTheRun($"{where}: after another session's rename Renamed.base keeps {renamed.SelectedRow?.FilePath ?? "no row"} selected, its current row is {CurrentAt(grid)} in {grid.Grid.CurrentCell.Column?.Header ?? "no column"}; the keys are on {KeysAt(grid)}; {landing.Line()}");
+        var findings = new Findings();
+        findings.Expect(KeysOnKeptRow(grid), $"{where}: after the feed's rename the keys are on {KeysAt(grid)}, not on {KeptNote}'s row");
+        findings.Expect(CurrentIsKeptRow(grid), $"{where}: after the feed's rename the grid's current row is {CurrentAt(grid)}, not {KeptNote}");
+        findings.Expect(renamed.SelectedRow?.FilePath == KeptNote, $"{where}: after the feed's rename Renamed.base keeps {renamed.SelectedRow?.FilePath ?? "no row"} selected, not {KeptNote}");
+        findings.Expect(
+            Keyboard.FocusedElement is DataGridCell { Column: var column } && grid.Grid.Columns.IndexOf(column) == readersIndex,
+            $"{where}: after the feed's rename the keys are on {Describe(Keyboard.FocusedElement)}, not in the reader's column, the second");
+        findings.Expect(
+            grid.Grid.CurrentCell.Column is { } current && grid.Grid.Columns.IndexOf(current) == readersIndex,
+            $"{where}: after the feed's rename the grid's current column is {grid.Grid.CurrentCell.Column?.Header ?? "none"}, not the reader's, the second");
+        findings.AssertNone($"Another session's rename of the base alone ({where}) did not keep the reader's row and column");
+    });
     /// <summary>CB-35b, NVDA route 7D, Codex round 2 on route 7D: a base that keeps no row ends a
     /// rename's moves once its rows arrive at the new paths, so a note made again at the old path
     /// and chosen there keeps the reader. The reader sits on topic-45, filters the base with
