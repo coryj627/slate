@@ -60,7 +60,8 @@ pub(crate) trait SystemTrash: fmt::Debug + Send + Sync {
 
 /// The platform's system Trash: `NSFileManager` on macOS (a file reference
 /// URL, no Finder script, no Automation grant), trash-rs elsewhere (the
-/// Recycle Bin on Windows, the freedesktop Trash on Linux).
+/// Recycle Bin on Windows, the freedesktop Trash on Linux). A browser has no
+/// system Trash, so the WebAssembly build refuses the handoff.
 #[derive(Debug, Default)]
 pub(crate) struct PlatformTrash;
 
@@ -72,7 +73,14 @@ impl SystemTrash for PlatformTrash {
         {
             macos::trash_item(path)
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_family = "wasm")]
+        {
+            let _ = path;
+            Err(VaultError::Trash {
+                message: std::io::Error::from(std::io::ErrorKind::Unsupported).to_string(),
+            })
+        }
+        #[cfg(not(any(target_os = "macos", target_family = "wasm")))]
         {
             trash::delete(path).map_err(|error| VaultError::Trash {
                 message: error.to_string(),
