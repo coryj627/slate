@@ -3934,7 +3934,7 @@ internal sealed partial class WorkspaceViewModel : BindableBase, IDisposable
                 }
             }
 
-            if (!moves.SequenceEqual(document.RowsMovedBy))
+            if (!ReferenceEquals(moves, document.RowsMovedBy) && !moves.SequenceEqual(document.RowsMovedBy))
             {
                 document.RowsMovedBy = moves;
             }
@@ -4002,27 +4002,41 @@ internal sealed partial class WorkspaceViewModel : BindableBase, IDisposable
             row = row with { FilePath = moved };
         }
 
-        var moves = new List<(string Source, string Destination)>(pending.Count + 1);
-        foreach ((string from, string to) in pending)
-        {
-            string now = TryRetargetPath(to, source, destination, out string further) ? further : to;
-            if (!string.Equals(from, now, StringComparison.Ordinal) && !moves.Contains((from, now)))
-            {
-                moves.Add((from, now));
-            }
-        }
-
         // This rename's move is kept when it covers a row path shown that no pending move carries
-        // (a pending move covering it was joined above), or the kept row when no pending move
+        // (a pending move covering it is joined below), or the kept row when no pending move
         // brought the row to where it is. Each shown path is tested against this rename alone
-        // first, so a folder's report of one pair per file costs one pass over the rows a pair.
+        // first, and against the pending moves only when this rename covers it, so a folder's
+        // report of one pair per file costs one pass over the rows a pair.
         bool coversAnUncarriedRow = shown.Any(path =>
             TryRetargetPath(path, source, destination, out _)
             && !pending.Any(carried => TryRetargetPath(path, carried.Source, carried.Destination, out _)));
         bool coversAnUncarriedKeptRow = keptBefore is not null
             && TryRetargetPath(keptBefore, source, destination, out _)
             && !pending.Any(carried => TryRetargetPath(keptBefore, carried.Destination, carried.Destination, out _));
-        if ((coversAnUncarriedRow || coversAnUncarriedKeptRow) && !moves.Contains((source, destination)))
+        bool adds = coversAnUncarriedRow || coversAnUncarriedKeptRow;
+        bool joins = pending.Any(carried => TryRetargetPath(carried.Destination, source, destination, out _));
+
+        // Codex round 2 on route 7D: a pair that joins no move and adds none leaves the list as it
+        // is, which every pair whose row a move already carries does, and every pair of the
+        // listener's second pass; rebuilding it each time made a folder's report cost the cube of
+        // its size. A rebuild checks each move once, through a hash set.
+        if (!joins && !adds)
+        {
+            return (row, pending);
+        }
+
+        var moves = new List<(string Source, string Destination)>(pending.Count + 1);
+        var kept = new HashSet<(string Source, string Destination)>(pending.Count + 1);
+        foreach ((string from, string to) in pending)
+        {
+            string now = TryRetargetPath(to, source, destination, out string further) ? further : to;
+            if (!string.Equals(from, now, StringComparison.Ordinal) && kept.Add((from, now)))
+            {
+                moves.Add((from, now));
+            }
+        }
+
+        if (adds && kept.Add((source, destination)))
         {
             moves.Add((source, destination));
         }
