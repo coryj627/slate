@@ -188,7 +188,7 @@ public sealed class W2EditorInteractionRedTeamTests
                         Encoding.UTF8.GetBytes(SmallSvg), "image/svg+xml", out string? reason));
                     Assert.False(
                         Volatile.Read(ref ranOut),
-                        "the parked decode ran out before its release: the caller waited for the decoder");
+                        "the parked decode was to be held across the decode call, and its 10 s bound ran out before the release");
                     Assert.Equal("Image not shown: decoding took longer than 5 seconds.", reason);
                     Assert.Equal(1, Volatile.Read(ref slots.Abandoned));
                     Assert.Equal(1, Volatile.Read(ref slots.Live));
@@ -238,7 +238,7 @@ public sealed class W2EditorInteractionRedTeamTests
                             "slow.svg", Encoding.UTF8.GetBytes(SmallSvg), "image/svg+xml", null));
                     Assert.False(
                         Volatile.Read(ref ranOut),
-                        "the parked decode ran out before its release: the embed preview waited for the decoder");
+                        "the parked decode was to be held across the embed preview, and its 10 s bound ran out before the release");
                     Assert.Null(node.Image);
                     Assert.True(node.IsWarning);
                     Assert.Equal(
@@ -318,7 +318,7 @@ public sealed class W2EditorInteractionRedTeamTests
                     Assert.Null(EditorInteractionCoordinator.DecodeImage(svgs[2], "image/svg+xml", out string? refused));
                     Assert.False(
                         Volatile.Read(ref ranOut),
-                        "a parked decode ran out before its release: the abandoned decodes were not held through the refusal");
+                        "a parked decode was to be held across the refusal, and its 20 s bound ran out before the release");
                     Assert.Equal(
                         "Image not shown: earlier images are still decoding past their 5-second budget.",
                         refused);
@@ -389,7 +389,7 @@ public sealed class W2EditorInteractionRedTeamTests
                 });
             Assert.False(
                 Volatile.Read(ref ranOut),
-                "a parked decode ran out before its release: the ceiling was not held through the refusal");
+                "a parked decode was to be held across the refusal, and its 20 s bound ran out before the release");
             // None was abandoned: their callers are still waiting.
             Assert.Equal(0, Volatile.Read(ref slots.Abandoned));
         }
@@ -431,7 +431,7 @@ public sealed class W2EditorInteractionRedTeamTests
                         Encoding.UTF8.GetBytes(SmallSvg), "image/svg+xml", out string? reason));
                     Assert.False(
                         Volatile.Read(ref ranOut),
-                        "the parked decode ran out before its release: the caller waited for the decoder");
+                        "the parked decode was to be held across the decode call, and its 10 s bound ran out before the release");
                     Assert.Equal(EditorInteractionCoordinator.SvgDecodeTimeExceededMessage, reason);
                     Assert.Equal(1, Volatile.Read(ref slots.Abandoned));
                 });
@@ -483,7 +483,7 @@ public sealed class W2EditorInteractionRedTeamTests
                         out string? reason));
                     Assert.False(
                         Volatile.Read(ref ranOut),
-                        "the parked decode ran out before its release: the caller waited for the decoder");
+                        "the parked decode was to be held across the decode call, and its 10 s bound ran out before the release");
                     Assert.Equal(EditorInteractionCoordinator.SvgDecodeTimeExceededMessage, reason);
                 });
         }
@@ -553,7 +553,7 @@ public sealed class W2EditorInteractionRedTeamTests
                         "the wait seam's park ran out before the decoder entered the callback");
                     Assert.False(
                         Volatile.Read(ref bodyRanOut),
-                        "the parked decode ran out before its release: the caller waited for the decoder");
+                        "the parked decode was to be held across the decode call, and its 10 s bound ran out before the release");
                     Assert.Equal(1, Volatile.Read(ref callbackReturned));
                     Assert.Equal(EditorInteractionCoordinator.SvgDecodeTimeExceededMessage, reason);
                 });

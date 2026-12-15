@@ -107,7 +107,7 @@ internal sealed class ParkedSvgDecodes
     public void AssertNoneRanOut() =>
         Assert.False(
             Volatile.Read(ref _ranOut),
-            "a parked decode ran out before the fact released it: its caller waited for the decoder");
+            "a parked decode was to be held until the fact released it, and its 10 s bound ran out first");
 
     /// <summary>Lets every parked body go.</summary>
     public void Release() => Volatile.Read(ref _release).Set();

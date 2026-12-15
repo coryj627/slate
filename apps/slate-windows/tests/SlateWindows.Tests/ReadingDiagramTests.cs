@@ -492,7 +492,7 @@ public sealed partial class ReadingDiagramTests
                     new[] { rendered });
                 Assert.False(
                     Volatile.Read(ref ranOut),
-                    "the parked decode ran out before its release: the build waited for the decoder");
+                    "the parked decode was to be held across the build, and its 10 s bound ran out before the release");
 
                 string text = new System.Windows.Documents.TextRange(
                     built.Document.ContentStart,

@@ -74,7 +74,7 @@ public sealed class EmbedWalkCancellationTests
                 Assert.Equal(1, Volatile.Read(ref resolves));
                 Assert.Equal("other.md", panels.NotePath);
                 Assert.Empty(panels.Embeds);
-                Assert.False(Volatile.Read(ref parkRanOut), "the parked embed batch ran out before its release: a step waited for it");
+                Assert.False(Volatile.Read(ref parkRanOut), "the parked embed batch was to be held until its release, and its 40 s bound ran out first");
             }
             finally
             {
@@ -146,7 +146,7 @@ public sealed class EmbedWalkCancellationTests
                     announcements,
                     item => item is A11yEvent.HostComposed composed
                         && composed.Text.Contains("could not load", StringComparison.Ordinal));
-                Assert.False(Volatile.Read(ref parkRanOut), "the parked embed walk ran out before its release: a step waited for it");
+                Assert.False(Volatile.Read(ref parkRanOut), "the parked embed walk was to be held until its release, and its 40 s bound ran out first");
             }
             finally
             {
@@ -248,7 +248,7 @@ public sealed class EmbedWalkCancellationTests
                     announcements,
                     item => item is A11yEvent.HostComposed composed
                         && composed.Text.Contains("could not", StringComparison.Ordinal));
-                Assert.False(Volatile.Read(ref parkRanOut), "the parked base query ran out before its release: a step waited for it");
+                Assert.False(Volatile.Read(ref parkRanOut), "the parked base query was to be held until its release, and its 40 s bound ran out first");
             }
             finally
             {
@@ -327,7 +327,7 @@ public sealed class EmbedWalkCancellationTests
                     PumpedDispatcher.PumpUntil(() => !reading.IsLoading),
                     "the newer refresh never published");
                 Assert.Null(reading.LastTerminalFailureForTests);
-                Assert.False(Volatile.Read(ref parkRanOut), "the parked walk ran out before its release: a step waited for it");
+                Assert.False(Volatile.Read(ref parkRanOut), "the parked walk was to be held until its release, and its 70 s bound ran out first");
             }
             finally
             {
@@ -442,7 +442,7 @@ public sealed class EmbedWalkCancellationTests
                 {
                     Assert.Same(shown, reading.Document);
                 }
-                Assert.False(Volatile.Read(ref parkRanOut), "the parked fetch ran out before its release: a step waited for it");
+                Assert.False(Volatile.Read(ref parkRanOut), "the parked fetch was to be held until its release, and its 80 s bound ran out first");
             }
             finally
             {
@@ -513,7 +513,7 @@ public sealed class EmbedWalkCancellationTests
                     announcements,
                     item => item is A11yEvent.HostComposed composed
                         && composed.Text.Contains("could not", StringComparison.Ordinal));
-                Assert.False(Volatile.Read(ref parkRanOut), "the parked attempt ran out before its release: a step waited for it");
+                Assert.False(Volatile.Read(ref parkRanOut), "the parked attempt was to be held until its release, and its 40 s bound ran out first");
             }
             finally
             {

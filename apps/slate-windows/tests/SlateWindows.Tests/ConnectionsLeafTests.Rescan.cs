@@ -92,7 +92,7 @@ public sealed partial class ConnectionsLeafTests
                 Assert.True(
                     released > 0 && returnedAt >= released,
                     $"the teardown returned at {returnedAt} ms, before the reload was released at {released} ms");
-                Assert.False(Volatile.Read(ref reloadRanOut), "the parked reload ran out before its release: the teardown waited on its own bound, not the release");
+                Assert.False(Volatile.Read(ref reloadRanOut), "the parked reload was to be held until the delayed helper released it during the teardown, and its 90 s bound ran out first");
             }
             finally
             {

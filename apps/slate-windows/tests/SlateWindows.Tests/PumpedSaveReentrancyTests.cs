@@ -1089,7 +1089,7 @@ public sealed class PumpedSaveReentrancyTests
             host.Workspace.SelectGroupFromKeyboardFocus(host.G1);
             host.G1.ActiveTab = host.T;
             host.Workspace.SaveActiveCommand.Execute(null);
-            Assert.False(Volatile.Read(ref ranOut), "the parked save ran out before its release: a Save command waited for it");
+            Assert.False(Volatile.Read(ref ranOut), "the parked save was to be held across the queued Save commands, and its 20 s bound ran out before the release");
         }
         finally
         {
@@ -1333,7 +1333,7 @@ public sealed class PumpedSaveReentrancyTests
             string cell = $"{site} × {mutation}";
             Assert.True(Faults.Count == 0, $"{cell}:\n" + string.Join("\n---\n", Faults));
             Assert.True(MutationRanWhileParked, $"{cell}: the mutation did not run while the write was parked");
-            Assert.False(Volatile.Read(ref _ranOut), $"{cell}: the parked write ran out before its release: the site waited for it");
+            Assert.False(Volatile.Read(ref _ranOut), $"{cell}: the parked write was to be held until its release, and its 20 s bound ran out first");
             if (site == "save")
             {
                 Assert.True(SaveReturnedWithoutPumping, $"{cell}: the Save command waited in a frame");
@@ -1401,7 +1401,7 @@ public sealed class PumpedSaveReentrancyTests
         /// <see cref="AssertInvariants"/>: called after the fact's act and
         /// its last release.</summary>
         internal void AssertTheParkHeld() =>
-            Assert.False(Volatile.Read(ref _ranOut), "the parked write ran out before its release: a step waited for it");
+            Assert.False(Volatile.Read(ref _ranOut), "the parked write was to be held until its release, and its 20 s bound ran out first");
 
         internal bool WaitParked() => _parked.Wait(TimeSpan.FromSeconds(10));
 

@@ -196,7 +196,7 @@ public sealed class HotExitTests
         try
         {
             Assert.Equal(WorkspaceTeardown.Refused, host.Close(TeardownRoute.ApplicationClose));
-            Assert.False(Volatile.Read(ref ranOut), "the parked epoch check ran out before its release: the close waited for it");
+            Assert.False(Volatile.Read(ref ranOut), "the parked epoch check was to be held across the close, and its 10 s bound ran out before the release");
 
             Assert.Equal(1, host.ClosePrompts);
             A11yEvent.UnsavedNotesNotKept notKept =

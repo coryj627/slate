@@ -235,7 +235,7 @@ public sealed class SyncDiagnosticsLifecycleTests : IDisposable
             Assert.Equal(0, lifecycle.SyncMarkerWatchForTests?.ArmedWatchCountForTests);
             Assert.Null(workspace.SyncDiagnostics.Report);
             Assert.False(workspace.SyncDiagnostics.IsLoading);
-            Assert.False(Volatile.Read(ref ranOut), "the parked arm ran out before its release: the open waited for it");
+            Assert.False(Volatile.Read(ref ranOut), "the parked arm was to be held across the open, and its 20 s bound ran out before the release");
         }
         finally
         {
@@ -358,7 +358,7 @@ public sealed class SyncDiagnosticsLifecycleTests : IDisposable
             Assert.True(
                 teardown.Wait(TimeSpan.FromSeconds(5)),
                 "vault teardown must not wait on a blocked UI hop");
-            Assert.False(Volatile.Read(ref ranOut), "the blocked UI hop ran out before its release: the teardown waited for it");
+            Assert.False(Volatile.Read(ref ranOut), "the blocked UI hop was to be held across the teardown, and its 30 s bound ran out before the release");
         }
         finally
         {

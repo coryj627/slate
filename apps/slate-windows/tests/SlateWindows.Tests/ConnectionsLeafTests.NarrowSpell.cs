@@ -106,7 +106,7 @@ public sealed partial class ConnectionsLeafTests
             host.Workspace.WorkspaceRowWidth = Wide;
             parked.Gate.Set();
             host.Settle();
-            Assert.False(parked.TimedOut, "the parked fetch ran out before its release: a step waited for it");
+            Assert.False(parked.TimedOut, "the parked fetch was to be held until its release, and its 30 s bound ran out first");
 
             Assert.True(leaf.IsCurrent);
             Assert.Equal(ConnectionsLoadState.Ready, leaf.Publication.State);

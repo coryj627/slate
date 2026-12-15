@@ -660,7 +660,7 @@ public sealed class W1WorkspaceRedTeamTests
                 Assert.True(first.IsRetired);
                 Assert.False(
                     Volatile.Read(ref ranOut),
-                    "the parked pair ran out before its release: it was not in flight at the retirement");
+                    "the parked pair was to be held across the retirement, and its 10 s bound ran out before the release");
             }
             finally
             {

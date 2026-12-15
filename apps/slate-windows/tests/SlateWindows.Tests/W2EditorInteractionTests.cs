@@ -440,7 +440,7 @@ public sealed class W2EditorInteractionTests
             }
             Assert.False(
                 Volatile.Read(ref ranOut),
-                "the parked preview ran out before its release: it was not in flight at the retirement");
+                "the parked preview was to be held across the retirement, and its 20 s bound ran out before the release");
             release.Set();
 
             // The worker has run to its end and everything it queued has run
@@ -515,7 +515,7 @@ public sealed class W2EditorInteractionTests
             WaitForUi(() => announcements.OfType<A11yEvent.EmbedPreviewShown>().Any());
             Assert.False(
                 Volatile.Read(ref ranOut),
-                "the first preview's park ran out before its release: it was not in flight when the second was shown");
+                "the first preview's park was to be held until the second preview was shown, and its 60 s bound ran out first");
             release.Set();
             SettleWorkers(interactions);
             Assert.Equal(1, interactions.EmbedResolvesCancelledForTests);

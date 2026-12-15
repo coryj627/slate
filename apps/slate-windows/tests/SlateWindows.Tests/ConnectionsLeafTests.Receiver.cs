@@ -187,7 +187,7 @@ public sealed partial class ConnectionsLeafTests
                 leaf.SetDepth(3);
                 parked.Gate.Set();
                 host.Settle();
-                Assert.False(parked.TimedOut, "the parked fetch ran out before its release: a step waited for it");
+                Assert.False(parked.TimedOut, "the parked fetch was to be held until its release, and its 30 s bound ran out first");
 
                 Assert.Equal(3u, leaf.Publication.Tree!.Depth);
                 Assert.Equal([Summary(leaf)], host.RelayLines);
@@ -221,7 +221,7 @@ public sealed partial class ConnectionsLeafTests
                 int loads = host.Loads;
                 parked.Gate.Set();
                 host.Settle();
-                Assert.False(parked.TimedOut, "the parked fetch ran out before its release: a step waited for it");
+                Assert.False(parked.TimedOut, "the parked fetch was to be held until its release, and its 30 s bound ran out first");
 
                 // A's result is foreign: the presentation stays what the
                 // start transition installed for A — Loading(A), now STALE
@@ -311,7 +311,7 @@ public sealed partial class ConnectionsLeafTests
                 host.Workspace.ShowConnections();
                 parked.Gate.Set();
                 host.Settle();
-                Assert.False(parked.TimedOut, "the parked fetch ran out before its release: a step waited for it");
+                Assert.False(parked.TimedOut, "the parked fetch was to be held until its release, and its 30 s bound ran out first");
 
                 Assert.Equal([PanelLine(), PanelLine(), Summary(leaf)], host.RelayLines);
             }

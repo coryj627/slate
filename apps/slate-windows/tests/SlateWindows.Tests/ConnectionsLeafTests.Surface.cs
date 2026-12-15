@@ -40,7 +40,7 @@ public sealed partial class ConnectionsLeafTests
                 host.ActivateLeaf();
                 parked.Gate.Set();
                 host.Settle();
-                Assert.False(parked.TimedOut, "the parked fetch ran out before its release: a step waited for it");
+                Assert.False(parked.TimedOut, "the parked fetch was to be held until its release, and its 30 s bound ran out first");
                 Assert.Equal([PanelLine(), Summary(leaf)], host.RelayLines);
                 Assert.Equal(["LeafPanelShown", "LeafPanelShown"], host.ShellEvents.Select(e => e.GetType().Name));
             }
@@ -56,7 +56,7 @@ public sealed partial class ConnectionsLeafTests
                 host.Workspace.ActiveLeaf = Host.OutlineLeaf;
                 parked2.Gate.Set();
                 host.Settle();
-                Assert.False(parked2.TimedOut, "the parked fetch ran out before its release: a step waited for it");
+                Assert.False(parked2.TimedOut, "the parked fetch was to be held until its release, and its 30 s bound ran out first");
                 Assert.Equal([PanelLine()], host.RelayLines);
                 Assert.Equal(ConnectionsLoadState.Ready, leaf.Publication.State);
             }

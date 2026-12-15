@@ -474,7 +474,7 @@ public sealed partial class GraphConfigWriterTests : IDisposable
             gate.Set();
         }
         write.Wait(TimeSpan.FromSeconds(10));
-        Assert.False(Volatile.Read(ref ranOut), "the parked write ran out before its release: the reopen waited for it");
+        Assert.False(Volatile.Read(ref ranOut), "the parked write was to be held across the reopen, and its 10 s bound ran out before the release");
         Assert.Equal(3u, OnDisk().ConnectionsDepth);
     }
 
@@ -522,7 +522,7 @@ public sealed partial class GraphConfigWriterTests : IDisposable
             gate.Set();
         }
         Task.WaitAll([parked, straggler], TimeSpan.FromSeconds(10));
-        Assert.False(Volatile.Read(ref ranOut), "the parked write ran out before its release: the reopen waited for it");
+        Assert.False(Volatile.Read(ref ranOut), "the parked write was to be held across the reopen, and its 10 s bound ran out before the release");
         Assert.Null(writer.Newest(_root));
         Assert.Equal(3u, OnDisk().ConnectionsDepth);
     }
@@ -584,7 +584,7 @@ public sealed partial class GraphConfigWriterTests : IDisposable
             gate.Set();
         }
         Task.WaitAll([straggler, reopenedWrite], TimeSpan.FromSeconds(10));
-        Assert.False(Volatile.Read(ref ranOut), "the parked straggler ran out before its release: the reopen waited for it");
+        Assert.False(Volatile.Read(ref ranOut), "the parked straggler was to be held across the reopen, and its 10 s bound ran out before the release");
         // The queue is serial and the generations follow edit order: the
         // reopened workspace's write is the last one on disk.
         Assert.Equal(2u, OnDisk().ConnectionsDepth);

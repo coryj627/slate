@@ -685,7 +685,7 @@ public sealed partial class ConnectionsLeafTests
                 // The older pair applies: the new key survives it.
                 gate.Set();
                 SettleTheDocuments(host);
-                Assert.False(Volatile.Read(ref pairRanOut), "the parked pair ran out before its release: a step waited for it");
+                Assert.False(Volatile.Read(ref pairRanOut), "the parked pair was to be held until its release, and its 40 s bound ran out first");
                 Assert.Equal(StableKey("notes/nested/deep-renamed.md"), host.Workspace.GraphViewStateForTests.SelectedKey);
 
                 // A publication over the vault as it now stands carries the node
@@ -753,7 +753,7 @@ public sealed partial class ConnectionsLeafTests
                 // judges the key — cleared.
                 gate.Set();
                 SettleTheDocuments(host);
-                Assert.False(Volatile.Read(ref pairRanOut), "the parked pair ran out before its release: a step waited for it");
+                Assert.False(Volatile.Read(ref pairRanOut), "the parked pair was to be held until its release, and its 30 s bound ran out first");
                 Assert.False(document.Publication.ContainsNode(image.StableKey));
                 Assert.Null(host.Workspace.GraphViewStateForTests.SelectedKey);
             }
@@ -847,7 +847,7 @@ public sealed partial class ConnectionsLeafTests
             parked.Gate.Set();
             host.Settle();
             parked.Dispose();
-            Assert.False(parked.TimedOut, "Deeper's parked reload ran out before its release: a step waited for it");
+            Assert.False(parked.TimedOut, "Deeper's parked reload was to be held until its release, and its 30 s bound ran out first");
             Assert.Equal(Hub, host.Leaf.Pin);
             Assert.Equal(Hub, host.Leaf.Root);
             Assert.Equal([(null, Hub)], host.Leaf.BackStack);

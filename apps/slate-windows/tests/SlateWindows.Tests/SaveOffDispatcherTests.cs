@@ -59,7 +59,7 @@ public sealed class SaveOffDispatcherTests
 
             Act(host, tab, action);
 
-            Assert.False(Volatile.Read(ref ranOut), "the parked write ran out before its release: the save waited for it");
+            Assert.False(Volatile.Read(ref ranOut), "the parked write was to be held until the dispatcher released it during the save, and its 20 s bound ran out first");
         }
         finally
         {
@@ -118,7 +118,7 @@ public sealed class SaveOffDispatcherTests
 
             // With the park's release above, this says the second save was
             // pressed while the first write was still parked.
-            Assert.False(Volatile.Read(ref ranOut), "the first parked write ran out before its release: the second save did not press while it was parked");
+            Assert.False(Volatile.Read(ref ranOut), "the first parked write was to be held until the second save was pressed, and its 20 s bound ran out first");
         }
         finally
         {
@@ -172,7 +172,7 @@ public sealed class SaveOffDispatcherTests
                 }));
 
             Assert.True(tab.Save());
-            Assert.False(Volatile.Read(ref ranOut), "the parked write ran out before its release: the save waited for it");
+            Assert.False(Volatile.Read(ref ranOut), "the parked write was to be held until the dispatcher released it during the save, and its 20 s bound ran out first");
         }
         finally
         {
@@ -227,7 +227,7 @@ public sealed class SaveOffDispatcherTests
                 }));
 
             Act(host, tab, action);
-            Assert.False(Volatile.Read(ref ranOut), "the parked write ran out before its release: the save waited for it");
+            Assert.False(Volatile.Read(ref ranOut), "the parked write was to be held until the dispatcher released it during the save, and its 20 s bound ran out first");
         }
         finally
         {

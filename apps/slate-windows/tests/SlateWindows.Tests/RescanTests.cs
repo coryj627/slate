@@ -1694,7 +1694,7 @@ public sealed partial class RescanTests
             // seam, so the rescan did not wait for one. No elapsed time is
             // asserted: a rescan that did wait is still out when the
             // harness's own bound ends, or comes back with this count at one.
-            Assert.False(Volatile.Read(ref ranOut), "the held untracking ran out before its release: the rescan waited for it");
+            Assert.False(Volatile.Read(ref ranOut), "the held untracking was to be held across the rescan, and its 60 s bound ran out before the release");
             Assert.Equal(0, Volatile.Read(ref untracked));
             Assert.True(leaf.PendingWorkForTests > 0, "the probe's ended work is still listed");
         }
@@ -1748,7 +1748,7 @@ public sealed partial class RescanTests
             // seam, so the close did not wait for one. A close that waits
             // comes back only when the seam's hold runs out, with this count
             // at one. No elapsed time is asserted.
-            Assert.False(Volatile.Read(ref ranOut), "the held untracking ran out before its release: the close waited for it");
+            Assert.False(Volatile.Read(ref ranOut), "the held untracking was to be held across the close, and its 60 s bound ran out before the release");
             Assert.Equal(0, Volatile.Read(ref untracked));
         }
         finally

@@ -683,7 +683,7 @@ public sealed class QuickSwitcherViewModelTests
                 hold.Release.Set();
                 await scan.WaitAsync(TimeSpan.FromSeconds(60));
             }
-            Assert.False(hold.RanOut, "the held scan ran out before its release: the keystroke's rank waited for the writer");
+            Assert.False(hold.RanOut, "the held scan was to be held across the keystroke's rank, and its 60 s bound ran out before the release");
         }
     }
 

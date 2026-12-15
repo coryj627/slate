@@ -773,7 +773,7 @@ public sealed partial class ConnectionsLeafTests
             int loads = host.Loads;
             parked.Gate.Set();
             host.Settle();
-            Assert.False(parked.TimedOut, "the parked fetch ran out before its release: a step waited for it");
+            Assert.False(parked.TimedOut, "the parked fetch was to be held until its release, and its 30 s bound ran out first");
             Assert.Equal(loads, host.Loads);
             Assert.Equal(marked, leaf.HighWaterForTests);
             Assert.Equal(ConnectionsLoadState.Ready, leaf.Publication.State);
@@ -804,7 +804,7 @@ public sealed partial class ConnectionsLeafTests
             host.Clear();
             parkedAgain.Gate.Set();
             host.Settle();
-            Assert.False(parkedAgain.TimedOut, "the second parked fetch ran out before its release: a step waited for it");
+            Assert.False(parkedAgain.TimedOut, "the second parked fetch was to be held until its release, and its 30 s bound ran out first");
             Assert.Equal(loads + 1, host.Loads);
             Assert.Equal(0UL, leaf.HighWaterForTests);
             // An explicit array here, not the collection expression the rest

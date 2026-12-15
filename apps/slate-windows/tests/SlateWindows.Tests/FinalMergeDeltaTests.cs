@@ -372,7 +372,7 @@ public sealed class FinalMergeDeltaTests
             release.Set();
             Assert.True(PumpedDispatcher.PumpUntil(() => save.IsCompleted, TimeSpan.FromSeconds(20)), "the save's publication");
             host.Settle();
-            Assert.False(Volatile.Read(ref createRanOut), "the parked create ran out before its release: the undo or the save waited for it");
+            Assert.False(Volatile.Read(ref createRanOut), "the parked create was to be held across the undo, and its 40 s bound ran out before the release");
             return save;
         }
         finally
@@ -514,7 +514,7 @@ public sealed class FinalMergeDeltaTests
         /// within its bound. Each fact that builds the park calls this after
         /// its last release.</summary>
         internal void AssertTheFirstLoadHeld() =>
-            Assert.False(Volatile.Read(ref _firstRanOut), "the first parked cache load ran out before its release: a step waited for it");
+            Assert.False(Volatile.Read(ref _firstRanOut), "the first parked cache load was to be held until its release, and its 220 s bound ran out first");
 
         /// <summary>Releases both parks and takes the hook off the
         /// workspace; the events are left to the collector (#1673). A tab

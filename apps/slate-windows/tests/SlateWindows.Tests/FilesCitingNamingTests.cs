@@ -82,7 +82,7 @@ public sealed class FilesCitingNamingTests : IDisposable
             hold.Set();
         }
 
-        Assert.False(Volatile.Read(ref ranOut), "the held publish ran out before its release: the sheet was read after the lookup could land");
+        Assert.False(Volatile.Read(ref ranOut), "the held publish was to be held across the reads of the loading sheet, and its 30 s bound ran out before the release");
     }
 
     [Fact]

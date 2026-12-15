@@ -295,7 +295,7 @@ public sealed partial class ConnectionsLeafTests
             Assert.True(await Task.WhenAny(drain, Task.Delay(TimeSpan.FromSeconds(10))) == drain, "the create's drain waited on an aborted operation");
             await drain;
             Assert.Equal(0, Volatile.Read(ref completions));
-            Assert.False(Volatile.Read(ref operationRanOut), "the blocking operation ran out before its release: the create's completion or drain waited for it");
+            Assert.False(Volatile.Read(ref operationRanOut), "the blocking operation was to be held until the create's completion was queued, and its 20 s bound ran out first");
         }
         finally
         {
@@ -361,7 +361,7 @@ public sealed partial class ConnectionsLeafTests
                 host.Settle();
                 gate.Set();
                 DrainCreate(host);
-                Assert.False(Volatile.Read(ref createRanOut), "the parked create ran out before its release: a step waited for it");
+                Assert.False(Volatile.Read(ref createRanOut), "the parked create was to be held until its release, and its 80 s bound ran out first");
 
                 Assert.Equal([expectedPath], creator.Landed);
                 Assert.Single(host.ShellEvents, IsNoteCreated);
@@ -413,7 +413,7 @@ public sealed partial class ConnectionsLeafTests
                 Assert.Equal(epoch + 2, leaf.RootEpoch);
                 gate.Set();
                 DrainCreate(host);
-                Assert.False(Volatile.Read(ref createRanOut), "the parked create ran out before its release: a step waited for it");
+                Assert.False(Volatile.Read(ref createRanOut), "the parked create was to be held until its release, and its 80 s bound ran out first");
 
                 Assert.Equal([expectedPath], creator.Landed);
                 Assert.Single(host.ShellEvents, IsNoteCreated);
@@ -461,7 +461,7 @@ public sealed partial class ConnectionsLeafTests
                 int loads = host.Loads;
                 gate.Set();
                 DrainCreate(host);
-                Assert.False(Volatile.Read(ref createRanOut), "the parked create ran out before its release: a step waited for it");
+                Assert.False(Volatile.Read(ref createRanOut), "the parked create was to be held until its release, and its 10 s bound ran out first");
 
                 // B-D10: the leaf's ACTIVE state is not consulted — the open
                 // runs; the root change then loads NOTHING audibly (inactive),

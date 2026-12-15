@@ -451,7 +451,7 @@ public sealed class W1VaultCloseBarrierTests
                 TimeSpan.FromSeconds(5)), "the disposal never shut the unpublished sidebar down");
             Assert.False(
                 Volatile.Read(ref ranOut),
-                "the parked tree read ran out before its release: the disposal did not wait for it");
+                "the parked tree read was to be held until the disposal was seen waiting for it, and its 30 s bound ran out first");
             Assert.False(dispose.IsCompleted);
         }
         finally
