@@ -5724,6 +5724,15 @@ public sealed class TestWaitCensus
     /// whether an answer is used.</summary>
     private sealed class ParkReading(CSharpCompilation compilation, IReadOnlyList<SyntaxTree> sources)
     {
+        /// <summary>Whether at most one of these creation sites runs: each
+        /// pair stands in the two arms of one <c>if</c> (Codex round 1, M12),
+        /// so one local holds one creation on every path.</summary>
+        private static bool OnlyOneRuns(IReadOnlyList<SyntaxNode> sites) =>
+            sites.SelectMany((one, at) => sites.Skip(at + 1).Select(other => (one, other)))
+                .All(pair => pair.one.Ancestors().OfType<IfStatementSyntax>().Any(branch => branch.Else is { } otherwise
+                    && ((branch.Statement.Span.Contains(pair.one.Span) && otherwise.Span.Contains(pair.other.Span))
+                        || (otherwise.Span.Contains(pair.one.Span) && branch.Statement.Span.Contains(pair.other.Span)))));
+
         /// <summary>The most steps an answer is followed through (rules 5, 6
         /// and 7 of the Words).</summary>
         private const int StepLimit = 5;
@@ -6406,8 +6415,8 @@ public sealed class TestWaitCensus
                     return Flows(access, expiry, steps);
                 // x ?? throw: an expiry that leaves x null throws.
                 case BinaryExpressionSyntax thrown when thrown.IsKind(SyntaxKind.CoalesceExpression) && thrown.Left == expression
-                    && ClockSyntax.Bare(thrown.Right) is ThrowExpressionSyntax && HoldsNullOnTheExpiry(expression):
-                    return expiry == false || Flows(thrown, null, steps);
+                    && ClockSyntax.Bare(thrown.Right) is ThrowExpressionSyntax raised && HoldsNullOnTheExpiry(expression):
+                    return (expiry == false && ThrowEnd(raised, steps) == PathEnd.Counts) || Flows(thrown, null, steps);
                 case BinaryExpressionSyntax coalesced when coalesced.IsKind(SyntaxKind.CoalesceExpression) && coalesced.Left == expression:
                     return Flows(coalesced, expiry, steps);
                 // A value tested against null: null reads as false (a poll's
@@ -6422,7 +6431,7 @@ public sealed class TestWaitCensus
                     && compared.Left == expression && compared.Right.IsKind(SyntaxKind.NullLiteralExpression) && HoldsNullOnTheExpiry(expression):
                     return Flows(compared, compared.IsKind(SyntaxKind.EqualsExpression) ? (expiry is { } isNull2 ? !isNull2 : null) : expiry, steps);
                 case ConditionalExpressionSyntax conditional when conditional.Condition == expression:
-                    return ConditionalUses(conditional, expiry);
+                    return ConditionalUses(conditional, expiry, steps);
                 case IfStatementSyntax branch when branch.Condition == expression:
                     return IfUses(branch, expiry, steps);
                 case WhileStatementSyntax loop when loop.Condition == expression:
@@ -6481,7 +6490,7 @@ public sealed class TestWaitCensus
 
         /// <summary>Rule 4 for a <c>?:</c>: the expiry's arm throws, or hands
         /// back an exception from a fault seam (rule 2).</summary>
-        private bool ConditionalUses(ConditionalExpressionSyntax conditional, bool? expiry)
+        private bool ConditionalUses(ConditionalExpressionSyntax conditional, bool? expiry, int steps)
         {
             if (expiry is not { } value)
             {
@@ -6490,7 +6499,7 @@ public sealed class TestWaitCensus
             ExpressionSyntax arm = ClockSyntax.Bare(value ? conditional.WhenTrue : conditional.WhenFalse);
             if (arm is ThrowExpressionSyntax)
             {
-                return true;
+                return ThrowEnd(arm, steps) == PathEnd.Counts;
             }
             SemanticModel model = ModelOf(conditional);
             return arm is BaseObjectCreationExpressionSyntax creation
@@ -6563,7 +6572,8 @@ public sealed class TestWaitCensus
                 .DescendantNodes(node => node is not (AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax))
                 .Where(node => node is AssignmentExpressionSyntax or InvocationExpressionSyntax))
             {
-                if (RecordWritten(write) is not { } record
+                if (!RunsWheneverTheCatchDoes(write, handler)
+                    || RecordWritten(write) is not { } record
                     || !write.DescendantNodes().OfType<IdentifierNameSyntax>()
                         .Any(name => SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(name).Symbol, caught)))
                 {
@@ -6573,6 +6583,34 @@ public sealed class TestWaitCensus
                 recorded |= RecordCounts(record);
             }
             return recorded;
+        }
+
+        /// <summary>Whether a write in a catch runs whenever the catch does
+        /// (the lead's ruling on Codex round 1, M6): no <c>if</c>,
+        /// <c>switch</c>, <c>?:</c>, <c>&amp;&amp;</c>, <c>||</c>, <c>??</c>,
+        /// loop or lambda stands between them, and no statement before it in
+        /// the catch returns, throws or jumps.</summary>
+        private static bool RunsWheneverTheCatchDoes(SyntaxNode write, CatchClauseSyntax handler)
+        {
+            foreach (SyntaxNode step in write.Ancestors().TakeWhile(node => node != handler))
+            {
+                if (step is IfStatementSyntax or SwitchStatementSyntax or SwitchExpressionSyntax or ConditionalExpressionSyntax
+                    or AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax or WhileStatementSyntax or DoStatementSyntax
+                    or ForStatementSyntax or CommonForEachStatementSyntax or TryStatementSyntax
+                    || (step is BinaryExpressionSyntax binary && binary.Kind() is SyntaxKind.LogicalAndExpression
+                        or SyntaxKind.LogicalOrExpression or SyntaxKind.CoalesceExpression))
+                {
+                    return false;
+                }
+                if (step is StatementSyntax statement && statement.Parent is BlockSyntax block
+                    && block.Statements.TakeWhile(each => each != statement).Any(before => before.DescendantNodesAndSelf()
+                        .Any(node => node is ReturnStatementSyntax or ThrowStatementSyntax or ThrowExpressionSyntax
+                            or BreakStatementSyntax or ContinueStatementSyntax or GotoStatementSyntax)))
+                {
+                    return false;
+                }
+            }
+            return true;
         }
 
         private static bool AlwaysLeaves(StatementSyntax statement) =>
@@ -6797,6 +6835,26 @@ public sealed class TestWaitCensus
             return PathEnd.Falls;
         }
 
+        /// <summary>Where a throw on the expiry's path ends: a catch around
+        /// it that does not throw again may swallow it, so it fails closed,
+        /// whatever type it catches, unless it records the caught exception
+        /// (the lead's ruling, option (a), after the 92af95c1 run). A throw
+        /// leaves each try around it as a return does: each finally runs
+        /// before the exception goes out. A throw statement, a <c>?:</c>
+        /// throw arm and <c>?? throw</c> all end here (Codex round 1, M5).</summary>
+        private PathEnd ThrowEnd(SyntaxNode node, int steps)
+        {
+            if (node.Ancestors().TakeWhile(around => !ClockSyntax.IsFunction(around)).OfType<TryStatementSyntax>()
+                .Any(attempt => attempt.Block.Span.Contains(node.Span)
+                    && attempt.Catches.Any(handler => handler.Block.Statements.LastOrDefault() is not ThrowStatementSyntax
+                        && !CatchRecords(handler))))
+            {
+                return PathEnd.Fails;
+            }
+            PathEnd closing = FinallysOnTheWayOut(node, steps);
+            return closing != PathEnd.Falls ? closing : PathEnd.Counts;
+        }
+
         /// <summary>What one node does to the path, after its children ran.</summary>
         private PathEnd EventOf(SyntaxNode node, int steps)
         {
@@ -6807,24 +6865,7 @@ public sealed class TestWaitCensus
                 case InvocationExpressionSyntax call when IsAnAssertCall(call):
                     return PathEnd.Counts;
                 case ThrowStatementSyntax or ThrowExpressionSyntax:
-                    {
-                        // A catch around the throw that does not throw again may
-                        // swallow it: fail closed, whatever type it catches, unless
-                        // it records the caught exception (the lead's ruling,
-                        // option (a), after the 92af95c1 run).
-                        if (node.Ancestors().TakeWhile(around => !ClockSyntax.IsFunction(around)).OfType<TryStatementSyntax>()
-                            .Any(attempt => attempt.Block.Span.Contains(node.Span)
-                                && attempt.Catches.Any(handler => handler.Block.Statements.LastOrDefault() is not ThrowStatementSyntax
-                                    && !CatchRecords(handler))))
-                        {
-                            return PathEnd.Fails;
-                        }
-                        // A throw leaves each try around it as a return does: each
-                        // finally runs before the exception goes out (the lead's
-                        // ruling: a return and a throw through a finally answer the same).
-                        PathEnd closing = FinallysOnTheWayOut(node, steps);
-                        return closing != PathEnd.Falls ? closing : PathEnd.Counts;
-                    }
+                    return ThrowEnd(node, steps);
                 case ReturnStatementSyntax { Expression: null }:
                     return PathEnd.Fails;
                 case ReturnStatementSyntax returned:
@@ -8138,7 +8179,7 @@ public sealed class TestWaitCensus
                     }
                     continue;
                 }
-                if (held.Count() > 1)
+                if (held.Count() > 1 && !OnlyOneRuns([.. held.Select(each => each.Site)]))
                 {
                     yield return new RecordFault(first.Site, $"{FunctionName(first.Function)} keeps {held.Count()} creations of {owner.Type.Name} in one local; give each its own local and read each");
                     continue;
