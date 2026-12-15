@@ -5661,7 +5661,10 @@ public sealed class TestWaitCensus
     {
         var reading = new ParkReading(compilation, sources);
         List<ClockSite> found = [];
-        foreach (ParkReading.Park park in reading.Parks().ToList())
+        // Every park, its expiry used or not (the lead's ruling on Codex
+        // round 1, H1): a recorded or asserted expiry says the park ran out,
+        // not that every path released it.
+        foreach (ParkReading.Park park in reading.Parks(includeUsed: true).ToList())
         {
             if (reading.GateOf(park) is not { } gate || reading.Unreleased(gate) is not { } shut)
             {
@@ -5867,8 +5870,9 @@ public sealed class TestWaitCensus
 
         /// <summary>Every park of the sources: a wait with a bound that is not
         /// infinite, whose answer is not used, outside the fact's own
-        /// thread.</summary>
-        public IEnumerable<Park> Parks()
+        /// thread. With <paramref name="includeUsed"/>, also the waits whose
+        /// answer is used, which 5c reads too.</summary>
+        public IEnumerable<Park> Parks(bool includeUsed = false)
         {
             foreach (SyntaxTree tree in sources)
             {
@@ -5893,6 +5897,11 @@ public sealed class TestWaitCensus
                     }
                     if (!IsParked(call))
                     {
+                        continue;
+                    }
+                    if (includeUsed)
+                    {
+                        yield return new Park(call, method, bound, folded);
                         continue;
                     }
                     _reading = call;
