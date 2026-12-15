@@ -1108,8 +1108,17 @@ internal sealed class BaseSurfaceView : UserControl
     private void ReconcileGridSelection(
         BaseDocumentViewModel model, IReadOnlyList<object> rows)
     {
+        // Codex round 2 on NVDA route 7D: rows at the new paths end a rename's moves whether or not
+        // the base keeps a row, since the moves cover every row it shows; ended only past the
+        // return below, they outlived a refresh with no kept row, and a note made again at an old
+        // path then matched its renamed row.
         if (model.SelectedRow is not { } selected)
         {
+            if (TheRowsAreAtTheNewPaths(rows, model.RowsMovedBy))
+            {
+                model.EndTheMoves();
+            }
+
             return;
         }
         // Plan 47 CB-35b (#2070), NVDA route 7D: a rename that moved the kept row under a document
