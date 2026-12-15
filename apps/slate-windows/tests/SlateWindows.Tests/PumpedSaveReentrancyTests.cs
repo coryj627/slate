@@ -529,6 +529,7 @@ public sealed class PumpedSaveReentrancyTests
         }
         host.Settle();
 
+        Assert.True(host.Faults.Count == 0, string.Join("\n---\n", host.Faults));
         host.AssertTheParkHeld();
         Assert.True(host.T.IsDirty);
         Assert.DoesNotContain(host.Announced, item => item.Event is A11yEvent.NoteSaved);
@@ -676,6 +677,7 @@ public sealed class PumpedSaveReentrancyTests
                     break;
             }
             host.Settle();
+            Assert.True(host.Faults.Count == 0, string.Join("\n---\n", host.Faults));
             host.AssertTheParkHeld();
 
             A11yEvent[] closeLines =
@@ -925,6 +927,7 @@ public sealed class PumpedSaveReentrancyTests
         host.Settle();
 
         Assert.True(escaped is null, $"{site}: {escaped}");
+        Assert.True(host.Faults.Count == 0, string.Join("\n---\n", host.Faults));
         host.AssertTheParkHeld();
         Assert.Equal(1, log.FaultsLogged);
         // The write landed and was adopted before the publication faulted.
