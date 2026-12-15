@@ -2704,6 +2704,59 @@ public sealed partial class SearchFieldPublicationTests
         findings.AssertNone("A rename of another row after a choice on an old row did not leave the choice to the refresh");
     });
 
+    /// <summary>CB-35b, NVDA route 7D, the red team's read of 9069d5a7, M1 (b): a rename catches
+    /// the kept row up only through the moves it has not gone through. The reader sits on
+    /// topic-45; before the refresh topic-44.md becomes topic-97.md, topic-45.md takes the freed
+    /// name topic-44.md, so the base keeps topic-44.md, current through both moves, and
+    /// topic-44.md becomes topic-96.md. Caught up again through the move from topic-44.md to
+    /// topic-97.md, the kept row reads topic-97.md, which the last rename does not cover, so the
+    /// base kept topic-44.md, a path no row has after the refresh, and lost the reader's note.
+    /// Then the base keeps topic-96.md and the grid's current row is on it.</summary>
+    [Fact]
+    public void TabLanding_ThreeRenamesThroughAFreedNameMoveTheReadersNoteToItsLastPath() => Sta(() =>
+    {
+        const string first = "topic-44.md";
+        const string firstRenamed = "topic-97.md";
+        const string last = "topic-96.md";
+        using var host = new ShownShell(BaseFixture());
+        WindowActivation.Activate(host.Shell);
+        (BaseSurfaceView surface, BaseDocumentViewModel model) = OpenTheBase(host);
+        AccessibleDataGrid grid = surface.GridForTests;
+        SeatTheReaderOn(host, grid, model, KeptNote);
+
+        host.Session.RenameFile(first, firstRenamed);
+        host.Workspace.RetargetPath(first, firstRenamed);
+        host.Session.RenameFile(KeptNote, first);
+        host.Workspace.RetargetPath(KeptNote, first);
+        Assert.True(model.SelectedRow?.FilePath == first, $"premise: after two renames the base keeps {model.SelectedRow?.FilePath ?? "no row"}, not {first}, the note that was {KeptNote}");
+        host.Session.RenameFile(first, last);
+        host.Workspace.RetargetPath(first, last);
+        host.Settle();
+        string keptAfterTheRenames = DescribeTheMoves(model);
+
+        foreach (string path in new[] { firstRenamed, first, KeptNote, last })
+        {
+            host.Workspace.NotifyBasesOfVaultChange(path);
+        }
+
+        host.Settle();
+        SettleUntil(
+            host,
+            () => model.State == BaseLoadState.Ready
+                && grid.Grid.Items.Cast<object>().Any(row => row is BaseGridRowViewModel { Row.FilePath: last })
+                && grid.Grid.Items.Cast<object>().Any(row => row is BaseGridRowViewModel { Row.FilePath: firstRenamed })
+                && !grid.Grid.Items.Cast<object>().Any(row => row is BaseGridRowViewModel { Row.FilePath: KeptNote or first }),
+            $"premise: the refresh never showed {last} and {firstRenamed} in place of {KeptNote} and {first}");
+        DrainTheBase(host, model);
+        _ = PumpedDispatcher.PumpUntil(() => CurrentIs(grid, last), TimeSpan.FromSeconds(5));
+        host.Settle();
+
+        TellTheRun($"three renames through a freed name: after the renames the base kept {keptAfterTheRenames}; after the refresh it keeps {model.SelectedRow?.FilePath ?? "no row"} selected, the current row is {CurrentAt(grid)}, the keys are on {KeysAt(grid)} ({Describe(Keyboard.FocusedElement)})");
+        var findings = new Findings();
+        findings.Expect(model.SelectedRow?.FilePath == last, $"after the refresh the base keeps {model.SelectedRow?.FilePath ?? "no row"} selected, not {last}, the note that was {KeptNote}");
+        findings.Expect(CurrentIs(grid, last), $"after the refresh the grid's current row is {CurrentAt(grid)}, not {last}");
+        findings.AssertNone("Three renames through a freed name did not move the reader's note to its last path");
+    });
     /// <summary>CB-35b, NVDA route 7D, V's guard for the redesign's rule (a): a refresh already
     /// running across a rename, whose rows hold the new path, ends the rename's move, so a note
     /// made again at the old path and chosen there keeps the reader. The reader sits on topic-45
