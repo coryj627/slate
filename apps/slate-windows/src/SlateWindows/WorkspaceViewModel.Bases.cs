@@ -1352,8 +1352,11 @@ internal sealed partial class WorkspaceViewModel
         {
             return;
         }
-        (BasesRow? readerRow, (string Source, string Destination)? rowsMovedBy) =
-            MovedReaderRow(BasesDockDocument?.SelectedRow, BasesDockDocument?.RowsMovedBy, source, destination);
+        // Codex round 1 on NVDA route 7D: the rows the retired document shows, which the dock keeps
+        // showing until the new document's rows arrive, bound the moves it keeps.
+        IReadOnlyList<string> shownBefore = BasesDockDocument is { } retired ? RowPathsShown(retired) : [];
+        (BasesRow? readerRow, IReadOnlyList<(string Source, string Destination)> rowsMovedBy) =
+            MovedReaderRow(BasesDockDocument?.SelectedRow, BasesDockDocument?.RowsMovedBy ?? [], shownBefore, source, destination);
         (string Header, int Index)? readersColumn = BasesDockDocument?.ReadersColumn;
         ClearBasesDockDocuments();
         BasesDockTarget = target with
@@ -1374,6 +1377,7 @@ internal sealed partial class WorkspaceViewModel
 
         fileDocument.ReadersColumn = readersColumn;
         fileDocument.RowsMovedBy = rowsMovedBy;
+        fileDocument.RowPathsBeforeTheMoves = shownBefore;
         fileDocument.MembershipChanged += OnBaseMembershipChanged;
         BasesDockDocument = fileDocument;
         fileDocument.Load();

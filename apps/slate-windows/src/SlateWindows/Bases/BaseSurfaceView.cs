@@ -1115,20 +1115,30 @@ internal sealed class BaseSurfaceView : UserControl
         // Plan 47 CB-35b (#2070), NVDA route 7D: a rename that moved the kept row under a document
         // this surface has bound left the move with it (WorkspaceViewModel.MoveTheKeptReaderRows),
         // so the row is found under either path. Rows still at the old paths keep the kept row and
-        // its move; the first rows at the new paths replace the kept row and end the move.
-        (string Source, string Destination)? moved = model.RowsMovedBy;
+        // the moves; the first rows at the new paths replace the kept row and end the moves. Codex
+        // round 1 on route 7D: the moves are every pair that covers a row the document shows, so
+        // a row the reader chose beside the kept one on the old rows is found too.
+        IReadOnlyList<(string Source, string Destination)> moved = model.RowsMovedBy;
         BaseGridRowViewModel? match = MatchOf(rows, selected, moved);
+        bool newRows = TheRowsAreAtTheNewPaths(rows, moved);
         if (match is null)
         {
             model.SelectedRow = null;
-            model.RowsMovedBy = null;
+            if (newRows)
+            {
+                model.EndTheMoves();
+            }
+
             return;
         }
-        if (moved is not var (source, destination)
-            || !WorkspaceViewModel.TryRetargetPath(match.Row.FilePath, source, destination, out _))
+        if (!WorkspaceViewModel.TryMovePath(match.Row.FilePath, moved, out _))
         {
             model.SelectedRow = match.Row;
-            model.RowsMovedBy = null;
+        }
+
+        if (newRows)
+        {
+            model.EndTheMoves();
         }
         // NO focus move here (red team round 2): Bind's own
         // RestoreReaderPosition already restored (row, column) under
@@ -1152,13 +1162,14 @@ internal sealed class BaseSurfaceView : UserControl
 
     /// <summary>The bound row that is <paramref name="selected"/>'s note-row
     /// (C9's identity, FilePath and TaskOrdinal), if any. NVDA route 7D, the red team's F2: with a
-    /// rename's <paramref name="moved"/>, a row outside the move's source comes before one under
-    /// it, so a note made again at the old path, listed ahead of the moved one, does not take the
-    /// reader; a row under the source is taken only when no other matches, as while the surface
+    /// rename's <paramref name="moved"/>, a row outside every move's source comes before one under
+    /// one, so a note made again at the old path, listed ahead of the moved one, does not take the
+    /// reader; a row under a source is taken only when no other matches, as while the surface
     /// still shows the old rows.</summary>
     private static BaseGridRowViewModel? MatchOf(
-        IEnumerable<object> rows, BasesRow selected, (string Source, string Destination)? moved = null)
+        IEnumerable<object> rows, BasesRow selected, IReadOnlyList<(string Source, string Destination)>? moved = null)
     {
+        moved ??= [];
         BaseGridRowViewModel? underTheSource = null;
         foreach (BaseGridRowViewModel candidate in rows.OfType<BaseGridRowViewModel>())
         {
@@ -1168,8 +1179,7 @@ internal sealed class BaseSurfaceView : UserControl
                 continue;
             }
 
-            if (moved is not var (source, destination)
-                || !WorkspaceViewModel.TryRetargetPath(candidate.Row.FilePath, source, destination, out _))
+            if (!WorkspaceViewModel.TryMovePath(candidate.Row.FilePath, moved, out _))
             {
                 return candidate;
             }
@@ -1181,17 +1191,26 @@ internal sealed class BaseSurfaceView : UserControl
     }
 
     /// <summary>Plan 47 CB-35b (#2070), Codex round 1: whether two row paths name the same note.
-    /// With a rename's <paramref name="moved"/>, a path the rename covers also names the note at
-    /// its moved path, either way round: a row the surface still shows at its old path, and the
-    /// kept row seeded at its new one, or the reverse once a landing on the old rows wrote the old
-    /// row back as the selection.</summary>
-    private static bool SamePath(string row, string kept, (string Source, string Destination)? moved) =>
+    /// With a rename's <paramref name="moved"/>, a path a move covers also names the note at its
+    /// moved path, either way round: a row the surface still shows at its old path, and the kept
+    /// row seeded at its new one, or the reverse once a landing or a choice on the old rows wrote
+    /// the old row back as the selection.</summary>
+    private static bool SamePath(string row, string kept, IReadOnlyList<(string Source, string Destination)> moved) =>
         string.Equals(row, kept, StringComparison.Ordinal)
-        || (moved is var (source, destination)
-            && ((WorkspaceViewModel.TryRetargetPath(row, source, destination, out string rowMoved)
-                    && string.Equals(rowMoved, kept, StringComparison.Ordinal))
-                || (WorkspaceViewModel.TryRetargetPath(kept, source, destination, out string keptMoved)
-                    && string.Equals(keptMoved, row, StringComparison.Ordinal))));
+        || (WorkspaceViewModel.TryMovePath(row, moved, out string rowMoved)
+            && string.Equals(rowMoved, kept, StringComparison.Ordinal))
+        || (WorkspaceViewModel.TryMovePath(kept, moved, out string keptMoved)
+            && string.Equals(keptMoved, row, StringComparison.Ordinal));
+
+    /// <summary>Plan 47 CB-35b (#2070), Codex round 1 on NVDA route 7D: whether
+    /// <paramref name="rows"/> came at the new paths: a row lies under a move's destination. Rows
+    /// at the old paths, which a surface shows until the refresh, have none there, since the
+    /// rename made those paths.</summary>
+    private static bool TheRowsAreAtTheNewPaths(
+        IEnumerable<object> rows, IReadOnlyList<(string Source, string Destination)> moved) =>
+        moved.Count > 0
+        && rows.OfType<BaseGridRowViewModel>().Any(candidate => moved.Any(move =>
+            WorkspaceViewModel.TryRetargetPath(candidate.Row.FilePath, move.Destination, move.Destination, out _)));
 
     /// <summary>Plan 47 CB-35b (#2070), the lead's D1: true from a model change until the
     /// grid's first bind of the new document (<see cref="TheNewDocumentsRow"/>).</summary>
@@ -1215,17 +1234,22 @@ internal sealed class BaseSurfaceView : UserControl
         BaseGridRowViewModel? kept = model.SelectedRow is { } selected ? MatchOf(rows, selected, model.RowsMovedBy) : null;
         // NVDA route 7D, the red team's F1: a document whose base stayed can come to its first
         // bind here with its old rows, as when its tab is shown again before the refresh, while
-        // its kept row has moved. A kept row still at the old path leaves the move to the bind of
-        // the new rows (ReconcileGridSelection).
-        if (model.RowsMovedBy is var (source, destination)
-            && (kept is null || !WorkspaceViewModel.TryRetargetPath(kept.Row.FilePath, source, destination, out _)))
+        // its kept row has moved. Old rows leave the moves to the bind of the new rows
+        // (ReconcileGridSelection); Codex round 1 on route 7D: rows are new when one lies under a
+        // move's destination.
+        if (model.RowsMovedBy.Count > 0)
         {
-            // Codex round 1: from this bind on only the new paths count. A landing on the old
-            // rows may have written the old row back as the selection; the new row replaces it.
-            model.RowsMovedBy = null;
-            if (kept is not null)
+            // Codex round 1: a landing on the old rows may have written the old row back as the
+            // selection; the new row replaces it.
+            if (kept is not null && !WorkspaceViewModel.TryMovePath(kept.Row.FilePath, model.RowsMovedBy, out _))
             {
                 model.SelectedRow = kept.Row;
+            }
+
+            // From the bind of the new rows on, only the new paths count.
+            if (TheRowsAreAtTheNewPaths(rows, model.RowsMovedBy))
+            {
+                model.EndTheMoves();
             }
         }
 

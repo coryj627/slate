@@ -1853,7 +1853,7 @@ public sealed partial class SearchFieldPublicationTests
         ReplayTheListenersRetargets(host, pairs);
         host.Settle();
         Assert.True(model.SelectedRow?.FilePath == after, $"premise: after the listener's retargets the base keeps {model.SelectedRow?.FilePath ?? "no row"} selected, not {after}");
-        Assert.True(model.RowsMovedBy is not null, "premise: after the listener's retargets the base's kept row carries no move");
+        Assert.True(model.RowsMovedBy.Count > 0, "premise: after the listener's retargets the base's kept row carries no move");
 
         PressThroughTheWindow(host, Key.Tab, ModifierKeys.Control);
         host.Settle();
@@ -1866,9 +1866,9 @@ public sealed partial class SearchFieldPublicationTests
             $"premise: shown again before the refresh, the base no longer shows the old row of {before}; this fact reads the bind of the old rows");
         string atTheSwitch = $"{KeysAt(shownGrid)} ({Describe(Keyboard.FocusedElement)})";
         string keptAtTheSwitch = model.SelectedRow?.FilePath ?? "no row";
-        (string Source, string Destination)? moveAtTheSwitch = model.RowsMovedBy;
+        IReadOnlyList<(string Source, string Destination)> movesAtTheSwitch = model.RowsMovedBy;
         var findings = new Findings();
-        findings.Expect(moveAtTheSwitch is not null, $"shown again before the refresh, the base keeps {keptAtTheSwitch} with no move: the bind of its old rows ended the move");
+        findings.Expect(movesAtTheSwitch.Count > 0, $"shown again before the refresh, the base keeps {keptAtTheSwitch} with no move: the bind of its old rows ended the move");
 
         ReplayTheListenersNotifies(host, pairs);
         host.Settle();
@@ -1884,7 +1884,7 @@ public sealed partial class SearchFieldPublicationTests
         host.Settle();
 
         bool keysInTheGrid = shownGrid.Grid.IsKeyboardFocusWithin;
-        TellTheRun($"a base shown again before the refresh: at the switch the keys were on {atTheSwitch} and the base kept {keptAtTheSwitch} with {(moveAtTheSwitch is var (from, to) ? $"the move {from} to {to}" : "no move")}; after the refresh it keeps {model.SelectedRow?.FilePath ?? "no row"} selected, the current row is {CurrentAt(shownGrid)} in {shownGrid.Grid.CurrentCell.Column?.Header ?? "no column"}; the keys are on {KeysAt(shownGrid)} ({Describe(Keyboard.FocusedElement)})");
+        TellTheRun($"a base shown again before the refresh: at the switch the keys were on {atTheSwitch} and the base kept {keptAtTheSwitch} with {(movesAtTheSwitch.Count > 0 ? $"{movesAtTheSwitch.Count} moves, the first {movesAtTheSwitch[0].Source} to {movesAtTheSwitch[0].Destination}" : "no move")}; after the refresh it keeps {model.SelectedRow?.FilePath ?? "no row"} selected, the current row is {CurrentAt(shownGrid)} in {shownGrid.Grid.CurrentCell.Column?.Header ?? "no column"}; the keys are on {KeysAt(shownGrid)} ({Describe(Keyboard.FocusedElement)})");
         findings.Expect(model.SelectedRow?.FilePath == after, $"after the refresh Notes.base keeps {model.SelectedRow?.FilePath ?? "no row"} selected, not {after}");
         findings.Expect(CurrentIs(shownGrid, after), $"after the refresh the grid's current row is {CurrentAt(shownGrid)}, not {after}");
         findings.Expect(

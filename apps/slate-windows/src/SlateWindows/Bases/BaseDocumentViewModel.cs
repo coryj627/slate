@@ -942,15 +942,33 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
     /// it raises no change.</summary>
     internal (string Header, int Index)? ReadersColumn { get; set; }
 
-    /// <summary>Plan 47 CB-35b (#2070), Codex round 1: the move (a folder or a file renamed,
-    /// from <c>Source</c> to <c>Destination</c>) that took the retired document's rows to this
-    /// one's paths, when this document was made for a rename that moved the reader's row. Its
-    /// <see cref="SelectedRow"/> starts at the moved path. Until a surface's first bind of this
-    /// document, a landing there is on the rows the surface still shows, at their old paths, so
-    /// the surface finds the kept row under either path while this is set; that first bind clears
-    /// it, and from then on only the new path counts. Nothing binds it, so it raises no
-    /// change.</summary>
-    internal (string Source, string Destination)? RowsMovedBy { get; set; }
+    /// <summary>Plan 47 CB-35b (#2070), Codex round 1: the moves (a folder or a file renamed,
+    /// from <c>Source</c> to <c>Destination</c>) that took rows this document shows, or its kept
+    /// row, to new paths since its rows last came at their own paths. Until rows at the new paths
+    /// arrive, a surface shows the rows at their old paths, and a landing or a choice there is on
+    /// an old path, so the surface finds a row under either path while a move covers it. Codex
+    /// round 1 on NVDA route 7D: every pair a rename reports that covers a row the document shows
+    /// is kept, not only the kept row's, so a sibling chosen on the old rows is found among the
+    /// new ones. The list is bounded by what the document shows: a move is added only for a row
+    /// path the document shows (<see cref="RowPathsBeforeTheMoves"/> when it has no rows yet) that
+    /// no move carries yet, or for its kept row, so it holds at most one move per row path shown,
+    /// plus one (<c>WorkspaceViewModel.MovedReaderRow</c>); the first rows at the new paths end
+    /// them (<see cref="EndTheMoves"/>). Nothing binds it, so it raises no change.</summary>
+    internal IReadOnlyList<(string Source, string Destination)> RowsMovedBy { get; set; } = [];
+
+    /// <summary>Plan 47 CB-35b (#2070), Codex round 1 on NVDA route 7D: for a document made for a
+    /// rename, which has no rows yet, the row paths the retired document showed, which a surface
+    /// still shows until this document's rows arrive. The moves of later pairs of the same rename
+    /// are bounded by them (<see cref="RowsMovedBy"/>).</summary>
+    internal IReadOnlyList<string> RowPathsBeforeTheMoves { get; set; } = [];
+
+    /// <summary>Plan 47 CB-35b (#2070): the rows at the new paths have arrived; only those paths
+    /// count from now on.</summary>
+    internal void EndTheMoves()
+    {
+        RowsMovedBy = [];
+        RowPathsBeforeTheMoves = [];
+    }
 
     public bool ShowEmptyState =>
         State is BaseLoadState.Ready or BaseLoadState.Degraded
