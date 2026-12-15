@@ -3843,7 +3843,13 @@ internal sealed partial class WorkspaceViewModel : BindableBase, IDisposable
         SyncPanels();
     }
 
-    private void RetargetBaseDocuments(string source, string destination)
+    /// <param name="ownRename">Plan 47 CB-35b (#2070), the merge judge's blocker on #2174: false
+    /// for another Slate session's rename, heard through the change feed
+    /// (<see cref="RetargetPathsForFeedRenames"/>). That path records no move, moves no kept row,
+    /// and gives a moved base a fresh document, as on <c>main</c>: a publication read from the
+    /// shared index after the other session's commit and before this retarget would otherwise
+    /// have the rename replayed onto it twice (core's index revision is the remedy, #2175).</param>
+    private void RetargetBaseDocuments(string source, string destination, bool ownRename = true)
     {
         foreach (string oldKey in _baseDocuments.Keys
             .Where(key => key.StartsWith("file:", StringComparison.Ordinal)
@@ -3855,7 +3861,7 @@ internal sealed partial class WorkspaceViewModel : BindableBase, IDisposable
             // Codex round 1 on NVDA route 7D: the rows the retired document shows, which a
             // surface keeps showing until the new document's rows arrive, read before its
             // shutdown.
-            IReadOnlyList<string> shownBefore = RowPathsShown(oldDocument);
+            IReadOnlyList<string> shownBefore = ownRename ? RowPathsShown(oldDocument) : [];
             oldDocument.Shutdown();
             TrackRetiredBasesWork(oldDocument.WhenHandleClosed());
             _ = TryRetargetPath(
@@ -3865,6 +3871,12 @@ internal sealed partial class WorkspaceViewModel : BindableBase, IDisposable
                 .Where(candidate => candidate.IsBase
                     && string.Equals(candidate.Path, newPath, StringComparison.Ordinal)))
             {
+                if (!ownRename)
+                {
+                    tab.AttachBaseDocument(BaseDocumentFor(newPath));
+                    continue;
+                }
+
                 // Plan 47 CB-35b (#2070), the lead's R2: the document at the new path
                 // starts from the retired one's reader row, as the rescan's re-seat does,
                 // and the surface finds that row among the new rows by its key. The
@@ -3896,10 +3908,20 @@ internal sealed partial class WorkspaceViewModel : BindableBase, IDisposable
         {
             // Silent re-dock at the new path: the target moved, the
             // user did nothing — no announcement (INV-4).
-            RedockBaseFileSilently(dockPath, source, destination);
+            if (ownRename)
+            {
+                RedockBaseFileSilently(dockPath, source, destination);
+            }
+            else
+            {
+                RedockBaseFileSilently(dockPath);
+            }
         }
 
-        MoveTheKeptReaderRows(source, destination);
+        if (ownRename)
+        {
+            MoveTheKeptReaderRows(source, destination);
+        }
     }
 
     /// <summary>Plan 47 CB-35b (#2070), NVDA route 7D: a rename from <paramref name="source"/> to
