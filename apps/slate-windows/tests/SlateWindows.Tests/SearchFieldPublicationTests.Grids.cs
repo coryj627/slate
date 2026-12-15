@@ -1810,14 +1810,22 @@ public sealed partial class SearchFieldPublicationTests
     /// keeps the reader's row of a base in an inactive tab, shown again before the refresh. The
     /// base stays at the vault's root, over the folder's notes; the reader sits on
     /// Projects/topic-45.md's cell in the second of three columns, and topic-01 opens in a second
-    /// tab. The rename moves the base's kept row to Archive/topic-45.md, with its move. Ctrl+Tab
-    /// shows the base again before the Bases refresh, so the surface binds the document's old
-    /// rows: the first bind of a document since the surface's model changed. It found the kept
-    /// row under its old path, took that row as the selection and ended the move, and the refresh
-    /// then found no row of Projects/topic-45.md and dropped the selection. The first bind on old
-    /// rows now leaves the move for the bind of the new rows. Then the base's selected row and the
-    /// grid's current cell are on Archive/topic-45.md, in the second column, and keys in the grid
-    /// are on that row. Where the keys went goes to the test output.</summary>
+    /// tab. The rename moves the base's kept row to Archive/topic-45.md, with its move, and the
+    /// vault listener's retargets follow. Ctrl+Tab shows the base again after them and before the
+    /// listener's Bases refresh, so the surface binds the document's old rows: the first bind of a
+    /// document since the surface's model changed. It found the kept row under its old path, took
+    /// that row as the selection and ended the move, and the refresh then found no row of
+    /// Projects/topic-45.md and dropped the selection. The first bind on old rows now leaves the
+    /// move for the bind of the new rows. Then the base still carries the move after the switch,
+    /// and after the refresh its selected row and the grid's current cell are on
+    /// Archive/topic-45.md, in the second column, and keys in the grid are on that row. Where the
+    /// keys went goes to the test output.</summary>
+    /// <remarks>The switch comes after the listener's retargets, not between the Files tree's
+    /// rename and them: a retarget after the switch would move the written-back old row again and
+    /// heal the defect before the refresh. The real watcher on Windows may report the folder's
+    /// rename as one folder Renamed event rather than one per file; either way its
+    /// <c>RetargetPath</c> runs before the debounced refresh, so a switch inside the debounce
+    /// comes in this order.</remarks>
     [Fact]
     public void TabLanding_AFolderRenamedFromTheFilesTreeKeepsTheRowOfABaseShownAgainBeforeTheRefresh() => Sta(() =>
     {
@@ -1842,6 +1850,10 @@ public sealed partial class SearchFieldPublicationTests
         host.Settle();
         Assert.True(!pairs.Any(pair => pair.Old == "Notes.base"), "premise: the Files tree moved the base");
         Assert.True(ReferenceEquals(baseTab.Base, model), "premise: the rename replaced the base's document");
+        ReplayTheListenersRetargets(host, pairs);
+        host.Settle();
+        Assert.True(model.SelectedRow?.FilePath == after, $"premise: after the listener's retargets the base keeps {model.SelectedRow?.FilePath ?? "no row"} selected, not {after}");
+        Assert.True(model.RowsMovedBy is not null, "premise: after the listener's retargets the base's kept row carries no move");
 
         PressThroughTheWindow(host, Key.Tab, ModifierKeys.Control);
         host.Settle();
@@ -1854,8 +1866,11 @@ public sealed partial class SearchFieldPublicationTests
             $"premise: shown again before the refresh, the base no longer shows the old row of {before}; this fact reads the bind of the old rows");
         string atTheSwitch = $"{KeysAt(shownGrid)} ({Describe(Keyboard.FocusedElement)})";
         string keptAtTheSwitch = model.SelectedRow?.FilePath ?? "no row";
+        (string Source, string Destination)? moveAtTheSwitch = model.RowsMovedBy;
+        var findings = new Findings();
+        findings.Expect(moveAtTheSwitch is not null, $"shown again before the refresh, the base keeps {keptAtTheSwitch} with no move: the bind of its old rows ended the move");
 
-        ReplayTheListener(host, pairs);
+        ReplayTheListenersNotifies(host, pairs);
         host.Settle();
         SettleUntil(
             host,
@@ -1869,8 +1884,7 @@ public sealed partial class SearchFieldPublicationTests
         host.Settle();
 
         bool keysInTheGrid = shownGrid.Grid.IsKeyboardFocusWithin;
-        TellTheRun($"a base shown again before the refresh: at the switch the keys were on {atTheSwitch} and the base kept {keptAtTheSwitch}; after the refresh it keeps {model.SelectedRow?.FilePath ?? "no row"} selected, the current row is {CurrentAt(shownGrid)} in {shownGrid.Grid.CurrentCell.Column?.Header ?? "no column"}; the keys are on {KeysAt(shownGrid)} ({Describe(Keyboard.FocusedElement)})");
-        var findings = new Findings();
+        TellTheRun($"a base shown again before the refresh: at the switch the keys were on {atTheSwitch} and the base kept {keptAtTheSwitch} with {(moveAtTheSwitch is var (from, to) ? $"the move {from} to {to}" : "no move")}; after the refresh it keeps {model.SelectedRow?.FilePath ?? "no row"} selected, the current row is {CurrentAt(shownGrid)} in {shownGrid.Grid.CurrentCell.Column?.Header ?? "no column"}; the keys are on {KeysAt(shownGrid)} ({Describe(Keyboard.FocusedElement)})");
         findings.Expect(model.SelectedRow?.FilePath == after, $"after the refresh Notes.base keeps {model.SelectedRow?.FilePath ?? "no row"} selected, not {after}");
         findings.Expect(CurrentIs(shownGrid, after), $"after the refresh the grid's current row is {CurrentAt(shownGrid)}, not {after}");
         findings.Expect(
@@ -1906,11 +1920,24 @@ public sealed partial class SearchFieldPublicationTests
     /// both paths.</summary>
     private static void ReplayTheListener(ShownShell host, IReadOnlyList<(string Old, string New)> pairs)
     {
+        ReplayTheListenersRetargets(host, pairs);
+        ReplayTheListenersNotifies(host, pairs);
+    }
+
+    /// <summary>NVDA route 7D: the vault listener's retargets for each moved pair, which run at
+    /// once, ahead of its debounced Bases refresh.</summary>
+    private static void ReplayTheListenersRetargets(ShownShell host, IReadOnlyList<(string Old, string New)> pairs)
+    {
         foreach ((string oldPath, string newPath) in pairs)
         {
             host.Workspace.RetargetPath(oldPath, newPath);
         }
+    }
 
+    /// <summary>NVDA route 7D: the vault listener's Bases refresh for both paths of each moved
+    /// pair.</summary>
+    private static void ReplayTheListenersNotifies(ShownShell host, IReadOnlyList<(string Old, string New)> pairs)
+    {
         foreach ((string oldPath, string newPath) in pairs)
         {
             host.Workspace.NotifyBasesOfVaultChange(newPath);
