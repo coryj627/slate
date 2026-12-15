@@ -489,7 +489,10 @@ public sealed class W1VaultCloseBarrierTests
             treeWorker: (work, _) => Task.Run(() =>
             {
                 providerStarted.Set();
-                if (!releaseProvider.Wait(Parks.Bound))
+                // Call 9's counting rule (#2150, ruling 9 (i)): from the park's
+                // start, the open's WaitAsync (10 s) and the release's timer
+                // (50 ms) sum 10.05 s; with 10 s of room, rounded up, 30 s.
+                if (!releaseProvider.Wait(TimeSpan.FromSeconds(30)))
                 {
                     Volatile.Write(ref providerRanOut, true);
                 }

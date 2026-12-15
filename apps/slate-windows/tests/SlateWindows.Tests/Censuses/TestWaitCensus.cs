@@ -5220,6 +5220,11 @@ public sealed class TestWaitCensus
         // A static record no creation holds, so no holder can be followed;
         // the reason names the readers that fail a fact on it.
         ["static-record"] = ["5d"],
+        // A read made only to describe a failure: its answer becomes the text
+        // of an assert that fails either way, so the expiry cannot change
+        // whether a fact passes (#2150 W3, the lead's ruling: no message
+        // carried through string interpolation counts as a use).
+        ["diagnosis read"] = ["5a"],
     };
 
     /// <summary>The unit project's pinned waits and budgets. A count is the
@@ -5268,6 +5273,8 @@ public sealed class TestWaitCensus
             "fact-thread: the helper's spin runs on the fact's thread"),
         ("ShellAccessibilityTests.ReadingDiagramLines.cs", "DiagramLinesStderrOf", 1,
             "fact-thread: its expiry leaves the diagnosis without stderr"),
+        ("ShellAccessibilityTests.NoteHeader.cs", "TryBoundedDiagnosisRead", 1,
+            "diagnosis read: the answer and `failure` become the text of an Assert.Fail that runs either way (NoteHeader 272), and RestingPointerDiagnosisTests asserts it directly; the expiry cannot change whether a fact passes"),
     ];
 
     /// <summary>The gate's bounded <c>Thread.Join</c> calls on main, read by

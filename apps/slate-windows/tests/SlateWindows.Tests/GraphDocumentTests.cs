@@ -1370,7 +1370,10 @@ public sealed partial class GraphDocumentTests
             document.FetchGateForTests = () =>
             {
                 reached.Set();
-                if (!gate.Wait(Parks.Bound))
+                // Call 9's counting rule (#2150, ruling 9 (i)): reached returns
+                // when the park starts, and Dispose up to the retirement has no
+                // bound of its own, so the sum is 0 s; with 10 s of room, 10 s.
+                if (!gate.Wait(TimeSpan.FromSeconds(10)))
                 {
                     Volatile.Write(ref ranOut, true);
                 }
