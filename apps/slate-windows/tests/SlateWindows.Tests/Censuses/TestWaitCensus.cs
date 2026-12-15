@@ -6535,6 +6535,36 @@ public sealed class TestWaitCensus
             return AlwaysLeaves(branch.Statement) && After(branch, steps) == PathEnd.Counts;
         }
 
+        /// <summary>Whether a catch writes the exception it caught, or a
+        /// value built from it, to a record that counts: a local an Assert in
+        /// its declaring function reads, or a test-assembly field or property
+        /// kept for 5d, whose holders must assert it after the release, as
+        /// for a record the expiry's own branch writes.</summary>
+        private bool CatchRecords(CatchClauseSyntax handler)
+        {
+            if (handler.Declaration is not { Identifier.ValueText.Length: > 0 } declaration
+                || ModelOf(handler).GetDeclaredSymbol(declaration) is not ILocalSymbol caught)
+            {
+                return false;
+            }
+            SemanticModel model = ModelOf(handler);
+            bool recorded = false;
+            foreach (SyntaxNode write in handler.Block
+                .DescendantNodes(node => node is not (AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax))
+                .Where(node => node is AssignmentExpressionSyntax or InvocationExpressionSyntax))
+            {
+                if (RecordWritten(write) is not { } record
+                    || !write.DescendantNodes().OfType<IdentifierNameSyntax>()
+                        .Any(name => SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(name).Symbol, caught)))
+                {
+                    continue;
+                }
+                // Each such record is kept, so 5d asks its holders for all.
+                recorded |= RecordCounts(record);
+            }
+            return recorded;
+        }
+
         private static bool AlwaysLeaves(StatementSyntax statement) =>
             (statement is BlockSyntax block ? block.Statements.LastOrDefault() : statement)
                 is ReturnStatementSyntax or ThrowStatementSyntax or BreakStatementSyntax or ContinueStatementSyntax;
@@ -6769,10 +6799,13 @@ public sealed class TestWaitCensus
                 case ThrowStatementSyntax or ThrowExpressionSyntax:
                 {
                     // A catch around the throw that does not throw again may
-                    // swallow it: fail closed, whatever type it catches.
+                    // swallow it: fail closed, whatever type it catches, unless
+                    // it records the caught exception (the lead's ruling,
+                    // option (a), after the 92af95c1 run).
                     if (node.Ancestors().TakeWhile(around => !ClockSyntax.IsFunction(around)).OfType<TryStatementSyntax>()
                         .Any(attempt => attempt.Block.Span.Contains(node.Span)
-                            && attempt.Catches.Any(handler => handler.Block.Statements.LastOrDefault() is not ThrowStatementSyntax)))
+                            && attempt.Catches.Any(handler => handler.Block.Statements.LastOrDefault() is not ThrowStatementSyntax
+                                && !CatchRecords(handler))))
                     {
                         return PathEnd.Fails;
                     }
@@ -9142,6 +9175,14 @@ public sealed class TestWaitCensus
         + "public bool Hold() { bool open = opened.Wait(SlateWindows.Tests.Parks.Bound); if (!open) { timedOut = true; } bool late = !open; if (late) { Interlocked.Increment(ref lateRuns); } return late; } "
         + "public void Open() => opened.Set(); public void AssertNoTimeOut() => Assert.False(TimedOut); public void AssertNoLateRun() => Assert.Equal(0, Volatile.Read(ref lateRuns)); } ";
 
+    /// <summary>A planted owner whose expiry throws inside a try, and whose
+    /// catch records the exception and releases.</summary>
+    private const string CatchRecordingCell =
+        "sealed class Cell : IDisposable { private readonly ManualResetEventSlim gate = new(false); public readonly List<Exception> Faults = new(); "
+        + "public void Hook() { try { if (!gate.Wait(TimeSpan.FromSeconds(30))) { throw new TimeoutException(); } } catch (Exception exception) { Faults.Add(exception); gate.Set(); } } "
+        + "public void Release() => gate.Set(); public void Dispose() => gate.Set(); } "
+        + "static Cell Make(Seam s) { var made = new Cell(); s.HookForTests = made.Hook; return made; } ";
+
     private const string HeldOwner =
         "sealed class Held : IDisposable { private readonly ManualResetEventSlim gate = new(false); private bool ranOut; "
         + "public bool RanOut => ranOut; public void Hook() { if (!gate.Wait(SlateWindows.Tests.Parks.Bound)) { ranOut = true; } } "
@@ -9441,6 +9482,11 @@ public sealed class TestWaitCensus
         { "the expiry's path: a throw through a finally that waits", UnitProject, "void F() { seam.HookForTests = () => { try { if (!gate.Wait(TimeSpan.FromSeconds(30))) { throw new TimeoutException(); } } finally { Assert.True(other.Wait(TimeSpan.FromSeconds(30))); } }; }", "5a" },
         { "the expiry's path: a throw through a finally that does not wait", UnitProject, "void F() { seam.HookForTests = () => { try { if (!gate.Wait(TimeSpan.FromSeconds(30))) { throw new TimeoutException(); } } finally { Press(); } }; }", "clean" },
         // Pass 5, F2: a catch that may swallow the throw fails closed.
+        // The lead's ruling on F2, option (a): a catch that records the caught
+        // exception counts, with 5d and the order rule on its record.
+        { "a throw a catch records, asserted after the release", UnitProject, CatchRecordingCell + "[Fact] public void F() { using var cell = Make(seam); cell.Release(); Assert.Empty(cell.Faults); }", "clean" },
+        { "a throw a catch records, never asserted", UnitProject, CatchRecordingCell + "[Fact] public void F() { using var cell = Make(seam); cell.Release(); }", "5d" },
+        { "a throw a catch records, asserted before the release", UnitProject, CatchRecordingCell + "[Fact] public void F() { using var cell = Make(seam); Assert.Empty(cell.Faults); cell.Release(); }", "5d" },
         { "the expiry's path: a throw a catch around it swallows", UnitProject, "void F() { seam.HookForTests = () => { try { if (!gate.Wait(TimeSpan.FromSeconds(30))) { throw new TimeoutException(); } } catch (TimeoutException) { Press(); } }; }", "5a" },
         { "the expiry's path: a return through a finally that does not wait", UnitProject, "void F() { seam.FaultForTests = () => { try { if (!gate.Wait(TimeSpan.FromSeconds(30))) { return new TimeoutException(); } return null; } finally { Press(); } }; }", "clean" },
         { "the expiry's path: the rest of a switch section throws", UnitProject, "void F() { int k = 1; seam.HookForTests = () => { switch (k) { case 1: if (gate.Wait(TimeSpan.FromSeconds(30))) { return; } throw new TimeoutException(); default: return; } }; }", "clean" },
