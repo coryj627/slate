@@ -265,8 +265,8 @@ public sealed partial class ShellAccessibilityTests
     /// repeated or reordered line fails with what was heard.</summary>
     private static void AwaitHeard(Func<string[]> heard, string[] expected, TimeSpan timeout, string logFile)
     {
-        // The wait's answer is asserted with the lines: a wait that ran out
-        // heard too few, which the comparison fails on anyway (#2150).
+        // The wait's answer is asserted with the lines, so a last line that
+        // comes only in the settle below still fails: it came late (#2150).
         bool heardEnough = SpinWait.SpinUntil(
             () =>
             {
@@ -285,7 +285,9 @@ public sealed partial class ShellAccessibilityTests
         Assert.True(
             heardEnough && actual.SequenceEqual(expected),
             "The desktop listener did not hear exactly the expected lines, once each, in order. Expected: ["
-            + string.Join(" | ", expected) + "]. Heard: [" + string.Join(" | ", actual) + "]. Logged: "
+            + string.Join(" | ", expected) + "]. Heard: [" + string.Join(" | ", actual) + "]. "
+            + (heardEnough ? string.Empty : $"The wait for {expected.Length} lines ran out after {timeout.TotalSeconds:F0} s. ")
+            + "Logged: "
             + string.Join(" | ", AnnouncementDiagnostics(logFile)));
     }
 

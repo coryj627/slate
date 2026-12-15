@@ -69,8 +69,8 @@ public sealed class RestingPointerDiagnosisTests
             release.TrySetResult();
         }
 
-        // Read after the release, as the order rule asks: the record covers
-        // the whole hold, up to the moment the fact let the read go (#2150).
+        // Read after the release, so the record covers the whole hold. Rule
+        // 5d checks that order for fields and properties, not locals (#2150).
         Assert.False(Volatile.Read(ref ranOut), "The held read ran out before the fact let it go.");
     }
 
