@@ -1806,6 +1806,80 @@ public sealed partial class SearchFieldPublicationTests
         findings.AssertNone("A folder renamed from the Files tree under the keys did not keep the reader's row and column through the republication");
     });
 
+    /// <summary>CB-35b, NVDA route 7D, the red team's F1: a folder renamed from the Files tree
+    /// keeps the reader's row of a base in an inactive tab, shown again before the refresh. The
+    /// base stays at the vault's root, over the folder's notes; the reader sits on
+    /// Projects/topic-45.md's cell in the second of three columns, and topic-01 opens in a second
+    /// tab. The rename moves the base's kept row to Archive/topic-45.md, with its move. Ctrl+Tab
+    /// shows the base again before the Bases refresh, so the surface binds the document's old
+    /// rows: the first bind of a document since the surface's model changed. It found the kept
+    /// row under its old path, took that row as the selection and ended the move, and the refresh
+    /// then found no row of Projects/topic-45.md and dropped the selection. The first bind on old
+    /// rows now leaves the move for the bind of the new rows. Then the base's selected row and the
+    /// grid's current cell are on Archive/topic-45.md, in the second column, and keys in the grid
+    /// are on that row. Where the keys went goes to the test output.</summary>
+    [Fact]
+    public void TabLanding_AFolderRenamedFromTheFilesTreeKeepsTheRowOfABaseShownAgainBeforeTheRefresh() => Sta(() =>
+    {
+        const string before = "Projects/topic-45.md";
+        const string after = "Archive/topic-45.md";
+        using var host = new ShownShell(FolderRowsFixture());
+        WindowActivation.Activate(host.Shell);
+        using var files = new ShownShellSidebar(host);
+        (BaseSurfaceView surface, BaseDocumentViewModel model) = OpenTheBase(host);
+        AccessibleDataGrid grid = surface.GridForTests;
+        Assert.True(grid.Grid.Columns.Count == 3, $"premise: the view shows {grid.Grid.Columns.Count} columns, not 3");
+        SeatTheReaderOn(host, grid, model, before);
+        int readersIndex = grid.Grid.Columns.IndexOf(MoveTheReaderRight(host, grid, model, before));
+        WorkspaceGroupViewModel group = host.Workspace.ActiveGroup;
+        WorkspaceTabViewModel baseTab = group.ActiveTab ?? throw new InvalidOperationException("premise: no tab is active on the base");
+        host.Workspace.OpenPath("Projects/topic-01.md", WorkspaceOpenTarget.NewTab);
+        host.Settle();
+        host.Settle();
+        Assert.True(group.ActiveTab is { IsBase: false } && !ReferenceEquals(group.ActiveTab, baseTab), $"premise: {group.ActiveTab?.Path ?? "no tab"} is active, not topic-01's tab");
+
+        List<(string Old, string New)> pairs = RenameProjectsFromTheFilesTree(host, files, "a base in an inactive tab");
+        host.Settle();
+        Assert.True(!pairs.Any(pair => pair.Old == "Notes.base"), "premise: the Files tree moved the base");
+        Assert.True(ReferenceEquals(baseTab.Base, model), "premise: the rename replaced the base's document");
+
+        PressThroughTheWindow(host, Key.Tab, ModifierKeys.Control);
+        host.Settle();
+        host.Settle();
+        Assert.True(ReferenceEquals(group.ActiveTab, baseTab), $"premise: Ctrl+Tab left {group.ActiveTab?.Path ?? "no tab"} active, not the base");
+        BaseSurfaceView shown = Assert.Single(Descendants<BaseSurfaceView>(host.Shell), view => view.IsVisible && ReferenceEquals(view.Model, model));
+        AccessibleDataGrid shownGrid = shown.GridForTests;
+        Assert.True(
+            shownGrid.Grid.Items.Cast<object>().Any(row => row is BaseGridRowViewModel { Row.FilePath: before }),
+            $"premise: shown again before the refresh, the base no longer shows the old row of {before}; this fact reads the bind of the old rows");
+        string atTheSwitch = $"{KeysAt(shownGrid)} ({Describe(Keyboard.FocusedElement)})";
+        string keptAtTheSwitch = model.SelectedRow?.FilePath ?? "no row";
+
+        ReplayTheListener(host, pairs);
+        host.Settle();
+        SettleUntil(
+            host,
+            () => model.State == BaseLoadState.Ready
+                && shownGrid.Grid.Items.Count == 60
+                && shownGrid.Grid.Items.Cast<object>().Any(row => row is BaseGridRowViewModel { Row.FilePath: after }),
+            $"premise: the base never republished its 60 rows with {after}");
+        DrainTheBase(host, model);
+        _ = PumpedDispatcher.PumpUntil(() => CurrentIs(shownGrid, after), TimeSpan.FromSeconds(5));
+        host.Settle();
+        host.Settle();
+
+        bool keysInTheGrid = shownGrid.Grid.IsKeyboardFocusWithin;
+        TellTheRun($"a base shown again before the refresh: at the switch the keys were on {atTheSwitch} and the base kept {keptAtTheSwitch}; after the refresh it keeps {model.SelectedRow?.FilePath ?? "no row"} selected, the current row is {CurrentAt(shownGrid)} in {shownGrid.Grid.CurrentCell.Column?.Header ?? "no column"}; the keys are on {KeysAt(shownGrid)} ({Describe(Keyboard.FocusedElement)})");
+        var findings = new Findings();
+        findings.Expect(model.SelectedRow?.FilePath == after, $"after the refresh Notes.base keeps {model.SelectedRow?.FilePath ?? "no row"} selected, not {after}");
+        findings.Expect(CurrentIs(shownGrid, after), $"after the refresh the grid's current row is {CurrentAt(shownGrid)}, not {after}");
+        findings.Expect(
+            shownGrid.Grid.CurrentCell.Column is { } current && shownGrid.Grid.Columns.IndexOf(current) == readersIndex,
+            $"after the refresh the grid's current column is {shownGrid.Grid.CurrentCell.Column?.Header ?? "none"}, not the reader's, the second");
+        findings.Expect(!keysInTheGrid || KeysOnRow(shownGrid, after), $"after the refresh the keys are in the grid on {KeysAt(shownGrid)}, not on {after}'s row");
+        findings.AssertNone("A folder renamed from the Files tree did not keep the reader's row of a base shown again before the refresh");
+    });
+
     /// <summary>NVDA route 7D: the folder Projects renamed to Archive through the Files tree's own
     /// rename, wired to the workspace as the vault lifecycle wires it
     /// (VaultLifecycleViewModel.InitializeWorkspace). Returns core's moved pairs in the order the
