@@ -9217,6 +9217,12 @@ public sealed class TestWaitCensus
     public static TheoryData<string, string, string, string> PlantedParks() => new()
     {
         // 5c: the release, each park at Parks.Bound.
+        // The lead's ruling on Codex round 1, H2: a release in a finally
+        // counts only when nothing before it there can throw and nothing
+        // makes it conditional.
+        { "a finally that releases first, then asserts", UnitProject, "sealed class C { private readonly ManualResetEventSlim held = new(false); public void Hook() { _ = held.Wait(SlateWindows.Tests.Parks.Bound); } public void Then() { try { } finally { held.Set(); Assert.True(true); } } }", "clean" },
+        { "a finally that asserts before it releases", UnitProject, "sealed class C { private readonly ManualResetEventSlim held = new(false); public void Hook() { _ = held.Wait(SlateWindows.Tests.Parks.Bound); } public void Then() { try { } finally { Assert.True(true); held.Set(); } } }", "5c" },
+        { "a finally that releases only under an if", UnitProject, "sealed class C { private readonly ManualResetEventSlim held = new(false); private bool c = true; public void Hook() { _ = held.Wait(SlateWindows.Tests.Parks.Bound); } public void Then() { try { } finally { if (c) { held.Set(); } } } }", "5c" },
         { "released only inline after an assertion", UnitProject, "sealed class C { private readonly ManualResetEventSlim held = new(false); public void Hook() { _ = held.Wait(SlateWindows.Tests.Parks.Bound); } public void Then() { Assert.True(true); held.Set(); } }", "5c" },
         { "released in the owning type's Dispose", UnitProject, "sealed class C : IDisposable { private readonly ManualResetEventSlim held = new(false); public void Hook() { _ = held.Wait(SlateWindows.Tests.Parks.Bound); } public void Dispose() => held.Set(); }", "clean" },
         { "released in a member the owner's Dispose calls", UnitProject, "sealed class C : IDisposable { private readonly ManualResetEventSlim held = new(false); public void Hook() { _ = held.Wait(SlateWindows.Tests.Parks.Bound); } private void Let() => held.Set(); public void Dispose() => Let(); }", "clean" },
