@@ -1151,14 +1151,34 @@ internal sealed class BaseSurfaceView : UserControl
     }
 
     /// <summary>The bound row that is <paramref name="selected"/>'s note-row
-    /// (C9's identity, FilePath and TaskOrdinal), if any.</summary>
+    /// (C9's identity, FilePath and TaskOrdinal), if any. NVDA route 7D, the red team's F2: with a
+    /// rename's <paramref name="moved"/>, a row outside the move's source comes before one under
+    /// it, so a note made again at the old path, listed ahead of the moved one, does not take the
+    /// reader; a row under the source is taken only when no other matches, as while the surface
+    /// still shows the old rows.</summary>
     private static BaseGridRowViewModel? MatchOf(
-        IEnumerable<object> rows, BasesRow selected, (string Source, string Destination)? moved = null) =>
-        rows
-            .OfType<BaseGridRowViewModel>()
-            .FirstOrDefault(candidate =>
-                SamePath(candidate.Row.FilePath, selected.FilePath, moved)
-                && candidate.Row.TaskOrdinal == selected.TaskOrdinal);
+        IEnumerable<object> rows, BasesRow selected, (string Source, string Destination)? moved = null)
+    {
+        BaseGridRowViewModel? underTheSource = null;
+        foreach (BaseGridRowViewModel candidate in rows.OfType<BaseGridRowViewModel>())
+        {
+            if (candidate.Row.TaskOrdinal != selected.TaskOrdinal
+                || !SamePath(candidate.Row.FilePath, selected.FilePath, moved))
+            {
+                continue;
+            }
+
+            if (moved is not var (source, destination)
+                || !WorkspaceViewModel.TryRetargetPath(candidate.Row.FilePath, source, destination, out _))
+            {
+                return candidate;
+            }
+
+            underTheSource ??= candidate;
+        }
+
+        return underTheSource;
+    }
 
     /// <summary>Plan 47 CB-35b (#2070), Codex round 1: whether two row paths name the same note.
     /// With a rename's <paramref name="moved"/>, a path the rename covers also names the note at
