@@ -491,8 +491,8 @@ public sealed class W1VaultCloseBarrierTests
                 providerStarted.Set();
                 // Call 9's counting rule (#2150, ruling 9 (i)): from the park's
                 // start, the open's WaitAsync (10 s) and the release's timer
-                // (50 ms) sum 10.05 s; main's 30 s already has 10 s of room
-                // past that, so it keeps its bound.
+                // (50 ms) sum 10.05 s; main's 30 s leaves about 20 s past that,
+                // and the rule asks for 10 s, so it keeps its bound.
                 if (!releaseProvider.Wait(TimeSpan.FromSeconds(30)))
                 {
                     Volatile.Write(ref providerRanOut, true);

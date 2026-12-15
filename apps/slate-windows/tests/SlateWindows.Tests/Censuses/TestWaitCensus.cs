@@ -5258,7 +5258,8 @@ public sealed class TestWaitCensus
     ];
 
     /// <summary>The gate project's pinned waits: helpers that run on the
-    /// fact's own thread.</summary>
+    /// fact's own thread, and one read made only to describe a
+    /// failure.</summary>
     private static readonly (string File, string Member, int Count, string Reason)[] GateParkPins =
     [
         ("ShellAccessibilityTests.cs", "WaitForRealizedItemBounds", 1,
@@ -5368,7 +5369,9 @@ public sealed class TestWaitCensus
                 $"{read.Name}: a park whose answer nothing reads waits with a bound other than "
                 + boundName + $" ({bound}).\n"
                 + "A shorter bound can run out before its fact releases it, and the work it held goes on early without "
-                + "a word (#2150). new: wait with the park bound; or, where the expiry is the fact's design, record "
+                + "a word (#2150). new, on the fact's own thread: assert the answer, or pin the helper that waits there "
+                + "(fact-thread); the park bound would only block a failing fact for that long. new, on any other thread: "
+                + "assert the answer; or wait with the park bound; or, where the expiry is the fact's design, record "
                 + "the expiry and assert the record (the recorded form). stale: lower or remove the entry.\n"
                 + string.Join("\n", faults));
         }

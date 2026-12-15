@@ -1159,7 +1159,7 @@ public sealed partial class RescanTests
             disposed.Set();
         }
 
-        Assert.True(heldTheCancel, "the run disposed its token while the seam's cancel was held");
+        Assert.True(heldTheCancel, "the seam was to hold the first cancel for 2 s with the run's token undisposed: no cancel reached it, or the token was disposed first");
         Assert.DoesNotContain(
             h.CoreCallOutcomes,
             outcome => outcome.Operation == "cancel" && outcome.Failure is not null);
