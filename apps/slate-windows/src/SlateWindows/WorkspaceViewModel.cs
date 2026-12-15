@@ -2698,13 +2698,10 @@ internal sealed partial class WorkspaceViewModel : BindableBase, IDisposable
                 synchronousForTests: !_startInteractionBackgroundWork);
             _baseDocuments[key] = document;
             InstallBaseDocumentSeams(document);
-            if (seedRow is not null)
-            {
-                document.SelectedRow = seedRow;
-            }
-
+            // The red team's round 6 m-1: the seeded moves are numbered again for this document,
+            // and the seeded row is current through all of them.
+            document.SeedFromRename(seedRow, seedMoves ?? []);
             document.ReadersColumn = seedColumn;
-            document.RowsMovedBy = seedMoves ?? [];
             document.RowPathsBeforeTheMoves = seedRowPaths ?? [];
 
             // W7-7 PR 7 (codex PR 7 round 5, fix 3): a caller that loads the
@@ -3875,13 +3872,21 @@ internal sealed partial class WorkspaceViewModel : BindableBase, IDisposable
                 // with it (the lead's ruling on R4-1).
                 // Codex round 1: a folder renamed under the reader moves the row's note
                 // too, so the row's path moves with it, as the base's own does.
-                (BasesRow? seedRow, IReadOnlyList<(string Source, string Destination)> seedMoves) =
-                    MovedReaderRow(oldDocument.SelectedRow, oldDocument.RowsMovedBy, shownBefore, source, destination);
+                MovedRow seed = MovedReaderRow(
+                    oldDocument.SelectedRow,
+                    oldDocument.SelectedRowSeq,
+                    oldDocument.Moves,
+                    oldDocument.LastMoveSeq,
+                    oldDocument.QueryGeneration,
+                    shownBefore,
+                    source,
+                    destination,
+                    seed: true);
                 tab.AttachBaseDocument(BaseDocumentFor(
                     newPath,
-                    seedRow: seedRow,
+                    seedRow: seed.Row,
                     seedColumn: oldDocument.ReadersColumn,
-                    seedMoves: seedMoves,
+                    seedMoves: [.. seed.Moves.Select(move => (move.Source, move.Destination))],
                     seedRowPaths: shownBefore));
             }
         }
@@ -3922,21 +3927,23 @@ internal sealed partial class WorkspaceViewModel : BindableBase, IDisposable
                 continue;
             }
 
-            BasesRow? row = document.SelectedRow;
-            (BasesRow? moved, IReadOnlyList<(string Source, string Destination)> moves) =
-                MovedReaderRow(row, document.RowsMovedBy, RowPathsShown(document), source, destination);
-            if (row is not null)
+            MovedRow moved = MovedReaderRow(
+                document.SelectedRow,
+                document.SelectedRowSeq,
+                document.Moves,
+                document.LastMoveSeq,
+                document.QueryGeneration,
+                RowPathsShown(document),
+                source,
+                destination);
+            if (!ReferenceEquals(moved.Moves, document.Moves))
             {
-                _ = TryMovePath(row.FilePath, document.RowsMovedBy, out string current);
-                if (TryRetargetPath(current, source, destination, out _))
-                {
-                    document.SelectedRow = moved;
-                }
+                document.KeepMoves(moved.Moves, moved.LastSeq);
             }
 
-            if (!ReferenceEquals(moves, document.RowsMovedBy) && !moves.SequenceEqual(document.RowsMovedBy))
+            if (moved.RowSeq != document.SelectedRowSeq || !Equals(moved.Row, document.SelectedRow))
             {
-                document.RowsMovedBy = moves;
+                document.KeepRow(moved.Row, moved.RowSeq);
             }
         }
     }
@@ -3949,15 +3956,15 @@ internal sealed partial class WorkspaceViewModel : BindableBase, IDisposable
             ? [.. result.Rows.Select(row => row.FilePath).Distinct(StringComparer.Ordinal)]
             : document.RowPathsBeforeTheMoves;
 
-    /// <summary>Plan 47 CB-35b (#2070), Codex round 1 on NVDA route 7D: <paramref name="path"/>
-    /// at its moved path, by the first of <paramref name="moves"/> that covers it, if any
-    /// does.</summary>
+    /// <summary>Plan 47 CB-35b (#2070), Codex round 1 on NVDA route 7D and the lead's R5:
+    /// <paramref name="path"/> at its moved path, by the first of <paramref name="moves"/> after
+    /// <paramref name="afterSeq"/> that covers it, if any does.</summary>
     internal static bool TryMovePath(
-        string path, IReadOnlyList<(string Source, string Destination)> moves, out string moved)
+        string path, IReadOnlyList<Bases.BaseDocumentViewModel.RowMove> moves, long afterSeq, out string moved)
     {
-        foreach ((string source, string destination) in moves)
+        foreach (Bases.BaseDocumentViewModel.RowMove move in moves)
         {
-            if (TryRetargetPath(path, source, destination, out moved))
+            if (move.Seq > afterSeq && TryRetargetPath(path, move.Source, move.Destination, out moved))
             {
                 return true;
             }
@@ -3967,40 +3974,50 @@ internal sealed partial class WorkspaceViewModel : BindableBase, IDisposable
         return false;
     }
 
+    /// <summary>Plan 47 CB-35b (#2070), the lead's R5: what a rename leaves of a base document's
+    /// kept row and moves: the row, the move <c>Seq</c> it is current through, the moves, and the
+    /// last <c>Seq</c> handed out.</summary>
+    internal readonly record struct MovedRow(
+        BasesRow? Row, long RowSeq, IReadOnlyList<Bases.BaseDocumentViewModel.RowMove> Moves, long LastSeq);
+
     /// <summary>Plan 47 CB-35b (#2070), Codex round 1: the reader's row for a document made at a
     /// renamed path, or moved under a document that stays, and the moves the document keeps. A
     /// rename from <paramref name="source"/> to <paramref name="destination"/> that covers the
     /// row's note (a folder that holds the base and its notes) moves the row's path as it moves
     /// the base's, keeping its task ordinal; the moves are returned so the surface can still find
-    /// the row under its old path until it binds rows at the new paths. Codex round 2: a document
-    /// made for an earlier rename that has not bound yet still has that rename's moves
-    /// (<paramref name="pending"/>), and a landing on the rows the surface still shows may have
-    /// written its row back at the old path: the row is first caught up by them, then moved by
-    /// this one. A pending move whose destination this rename covers is joined with it, from the
-    /// old rows' paths. Codex round 1 on route 7D: this rename's move is added when it covers a
-    /// row path the document shows (<paramref name="shown"/>) that no pending move carries, or a
-    /// kept row that no pending move brought to its path, so a row the reader chooses beside the
-    /// kept one on the old rows is found among the new ones too. The list is bounded by what the
-    /// document shows: a shown path adds a move at most once, since a later rename that covers it
-    /// joins that move, the kept row adds at most one more, and no move is kept twice, so it holds
-    /// at most one move per row path shown, plus one.</summary>
-    internal static (BasesRow? Row, IReadOnlyList<(string Source, string Destination)> Moves) MovedReaderRow(
+    /// the row under its old path until it binds rows at the new paths. Codex round 2: a landing
+    /// on the rows the surface still shows may have written the row back at an old path, so the
+    /// row is first caught up through the moves it has not gone through (<paramref name="rowSeq"/>,
+    /// the lead's R5), each by the first that covers it, then moved by this rename; the row and
+    /// its sequence are written together, only when this rename covers the caught-up row (the
+    /// red team's round 6 m-2), or always for a <paramref name="seed"/>, whose document starts
+    /// from them. A pending move whose destination this rename covers is joined with it, from
+    /// the old rows' paths, and takes this rename's <paramref name="generation"/>. Codex round 1
+    /// on route 7D: this rename's move is added, with the next sequence and
+    /// <paramref name="generation"/>, when it covers a row path the document shows
+    /// (<paramref name="shown"/>) that no pending move carries, or a kept row that no pending
+    /// move brought to its path, so a row the reader chooses beside the kept one on the old rows
+    /// is found among the new ones too. The list is bounded by what the document shows: a shown
+    /// path adds a move at most once, since a later rename that covers it joins that move, the
+    /// kept row adds at most one more, and no move is kept twice, so it holds at most one move
+    /// per row path shown, plus one.</summary>
+    internal static MovedRow MovedReaderRow(
         BasesRow? row,
-        IReadOnlyList<(string Source, string Destination)> pending,
+        long rowSeq,
+        IReadOnlyList<Bases.BaseDocumentViewModel.RowMove> pending,
+        long lastSeq,
+        int generation,
         IReadOnlyList<string> shown,
         string source,
-        string destination)
+        string destination,
+        bool seed = false)
     {
-        if (row is not null && TryMovePath(row.FilePath, pending, out string caughtUp))
-        {
-            row = row with { FilePath = caughtUp };
-        }
-
-        string? keptBefore = row?.FilePath;
-        if (row is not null && TryRetargetPath(row.FilePath, source, destination, out string moved))
-        {
-            row = row with { FilePath = moved };
-        }
+        BasesRow? caughtUp = row is not null && TryMovePath(row.FilePath, pending, rowSeq, out string caughtUpPath)
+            ? row with { FilePath = caughtUpPath }
+            : row;
+        string? keptBefore = caughtUp?.FilePath;
+        string movedPath = string.Empty;
+        bool coversTheKeptRow = keptBefore is not null && TryRetargetPath(keptBefore, source, destination, out movedPath);
 
         // This rename's move is kept when it covers a row path shown that no pending move carries
         // (a pending move covering it is joined below), or the kept row when no pending move
@@ -4010,9 +4027,8 @@ internal sealed partial class WorkspaceViewModel : BindableBase, IDisposable
         bool coversAnUncarriedRow = shown.Any(path =>
             TryRetargetPath(path, source, destination, out _)
             && !pending.Any(carried => TryRetargetPath(path, carried.Source, carried.Destination, out _)));
-        bool coversAnUncarriedKeptRow = keptBefore is not null
-            && TryRetargetPath(keptBefore, source, destination, out _)
-            && !pending.Any(carried => TryRetargetPath(keptBefore, carried.Destination, carried.Destination, out _));
+        bool coversAnUncarriedKeptRow = coversTheKeptRow
+            && !pending.Any(carried => TryRetargetPath(keptBefore!, carried.Destination, carried.Destination, out _));
         bool adds = coversAnUncarriedRow || coversAnUncarriedKeptRow;
         bool joins = pending.Any(carried => TryRetargetPath(carried.Destination, source, destination, out _));
 
@@ -4020,30 +4036,38 @@ internal sealed partial class WorkspaceViewModel : BindableBase, IDisposable
         // is, which every pair whose row a move already carries does, and every pair of the
         // listener's second pass; rebuilding it each time made a folder's report cost the cube of
         // its size. A rebuild checks each move once, through a hash set.
-        if (!joins && !adds)
+        IReadOnlyList<Bases.BaseDocumentViewModel.RowMove> moves = pending;
+        if (joins || adds)
         {
-            return (row, pending);
-        }
-
-        var moves = new List<(string Source, string Destination)>(pending.Count + 1);
-        var kept = new HashSet<(string Source, string Destination)>(pending.Count + 1);
-        foreach ((string from, string to) in pending)
-        {
-            string now = TryRetargetPath(to, source, destination, out string further) ? further : to;
-            if (!string.Equals(from, now, StringComparison.Ordinal) && kept.Add((from, now)))
+            var rebuilt = new List<Bases.BaseDocumentViewModel.RowMove>(pending.Count + 1);
+            var kept = new HashSet<(string Source, string Destination)>(pending.Count + 1);
+            foreach (Bases.BaseDocumentViewModel.RowMove move in pending)
             {
-                moves.Add((from, now));
+                bool joined = TryRetargetPath(move.Destination, source, destination, out string further);
+                string now = joined ? further : move.Destination;
+                if (!string.Equals(move.Source, now, StringComparison.Ordinal) && kept.Add((move.Source, now)))
+                {
+                    rebuilt.Add(joined ? move with { Destination = now, Gen = generation } : move);
+                }
             }
+
+            if (adds && kept.Add((source, destination)))
+            {
+                rebuilt.Add(new Bases.BaseDocumentViewModel.RowMove(source, destination, ++lastSeq, generation));
+            }
+
+            moves = rebuilt;
         }
 
-        if (adds && kept.Add((source, destination)))
+        if (coversTheKeptRow)
         {
-            moves.Add((source, destination));
+            return new MovedRow(caughtUp! with { FilePath = movedPath }, lastSeq, moves, lastSeq);
         }
 
-        return (row, moves);
+        return seed
+            ? new MovedRow(caughtUp, lastSeq, moves, lastSeq)
+            : new MovedRow(row, rowSeq, moves, lastSeq);
     }
-
     /// <summary>#1077 (contract I6): after a Created or Renamed
     /// publication, a tab whose file vanished may find it back under
     /// ANOTHER spelling — <c>Ghost.md</c> deleted, <c>ghost.md</c>

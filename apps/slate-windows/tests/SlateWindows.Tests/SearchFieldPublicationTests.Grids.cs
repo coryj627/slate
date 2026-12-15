@@ -2061,7 +2061,9 @@ public sealed partial class SearchFieldPublicationTests
     /// from both, and the fact checks it after every call, so the code before the fix fails at
     /// the ceiling within a call's time of it, about 10 s, instead of running for minutes. The
     /// moves are checked too: one per file, each from its old path to its new one, in the
-    /// report's order, and the second pass changes none.</remarks>
+    /// report's order, and the second pass changes none. The lead's R5 changed the call's
+    /// shape (each move carries its sequence and generation); the work and the ceiling are as
+    /// they were.</remarks>
     [Fact]
     public void AFolderRenamedOverThousandsOfShownRowsKeepsItsMovesWithoutCubicWork()
     {
@@ -2069,13 +2071,15 @@ public sealed partial class SearchFieldPublicationTests
         const double ceilingSeconds = 10;
         string[] shown = [.. Enumerable.Range(0, count).Select(index => $"Projects/topic-{index:D4}.md")];
         (string Old, string New)[] pairs = [.. shown.Select(path => (path, "Archive/" + path["Projects/".Length..]))];
-        IReadOnlyList<(string Source, string Destination)> moves = [];
+        IReadOnlyList<BaseDocumentViewModel.RowMove> moves = [];
+        long lastSeq = 0;
         var clock = System.Diagnostics.Stopwatch.StartNew();
         for (int pass = 1; pass <= 2; pass++)
         {
             foreach ((string oldPath, string newPath) in pairs)
             {
-                (_, moves) = WorkspaceViewModel.MovedReaderRow(null, moves, shown, oldPath, newPath);
+                WorkspaceViewModel.MovedRow moved = WorkspaceViewModel.MovedReaderRow(null, 0, moves, lastSeq, 1, shown, oldPath, newPath);
+                (moves, lastSeq) = (moved.Moves, moved.LastSeq);
                 Assert.True(
                     clock.Elapsed.TotalSeconds < ceilingSeconds,
                     $"pass {pass}, the pair for {oldPath}: {clock.Elapsed.TotalSeconds:F1} s spent keeping the moves of {count} pairs over {count} shown rows, past the {ceilingSeconds} s ceiling; the work grows faster than pairs times rows");
@@ -2083,7 +2087,7 @@ public sealed partial class SearchFieldPublicationTests
 
             Assert.True(moves.Count == count, $"after pass {pass} the base keeps {moves.Count} moves, not one per file, {count}");
             Assert.True(
-                moves.Select((move, index) => move == (pairs[index].Old, pairs[index].New)).All(same => same),
+                moves.Select((move, index) => (move.Source, move.Destination) == (pairs[index].Old, pairs[index].New)).All(same => same),
                 $"after pass {pass} the moves are not each file's own, from its old path to its new one, in the report's order");
         }
 
@@ -2693,6 +2697,54 @@ public sealed partial class SearchFieldPublicationTests
         findings.AssertNone("A refresh running across a rename did not end its move for a note made again at the old path");
     });
 
+    /// <summary>CB-35b, NVDA route 7D, the red team's round 6 m-1: a document made for a rename
+    /// numbers the moves it starts from again, in their order, from 1, with generation 0, and its
+    /// kept row is current through the last, so its first query retires them all. The base sits
+    /// in Projects and the reader on topic-45; Projects/topic-44.md becomes Projects/topic-97.md
+    /// (a move the base keeps, numbered 1 with the base's generation), then Projects becomes
+    /// Archive, which moves the base. Its new document starts from the joined move and the
+    /// folder's, numbered 1 and 2 with generation 0, keeps Archive/topic-45.md through move 2,
+    /// and after its first query holds no move. A document that kept the retired one's numbers
+    /// and generations would carry a move a query requested before it was made, and its first
+    /// publication, not bringing the move's rows, would keep it.</summary>
+    [Fact]
+    public void TabLanding_ABaseMovedByARenameNumbersTheMovesItStartsFromAgain() => Sta(() =>
+    {
+        using var host = new ShownShell(FolderBaseFixture());
+        WindowActivation.Activate(host.Shell);
+        (BaseSurfaceView surface, BaseDocumentViewModel retired) = OpenTheBase(host, basePath: "Projects/Notes.base");
+        AccessibleDataGrid grid = surface.GridForTests;
+        SeatTheReaderOn(host, grid, retired, "Projects/topic-45.md");
+
+        _ = host.Session.RenameFile("Projects/topic-44.md", "Projects/topic-97.md");
+        host.Workspace.RetargetPath("Projects/topic-44.md", "Projects/topic-97.md");
+        Assert.True(
+            retired.Moves is [{ Source: "Projects/topic-44.md", Destination: "Projects/topic-97.md", Seq: 1 }],
+            $"premise: after the file's rename the base keeps {DescribeTheMoves(retired)}, not one move numbered 1");
+        _ = host.Session.RenameFolder("Projects", "Archive");
+        host.Workspace.RetargetPath("Projects", "Archive");
+        BaseDocumentViewModel renamed = surface.Model ?? throw new InvalidOperationException("premise: the surface shows no base after the folder's rename");
+        Assert.True(renamed.Path == "Archive/Notes.base" && !ReferenceEquals(renamed, retired), $"premise: after the folder's rename the surface shows {renamed.Path}, not a new document at Archive/Notes.base");
+        BaseDocumentViewModel.RowMove[] seeded = [.. renamed.Moves];
+        long seededRowSeq = renamed.SelectedRowSeq;
+        string seededRow = renamed.SelectedRow?.FilePath ?? "no row";
+
+        host.Settle();
+        SettleUntil(
+            host,
+            () => renamed.State == BaseLoadState.Ready && grid.Grid.Items.Count == 60,
+            "premise: the base never showed its 60 rows at Archive/Notes.base");
+        DrainTheBase(host, renamed);
+
+        TellTheRun($"a base moved by a rename: its new document started from {string.Join(", ", seeded.Select(move => $"{move.Source} to {move.Destination} (seq {move.Seq}, generation {move.Gen})"))}, keeping {seededRow} through seq {seededRowSeq}; after its first query it keeps {DescribeTheMoves(renamed)}");
+        var findings = new Findings();
+        findings.Expect(
+            seeded is [{ Source: "Projects/topic-44.md", Destination: "Archive/topic-97.md", Seq: 1, Gen: 0 }, { Source: "Projects", Destination: "Archive", Seq: 2, Gen: 0 }],
+            "the new document did not start from the joined move and the folder's, numbered 1 and 2 with generation 0");
+        findings.Expect(seededRow == "Archive/topic-45.md" && seededRowSeq == 2, $"the new document started from {seededRow} through seq {seededRowSeq}, not Archive/topic-45.md through seq 2");
+        findings.Expect(renamed.Moves.Count == 0, $"after its first query the new document keeps {DescribeTheMoves(renamed)}, not none");
+        findings.AssertNone("A base moved by a rename did not number the moves it starts from again");
+    });
     /// <summary>CB-35b, NVDA route 7D, the red team's round 2 Finding 5: a folder renamed from
     /// the Files tree keeps the reader's row of a base in the list layout shown again before the
     /// refresh, as <see cref="TabLanding_AFolderRenamedFromTheFilesTreeKeepsTheRowOfABaseShownAgainBeforeTheRefresh"/>

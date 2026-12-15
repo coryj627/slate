@@ -1355,8 +1355,18 @@ internal sealed partial class WorkspaceViewModel
         // Codex round 1 on NVDA route 7D: the rows the retired document shows, which the dock keeps
         // showing until the new document's rows arrive, bound the moves it keeps.
         IReadOnlyList<string> shownBefore = BasesDockDocument is { } retired ? RowPathsShown(retired) : [];
-        (BasesRow? readerRow, IReadOnlyList<(string Source, string Destination)> rowsMovedBy) =
-            MovedReaderRow(BasesDockDocument?.SelectedRow, BasesDockDocument?.RowsMovedBy ?? [], shownBefore, source, destination);
+        MovedRow seed = BasesDockDocument is { } dockDocument
+            ? MovedReaderRow(
+                dockDocument.SelectedRow,
+                dockDocument.SelectedRowSeq,
+                dockDocument.Moves,
+                dockDocument.LastMoveSeq,
+                dockDocument.QueryGeneration,
+                shownBefore,
+                source,
+                destination,
+                seed: true)
+            : new MovedRow(null, 0, [], 0);
         (string Header, int Index)? readersColumn = BasesDockDocument?.ReadersColumn;
         ClearBasesDockDocuments();
         BasesDockTarget = target with
@@ -1370,13 +1380,10 @@ internal sealed partial class WorkspaceViewModel
         {
             ThisPath = BasesDockActiveNotePath(),
         };
-        if (readerRow is not null)
-        {
-            fileDocument.SelectedRow = readerRow;
-        }
-
+        // The red team's round 6 m-1: the seeded moves are numbered again for this document, and
+        // the seeded row is current through all of them.
+        fileDocument.SeedFromRename(seed.Row, [.. seed.Moves.Select(move => (move.Source, move.Destination))]);
         fileDocument.ReadersColumn = readersColumn;
-        fileDocument.RowsMovedBy = rowsMovedBy;
         fileDocument.RowPathsBeforeTheMoves = shownBefore;
         fileDocument.MembershipChanged += OnBaseMembershipChanged;
         BasesDockDocument = fileDocument;

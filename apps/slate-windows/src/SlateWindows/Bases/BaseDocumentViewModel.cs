@@ -927,7 +927,14 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
     public BasesRow? SelectedRow
     {
         get => _selectedRow;
-        internal set => SetField(ref _selectedRow, value);
+        internal set
+        {
+            // The lead's R5: a surface writes a row it shows, current through no held move.
+            if (SetField(ref _selectedRow, value))
+            {
+                SelectedRowSeq = Moves.Count > 0 ? Moves[0].Seq - 1 : LastMoveSeq;
+            }
+        }
     }
 
     /// <summary>Plan 47 CB-35b (#2070), the lead's fix (C) for R3-1: the reader's
@@ -942,40 +949,92 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
     /// it raises no change.</summary>
     internal (string Header, int Index)? ReadersColumn { get; set; }
 
-    /// <summary>Plan 47 CB-35b (#2070), Codex round 1: the moves (a folder or a file renamed,
-    /// from <c>Source</c> to <c>Destination</c>) that took rows this document shows, or its kept
-    /// row, to new paths since its rows last came at their own paths. Until rows at the new paths
-    /// arrive, a surface shows the rows at their old paths, and a landing or a choice there is on
-    /// an old path, so the surface finds a row under either path while a move covers it. Codex
-    /// round 1 on NVDA route 7D: every pair a rename reports that covers a row the document shows
-    /// is kept, not only the kept row's, so a sibling chosen on the old rows is found among the
-    /// new ones. The list is bounded by what the document shows: a move is added only for a row
-    /// path the document shows (<see cref="RowPathsBeforeTheMoves"/> when it has no rows yet) that
-    /// no move carries yet, or for its kept row, so it holds at most one move per row path shown,
-    /// plus one (<c>WorkspaceViewModel.MovedReaderRow</c>); each move retires when rows arrive
-    /// under its destination (<see cref="RetireTheArrivedMoves"/>). Nothing binds it, so it raises
-    /// no change.</summary>
-    internal IReadOnlyList<(string Source, string Destination)> RowsMovedBy { get; set; } = [];
+    /// <summary>Plan 47 CB-35b (#2070), NVDA route 7D, the lead's R5: one move a rename made, from
+    /// <c>Source</c> to <c>Destination</c> (a note's path or a folder's), with its place in this
+    /// document's order of moves (<c>Seq</c>, from 1, never reused while the document lives) and
+    /// the document's query generation when the move was recorded (<c>Gen</c>).</summary>
+    internal readonly record struct RowMove(string Source, string Destination, long Seq, int Gen);
+
+    /// <summary>Plan 47 CB-35b (#2070), Codex round 1: the moves (a folder or a file renamed) that
+    /// took rows this document shows, or its kept row, to new paths since its rows last came at
+    /// their own paths, in the order they were recorded. Until rows at the new paths arrive, a
+    /// surface shows the rows at their old paths, and a landing or a choice there is on an old
+    /// path, so the surface finds a row under either path while a move covers it. Codex round 1
+    /// on NVDA route 7D: every pair a rename reports that covers a row the document shows is
+    /// kept, not only the kept row's, so a sibling chosen on the old rows is found among the new
+    /// ones. The list is bounded by what the document shows (<c>WorkspaceViewModel.MovedReaderRow</c>),
+    /// and the lead's R5: a move retires at the first publication that brings a row under its
+    /// destination or that a query requested after it made (<see cref="RetireTheArrivedMoves"/>).
+    /// Nothing binds it, so it raises no change.</summary>
+    internal IReadOnlyList<RowMove> Moves { get; private set; } = [];
+
+    /// <summary>The moves as pairs, from <c>Source</c> to <c>Destination</c>, in order.</summary>
+    internal IReadOnlyList<(string Source, string Destination)> RowsMovedBy =>
+        [.. Moves.Select(move => (move.Source, move.Destination))];
+
+    /// <summary>Plan 47 CB-35b (#2070), the lead's R5: the generation of this document's latest
+    /// query request, which a move recorded now carries.</summary>
+    internal int QueryGeneration => Volatile.Read(ref _generation);
+
+    /// <summary>Plan 47 CB-35b (#2070), the lead's R5: the last move's <c>Seq</c> handed out.</summary>
+    internal long LastMoveSeq { get; private set; }
+
+    /// <summary>Plan 47 CB-35b (#2070), the lead's R5: the <c>Seq</c> the kept row is current
+    /// through: it went through every move up to it and none after it. A surface's write of
+    /// <see cref="SelectedRow"/> is of a row it shows, which is current through no held move, so
+    /// it sets the lowest held move's <c>Seq</c> less one, or the last handed out when none is held;
+    /// a rename's write and a seed set it themselves (<see cref="KeepRow"/>).</summary>
+    internal long SelectedRowSeq { get; private set; }
+
+    /// <summary>Plan 47 CB-35b (#2070), the lead's R5: the kept row <paramref name="row"/>,
+    /// current through the move <paramref name="seq"/>, as a rename or a seed writes it.</summary>
+    internal void KeepRow(BasesRow? row, long seq)
+    {
+        _ = SetField(ref _selectedRow, row, nameof(SelectedRow));
+        SelectedRowSeq = seq;
+    }
+
+    /// <summary>Plan 47 CB-35b (#2070), the lead's R5: the moves <paramref name="moves"/> and the
+    /// last <c>Seq</c> handed out, as a rename leaves them (<c>WorkspaceViewModel.MoveTheKeptReaderRows</c>).</summary>
+    internal void KeepMoves(IReadOnlyList<RowMove> moves, long lastSeq)
+    {
+        Moves = moves;
+        LastMoveSeq = lastSeq;
+    }
+
+    /// <summary>Plan 47 CB-35b (#2070), the red team's round 6 m-1: a document made for a rename
+    /// starts from the retired document's kept row and moves. The moves are numbered again in
+    /// their order, from 1, with generation 0, so this document's first query retires them, and
+    /// the kept row, which the rename brought through every one of them, is current through the
+    /// last.</summary>
+    internal void SeedFromRename(BasesRow? row, IReadOnlyList<(string Source, string Destination)> moves)
+    {
+        Moves = [.. moves.Select((move, index) => new RowMove(move.Source, move.Destination, index + 1, 0))];
+        LastMoveSeq = moves.Count;
+        KeepRow(row, moves.Count);
+    }
 
     /// <summary>Plan 47 CB-35b (#2070), Codex round 1 on NVDA route 7D: for a document made for a
     /// rename, which has no rows yet, the row paths the retired document showed, which a surface
     /// still shows until this document's rows arrive. The moves of later pairs of the same rename
-    /// are bounded by them (<see cref="RowsMovedBy"/>).</summary>
+    /// are bounded by them (<see cref="Moves"/>).</summary>
     internal IReadOnlyList<string> RowPathsBeforeTheMoves { get; set; } = [];
 
-    /// <summary>Plan 47 CB-35b (#2070), Codex round 3 on NVDA route 7D: rows at
-    /// <paramref name="rowPaths"/> have arrived. Each move with a row under its destination is
-    /// retired, on its own: its rows are at their new paths, and only those count from now on;
-    /// a move whose rows are not among them yet stays. The kept row, when a choice on the old rows
-    /// wrote it at an old path a retired move covers, is caught up to its new path first. It runs
-    /// at each publication of the document's rows, shown or not, so a base in an inactive tab
-    /// keeps no move past the refresh that brings its rows, and a surface's bind runs it again on
-    /// the rows it binds. The cost is one pass over the paths and their folders, and one set
-    /// lookup a move.</summary>
-    internal void RetireTheArrivedMoves(IEnumerable<string> rowPaths)
+    /// <summary>Plan 47 CB-35b (#2070), Codex round 3 on NVDA route 7D and the lead's R5: rows at
+    /// <paramref name="rowPaths"/> have arrived, from a query of <paramref name="generation"/>
+    /// when this document publishes them, or none when a surface binds them. A move retires when a
+    /// row lies under its destination, as its rows are at their new paths, or when the query was
+    /// requested after the move was recorded (its generation is above the move's), as that
+    /// query read the index after the rename; a move whose rows are not among them and whose
+    /// query came before it stays. The kept row is first caught up through the retiring moves it
+    /// has not gone through, each by the first that covers it; its sequence stays, since those
+    /// moves leave. It runs at each publication of the document's rows, shown or not, before
+    /// <see cref="ResultPublished"/>, and a surface's bind runs it again on the rows it binds.
+    /// The cost is one pass over the paths and their folders, and one set lookup a move.</summary>
+    internal void RetireTheArrivedMoves(IEnumerable<string> rowPaths, int? generation = null)
     {
         RowPathsBeforeTheMoves = [];
-        if (RowsMovedBy.Count == 0)
+        if (Moves.Count == 0)
         {
             return;
         }
@@ -993,13 +1052,13 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
             }
         }
 
-        List<(string Source, string Destination)>? arrived = null;
-        List<(string Source, string Destination)>? waiting = null;
-        foreach ((string Source, string Destination) move in RowsMovedBy)
+        List<RowMove>? retiring = null;
+        List<RowMove>? waiting = null;
+        foreach (RowMove move in Moves)
         {
-            if (under.Contains(move.Destination))
+            if (under.Contains(move.Destination) || generation > move.Gen)
             {
-                (arrived ??= []).Add(move);
+                (retiring ??= []).Add(move);
             }
             else
             {
@@ -1007,21 +1066,20 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
             }
         }
 
-        if (arrived is null)
+        if (retiring is null)
         {
             return;
         }
 
         if (SelectedRow is { } kept
-            && WorkspaceViewModel.TryMovePath(kept.FilePath, arrived, out string caughtUp)
+            && WorkspaceViewModel.TryMovePath(kept.FilePath, retiring, SelectedRowSeq, out string caughtUp)
             && !string.Equals(caughtUp, kept.FilePath, StringComparison.Ordinal))
         {
-            SelectedRow = kept with { FilePath = caughtUp };
+            KeepRow(kept with { FilePath = caughtUp }, SelectedRowSeq);
         }
 
-        RowsMovedBy = waiting ?? [];
+        Moves = waiting ?? [];
     }
-
     public bool ShowEmptyState =>
         State is BaseLoadState.Ready or BaseLoadState.Degraded
         && Result is { Rows.Length: 0 };
@@ -1569,7 +1627,7 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
         RecordTerminalOutcome(null);
         // Plan 47 CB-35b (#2070), Codex round 3 on NVDA route 7D: a rename's moves retire with
         // the publication that brings their rows, whether or not a surface shows this document.
-        RetireTheArrivedMoves(result.Rows.Select(row => row.FilePath));
+        RetireTheArrivedMoves(result.Rows.Select(row => row.FilePath), Volatile.Read(ref _generation));
         ResultPublished?.Invoke(this, EventArgs.Empty);
         SettleFunnelOutcomes(result);
     }
@@ -1759,7 +1817,7 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
             Result = result;
             SortState = (columnIndex, ascending);
             RecordTerminalOutcome(null);
-            RetireTheArrivedMoves(result.Rows.Select(row => row.FilePath));
+            RetireTheArrivedMoves(result.Rows.Select(row => row.FilePath), generation);
             ResultPublished?.Invoke(this, EventArgs.Empty);
             _announce(new A11yEvent.BaseSortedByColumn(column.Label, ascending));
             SettleFunnelOutcomes(result);

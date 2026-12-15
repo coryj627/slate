@@ -1126,15 +1126,15 @@ internal sealed class BaseSurfaceView : UserControl
         // they bring. Codex round 1 on route 7D: the moves are every pair that covers a row the
         // document shows, so a row the reader chose beside the kept one on the old rows is found
         // too.
-        IReadOnlyList<(string Source, string Destination)> moved = model.RowsMovedBy;
-        BaseGridRowViewModel? match = MatchOf(rows, selected, moved);
+        IReadOnlyList<BaseDocumentViewModel.RowMove> moved = model.Moves;
+        BaseGridRowViewModel? match = MatchOf(rows, selected, model.SelectedRowSeq, moved);
         if (match is null)
         {
             model.SelectedRow = null;
             model.RetireTheArrivedMoves(PathsOf(rows));
             return;
         }
-        if (!WorkspaceViewModel.TryMovePath(match.Row.FilePath, moved, out _))
+        if (!WorkspaceViewModel.TryMovePath(match.Row.FilePath, moved, long.MinValue, out _))
         {
             model.SelectedRow = match.Row;
         }
@@ -1161,46 +1161,57 @@ internal sealed class BaseSurfaceView : UserControl
     }
 
     /// <summary>The bound row that is <paramref name="selected"/>'s note-row
-    /// (C9's identity, FilePath and TaskOrdinal), if any. NVDA route 7D, the red team's F2: with a
-    /// rename's <paramref name="moved"/>, a row outside every move's source comes before one under
-    /// one, so a note made again at the old path, listed ahead of the moved one, does not take the
-    /// reader; a row under a source is taken only when no other matches, as while the surface
-    /// still shows the old rows.</summary>
+    /// (C9's identity, FilePath and TaskOrdinal), if any.</summary>
     private static BaseGridRowViewModel? MatchOf(
-        IEnumerable<object> rows, BasesRow selected, IReadOnlyList<(string Source, string Destination)>? moved = null)
+        IEnumerable<object> rows, BasesRow selected, long selectedSeq, IReadOnlyList<BaseDocumentViewModel.RowMove> moved) =>
+        MatchOf(rows.OfType<BaseGridRowViewModel>(), row => row.Row, selected, selectedSeq, moved);
+
+    /// <summary>Plan 47 CB-35b (#2070): the candidate whose row is <paramref name="selected"/>'s
+    /// note-row (C9's identity, FilePath and TaskOrdinal), if any, in the grid or the list. Codex
+    /// round 1 and the lead's R5 (the red team's round 6 M-1): while a rename's
+    /// <paramref name="moved"/> are held, both sides are brought to their current paths before
+    /// they are compared: a row through every held move, as the rows a surface shows are current
+    /// through none, and the kept row through the moves after <paramref name="selectedSeq"/>, the
+    /// ones it has not gone through, each by the first move that covers it. So a row the surface
+    /// still shows at its old path finds a kept row already at its new one, and a kept row a
+    /// landing wrote back at an old path finds the row at its new one, and no move is applied to
+    /// the kept row twice. NVDA route 7D, the red team's F2: a row no held move covers comes
+    /// before one a move covers, so a note made again at the old path, listed ahead of the moved
+    /// one, does not take the reader; a row under a source is taken only when no other matches,
+    /// as while the surface still shows the old rows.</summary>
+    private static T? MatchOf<T>(
+        IEnumerable<T> candidates,
+        Func<T, BasesRow?> rowOf,
+        BasesRow selected,
+        long selectedSeq,
+        IReadOnlyList<BaseDocumentViewModel.RowMove> moved)
+        where T : class
     {
-        moved ??= [];
-        BaseGridRowViewModel? underTheSource = null;
-        foreach (BaseGridRowViewModel candidate in rows.OfType<BaseGridRowViewModel>())
+        _ = WorkspaceViewModel.TryMovePath(selected.FilePath, moved, selectedSeq, out string keptNow);
+        T? underAMove = null;
+        foreach (T candidate in candidates)
         {
-            if (candidate.Row.TaskOrdinal != selected.TaskOrdinal
-                || !SamePath(candidate.Row.FilePath, selected.FilePath, moved))
+            if (rowOf(candidate) is not { } row || row.TaskOrdinal != selected.TaskOrdinal)
             {
                 continue;
             }
 
-            if (!WorkspaceViewModel.TryMovePath(candidate.Row.FilePath, moved, out _))
+            bool movesTheRow = WorkspaceViewModel.TryMovePath(row.FilePath, moved, long.MinValue, out string rowNow);
+            if (!string.Equals(rowNow, keptNow, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            if (!movesTheRow)
             {
                 return candidate;
             }
 
-            underTheSource ??= candidate;
+            underAMove ??= candidate;
         }
 
-        return underTheSource;
+        return underAMove;
     }
-
-    /// <summary>Plan 47 CB-35b (#2070), Codex round 1: whether two row paths name the same note.
-    /// With a rename's <paramref name="moved"/>, a path a move covers also names the note at its
-    /// moved path, either way round: a row the surface still shows at its old path, and the kept
-    /// row seeded at its new one, or the reverse once a landing or a choice on the old rows wrote
-    /// the old row back as the selection.</summary>
-    private static bool SamePath(string row, string kept, IReadOnlyList<(string Source, string Destination)> moved) =>
-        string.Equals(row, kept, StringComparison.Ordinal)
-        || (WorkspaceViewModel.TryMovePath(row, moved, out string rowMoved)
-            && string.Equals(rowMoved, kept, StringComparison.Ordinal))
-        || (WorkspaceViewModel.TryMovePath(kept, moved, out string keptMoved)
-            && string.Equals(keptMoved, row, StringComparison.Ordinal));
 
     /// <summary>Plan 47 CB-35b (#2070), Codex round 3 on NVDA route 7D: the note paths of the
     /// bound <paramref name="rows"/>, whose arrival retires the moves with a row under their
@@ -1229,18 +1240,18 @@ internal sealed class BaseSurfaceView : UserControl
         }
 
         _nextBindIsANewDocument = false;
-        BaseGridRowViewModel? kept = model.SelectedRow is { } selected ? MatchOf(rows, selected, model.RowsMovedBy) : null;
+        BaseGridRowViewModel? kept = model.SelectedRow is { } selected ? MatchOf(rows, selected, model.SelectedRowSeq, model.Moves) : null;
         // NVDA route 7D, the red team's F1: a document whose base stayed can come to its first
         // bind here with its old rows, as when its tab is shown again before the refresh, while
         // its kept row has moved. Old rows leave the moves to the bind of the new rows
         // (ReconcileGridSelection); Codex round 1 on route 7D: rows are new when one lies under a
         // move's destination. Codex round 3 on route 7D: they retire only the moves whose rows
         // they bring, and the document's publication has retired those already.
-        if (model.RowsMovedBy.Count > 0)
+        if (model.Moves.Count > 0)
         {
             // Codex round 1: a landing on the old rows may have written the old row back as the
             // selection; the new row replaces it.
-            if (kept is not null && !WorkspaceViewModel.TryMovePath(kept.Row.FilePath, model.RowsMovedBy, out _))
+            if (kept is not null && !WorkspaceViewModel.TryMovePath(kept.Row.FilePath, model.Moves, long.MinValue, out _))
             {
                 model.SelectedRow = kept.Row;
             }
@@ -1255,13 +1266,13 @@ internal sealed class BaseSurfaceView : UserControl
     /// <summary>Plan 47 CB-35b (ruling 4): the grid's row the base keeps
     /// selected, while the grid holds it. Codex round 1: before the grid's first bind of a
     /// document made for a rename, the rows it holds are the last document's, at their old
-    /// paths, so the kept row is found under either path (<see cref="BaseDocumentViewModel.RowsMovedBy"/>).
+    /// paths, so the kept row is found under either path (<see cref="BaseDocumentViewModel.Moves"/>).
     /// NVDA route 7D: so it is for a document the grid has bound, whose kept row a rename moved
     /// before a publication brought the new rows (<see cref="ReconcileGridSelection"/> ends that
     /// move).</summary>
     private BaseGridRowViewModel? KeptGridRow() =>
         Model?.SelectedRow is { } selected
-            ? MatchOf(_grid.Grid.Items.Cast<object>(), selected, Model.RowsMovedBy)
+            ? MatchOf(_grid.Grid.Items.Cast<object>(), selected, Model.SelectedRowSeq, Model.Moves)
             : null;
 
     /// <summary>Plan 47 CB-35b (#2070), the lead's (c''), record P (Rule B): whether the press WPF
@@ -1739,15 +1750,28 @@ internal sealed class BaseSurfaceView : UserControl
         {
             return;
         }
-        BaseListItemViewModel? match = items
-            .FirstOrDefault(item => item.Row is { } row
-                && string.Equals(
-                    row.FilePath, selected.FilePath, StringComparison.Ordinal)
-                && row.TaskOrdinal == selected.TaskOrdinal);
+        // Plan 47 CB-35b (#2070), the red team's round 2 Finding 5: the list matches the kept row
+        // as the grid does (MatchOf), under either path while a rename's move covers it, so the
+        // old rows a list shows until the refresh keep it.
+        BaseListItemViewModel? match = MatchOf(items, item => item.Row, selected, model.SelectedRowSeq, model.Moves);
         if (match is null)
         {
             model.SelectedRow = null;
             _list.SelectedItem = null;
+        }
+        else if (WorkspaceViewModel.TryMovePath(match.Row!.FilePath, model.Moves, long.MinValue, out _))
+        {
+            // An old row, at a path a held move covers: the list shows it selected, and the base
+            // keeps its row, which may already be at the new path, as the grid's reconcile keeps it.
+            _keepingTheListsSelection = true;
+            try
+            {
+                _list.SelectedItem = match;
+            }
+            finally
+            {
+                _keepingTheListsSelection = false;
+            }
         }
         else
         {
@@ -1757,9 +1781,14 @@ internal sealed class BaseSurfaceView : UserControl
         }
     }
 
+    /// <summary>Plan 47 CB-35b (#2070), the red team's round 2 Finding 5: true while the
+    /// reconcile selects an old row in the list, whose selection change writes nothing.</summary>
+    private bool _keepingTheListsSelection;
+
     private void OnListSelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (Model is { } model
+        if (!_keepingTheListsSelection
+            && Model is { } model
             && _list.SelectedItem is BaseListItemViewModel { Row: { } row })
         {
             model.SelectedRow = row;
