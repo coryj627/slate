@@ -2567,6 +2567,61 @@ public sealed partial class SearchFieldPublicationTests
         findings.AssertNone("A folder renamed after a row's own rename did not carry a row chosen on its old row through both");
     });
 
+    /// <summary>CB-35b, NVDA route 7D, the red team's round 6 m-2, a guard: a rename of another
+    /// shown row, after a row is chosen on its old path, leaves the chosen row to be caught up
+    /// at the refresh. The base keeps topic-10; topic-45.md is renamed to topic-98.md and, before
+    /// the refresh, the reader chooses topic-45's old row; then topic-44.md is renamed to
+    /// topic-97.md, which covers a shown row and not the kept one, and the listener's refresh
+    /// shows both new paths. A rename that does not cover the kept row writes neither the row nor
+    /// the sequence it is current through, so the refresh still carries the choice to its new
+    /// path. Green on 74ae76f3, which writes the kept row only for a rename that covers it. Then
+    /// the base keeps topic-98.md and the grid's current row is on it.</summary>
+    [Fact]
+    public void TabLanding_ARenameOfAnotherRowAfterAChoiceOnAnOldRowLeavesTheChoiceToTheRefresh() => Sta(() =>
+    {
+        const string chosen = KeptNote;
+        const string chosenRenamed = "topic-98.md";
+        const string other = "topic-44.md";
+        const string otherRenamed = "topic-97.md";
+        using var host = new ShownShell(BaseFixture());
+        WindowActivation.Activate(host.Shell);
+        (BaseSurfaceView surface, BaseDocumentViewModel model) = OpenTheBase(host);
+        AccessibleDataGrid grid = surface.GridForTests;
+        SeatTheReaderOn(host, grid, model, "topic-10.md");
+
+        host.Session.RenameFile(chosen, chosenRenamed);
+        host.Workspace.RetargetPath(chosen, chosenRenamed);
+        host.Settle();
+        SeatTheReaderOn(host, grid, model, chosen);
+        host.Session.RenameFile(other, otherRenamed);
+        host.Workspace.RetargetPath(other, otherRenamed);
+        host.Settle();
+        string keptAfterTheSecondRename = DescribeTheMoves(model);
+
+        foreach (string path in new[] { chosenRenamed, chosen, otherRenamed, other })
+        {
+            host.Workspace.NotifyBasesOfVaultChange(path);
+        }
+
+        host.Settle();
+        SettleUntil(
+            host,
+            () => model.State == BaseLoadState.Ready
+                && grid.Grid.Items.Cast<object>().Any(row => row is BaseGridRowViewModel { Row.FilePath: chosenRenamed })
+                && grid.Grid.Items.Cast<object>().Any(row => row is BaseGridRowViewModel { Row.FilePath: otherRenamed })
+                && !grid.Grid.Items.Cast<object>().Any(row => row is BaseGridRowViewModel { Row.FilePath: chosen or other }),
+            $"premise: the refresh never showed {chosenRenamed} and {otherRenamed} in place of {chosen} and {other}");
+        DrainTheBase(host, model);
+        _ = PumpedDispatcher.PumpUntil(() => CurrentIs(grid, chosenRenamed), TimeSpan.FromSeconds(5));
+        host.Settle();
+
+        TellTheRun($"a rename of another row after a choice on an old row: after the second rename the base kept {keptAfterTheSecondRename}; after the refresh it keeps {model.SelectedRow?.FilePath ?? "no row"} selected, the current row is {CurrentAt(grid)}, the keys are on {KeysAt(grid)} ({Describe(Keyboard.FocusedElement)})");
+        var findings = new Findings();
+        findings.Expect(model.SelectedRow?.FilePath == chosenRenamed, $"after the refresh the base keeps {model.SelectedRow?.FilePath ?? "no row"} selected, not {chosenRenamed}, the row chosen at {chosen}");
+        findings.Expect(CurrentIs(grid, chosenRenamed), $"after the refresh the grid's current row is {CurrentAt(grid)}, not {chosenRenamed}");
+        findings.AssertNone("A rename of another row after a choice on an old row did not leave the choice to the refresh");
+    });
+
     /// <summary>CB-35b, NVDA route 7D, the red team's round 2 Finding 5: a folder renamed from
     /// the Files tree keeps the reader's row of a base in the list layout shown again before the
     /// refresh, as <see cref="TabLanding_AFolderRenamedFromTheFilesTreeKeepsTheRowOfABaseShownAgainBeforeTheRefresh"/>
