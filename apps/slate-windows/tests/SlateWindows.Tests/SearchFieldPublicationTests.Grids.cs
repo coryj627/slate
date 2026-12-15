@@ -2938,6 +2938,55 @@ public sealed partial class SearchFieldPublicationTests
         findings.AssertNone("A base moved by a rename did not number the moves it starts from again");
     });
 
+    /// <summary>CB-35b, NVDA route 7D, the red team's n2 on 9069d5a7: a base tells of its kept
+    /// row's change only once the row's sequence is set, so a listener that reads both on the
+    /// change, as a surface's match does, reads the row with the sequence it is current through.
+    /// The reader sits on topic-45, and topic-45.md becomes topic-98.md: the base keeps
+    /// topic-98.md, current through the rename's move, number 1. The change was raised before the
+    /// sequence was set, so a listener read topic-98.md as current through no move. Then the
+    /// listener reads topic-98.md with sequence 1, and also after a surface's write: the reader
+    /// then chooses topic-10 while the move is held, and the listener reads topic-10.md with
+    /// sequence 0, current through no move.</summary>
+    [Fact]
+    public void TabLanding_ABaseTellsOfItsKeptRowOnlyOnceTheRowsSequenceIsSet() => Sta(() =>
+    {
+        const string renamed = "topic-98.md";
+        using var host = new ShownShell(BaseFixture());
+        WindowActivation.Activate(host.Shell);
+        (BaseSurfaceView surface, BaseDocumentViewModel model) = OpenTheBase(host);
+        AccessibleDataGrid grid = surface.GridForTests;
+        SeatTheReaderOn(host, grid, model, KeptNote);
+
+        var heard = new List<(string Row, long Seq)>();
+        void Hear(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+        {
+            if (e.PropertyName == nameof(BaseDocumentViewModel.SelectedRow))
+            {
+                heard.Add((model.SelectedRow?.FilePath ?? "no row", model.SelectedRowSeq));
+            }
+        }
+
+        model.PropertyChanged += Hear;
+        try
+        {
+            host.Session.RenameFile(KeptNote, renamed);
+            host.Workspace.RetargetPath(KeptNote, renamed);
+            Assert.True(model.Moves.Count == 1, $"premise: after the rename the base keeps {DescribeTheMoves(model)}, not one move");
+            SeatTheReaderOn(host, grid, model, "topic-10.md");
+        }
+        finally
+        {
+            model.PropertyChanged -= Hear;
+        }
+
+        TellTheRun($"a listener on the kept row heard {string.Join(", ", heard.Select(change => $"{change.Row} through seq {change.Seq}"))}");
+        var findings = new Findings();
+        findings.Expect(heard.Contains((renamed, 1)), $"the listener never heard {renamed} through seq 1, the rename's move; it heard {string.Join(", ", heard.Select(change => $"{change.Row} through seq {change.Seq}"))}");
+        findings.Expect(
+            heard.Where(change => change.Row == "topic-10.md").All(change => change.Seq == 0) && heard.Any(change => change.Row == "topic-10.md"),
+            $"the listener did not hear topic-10.md through seq 0 alone; it heard {string.Join(", ", heard.Select(change => $"{change.Row} through seq {change.Seq}"))}");
+        findings.AssertNone("A base told of its kept row before the row's sequence was set");
+    });
     /// <summary>CB-35b, NVDA route 7D, the red team's round 2 Finding 5: a folder renamed from
     /// the Files tree keeps the reader's row of a base in the list layout shown again before the
     /// refresh, as <see cref="TabLanding_AFolderRenamedFromTheFilesTreeKeepsTheRowOfABaseShownAgainBeforeTheRefresh"/>
