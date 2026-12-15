@@ -1108,36 +1108,30 @@ internal sealed class BaseSurfaceView : UserControl
     private void ReconcileGridSelection(
         BaseDocumentViewModel model, IReadOnlyList<object> rows)
     {
-        // Codex round 2 on NVDA route 7D: rows at the new paths end a rename's moves whether or not
-        // the base keeps a row, since the moves cover every row it shows; ended only past the
-        // return below, they outlived a refresh with no kept row, and a note made again at an old
-        // path then matched its renamed row.
+        // Codex round 2 on NVDA route 7D: the rows retire the moves whose rows they bring whether
+        // or not the base keeps a row, since the moves cover every row it shows; retired only past
+        // the return below, they outlived a refresh with no kept row, and a note made again at an
+        // old path then matched its renamed row. Codex round 3 on route 7D: the document's
+        // publication of these rows has retired them already, shown or not; the bind does again,
+        // move by move.
         if (model.SelectedRow is not { } selected)
         {
-            if (TheRowsAreAtTheNewPaths(rows, model.RowsMovedBy))
-            {
-                model.EndTheMoves();
-            }
-
+            model.RetireTheArrivedMoves(PathsOf(rows));
             return;
         }
         // Plan 47 CB-35b (#2070), NVDA route 7D: a rename that moved the kept row under a document
         // this surface has bound left the move with it (WorkspaceViewModel.MoveTheKeptReaderRows),
         // so the row is found under either path. Rows still at the old paths keep the kept row and
-        // the moves; the first rows at the new paths replace the kept row and end the moves. Codex
-        // round 1 on route 7D: the moves are every pair that covers a row the document shows, so
-        // a row the reader chose beside the kept one on the old rows is found too.
+        // the moves; rows at the new paths replace the kept row and retire the moves whose rows
+        // they bring. Codex round 1 on route 7D: the moves are every pair that covers a row the
+        // document shows, so a row the reader chose beside the kept one on the old rows is found
+        // too.
         IReadOnlyList<(string Source, string Destination)> moved = model.RowsMovedBy;
         BaseGridRowViewModel? match = MatchOf(rows, selected, moved);
-        bool newRows = TheRowsAreAtTheNewPaths(rows, moved);
         if (match is null)
         {
             model.SelectedRow = null;
-            if (newRows)
-            {
-                model.EndTheMoves();
-            }
-
+            model.RetireTheArrivedMoves(PathsOf(rows));
             return;
         }
         if (!WorkspaceViewModel.TryMovePath(match.Row.FilePath, moved, out _))
@@ -1145,10 +1139,7 @@ internal sealed class BaseSurfaceView : UserControl
             model.SelectedRow = match.Row;
         }
 
-        if (newRows)
-        {
-            model.EndTheMoves();
-        }
+        model.RetireTheArrivedMoves(PathsOf(rows));
         // NO focus move here (red team round 2): Bind's own
         // RestoreReaderPosition already restored (row, column) under
         // WithoutAnnouncing; FocusRow would snap the reader to column
@@ -1211,15 +1202,13 @@ internal sealed class BaseSurfaceView : UserControl
         || (WorkspaceViewModel.TryMovePath(kept, moved, out string keptMoved)
             && string.Equals(keptMoved, row, StringComparison.Ordinal));
 
-    /// <summary>Plan 47 CB-35b (#2070), Codex round 1 on NVDA route 7D: whether
-    /// <paramref name="rows"/> came at the new paths: a row lies under a move's destination. Rows
-    /// at the old paths, which a surface shows until the refresh, have none there, since the
-    /// rename made those paths.</summary>
-    private static bool TheRowsAreAtTheNewPaths(
-        IEnumerable<object> rows, IReadOnlyList<(string Source, string Destination)> moved) =>
-        moved.Count > 0
-        && rows.OfType<BaseGridRowViewModel>().Any(candidate => moved.Any(move =>
-            WorkspaceViewModel.TryRetargetPath(candidate.Row.FilePath, move.Destination, move.Destination, out _)));
+    /// <summary>Plan 47 CB-35b (#2070), Codex round 3 on NVDA route 7D: the note paths of the
+    /// bound <paramref name="rows"/>, whose arrival retires the moves with a row under their
+    /// destination (<see cref="BaseDocumentViewModel.RetireTheArrivedMoves"/>). Rows at the old
+    /// paths, which a surface shows until the refresh, have none there, since the rename made
+    /// those paths.</summary>
+    private static IEnumerable<string> PathsOf(IEnumerable<object> rows) =>
+        rows.OfType<BaseGridRowViewModel>().Select(row => row.Row.FilePath);
 
     /// <summary>Plan 47 CB-35b (#2070), the lead's D1: true from a model change until the
     /// grid's first bind of the new document (<see cref="TheNewDocumentsRow"/>).</summary>
@@ -1245,7 +1234,8 @@ internal sealed class BaseSurfaceView : UserControl
         // bind here with its old rows, as when its tab is shown again before the refresh, while
         // its kept row has moved. Old rows leave the moves to the bind of the new rows
         // (ReconcileGridSelection); Codex round 1 on route 7D: rows are new when one lies under a
-        // move's destination.
+        // move's destination. Codex round 3 on route 7D: they retire only the moves whose rows
+        // they bring, and the document's publication has retired those already.
         if (model.RowsMovedBy.Count > 0)
         {
             // Codex round 1: a landing on the old rows may have written the old row back as the
@@ -1255,11 +1245,8 @@ internal sealed class BaseSurfaceView : UserControl
                 model.SelectedRow = kept.Row;
             }
 
-            // From the bind of the new rows on, only the new paths count.
-            if (TheRowsAreAtTheNewPaths(rows, model.RowsMovedBy))
-            {
-                model.EndTheMoves();
-            }
+            // From the bind of a move's rows on, only their new paths count.
+            model.RetireTheArrivedMoves(PathsOf(rows));
         }
 
         return row => kept is not null && ReferenceEquals(row, kept);

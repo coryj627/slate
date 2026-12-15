@@ -952,8 +952,9 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
     /// new ones. The list is bounded by what the document shows: a move is added only for a row
     /// path the document shows (<see cref="RowPathsBeforeTheMoves"/> when it has no rows yet) that
     /// no move carries yet, or for its kept row, so it holds at most one move per row path shown,
-    /// plus one (<c>WorkspaceViewModel.MovedReaderRow</c>); the first rows at the new paths end
-    /// them (<see cref="EndTheMoves"/>). Nothing binds it, so it raises no change.</summary>
+    /// plus one (<c>WorkspaceViewModel.MovedReaderRow</c>); each move retires when rows arrive
+    /// under its destination (<see cref="RetireTheArrivedMoves"/>). Nothing binds it, so it raises
+    /// no change.</summary>
     internal IReadOnlyList<(string Source, string Destination)> RowsMovedBy { get; set; } = [];
 
     /// <summary>Plan 47 CB-35b (#2070), Codex round 1 on NVDA route 7D: for a document made for a
@@ -962,12 +963,63 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
     /// are bounded by them (<see cref="RowsMovedBy"/>).</summary>
     internal IReadOnlyList<string> RowPathsBeforeTheMoves { get; set; } = [];
 
-    /// <summary>Plan 47 CB-35b (#2070): the rows at the new paths have arrived; only those paths
-    /// count from now on.</summary>
-    internal void EndTheMoves()
+    /// <summary>Plan 47 CB-35b (#2070), Codex round 3 on NVDA route 7D: rows at
+    /// <paramref name="rowPaths"/> have arrived. Each move with a row under its destination is
+    /// retired, on its own: its rows are at their new paths, and only those count from now on;
+    /// a move whose rows are not among them yet stays. The kept row, when a choice on the old rows
+    /// wrote it at an old path a retired move covers, is caught up to its new path first. It runs
+    /// at each publication of the document's rows, shown or not, so a base in an inactive tab
+    /// keeps no move past the refresh that brings its rows, and a surface's bind runs it again on
+    /// the rows it binds. The cost is one pass over the paths and their folders, and one set
+    /// lookup a move.</summary>
+    internal void RetireTheArrivedMoves(IEnumerable<string> rowPaths)
     {
-        RowsMovedBy = [];
         RowPathsBeforeTheMoves = [];
+        if (RowsMovedBy.Count == 0)
+        {
+            return;
+        }
+
+        // Every row path and each folder above it: a move's destination, a note's path or a
+        // folder's, has a row under it when it is one of them.
+        var under = new HashSet<string>(StringComparer.Ordinal);
+        foreach (string row in rowPaths)
+        {
+            string path = row.Replace('\\', '/').TrimEnd('/');
+            while (path.Length > 0 && under.Add(path))
+            {
+                int slash = path.LastIndexOf('/');
+                path = slash > 0 ? path[..slash] : string.Empty;
+            }
+        }
+
+        List<(string Source, string Destination)>? arrived = null;
+        List<(string Source, string Destination)>? waiting = null;
+        foreach ((string Source, string Destination) move in RowsMovedBy)
+        {
+            if (under.Contains(move.Destination))
+            {
+                (arrived ??= []).Add(move);
+            }
+            else
+            {
+                (waiting ??= []).Add(move);
+            }
+        }
+
+        if (arrived is null)
+        {
+            return;
+        }
+
+        if (SelectedRow is { } kept
+            && WorkspaceViewModel.TryMovePath(kept.FilePath, arrived, out string caughtUp)
+            && !string.Equals(caughtUp, kept.FilePath, StringComparison.Ordinal))
+        {
+            SelectedRow = kept with { FilePath = caughtUp };
+        }
+
+        RowsMovedBy = waiting ?? [];
     }
 
     public bool ShowEmptyState =>
@@ -1515,6 +1567,9 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
         // Codex PR 7 round 5, fix 1: the execute succeeded — whatever the
         // view shows is the file's own truth, not an operation failure.
         RecordTerminalOutcome(null);
+        // Plan 47 CB-35b (#2070), Codex round 3 on NVDA route 7D: a rename's moves retire with
+        // the publication that brings their rows, whether or not a surface shows this document.
+        RetireTheArrivedMoves(result.Rows.Select(row => row.FilePath));
         ResultPublished?.Invoke(this, EventArgs.Empty);
         SettleFunnelOutcomes(result);
     }
@@ -1704,6 +1759,7 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
             Result = result;
             SortState = (columnIndex, ascending);
             RecordTerminalOutcome(null);
+            RetireTheArrivedMoves(result.Rows.Select(row => row.FilePath));
             ResultPublished?.Invoke(this, EventArgs.Empty);
             _announce(new A11yEvent.BaseSortedByColumn(column.Label, ascending));
             SettleFunnelOutcomes(result);
