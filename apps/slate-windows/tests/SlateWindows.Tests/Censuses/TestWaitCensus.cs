@@ -6727,6 +6727,14 @@ public sealed class TestWaitCensus
                     {
                         return closing;
                     }
+                    // Rule 2: an exception the expiry creates, handed back to
+                    // the product through a fault seam, as a ?: arm is.
+                    if (ClockSyntax.Bare(returned.Expression) is BaseObjectCreationExpressionSyntax created
+                        && IsAnException(ModelOf(created).GetTypeInfo(created).Type)
+                        && ReturnedFromAFaultSeam(returned.Expression))
+                    {
+                        return PathEnd.Counts;
+                    }
                     return ReturnUses(returned, null, steps) ? PathEnd.Counts : PathEnd.Fails;
                 }
                 case BreakStatementSyntax leave:
@@ -9319,6 +9327,8 @@ public sealed class TestWaitCensus
         { "the expiry's path: leaving a try through a finally that waits", UnitProject, "void F() { seam.HookForTests = () => { try { if (gate.Wait(TimeSpan.FromSeconds(30))) { return; } } finally { Assert.True(other.Wait(TimeSpan.FromSeconds(30))); } throw new TimeoutException(); }; }", "5a" },
         { "the expiry's path: leaving a try through a finally that does not wait", UnitProject, "void F() { seam.HookForTests = () => { try { if (gate.Wait(TimeSpan.FromSeconds(30))) { return; } } finally { Press(); } throw new TimeoutException(); }; }", "clean" },
         { "the expiry's path: leaving a catch through a finally that waits", UnitProject, "void F() { seam.HookForTests = () => { try { Press(); } catch (InvalidOperationException) { if (gate.Wait(TimeSpan.FromSeconds(30))) { return; } } finally { Assert.True(other.Wait(TimeSpan.FromSeconds(30))); } throw new TimeoutException(); }; }", "5a" },
+        { "the expiry's path: an if that returns the exception from a fault seam", UnitProject, "void F() { seam.FaultForTests = () => { if (!gate.Wait(TimeSpan.FromSeconds(30))) { return new TimeoutException(); } return null; }; }", "clean" },
+        { "the expiry's path: an if that returns null from a fault seam", UnitProject, "void F() { seam.FaultForTests = () => { if (!gate.Wait(TimeSpan.FromSeconds(30))) { return null; } return new TimeoutException(); }; }", "5a" },
         { "the expiry's path: a return through a finally that waits", UnitProject, "void F() { seam.FaultForTests = () => { try { if (!gate.Wait(TimeSpan.FromSeconds(30))) { return new TimeoutException(); } return null; } finally { Assert.True(other.Wait(TimeSpan.FromSeconds(30))); } }; }", "5a" },
         { "the expiry's path: a return through a finally that does not wait", UnitProject, "void F() { seam.FaultForTests = () => { try { if (!gate.Wait(TimeSpan.FromSeconds(30))) { return new TimeoutException(); } return null; } finally { Press(); } }; }", "clean" },
         { "the expiry's path: the rest of a switch section throws", UnitProject, "void F() { int k = 1; seam.HookForTests = () => { switch (k) { case 1: if (gate.Wait(TimeSpan.FromSeconds(30))) { return; } throw new TimeoutException(); default: return; } }; }", "clean" },
