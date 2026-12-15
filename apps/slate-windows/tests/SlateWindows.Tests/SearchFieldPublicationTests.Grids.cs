@@ -1939,7 +1939,12 @@ public sealed partial class SearchFieldPublicationTests
             readersIndex = grid.Grid.Columns.IndexOf(MoveTheReaderRight(host, grid, opened, before));
         }
 
+        // In the order the app runs them: the Files tree's rename, the vault listener's retargets,
+        // which run at once, then the reader's choice on the rows still shown, inside the
+        // listener's debounce, then its refresh. A retarget after the choice would move the chosen
+        // row itself, now the kept row, and hide the loss.
         List<(string Old, string New)> pairs = RenameProjectsFromTheFilesTree(host, files, where);
+        ReplayTheListenersRetargets(host, pairs);
         Assert.True(
             baseMoves == pairs.Any(pair => pair.Old == "Projects/Notes.base"),
             $"premise: {where}, the Files tree {(baseMoves ? "did not move" : "moved")} the base");
@@ -1950,6 +1955,9 @@ public sealed partial class SearchFieldPublicationTests
         Assert.True(
             grid.Grid.Items.Cast<object>().Any(row => row is BaseGridRowViewModel { Row.FilePath: before }),
             $"premise: {where}, after the rename the surface no longer shows the old row of {before}; this case reads a row chosen on the old rows");
+        Assert.True(
+            firstAfter || shownNow.SelectedRow?.FilePath == "Archive/topic-45.md",
+            $"premise: {where}, after the listener's retargets the base keeps {shownNow.SelectedRow?.FilePath ?? "no row"}, not Archive/topic-45.md");
 
         // The reader chooses a row on the rows still shown, at their old paths, before the
         // listener's refresh: nothing is pumped between the rename and the choice, so a moved
@@ -1988,7 +1996,7 @@ public sealed partial class SearchFieldPublicationTests
             firstAfter || (up ? chosenPair < keptPair : chosenPair > keptPair),
             $"premise: {where}, {chosen}'s pair is number {chosenPair}, the kept row's {keptPair}: not reported {(up ? "before" : "after")} it");
 
-        ReplayTheListener(host, pairs);
+        ReplayTheListenersNotifies(host, pairs);
         host.Settle();
         SettleUntil(
             host,
