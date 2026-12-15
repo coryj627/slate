@@ -1894,6 +1894,129 @@ public sealed partial class SearchFieldPublicationTests
         findings.AssertNone("A folder renamed from the Files tree did not keep the reader's row of a base shown again before the refresh");
     });
 
+    /// <summary>CB-35b, NVDA route 7D, Codex round 1 on route 7D: a row the reader moves to on
+    /// the old rows, after a folder renamed from the Files tree and before the refresh, is kept
+    /// through the refresh at its new path. The rename keeps only the pairs that cover the kept
+    /// row; a Down or an Up on the rows the surface still shows wrote a sibling's old path, which
+    /// no carried move covered, and the refresh found no row for it and sent the reader to the
+    /// first row. Every pair that covers a row the document shows is now kept until the rows at
+    /// the new paths arrive. The cases: the base stays and the reader goes Down to a sibling
+    /// reported after the kept row's pair; the base stays and the reader goes Up to one reported
+    /// before it; the base moves with the folder and the reader goes Down; and the base stays,
+    /// keeps no row before the rename, and the reader's first row is chosen on the old rows after
+    /// it. Then the base's selected row, the grid's current cell and the keys are on the sibling's
+    /// new path, in the reader's column. Where the keys went goes to the test output.</summary>
+    [Theory]
+    [InlineData("the base stays, Down to a sibling reported after")]
+    [InlineData("the base stays, Up to a sibling reported before")]
+    [InlineData("the base moves, Down to a sibling")]
+    [InlineData("the base stays, a first row chosen after the rename")]
+    public void TabLanding_ARowChosenOnTheOldRowsAfterAFolderRenameIsKeptThroughTheRefresh(string where) => Sta(() =>
+    {
+        const string before = "Projects/topic-45.md";
+        bool baseMoves = where.StartsWith("the base moves", StringComparison.Ordinal);
+        bool firstAfter = where.EndsWith("a first row chosen after the rename", StringComparison.Ordinal);
+        bool up = where.Contains("Up to", StringComparison.Ordinal);
+        string basePath = baseMoves ? "Projects/Notes.base" : "Notes.base";
+        string renamedBasePath = baseMoves ? "Archive/Notes.base" : "Notes.base";
+        using var host = new ShownShell(baseMoves ? FolderBaseFixture() : FolderRowsFixture());
+        WindowActivation.Activate(host.Shell);
+        using var files = new ShownShellSidebar(host);
+        (BaseSurfaceView surface, BaseDocumentViewModel opened) = OpenTheBase(host, basePath: basePath);
+        AccessibleDataGrid grid = surface.GridForTests;
+        Assert.True(grid.Grid.Columns.Count == 3, $"premise: {where}, the view shows {grid.Grid.Columns.Count} columns, not 3");
+        int readersIndex;
+        if (firstAfter)
+        {
+            Assert.True(opened.SelectedRow is null, $"premise: {where}, the base keeps {opened.SelectedRow?.FilePath} before the rename");
+            Assert.True(surface.QuickFilterForTests.Focus(), $"premise: {where}, the base's quick filter refused the keys");
+            host.Settle();
+            readersIndex = -1;
+        }
+        else
+        {
+            SeatTheReaderOn(host, grid, opened, before);
+            readersIndex = grid.Grid.Columns.IndexOf(MoveTheReaderRight(host, grid, opened, before));
+        }
+
+        List<(string Old, string New)> pairs = RenameProjectsFromTheFilesTree(host, files, where);
+        Assert.True(
+            baseMoves == pairs.Any(pair => pair.Old == "Projects/Notes.base"),
+            $"premise: {where}, the Files tree {(baseMoves ? "did not move" : "moved")} the base");
+        BaseDocumentViewModel shownNow = surface.Model ?? throw new InvalidOperationException($"premise: {where}, the surface shows no base after the rename");
+        Assert.True(
+            baseMoves != ReferenceEquals(shownNow, opened),
+            $"premise: {where}, the rename {(baseMoves ? "kept" : "replaced")} the base's document");
+        Assert.True(
+            grid.Grid.Items.Cast<object>().Any(row => row is BaseGridRowViewModel { Row.FilePath: before }),
+            $"premise: {where}, after the rename the surface no longer shows the old row of {before}; this case reads a row chosen on the old rows");
+
+        // The reader chooses a row on the rows still shown, at their old paths, before the
+        // listener's refresh: nothing is pumped between the rename and the choice, so a moved
+        // base's own load cannot publish its new rows first.
+        string chosen;
+        if (firstAfter)
+        {
+            chosen = "Projects/topic-46.md";
+            SeatTheReaderOn(host, grid, shownNow, chosen);
+            readersIndex = grid.Grid.CurrentCell.Column is { } seated ? grid.Grid.Columns.IndexOf(seated) : -1;
+            Assert.True(readersIndex >= 0, $"premise: {where}, the reader's first row was chosen with the grid's current cell in no column");
+        }
+        else
+        {
+            if (!KeysOnRow(grid, before))
+            {
+                Assert.True(surface.LandInSurface(), $"premise: {where}, the landing after the rename found nothing to land on");
+            }
+
+            Assert.True(KeysOnRow(grid, before), $"premise: {where}, after the rename the keys are on {KeysAt(grid)}, not on the old row of {before}");
+            PressThroughTheWindow(host, up ? Key.Up : Key.Down, ModifierKeys.None);
+            chosen = (Keyboard.FocusedElement as DataGridCell)?.DataContext is BaseGridRowViewModel { Row.FilePath: var file } ? file : "no row";
+            host.Settle();
+            host.Settle();
+        }
+
+        Assert.True(
+            chosen.StartsWith("Projects/", StringComparison.Ordinal) && chosen != before,
+            $"premise: {where}, the reader's choice landed on {chosen}, not on a sibling's old row");
+        Assert.True(shownNow.SelectedRow?.FilePath == chosen, $"premise: {where}, the base keeps {shownNow.SelectedRow?.FilePath ?? "no row"} after the choice, not the old path {chosen}");
+        string expected = "Archive/" + chosen["Projects/".Length..];
+        int chosenPair = pairs.IndexOf((chosen, expected));
+        int keptPair = pairs.IndexOf((before, "Archive/topic-45.md"));
+        Assert.True(chosenPair >= 0, $"premise: {where}, the Files tree reported no pair for {chosen}");
+        Assert.True(
+            firstAfter || (up ? chosenPair < keptPair : chosenPair > keptPair),
+            $"premise: {where}, {chosen}'s pair is number {chosenPair}, the kept row's {keptPair}: not reported {(up ? "before" : "after")} it");
+
+        ReplayTheListener(host, pairs);
+        host.Settle();
+        SettleUntil(
+            host,
+            () => surface.Model is { State: BaseLoadState.Ready } shown
+                && shown.Path == renamedBasePath
+                && grid.Grid.Items.Count == 60
+                && grid.Grid.Items.Cast<object>().Any(row => row is BaseGridRowViewModel { Row.FilePath: var file } && file == expected),
+            $"premise: {where}, the base never showed its 60 rows with {expected} at {renamedBasePath}");
+        BaseDocumentViewModel model = surface.Model!;
+        DrainTheBase(host, model);
+        _ = PumpedDispatcher.PumpUntil(() => KeysOnRow(grid, expected), TimeSpan.FromSeconds(5));
+        host.Settle();
+        host.Settle();
+
+        TellTheRun($"{where}: {pairs.Count} moved pairs, the choice {chosen} (pair {chosenPair}, the kept row's {keptPair}); after the refresh {renamedBasePath} keeps {model.SelectedRow?.FilePath ?? "no row"} selected, the current row is {CurrentAt(grid)} in {grid.Grid.CurrentCell.Column?.Header ?? "no column"}; the keys are on {KeysAt(grid)} ({Describe(Keyboard.FocusedElement)})");
+        var findings = new Findings();
+        findings.Expect(model.SelectedRow?.FilePath == expected, $"{where}: after the refresh {renamedBasePath} keeps {model.SelectedRow?.FilePath ?? "no row"} selected, not {expected}");
+        findings.Expect(CurrentIs(grid, expected), $"{where}: after the refresh the grid's current row is {CurrentAt(grid)}, not {expected}");
+        findings.Expect(
+            grid.Grid.CurrentCell.Column is { } current && grid.Grid.Columns.IndexOf(current) == readersIndex,
+            $"{where}: after the refresh the grid's current column is {grid.Grid.CurrentCell.Column?.Header ?? "none"}, not the reader's, number {readersIndex + 1}");
+        findings.Expect(KeysOnRow(grid, expected), $"{where}: after the refresh the keys are on {KeysAt(grid)}, not on {expected}'s row");
+        findings.Expect(
+            Keyboard.FocusedElement is DataGridCell { Column: var column } && grid.Grid.Columns.IndexOf(column) == readersIndex,
+            $"{where}: after the refresh the keys are on {Describe(Keyboard.FocusedElement)}, not in the reader's column, number {readersIndex + 1}");
+        findings.AssertNone("A row chosen on the old rows after a folder renamed from the Files tree was not kept through the refresh");
+    });
+
     /// <summary>NVDA route 7D: the folder Projects renamed to Archive through the Files tree's own
     /// rename, wired to the workspace as the vault lifecycle wires it
     /// (VaultLifecycleViewModel.InitializeWorkspace). Returns core's moved pairs in the order the
