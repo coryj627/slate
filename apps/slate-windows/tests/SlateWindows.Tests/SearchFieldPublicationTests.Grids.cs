@@ -1607,6 +1607,151 @@ public sealed partial class SearchFieldPublicationTests
             $"after the landing and the bind the grid's current column is {grid.Grid.CurrentCell.Column?.Header ?? "none"}, not the reader's, the second");
         findings.AssertNone("A landing after two folder renames, before the first bind, did not find the reader's row and column");
     });
+
+    /// <summary>CB-35b, NVDA route 7D: a folder renamed from the Files tree keeps the reader's row
+    /// and column. The Files tree's rename hands the workspace core's report, one moved pair per
+    /// file in path order, never the folder's own pair (<c>ConsumeStructuralReport</c>). The base's
+    /// pair, Projects/Notes.base to Archive/Notes.base, comes first and makes the document at the
+    /// new path; that pair does not cover the reader's row, so the new document started from
+    /// Projects/topic-45.md, matched no new row, and its first bind dropped the selection. The
+    /// row's own pair, Projects/topic-45.md to Archive/topic-45.md, then moved nothing. Where the
+    /// base stays (at the vault's root, over the folder's notes), the row's pair moved nothing
+    /// either, and the next publication dropped the selection. The reader sits on topic-45's cell
+    /// in the second of three columns, in the Bases dock or in a tab, and the keys go to the Files
+    /// tree, else to the base's quick filter, out of the grid. The folder is renamed through the
+    /// Files tree's own rename, wired to the workspace as the vault lifecycle wires it, and the
+    /// vault listener's effects follow for each pair: the retarget again, then the Bases
+    /// refresh. Where the base stays, a landing in the surface before that refresh must find the
+    /// kept row among the old rows. Then the base keeps Archive/topic-45.md and the reader's
+    /// column, and Tab from the quick filter lands on that row's cell in the second column. Where
+    /// the keys went goes to the test output.</summary>
+    [Theory]
+    [InlineData("docked")]
+    [InlineData("open in a tab")]
+    [InlineData("the base stays, the row moves")]
+    public void TabLanding_AFolderRenamedFromTheFilesTreeKeepsTheReadersRow(string where) => Sta(() =>
+    {
+        const string before = "Projects/topic-45.md";
+        const string after = "Archive/topic-45.md";
+        bool baseStays = where == "the base stays, the row moves";
+        string basePath = baseStays ? "Notes.base" : "Projects/Notes.base";
+        string renamedBasePath = baseStays ? "Notes.base" : "Archive/Notes.base";
+        using var host = new ShownShell(baseStays ? FolderRowsFixture() : FolderBaseFixture());
+        WindowActivation.Activate(host.Shell);
+        using var files = new ShownShellSidebar(host);
+        var pairs = new List<(string Old, string New)>();
+        // As the vault lifecycle wires the Files tree (VaultLifecycleViewModel.InitializeWorkspace).
+        files.Sidebar.RetargetRequested = (oldPath, newPath) =>
+        {
+            pairs.Add((oldPath, newPath));
+            host.Workspace.RetargetPath(oldPath, newPath);
+        };
+        (BaseSurfaceView surface, BaseDocumentViewModel retired) = where == "docked"
+            ? OpenTheDockedBase(host, basePath)
+            : OpenTheBase(host, basePath: basePath);
+        AccessibleDataGrid grid = surface.GridForTests;
+        Assert.True(grid.Grid.Columns.Count == 3, $"premise: {where}, the view shows {grid.Grid.Columns.Count} columns, not 3");
+        SeatTheReaderOn(host, grid, retired, before);
+        int readersIndex = grid.Grid.Columns.IndexOf(MoveTheReaderRight(host, grid, retired, before));
+        string keysWent = TakeTheKeysOutOfTheGrid(host, surface, where);
+
+        FileTreeNodeViewModel folder = Assert.Single(files.Sidebar.RootNodes, node => node.Path == "Projects");
+        files.Sidebar.SelectedNode = folder;
+        files.Sidebar.MutationName = "Archive";
+        Assert.True(files.Sidebar.TryRenameSelected(), $"premise: {where}, the Files tree's rename failed: {files.Sidebar.Status}");
+        Assert.True(pairs.Count > 1, $"premise: {where}, the Files tree reported {pairs.Count} moved pair(s), not one per file");
+        Assert.True(pairs.Contains((before, after)), $"premise: {where}, the Files tree reported no pair for {before}");
+        if (baseStays)
+        {
+            Assert.True(!pairs.Any(pair => pair.Old == basePath), $"premise: {where}, the Files tree moved the base");
+        }
+        else
+        {
+            Assert.True(
+                pairs[0] == ("Projects/Notes.base", "Archive/Notes.base"),
+                $"premise: {where}, the Files tree's first pair is {pairs[0].Old} to {pairs[0].New}, not the base's own");
+        }
+
+        var findings = new Findings();
+        string atTheLanding = "no landing";
+        if (baseStays)
+        {
+            Assert.True(ReferenceEquals(surface.Model, retired), $"premise: {where}, the rename replaced the base's document");
+            Assert.True(
+                grid.Grid.Items.Cast<object>().Any(row => row is BaseGridRowViewModel { Row.FilePath: before }),
+                $"premise: {where}, before the refresh the base no longer shows the old row of {before}; this case reads a landing on the old rows");
+            bool landed = surface.LandInSurface();
+            atTheLanding = KeysAt(grid);
+            findings.Expect(landed && KeysOnRow(grid, before), $"{where}: the landing after the rename, before the refresh, left the keys on {atTheLanding}, not on the old row of {before}");
+            host.Settle();
+            _ = TakeTheKeysOutOfTheGrid(host, surface, where);
+        }
+
+        // The vault listener's effects for each pair (VaultLifecycleViewModel.FileChanges.cs): the
+        // retarget, then the Bases refresh for both paths.
+        foreach ((string oldPath, string newPath) in pairs.ToList())
+        {
+            host.Workspace.RetargetPath(oldPath, newPath);
+        }
+
+        foreach ((string oldPath, string newPath) in pairs.ToList())
+        {
+            host.Workspace.NotifyBasesOfVaultChange(newPath);
+            host.Workspace.NotifyBasesOfVaultChange(oldPath);
+        }
+
+        host.Settle();
+        SettleUntil(
+            host,
+            () => surface.Model is { State: BaseLoadState.Ready } shown
+                && shown.Path == renamedBasePath
+                && grid.Grid.Items.Count == 60
+                && grid.Grid.Items.Cast<object>().Any(row => row is BaseGridRowViewModel { Row.FilePath: after })
+                && surface.IsLoaded
+                && surface.IsVisible,
+            $"premise: {where}, the base never showed its 60 rows with {after} at {renamedBasePath} in the same surface, loaded and shown");
+        BaseDocumentViewModel renamed = surface.Model!;
+        Assert.True(
+            baseStays == ReferenceEquals(renamed, retired),
+            $"premise: {where}, the rename {(baseStays ? "replaced" : "kept")} the base's document");
+        DrainTheBase(host, renamed);
+        findings.Expect(renamed.SelectedRow?.FilePath == after, $"{where}: after the rename and the refresh {renamedBasePath} keeps {renamed.SelectedRow?.FilePath ?? "no row"} selected, not {after}");
+        findings.Expect(renamed.ReadersColumn?.Index == readersIndex, $"{where}: after the rename and the refresh the reader's column is {renamed.ReadersColumn?.Header ?? "none"}, not the second");
+
+        Assert.True(surface.QuickFilterForTests.Focus(), $"premise: {where}, the base's quick filter refused the keys");
+        host.Settle();
+        PressThroughTheWindow(host, Key.Tab, ModifierKeys.None);
+        host.Settle();
+        host.Settle();
+
+        TellTheRun($"{where}: the keys went to {keysWent} for the rename; {pairs.Count} moved pairs, the first {pairs[0].Old} to {pairs[0].New}; at a landing before the refresh the keys were on {atTheLanding}; {renamedBasePath} keeps {renamed.SelectedRow?.FilePath ?? "no row"} selected; after Tab from the quick filter the keys are on {KeysAt(grid)}, the current row is {CurrentAt(grid)} in {grid.Grid.CurrentCell.Column?.Header ?? "no column"}");
+        findings.Expect(KeysOnRow(grid, after), $"{where}: after Tab from the quick filter the keys are on {KeysAt(grid)}, not on {after}'s row");
+        findings.Expect(CurrentIs(grid, after), $"{where}: after Tab from the quick filter the grid's current row is {CurrentAt(grid)}, not {after}");
+        findings.Expect(
+            Keyboard.FocusedElement is DataGridCell { Column: var column } && grid.Grid.Columns.IndexOf(column) == readersIndex,
+            $"{where}: after Tab from the quick filter the keys are on {Describe(Keyboard.FocusedElement)}, not in the reader's column, the second");
+        findings.Expect(renamed.SelectedRow?.FilePath == after, $"{where}: after Tab from the quick filter {renamedBasePath} keeps {renamed.SelectedRow?.FilePath ?? "no row"} selected, not {after}");
+        findings.AssertNone($"A folder renamed from the Files tree ({where}) did not keep the reader's row and column");
+    });
+
+    /// <summary>NVDA route 7D: the keys leave the base's grid for the Files tree, as a reader's
+    /// F2 there begins, else for the base's quick filter. Returns where they went.</summary>
+    private static string TakeTheKeysOutOfTheGrid(ShownShell host, BaseSurfaceView surface, string where)
+    {
+        if (host.Shell.LandOnFilesTree())
+        {
+            host.Settle();
+            if (!surface.IsKeyboardFocusWithin)
+            {
+                return "the Files tree";
+            }
+        }
+
+        Assert.True(surface.QuickFilterForTests.Focus(), $"premise: {where}, neither the Files tree nor the base's quick filter took the keys");
+        host.Settle();
+        return "the quick filter";
+    }
+
     /// <summary>CB-35b, Codex round 2's finding: only the pane that holds the keys moves the
     /// reader's row and column. Both panes on one base share its document, and with it the
     /// reader's row and column. In two groups, Split Right shows the base again in a second
@@ -2906,6 +3051,12 @@ public sealed partial class SearchFieldPublicationTests
     /// every note row's path.</summary>
     private static (string Path, string Text)[] FolderBaseFixture() =>
         [.. BaseFixture(threeColumns: true).Select(file => ("Projects/" + file.Path, file.Text))];
+
+    /// <summary>CB-35b, NVDA route 7D: <see cref="FolderBaseFixture"/>'s sixty topics in the folder
+    /// Projects, and its base at the vault's root, over every note, so a rename of the folder
+    /// moves every note row's path and not the base's.</summary>
+    private static (string Path, string Text)[] FolderRowsFixture() =>
+        [.. BaseFixture(threeColumns: true).Select(file => file.Path == "Notes.base" ? file : ("Projects/" + file.Path, file.Text))];
 
     /// <summary>CB-35b, the lead's R3: three topics and a table base over them with three
     /// columns, the file's name, folder and extension, so every row is realized and the last row
