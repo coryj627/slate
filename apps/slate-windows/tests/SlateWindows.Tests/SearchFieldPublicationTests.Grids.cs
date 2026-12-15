@@ -3936,43 +3936,6 @@ public sealed partial class SearchFieldPublicationTests
         findings.AssertNone("Shift+Tab from the Bases dock's quick filter entered the grid or moved the reader's row");
     });
 
-    /// <summary>CB-35b round 6, the lead's probe (ruling 8), a record only: where the window's
-    /// tab order wraps while the Bases dock shows. Notes.base is docked and the reader sits on
-    /// topic-45 in the dock's grid. The window's own traversal moves the keys to its last stop,
-    /// then one Tab is pressed; or to its first stop, then one Shift+Tab. The window cycles its
-    /// tab order, and no group of the dock's own stands between its grid and the window, so the
-    /// tab indexes of the dock's grid and summary are ordered with the window's other stops and
-    /// the wrap may land in the dock. The record names the stop the keys started on, the path
-    /// they took, and where they ended. The fact asserts nothing beyond its premises. The lead
-    /// rules on a local tab order for the dock after the run.</summary>
-    [Theory]
-    [InlineData("Tab past the window's last stop")]
-    [InlineData("Shift+Tab from the window's first stop")]
-    public void TabLanding_ProbeWhereTheWindowsTabOrderWrapsWithTheDockShown(string route) => Sta(() =>
-    {
-        using var host = new ShownShell(BaseFixture());
-        WindowActivation.Activate(host.Shell);
-        (BaseSurfaceView dock, BaseDocumentViewModel model) = OpenTheDockedBase(host);
-        AccessibleDataGrid grid = dock.GridForTests;
-        SeatTheReader(host, grid, model);
-        bool forward = route.StartsWith("Tab ", StringComparison.Ordinal);
-        bool moved = host.Shell.MoveFocus(new TraversalRequest(forward ? FocusNavigationDirection.Last : FocusNavigationDirection.First));
-        host.Settle();
-        host.Settle();
-        Assert.True(Keyboard.FocusedElement is not null, $"premise: the window's traversal to its {(forward ? "last" : "first")} stop left the keys nowhere");
-        string start = $"{Describe(Keyboard.FocusedElement)}{(dock.IsKeyboardFocusWithin ? " [in the dock]" : string.Empty)}";
-        using var landing = new KeptRowLanding(host, dock, model);
-
-        PressThroughTheWindow(host, Key.Tab, forward ? ModifierKeys.None : ModifierKeys.Shift);
-        host.Settle();
-        host.Settle();
-
-        TellTheRun(
-            $"{route}, with the dock shown: the window's traversal answered {moved} and left the keys on {start}; "
-            + $"after the press they are on {Describe(Keyboard.FocusedElement)}, {(dock.IsKeyboardFocusWithin ? "in the dock" : "outside the dock")}; "
-            + $"the dock's grid's current row is {CurrentAt(grid)} and the base keeps {model.SelectedRow?.FilePath ?? "no row"} selected; {landing.Line()}");
-    });
-
     /// <summary>CB-35b, the lead's R2, the press, and ruling (f): a Tab landing on the kept row's
     /// cell itself says nothing, and a key pressed after it moves as it does on head. The reader
     /// sits on topic-00, the first row, so it is the row the base keeps: Tab from the base's quick
