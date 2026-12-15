@@ -59,7 +59,6 @@ public sealed class RestingPointerDiagnosisTests
             TimeSpan took = watch.Elapsed;
 
             Assert.False(answered);
-            Assert.False(Volatile.Read(ref ranOut), "The held read ran out before the fact let it go.");
             Assert.False(Volatile.Read(ref finished), "The bounded read waited for the read it was given.");
             Assert.Equal(0, value);
             Assert.Equal($"(no answer within {bound.TotalSeconds:F0} s)", failure);
@@ -69,6 +68,10 @@ public sealed class RestingPointerDiagnosisTests
         {
             release.TrySetResult();
         }
+
+        // Read after the release, as the order rule asks: the record covers
+        // the whole hold, up to the moment the fact let the read go (#2150).
+        Assert.False(Volatile.Read(ref ranOut), "The held read ran out before the fact let it go.");
     }
 
     [Fact]

@@ -5220,10 +5220,10 @@ public sealed class TestWaitCensus
         // A static record no creation holds, so no holder can be followed;
         // the reason names the readers that fail a fact on it.
         ["static-record"] = ["5d"],
-        // A read made only to describe a failure: its answer becomes the text
-        // of an assert that fails either way, so the expiry cannot change
-        // whether a fact passes (#2150 W3, the lead's ruling: no message
-        // carried through string interpolation counts as a use).
+        // A read made only to describe a failure: wherever the gate's journeys
+        // use it, its answer only shapes the message of an assert that fails
+        // either way (#2150 W3, the lead's ruling: no message carried through
+        // string interpolation counts as a use). For this one pin only.
         ["diagnosis read"] = ["5a"],
     };
 
@@ -5274,7 +5274,7 @@ public sealed class TestWaitCensus
         ("ShellAccessibilityTests.ReadingDiagramLines.cs", "DiagramLinesStderrOf", 1,
             "fact-thread: its expiry leaves the diagnosis without stderr"),
         ("ShellAccessibilityTests.NoteHeader.cs", "TryBoundedDiagnosisRead", 1,
-            "diagnosis read: the answer and `failure` become the text of an Assert.Fail that runs either way (NoteHeader 272), and RestingPointerDiagnosisTests asserts it directly; the expiry cannot change whether a fact passes"),
+            "diagnosis read: in the gate's journeys the answer and `failure` only shape the message of the Assert.Fail at NoteHeader 273, which fails either way; RestingPointerDiagnosisTests asserts the answer itself"),
     ];
 
     /// <summary>The gate's bounded <c>Thread.Join</c> calls on main, read by
@@ -5390,7 +5390,7 @@ public sealed class TestWaitCensus
                 failures,
                 budgets.Over.Count == 0,
                 $"{read.Name}: a fact's budget plus its unwind grace reaches the park bound, so a park it reaches can run "
-                + "out while it is alive. Shorten the budget, or raise Parks.Bound and check it against the hang limits:\n"
+                + $"out while it is alive. Shorten the budget, or raise {BoundNameOf(read.Name)} and check it against the hang limits:\n"
                 + string.Join("\n", budgets.Over));
             IReadOnlyList<string> faults = PinnedListFaults(budgets.Unfolded, PinsExempting(read.Name, "5b"), WordsExempting("5b"));
             AddUnless(
@@ -6296,6 +6296,10 @@ public sealed class TestWaitCensus
             }
             foreach (ILocalSymbol local in written)
             {
+                if (!NullOnTheExpiry(condition, local, model))
+                {
+                    continue;
+                }
                 foreach (IdentifierNameSyntax read in function.DescendantNodes().OfType<IdentifierNameSyntax>())
                 {
                     if (read.SpanStart > wait.Span.End
@@ -6309,6 +6313,54 @@ public sealed class TestWaitCensus
                 }
             }
             return false;
+        }
+
+        /// <summary>Null is the expiry's value only for an answer that is not
+        /// a bool: a bool? through ?. is false on the expiry (#2150 pass 5,
+        /// F3).</summary>
+        private bool HoldsNullOnTheExpiry(ExpressionSyntax expression) =>
+            ModelOf(expression).GetTypeInfo(expression).Type is { } type
+            && type.SpecialType != SpecialType.System_Boolean
+            && !(type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable
+                && nullable.TypeArguments[0].SpecialType == SpecialType.System_Boolean);
+
+        /// <summary>The poll's premise (spec 787): it answers true only once
+        /// the local holds something, so on the expiry the local is still
+        /// null. Every return in the condition's own code is <c>false</c>,
+        /// a test that the local is not null, or <c>true</c> inside an if
+        /// whose condition is that test or a <c>||</c> with it as a term
+        /// (#2150 pass 5, F4).</summary>
+        private static bool NullOnTheExpiry(AnonymousFunctionExpressionSyntax condition, ILocalSymbol local, SemanticModel model)
+        {
+            bool IsTheLocal(ExpressionSyntax candidate) =>
+                SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(ClockSyntax.Bare(candidate)).Symbol, local);
+            bool TestsNotNull(ExpressionSyntax test) => ClockSyntax.Bare(test) switch
+            {
+                IsPatternExpressionSyntax { Pattern: UnaryPatternSyntax { Pattern: ConstantPatternSyntax { Expression: LiteralExpressionSyntax nothing } } } pattern
+                    => nothing.IsKind(SyntaxKind.NullLiteralExpression) && IsTheLocal(pattern.Expression),
+                BinaryExpressionSyntax compared when compared.IsKind(SyntaxKind.NotEqualsExpression)
+                    => compared.Right.IsKind(SyntaxKind.NullLiteralExpression) && IsTheLocal(compared.Left),
+                _ => false,
+            };
+            bool HasTheTest(ExpressionSyntax test) => ClockSyntax.Bare(test) is BinaryExpressionSyntax either && either.IsKind(SyntaxKind.LogicalOrExpression)
+                ? HasTheTest(either.Left) || HasTheTest(either.Right)
+                : TestsNotNull(test);
+            List<(ExpressionSyntax Value, SyntaxNode At)> answers = condition.ExpressionBody is { } body
+                ? [(body, body)]
+                : [.. condition.Body
+                    .DescendantNodes(node => node == condition.Body || node is not (AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax))
+                    .OfType<ReturnStatementSyntax>()
+                    .Where(returned => returned.Expression is not null)
+                    .Select(returned => (returned.Expression!, (SyntaxNode)returned))];
+            return answers.Count > 0 && answers.All(answer => ClockSyntax.Bare(answer.Value) switch
+            {
+                LiteralExpressionSyntax no when no.IsKind(SyntaxKind.FalseLiteralExpression) => true,
+                LiteralExpressionSyntax yes when yes.IsKind(SyntaxKind.TrueLiteralExpression) =>
+                    answer.At.Ancestors().TakeWhile(around => around != condition).OfType<IfStatementSyntax>().FirstOrDefault() is { } guard
+                    && guard.Statement.Span.Contains(answer.At.Span)
+                    && HasTheTest(guard.Condition),
+                _ => TestsNotNull(answer.Value),
+            });
         }
 
         /// <summary>Where an expression of the answer goes. <paramref
@@ -6344,20 +6396,20 @@ public sealed class TestWaitCensus
                     return Flows(access, expiry, steps);
                 // x ?? throw: an expiry that leaves x null throws.
                 case BinaryExpressionSyntax thrown when thrown.IsKind(SyntaxKind.CoalesceExpression) && thrown.Left == expression
-                    && ClockSyntax.Bare(thrown.Right) is ThrowExpressionSyntax:
+                    && ClockSyntax.Bare(thrown.Right) is ThrowExpressionSyntax && HoldsNullOnTheExpiry(expression):
                     return expiry == false || Flows(thrown, null, steps);
                 case BinaryExpressionSyntax coalesced when coalesced.IsKind(SyntaxKind.CoalesceExpression) && coalesced.Left == expression:
                     return Flows(coalesced, expiry, steps);
                 // A value tested against null: null reads as false (a poll's
                 // local that still holds nothing).
                 case IsPatternExpressionSyntax { Pattern: ConstantPatternSyntax { Expression: LiteralExpressionSyntax nothing } } tested
-                    when tested.Expression == expression && nothing.IsKind(SyntaxKind.NullLiteralExpression):
+                    when tested.Expression == expression && nothing.IsKind(SyntaxKind.NullLiteralExpression) && HoldsNullOnTheExpiry(expression):
                     return Flows(tested, expiry is { } isNull ? !isNull : null, steps);
                 case IsPatternExpressionSyntax { Pattern: UnaryPatternSyntax { Pattern: ConstantPatternSyntax { Expression: LiteralExpressionSyntax nothing } } } tested
-                    when tested.Expression == expression && nothing.IsKind(SyntaxKind.NullLiteralExpression):
+                    when tested.Expression == expression && nothing.IsKind(SyntaxKind.NullLiteralExpression) && HoldsNullOnTheExpiry(expression):
                     return Flows(tested, expiry, steps);
                 case BinaryExpressionSyntax compared when (compared.IsKind(SyntaxKind.EqualsExpression) || compared.IsKind(SyntaxKind.NotEqualsExpression))
-                    && compared.Left == expression && compared.Right.IsKind(SyntaxKind.NullLiteralExpression):
+                    && compared.Left == expression && compared.Right.IsKind(SyntaxKind.NullLiteralExpression) && HoldsNullOnTheExpiry(expression):
                     return Flows(compared, compared.IsKind(SyntaxKind.EqualsExpression) ? (expiry is { } isNull2 ? !isNull2 : null) : expiry, steps);
                 case ConditionalExpressionSyntax conditional when conditional.Condition == expression:
                     return ConditionalUses(conditional, expiry);
@@ -6715,7 +6767,21 @@ public sealed class TestWaitCensus
                 case InvocationExpressionSyntax call when IsAnAssertCall(call):
                     return PathEnd.Counts;
                 case ThrowStatementSyntax or ThrowExpressionSyntax:
-                    return PathEnd.Counts;
+                {
+                    // A catch around the throw that does not throw again may
+                    // swallow it: fail closed, whatever type it catches.
+                    if (node.Ancestors().TakeWhile(around => !ClockSyntax.IsFunction(around)).OfType<TryStatementSyntax>()
+                        .Any(attempt => attempt.Block.Span.Contains(node.Span)
+                            && attempt.Catches.Any(handler => handler.Block.Statements.LastOrDefault() is not ThrowStatementSyntax)))
+                    {
+                        return PathEnd.Fails;
+                    }
+                    // A throw leaves each try around it as a return does: each
+                    // finally runs before the exception goes out (the lead's
+                    // ruling: a return and a throw through a finally answer the same).
+                    PathEnd closing = FinallysOnTheWayOut(node, steps);
+                    return closing != PathEnd.Falls ? closing : PathEnd.Counts;
+                }
                 case ReturnStatementSyntax { Expression: null }:
                     return PathEnd.Fails;
                 case ReturnStatementSyntax returned:
@@ -7249,7 +7315,15 @@ public sealed class TestWaitCensus
         private static bool ReleasesInTheLoop(WhileStatementSyntax drain, ExpressionSyntax receiver) =>
             drain.Span.Contains(receiver.Span)
             && !receiver.Ancestors().TakeWhile(node => node != drain)
-                .Any(node => node is AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax);
+                .Any(node => node is AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax)
+            // The lead's ruling (pass 5, F7): the loop credits every element
+            // only when it can end only by its condition. A break, return,
+            // throw or goto out of it fails closed.
+            && !drain.Statement.DescendantNodesAndSelf(node => node is not (AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax))
+                .Any(node => node is ReturnStatementSyntax or ThrowStatementSyntax or GotoStatementSyntax
+                    || (node is BreakStatementSyntax leave
+                        && leave.Ancestors().FirstOrDefault(around => around is WhileStatementSyntax or DoStatementSyntax
+                            or ForStatementSyntax or CommonForEachStatementSyntax or SwitchStatementSyntax) == drain));
         /// <summary>The identities 1 to 10: the names an expression of a
         /// gate goes by. <paramref name="release"/> reads a release's
         /// receiver, where one element of a collection names no gate of it and
@@ -8645,24 +8719,31 @@ public sealed class TestWaitCensus
         /// its own release.</summary>
         private (int? Read, int? Release, List<ISymbol> Missing) ReadAndRelease(RecordOwner owner, HolderEnd end)
         {
-            (int? read, int? release, HashSet<ISymbol> covered) = ReadsAndReleases(owner, end);
-            List<ISymbol> missing = [.. owner.Expiry.Where(record => !covered.Contains(record))];
-            // Every record the expiry writes is asserted (#2150 ruling 4):
-            // the read is the last of the asserts that cover them.
-            return (missing.Count == 0 ? read : null, release, missing);
+            (int? read, int? release, Dictionary<ISymbol, int> lastRead) = ReadsAndReleases(owner, end);
+            List<ISymbol> missing = [.. owner.Expiry.Where(record => !lastRead.ContainsKey(record))];
+            // Every record the expiry writes is asserted (#2150 ruling 4),
+            // and each one's read follows the release (339 with 773): the
+            // holder's read is the earliest of each record's last read.
+            int? holderRead = missing.Count > 0 ? null
+                : owner.Expiry.Count > 0 ? owner.Expiry.Min(record => lastRead[record])
+                : read;
+            return (holderRead, release, missing);
         }
 
-        private (int? Read, int? Release, HashSet<ISymbol> Covered) ReadsAndReleases(RecordOwner owner, HolderEnd end)
+        private (int? Read, int? Release, Dictionary<ISymbol, int> LastRead) ReadsAndReleases(RecordOwner owner, HolderEnd end)
         {
             SyntaxNode function = end.Function;
             SemanticModel model = ModelOf(function);
             int? read = null;
             int? release = null;
-            HashSet<ISymbol> covered = new(SymbolEqualityComparer.Default);
+            Dictionary<ISymbol, int> covered = new(SymbolEqualityComparer.Default);
             void Read(int at, IEnumerable<ISymbol> covers)
             {
                 read = read is { } before ? Math.Max(before, at) : at;
-                covered.UnionWith(covers);
+                foreach (ISymbol record in covers)
+                {
+                    covered[record] = covered.TryGetValue(record, out int last) ? Math.Max(last, at) : at;
+                }
             }
             void Released(int at) => release = release is { } before ? Math.Max(before, at) : at;
             if (end.Local is null)
@@ -8767,10 +8848,9 @@ public sealed class TestWaitCensus
                 return false;
             }
             SemanticModel inside = ModelOf(body);
-            if (asserts && AssertedRecords(owner, body, parameter).IsSupersetOf(owner.Expiry))
-            {
-                return true;
-            }
+            // The member's own asserts and those of the owner's members it
+            // calls on the parameter add up (spec 773; #2150 pass 5, F6).
+            HashSet<ISymbol> covered = asserts ? AssertedRecords(owner, body, parameter) : new(SymbolEqualityComparer.Default);
             foreach (InvocationExpressionSyntax call in body.DescendantNodes().OfType<InvocationExpressionSyntax>())
             {
                 if (inside.GetSymbolInfo(call).Symbol is not IMethodSymbol called
@@ -8779,12 +8859,16 @@ public sealed class TestWaitCensus
                 {
                     continue;
                 }
-                if (asserts ? owner.Asserting.Contains(called.OriginalDefinition) : owner.Releasing.Contains(called.OriginalDefinition))
+                if (asserts && owner.AssertsOf.TryGetValue(called.OriginalDefinition, out HashSet<ISymbol>? through))
+                {
+                    covered.UnionWith(through);
+                }
+                else if (!asserts && owner.Releasing.Contains(called.OriginalDefinition))
                 {
                     return true;
                 }
             }
-            return false;
+            return asserts && covered.IsSupersetOf(owner.Expiry);
         }
 
         /// <summary>The flag rule: an owner a host type creates in an
@@ -9051,6 +9135,13 @@ public sealed class TestWaitCensus
     /// <summary>A planted owner of a record (5d): its wait records the expiry
     /// in a field, <c>AssertHeld</c> asserts it, <c>Release</c> and
     /// <c>Dispose</c> open its gate, and <c>RanOut</c> reads the record.</summary>
+    /// <summary>A planted owner whose expiry writes two records, each
+    /// asserted by its own member, held by the fact that creates it.</summary>
+    private const string TwoRecordWitness =
+        "sealed class Witness { private readonly ManualResetEventSlim opened = new(false); private bool timedOut; private int lateRuns; public bool TimedOut => timedOut; "
+        + "public bool Hold() { bool open = opened.Wait(SlateWindows.Tests.Parks.Bound); if (!open) { timedOut = true; } bool late = !open; if (late) { Interlocked.Increment(ref lateRuns); } return late; } "
+        + "public void Open() => opened.Set(); public void AssertNoTimeOut() => Assert.False(TimedOut); public void AssertNoLateRun() => Assert.Equal(0, Volatile.Read(ref lateRuns)); } ";
+
     private const string HeldOwner =
         "sealed class Held : IDisposable { private readonly ManualResetEventSlim gate = new(false); private bool ranOut; "
         + "public bool RanOut => ranOut; public void Hook() { if (!gate.Wait(SlateWindows.Tests.Parks.Bound)) { ranOut = true; } } "
@@ -9104,6 +9195,11 @@ public sealed class TestWaitCensus
         // branch). A loop that only takes, leaving each release to a
         // callback that may never run, releases none.
         { "a while drain that releases in one branch of its body", UnitProject, "sealed class C : IDisposable { private readonly List<ManualResetEventSlim> gates = [new(false)]; private bool awaited; private ManualResetEventSlim? FirstHeld() => gates.FirstOrDefault(each => !each.IsSet); private void RunOut() => FirstHeld()?.Set(); public void Hook() { ManualResetEventSlim held = gates[^1]; _ = held.Wait(SlateWindows.Tests.Parks.Bound); } public void Dispose() { while (FirstHeld() is { } next) { if (awaited) { RunOut(); } else { next.Set(); } } } }", "clean" },
+        // Pass 5, F7, the lead's ruling: the drain credits every element only
+        // when it can end only by its condition.
+        { "a while drain that can break before every gate is taken", UnitProject, "sealed class C : IDisposable { private readonly List<ManualResetEventSlim> gates = [new(false)]; private bool stop; private ManualResetEventSlim? FirstHeld() => gates.FirstOrDefault(each => !each.IsSet); public void Hook() { ManualResetEventSlim held = gates[^1]; _ = held.Wait(SlateWindows.Tests.Parks.Bound); } public void Dispose() { while (FirstHeld() is { } next) { if (stop) { break; } next.Set(); } } }", "5c" },
+        { "a while drain that can return before every gate is taken", UnitProject, "sealed class C : IDisposable { private readonly List<ManualResetEventSlim> gates = [new(false)]; private bool stop; private ManualResetEventSlim? FirstHeld() => gates.FirstOrDefault(each => !each.IsSet); public void Hook() { ManualResetEventSlim held = gates[^1]; _ = held.Wait(SlateWindows.Tests.Parks.Bound); } public void Dispose() { while (FirstHeld() is { } next) { if (stop) { return; } next.Set(); } } }", "5c" },
+        { "a while drain with a break inside a switch in its body", UnitProject, "sealed class C : IDisposable { private readonly List<ManualResetEventSlim> gates = [new(false)]; private int k; private ManualResetEventSlim? FirstHeld() => gates.FirstOrDefault(each => !each.IsSet); public void Hook() { ManualResetEventSlim held = gates[^1]; _ = held.Wait(SlateWindows.Tests.Parks.Bound); } public void Dispose() { while (FirstHeld() is { } next) { switch (k) { case 1: break; } next.Set(); } } }", "clean" },
         { "a while drain whose release stands in a lambda it runs", UnitProject, "sealed class C : IDisposable { private readonly List<ManualResetEventSlim> gates = [new(false)]; private ManualResetEventSlim? FirstHeld() => gates.FirstOrDefault(each => !each.IsSet); public void Hook() { ManualResetEventSlim held = gates[^1]; _ = held.Wait(SlateWindows.Tests.Parks.Bound); } public void Dispose() { while (FirstHeld() is { } next) { Action open = () => next.Set(); open(); } } }", "5c" },
         { "a while loop that only takes, each release left to a callback", UnitProject, "sealed class C : IDisposable { private readonly List<ManualResetEventSlim> gates = [new(false)]; private readonly List<Action> later = []; private ManualResetEventSlim? FirstHeld() => gates.FirstOrDefault(each => !each.IsSet); public void Hook() { ManualResetEventSlim held = gates[^1]; _ = held.Wait(SlateWindows.Tests.Parks.Bound); } public void Dispose() { while (FirstHeld() is { } next && later.Count < 1) { later.Add(() => next.Set()); } } }", "5c" },
         // 5d: the record and its holders.
@@ -9186,6 +9282,11 @@ public sealed class TestWaitCensus
             + "public bool Hold() { bool open = opened.Wait(SlateWindows.Tests.Parks.Bound); if (!open) { timedOut = true; } bool late = !open; if (late) { Interlocked.Increment(ref lateRuns); } return late; } "
             + "public void Open() => opened.Set(); public void AssertTheTeardownWaited() { Assert.False(TimedOut); Assert.Equal(0, Volatile.Read(ref lateRuns)); } } "
             + "sealed class Fixture { public Witness Teardown { get; } = new(); } [Fact] public void F() { var fixture = new Fixture(); seam.HookForTests = () => fixture.Teardown.Hold(); fixture.Teardown.Open(); fixture.Teardown.AssertTheTeardownWaited(); }", "clean" },
+        // Pass 5, F5: each record's read follows the release (339 with 773).
+        { "a held witness released, then each record asserted", UnitProject, TwoRecordWitness + "[Fact] public void F() { var w = new Witness(); seam.HookForTests = () => w.Hold(); w.Open(); w.AssertNoTimeOut(); w.AssertNoLateRun(); }", "clean" },
+        { "a held witness with one record asserted before the release", UnitProject, TwoRecordWitness + "[Fact] public void F() { var w = new Witness(); seam.HookForTests = () => w.Hold(); w.AssertNoTimeOut(); w.Open(); w.AssertNoLateRun(); }", "5d" },
+        // Pass 5, F6: a helper's asserts through different members add up.
+        { "a held witness handed to a helper that asserts each record through its own member", UnitProject, TwoRecordWitness + "static void Check(Witness w) { w.AssertNoTimeOut(); w.AssertNoLateRun(); } [Fact] public void F() { var w = new Witness(); seam.HookForTests = () => w.Hold(); w.Open(); Check(w); }", "clean" },
         { "an expiry that writes two records, the holder asserting each through its own member", UnitProject, "sealed class Witness { private readonly ManualResetEventSlim opened = new(false); private bool timedOut; private int lateRuns; public bool TimedOut => timedOut; "
             + "public bool Hold() { bool open = opened.Wait(SlateWindows.Tests.Parks.Bound); if (!open) { timedOut = true; } bool late = !open; if (late) { Interlocked.Increment(ref lateRuns); } return late; } "
             + "public void Open() => opened.Set(); public void AssertNoTimeOut() => Assert.False(TimedOut); public void AssertNoLateRun() => Assert.Equal(0, Volatile.Read(ref lateRuns)); } "
@@ -9236,6 +9337,13 @@ public sealed class TestWaitCensus
         // the local carries the answer (null on the expiry).
         { "a poll's local read after it with ?? throw", UnitProject, "static string? Found() => null; void F() { seam.HookForTests = () => { string? line = null; _ = SpinWait.SpinUntil(() => { line = Found(); return line is not null; }, TimeSpan.FromSeconds(30)); _ = line ?? throw new TimeoutException(); }; }", "clean" },
         { "a poll's local tested is null and thrown on", UnitProject, "static string? Found() => null; void F() { seam.HookForTests = () => { string? line = null; _ = SpinWait.SpinUntil(() => { line = Found(); return line is not null; }, TimeSpan.FromSeconds(30)); if (line is null) { throw new TimeoutException(); } }; }", "clean" },
+        // Pass 5, F3: a bool? answer through ?. is false on the expiry, not null.
+        { "a bool? answer through ?. with ?? throw", UnitProject, "void F() { ManualResetEventSlim? maybe = gate; seam.HookForTests = () => { _ = maybe?.Wait(TimeSpan.FromSeconds(30)) ?? throw new InvalidOperationException(); }; }", "5a" },
+        { "a bool? answer through ?. tested is null and thrown on", UnitProject, "void F() { ManualResetEventSlim? maybe = gate; seam.HookForTests = () => { if (maybe?.Wait(TimeSpan.FromSeconds(30)) is null) { throw new TimeoutException(); } }; }", "5a" },
+        // Pass 5, F4: the poll must answer true only once its local holds
+        // something; a local tested for a value keeps the last read.
+        { "a poll's local that holds its last read on the expiry", UnitProject, "static string? Found() => null; void F() { seam.HookForTests = () => { string? line = null; _ = SpinWait.SpinUntil(() => { line = Found(); return line == \"ready\"; }, TimeSpan.FromSeconds(30)); Assert.NotNull(line); }; }", "5a" },
+        { "a poll's local that returns true on a non-null term of ||", UnitProject, "static string? Found() => null; static bool Gone() => false; void F() { seam.HookForTests = () => { string? line = null; _ = SpinWait.SpinUntil(() => { line = Found(); if (line is not null || Gone()) { return true; } return false; }, TimeSpan.FromSeconds(30)); _ = line ?? throw new TimeoutException(); }; }", "clean" },
         { "a poll's local never read after it", UnitProject, "static string? Found() => null; void F() { seam.HookForTests = () => { string? line = null; _ = SpinWait.SpinUntil(() => { line = Found(); return line is not null; }, TimeSpan.FromSeconds(30)); Press(); }; }", "5a" },
         { "5 min + 1 min", UnitProject, "void F() { seam.HookForTests = () => { _ = gate.Wait(TimeSpan.FromMinutes(5) + TimeSpan.FromMinutes(1)); }; }", "clean" },
         { "3 min * 2", UnitProject, "void F() { seam.HookForTests = () => { _ = gate.Wait(TimeSpan.FromMinutes(3) * 2); }; }", "clean" },
@@ -9330,6 +9438,10 @@ public sealed class TestWaitCensus
         { "the expiry's path: an if that returns the exception from a fault seam", UnitProject, "void F() { seam.FaultForTests = () => { if (!gate.Wait(TimeSpan.FromSeconds(30))) { return new TimeoutException(); } return null; }; }", "clean" },
         { "the expiry's path: an if that returns null from a fault seam", UnitProject, "void F() { seam.FaultForTests = () => { if (!gate.Wait(TimeSpan.FromSeconds(30))) { return null; } return new TimeoutException(); }; }", "5a" },
         { "the expiry's path: a return through a finally that waits", UnitProject, "void F() { seam.FaultForTests = () => { try { if (!gate.Wait(TimeSpan.FromSeconds(30))) { return new TimeoutException(); } return null; } finally { Assert.True(other.Wait(TimeSpan.FromSeconds(30))); } }; }", "5a" },
+        { "the expiry's path: a throw through a finally that waits", UnitProject, "void F() { seam.HookForTests = () => { try { if (!gate.Wait(TimeSpan.FromSeconds(30))) { throw new TimeoutException(); } } finally { Assert.True(other.Wait(TimeSpan.FromSeconds(30))); } }; }", "5a" },
+        { "the expiry's path: a throw through a finally that does not wait", UnitProject, "void F() { seam.HookForTests = () => { try { if (!gate.Wait(TimeSpan.FromSeconds(30))) { throw new TimeoutException(); } } finally { Press(); } }; }", "clean" },
+        // Pass 5, F2: a catch that may swallow the throw fails closed.
+        { "the expiry's path: a throw a catch around it swallows", UnitProject, "void F() { seam.HookForTests = () => { try { if (!gate.Wait(TimeSpan.FromSeconds(30))) { throw new TimeoutException(); } } catch (TimeoutException) { Press(); } }; }", "5a" },
         { "the expiry's path: a return through a finally that does not wait", UnitProject, "void F() { seam.FaultForTests = () => { try { if (!gate.Wait(TimeSpan.FromSeconds(30))) { return new TimeoutException(); } return null; } finally { Press(); } }; }", "clean" },
         { "the expiry's path: the rest of a switch section throws", UnitProject, "void F() { int k = 1; seam.HookForTests = () => { switch (k) { case 1: if (gate.Wait(TimeSpan.FromSeconds(30))) { return; } throw new TimeoutException(); default: return; } }; }", "clean" },
         { "the expiry's path: the rest of a switch section presses", UnitProject, "void F() { int k = 1; seam.HookForTests = () => { switch (k) { case 1: if (gate.Wait(TimeSpan.FromSeconds(30))) { return; } Press(); break; default: return; } }; }", "5a" },
