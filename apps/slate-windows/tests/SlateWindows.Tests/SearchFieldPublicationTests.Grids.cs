@@ -2622,6 +2622,77 @@ public sealed partial class SearchFieldPublicationTests
         findings.AssertNone("A rename of another row after a choice on an old row did not leave the choice to the refresh");
     });
 
+    /// <summary>CB-35b, NVDA route 7D, V's guard for the redesign's rule (a): a refresh already
+    /// running across a rename, whose rows hold the new path, ends the rename's move, so a note
+    /// made again at the old path and chosen there keeps the reader. The reader sits on topic-45
+    /// with the keys in the quick filter; topic-45.md is renamed to topic-98.md and a new
+    /// topic-45.md is made, both through core; the base's refresh runs to its end before the
+    /// workspace hears of the rename, and its rows publish after the retarget. They hold
+    /// topic-98, the rename's new path, though the query was requested before the rename was
+    /// recorded; the reader then chooses the new topic-45, and the listener's refresh runs. A
+    /// move retired only by the first publication of a query requested after it would outlive
+    /// that publication and take the new topic-45 to topic-98 at the next one; a move retires
+    /// too when its new path's row arrives. Green on 74ae76f3, which retires by arrival. With the
+    /// keys in the quick filter, Bind's restore by key does not land on the new topic-45 by
+    /// itself. Then the base keeps topic-45.md and the grid's current row is on it.</summary>
+    [Fact]
+    public void TabLanding_ARefreshRunningAcrossARenameEndsItsMoveForANoteMadeAgainAtTheOldPath() => Sta(() =>
+    {
+        const string renamed = "topic-98.md";
+        using var host = new ShownShell(BaseFixture());
+        WindowActivation.Activate(host.Shell);
+        (BaseSurfaceView surface, BaseDocumentViewModel model) = OpenTheBase(host);
+        AccessibleDataGrid grid = surface.GridForTests;
+        SeatTheReaderOn(host, grid, model, KeptNote);
+        TextBox field = surface.QuickFilterForTests;
+        Assert.True(field.Focus(), "premise: the quick filter refused the keys");
+        host.Settle();
+
+        host.Session.RenameFile(KeptNote, renamed);
+        _ = host.Session.CreateExclusive(KeptNote, "# Topic 45 again\n\nalpha beta gamma 45\n");
+        model.Refresh();
+        Assert.True(model.WhenAllWorkDrained().Wait(TimeSpan.FromSeconds(10)), "premise: the refresh's work never ended");
+        Assert.True(
+            !grid.Grid.Items.Cast<object>().Any(row => row is BaseGridRowViewModel { Row.FilePath: renamed }),
+            $"premise: the refresh published {renamed} before the retarget; this fact reads its publication after it");
+        host.Workspace.RetargetPath(KeptNote, renamed);
+        Assert.True(model.SelectedRow?.FilePath == renamed, $"premise: after the retarget the base keeps {model.SelectedRow?.FilePath ?? "no row"}, not {renamed}");
+        host.Settle();
+        SettleUntil(
+            host,
+            () => model.State == BaseLoadState.Ready
+                && grid.Grid.Items.Count == 61
+                && grid.Grid.Items.Cast<object>().Any(row => row is BaseGridRowViewModel { Row.FilePath: renamed })
+                && grid.Grid.Items.Cast<object>().Any(row => row is BaseGridRowViewModel { Row.FilePath: KeptNote }),
+            $"premise: the running refresh never published {renamed} beside the new {KeptNote}");
+        DrainTheBase(host, model);
+        Assert.True(field.IsKeyboardFocusWithin, $"premise: the keys are on {Describe(Keyboard.FocusedElement)}, not in the quick filter");
+        string movesAtThePublication = DescribeTheMoves(model);
+        SeatTheReaderOn(host, grid, model, KeptNote);
+
+        int published = 0;
+        void Count(object? sender, EventArgs e) => published++;
+        model.ResultPublished += Count;
+        try
+        {
+            host.Workspace.NotifyBasesOfVaultChange(renamed);
+            host.Workspace.NotifyBasesOfVaultChange(KeptNote);
+            host.Settle();
+            SettleUntil(host, () => published > 0 && model.State == BaseLoadState.Ready, "premise: the listener's refresh never published");
+            DrainTheBase(host, model);
+        }
+        finally
+        {
+            model.ResultPublished -= Count;
+        }
+
+        TellTheRun($"a refresh running across a rename, then a note made again at the old path: at the running refresh's publication the base kept {movesAtThePublication}; after the listener's refresh it keeps {model.SelectedRow?.FilePath ?? "no row"} selected, the current row is {CurrentAt(grid)}, the keys are on {KeysAt(grid)} ({Describe(Keyboard.FocusedElement)})");
+        var findings = new Findings();
+        findings.Expect(model.SelectedRow?.FilePath == KeptNote, $"after the listener's refresh the base keeps {model.SelectedRow?.FilePath ?? "no row"} selected, not the new {KeptNote}");
+        findings.Expect(CurrentIs(grid, KeptNote), $"after the listener's refresh the grid's current row is {CurrentAt(grid)}, not the new {KeptNote}");
+        findings.AssertNone("A refresh running across a rename did not end its move for a note made again at the old path");
+    });
+
     /// <summary>CB-35b, NVDA route 7D, the red team's round 2 Finding 5: a folder renamed from
     /// the Files tree keeps the reader's row of a base in the list layout shown again before the
     /// refresh, as <see cref="TabLanding_AFolderRenamedFromTheFilesTreeKeepsTheRowOfABaseShownAgainBeforeTheRefresh"/>
