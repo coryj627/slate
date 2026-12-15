@@ -2043,6 +2043,53 @@ public sealed partial class SearchFieldPublicationTests
         findings.AssertNone("A row chosen on the old rows after a folder renamed from the Files tree was not kept through the refresh");
     });
 
+    /// <summary>CB-35b, NVDA route 7D, Codex round 2 on route 7D: a folder renamed from the Files
+    /// tree over a base that shows its notes keeps its moves without work that grows as the cube
+    /// of the folder's size. The Files tree hands the rename over one pair per file, and the vault
+    /// listener retargets each pair again (VaultLifecycleViewModel.FileChanges.cs), both on the
+    /// window's thread; the workspace runs <c>WorkspaceViewModel.MovedReaderRow</c> for each pair
+    /// and each live base. It rebuilt the whole list of moves on every call and checked each move
+    /// against the list it was building, one by one: about N³/6 comparisons over a report of N
+    /// pairs, and N³/2 more over the listener's second pass, so a large folder's rename froze the
+    /// window. A pair that changes no move now returns the list as it is, and a rebuild checks
+    /// each move once, through a hash set.</summary>
+    /// <remarks>Here N is 3,000 pairs over the 3,000 row paths the base shows, then the second
+    /// pass. Before the fix: about 4.5e9 tuple comparisons in the first pass and 1.35e10 in the
+    /// second, minutes of work at a few nanoseconds each; one call late in the first pass alone
+    /// costs about 4.5e6 of them, tens of milliseconds. After it: about N × (N + N) string
+    /// checks across both passes, near 3.6e7, well under a second. The ceiling, 10 s, sits far
+    /// from both, and the fact checks it after every call, so the code before the fix fails at
+    /// the ceiling within a call's time of it, about 10 s, instead of running for minutes. The
+    /// moves are checked too: one per file, each from its old path to its new one, in the
+    /// report's order, and the second pass changes none.</remarks>
+    [Fact]
+    public void AFolderRenamedOverThousandsOfShownRowsKeepsItsMovesWithoutCubicWork()
+    {
+        const int count = 3000;
+        const double ceilingSeconds = 10;
+        string[] shown = [.. Enumerable.Range(0, count).Select(index => $"Projects/topic-{index:D4}.md")];
+        (string Old, string New)[] pairs = [.. shown.Select(path => (path, "Archive/" + path["Projects/".Length..]))];
+        IReadOnlyList<(string Source, string Destination)> moves = [];
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        for (int pass = 1; pass <= 2; pass++)
+        {
+            foreach ((string oldPath, string newPath) in pairs)
+            {
+                (_, moves) = WorkspaceViewModel.MovedReaderRow(null, moves, shown, oldPath, newPath);
+                Assert.True(
+                    clock.Elapsed.TotalSeconds < ceilingSeconds,
+                    $"pass {pass}, the pair for {oldPath}: {clock.Elapsed.TotalSeconds:F1} s spent keeping the moves of {count} pairs over {count} shown rows, past the {ceilingSeconds} s ceiling; the work grows faster than pairs times rows");
+            }
+
+            Assert.True(moves.Count == count, $"after pass {pass} the base keeps {moves.Count} moves, not one per file, {count}");
+            Assert.True(
+                moves.Select((move, index) => move == (pairs[index].Old, pairs[index].New)).All(same => same),
+                $"after pass {pass} the moves are not each file's own, from its old path to its new one, in the report's order");
+        }
+
+        TellTheRun($"{count} pairs over {count} shown rows, twice: {clock.Elapsed.TotalMilliseconds:F0} ms");
+    }
+
     /// <summary>NVDA route 7D: the folder Projects renamed to Archive through the Files tree's own
     /// rename, wired to the workspace as the vault lifecycle wires it
     /// (VaultLifecycleViewModel.InitializeWorkspace). Returns core's moved pairs in the order the
