@@ -2566,6 +2566,78 @@ public sealed partial class SearchFieldPublicationTests
         findings.AssertNone("A folder renamed after a row's own rename did not carry a row chosen on its old row through both");
     });
 
+    /// <summary>CB-35b, NVDA route 7D, the red team's round 2 Finding 5: a folder renamed from
+    /// the Files tree keeps the reader's row of a base in the list layout shown again before the
+    /// refresh, as <see cref="TabLanding_AFolderRenamedFromTheFilesTreeKeepsTheRowOfABaseShownAgainBeforeTheRefresh"/>
+    /// keeps it in the table. Notes.base, at the root, lists the 60 notes in Projects; the reader
+    /// chooses topic-45 and goes to topic-01's tab; Projects is renamed to Archive from the Files
+    /// tree and the listener retargets each pair; the reader comes back before the refresh. The
+    /// list matched the kept row by its path alone, so the old rows, which hold no row at
+    /// Archive/topic-45.md, dropped the base's selection, and the refresh found nothing to keep.
+    /// The list now matches as the grid does, under either path while a move covers the row.
+    /// Then the base keeps Archive/topic-45.md, and the list's selected item is its row.</summary>
+    [Fact]
+    public void TabLanding_AFolderRenamedFromTheFilesTreeKeepsTheRowOfAListShownAgainBeforeTheRefresh() => Sta(() =>
+    {
+        const string before = "Projects/topic-45.md";
+        const string after = "Archive/topic-45.md";
+        using var host = new ShownShell(FolderRowsListFixture());
+        WindowActivation.Activate(host.Shell);
+        using var files = new ShownShellSidebar(host);
+        host.Workspace.OpenPath("Notes.base");
+        host.Settle();
+        BaseSurfaceView surface = Descendants<BaseSurfaceView>(host.Shell).Single(view => view.IsVisible);
+        BaseDocumentViewModel model = Assert.IsType<BaseDocumentViewModel>(surface.Model);
+        SettleUntil(host, () => model.State == BaseLoadState.Ready && ListRows(surface.ListForTests).Count == 60, "premise: the base never listed its 60 rows");
+        DrainTheBase(host, model);
+        Assert.True(surface.ListForTests.IsVisible, "premise: the base shows no list; this fact reads the list layout");
+        surface.ListForTests.SelectedItem = Assert.Single(ListRows(surface.ListForTests), item => item.Row?.FilePath == before);
+        host.Settle();
+        Assert.True(model.SelectedRow?.FilePath == before, $"premise: choosing {before} in the list left the base keeping {model.SelectedRow?.FilePath ?? "no row"}");
+        (WorkspaceGroupViewModel group, WorkspaceTabViewModel baseTab) = GoToANewNoteTab(host, "Projects/topic-01.md");
+
+        List<(string Old, string New)> pairs = RenameProjectsFromTheFilesTree(host, files, "a list in an inactive tab");
+        host.Settle();
+        Assert.True(ReferenceEquals(baseTab.Base, model), "premise: the rename replaced the base's document");
+        ReplayTheListenersRetargets(host, pairs);
+        host.Settle();
+        Assert.True(model.SelectedRow?.FilePath == after, $"premise: after the listener's retargets the base keeps {model.SelectedRow?.FilePath ?? "no row"} selected, not {after}");
+
+        PressThroughTheWindow(host, Key.Tab, ModifierKeys.Control);
+        host.Settle();
+        host.Settle();
+        Assert.True(ReferenceEquals(group.ActiveTab, baseTab), $"premise: Ctrl+Tab left {group.ActiveTab?.Path ?? "no tab"} active, not the base");
+        BaseSurfaceView shown = Assert.Single(Descendants<BaseSurfaceView>(host.Shell), view => view.IsVisible && ReferenceEquals(view.Model, model));
+        ListBox list = shown.ListForTests;
+        Assert.True(
+            ListRows(list).Any(item => item.Row?.FilePath == before),
+            $"premise: shown again before the refresh, the list no longer holds the old row of {before}; this fact reads the old rows");
+        string keptAtTheSwitch = model.SelectedRow?.FilePath ?? "no row";
+        var findings = new Findings();
+        findings.Expect(keptAtTheSwitch == after, $"shown again before the refresh, the base keeps {keptAtTheSwitch}, not {after}: the list's old rows dropped it");
+
+        ReplayTheListenersNotifies(host, pairs);
+        host.Settle();
+        SettleUntil(
+            host,
+            () => model.State == BaseLoadState.Ready
+                && ListRows(list).Count == 60
+                && ListRows(list).Any(item => item.Row?.FilePath == after),
+            $"premise: the base never relisted its 60 rows with {after}");
+        DrainTheBase(host, model);
+
+        string selectedItem = list.SelectedItem is BaseListItemViewModel { Row: { } row } ? row.FilePath : "no row";
+        TellTheRun($"a list shown again before a folder rename's refresh: at the switch the base kept {keptAtTheSwitch}; after the refresh it keeps {model.SelectedRow?.FilePath ?? "no row"} selected, the list's selected item is {selectedItem}");
+        findings.Expect(model.SelectedRow?.FilePath == after, $"after the refresh the base keeps {model.SelectedRow?.FilePath ?? "no row"} selected, not {after}");
+        findings.Expect(selectedItem == after, $"after the refresh the list's selected item is {selectedItem}, not {after}");
+        findings.AssertNone("A folder renamed from the Files tree did not keep the reader's row of a list shown again before the refresh");
+    });
+
+    /// <summary>CB-35b, the red team's round 2 Finding 5: the rows a base's list holds, without
+    /// its group headers.</summary>
+    private static List<BaseListItemViewModel> ListRows(ListBox list) =>
+        [.. (list.ItemsSource ?? Array.Empty<object>()).Cast<object>().OfType<BaseListItemViewModel>().Where(item => item.Row is not null)];
+
     /// <summary>CB-35b, Codex round 3 on route 7D: <paramref name="note"/> opened in a new tab
     /// beside the active base's, which it hides. Returns the group and the base's tab.</summary>
     private static (WorkspaceGroupViewModel Group, WorkspaceTabViewModel BaseTab) GoToANewNoteTab(ShownShell host, string note)
@@ -3973,6 +4045,11 @@ public sealed partial class SearchFieldPublicationTests
     /// moves every note row's path and not the base's.</summary>
     private static (string Path, string Text)[] FolderRowsFixture() =>
         [.. BaseFixture(threeColumns: true).Select(file => file.Path == "Notes.base" ? file : ("Projects/" + file.Path, file.Text))];
+
+    /// <summary>CB-35b, the red team's round 2 Finding 5: <see cref="FolderRowsFixture"/> with its
+    /// base's one view in the list layout.</summary>
+    private static (string Path, string Text)[] FolderRowsListFixture() =>
+        [.. FolderRowsFixture().Select(file => file.Path == "Notes.base" ? (file.Path, file.Text.Replace("type: table", "type: list", StringComparison.Ordinal)) : file)];
 
     /// <summary>CB-35b, the lead's R3: three topics and a table base over them with three
     /// columns, the file's name, folder and extension, so every row is realized and the last row
