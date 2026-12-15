@@ -2356,6 +2356,77 @@ public sealed partial class SearchFieldPublicationTests
         findings.AssertNone("A publication that brought one rename's rows did not keep the move of another still waiting");
     });
 
+    /// <summary>CB-35b, NVDA route 7D, the red team's round 1 schedule A: two renames under a
+    /// filtered base, the second to the path the first freed, keep the reader's note once the
+    /// filter is cleared. The reader sits on topic-45 and filters the base with 'topic-4';
+    /// topic-44.md is renamed to topic-97.md and topic-45.md to topic-44.md, so the base keeps
+    /// topic-44.md, the note that was topic-45; the listener's refresh shows the filter's rows,
+    /// which hold the new topic-44 and not topic-97. A publication retired only the moves whose
+    /// rows it brought, so the first rename's move waited; clearing the filter brought topic-97,
+    /// and its retirement caught the kept topic-44 up through that move, already behind it, to
+    /// topic-97, the note that was topic-44. Each move now carries its sequence and the kept row
+    /// the sequence it is current through, so a move it went through is never applied to it
+    /// again. Then the base keeps topic-44.md and the grid's current row is on it.</summary>
+    [Fact]
+    public void TabLanding_TwoRenamesUnderAFilteredBaseKeepTheReadersNoteOnceTheFilterIsCleared() => Sta(() =>
+    {
+        const string first = "topic-44.md";
+        const string firstRenamed = "topic-97.md";
+        using var host = new ShownShell(BaseFixture());
+        WindowActivation.Activate(host.Shell);
+        (BaseSurfaceView surface, BaseDocumentViewModel model) = OpenTheBase(host);
+        AccessibleDataGrid grid = surface.GridForTests;
+        SeatTheReaderOn(host, grid, model, KeptNote);
+        TextBox field = surface.QuickFilterForTests;
+        Assert.True(field.Focus(), "premise: the quick filter refused the keys");
+        host.Settle();
+        field.Text = "topic-4";
+        SettleUntil(
+            host,
+            () => model.QuickFilterActive
+                && grid.Grid.Items.Count > 0
+                && grid.Grid.Items.Cast<object>().All(row => row is BaseGridRowViewModel { Row.FilePath: var path } && path.StartsWith("topic-4", StringComparison.Ordinal)),
+            "premise: the filter 'topic-4' never published its rows");
+        DrainTheBase(host, model);
+        Assert.True(model.SelectedRow?.FilePath == KeptNote, $"premise: filtered with 'topic-4' the base keeps {model.SelectedRow?.FilePath ?? "no row"}, not {KeptNote}");
+
+        host.Session.RenameFile(first, firstRenamed);
+        host.Workspace.RetargetPath(first, firstRenamed);
+        host.Session.RenameFile(KeptNote, first);
+        host.Workspace.RetargetPath(KeptNote, first);
+        host.Settle();
+        Assert.True(model.SelectedRow?.FilePath == first, $"premise: after the renames the base keeps {model.SelectedRow?.FilePath ?? "no row"}, not {first}, the note that was {KeptNote}");
+        host.Workspace.NotifyBasesOfVaultChange(firstRenamed);
+        host.Workspace.NotifyBasesOfVaultChange(first);
+        host.Workspace.NotifyBasesOfVaultChange(KeptNote);
+        host.Settle();
+        SettleUntil(
+            host,
+            () => model.State == BaseLoadState.Ready
+                && model.QuickFilterActive
+                && grid.Grid.Items.Cast<object>().Any(row => row is BaseGridRowViewModel { Row.FilePath: first })
+                && !grid.Grid.Items.Cast<object>().Any(row => row is BaseGridRowViewModel { Row.FilePath: KeptNote or firstRenamed }),
+            $"premise: the refresh under the filter never showed the new {first} without {KeptNote} or {firstRenamed}");
+        DrainTheBase(host, model);
+        string afterTheRefresh = DescribeTheMoves(model);
+
+        field.Text = string.Empty;
+        SettleUntil(
+            host,
+            () => model.State == BaseLoadState.Ready
+                && !model.QuickFilterActive
+                && grid.Grid.Items.Count == 60
+                && grid.Grid.Items.Cast<object>().Any(row => row is BaseGridRowViewModel { Row.FilePath: firstRenamed }),
+            $"premise: clearing the filter never published the 60 rows with {firstRenamed}");
+        DrainTheBase(host, model);
+
+        TellTheRun($"two renames under a filtered base, the second to the path the first freed: after the filter's refresh the base kept {afterTheRefresh}; with the filter cleared it keeps {model.SelectedRow?.FilePath ?? "no row"} selected, the current row is {CurrentAt(grid)}, the keys are on {KeysAt(grid)} ({Describe(Keyboard.FocusedElement)})");
+        var findings = new Findings();
+        findings.Expect(model.SelectedRow?.FilePath == first, $"with the filter cleared the base keeps {model.SelectedRow?.FilePath ?? "no row"} selected, not {first}, the note that was {KeptNote}");
+        findings.Expect(CurrentIs(grid, first), $"with the filter cleared the grid's current row is {CurrentAt(grid)}, not {first}");
+        findings.AssertNone("Two renames under a filtered base did not keep the reader's note once the filter was cleared");
+    });
+
     /// <summary>CB-35b, Codex round 3 on route 7D: <paramref name="note"/> opened in a new tab
     /// beside the active base's, which it hides. Returns the group and the base's tab.</summary>
     private static (WorkspaceGroupViewModel Group, WorkspaceTabViewModel BaseTab) GoToANewNoteTab(ShownShell host, string note)
