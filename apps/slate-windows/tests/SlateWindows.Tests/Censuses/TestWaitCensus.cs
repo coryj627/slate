@@ -5577,7 +5577,8 @@ public sealed class TestWaitCensus
                         $"{TextOf(park.Call)} (its bound is the parameter {calls[0].Parameter}, and each call must pass {boundName} {bound}: {string.Join("; ", off)})"));
                 }
                 continue;
-            }            string said = park.Bound is { } folded
+            }
+            string said = park.Bound is { } folded
                 ? $"its bound is {folded}, not the park bound {boundName} {bound}"
                 : $"the bound does not fold: use {boundName}";
             found.Add(new ClockSite(fileOf(park.Call.SyntaxTree), ClockSyntax.MemberOf(park.Call), LineOf(park.Call), $"{TextOf(park.Call)} ({said})"));
@@ -6600,106 +6601,106 @@ public sealed class TestWaitCensus
                     }
                     return PathEnd.Falls;
                 case IfStatementSyntax branch:
-                {
-                    PathEnd head = Scan(branch.Condition, steps);
-                    if (head != PathEnd.Falls)
                     {
-                        return head;
-                    }
-                    PathEnd taken = Run(branch.Statement, steps);
-                    PathEnd other = branch.Else is { } otherwise ? Run(otherwise.Statement, steps) : PathEnd.Falls;
-                    return Every(taken, other);
-                }
-                case SwitchStatementSyntax choice:
-                {
-                    PathEnd head = Scan(choice.Expression, steps);
-                    if (head != PathEnd.Falls)
-                    {
-                        return head;
-                    }
-                    PathEnd all = choice.Sections.Any(section => section.Labels.Any(label => label is DefaultSwitchLabelSyntax))
-                        ? PathEnd.Counts
-                        : PathEnd.Falls;
-                    foreach (SwitchSectionSyntax section in choice.Sections)
-                    {
-                        PathEnd end = PathEnd.Falls;
-                        foreach (StatementSyntax inner in section.Statements)
+                        PathEnd head = Scan(branch.Condition, steps);
+                        if (head != PathEnd.Falls)
                         {
-                            end = Run(inner, steps);
-                            if (end != PathEnd.Falls)
+                            return head;
+                        }
+                        PathEnd taken = Run(branch.Statement, steps);
+                        PathEnd other = branch.Else is { } otherwise ? Run(otherwise.Statement, steps) : PathEnd.Falls;
+                        return Every(taken, other);
+                    }
+                case SwitchStatementSyntax choice:
+                    {
+                        PathEnd head = Scan(choice.Expression, steps);
+                        if (head != PathEnd.Falls)
+                        {
+                            return head;
+                        }
+                        PathEnd all = choice.Sections.Any(section => section.Labels.Any(label => label is DefaultSwitchLabelSyntax))
+                            ? PathEnd.Counts
+                            : PathEnd.Falls;
+                        foreach (SwitchSectionSyntax section in choice.Sections)
+                        {
+                            PathEnd end = PathEnd.Falls;
+                            foreach (StatementSyntax inner in section.Statements)
                             {
-                                break;
+                                end = Run(inner, steps);
+                                if (end != PathEnd.Falls)
+                                {
+                                    break;
+                                }
+                            }
+                            all = Every(all, end);
+                        }
+                        return all;
+                    }
+                case TryStatementSyntax attempt:
+                    {
+                        // The try body and each catch are branches; a finally
+                        // runs after whichever ran.
+                        PathEnd body = Run(attempt.Block, steps);
+                        foreach (CatchClauseSyntax handler in attempt.Catches)
+                        {
+                            body = Every(body, Run(handler.Block, steps));
+                        }
+                        if (attempt.Finally is { } last)
+                        {
+                            PathEnd closing = Run(last.Block, steps);
+                            if (closing == PathEnd.Fails || body == PathEnd.Falls)
+                            {
+                                return closing;
                             }
                         }
-                        all = Every(all, end);
+                        return body;
                     }
-                    return all;
-                }
-                case TryStatementSyntax attempt:
-                {
-                    // The try body and each catch are branches; a finally
-                    // runs after whichever ran.
-                    PathEnd body = Run(attempt.Block, steps);
-                    foreach (CatchClauseSyntax handler in attempt.Catches)
-                    {
-                        body = Every(body, Run(handler.Block, steps));
-                    }
-                    if (attempt.Finally is { } last)
-                    {
-                        PathEnd closing = Run(last.Block, steps);
-                        if (closing == PathEnd.Fails || body == PathEnd.Falls)
-                        {
-                            return closing;
-                        }
-                    }
-                    return body;
-                }
                 case WhileStatementSyntax or ForStatementSyntax or CommonForEachStatementSyntax or DoStatementSyntax:
-                {
-                    // A loop on the path: its head runs first; a body that may
-                    // run no time is a branch beside the loop's end.
-                    PathEnd head = statement switch
                     {
-                        WhileStatementSyntax whileLoop => Scan(whileLoop.Condition, steps),
-                        ForStatementSyntax forLoop => InOrder(
-                            [forLoop.Declaration, .. forLoop.Initializers, forLoop.Condition], steps),
-                        CommonForEachStatementSyntax eachLoop => Scan(eachLoop.Expression, steps),
-                        _ => PathEnd.Falls,
-                    };
-                    if (head != PathEnd.Falls)
-                    {
-                        return head;
+                        // A loop on the path: its head runs first; a body that may
+                        // run no time is a branch beside the loop's end.
+                        PathEnd head = statement switch
+                        {
+                            WhileStatementSyntax whileLoop => Scan(whileLoop.Condition, steps),
+                            ForStatementSyntax forLoop => InOrder(
+                                [forLoop.Declaration, .. forLoop.Initializers, forLoop.Condition], steps),
+                            CommonForEachStatementSyntax eachLoop => Scan(eachLoop.Expression, steps),
+                            _ => PathEnd.Falls,
+                        };
+                        if (head != PathEnd.Falls)
+                        {
+                            return head;
+                        }
+                        PathEnd body = Run(BodyOf(statement)!, steps);
+                        if (statement is DoStatementSyntax doLoop)
+                        {
+                            return body != PathEnd.Falls ? body : Scan(doLoop.Condition, steps);
+                        }
+                        return RunsOnlyAgain(statement) ? body : Every(body, PathEnd.Falls);
                     }
-                    PathEnd body = Run(BodyOf(statement)!, steps);
-                    if (statement is DoStatementSyntax doLoop)
-                    {
-                        return body != PathEnd.Falls ? body : Scan(doLoop.Condition, steps);
-                    }
-                    return RunsOnlyAgain(statement) ? body : Every(body, PathEnd.Falls);
-                }
                 case GotoStatementSyntax:
                     // Too complex to walk: fail closed.
                     return PathEnd.Fails;
                 case UsingStatementSyntax or LockStatementSyntax or LabeledStatementSyntax or CheckedStatementSyntax or FixedStatementSyntax:
-                {
-                    StatementSyntax inner = statement switch
                     {
-                        UsingStatementSyntax used => used.Statement,
-                        LockStatementSyntax locked => locked.Statement,
-                        LabeledStatementSyntax labeled => labeled.Statement,
-                        CheckedStatementSyntax checkedBlock => checkedBlock.Block,
-                        _ => ((FixedStatementSyntax)statement).Statement,
-                    };
-                    PathEnd head = statement switch
-                    {
-                        UsingStatementSyntax { Expression: { } resource } => Scan(resource, steps),
-                        UsingStatementSyntax { Declaration: { } declared } => Scan(declared, steps),
-                        LockStatementSyntax locked => Scan(locked.Expression, steps),
-                        FixedStatementSyntax fixedStatement => Scan(fixedStatement.Declaration, steps),
-                        _ => PathEnd.Falls,
-                    };
-                    return head != PathEnd.Falls ? head : Run(inner, steps);
-                }
+                        StatementSyntax inner = statement switch
+                        {
+                            UsingStatementSyntax used => used.Statement,
+                            LockStatementSyntax locked => locked.Statement,
+                            LabeledStatementSyntax labeled => labeled.Statement,
+                            CheckedStatementSyntax checkedBlock => checkedBlock.Block,
+                            _ => ((FixedStatementSyntax)statement).Statement,
+                        };
+                        PathEnd head = statement switch
+                        {
+                            UsingStatementSyntax { Expression: { } resource } => Scan(resource, steps),
+                            UsingStatementSyntax { Declaration: { } declared } => Scan(declared, steps),
+                            LockStatementSyntax locked => Scan(locked.Expression, steps),
+                            FixedStatementSyntax fixedStatement => Scan(fixedStatement.Declaration, steps),
+                            _ => PathEnd.Falls,
+                        };
+                        return head != PathEnd.Falls ? head : Run(inner, steps);
+                    }
                 default:
                     return Scan(statement, steps);
             }
@@ -6725,42 +6726,42 @@ public sealed class TestWaitCensus
                 case AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax:
                     return PathEnd.Falls;
                 case ConditionalExpressionSyntax choice:
-                {
-                    PathEnd head = Scan(choice.Condition, steps);
-                    return head != PathEnd.Falls ? head : Every(Scan(choice.WhenTrue, steps), Scan(choice.WhenFalse, steps));
-                }
+                    {
+                        PathEnd head = Scan(choice.Condition, steps);
+                        return head != PathEnd.Falls ? head : Every(Scan(choice.WhenTrue, steps), Scan(choice.WhenFalse, steps));
+                    }
                 case BinaryExpressionSyntax shortCircuit when shortCircuit.IsKind(SyntaxKind.LogicalAndExpression)
                     || shortCircuit.IsKind(SyntaxKind.LogicalOrExpression)
                     || shortCircuit.IsKind(SyntaxKind.CoalesceExpression):
-                {
-                    PathEnd head = Scan(shortCircuit.Left, steps);
-                    return head != PathEnd.Falls ? head : Every(Scan(shortCircuit.Right, steps), PathEnd.Falls);
-                }
+                    {
+                        PathEnd head = Scan(shortCircuit.Left, steps);
+                        return head != PathEnd.Falls ? head : Every(Scan(shortCircuit.Right, steps), PathEnd.Falls);
+                    }
                 case AssignmentExpressionSyntax coalescing when coalescing.IsKind(SyntaxKind.CoalesceAssignmentExpression):
-                {
-                    PathEnd head = Scan(coalescing.Left, steps);
-                    return head != PathEnd.Falls ? head : Every(Scan(coalescing.Right, steps), PathEnd.Falls);
-                }
+                    {
+                        PathEnd head = Scan(coalescing.Left, steps);
+                        return head != PathEnd.Falls ? head : Every(Scan(coalescing.Right, steps), PathEnd.Falls);
+                    }
                 case ConditionalAccessExpressionSyntax access:
-                {
-                    PathEnd head = Scan(access.Expression, steps);
-                    return head != PathEnd.Falls ? head : Every(Scan(access.WhenNotNull, steps), PathEnd.Falls);
-                }
+                    {
+                        PathEnd head = Scan(access.Expression, steps);
+                        return head != PathEnd.Falls ? head : Every(Scan(access.WhenNotNull, steps), PathEnd.Falls);
+                    }
                 case SwitchExpressionSyntax choice:
-                {
-                    PathEnd head = Scan(choice.GoverningExpression, steps);
-                    if (head != PathEnd.Falls || choice.Arms.Count == 0)
                     {
-                        return head;
+                        PathEnd head = Scan(choice.GoverningExpression, steps);
+                        if (head != PathEnd.Falls || choice.Arms.Count == 0)
+                        {
+                            return head;
+                        }
+                        PathEnd all = PathEnd.Counts;
+                        foreach (SwitchExpressionArmSyntax arm in choice.Arms)
+                        {
+                            PathEnd guard = arm.WhenClause is { } guardClause ? Scan(guardClause.Condition, steps) : PathEnd.Falls;
+                            all = Every(all, guard != PathEnd.Falls ? guard : Scan(arm.Expression, steps));
+                        }
+                        return all;
                     }
-                    PathEnd all = PathEnd.Counts;
-                    foreach (SwitchExpressionArmSyntax arm in choice.Arms)
-                    {
-                        PathEnd guard = arm.WhenClause is { } guardClause ? Scan(guardClause.Condition, steps) : PathEnd.Falls;
-                        all = Every(all, guard != PathEnd.Falls ? guard : Scan(arm.Expression, steps));
-                    }
-                    return all;
-                }
             }
             foreach (SyntaxNode child in node.ChildNodes())
             {
@@ -6797,45 +6798,45 @@ public sealed class TestWaitCensus
                 case InvocationExpressionSyntax call when IsAnAssertCall(call):
                     return PathEnd.Counts;
                 case ThrowStatementSyntax or ThrowExpressionSyntax:
-                {
-                    // A catch around the throw that does not throw again may
-                    // swallow it: fail closed, whatever type it catches, unless
-                    // it records the caught exception (the lead's ruling,
-                    // option (a), after the 92af95c1 run).
-                    if (node.Ancestors().TakeWhile(around => !ClockSyntax.IsFunction(around)).OfType<TryStatementSyntax>()
-                        .Any(attempt => attempt.Block.Span.Contains(node.Span)
-                            && attempt.Catches.Any(handler => handler.Block.Statements.LastOrDefault() is not ThrowStatementSyntax
-                                && !CatchRecords(handler))))
                     {
-                        return PathEnd.Fails;
+                        // A catch around the throw that does not throw again may
+                        // swallow it: fail closed, whatever type it catches, unless
+                        // it records the caught exception (the lead's ruling,
+                        // option (a), after the 92af95c1 run).
+                        if (node.Ancestors().TakeWhile(around => !ClockSyntax.IsFunction(around)).OfType<TryStatementSyntax>()
+                            .Any(attempt => attempt.Block.Span.Contains(node.Span)
+                                && attempt.Catches.Any(handler => handler.Block.Statements.LastOrDefault() is not ThrowStatementSyntax
+                                    && !CatchRecords(handler))))
+                        {
+                            return PathEnd.Fails;
+                        }
+                        // A throw leaves each try around it as a return does: each
+                        // finally runs before the exception goes out (the lead's
+                        // ruling: a return and a throw through a finally answer the same).
+                        PathEnd closing = FinallysOnTheWayOut(node, steps);
+                        return closing != PathEnd.Falls ? closing : PathEnd.Counts;
                     }
-                    // A throw leaves each try around it as a return does: each
-                    // finally runs before the exception goes out (the lead's
-                    // ruling: a return and a throw through a finally answer the same).
-                    PathEnd closing = FinallysOnTheWayOut(node, steps);
-                    return closing != PathEnd.Falls ? closing : PathEnd.Counts;
-                }
                 case ReturnStatementSyntax { Expression: null }:
                     return PathEnd.Fails;
                 case ReturnStatementSyntax returned:
-                {
-                    // A return leaves each try or catch around it through its
-                    // finally, which runs before the value goes out.
-                    PathEnd closing = FinallysOnTheWayOut(returned, steps);
-                    if (closing != PathEnd.Falls)
                     {
-                        return closing;
+                        // A return leaves each try or catch around it through its
+                        // finally, which runs before the value goes out.
+                        PathEnd closing = FinallysOnTheWayOut(returned, steps);
+                        if (closing != PathEnd.Falls)
+                        {
+                            return closing;
+                        }
+                        // Rule 2: an exception the expiry creates, handed back to
+                        // the product through a fault seam, as a ?: arm is.
+                        if (ClockSyntax.Bare(returned.Expression) is BaseObjectCreationExpressionSyntax created
+                            && IsAnException(ModelOf(created).GetTypeInfo(created).Type)
+                            && ReturnedFromAFaultSeam(returned.Expression))
+                        {
+                            return PathEnd.Counts;
+                        }
+                        return ReturnUses(returned, null, steps) ? PathEnd.Counts : PathEnd.Fails;
                     }
-                    // Rule 2: an exception the expiry creates, handed back to
-                    // the product through a fault seam, as a ?: arm is.
-                    if (ClockSyntax.Bare(returned.Expression) is BaseObjectCreationExpressionSyntax created
-                        && IsAnException(ModelOf(created).GetTypeInfo(created).Type)
-                        && ReturnedFromAFaultSeam(returned.Expression))
-                    {
-                        return PathEnd.Counts;
-                    }
-                    return ReturnUses(returned, null, steps) ? PathEnd.Counts : PathEnd.Fails;
-                }
                 case BreakStatementSyntax leave:
                     return LoopAround(leave, throughSwitch: false) is { } broken and not SwitchStatementSyntax
                         ? After(broken, steps)
@@ -6922,15 +6923,15 @@ public sealed class TestWaitCensus
                         continue;
                     // Leaving a try body or a catch runs the finally first.
                     case TryStatementSyntax attempt when attempt.Finally is { } last && current != last:
-                    {
-                        PathEnd closing = Run(last.Block, steps);
-                        if (closing != PathEnd.Falls)
                         {
-                            return closing;
+                            PathEnd closing = Run(last.Block, steps);
+                            if (closing != PathEnd.Falls)
+                            {
+                                return closing;
+                            }
+                            current = attempt;
+                            continue;
                         }
-                        current = attempt;
-                        continue;
-                    }
                     case WhileStatementSyntax or DoStatementSyntax or ForStatementSyntax or CommonForEachStatementSyntax
                         when parent is StatementSyntax loop && BodyOf(loop) == current:
                         return Again(loop, steps);
@@ -7344,19 +7345,19 @@ public sealed class TestWaitCensus
         /// A branch in the body may hand a round's gate to a member that
         /// takes it again (ReadingFocusTests' LetTheHeldFetchRunOut), which
         /// this reading cannot follow, so a branch around the release is
-        /// allowed.</summary>
+        /// allowed. The loop credits every element only when it can end only
+        /// by its condition: a break, return, throw or goto out of it fails
+        /// closed (the lead's ruling, pass 5, F7).</summary>
         private static bool ReleasesInTheLoop(WhileStatementSyntax drain, ExpressionSyntax receiver) =>
             drain.Span.Contains(receiver.Span)
             && !receiver.Ancestors().TakeWhile(node => node != drain)
                 .Any(node => node is AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax)
-            // The lead's ruling (pass 5, F7): the loop credits every element
-            // only when it can end only by its condition. A break, return,
-            // throw or goto out of it fails closed.
             && !drain.Statement.DescendantNodesAndSelf(node => node is not (AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax))
                 .Any(node => node is ReturnStatementSyntax or ThrowStatementSyntax or GotoStatementSyntax
                     || (node is BreakStatementSyntax leave
                         && leave.Ancestors().FirstOrDefault(around => around is WhileStatementSyntax or DoStatementSyntax
                             or ForStatementSyntax or CommonForEachStatementSyntax or SwitchStatementSyntax) == drain));
+
         /// <summary>The identities 1 to 10: the names an expression of a
         /// gate goes by. <paramref name="release"/> reads a release's
         /// receiver, where one element of a collection names no gate of it and
@@ -9143,7 +9144,9 @@ public sealed class TestWaitCensus
 
     /// <summary>What every planted park stands in: a seam with hooks of each
     /// delegate shape, a lane that runs a lambda and hands back its answer,
-    /// and a class with gates, flags and the wrappers the scope reads.</summary>
+    /// and a class with gates, flags and the wrappers the scope reads. P's own
+    /// gates are released in its Dispose, so a row about 5a or 5b is not also
+    /// a row about 5c.</summary>
     private static string PlantedParkOpening(string project) =>
         "using System.Threading;\nusing System.Threading.Tasks;\nusing Xunit;\n"
         + "namespace SlateWindows.Tests.Planted;\n"
@@ -9155,8 +9158,6 @@ public sealed class TestWaitCensus
         + "sealed class P : IDisposable { private readonly ManualResetEventSlim gate = new(false); private readonly ManualResetEventSlim other = new(false); "
         + "private readonly Seam seam = new(); private bool g = true; private int late; "
         + "private static readonly TimeSpan SixMinutes = TimeSpan.FromMinutes(6); private static readonly TimeSpan FiveMinutes = TimeSpan.FromMinutes(5); "
-        // P's own gates are released in its Dispose, so a row about 5a or 5b
-        // is not also a row about 5c.
         + "public void Dispose() { gate.Set(); other.Set(); } "
         + (project == UnitProject
             ? "private static void RunSta(Action body) => SlateWindows.Tests.StaThread.Run(body, TimeSpan.FromSeconds(180)); "
