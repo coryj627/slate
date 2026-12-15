@@ -1572,6 +1572,7 @@ public sealed partial class SearchFieldPublicationTests
         TextBox field = surface.QuickFilterForTests;
         Assert.True(grid.Grid.Columns.Count == 3, $"premise: {route}, the view shows {grid.Grid.Columns.Count} columns, not 3");
         WorkspaceGroupViewModel firstGroup = host.Workspace.ActiveGroup;
+        WorkspaceTabViewModel firstBase = firstGroup.ActiveTab ?? throw new InvalidOperationException($"premise: {route}, no tab is active");
         SeatTheReader(host, grid, model);
         AccessibleDataGrid? idle = null;
         if (twoGroups)
@@ -1583,10 +1584,23 @@ public sealed partial class SearchFieldPublicationTests
             Assert.False(ReferenceEquals(secondGroup, firstGroup), $"premise: {route}, Split Right made no second group");
             WorkspaceTabViewModel secondBase = Assert.Single(secondGroup.Tabs, tab => tab.Path.EndsWith("Notes.base", StringComparison.Ordinal));
             Assert.True(ReferenceEquals(secondBase.Base, model), $"premise: {route}, the second group's base tab does not share the first group's base document");
+            // Each group shows its tab's base in a surface of its own, found by the group's tab:
+            // Split Right lays the first group out again, so the surface it showed before the
+            // split may be another now, and the Bases dock's surface is in the window too.
+            surface = Assert.Single(
+                Descendants<BaseSurfaceView>(host.Shell),
+                view => Above<TabControl>(view) is { } control && control.Items.Contains(firstBase));
             BaseSurfaceView other = Assert.Single(
                 Descendants<BaseSurfaceView>(host.Shell),
-                view => !ReferenceEquals(view, surface) && view.IsVisible && ReferenceEquals(view.Model, model));
+                view => Above<TabControl>(view) is { } control && control.Items.Contains(secondBase));
+            Assert.False(ReferenceEquals(surface, other), $"premise: {route}, both groups' base tabs are in one surface");
+            grid = surface.GridForTests;
+            field = surface.QuickFilterForTests;
             AccessibleDataGrid second = other.GridForTests;
+            SettleUntil(
+                host,
+                () => surface.IsVisible && other.IsVisible && ReferenceEquals(surface.Model, model) && ReferenceEquals(other.Model, model) && grid.Grid.Items.Count == 60,
+                $"premise: {route}, the two groups' surfaces never both showed the base");
             idle = second;
             SettleUntil(host, () => second.Grid.Items.Count == 60, $"premise: {route}, the second group's base never showed its 60 rows");
             DrainTheBase(host, model);
