@@ -3870,7 +3870,7 @@ internal sealed partial class WorkspaceViewModel : BindableBase, IDisposable
                 // Codex round 1: a folder renamed under the reader moves the row's note
                 // too, so the row's path moves with it, as the base's own does.
                 (BasesRow? seedRow, (string, string)? seedMove) =
-                    MovedReaderRow(oldDocument.SelectedRow, source, destination);
+                    MovedReaderRow(oldDocument.SelectedRow, oldDocument.RowsMovedBy, source, destination);
                 tab.AttachBaseDocument(BaseDocumentFor(
                     newPath,
                     seedRow: seedRow,
@@ -3894,12 +3894,32 @@ internal sealed partial class WorkspaceViewModel : BindableBase, IDisposable
     /// base and its notes) moves the row's path as it moves the base's, keeping its task
     /// ordinal; the move is returned so the surface can still find the row under its old path
     /// until it binds the new document's rows. A row the rename does not cover is returned as
-    /// it is, with no move.</summary>
+    /// it is, with no move. Codex round 2: a document made for an earlier rename that has not
+    /// bound yet still has that move (<paramref name="pending"/>), and a landing on the rows the
+    /// surface still shows may have written its row back at the old path. The row is first
+    /// moved by the pending move, then by this one, and the moves are joined into one from the
+    /// old rows' paths when the first move's destination lies under this one's source; else
+    /// the pending move is kept when this rename does not cover the row, and this rename's
+    /// alone is returned when it does.</summary>
     internal static (BasesRow? Row, (string Source, string Destination)? Move) MovedReaderRow(
-        BasesRow? row, string source, string destination) =>
-        row is not null && TryRetargetPath(row.FilePath, source, destination, out string moved)
-            ? (row with { FilePath = moved }, (source, destination))
-            : (row, null);
+        BasesRow? row, (string Source, string Destination)? pending, string source, string destination)
+    {
+        if (row is not null && pending is var (from, to) && TryRetargetPath(row.FilePath, from, to, out string caughtUp))
+        {
+            row = row with { FilePath = caughtUp };
+        }
+
+        if (row is null || !TryRetargetPath(row.FilePath, source, destination, out string moved))
+        {
+            return (row, row is null ? null : pending);
+        }
+
+        (string Source, string Destination) move =
+            pending is var (first, firstDestination) && TryRetargetPath(firstDestination, source, destination, out string joined)
+                ? (first, joined)
+                : (source, destination);
+        return (row with { FilePath = moved }, move);
+    }
 
     /// <summary>#1077 (contract I6): after a Created or Renamed
     /// publication, a tab whose file vanished may find it back under

@@ -1353,7 +1353,7 @@ internal sealed partial class WorkspaceViewModel
             return;
         }
         (BasesRow? readerRow, (string Source, string Destination)? rowsMovedBy) =
-            MovedReaderRow(BasesDockDocument?.SelectedRow, source, destination);
+            MovedReaderRow(BasesDockDocument?.SelectedRow, BasesDockDocument?.RowsMovedBy, source, destination);
         (string Header, int Index)? readersColumn = BasesDockDocument?.ReadersColumn;
         ClearBasesDockDocuments();
         BasesDockTarget = target with
