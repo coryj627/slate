@@ -45,6 +45,23 @@ internal static class RestingPointerHold
         set => t_pointerForTests = value;
     }
 
+    /// <summary>What the hold asks of the mouse: a fresh read of what lies under it.</summary>
+    internal interface IHeldMouse
+    {
+        void Synchronize();
+    }
+
+    [ThreadStatic]
+    private static IHeldMouse? t_mouseForTests;
+
+    /// <summary>The mouse as the hold sees it. A fact replaces it on its own thread, as it
+    /// does the pointer, and puts it back in a finally.</summary>
+    internal static IHeldMouse MouseForTests
+    {
+        get => t_mouseForTests ?? WpfMouse.Instance;
+        set => t_mouseForTests = value;
+    }
+
     /// <summary>Holds <paramref name="rows"/> from the pointer while it rests where it is now.
     /// On a route with no hold it reads the pointer (nothing is held when it can't be read),
     /// hooks the route's move and press once, and records the place. On a held route it
@@ -54,6 +71,12 @@ internal static class RestingPointerHold
         if (PointerForTests() is not { } at)
         {
             return;
+        }
+
+        if (!t_readsBeforeAPress)
+        {
+            t_readsBeforeAPress = true;
+            InputManager.Current.PreProcessInput += ReadBeforeAPress;
         }
 
         if (!Holds.TryGetValue(route, out Hold? hold))
@@ -92,6 +115,35 @@ internal static class RestingPointerHold
         }
     }
 
+    [ThreadStatic]
+    private static bool t_readsBeforeAPress;
+
+    /// <summary>#2096: a menu takes the mouse before its window is on the screen, so WPF's
+    /// last read of what lies under a resting pointer can be from the window below. WPF reads
+    /// again only for a move that changes the place, and it tests a press against the menu
+    /// with the last read: a press on a row would count as outside the menu and close it, and
+    /// the row would never work. So while this thread has a hold, every press has WPF read
+    /// again first. The input manager runs an app's pre-process handlers before its own, so
+    /// this read comes before WPF's test of the press; the read is a nested move, as WPF's own
+    /// press handling makes, and the rows are still held, so nothing hovers. A route's press
+    /// handler then gives the rows back and reads again, as before.</summary>
+    private static void ReadBeforeAPress(object sender, PreProcessInputEventArgs e)
+    {
+        if (e.StagingItem.Input.RoutedEvent != Mouse.PreviewMouseDownEvent)
+        {
+            return;
+        }
+
+        foreach (KeyValuePair<UIElement, Hold> held in Holds)
+        {
+            if (held.Key.Dispatcher.CheckAccess())
+            {
+                MouseForTests.Synchronize();
+                return;
+            }
+        }
+    }
+
     private sealed class Hold(UIElement route)
     {
         internal (int X, int Y) At { get; set; }
@@ -115,6 +167,13 @@ internal static class RestingPointerHold
             // pointer is read again before the release, which a menu's row answers.
             Mouse.Synchronize();
         }
+    }
+
+    private sealed class WpfMouse : IHeldMouse
+    {
+        internal static readonly WpfMouse Instance = new();
+
+        public void Synchronize() => Mouse.Synchronize();
     }
 
     private static class NativePointer

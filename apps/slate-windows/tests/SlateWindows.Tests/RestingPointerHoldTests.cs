@@ -96,6 +96,73 @@ public sealed class RestingPointerHoldTests
         AssertGivenBack(rows, "after a move and a release");
     });
 
+    /// <summary>#2096: a menu that opens under a resting pointer can leave WPF's last read
+    /// of what lies under the pointer from before the menu was on the screen, and WPF reads
+    /// again only for a move that changes the place. A press would then count as outside the
+    /// menu and close it without working the row. While a hold lasts, every press has WPF
+    /// read again first, before WPF tests the press against the menu.</summary>
+    [Fact]
+    public void APressWhileAHoldLastsHasWpfReadUnderThePointerBeforeThePressArrives() => RunWithPointer((pointer, route, rows) => WithMouse(said =>
+    {
+        route.PreviewMouseDown += (_, _) => said.Add("press");
+        RestingPointerHold.Begin(route, rows);
+        Move(route);
+        Assert.True(said.Count == 0, $"a move at the held place had WPF read again: {string.Join(", ", said)}.");
+
+        Press(route);
+        Assert.True(
+            said.SequenceEqual(["read", "press"]),
+            $"the press didn't come after one read: {string.Join(", ", said)}.");
+    }));
+
+    /// <summary>With no hold, or once it is given back, a press goes to WPF as it came.</summary>
+    [Fact]
+    public void APressWithNoHoldAsksWpfForNoRead() => RunWithPointer((pointer, route, rows) => WithMouse(said =>
+    {
+        route.PreviewMouseDown += (_, _) => said.Add("press");
+        Press(route);
+        RestingPointerHold.Begin(route, rows);
+        RestingPointerHold.Release(route);
+        Press(route);
+        RestingPointerHold.Begin(route, rows);
+        pointer.At = (11, 10);
+        Move(route);
+        Press(route);
+        Assert.True(
+            said.SequenceEqual(["press", "press", "press"]),
+            $"a press with no hold had WPF read again: {string.Join(", ", said)}.");
+    }));
+
+    /// <summary>The mouse the hold reads, which writes what it was asked into the fact's record.</summary>
+    private sealed class FakeMouse(List<string> said) : RestingPointerHold.IHeldMouse
+    {
+        public void Synchronize() => said.Add("read");
+    }
+
+    private static void WithMouse(Action<List<string>> fact)
+    {
+        RestingPointerHold.IHeldMouse saved = RestingPointerHold.MouseForTests;
+        var said = new List<string>();
+        RestingPointerHold.MouseForTests = new FakeMouse(said);
+        try
+        {
+            fact(said);
+        }
+        finally
+        {
+            RestingPointerHold.MouseForTests = saved;
+        }
+    }
+
+    /// <summary>A press as WPF's input manager carries one, through its staging area, so
+    /// every pre-process handler sees it before it reaches the route.</summary>
+    private static void Press(UIElement route) =>
+        InputManager.Current.ProcessInput(new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left)
+        {
+            RoutedEvent = Mouse.PreviewMouseDownEvent,
+            Source = route,
+        });
+
     /// <summary>Sort and group lands its checked order on every open, a pointer's click too, so
     /// every open holds its rows: a pointer resting where they appear, or one they slide under,
     /// can't take the keys. Its close gives them back.</summary>
