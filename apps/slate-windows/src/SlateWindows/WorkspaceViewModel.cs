@@ -3857,9 +3857,11 @@ internal sealed partial class WorkspaceViewModel : BindableBase, IDisposable
         /// (<see cref="RetargetPathsForFeedRenames"/>). It records no move and moves no kept row: a
         /// publication read from the shared index after the other session's commit and before this
         /// retarget would otherwise have the rename replayed onto it twice (core's index revision is
-        /// the remedy, #2175). A moved base's document is seeded with the retired one's kept row as
-        /// it was and the reader's column only, so its surface finds the row by its key, as on
-        /// <c>main</c>; a row the rename covered stays at its old path and matches nothing.</summary>
+        /// the remedy, #2175). A moved base's document starts from the retired one's own moves,
+        /// which are this session's renames, recorded at their commit, with the kept row caught up
+        /// through those it has not gone through, and the reader's column; the feed's own pair is
+        /// never a move. Its surface finds the row by its key, as on <c>main</c>; a row the feed's
+        /// rename covered stays at its old path and matches nothing.</summary>
         ChangeFeed,
     }
 
@@ -3877,7 +3879,7 @@ internal sealed partial class WorkspaceViewModel : BindableBase, IDisposable
             // Codex round 1 on NVDA route 7D: the rows the retired document shows, which a
             // surface keeps showing until the new document's rows arrive, read before its
             // shutdown.
-            IReadOnlyList<string> shownBefore = ownRename ? RowPathsShown(oldDocument) : [];
+            IReadOnlyList<string> shownBefore = RowPathsShown(oldDocument);
             oldDocument.Shutdown();
             TrackRetiredBasesWork(oldDocument.WhenHandleClosed());
             _ = TryRetargetPath(
@@ -3891,12 +3893,17 @@ internal sealed partial class WorkspaceViewModel : BindableBase, IDisposable
                 {
                     // The merge judge's second blocker on #2174: a fresh document with no kept row
                     // gave its surface's first bind nothing to match, and the keeper seated the
-                    // first row. The kept row as it was and the reader's column only: no move, no
-                    // catch-up, sequence 0.
+                    // first row. The judge's review of 84a9d7f4 (M15B): the retired document's own
+                    // moves come too, with the kept row caught up through them, so a row chosen on
+                    // the old rows of this session's folder rename is found when the rows arrive.
+                    // The feed's own pair is never a move.
+                    MovedRow carried = CarriedReaderRow(oldDocument);
                     tab.AttachBaseDocument(BaseDocumentFor(
                         newPath,
-                        seedRow: oldDocument.SelectedRow,
-                        seedColumn: oldDocument.ReadersColumn));
+                        seedRow: carried.Row,
+                        seedColumn: oldDocument.ReadersColumn,
+                        seedMoves: [.. carried.Moves.Select(move => (move.Source, move.Destination))],
+                        seedRowPaths: shownBefore));
                     continue;
                 }
 
@@ -3997,6 +4004,21 @@ internal sealed partial class WorkspaceViewModel : BindableBase, IDisposable
     /// <summary>Plan 47 CB-35b (#2070), Codex round 1 on NVDA route 7D and the lead's R5:
     /// <paramref name="path"/> at its moved path, by the first of <paramref name="moves"/> after
     /// <paramref name="afterSeq"/> that covers it, if any does.</summary>
+    /// <summary>Plan 47 CB-35b (#2070), the merge judge's review of 84a9d7f4 (M15B): what
+    /// another Slate session's rename of a base's own file carries from the retired
+    /// <paramref name="document"/> to the new one: the retired document's own moves, which are this
+    /// session's renames, recorded at their commit, and its kept row caught up through those it has
+    /// not gone through, each by the first that covers it. The feed's own pair is not among them
+    /// (<see cref="BaseRetargetOrigin.ChangeFeed"/>).</summary>
+    internal static MovedRow CarriedReaderRow(Bases.BaseDocumentViewModel document)
+    {
+        BasesRow? row = document.SelectedRow is { } kept
+            && TryMovePath(kept.FilePath, document.Moves, document.SelectedRowSeq, out string caughtUp)
+                ? kept with { FilePath = caughtUp }
+                : document.SelectedRow;
+        return new MovedRow(row, document.LastMoveSeq, document.Moves, document.LastMoveSeq);
+    }
+
     internal static bool TryMovePath(
         string path, IReadOnlyList<Bases.BaseDocumentViewModel.RowMove> moves, long afterSeq, out string moved)
     {

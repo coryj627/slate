@@ -1346,8 +1346,9 @@ internal sealed partial class WorkspaceViewModel
     /// new document. Codex round 1: the rename from <paramref name="source"/> to
     /// <paramref name="destination"/> moves the row's path too when it covers the row's note
     /// (<see cref="MovedReaderRow"/>). The merge judge's reviews of #2174: another session's
-    /// rename (<see cref="BaseRetargetOrigin.ChangeFeed"/>) seeds the kept row as it was and the
-    /// reader's column only, with no move.</summary>
+    /// rename (<see cref="BaseRetargetOrigin.ChangeFeed"/>) carries the retired document's own
+    /// moves and its kept row caught up through them (<see cref="CarriedReaderRow"/>), with the
+    /// reader's column, and never records the feed's own pair.</summary>
     internal void RedockBaseFileSilently(string path, string source, string destination, BaseRetargetOrigin origin)
     {
         if (BasesDockTarget is not { Kind: BasesDockTargetKind.File } target)
@@ -1357,9 +1358,10 @@ internal sealed partial class WorkspaceViewModel
         // Codex round 1 on NVDA route 7D: the rows the retired document shows, which the dock keeps
         // showing until the new document's rows arrive, bound the moves it keeps.
         // The merge judge's reviews of #2174: another session's rename through the change feed
-        // seeds the kept row as it was and the reader's column only: no move, no catch-up.
+        // carries the retired document's own moves and its kept row caught up through them
+        // (CarriedReaderRow), never the feed's own pair.
         bool seeded = origin == BaseRetargetOrigin.OwnRename;
-        IReadOnlyList<string> shownBefore = seeded && BasesDockDocument is { } retired ? RowPathsShown(retired) : [];
+        IReadOnlyList<string> shownBefore = BasesDockDocument is { } retired ? RowPathsShown(retired) : [];
         MovedRow seed = seeded && BasesDockDocument is { } dockDocument
             ? MovedReaderRow(
                 dockDocument.SelectedRow,
@@ -1371,7 +1373,9 @@ internal sealed partial class WorkspaceViewModel
                 source,
                 destination,
                 seed: true)
-            : new MovedRow(BasesDockDocument?.SelectedRow, 0, [], 0);
+            : BasesDockDocument is { } feedRetired
+                ? CarriedReaderRow(feedRetired)
+                : new MovedRow(null, 0, [], 0);
         (string Header, int Index)? readersColumn = BasesDockDocument?.ReadersColumn;
         ClearBasesDockDocuments();
         BasesDockTarget = target with

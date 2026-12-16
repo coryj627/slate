@@ -297,8 +297,8 @@ internal sealed partial class WorkspaceViewModel
                 // The registries can hold a tab's own document, so only a
                 // rename that moved its tabs, or found none, moves them.
                 // Plan 47 CB-35b (#2070), the merge judge's reviews of #2174: another session's
-                // rename records no move and moves no kept row (#2175); a moved base keeps its kept
-                // row as it was and the reader's column, found again by key, as on main.
+                // rename records no move and moves no kept row (#2175); a moved base carries its
+                // own moves and kept row, caught up through them, found again by key.
                 RetargetBaseDocuments(source, destination, BaseRetargetOrigin.ChangeFeed);
                 RetargetCanvasDocuments(source, destination);
             }
