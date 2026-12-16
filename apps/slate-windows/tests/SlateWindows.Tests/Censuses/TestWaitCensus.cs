@@ -7903,23 +7903,22 @@ public sealed class TestWaitCensus
         }
 
         /// <summary>The function whose text before a release is its window:
-        /// the release's own function where it stands in a plain fact's own
-        /// code, or the member (a local function included) it stands in
-        /// where that member is called from a plain fact's own code.</summary>
+        /// the fact or the member (a local function included) the release
+        /// stands in, read out through every lambda that runs at once on the
+        /// fact's thread. A call that is handed such a lambda, or that stands
+        /// before the call that is, runs before the release, so it is in the
+        /// window. A member counts where a plain fact's own code calls
+        /// it.</summary>
         private SyntaxNode? WindowOf(SyntaxNode release)
         {
-            if (ClockSyntax.FunctionAround(release) is not { } function)
+            SyntaxNode? function = ClockSyntax.FunctionAround(release);
+            while (function is AnonymousFunctionExpressionSyntax lambda && RunsAtOnce(lambda, plain: true))
             {
-                return null;
-            }
-            if (IsPlainFactCode(release))
-            {
-                return function;
+                function = ClockSyntax.FunctionAround(lambda);
             }
             return function is BaseMethodDeclarationSyntax or LocalFunctionStatementSyntax
                 && ModelOf(function).GetDeclaredSymbol(function) is IMethodSymbol member
-                && !IsAFact(member)
-                && CallsOf(member).Any(call => IsPlainFactCode(call))
+                && (IsAFact(member) || CallsOf(member).Any(call => IsPlainFactCode(call)))
                 ? function
                 : null;
         }
@@ -7957,8 +7956,9 @@ public sealed class TestWaitCensus
         /// <summary>Definition 3: a lambda runs at once on the thread that
         /// reaches it unless it is assigned to a field, property or local,
         /// or handed to a dispatcher, a task, the thread pool, a continuation,
-        /// a registration, or a new thread or timer. A plain fact's lambda
-        /// also must not be a StaThread body.</summary>
+        /// a registration, or a new thread or timer, itself or by a test type's
+        /// constructor. A plain fact's lambda also must not be a StaThread
+        /// body.</summary>
         private bool RunsAtOnce(AnonymousFunctionExpressionSyntax lambda, bool plain)
         {
             ExpressionSyntax handed = ClockSyntax.Outermost(lambda);
@@ -7969,7 +7969,7 @@ public sealed class TestWaitCensus
             ExpressionSyntax? taking = ClockSyntax.TakenBy(handed);
             if (taking is BaseObjectCreationExpressionSyntax creation)
             {
-                return ModelOf(creation).GetTypeInfo(creation).Type?.Name is not ("Thread" or "Timer" or "DispatcherTimer");
+                return !IsAThreadOrTimer(creation) && !IsHandedOnToAThread(handed, creation);
             }
             if (taking is not InvocationExpressionSyntax call || ModelOf(call).GetSymbolInfo(call).Symbol is not IMethodSymbol method)
             {
@@ -7987,6 +7987,24 @@ public sealed class TestWaitCensus
             }
             return declared.ContainingType?.Name is not ("Task" or "TaskFactory" or "ThreadPool" or "Parallel");
         }
+
+        private bool IsAThreadOrTimer(BaseObjectCreationExpressionSyntax creation) =>
+            ModelOf(creation).GetTypeInfo(creation).Type?.Name is "Thread" or "Timer" or "DispatcherTimer";
+
+        /// <summary>Whether a test type's constructor hands the delegate it is
+        /// given here on to a new thread or timer: the parameter itself, or a
+        /// lambda that calls it, as <c>CanvasWorker</c>'s does (one level). A
+        /// method that does so is not read, since it may join the thread
+        /// before it returns, as <c>StaThread.Run</c> does.</summary>
+        private bool IsHandedOnToAThread(ExpressionSyntax handed, BaseObjectCreationExpressionSyntax creation) =>
+            ParameterOf(handed, creation) is { ContainingSymbol: IMethodSymbol constructor } parameter
+            && SymbolEqualityComparer.Default.Equals(constructor.ContainingAssembly, compilation.Assembly)
+            && constructor.DeclaringSyntaxReferences
+                .SelectMany(reference => reference.GetSyntax().DescendantNodes().OfType<BaseObjectCreationExpressionSyntax>())
+                .Where(IsAThreadOrTimer)
+                .SelectMany(started => started.ArgumentList is { } given ? given.Arguments : default)
+                .Any(argument => HandedParameters(ClockSyntax.Bare(argument.Expression), ModelOf(argument))
+                    .Contains(parameter, SymbolEqualityComparer.Default));
 
         /// <summary>The first product call in a function's text between two
         /// positions, outside lambdas that run later and local functions.</summary>
