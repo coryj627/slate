@@ -33,7 +33,7 @@ public sealed partial class CommandPaletteTests
             pickImportSources: () => Task.FromResult<IReadOnlyList<string>>(Directory.GetFiles(source)),
             importWorker: (work, ignoredToken) => Task.Run(() =>
             {
-                _ = gate.Wait(TimeSpan.FromSeconds(30));
+                _ = gate.Wait(Parks.Bound);
                 work();
             }),
             paletteRecentsStore: new CommandPaletteRecentsStore(

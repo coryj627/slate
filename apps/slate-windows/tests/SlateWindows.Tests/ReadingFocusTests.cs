@@ -391,42 +391,57 @@ public sealed class ReadingFocusTests
         Dispatcher dispatcher = Dispatcher.CurrentDispatcher;
         using var foreignRan = new ManualResetEventSlim(false);
         int stages = 0;
-        model.FetchStageHookForTests = _ =>
+        bool ranOut = false;
+        try
         {
-            if (Interlocked.Increment(ref stages) != 1)
+            model.FetchStageHookForTests = _ =>
             {
-                return;
-            }
-            if (poster == "another thread")
-            {
-                var other = new Thread(() => dispatcher.BeginInvoke(DispatcherPriority.Background, foreignRan.Set))
+                if (Interlocked.Increment(ref stages) != 1)
                 {
-                    IsBackground = true,
-                };
-                // A thread that inherited the fetch's flow would post as
-                // the fetch; another thread's work carries its own.
-                using (ExecutionContext.SuppressFlow())
-                {
-                    other.Start();
+                    return;
                 }
-            }
-            else
-            {
-                ExecutionContext.Run(
-                    elsewhere, _ => dispatcher.BeginInvoke(DispatcherPriority.Background, foreignRan.Set), null);
-            }
-            if (foreignRan.Wait(TimeSpan.FromSeconds(30)))
-            {
-                // Widens the window a release that took the other post for
-                // its own would return in; the right release waits anyway.
-                Thread.Sleep(TimeSpan.FromMilliseconds(500));
-            }
-        };
+                if (poster == "another thread")
+                {
+                    var other = new Thread(() => dispatcher.BeginInvoke(DispatcherPriority.Background, foreignRan.Set))
+                    {
+                        IsBackground = true,
+                    };
+                    // A thread that inherited the fetch's flow would post as
+                    // the fetch; another thread's work carries its own.
+                    using (ExecutionContext.SuppressFlow())
+                    {
+                        other.Start();
+                    }
+                }
+                else
+                {
+                    ExecutionContext.Run(
+                        elsewhere, _ => dispatcher.BeginInvoke(DispatcherPriority.Background, foreignRan.Set), null);
+                }
+                if (foreignRan.Wait(TimeSpan.FromSeconds(30)))
+                {
+                    // Widens the window a release that took the other post for
+                    // its own would return in; the right release waits anyway.
+                    Thread.Sleep(TimeSpan.FromMilliseconds(500));
+                }
+                else
+                {
+                    Volatile.Write(ref ranOut, true);
+                }
+            };
 
-        host.ReleaseProjection();
+            host.ReleaseProjection();
 
-        Assert.True(foreignRan.IsSet, $"premise: the post from {poster} ran while the released fetch was fetching");
-        Assert.False(ShowsLoadingNotice(surface), $"the release took the post from {poster} for its projection's");
+            Assert.False(
+                Volatile.Read(ref ranOut),
+                $"the fetch seam's park ran out before the post from {poster} ran");
+            Assert.True(foreignRan.IsSet, $"premise: the post from {poster} ran while the released fetch was fetching");
+            Assert.False(ShowsLoadingNotice(surface), $"the release took the post from {poster} for its projection's");
+        }
+        finally
+        {
+            foreignRan.Set();
+        }
     });
 
     /// <summary>#1673: the fixture's teardown waits for a fetch it let go
@@ -1493,7 +1508,7 @@ public sealed class ReadingFocusTests
         RingHost ring = host.UseRing();
         GraphDocumentViewModel graph = host.Tab.Graph!;
         using var computing = new ManualResetEventSlim(false);
-        graph.BeforeComputeForTests = () => computing.Wait(TimeSpan.FromSeconds(30));
+        graph.BeforeComputeForTests = () => computing.Wait(Parks.Bound);
         try
         {
             Assert.True(graph.Request(new GraphRequest.Needle()));
@@ -1550,7 +1565,7 @@ public sealed class ReadingFocusTests
         graph.FetchGateForTests = () =>
         {
             reached.Set();
-            _ = release.Wait(TimeSpan.FromSeconds(30));
+            _ = release.Wait(Parks.Bound);
             if (end == "rows-only failure")
             {
                 throw new InvalidOperationException("The fixture's rows fail.");
@@ -1886,7 +1901,7 @@ public sealed class ReadingFocusTests
         using var computing = new ManualResetEventSlim(false);
         if (graph is not null)
         {
-            graph.BeforeComputeForTests = () => computing.Wait(TimeSpan.FromSeconds(30));
+            graph.BeforeComputeForTests = () => computing.Wait(Parks.Bound);
             Assert.True(graph.Request(new GraphRequest.Needle()));
             Assert.True(graph.IsRequestInFlight);
             Assert.Equal(kind == "graph over its rows", graph.Publication.HoldsSnapshot);
@@ -4443,7 +4458,7 @@ public sealed class ReadingFocusTests
                         return new InvalidOperationException("The fetch ran after the fixture's session was gone.");
                     }
                     ManualResetEventSlim gate = GateForTheFetch();
-                    _ = gate.Wait(TimeSpan.FromSeconds(30));
+                    _ = gate.Wait(Parks.Bound);
                     // #1323: this fetch's flow, which carries it on to its one
                     // terminal post — the post the release waits for. A flow
                     // value, not a thread: a transient fault retries after an

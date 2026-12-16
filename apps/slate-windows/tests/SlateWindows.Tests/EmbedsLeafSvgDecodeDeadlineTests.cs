@@ -79,5 +79,6 @@ public sealed class EmbedsLeafSvgDecodeDeadlineTests
                 SpinWait.SpinUntil(() => Volatile.Read(ref slots.Live) == 0, TimeSpan.FromSeconds(10)),
                 "the parked decodes never ended");
         }
+        decodes.AssertNoneRanOut();
     }
 }

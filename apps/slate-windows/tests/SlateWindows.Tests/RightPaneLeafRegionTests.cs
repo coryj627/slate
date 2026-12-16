@@ -138,7 +138,7 @@ public sealed class RightPaneLeafRegionTests
         }
 
         using var gate = new ManualResetEventSlim(false);
-        review.InterleaveForTests = () => gate.Wait(TimeSpan.FromSeconds(30));
+        review.InterleaveForTests = () => gate.Wait(Parks.Bound);
         host.ForgetFocusAndSpeech();
         try
         {
@@ -203,7 +203,7 @@ public sealed class RightPaneLeafRegionTests
         using var gate = new ManualResetEventSlim(false);
         review.InterleaveForTests = () =>
         {
-            gate.Wait(TimeSpan.FromSeconds(30));
+            gate.Wait(Parks.Bound);
             throw new InvalidOperationException("the index could not be read");
         };
         string[] before;
@@ -904,7 +904,7 @@ public sealed class RightPaneLeafRegionTests
         ListBox list = host.ElementWithId<ListBox>("PanelReviewList");
         Assert.True(loadMore.IsVisible && loadMore.Focus(), "premise: Load more refused the keys.");
         using var gate = new ManualResetEventSlim(false);
-        review.InterleaveForTests = () => gate.Wait(TimeSpan.FromSeconds(30));
+        review.InterleaveForTests = () => gate.Wait(Parks.Bound);
         host.ForgetFocusAndSpeech();
         try
         {

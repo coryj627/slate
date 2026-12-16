@@ -38,13 +38,18 @@ public sealed class RestingPointerDiagnosisTests
         Assert.Equal(TimeSpan.FromSeconds(seconds), bound);
         var release = new TaskCompletionSource();
         bool finished = false;
+        bool ranOut = false;
         try
         {
             var watch = Stopwatch.StartNew();
             bool answered = ShellAccessibilityTests.TryBoundedDiagnosisRead(
                 () =>
                 {
-                    release.Task.Wait(TimeSpan.FromSeconds(30));
+                    if (!release.Task.Wait(TimeSpan.FromSeconds(30)))
+                    {
+                        Volatile.Write(ref ranOut, true);
+                    }
+
                     Volatile.Write(ref finished, true);
                     return 42;
                 },
@@ -63,6 +68,10 @@ public sealed class RestingPointerDiagnosisTests
         {
             release.TrySetResult();
         }
+
+        // Read after the release, so the record covers the whole hold. Rule
+        // 5d checks that order for fields and properties, not locals (#2150).
+        Assert.False(Volatile.Read(ref ranOut), "The held read ran out before the fact let it go.");
     }
 
     [Fact]

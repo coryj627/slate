@@ -284,17 +284,17 @@ public sealed class ImportOutcomeTests
             sourceFiles: 2,
             worker: (work, token) => Task.Run(() =>
             {
-                _ = (Interlocked.Increment(ref runs) == 1 ? first : second).Wait(TimeSpan.FromSeconds(30));
+                _ = (Interlocked.Increment(ref runs) == 1 ? first : second).Wait(Parks.Bound);
                 work();
             }));
-        import.Sidebar.ImportCommand.Execute(null);
-        Assert.True(PumpedDispatcher.PumpUntil(() => import.Sidebar.IsImportRunning), "premise: the first import never started copying");
-        import.Sidebar.CancelImportCommand.Execute(null);
-        first.Set();
-        import.AwaitTheImportAndItsPublication();
-
         try
         {
+            import.Sidebar.ImportCommand.Execute(null);
+            Assert.True(PumpedDispatcher.PumpUntil(() => import.Sidebar.IsImportRunning), "premise: the first import never started copying");
+            import.Sidebar.CancelImportCommand.Execute(null);
+            first.Set();
+            import.AwaitTheImportAndItsPublication();
+
             import.Sidebar.ImportCommand.Execute(null);
             Assert.True(PumpedDispatcher.PumpUntil(() => import.Sidebar.IsImportRunning), "premise: the second import never started copying");
 
@@ -303,6 +303,7 @@ public sealed class ImportOutcomeTests
         }
         finally
         {
+            first.Set();
             second.Set();
         }
 
@@ -388,7 +389,7 @@ public sealed class ImportOutcomeTests
         public static Func<Action, CancellationToken, Task> HeldUntil(ManualResetEventSlim gate) =>
             (work, ignoredToken) => Task.Run(() =>
             {
-                _ = gate.Wait(TimeSpan.FromSeconds(30));
+                _ = gate.Wait(Parks.Bound);
                 work();
             });
 

@@ -43,12 +43,16 @@ public sealed class EmbedWalkCancellationTests
             using var parked = new ManualResetEventSlim();
             using var release = new ManualResetEventSlim();
             int resolves = 0;
+            bool parkRanOut = false;
             panels.EmbedResolveHookForTests = () =>
             {
                 if (Interlocked.Increment(ref resolves) == 1)
                 {
                     parked.Set();
-                    release.Wait(TimeSpan.FromSeconds(20));
+                    if (!release.Wait(TimeSpan.FromSeconds(40)))
+                    {
+                        Volatile.Write(ref parkRanOut, true);
+                    }
                 }
             };
             try
@@ -70,6 +74,7 @@ public sealed class EmbedWalkCancellationTests
                 Assert.Equal(1, Volatile.Read(ref resolves));
                 Assert.Equal("other.md", panels.NotePath);
                 Assert.Empty(panels.Embeds);
+                Assert.False(Volatile.Read(ref parkRanOut), "the parked embed batch was to be held until its release, and its 40 s bound ran out first");
             }
             finally
             {
@@ -108,12 +113,16 @@ public sealed class EmbedWalkCancellationTests
             using var parked = new ManualResetEventSlim();
             using var release = new ManualResetEventSlim();
             int keys = 0;
+            bool parkRanOut = false;
             reading.EmbedFaultForTests = () =>
             {
                 if (Interlocked.Increment(ref keys) == 1)
                 {
                     parked.Set();
-                    release.Wait(TimeSpan.FromSeconds(20));
+                    if (!release.Wait(TimeSpan.FromSeconds(40)))
+                    {
+                        Volatile.Write(ref parkRanOut, true);
+                    }
                 }
                 return null;
             };
@@ -137,6 +146,7 @@ public sealed class EmbedWalkCancellationTests
                     announcements,
                     item => item is A11yEvent.HostComposed composed
                         && composed.Text.Contains("could not load", StringComparison.Ordinal));
+                Assert.False(Volatile.Read(ref parkRanOut), "the parked embed walk was to be held until its release, and its 40 s bound ran out first");
             }
             finally
             {
@@ -188,12 +198,16 @@ public sealed class EmbedWalkCancellationTests
             using var parked = new ManualResetEventSlim();
             using var release = new ManualResetEventSlim();
             int queries = 0;
+            bool parkRanOut = false;
             reading.BaseProjectionHookForTests = () =>
             {
                 if (Interlocked.Increment(ref queries) == 1)
                 {
                     parked.Set();
-                    release.Wait(TimeSpan.FromSeconds(20));
+                    if (!release.Wait(TimeSpan.FromSeconds(40)))
+                    {
+                        Volatile.Write(ref parkRanOut, true);
+                    }
                 }
             };
             try
@@ -234,6 +248,7 @@ public sealed class EmbedWalkCancellationTests
                     announcements,
                     item => item is A11yEvent.HostComposed composed
                         && composed.Text.Contains("could not", StringComparison.Ordinal));
+                Assert.False(Volatile.Read(ref parkRanOut), "the parked base query was to be held until its release, and its 40 s bound ran out first");
             }
             finally
             {
@@ -274,6 +289,7 @@ public sealed class EmbedWalkCancellationTests
             using var parked = new ManualResetEventSlim();
             using var release = new ManualResetEventSlim();
             int walks = 0;
+            bool parkRanOut = false;
             reading.PublicationQueuedHookForTests = queued.Set;
             reading.EmbedFaultForTests = () =>
             {
@@ -282,7 +298,10 @@ public sealed class EmbedWalkCancellationTests
                 if (Interlocked.Increment(ref walks) == 2)
                 {
                     parked.Set();
-                    release.Wait(TimeSpan.FromSeconds(20));
+                    if (!release.Wait(TimeSpan.FromSeconds(70)))
+                    {
+                        Volatile.Write(ref parkRanOut, true);
+                    }
                 }
                 return null;
             };
@@ -308,6 +327,7 @@ public sealed class EmbedWalkCancellationTests
                     PumpedDispatcher.PumpUntil(() => !reading.IsLoading),
                     "the newer refresh never published");
                 Assert.Null(reading.LastTerminalFailureForTests);
+                Assert.False(Volatile.Read(ref parkRanOut), "the parked walk was to be held until its release, and its 70 s bound ran out first");
             }
             finally
             {
@@ -356,6 +376,7 @@ public sealed class EmbedWalkCancellationTests
             using var parked = new ManualResetEventSlim();
             using var release = new ManualResetEventSlim();
             int entries = 0;
+            bool parkRanOut = false;
             int retiredThread = -1;
             int retiredStages = 0;
             reading.FetchFaultForTests = () =>
@@ -366,7 +387,10 @@ public sealed class EmbedWalkCancellationTests
                 {
                     Volatile.Write(ref retiredThread, Environment.CurrentManagedThreadId);
                     parked.Set();
-                    release.Wait(TimeSpan.FromSeconds(20));
+                    if (!release.Wait(TimeSpan.FromSeconds(80)))
+                    {
+                        Volatile.Write(ref parkRanOut, true);
+                    }
                 }
                 return null;
             };
@@ -418,6 +442,7 @@ public sealed class EmbedWalkCancellationTests
                 {
                     Assert.Same(shown, reading.Document);
                 }
+                Assert.False(Volatile.Read(ref parkRanOut), "the parked fetch was to be held until its release, and its 80 s bound ran out first");
             }
             finally
             {
@@ -455,12 +480,16 @@ public sealed class EmbedWalkCancellationTests
             using var parked = new ManualResetEventSlim();
             using var release = new ManualResetEventSlim();
             int attempts = 0;
+            bool parkRanOut = false;
             reading.FetchFaultForTests = () =>
             {
                 if (Interlocked.Increment(ref attempts) == 1)
                 {
                     parked.Set();
-                    release.Wait(TimeSpan.FromSeconds(20));
+                    if (!release.Wait(TimeSpan.FromSeconds(40)))
+                    {
+                        Volatile.Write(ref parkRanOut, true);
+                    }
                     return new IOException("injected transient failure");
                 }
                 return null;
@@ -484,6 +513,7 @@ public sealed class EmbedWalkCancellationTests
                     announcements,
                     item => item is A11yEvent.HostComposed composed
                         && composed.Text.Contains("could not", StringComparison.Ordinal));
+                Assert.False(Volatile.Read(ref parkRanOut), "the parked attempt was to be held until its release, and its 40 s bound ran out first");
             }
             finally
             {

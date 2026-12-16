@@ -36,23 +36,35 @@ public sealed class SaveOffDispatcherTests
         int writerThread = dispatcherThread;
         using var parked = new ManualResetEventSlim();
         using var release = new ManualResetEventSlim();
+        bool ranOut = false;
         tab.SaveWriteHookForTests = () =>
         {
             writerThread = Environment.CurrentManagedThreadId;
             parked.Set();
-            release.Wait(TimeSpan.FromSeconds(20));
+            if (!release.Wait(TimeSpan.FromSeconds(20)))
+            {
+                Volatile.Write(ref ranOut, true);
+            }
         };
         bool ranWhileParked = false;
-        Dispatcher.CurrentDispatcher.BeginInvoke(
-            DispatcherPriority.Background,
-            new Action(() =>
-            {
-                ranWhileParked = parked.Wait(TimeSpan.FromSeconds(10)) && !release.IsSet;
-                release.Set();
-            }));
+        try
+        {
+            Dispatcher.CurrentDispatcher.BeginInvoke(
+                DispatcherPriority.Background,
+                new Action(() =>
+                {
+                    ranWhileParked = parked.Wait(TimeSpan.FromSeconds(10)) && !release.IsSet;
+                    release.Set();
+                }));
 
-        Act(host, tab, action);
+            Act(host, tab, action);
 
+            Assert.False(Volatile.Read(ref ranOut), "the parked write was to be held until the dispatcher released it during the save, and its 20 s bound ran out first");
+        }
+        finally
+        {
+            release.Set();
+        }
         Assert.True(ranWhileParked, "the dispatcher did not run queued work while the write was parked");
         Assert.NotEqual(dispatcherThread, writerThread);
         Assert.False(tab.IsDirty);
@@ -76,27 +88,42 @@ public sealed class SaveOffDispatcherTests
         int writes = 0;
         using var parked = new ManualResetEventSlim();
         using var release = new ManualResetEventSlim();
+        bool ranOut = false;
         tab.SaveWriteHookForTests = () =>
         {
             if (Interlocked.Increment(ref writes) == 1)
             {
                 parked.Set();
-                release.Wait(TimeSpan.FromSeconds(20));
+                if (!release.Wait(TimeSpan.FromSeconds(20)))
+                {
+                    Volatile.Write(ref ranOut, true);
+                }
             }
         };
-        Dispatcher dispatcher = Dispatcher.CurrentDispatcher;
-        dispatcher.BeginInvoke(
-            DispatcherPriority.Background,
-            new Action(() =>
-            {
-                Assert.True(parked.Wait(TimeSpan.FromSeconds(10)));
-                tab.Text += "\nSecond edit.";
-                // Released only once the second save is waiting behind it.
-                dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(release.Set));
-                host.Workspace.SaveActiveCommand.Execute(null);
-            }));
+        try
+        {
+            Dispatcher dispatcher = Dispatcher.CurrentDispatcher;
+            dispatcher.BeginInvoke(
+                DispatcherPriority.Background,
+                new Action(() =>
+                {
+                    Assert.True(parked.Wait(TimeSpan.FromSeconds(10)));
+                    tab.Text += "\nSecond edit.";
+                    // Released only once the second save is waiting behind it.
+                    dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(release.Set));
+                    host.Workspace.SaveActiveCommand.Execute(null);
+                }));
 
-        host.Workspace.SaveActiveAndSettle();
+            host.Workspace.SaveActiveAndSettle();
+
+            // With the park's release above, this says the second save was
+            // pressed while the first write was still parked.
+            Assert.False(Volatile.Read(ref ranOut), "the first parked write was to be held until the second save was pressed, and its 20 s bound ran out first");
+        }
+        finally
+        {
+            release.Set();
+        }
 
         Assert.Equal(2, writes);
         (A11yEvent Event, int Thread, string Disk)[] saved = host.Announced
@@ -124,21 +151,33 @@ public sealed class SaveOffDispatcherTests
         string saved = tab.Text;
         using var parked = new ManualResetEventSlim();
         using var release = new ManualResetEventSlim();
+        bool ranOut = false;
         tab.SaveWriteHookForTests = () =>
         {
             parked.Set();
-            release.Wait(TimeSpan.FromSeconds(20));
-        };
-        Dispatcher.CurrentDispatcher.BeginInvoke(
-            DispatcherPriority.Background,
-            new Action(() =>
+            if (!release.Wait(TimeSpan.FromSeconds(20)))
             {
-                Assert.True(parked.Wait(TimeSpan.FromSeconds(10)));
-                tab.EditorDocument!.Insert(tab.EditorDocument.TextLength, "\nTyped meanwhile.");
-                release.Set();
-            }));
+                Volatile.Write(ref ranOut, true);
+            }
+        };
+        try
+        {
+            Dispatcher.CurrentDispatcher.BeginInvoke(
+                DispatcherPriority.Background,
+                new Action(() =>
+                {
+                    Assert.True(parked.Wait(TimeSpan.FromSeconds(10)));
+                    tab.EditorDocument!.Insert(tab.EditorDocument.TextLength, "\nTyped meanwhile.");
+                    release.Set();
+                }));
 
-        Assert.True(tab.Save());
+            Assert.True(tab.Save());
+            Assert.False(Volatile.Read(ref ranOut), "the parked write was to be held until the dispatcher released it during the save, and its 20 s bound ran out first");
+        }
+        finally
+        {
+            release.Set();
+        }
 
         Assert.Equal(saved, File.ReadAllText(host.NotePath));
         Assert.EndsWith("Typed meanwhile.", tab.Text, StringComparison.Ordinal);
@@ -167,21 +206,33 @@ public sealed class SaveOffDispatcherTests
         const string external = "# Changed while saving\n";
         using var parked = new ManualResetEventSlim();
         using var release = new ManualResetEventSlim();
+        bool ranOut = false;
         tab.SaveWriteHookForTests = () =>
         {
             parked.Set();
-            release.Wait(TimeSpan.FromSeconds(20));
-        };
-        Dispatcher.CurrentDispatcher.BeginInvoke(
-            DispatcherPriority.Background,
-            new Action(() =>
+            if (!release.Wait(TimeSpan.FromSeconds(20)))
             {
-                Assert.True(parked.Wait(TimeSpan.FromSeconds(10)));
-                File.WriteAllText(host.NotePath, external);
-                release.Set();
-            }));
+                Volatile.Write(ref ranOut, true);
+            }
+        };
+        try
+        {
+            Dispatcher.CurrentDispatcher.BeginInvoke(
+                DispatcherPriority.Background,
+                new Action(() =>
+                {
+                    Assert.True(parked.Wait(TimeSpan.FromSeconds(10)));
+                    File.WriteAllText(host.NotePath, external);
+                    release.Set();
+                }));
 
-        Act(host, tab, action);
+            Act(host, tab, action);
+            Assert.False(Volatile.Read(ref ranOut), "the parked write was to be held until the dispatcher released it during the save, and its 20 s bound ran out first");
+        }
+        finally
+        {
+            release.Set();
+        }
 
         var conflict = Assert.Single(host.Announced);
         var sentence = Assert.IsType<A11yEvent.NoteSaveConflict>(conflict.Event);

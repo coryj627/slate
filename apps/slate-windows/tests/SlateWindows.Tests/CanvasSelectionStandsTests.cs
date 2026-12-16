@@ -146,7 +146,7 @@ public sealed class CanvasSelectionStandsTests : IDisposable
                 if (point == CanvasLoadPoint.RefreshBuilt)
                 {
                     reached.Set();
-                    _ = release.Wait(Bound);
+                    _ = release.Wait(Parks.Bound);
                 }
             },
         };
@@ -211,7 +211,7 @@ public sealed class CanvasSelectionStandsTests : IDisposable
                 if (point == CanvasLoadPoint.RefreshBuilt)
                 {
                     reached.Set();
-                    _ = release.Wait(Bound);
+                    _ = release.Wait(Parks.Bound);
                 }
             },
         };

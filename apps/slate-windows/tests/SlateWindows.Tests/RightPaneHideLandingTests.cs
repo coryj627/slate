@@ -292,14 +292,14 @@ public sealed class RightPaneHideLandingTests
                 graph.FetchGateForTests = () =>
                 {
                     reached.Set();
-                    _ = gate.Wait(TimeSpan.FromSeconds(30));
+                    _ = gate.Wait(Parks.Bound);
                 };
                 Assert.True(graph.Request(new GraphRequest.Sort(new GraphTableSort(GraphTableColumn.Note, true))));
                 Assert.True(reached.Wait(TimeSpan.FromSeconds(30)), "premise: the refresh never started");
             }
             else
             {
-                graph.BeforeComputeForTests = () => gate.Wait(TimeSpan.FromSeconds(30));
+                graph.BeforeComputeForTests = () => gate.Wait(Parks.Bound);
                 Assert.True(graph.Request(new GraphRequest.Needle()));
             }
 

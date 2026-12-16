@@ -25,6 +25,7 @@ public sealed partial class ConnectionsLeafTests
             using var stopRelease = new CancellationTokenSource();
             Task? releaseHelper = null;
             bool disposed = false;
+            bool reloadRanOut = false;
             try
             {
                 host.ActivateLeaf();
@@ -41,7 +42,10 @@ public sealed partial class ConnectionsLeafTests
                 host.Leaf.FetchGateForTests = () =>
                 {
                     parked.Set();
-                    _ = release.Wait(TimeSpan.FromSeconds(30));
+                    if (!release.Wait(TimeSpan.FromSeconds(90)))
+                    {
+                        Volatile.Write(ref reloadRanOut, true);
+                    }
                 };
                 using var cancellation = new CancellationTokenSource();
                 Task dependents = host.Workspace.ReSyncDependentsAsync(
@@ -88,6 +92,7 @@ public sealed partial class ConnectionsLeafTests
                 Assert.True(
                     released > 0 && returnedAt >= released,
                     $"the teardown returned at {returnedAt} ms, before the reload was released at {released} ms");
+                Assert.False(Volatile.Read(ref reloadRanOut), "the parked reload was to be held until the delayed helper released it during the teardown, and its 90 s bound ran out first");
             }
             finally
             {

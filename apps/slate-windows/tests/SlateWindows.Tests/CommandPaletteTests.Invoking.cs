@@ -551,55 +551,62 @@ public sealed partial class CommandPaletteTests
                 TimeSpan.FromSeconds(30)),
             "the files tree never settled after the open");
 
-        // A query whose rank is parked behind a held lane item.
-        using var running = new ManualResetEventSlim(false);
-        _ = lane.Run(
-            () =>
-            {
-                running.Set();
-                return gate.Wait(TimeSpan.FromSeconds(30));
-            },
-            CancellationToken.None);
-        Assert.True(running.Wait(TimeSpan.FromSeconds(10)), "the lane never picked up the parking item");
-        palette.Query = "quick open";
-        parkedRank = palette.RankCompletion;
-        Assert.True(palette.IsRankPending);
+        try
+        {
+            // A query whose rank is parked behind a held lane item.
+            using var running = new ManualResetEventSlim(false);
+            _ = lane.Run(
+                () =>
+                {
+                    running.Set();
+                    return gate.Wait(Parks.Bound);
+                },
+                CancellationToken.None);
+            Assert.True(running.Wait(TimeSpan.FromSeconds(10)), "the lane never picked up the parking item");
+            palette.Query = "quick open";
+            parkedRank = palette.RankCompletion;
+            Assert.True(palette.IsRankPending);
 
-        // The window closes with a dirty tab: the unsaved-changes prompt.
-        int publishedBeforeClose = published;
-        int heardBeforeClose = announced.Count;
-        Assert.False(lifecycle.PrepareForApplicationClose());
+            // The window closes with a dirty tab: the unsaved-changes prompt.
+            int publishedBeforeClose = published;
+            int heardBeforeClose = announced.Count;
+            Assert.False(lifecycle.PrepareForApplicationClose());
 
-        Assert.True(
-            duringPrompt is not null,
-            "the close was refused before its unsaved-changes prompt: "
-            + string.Join(" | ", announced.Skip(heardBeforeClose).Select(heard => SlateUniffiMethods.A11yRender(heard).Text)));
-        Assert.True(duringPrompt.Value.Sealed, "the palette was not sealed while the prompt was up");
-        Assert.True(
-            duringPrompt.Value is (0, 0, _, _) && duringPrompt.Value.Selected == selectedBefore,
-            $"while the unsaved-changes prompt was up the palette published {duringPrompt.Value.Published} "
-            + $"time(s), made {duringPrompt.Value.Heard} announcement(s), and moved its selection from "
-            + $"'{selectedBefore}' to '{duringPrompt.Value.Selected}'");
+            Assert.True(
+                duringPrompt is not null,
+                "the close was refused before its unsaved-changes prompt: "
+                + string.Join(" | ", announced.Skip(heardBeforeClose).Select(heard => SlateUniffiMethods.A11yRender(heard).Text)));
+            Assert.True(duringPrompt.Value.Sealed, "the palette was not sealed while the prompt was up");
+            Assert.True(
+                duringPrompt.Value is (0, 0, _, _) && duringPrompt.Value.Selected == selectedBefore,
+                $"while the unsaved-changes prompt was up the palette published {duringPrompt.Value.Published} "
+                + $"time(s), made {duringPrompt.Value.Heard} announcement(s), and moved its selection from "
+                + $"'{selectedBefore}' to '{duringPrompt.Value.Selected}'");
 
-        // The prompt closed (Cancel) with the palette still up: the seal
-        // lifts, and the query it took ranks again — its rows, the
-        // selection they bring, one count.
-        Assert.True(palette.IsOpen);
-        Assert.False(palette.IsSealed);
-        Assert.True(
-            PumpedDispatcher.PumpUntil(() => !palette.IsRankPending, TimeSpan.FromSeconds(10)),
-            "the query the seal took never ranked again");
-        PumpedDispatcher.Drain();
-        PumpedDispatcher.PumpUntilDrained(palette.FilterCountCompletion);
-        PumpedDispatcher.Drain();
-        Assert.Equal(1, published - publishedBeforeClose);
-        Assert.Equal("slate.workspace.quickOpen", palette.SelectedId);
-        A11yEvent[] afterPrompt = [.. announced.Skip(heardBeforeClose)];
-        // The open's row was the palette's: its replacement is silent (#1834).
-        Assert.Equal(
-            "quick open",
-            Assert.IsType<A11yEvent.PaletteFilterCount>(Assert.Single(afterPrompt, announcement =>
-                announcement is A11yEvent.PaletteCommandSelected or A11yEvent.PaletteFilterCount)).Query);
+            // The prompt closed (Cancel) with the palette still up: the seal
+            // lifts, and the query it took ranks again — its rows, the
+            // selection they bring, one count.
+            Assert.True(palette.IsOpen);
+            Assert.False(palette.IsSealed);
+            Assert.True(
+                PumpedDispatcher.PumpUntil(() => !palette.IsRankPending, TimeSpan.FromSeconds(10)),
+                "the query the seal took never ranked again");
+            PumpedDispatcher.Drain();
+            PumpedDispatcher.PumpUntilDrained(palette.FilterCountCompletion);
+            PumpedDispatcher.Drain();
+            Assert.Equal(1, published - publishedBeforeClose);
+            Assert.Equal("slate.workspace.quickOpen", palette.SelectedId);
+            A11yEvent[] afterPrompt = [.. announced.Skip(heardBeforeClose)];
+            // The open's row was the palette's: its replacement is silent (#1834).
+            Assert.Equal(
+                "quick open",
+                Assert.IsType<A11yEvent.PaletteFilterCount>(Assert.Single(afterPrompt, announcement =>
+                    announcement is A11yEvent.PaletteCommandSelected or A11yEvent.PaletteFilterCount)).Query);
+        }
+        finally
+        {
+            gate.Set();
+        }
     });
 
     /// <summary>

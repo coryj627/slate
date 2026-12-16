@@ -387,31 +387,46 @@ public sealed partial class GraphConfigWriterTests : IDisposable
         var writer = new GraphConfigWriter();
         using var gate = new ManualResetEventSlim(false);
         using var reached = new ManualResetEventSlim(false);
+        bool ranOut = false;
         writer.WriteGateForTests = (_, aggregate) =>
         {
             if (aggregate.ConnectionsDepth == 1)
             {
                 reached.Set();
-                gate.Wait(TimeSpan.FromSeconds(10));
+                if (!gate.Wait(TimeSpan.FromSeconds(10)))
+                {
+                    Volatile.Write(ref ranOut, true);
+                }
             }
             if (aggregate.ConnectionsDepth == 3)
             {
                 throw new IOException("disk gone");
             }
         };
-        ulong first = writer.Reserve(_root);
-        ulong second = writer.Reserve(_root);
-        ulong third = writer.Reserve(_root);
-        Task one = writer.Enqueue(_root, WithDepth(1), first);
-        Assert.True(reached.Wait(TimeSpan.FromSeconds(10)), "the first write never parked");
-        Task two = writer.Enqueue(_root, WithDepth(2), second);
-        Assert.Equal(2u, writer.Newest(_root)!.ConnectionsDepth);
-        // A doomed enqueue — a generation at or below the admitted — changes nothing.
-        Task doomed = writer.Enqueue(_root, WithDepth(9), first);
-        Assert.True(doomed.IsCompleted);
-        Assert.Equal(2u, writer.Newest(_root)!.ConnectionsDepth);
-        gate.Set();
+        ulong second;
+        ulong third;
+        Task one;
+        Task two;
+        try
+        {
+            ulong first = writer.Reserve(_root);
+            second = writer.Reserve(_root);
+            third = writer.Reserve(_root);
+            one = writer.Enqueue(_root, WithDepth(1), first);
+            Assert.True(reached.Wait(TimeSpan.FromSeconds(10)), "the first write never parked");
+            two = writer.Enqueue(_root, WithDepth(2), second);
+            Assert.Equal(2u, writer.Newest(_root)!.ConnectionsDepth);
+            // A doomed enqueue — a generation at or below the admitted — changes nothing.
+            Task doomed = writer.Enqueue(_root, WithDepth(9), first);
+            Assert.True(doomed.IsCompleted);
+            Assert.Equal(2u, writer.Newest(_root)!.ConnectionsDepth);
+        }
+        finally
+        {
+            gate.Set();
+        }
         Task.WaitAll([one, two], TimeSpan.FromSeconds(10));
+        Assert.False(Volatile.Read(ref ranOut), "the parked first write ran out before its release");
         Assert.Null(writer.Newest(_root));
         Assert.Equal(2u, OnDisk().ConnectionsDepth);
         // A failing write is outstanding until attempted, then gone — never served.
@@ -429,25 +444,37 @@ public sealed partial class GraphConfigWriterTests : IDisposable
         var writer = new GraphConfigWriter();
         using var gate = new ManualResetEventSlim(false);
         using var reached = new ManualResetEventSlim(false);
+        bool ranOut = false;
         writer.WriteGateForTests = (_, _) =>
         {
             reached.Set();
-            gate.Wait(TimeSpan.FromSeconds(10));
+            if (!gate.Wait(TimeSpan.FromSeconds(10)))
+            {
+                Volatile.Write(ref ranOut, true);
+            }
         };
-        ulong generation = writer.Reserve(_root);
-        Task write = writer.Enqueue(_root, WithDepth(3), generation);
-        // Parked AFTER the dequeue (IGP-11): still outstanding, still served.
-        Assert.True(reached.Wait(TimeSpan.FromSeconds(10)));
-        Assert.Equal(3u, writer.Newest(_root)!.ConnectionsDepth);
-        PumpedDispatcher.Run(() =>
+        Task write;
+        try
         {
-            var reopened = new GraphPreferencesViewModel(_root, writer);
-            Assert.Equal(3u, reopened.CurrentConfig.ConnectionsDepth);
-            Assert.True(reopened.IsWritable);
-            reopened.Shutdown();
-        });
-        gate.Set();
+            ulong generation = writer.Reserve(_root);
+            write = writer.Enqueue(_root, WithDepth(3), generation);
+            // Parked AFTER the dequeue (IGP-11): still outstanding, still served.
+            Assert.True(reached.Wait(TimeSpan.FromSeconds(10)));
+            Assert.Equal(3u, writer.Newest(_root)!.ConnectionsDepth);
+            PumpedDispatcher.Run(() =>
+            {
+                var reopened = new GraphPreferencesViewModel(_root, writer);
+                Assert.Equal(3u, reopened.CurrentConfig.ConnectionsDepth);
+                Assert.True(reopened.IsWritable);
+                reopened.Shutdown();
+            });
+        }
+        finally
+        {
+            gate.Set();
+        }
         write.Wait(TimeSpan.FromSeconds(10));
+        Assert.False(Volatile.Read(ref ranOut), "the parked write was to be held across the reopen, and its 10 s bound ran out before the release");
         Assert.Equal(3u, OnDisk().ConnectionsDepth);
     }
 
@@ -460,29 +487,42 @@ public sealed partial class GraphConfigWriterTests : IDisposable
         var writer = new GraphConfigWriter();
         using var gate = new ManualResetEventSlim(false);
         using var reached = new ManualResetEventSlim(false);
+        bool ranOut = false;
         writer.WriteGateForTests = (_, aggregate) =>
         {
             if (aggregate.ConnectionsDepth == 1)
             {
                 reached.Set();
-                gate.Wait(TimeSpan.FromSeconds(10));
+                if (!gate.Wait(TimeSpan.FromSeconds(10)))
+                {
+                    Volatile.Write(ref ranOut, true);
+                }
             }
         };
-        Task parked = writer.Enqueue(_root, WithDepth(1), writer.Reserve(_root));
-        Assert.True(reached.Wait(TimeSpan.FromSeconds(10)));
-        Task straggler = writer.Enqueue(_root, WithDepth(3), writer.Reserve(_root));
-        Assert.False(straggler.IsCompleted);
-        Assert.Equal(2, writer.StateForTests(_root).Outstanding);
-        Assert.Equal(3u, writer.Newest(_root)!.ConnectionsDepth);
-        PumpedDispatcher.Run(() =>
+        Task parked;
+        Task straggler;
+        try
         {
-            var reopened = new GraphPreferencesViewModel(_root, writer);
-            Assert.Equal(3u, reopened.CurrentConfig.ConnectionsDepth);
-            Assert.True(reopened.IsWritable);
-            reopened.Shutdown();
-        });
-        gate.Set();
+            parked = writer.Enqueue(_root, WithDepth(1), writer.Reserve(_root));
+            Assert.True(reached.Wait(TimeSpan.FromSeconds(10)));
+            straggler = writer.Enqueue(_root, WithDepth(3), writer.Reserve(_root));
+            Assert.False(straggler.IsCompleted);
+            Assert.Equal(2, writer.StateForTests(_root).Outstanding);
+            Assert.Equal(3u, writer.Newest(_root)!.ConnectionsDepth);
+            PumpedDispatcher.Run(() =>
+            {
+                var reopened = new GraphPreferencesViewModel(_root, writer);
+                Assert.Equal(3u, reopened.CurrentConfig.ConnectionsDepth);
+                Assert.True(reopened.IsWritable);
+                reopened.Shutdown();
+            });
+        }
+        finally
+        {
+            gate.Set();
+        }
         Task.WaitAll([parked, straggler], TimeSpan.FromSeconds(10));
+        Assert.False(Volatile.Read(ref ranOut), "the parked write was to be held across the reopen, and its 10 s bound ran out before the release");
         Assert.Null(writer.Newest(_root));
         Assert.Equal(3u, OnDisk().ConnectionsDepth);
     }
@@ -509,30 +549,42 @@ public sealed partial class GraphConfigWriterTests : IDisposable
         var writer = new GraphConfigWriter();
         using var gate = new ManualResetEventSlim(false);
         using var reached = new ManualResetEventSlim(false);
+        bool ranOut = false;
         writer.WriteGateForTests = (_, aggregate) =>
         {
             if (aggregate.ConnectionsDepth == 1)
             {
                 reached.Set();
-                gate.Wait(TimeSpan.FromSeconds(10));
+                if (!gate.Wait(TimeSpan.FromSeconds(10)))
+                {
+                    Volatile.Write(ref ranOut, true);
+                }
             }
         };
-        // The closed workspace's straggler, parked in its write.
-        Task straggler = writer.Enqueue(_root, WithDepth(1), writer.Reserve(_root));
-        Assert.True(reached.Wait(TimeSpan.FromSeconds(10)));
-        // The reopened workspace reads the straggler's aggregate (Term W6),
-        // edits, and its write is admitted behind the straggler.
+        Task straggler;
         Task reopenedWrite = Task.CompletedTask;
-        PumpedDispatcher.Run(() =>
+        try
         {
-            var reopened = new GraphPreferencesViewModel(_root, writer);
-            Assert.Equal(1u, reopened.CurrentConfig.ConnectionsDepth);
-            reopened.SetConnectionsDepth(2);
-            reopened.Shutdown();
-            reopenedWrite = reopened.WhenWritesDrained();
-        });
-        gate.Set();
+            // The closed workspace's straggler, parked in its write.
+            straggler = writer.Enqueue(_root, WithDepth(1), writer.Reserve(_root));
+            Assert.True(reached.Wait(TimeSpan.FromSeconds(10)));
+            // The reopened workspace reads the straggler's aggregate (Term W6),
+            // edits, and its write is admitted behind the straggler.
+            PumpedDispatcher.Run(() =>
+            {
+                var reopened = new GraphPreferencesViewModel(_root, writer);
+                Assert.Equal(1u, reopened.CurrentConfig.ConnectionsDepth);
+                reopened.SetConnectionsDepth(2);
+                reopened.Shutdown();
+                reopenedWrite = reopened.WhenWritesDrained();
+            });
+        }
+        finally
+        {
+            gate.Set();
+        }
         Task.WaitAll([straggler, reopenedWrite], TimeSpan.FromSeconds(10));
+        Assert.False(Volatile.Read(ref ranOut), "the parked straggler was to be held across the reopen, and its 10 s bound ran out before the release");
         // The queue is serial and the generations follow edit order: the
         // reopened workspace's write is the last one on disk.
         Assert.Equal(2u, OnDisk().ConnectionsDepth);
