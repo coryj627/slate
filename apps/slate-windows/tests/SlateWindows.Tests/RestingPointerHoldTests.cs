@@ -117,6 +117,10 @@ public sealed class RestingPointerHoldTests
         try
         {
             route.PreviewMouseDown += (_, _) => said.Add("press");
+            // Begun, given back and begun twice more, as menus open and close: still one read.
+            RestingPointerHold.Begin(route, rows);
+            RestingPointerHold.Release(route);
+            RestingPointerHold.Begin(route, rows);
             RestingPointerHold.Begin(route, rows);
             Move(route);
             Assert.True(said.Count == 0, $"a move at the held place had WPF read again: {string.Join(", ", said)}.");
