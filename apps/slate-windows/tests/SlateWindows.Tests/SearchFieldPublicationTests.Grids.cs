@@ -2060,17 +2060,24 @@ public sealed partial class SearchFieldPublicationTests
     /// compares each shown path with the pair until the first it covers that no move carries (at
     /// most N), the covered path with each held move (at most P), each held move's destination
     /// with the pair for a join (P), and, when it rebuilds, each held move again (P): at most
-    /// N + 3P, so at most 4N, and 2N calls make at most 8N², 7.2e7. The code as it is makes
-    /// about 4.5N², near 4e7. The bound is checked after every call, so work that grows as the
-    /// cube fails within a few calls of passing it instead of running for minutes. To see it
-    /// fail, V's mutant: drop the early return (rebuild on every pair) and keep each rebuilt move
-    /// only if no move already in the list has the same source and destination, checked through
-    /// <c>TryRetargetPath</c>, one by one; the dedup then costs about P²/2 comparisons a call,
-    /// about N³/3 over both passes, and the fact fails at the bound early in the first pass. The
-    /// count sees path comparisons only: a linear dedup written with plain tuple equality, as the
-    /// code before Codex's round 2 fix had it, is not counted. The moves are checked too: one per
-    /// file, each from its old path to its new one, in the report's order, and the second pass
-    /// changes none. The elapsed time goes to the test output as information, not as a check.</remarks>
+    /// N + 3P, so at most 4N, and 2N calls make at most 8N², 7.2e7. That per-call bound holds for
+    /// per-file pairs, each covering one shown path, as here; a folder's own pair covers many and
+    /// tests each against the held moves. The code as it is makes about 4.5N², near 4e7. The bound
+    /// is checked after every call, so work that grows as the cube fails within a few calls of
+    /// passing it instead of running for minutes. To see it fail, V's mutant: drop the early
+    /// return (rebuild on every pair) and keep each rebuilt move only if no move already in the
+    /// list has the same source and destination, checked through <c>TryRetargetPath</c>, one by
+    /// one; the dedup then costs about P²/2 comparisons a call, about N³/6 over the first pass and
+    /// N³/2 over the second, 2N³/3 in all, and the fact fails at the bound in the first pass.
+    /// The count sees path comparisons only: the same mutant with the dedup written in plain
+    /// tuple equality, as the code before Codex's round 2 fix had it (M10J's shape), makes about
+    /// 5.5N² counted comparisons, under the bound. The merge judge's review of 84a9d7f4: so the
+    /// second pass also checks that each call hands back the very list it was given, which only
+    /// the early return does, since a pair whose row a move already carries changes nothing; a
+    /// rebuild on every pair, whatever its dedup, fails there at the first pair of pass 2. The
+    /// moves are checked too: one per file, each from its old path to its new one, in the
+    /// report's order, and the second pass changes none. The elapsed time goes to the test output
+    /// as information, not as a check.</remarks>
     [Fact]
     public void AFolderRenamedOverThousandsOfShownRowsKeepsItsMovesWithoutCubicWork()
     {
@@ -2087,6 +2094,9 @@ public sealed partial class SearchFieldPublicationTests
             foreach ((string oldPath, string newPath) in pairs)
             {
                 WorkspaceViewModel.MovedRow moved = WorkspaceViewModel.MovedReaderRow(null, 0, moves, lastSeq, 1, shown, oldPath, newPath);
+                Assert.True(
+                    pass == 1 || ReferenceEquals(moved.Moves, moves),
+                    $"pass 2, the pair for {oldPath}: the call rebuilt the moves, though a move already carries the row, instead of handing back the list it was given; a rebuild on every pair is the cubic work's shape");
                 (moves, lastSeq) = (moved.Moves, moved.LastSeq);
                 long spent = WorkspaceViewModel.PathComparisonsForTests - before;
                 Assert.True(
@@ -2116,18 +2126,25 @@ public sealed partial class SearchFieldPublicationTests
     /// (<c>WorkspaceViewModel.PathComparisonsForTests</c>), not time. With R rows and M moves the
     /// kept row is brought through the moves after its sequence, M at most (here none, since it
     /// is current through all of them), and each row through the moves until the first that
-    /// covers it, M at most: at most R × M + M. Here R is 6,000 and M 3,000, so 18,003,000. The
-    /// code as it is makes 3,000 × 3,000 for the rows no move covers and 3,000 × 3,001 / 2 for
-    /// the moved ones, since row i is covered by move i: 13,501,500. To see it fail, V's mutant:
-    /// bring the kept row through every move for each candidate (<c>TryMovePath</c> with
-    /// <c>long.MinValue</c> inside the loop). No move covers its new path, so each candidate
-    /// adds M comparisons, R × M more, about 3.15e7 in all, past the bound. The elapsed time goes
-    /// to the test output as information, not as a check.</remarks>
+    /// covers it, M at most: at most R × M + M, the class's ceiling. The merge judge's review of
+    /// 84a9d7f4: that ceiling lets a walk of every move pass, so the fact asserts the exact count
+    /// derived for this fixture, with a 5% margin. Here R is 6,000 and M 3,000. The kept row is
+    /// current through every move (its sequence is M), so <c>TryMovePath</c> compares it with
+    /// none: 0. The 3,000 rows no move covers each walk the whole list: 3,000 × 3,000, 9,000,000.
+    /// Moved row i, counted from 0, is covered by move i, the (i + 1)th: i + 1 each, 3,000 ×
+    /// 3,001 / 2, 4,501,500. Every row is brought through, since only the last matches: in all
+    /// 13,501,500, and the bound is 14,176,575. To see it fail, V's mutants: a <c>TryMovePath</c>
+    /// that walks every move instead of stopping at the first that covers (R × M, 18,000,000),
+    /// or the kept row brought through every move for each candidate (<c>TryMovePath</c> with
+    /// <c>long.MinValue</c> inside the loop), R × M more, 31,501,500. The elapsed time goes to
+    /// the test output as information, not as a check.</remarks>
     [Fact]
     public void TheKeptRowsMatchOverThousandsOfShownRowsAndHeldMovesStaysCheap()
     {
         const int count = 3000;
-        const long bound = 2L * count * count + count;
+        // The exact count derived in the remarks, 13,501,500, with a 5% margin.
+        const long exact = (long)count * count + (long)count * (count + 1) / 2;
+        const long bound = exact + exact / 20;
         BasesRow[] moving = [.. Enumerable.Range(0, count).Select(index => new BasesRow($"Projects/topic-{index:D4}.md", null, [], string.Empty))];
         BasesRow[] staying = [.. Enumerable.Range(0, count).Select(index => new BasesRow($"Other/note-{index:D4}.md", null, [], string.Empty))];
         BasesRow[] shown = [.. staying, .. moving];
@@ -2145,7 +2162,7 @@ public sealed partial class SearchFieldPublicationTests
         Assert.True(ReferenceEquals(match, shown[^1]), $"the match took {match?.FilePath ?? "no row"}, not {shown[^1].FilePath}, the row the kept one was before its move");
         Assert.True(
             spent <= bound,
-            $"{spent:N0} path comparisons spent matching the kept row over {shown.Length} shown rows with {count} held moves, past the bound of rows times moves plus moves, {bound:N0}");
+            $"{spent:N0} path comparisons spent matching the kept row over {shown.Length} shown rows with {count} held moves, past the bound of the exact count, {exact:N0}, plus 5%, {bound:N0}");
     }
 
     /// <summary>CB-35b, the merge judge's review of #2174, its blocker: another Slate session's
@@ -2287,6 +2304,104 @@ public sealed partial class SearchFieldPublicationTests
             $"{where}: after the feed's rename the grid's current column is {grid.Grid.CurrentCell.Column?.Header ?? "none"}, not the reader's, the second");
         findings.AssertNone($"Another session's rename of the base alone ({where}) did not keep the reader's row and column");
     });
+
+    /// <summary>CB-35b, the merge judge's review of 84a9d7f4 (mutant M15B), fixed on the lead's
+    /// ruling: another Slate session renames a base's own file while this session's folder rename
+    /// still waits for its refresh, after the reader chose a row on the old rows. Notes.base, at
+    /// the vault's root, shows the 60 notes in Projects, in a tab or docked, with the reader on
+    /// Projects/topic-45.md in the second of three columns. (1) This session renames Projects to
+    /// Archive from the Files tree, and the vault listener's retargets run: the base stays and
+    /// holds a move per file. (2) Before the listener's refresh, the reader goes Down on the old
+    /// rows to Projects/topic-46.md, a choice current through no held move. (3) Still before it,
+    /// the change feed brings another session's rename of Notes.base to Renamed.base. The new
+    /// document was seeded with the chosen row at its old path and no move (84a9d7f4), so when
+    /// its rows arrived at Archive nothing matched and the keeper seated the first row. It now
+    /// starts from the retired document's own moves, which are this session's renames, with the
+    /// kept row caught up through them; the feed's own pair is never a move. Then, once
+    /// Renamed.base has published, the keys, the grid's current cell and the selected row are on
+    /// Archive/topic-46.md, in the second column. When the surface still shows the old rows after
+    /// the feed's rename, a landing there finds the chosen row's old row first; a synchronous load
+    /// may publish the new rows before any landing, and the test output says which ran.</summary>
+    [Theory]
+    [InlineData("open in a tab")]
+    [InlineData("docked")]
+    public void AnotherSessionsRenameOfTheBaseKeepsARowChosenOnTheOldRowsAfterThisSessionsFolderRename(string where) => Sta(() =>
+    {
+        const string before = "Projects/topic-45.md";
+        const string chosen = "Projects/topic-46.md";
+        const string expected = "Archive/topic-46.md";
+        using var host = new ShownShell(FolderRowsFixture());
+        WindowActivation.Activate(host.Shell);
+        using var files = new ShownShellSidebar(host);
+        (BaseSurfaceView surface, BaseDocumentViewModel opened) = where == "docked" ? OpenTheDockedBase(host) : OpenTheBase(host);
+        AccessibleDataGrid grid = surface.GridForTests;
+        Assert.True(grid.Grid.Columns.Count == 3, $"premise: {where}, the view shows {grid.Grid.Columns.Count} columns, not 3");
+        SeatTheReaderOn(host, grid, opened, before);
+        int readersIndex = grid.Grid.Columns.IndexOf(MoveTheReaderRight(host, grid, opened, before));
+
+        // (1) This session's folder rename, and the listener's retargets, which run at once.
+        List<(string Old, string New)> pairs = RenameProjectsFromTheFilesTree(host, files, where);
+        ReplayTheListenersRetargets(host, pairs);
+        Assert.True(ReferenceEquals(surface.Model, opened), $"premise: {where}, the folder rename replaced the base's document; this case reads a base that stays");
+        Assert.True(
+            grid.Grid.Items.Cast<object>().Any(row => row is BaseGridRowViewModel { Row.FilePath: before }),
+            $"premise: {where}, after the rename the surface no longer shows the old row of {before}");
+
+        // (2) The reader's choice on the old rows, before the listener's refresh.
+        if (!KeysOnRow(grid, before))
+        {
+            Assert.True(surface.LandInSurface(), $"premise: {where}, the landing after the rename found nothing to land on");
+        }
+
+        Assert.True(KeysOnRow(grid, before), $"premise: {where}, after the rename the keys are on {KeysAt(grid)}, not on the old row of {before}");
+        PressThroughTheWindow(host, Key.Down, ModifierKeys.None);
+        host.Settle();
+        Assert.True(opened.SelectedRow?.FilePath == chosen, $"premise: {where}, after Down the base keeps {opened.SelectedRow?.FilePath ?? "no row"}, not the old row of {chosen}");
+        Assert.True(
+            opened.Moves.Any(move => move.Seq > opened.SelectedRowSeq && WorkspaceViewModel.TryRetargetPath(chosen, move.Source, move.Destination, out string now) && now == expected),
+            $"premise: {where}, the base holds {DescribeTheMoves(opened)} through seq {opened.SelectedRowSeq}, no move after it that brings {chosen} to {expected}");
+
+        // (3) Another session's rename of the base's own file, through the change feed.
+        _ = host.Session.RenameFile("Notes.base", "Renamed.base");
+        _ = host.Workspace.RetargetPathsForFeedRenames([new WorkspaceViewModel.FeedRename("Notes.base", "Renamed.base", null, OldIsGone: true)]);
+        var findings = new Findings();
+        string beforeArrival;
+        if (grid.Grid.Items.Cast<object>().Any(row => row is BaseGridRowViewModel { Row.FilePath: chosen }))
+        {
+            bool landed = surface.LandInSurface();
+            host.Settle();
+            beforeArrival = $"a landing on the old rows went to {KeysAt(grid)}";
+            findings.Expect(landed && KeysOnRow(grid, chosen), $"{where}: before Renamed.base's rows arrived, a landing on the old rows went to {KeysAt(grid)}, not to the old row of {chosen}");
+        }
+        else
+        {
+            beforeArrival = "the new rows arrived before any landing";
+        }
+
+        ReplayTheListenersNotifies(host, pairs);
+        host.Settle();
+        SettleUntil(
+            host,
+            () => surface.Model is { Path: "Renamed.base", State: BaseLoadState.Ready }
+                && grid.Grid.Items.Count == 60
+                && grid.Grid.Items.Cast<object>().Any(row => row is BaseGridRowViewModel { Row.FilePath: expected }),
+            $"premise: {where}, Renamed.base never showed its 60 rows with {expected}");
+        BaseDocumentViewModel renamed = surface.Model!;
+        DrainTheBase(host, renamed);
+        _ = PumpedDispatcher.PumpUntil(() => KeysOnRow(grid, expected), TimeSpan.FromSeconds(5));
+        host.Settle();
+        host.Settle();
+
+        TellTheRun($"{where}: {beforeArrival}; after the publication Renamed.base keeps {renamed.SelectedRow?.FilePath ?? "no row"} selected, its current row is {CurrentAt(grid)} in {grid.Grid.CurrentCell.Column?.Header ?? "no column"}; the keys are on {KeysAt(grid)}");
+        findings.Expect(renamed.SelectedRow?.FilePath == expected, $"{where}: after the publication Renamed.base keeps {renamed.SelectedRow?.FilePath ?? "no row"} selected, not {expected}");
+        findings.Expect(CurrentIs(grid, expected), $"{where}: after the publication the grid's current row is {CurrentAt(grid)}, not {expected}");
+        findings.Expect(KeysOnRow(grid, expected), $"{where}: after the publication the keys are on {KeysAt(grid)}, not on {expected}'s row");
+        findings.Expect(
+            grid.Grid.CurrentCell.Column is { } current && grid.Grid.Columns.IndexOf(current) == readersIndex,
+            $"{where}: after the publication the grid's current column is {grid.Grid.CurrentCell.Column?.Header ?? "none"}, not the reader's, the second");
+        findings.AssertNone($"Another session's rename of the base ({where}) lost a row chosen on the old rows after this session's folder rename");
+    });
+
     /// <summary>CB-35b, NVDA route 7D, Codex round 2 on route 7D: a base that keeps no row ends a
     /// rename's moves once its rows arrive at the new paths, so a note made again at the old path
     /// and chosen there keeps the reader. The reader sits on topic-45, filters the base with
