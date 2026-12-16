@@ -62,6 +62,10 @@ internal static class RestingPointerHold
         set => t_mouseForTests = value;
     }
 
+    /// <summary>Whether this thread's input manager already has the hold read before a press.</summary>
+    [ThreadStatic]
+    private static bool t_readsBeforeAPress;
+
     /// <summary>Holds <paramref name="rows"/> from the pointer while it rests where it is now.
     /// On a route with no hold it reads the pointer (nothing is held when it can't be read),
     /// hooks the route's move and press once, and records the place. On a held route it
@@ -114,9 +118,6 @@ internal static class RestingPointerHold
             row.ClearValue(UIElement.IsHitTestVisibleProperty);
         }
     }
-
-    [ThreadStatic]
-    private static bool t_readsBeforeAPress;
 
     /// <summary>#2096: a menu takes the mouse before its window is on the screen, so WPF's
     /// last read of what lies under a resting pointer can be from the window below. WPF reads

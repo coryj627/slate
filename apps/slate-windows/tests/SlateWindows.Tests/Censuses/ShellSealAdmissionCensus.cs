@@ -132,9 +132,19 @@ public sealed class ShellSealAdmissionCensus
         [("RestingPointerHold.cs", "ReadBeforeAPress")] =
             "#2096 (owner's call): while a resting-pointer hold lasts, every press has WPF read what lies "
             + "under the pointer first. It marks nothing handled, cancels nothing and takes no press; the "
-            + "press still goes through the window's routes and the seal's admission. No menu is open under "
-            + "the seal, so no hold exists then and the hook does nothing.",
+            + "press still goes through the window's routes and the seal's admission. With no hold on its "
+            + "thread the hook does nothing; with one, it only has WPF read again, which at a still pointer "
+            + "raises nothing.",
     };
+
+    /// <summary>The file that holds the one allowed input-manager hook, its owning type, and
+    /// the reviewed text of the read its handler makes through <c>MouseForTests</c>: the hook's
+    /// whole effect lives there, so it is pinned with the handler.</summary>
+    private const string InputManagerHookFile = "RestingPointerHold.cs";
+    private const string InputManagerHookOwner = "RestingPointerHold";
+    private const string InputManagerHookRead =
+        "privatesealedclassWpfMouse:IHeldMouse{internalstaticreadonlyWpfMouseInstance=new();"
+        + "publicvoidSynchronize()=>Mouse.Synchronize();}";
 
     /// <summary>The reviewed bodies of <see cref="InputManagerHooksAllowed"/>' handlers, token
     /// for token.</summary>
@@ -276,7 +286,12 @@ public sealed class ShellSealAdmissionCensus
     [Fact]
     public void NothingInTheShellListensPastAHandledInputOrAheadOfTheRoutes()
     {
-        List<string> offenders = [.. PastHandledOffenders(ShellUnits()), .. PastHandledSetterOffenders(ShellCompilation.Compilation, ShellXaml())];
+        List<string> offenders =
+        [
+            .. PastHandledOffenders(ShellUnits()),
+            .. PastHandledSetterOffenders(ShellCompilation.Compilation, ShellXaml()),
+            .. InputManagerHookBindingOffenders(ShellCompilation.Compilation),
+        ];
         Assert.True(
             offenders.Count == 0,
             "listeners that act on input the seal's admission took, or see it before the window does:\n  "
@@ -301,6 +316,10 @@ public sealed class ShellSealAdmissionCensus
     // to act on input is still refused.
     [InlineData("input-manager-allowed-elsewhere", "class Other { void M() { InputManager.Current.PreProcessInput += ReadBeforeAPress; } }")]
     [InlineData("input-manager-allowed-file-other-hook", "class RestingPointerHold { void M() { InputManager.Current.PostProcessInput += ReadBeforeAPress; } static void ReadBeforeAPress(object sender, ProcessInputEventArgs e) { if (e.StagingItem.Input.RoutedEvent != Mouse.PreviewMouseDownEvent) { return; } foreach (KeyValuePair<UIElement, Hold> held in Holds) { if (held.Key.Dispatcher.CheckAccess()) { MouseForTests.Synchronize(); return; } } } }")]
+    [InlineData("input-manager-allowed-shadowed", "            PreProcessInputEventHandler ReadBeforeAPress = (_, e) => e.Cancel();\n            InputManager.Current.PreProcessInput += ReadBeforeAPress;")]
+    [InlineData("input-manager-allowed-twice", "            InputManager.Current.PreProcessInput += ReadBeforeAPress;\n            InputManager.Current.PreProcessInput += ReadBeforeAPress;")]
+    [InlineData("input-manager-read-replaced", "class Other { void M() { RestingPointerHold.MouseForTests = null!; } }")]
+    [InlineData("input-manager-read-changed", "        public void Synchronize() { }")]
     [InlineData("input-manager-allowed-body-changed", "class RestingPointerHold { void M() { InputManager.Current.PreProcessInput += ReadBeforeAPress; } static void ReadBeforeAPress(object sender, PreProcessInputEventArgs e) { if (e.StagingItem.Input.RoutedEvent != Mouse.PreviewMouseDownEvent) { return; } foreach (KeyValuePair<UIElement, Hold> held in Holds) { if (held.Key.Dispatcher.CheckAccess()) { MouseForTests.Synchronize(); e.Cancel(); return; } } } }")]
     [InlineData("double-click-class-handler", "class Other { static Other() { EventManager.RegisterClassHandler(typeof(ListBox), Control.MouseDoubleClickEvent, new MouseButtonEventHandler(X), true); } }")]
     [InlineData("double-click-override", "class Other : ListBox { protected override void OnMouseDoubleClick(MouseButtonEventArgs e) => Run(); }")]
@@ -413,6 +432,11 @@ public sealed class ShellSealAdmissionCensus
                 PlantedOnly(PastHandledSetterOffenders(WithPlanted(source), [])),
             "past-handled-xaml-setter-touch" or "past-handled-xaml-setter-drop" =>
                 PlantedOnly(PastHandledSetterOffenders(NoShellCode, [("Planted.xaml", XElement.Parse(source))])),
+            "input-manager-allowed-shadowed" or "input-manager-allowed-twice" => InputManagerHookBindingOffenders(
+                PlantInto(InputManagerHookFile, "            InputManager.Current.PreProcessInput += ReadBeforeAPress;", source)),
+            "input-manager-read-replaced" => PlantedOnly(InputManagerHookBindingOffenders(WithPlanted(source))),
+            "input-manager-read-changed" => PastHandledOffenders([new Unit(InputManagerHookFile, Parse(PlantedText(
+                InputManagerHookFile, "        public void Synchronize() => Mouse.Synchronize();", source)))]),
             "shell-of-follows-owner" => OwnedWindowOffenders(PlantInto(
                 OwnedWindowGuardFile,
                 "    internal static MainWindow? ShellOf(DependencyObject element) => Window.GetWindow(element) switch",
@@ -1068,6 +1092,70 @@ public sealed class ShellSealAdmissionCensus
                 yield return $"{file}: {handler} is not exactly its reviewed body — it is {CSharpSource.Normalize(actual)}";
             }
         }
+
+        if (unit.Name == InputManagerHookFile)
+        {
+            ClassDeclarationSyntax[] read = [.. unit.Root.DescendantNodes().OfType<ClassDeclarationSyntax>()
+                .Where(type => type.Identifier.ValueText == "WpfMouse")];
+            if (read.Length != 1 || CSharpSource.Normalize(read[0]) != InputManagerHookRead)
+            {
+                yield return $"{unit.Name}: the hook's read, WpfMouse, is not exactly its reviewed text — it is "
+                    + string.Join(" | ", read.Select(CSharpSource.Normalize));
+            }
+        }
+    }
+
+    /// <summary>What the syntax can't see of the one allowed input-manager hook, read where
+    /// it binds: the shell subscribes to the input manager's events exactly once, in
+    /// <see cref="InputManagerHookFile"/> at the shell's root, to the owning type's own reviewed
+    /// method (not a local, a local function or another type's method of that name), and
+    /// nothing in the shell replaces the read it makes.</summary>
+    private static List<string> InputManagerHookBindingOffenders(CSharpCompilation compilation)
+    {
+        var offenders = new List<string>();
+        var sites = new List<string>();
+        string hookPath = Path.GetFullPath(Path.Combine(SourceText.ShellSourceRoot(), InputManagerHookFile));
+        foreach (SyntaxTree tree in compilation.SyntaxTrees.Where(tree => !tree.FilePath.EndsWith(".g.cs", StringComparison.Ordinal)))
+        {
+            SemanticModel model = compilation.GetSemanticModel(tree);
+            string file = Path.GetFileName(tree.FilePath);
+            foreach (AssignmentExpressionSyntax assignment in tree.GetRoot().DescendantNodes().OfType<AssignmentExpressionSyntax>())
+            {
+                ISymbol? left = model.GetSymbolInfo(assignment.Left) is var target ? target.Symbol ?? target.CandidateSymbols.FirstOrDefault() : null;
+                if (left is IPropertySymbol { Name: "MouseForTests", ContainingType.Name: InputManagerHookOwner })
+                {
+                    offenders.Add($"{file}:{Line(assignment)} replaces the hook's read: {CSharpSource.Normalize(assignment)}");
+                    continue;
+                }
+
+                if (left is not IEventSymbol { ContainingType.Name: "InputManager" } || !assignment.IsKind(SyntaxKind.AddAssignmentExpression))
+                {
+                    continue;
+                }
+
+                sites.Add($"{file}:{Line(assignment)} {CSharpSource.Normalize(assignment)}");
+                ISymbol? handler = model.GetSymbolInfo(assignment.Right) is var bound ? bound.Symbol ?? bound.CandidateSymbols.FirstOrDefault() : null;
+                bool reviewed = string.Equals(Path.GetFullPath(tree.FilePath), hookPath, StringComparison.OrdinalIgnoreCase)
+                    && handler is IMethodSymbol
+                    {
+                        MethodKind: MethodKind.Ordinary,
+                        ContainingType: { Name: InputManagerHookOwner, ContainingType: null },
+                    } method
+                    && InputManagerHookBodies.ContainsKey((InputManagerHookFile, method.Name))
+                    && method.DeclaringSyntaxReferences.All(reference => reference.SyntaxTree == tree);
+                if (!reviewed)
+                {
+                    offenders.Add($"{file}:{Line(assignment)} hooks the input manager with what was not reviewed: {CSharpSource.Normalize(assignment)} binds to {handler?.ToDisplayString() ?? "nothing"}");
+                }
+            }
+        }
+
+        if (sites.Count > InputManagerHooksAllowed.Count)
+        {
+            offenders.Add("the input manager is hooked more often than reviewed:\n    " + string.Join("\n    ", sites));
+        }
+
+        return offenders;
     }
 
     /// <summary>W7-7 PR 4b's focus guard (contract 40 R-5 (h)) — with

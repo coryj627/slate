@@ -104,15 +104,32 @@ public sealed class RestingPointerHoldTests
     [Fact]
     public void APressWhileAHoldLastsHasWpfReadUnderThePointerBeforeThePressArrives() => RunWithPointer((pointer, route, rows) => WithMouse(said =>
     {
-        route.PreviewMouseDown += (_, _) => said.Add("press");
-        RestingPointerHold.Begin(route, rows);
-        Move(route);
-        Assert.True(said.Count == 0, $"a move at the held place had WPF read again: {string.Join(", ", said)}.");
+        // WPF's own test of a press runs in a pre-process handler the mouse hooked before any
+        // hold did. This one, hooked before the thread's first hold, stands where it runs.
+        PreProcessInputEventHandler wpfsTest = (_, e) =>
+        {
+            if (e.StagingItem.Input.RoutedEvent == Mouse.PreviewMouseDownEvent)
+            {
+                said.Add("wpf's test");
+            }
+        };
+        InputManager.Current.PreProcessInput += wpfsTest;
+        try
+        {
+            route.PreviewMouseDown += (_, _) => said.Add("press");
+            RestingPointerHold.Begin(route, rows);
+            Move(route);
+            Assert.True(said.Count == 0, $"a move at the held place had WPF read again: {string.Join(", ", said)}.");
 
-        Press(route);
-        Assert.True(
-            said.SequenceEqual(["read", "press"]),
-            $"the press didn't come after one read: {string.Join(", ", said)}.");
+            Press(route);
+            Assert.True(
+                said.SequenceEqual(["read", "wpf's test", "press"]),
+                $"the press didn't come after one read, ahead of WPF's test of it: {string.Join(", ", said)}.");
+        }
+        finally
+        {
+            InputManager.Current.PreProcessInput -= wpfsTest;
+        }
     }));
 
     /// <summary>With no hold, or once it is given back, a press goes to WPF as it came.</summary>
