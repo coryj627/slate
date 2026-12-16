@@ -346,9 +346,11 @@ public sealed partial class SearchFieldPublicationTests
             }
             finally
             {
-                findings.Expect(!Volatile.Read(ref ranOut), "the fetch's park in FetchGateForTests ran out its 6 min before the fact released it");
+                // The release stands first, so nothing before it in the finally can throw past it
+                // (#2150's rule 5c); the record is read after it.
                 gate.Set();
                 document.FetchGateForTests = null;
+                findings.Expect(!Volatile.Read(ref ranOut), "the fetch's park in FetchGateForTests ran out its 6 min before the fact released it");
             }
         }
 
