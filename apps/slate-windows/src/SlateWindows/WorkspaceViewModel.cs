@@ -4001,9 +4001,6 @@ internal sealed partial class WorkspaceViewModel : BindableBase, IDisposable
             ? [.. result.Rows.Select(row => row.FilePath).Distinct(StringComparer.Ordinal)]
             : document.RowPathsBeforeTheMoves;
 
-    /// <summary>Plan 47 CB-35b (#2070), Codex round 1 on NVDA route 7D and the lead's R5:
-    /// <paramref name="path"/> at its moved path, by the first of <paramref name="moves"/> after
-    /// <paramref name="afterSeq"/> that covers it, if any does.</summary>
     /// <summary>Plan 47 CB-35b (#2070), the merge judge's review of 84a9d7f4 (M15B): what
     /// another Slate session's rename of a base's own file carries from the retired
     /// <paramref name="document"/> to the new one: the retired document's own moves, which are this
@@ -4019,6 +4016,9 @@ internal sealed partial class WorkspaceViewModel : BindableBase, IDisposable
         return new MovedRow(row, document.LastMoveSeq, document.Moves, document.LastMoveSeq);
     }
 
+    /// <summary>Plan 47 CB-35b (#2070), Codex round 1 on NVDA route 7D and the lead's R5:
+    /// <paramref name="path"/> at its moved path, by the first of <paramref name="moves"/> after
+    /// <paramref name="afterSeq"/> that covers it, if any does.</summary>
     internal static bool TryMovePath(
         string path, IReadOnlyList<Bases.BaseDocumentViewModel.RowMove> moves, long afterSeq, out string moved)
     {

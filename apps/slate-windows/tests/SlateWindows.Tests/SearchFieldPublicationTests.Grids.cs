@@ -2315,7 +2315,9 @@ public sealed partial class SearchFieldPublicationTests
     /// rows to Projects/topic-46.md, a choice current through no held move. (3) Still before it,
     /// the change feed brings another session's rename of Notes.base to Renamed.base. The new
     /// document was seeded with the chosen row at its old path and no move (84a9d7f4), so when
-    /// its rows arrived at Archive nothing matched and the keeper seated the first row. It now
+    /// its rows arrived at Archive nothing matched and the keeper seated the first row. A landing
+    /// before they arrived found the chosen row there directly, at its old path; only without the
+    /// choice, the kept row already at its new path and no move carried, did that landing miss. It now
     /// starts from the retired document's own moves, which are this session's renames, with the
     /// kept row caught up through them; the feed's own pair is never a move. Then, once
     /// Renamed.base has published, the keys, the grid's current cell and the selected row are on
