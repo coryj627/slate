@@ -2320,8 +2320,9 @@ public sealed partial class SearchFieldPublicationTests
     /// kept row caught up through them; the feed's own pair is never a move. Then, once
     /// Renamed.base has published, the keys, the grid's current cell and the selected row are on
     /// Archive/topic-46.md, in the second column. When the surface still shows the old rows after
-    /// the feed's rename, a landing there finds the chosen row's old row first; a synchronous load
-    /// may publish the new rows before any landing, and the test output says which ran.</summary>
+    /// the feed's rename, a landing there finds the chosen note, at its old path or, when the
+    /// landing's own settle lets the new rows publish first, at its new one; a synchronous load may
+    /// publish the new rows before any landing. The test output says which ran and where it landed.</summary>
     [Theory]
     [InlineData("open in a tab")]
     [InlineData("docked")]
@@ -2368,10 +2369,16 @@ public sealed partial class SearchFieldPublicationTests
         string beforeArrival;
         if (grid.Grid.Items.Cast<object>().Any(row => row is BaseGridRowViewModel { Row.FilePath: chosen }))
         {
+            // The landing's own settle may let Renamed.base publish and bind, and then the keys
+            // land on the chosen note at its new path: the lane's run on 9231025c did. The chosen
+            // note at either path is the reader's row; any other row is the loss.
             bool landed = surface.LandInSurface();
             host.Settle();
-            beforeArrival = $"a landing on the old rows went to {KeysAt(grid)}";
-            findings.Expect(landed && KeysOnRow(grid, chosen), $"{where}: before Renamed.base's rows arrived, a landing on the old rows went to {KeysAt(grid)}, not to the old row of {chosen}");
+            string landedAt = KeysOnRow(grid, chosen) ? $"its old path, {chosen}" : KeysOnRow(grid, expected) ? $"its new path, {expected}" : "neither";
+            beforeArrival = $"a landing with the old rows shown went to {KeysAt(grid)}, the chosen note at {landedAt}";
+            findings.Expect(
+                landed && (KeysOnRow(grid, chosen) || KeysOnRow(grid, expected)),
+                $"{where}: a landing with the old rows still shown went to {KeysAt(grid)}, not to the chosen note at {chosen} or {expected}");
         }
         else
         {
