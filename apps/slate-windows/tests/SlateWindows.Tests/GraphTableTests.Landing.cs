@@ -38,7 +38,7 @@ public sealed partial class GraphTableTests
                 if (Interlocked.Increment(ref _fetches) == which)
                 {
                     _reached.Set();
-                    _release.Wait(TimeSpan.FromSeconds(10));
+                    _release.Wait(Parks.Bound);
                 }
             };
         }
@@ -707,16 +707,22 @@ public sealed partial class GraphTableTests
             document.FetchGateForTests = () =>
             {
                 reached.Set();
-                release.Wait(TimeSpan.FromSeconds(10));
+                release.Wait(Parks.Bound);
                 throw new InvalidOperationException("injected rows failure");
             };
-            Assert.True(document.Request(new GraphRequest.Sort(new GraphTableSort(GraphTableColumn.Note, true))));
-            Assert.True(reached.Wait(TimeSpan.FromSeconds(10)));
-            // The presenter's restoration (a shell request would take a provisional seat).
-            view.RequestProjectionFocus();
-            Assert.NotNull(document.FocusRequest);
-            Assert.Same(document.FocusRequest, view.DeferredRestorationForTests);
-            release.Set();
+            try
+            {
+                Assert.True(document.Request(new GraphRequest.Sort(new GraphTableSort(GraphTableColumn.Note, true))));
+                Assert.True(reached.Wait(TimeSpan.FromSeconds(10)));
+                // The presenter's restoration (a shell request would take a provisional seat).
+                view.RequestProjectionFocus();
+                Assert.NotNull(document.FocusRequest);
+                Assert.Same(document.FocusRequest, view.DeferredRestorationForTests);
+            }
+            finally
+            {
+                release.Set();
+            }
             host.Settle(document);
             Assert.Equal(GraphLoadState.Ready, document.Publication.State);
             Assert.Null(document.FocusRequest);

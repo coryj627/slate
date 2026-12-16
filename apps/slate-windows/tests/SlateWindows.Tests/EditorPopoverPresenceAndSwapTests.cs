@@ -1099,9 +1099,11 @@ public sealed class EditorPopoverPresenceAndSwapTests
     /// <summary>The embed preview's resolve, parked in the workers' fault seam
     /// for every tab the workspace builds from now on, until
     /// <see cref="Release"/>; with <c>resolveFails</c> it then fails, and the
-    /// popover shows an unavailable card. The events are left to the collector
-    /// (#1673): a resolve still waking on the release must not meet a disposed
-    /// event.</summary>
+    /// popover shows an unavailable card. The park outlasts every fact's
+    /// budget (<see cref="Parks.Bound"/>), so inside the fact only Release
+    /// ends it; Dispose always releases it. The events are left to the
+    /// collector (#1673): a resolve still waking on the release must not meet
+    /// a disposed event.</summary>
     internal sealed class ParkedResolve : IDisposable
     {
         private readonly WorkspaceViewModel _workspace;
@@ -1117,7 +1119,7 @@ public sealed class EditorPopoverPresenceAndSwapTests
                 }
 
                 Parked.Set();
-                _ = Release.Wait(TimeSpan.FromSeconds(30));
+                _ = Release.Wait(Parks.Bound);
                 return resolveFails ? new IOException("Injected embed preview fault.") : null;
             };
         }

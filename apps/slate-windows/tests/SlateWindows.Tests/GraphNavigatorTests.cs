@@ -988,18 +988,29 @@ public sealed class GraphNavigatorTests
             // "nothing in flight" arm on its own) — the rows land, it answers.
             using var reached = new ManualResetEventSlim(false);
             using var release = new ManualResetEventSlim(false);
+            bool ranOut = false;
             host.Document.FetchGateForTests = () =>
             {
                 reached.Set();
-                release.Wait(TimeSpan.FromSeconds(10));
+                if (!release.Wait(TimeSpan.FromSeconds(10)))
+                {
+                    Volatile.Write(ref ranOut, true);
+                }
             };
-            Assert.True(host.Document.Request(new GraphRequest.Sort(new GraphTableSort(GraphTableColumn.Note, true))));
-            Assert.True(reached.Wait(TimeSpan.FromSeconds(10)));
-            Assert.True(host.Document.IsRequestInFlight);
-            Assert.Null(host.Document.TableWhereAmI());
-            Assert.False(command.CanExecute(null));
-            release.Set();
+            try
+            {
+                Assert.True(host.Document.Request(new GraphRequest.Sort(new GraphTableSort(GraphTableColumn.Note, true))));
+                Assert.True(reached.Wait(TimeSpan.FromSeconds(10)));
+                Assert.True(host.Document.IsRequestInFlight);
+                Assert.Null(host.Document.TableWhereAmI());
+                Assert.False(command.CanExecute(null));
+            }
+            finally
+            {
+                release.Set();
+            }
             host.Settle();
+            Assert.False(Volatile.Read(ref ranOut), "the parked sort ran out before its release");
             Assert.NotNull(host.Document.TableWhereAmI());
             Assert.True(command.CanExecute(null));
         });

@@ -108,6 +108,7 @@ public sealed partial class SheetOpeningTests
         Assert.True(KeysFirstRecorder.TheKeysAreIn(bench.Shell.SettingsOverlay), $"premise: Settings holds the keys (they are on {Describe(inSettings)})");
 
         held.Release();
+        held.AssertHeldUntilReleased();
         Assert.True(
             PumpedDispatcher.PumpUntil(() => bench.Workspace.FilesCiting is not null, TimeSpan.FromSeconds(15)),
             "Files Citing never presented");
@@ -146,6 +147,7 @@ public sealed partial class SheetOpeningTests
         held.WaitUntilEntered();
         WindowActivation.GoAway(bench.Shell);
         held.Release();
+        held.AssertHeldUntilReleased();
         Assert.True(
             PumpedDispatcher.PumpUntil(() => bench.Workspace.FilesCiting is not null, TimeSpan.FromSeconds(15)),
             "Files Citing never presented");
@@ -317,6 +319,7 @@ public sealed partial class SheetOpeningTests
         bench.Host.Settle();
         Assert.Equal(ModalSurface.DashboardEditor, bench.Shell.OpenModalSurface);
         held.Release();
+        held.AssertHeldUntilReleased();
         Assert.True(
             PumpedDispatcher.PumpUntil(() => bench.Workspace.FilesCiting is not null, TimeSpan.FromSeconds(15)),
             "Files Citing never presented");
@@ -362,6 +365,7 @@ public sealed partial class SheetOpeningTests
         bench.Host.Settle();
         Assert.Equal(ModalSurface.CitationDetails, bench.Shell.OpenModalSurface);
         held.Release();
+        held.AssertHeldUntilReleased();
         Assert.True(
             PumpedDispatcher.PumpUntil(() => bench.Workspace.FilesCiting is not null, TimeSpan.FromSeconds(15)),
             "Files Citing never presented");
@@ -449,6 +453,7 @@ public sealed partial class SheetOpeningTests
         bench.Host.Settle();
         Assert.Equal(ModalSurface.BulkRename, bench.Shell.OpenModalSurface);
         held.Release();
+        held.AssertHeldUntilReleased();
         Assert.True(
             PumpedDispatcher.PumpUntil(() => bench.Workspace.FilesCiting is not null, TimeSpan.FromSeconds(15)),
             "Files Citing never presented");

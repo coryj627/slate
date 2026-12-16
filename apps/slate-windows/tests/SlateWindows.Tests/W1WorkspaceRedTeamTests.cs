@@ -638,21 +638,34 @@ public sealed class W1WorkspaceRedTeamTests
             // retirement let it through.
             using var gate = new ManualResetEventSlim(false);
             using var reached = new ManualResetEventSlim(false);
+            bool ranOut = false;
             first.FetchGateForTests = () =>
             {
                 reached.Set();
-                gate.Wait(TimeSpan.FromSeconds(10));
+                if (!gate.Wait(TimeSpan.FromSeconds(10)))
+                {
+                    Volatile.Write(ref ranOut, true);
+                }
             };
-            first.ViewState.Filter = new GraphFilter(true, true, false);
-            _ = first.Load(Graph.GraphLoadKind.Pair, Graph.GraphAnnouncePolicy.Silent);
-            Assert.True(reached.Wait(TimeSpan.FromSeconds(10)), "the pair never reached the gate");
+            try
+            {
+                first.ViewState.Filter = new GraphFilter(true, true, false);
+                _ = first.Load(Graph.GraphLoadKind.Pair, Graph.GraphAnnouncePolicy.Silent);
+                Assert.True(reached.Wait(TimeSpan.FromSeconds(10)), "the pair never reached the gate");
 
-            workspace.ClosePaneCommand.Execute(null);
+                workspace.ClosePaneCommand.Execute(null);
 
-            Assert.Single(workspace.Groups);
-            Assert.Null(workspace.GraphDocument);
-            Assert.True(first.IsRetired);
-            gate.Set();
+                Assert.Single(workspace.Groups);
+                Assert.Null(workspace.GraphDocument);
+                Assert.True(first.IsRetired);
+                Assert.False(
+                    Volatile.Read(ref ranOut),
+                    "the parked pair was to be held across the retirement, and its 10 s bound ran out before the release");
+            }
+            finally
+            {
+                gate.Set();
+            }
             PumpedDispatcher.PumpUntilDrained(first.WhenAllWorkDrained());
             PumpedDispatcher.Drain();
             Assert.Equal(0, installs);

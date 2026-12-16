@@ -13,10 +13,11 @@ namespace SlateWindows.Tests;
 /// its body, so a fact reads an exact count as soon as the decode returns.
 /// Use <see cref="Parked"/> with <see cref="TimeoutOnceEntered"/>, and
 /// <see cref="Ending"/> with the real wait. A parked body waits for
-/// <see cref="Release"/>, at most ten seconds; the fact releases it and waits
-/// for its slots' <c>Live</c> to return to 0 in a <c>finally</c>, so a failed
-/// assertion still drains its decoders. Nothing here is disposed: a
-/// decoder may still be waking on a gate when the fact ends.
+/// <see cref="Release"/>, at most ten seconds, and records when that wait
+/// runs out; the fact releases it and waits for its slots' <c>Live</c> to
+/// return to 0 in a <c>finally</c>, so a failed assertion still drains its
+/// decoders, and then calls <see cref="AssertNoneRanOut"/>. Nothing here is
+/// disposed: a decoder may still be waking on a gate when the fact ends.
 /// </summary>
 internal sealed class ParkedSvgDecodes
 {
@@ -26,6 +27,7 @@ internal sealed class ParkedSvgDecodes
     private int _total;
     private int _entered;
     private int _waited;
+    private bool _ranOut;
 
     /// <summary>Every run of either body.</summary>
     public int Runs => Volatile.Read(ref _total);
@@ -46,7 +48,10 @@ internal sealed class ParkedSvgDecodes
         // on, never one it reads afterwards (Codex round 1 on #1635).
         ManualResetEventSlim gate = Volatile.Read(ref _release);
         Interlocked.Increment(ref _entered);
-        gate.Wait(TimeSpan.FromSeconds(10));
+        if (!gate.Wait(TimeSpan.FromSeconds(10)))
+        {
+            Volatile.Write(ref _ranOut, true);
+        }
         return null;
     }
 
@@ -95,6 +100,14 @@ internal sealed class ParkedSvgDecodes
             actual.SequenceEqual(expected),
             $"expected:\n  {string.Join("\n  ", expected)}\nsaid:\n  {string.Join("\n  ", actual)}");
     }
+
+    /// <summary>Asserts that no parked body ran out of its ten seconds
+    /// before the fact released it. Call it after the decode step and after
+    /// the last <see cref="Release"/> or <see cref="Repark"/>.</summary>
+    public void AssertNoneRanOut() =>
+        Assert.False(
+            Volatile.Read(ref _ranOut),
+            "a parked decode was to be held until the fact released it, and its 10 s bound ran out first");
 
     /// <summary>Lets every parked body go.</summary>
     public void Release() => Volatile.Read(ref _release).Set();

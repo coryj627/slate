@@ -546,12 +546,16 @@ public sealed class SearchOverlayViewModelTests
         using var firstEntered = new ManualResetEventSlim();
         using var releaseFirst = new ManualResetEventSlim();
         int calls = 0;
+        bool ranOut = false;
         harness.Source.OnSearch = (query, _) =>
         {
             if (Interlocked.Increment(ref calls) == 1)
             {
                 firstEntered.Set();
-                releaseFirst.Wait(TimeSpan.FromSeconds(10));
+                if (!releaseFirst.Wait(TimeSpan.FromSeconds(20)))
+                {
+                    Volatile.Write(ref ranOut, true);
+                }
                 return Results("old summary", Hit("old.md", "o"));
             }
 
@@ -574,6 +578,7 @@ public sealed class SearchOverlayViewModelTests
 
             releaseFirst.Set();
             await first.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.False(Volatile.Read(ref ranOut), "the first search ran out before its release");
             harness.Context.Drain();
 
             Assert.Equal("new.md", Assert.Single(harness.Overlay.Rows).Path);
@@ -595,10 +600,14 @@ public sealed class SearchOverlayViewModelTests
         using var harness = new AsyncOverlayHarness();
         using var entered = new ManualResetEventSlim();
         using var release = new ManualResetEventSlim();
+        bool ranOut = false;
         harness.Source.OnSearch = (_, _) =>
         {
             entered.Set();
-            release.Wait(TimeSpan.FromSeconds(10));
+            if (!release.Wait(TimeSpan.FromSeconds(10)))
+            {
+                Volatile.Write(ref ranOut, true);
+            }
             return Results("stale summary", Hit("stale.md", "s"));
         };
         harness.Overlay.Open();
@@ -616,6 +625,7 @@ public sealed class SearchOverlayViewModelTests
             harness.Overlay.Query = "ab";
             release.Set();
             await first.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.False(Volatile.Read(ref ranOut), "the parked search ran out before its release");
             harness.Context.Drain();
 
             Assert.Empty(harness.Overlay.Rows);
@@ -635,10 +645,14 @@ public sealed class SearchOverlayViewModelTests
         using var harness = new AsyncOverlayHarness();
         using var entered = new ManualResetEventSlim();
         using var release = new ManualResetEventSlim();
+        bool ranOut = false;
         harness.Source.OnSearch = (_, _) =>
         {
             entered.Set();
-            release.Wait(TimeSpan.FromSeconds(10));
+            if (!release.Wait(TimeSpan.FromSeconds(10)))
+            {
+                Volatile.Write(ref ranOut, true);
+            }
             return Results("vault A rows", Hit("a.md", "a"));
         };
         harness.Overlay.Open();
@@ -656,6 +670,7 @@ public sealed class SearchOverlayViewModelTests
             harness.Source.SessionIdentity = new object();
             release.Set();
             await first.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.False(Volatile.Read(ref ranOut), "the parked search ran out before its release");
             harness.Context.Drain();
 
             Assert.Empty(harness.Overlay.Rows);
@@ -674,10 +689,14 @@ public sealed class SearchOverlayViewModelTests
         using var harness = new AsyncOverlayHarness();
         using var entered = new ManualResetEventSlim();
         using var release = new ManualResetEventSlim();
+        bool ranOut = false;
         harness.Source.OnSearch = (_, _) =>
         {
             entered.Set();
-            release.Wait(TimeSpan.FromSeconds(10));
+            if (!release.Wait(TimeSpan.FromSeconds(10)))
+            {
+                Volatile.Write(ref ranOut, true);
+            }
             return Results("late summary", Hit("late.md", "l"));
         };
         harness.Overlay.Open();
@@ -696,6 +715,7 @@ public sealed class SearchOverlayViewModelTests
             harness.Overlay.Close();
             release.Set();
             await first.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.False(Volatile.Read(ref ranOut), "the parked search ran out before its release");
             harness.Context.Drain();
 
             Assert.False(harness.Overlay.IsOpen);
@@ -1201,12 +1221,16 @@ public sealed class SearchOverlayViewModelTests
         using var harness = new AsyncOverlayHarness();
         using var entered = new ManualResetEventSlim();
         using var release = new ManualResetEventSlim();
+        bool ranOut = false;
         harness.Source.OnSearch = (_, scope) =>
         {
             if (scope is SearchScope.Tag)
             {
                 entered.Set();
-                release.Wait(TimeSpan.FromSeconds(10));
+                if (!release.Wait(TimeSpan.FromSeconds(10)))
+                {
+                    Volatile.Write(ref ranOut, true);
+                }
                 return Results("tag rows", Hit("tagged.md", string.Empty));
             }
 
@@ -1234,6 +1258,7 @@ public sealed class SearchOverlayViewModelTests
             harness.Overlay.ClearScope();
             release.Set();
             await first.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.False(Volatile.Read(ref ranOut), "the parked search ran out before its release");
             harness.Context.Drain();
 
             Assert.Empty(harness.Overlay.Rows);

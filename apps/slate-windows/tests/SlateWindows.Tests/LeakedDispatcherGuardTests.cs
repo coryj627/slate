@@ -96,7 +96,7 @@ public sealed class LeakedDispatcherGuardTests
             exit = OsThreadExit.OfCurrentThread();
             _ = Dispatcher.CurrentDispatcher;
             ready.Set();
-            _ = release.Wait(TimeSpan.FromSeconds(30));
+            _ = release.Wait(Parks.Bound);
         })
         { IsBackground = true, Name = name };
         abandoning.Start();

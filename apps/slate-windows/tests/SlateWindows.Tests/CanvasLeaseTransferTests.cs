@@ -476,13 +476,13 @@ public sealed class CanvasLeaseTransferTests
 
             var acceptor = new CanvasWorker(() =>
             {
-                start.Wait(LivenessBudget);
+                Assert.True(start.Wait(LivenessBudget), "the acceptor's start was never given");
                 accepted = CanvasLeaseTransfer.TryAccept(
                     slot, request, lease, Population("a")).Accepted;
             });
             var releaser = new CanvasWorker(() =>
             {
-                start.Wait(LivenessBudget);
+                Assert.True(start.Wait(LivenessBudget), "the releaser's start was never given");
                 releaseOutcome = CanvasLeaseTransfer.Release(slot, request, lease);
             });
 

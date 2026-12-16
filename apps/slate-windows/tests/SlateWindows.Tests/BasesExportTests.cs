@@ -317,25 +317,32 @@ public sealed class BasesExportTests : IDisposable
         workspace.BasesExportPublishingForTests = relative =>
         {
             entered.Set();
-            _ = release.Wait(TimeSpan.FromSeconds(10));
+            _ = release.Wait(Parks.Bound);
         };
-        _announced.Clear();
-
-        workspace.BasesExportMarkdownCommand.Execute(null);
-        Assert.True(
-            PumpedDispatcher.PumpUntil(() => entered.IsSet, TimeSpan.FromSeconds(10)),
-            "the publication never started");
-        _ = Task.Run(() =>
+        try
         {
-            Thread.Sleep(TimeSpan.FromSeconds(1));
-            release.Set();
-        });
-        workspace.Dispose();
+            _announced.Clear();
 
-        Assert.True(release.IsSet, "Dispose returned while the export's core call was in flight");
-        PumpedDispatcher.Drain();
-        Assert.True(File.Exists(target), "the publication the drain waited for did not land");
-        Assert.DoesNotContain(_announced, e => e is A11yEvent.BasesViewExported or A11yEvent.BasesViewExportFailed);
+            workspace.BasesExportMarkdownCommand.Execute(null);
+            Assert.True(
+                PumpedDispatcher.PumpUntil(() => entered.IsSet, TimeSpan.FromSeconds(10)),
+                "the publication never started");
+            _ = Task.Run(() =>
+            {
+                Thread.Sleep(TimeSpan.FromSeconds(1));
+                release.Set();
+            });
+            workspace.Dispose();
+
+            Assert.True(release.IsSet, "Dispose returned while the export's core call was in flight");
+            PumpedDispatcher.Drain();
+            Assert.True(File.Exists(target), "the publication the drain waited for did not land");
+            Assert.DoesNotContain(_announced, e => e is A11yEvent.BasesViewExported or A11yEvent.BasesViewExportFailed);
+        }
+        finally
+        {
+            release.Set();
+        }
     }, TimeSpan.FromSeconds(60), "STA test body timed out.");
 
     private string? IndexedHash(string relative)
