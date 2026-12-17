@@ -1278,7 +1278,9 @@ Microsoft.NETCore.App none; Microsoft.WindowsDesktop.App none; entries none`
 on a fresh build, and refuses to seal a fresh build that holds any entry at
 all there. `-VerifyOnly` prints the same line and refuses none of it, so a
 disk built before CB-44, which holds SDK 10.0.402 and its 10.0.13 runtimes,
-still re-verifies: no job reads them. The check reads `C:\dotnet` only.
+still re-verifies: no job reads them. `-VerifyOnly` does not apply #2118's
+check, so a disk it seals can hold .NET in `C:\dotnet`. The check reads
+`C:\dotnet` only.
 `C:\Program Files\dotnet`, where another installer (the Build Tools, for
 example) could put a runtime, is not checked, and no job reads it: the
 install is first on `PATH` and named by `DOTNET_ROOT` and `DOTNET_ROOT_X64`.

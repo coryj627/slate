@@ -34,6 +34,9 @@
 # - the Rust toolchain (`rust-toolchain.toml`) moves together with
 #   ci/windows-runner/golden/versions.json (Golden.Tests.ps1 checks they match),
 #   the mac runner image defaults and the mac CI pilot;
+# - the .NET SDK (`global.json`) moves together with
+#   scripts/windows/dotnet-sdk.json (its exact zip URL and SHA-512) and the
+#   runtime that zip bundles (Workflows.Tests.ps1 checks they match);
 # - uniffi moves together with uniffi-bindgen-cs (apps/slate-windows/
 #   uniffi-bindgen-cs.version), whose release must support the new uniffi minor;
 # - the Xcode build and A11Y_CHECK_REF move with a mac image rebuild.
@@ -95,21 +98,6 @@ updates:
     groups:
       nuget:
         update-types: ["minor", "patch"]
-
-  - package-ecosystem: dotnet-sdk
-    directory: "/"
-    open-pull-requests-limit: 0
-    schedule:
-      interval: weekly
-      day: monday
-    cooldown:
-      default-days: 7
-    commit-message:
-      prefix: "chore(deps)"
-    ignore:
-      # The app targets .NET 10 LTS; a new major SDK is a TFM decision.
-      - dependency-name: "*"
-        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: swift
     directory: "/apps/slate-mac"

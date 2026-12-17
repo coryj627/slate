@@ -1945,4 +1945,20 @@ Describe 'dependabot.yml' {
         # Exactly one limit per ecosystem, so no second key can override a zero.
         ([regex]::Matches($dependabot, '(?m)^[ \t]*open-pull-requests-limit:')).Count | Should -Be $entries.Count
     }
+    It 'leaves the .NET SDK to a manual change while scripts/windows/dotnet-sdk.json pins it: no dotnet-sdk ecosystem, and the header lists the pin as manual' {
+        # The dotnet-sdk ecosystem edits global.json alone. Since #1614 the SDK moves in lockstep with
+        # scripts/windows/dotnet-sdk.json (the version, its zip's URL and SHA-512), which Dependabot never edits, so a
+        # bump of global.json alone would fail the pin fact and every job that installs .NET.
+        Test-Path -LiteralPath (Join-Path $wf '..' '..' 'scripts' 'windows' 'dotnet-sdk.json') -PathType Leaf | Should -BeTrue
+        $dependabot | Should -Not -Match '(?m)^[ \t]*-?[ \t]*package-ecosystem:[ \t]*[''"]?dotnet-sdk[''"]?[ \t]*\r?$'
+        # The header's list of manual lockstep pins: the "# - " bullets after "stays manual:", up to the first line
+        # that is not a bullet or a bullet's continuation.
+        $header = [regex]::Match($dependabot, '\A(?:#[^\n]*\n)+').Value
+        $list = [regex]::Match($header, '(?s)stays manual:\r?\n((?:# (?:- |  )[^\n]*\n)+)')
+        $list.Success | Should -BeTrue -Because 'the header keeps its list of the pins that stay manual'
+        $bullets = @(($list.Groups[1].Value -replace '\r?\n#   ', ' ') -split '(?m)^# - ' | Where-Object { $_.Trim() })
+        $sdk = @($bullets | Where-Object { $_.Contains('global.json') -and $_.Contains('scripts/windows/dotnet-sdk.json') })
+        $sdk.Count | Should -Be 1 -Because 'one bullet names the .NET SDK pin in global.json with scripts/windows/dotnet-sdk.json'
+        $sdk[0] | Should -Match 'Workflows\.Tests\.ps1 checks they match'
+    }
 }

@@ -6,8 +6,9 @@
 # dot-sourced, so its functions run in this process, where Mock reaches them;
 # its parameters ($Action, $Dir, $Apphost) become variables here too, so no
 # case names a variable of its own after them.
-# Invoke-WebRequest is mocked in every case: no case reaches the network. A
-# small archive built here has the SDK zip's layout, and a test pin beside a
+# No case reaches the network: every case that downloads mocks
+# Invoke-WebRequest, and the Fetch, Check, CheckApphost and trace-reading
+# cases never call it. A small archive built here has the SDK zip's layout, and a test pin beside a
 # test global.json carries the real URL form and that archive's SHA-512.
 # Check runs against a stub dotnet first on PATH (a dotnet.cmd on Windows, an
 # executable script elsewhere) that prints canned --version and
