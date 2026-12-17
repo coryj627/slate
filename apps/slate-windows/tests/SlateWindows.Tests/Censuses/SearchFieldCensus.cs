@@ -7,8 +7,14 @@
 // granted its lock between dispatcher operations, and a list publication that leaves layout
 // pending then has its layout and automation events run inside the lock. A member names its
 // list and the facts that hold its publications to the palette's flush, each a fact that
-// exercises that member, or the issue that will (CB-35b, #2070, undated, so a slipped CB-35b
-// does not turn main red). Every other field is exempt, with its reason.
+// exercises that member. CB-35b (#2070) held the grid and tree members. Every other field is
+// exempt, with its reason.
+//
+// A member's list is named by an AutomationId the shell gives it: in XAML (an
+// AutomationProperties.AutomationId or an AccessibleDataGrid's GridAutomationId) or in code
+// (AutomationProperties.SetAutomationId, or a GridAutomationId assignment, each with a literal
+// id); or, for a grid that sets no id of its own, by its x:Name, when no other grid of the shell
+// answers the substrate's default id.
 //
 // The census is keyed by type, not by tag or name. A site is:
 // - every element of a TextBoxBase type in the shell's XAML, its type resolved through the
@@ -45,20 +51,15 @@ public sealed class SearchFieldCensus
         "http://schemas.microsoft.com/expression/blend/2008",
     ];
 
-    /// <summary>CB-35b's issue: the grids and the canvas tree.</summary>
-    private const string Cb35b = "#2070";
-
     private const string Publication = nameof(SearchFieldPublicationTests);
 
     /// <summary>One text field: its site key, and either the list it filters or selects with
-    /// the facts that hold that list's publications (or the issue that will), or the reason it
-    /// is no member. A held member names the word its facts are named by
-    /// (<see cref="Exercises"/>).</summary>
+    /// the facts that hold that list's publications, or the reason it is no member. A member
+    /// names the word its facts are named by (<see cref="Exercises"/>).</summary>
     internal sealed record Row(
         string Site,
         string? List = null,
         string[]? Facts = null,
-        string? Deferred = null,
         string? Exempt = null,
         string? Member = null);
 
@@ -121,15 +122,50 @@ public sealed class SearchFieldCensus
             $"{Publication}.{nameof(SearchFieldPublicationTests.TheSheetHoldsStillWhileItsListShowsARowAtTwiceTheTextSize)}",
         ], Member: "Picker"),
 
-        // CB-35b's members: the grids and the canvas tree.
-        new("BibliographySearch", "BibliographyEntriesGrid", Deferred: Cb35b),
-        new("Bases/BaseSurfaceView.cs#_quickFilter", "the base's table grid and its list", Deferred: Cb35b),
-        new("Canvas/CanvasSurfaceView.cs#_filterField", "the canvas outline tree and its table grid", Deferred: Cb35b),
-        new("Graph/GraphSurfaceView.cs#_filterField", "the graph table's grid", Deferred: Cb35b),
-        new("Graph/GraphInspectorView.cs#_nameQuery", "the graph table's grid", Deferred: Cb35b),
-        new("Graph/GraphInspectorView.cs#query", "the graph table's grid, through a new epoch", Deferred: Cb35b),
-        new("BulkRenameOldKey", "the bulk rename preview grid its Enter rebinds", Deferred: Cb35b),
-        new("BulkRenameNewKey", "the bulk rename preview grid its Enter rebinds", Deferred: Cb35b),
+        // CB-35b's members (#2070): the grids and the canvas tree.
+        new("BibliographySearch", "BibliographyEntries",
+        [
+            $"{Publication}.{nameof(SearchFieldPublicationTests.BibliographyLeavesNothingPendingWhenItPublishes)}",
+            $"{Publication}.{nameof(SearchFieldPublicationTests.AKeystrokeInTheFieldLeavesNothingPendingButTheField)}",
+            $"{Publication}.{nameof(SearchFieldPublicationTests.AFieldKeepsTheKeysThroughABackgroundPublication)}",
+        ], Member: "Bibliography"),
+        new("Bases/BaseSurfaceView.cs#_quickFilter", "BaseTabGrid",
+        [
+            $"{Publication}.{nameof(SearchFieldPublicationTests.BaseFilterLeavesNothingPendingWhenItPublishes)}",
+            $"{Publication}.{nameof(SearchFieldPublicationTests.AKeystrokeInTheFieldLeavesNothingPendingButTheField)}",
+            $"{Publication}.{nameof(SearchFieldPublicationTests.AFieldKeepsTheKeysThroughABackgroundPublication)}",
+            $"{Publication}.{nameof(SearchFieldPublicationTests.EscapeFromTheBaseFilterLandsOnTheKeptRow)}",
+            $"{Publication}.{nameof(SearchFieldPublicationTests.BaseFilterKeepsTheReadersRowAsTheCurrentCell)}",
+            $"{Publication}.{nameof(SearchFieldPublicationTests.TheTabLandingAfterTheBaseFilterLandsOnTheKeptRow)}",
+        ], Member: "BaseFilter"),
+        new("Canvas/CanvasSurfaceView.cs#_filterField", "CanvasOutlineTree",
+        [
+            $"{Publication}.{nameof(SearchFieldPublicationTests.CanvasFilterLeavesNothingPendingWhenItPublishes)}",
+            $"{Publication}.{nameof(SearchFieldPublicationTests.AKeystrokeInTheFieldLeavesNothingPendingButTheField)}",
+            $"{Publication}.{nameof(SearchFieldPublicationTests.AFieldKeepsTheKeysThroughABackgroundPublication)}",
+        ], Member: "CanvasFilter"),
+        new("Graph/GraphSurfaceView.cs#_filterField", "GraphTableGrid",
+        [
+            $"{Publication}.{nameof(SearchFieldPublicationTests.GraphFilterLeavesNothingPendingWhenItPublishes)}",
+            $"{Publication}.{nameof(SearchFieldPublicationTests.AKeystrokeInTheFieldLeavesNothingPendingButTheField)}",
+            $"{Publication}.{nameof(SearchFieldPublicationTests.AFieldKeepsTheKeysThroughABackgroundPublication)}",
+        ], Member: "GraphFilter"),
+        new("Graph/GraphInspectorView.cs#_nameQuery", "GraphTableGrid",
+        [
+            $"{Publication}.{nameof(SearchFieldPublicationTests.InspectorNameQueryLeavesNothingPendingWhenItPublishes)}",
+            $"{Publication}.{nameof(SearchFieldPublicationTests.AKeystrokeInTheFieldLeavesNothingPendingButTheField)}",
+            $"{Publication}.{nameof(SearchFieldPublicationTests.AFieldKeepsTheKeysThroughABackgroundPublication)}",
+        ], Member: "InspectorNameQuery"),
+        new("BulkRenameOldKey", "BulkRenamePreviewGrid",
+        [
+            $"{Publication}.{nameof(SearchFieldPublicationTests.BulkRenameLeavesNothingPendingWhenItPublishes)}",
+            $"{Publication}.{nameof(SearchFieldPublicationTests.AKeystrokeInTheFieldLeavesNothingPendingButTheField)}",
+        ], Member: "BulkRename"),
+        new("BulkRenameNewKey", "BulkRenamePreviewGrid",
+        [
+            $"{Publication}.{nameof(SearchFieldPublicationTests.BulkRenameLeavesNothingPendingWhenItPublishes)}",
+        ], Member: "BulkRename"),
+        new("Graph/GraphInspectorView.cs#query", Exempt: "styles a group of the diagram's nodes; it neither filters nor selects a list (CB-35b step 0c: in Table mode its text publishes nothing; in Diagram mode its topology change keeps the same 30 node peers and leaves nothing of its own pending)"),
 
         // The rest: no list of their own, or a list that is not theirs.
         new("FindInNoteQuery", Exempt: "searches the open note's text; its matches are ranges in the editor, not a list"),
@@ -189,7 +225,9 @@ public sealed class SearchFieldCensus
 
         problems.AddRange(Unlisted([.. xaml, .. code], Table));
         problems.AddRange(Stale([.. xaml, .. code], Table));
-        problems.AddRange(Malformed(Table, typeof(SearchFieldCensus).Assembly, ListIds(documents)));
+        CodeIds ids = CodeIdsOf(compilation, ShellCompilation.Sources.Select(source => (source.Relative, source.Source.Root.SyntaxTree)));
+        problems.AddRange(StaleOwnWindowGrids(ids));
+        problems.AddRange(Malformed(Table, typeof(SearchFieldCensus).Assembly, ListIds(documents, compilation, mapped, ids)));
 
         Assert.True(
             problems.Count == 0,
@@ -232,26 +270,23 @@ public sealed class SearchFieldCensus
         }
     }
 
-    /// <summary>Each row is one of three things: a member held here (its list an AutomationId
-    /// the shell declares, and at least one fact, each a fact of this test assembly that
-    /// exercises the member), a member CB-35b will hold (its list, and the issue), or exempt (a
-    /// one-line reason, nothing else).</summary>
+    /// <summary>Each row is one of two things: a member (its list an id the shell gives a list,
+    /// and at least one fact, each a fact of this test assembly that exercises the member), or
+    /// exempt (a one-line reason, nothing else).</summary>
     internal static IEnumerable<string> Malformed(IReadOnlyList<Row> table, Assembly tests, IReadOnlySet<string> listIds)
     {
         foreach (Row row in table)
         {
-            bool exempt = row.Exempt is not null;
-            bool deferred = row.Deferred is not null;
-            if (exempt)
+            if (row.Exempt is not null)
             {
                 if (string.IsNullOrWhiteSpace(row.Exempt) || row.Exempt.Contains('\n', StringComparison.Ordinal))
                 {
                     yield return $"SearchFieldCensus.Table: '{row.Site}' is exempt with no one-line reason";
                 }
 
-                if (row.List is not null || row.Facts is not null || deferred || row.Member is not null)
+                if (row.List is not null || row.Facts is not null || row.Member is not null)
                 {
-                    yield return $"SearchFieldCensus.Table: '{row.Site}' is exempt and also names a list, facts, a member or an issue";
+                    yield return $"SearchFieldCensus.Table: '{row.Site}' is exempt and also names a list, facts or a member";
                 }
 
                 continue;
@@ -262,24 +297,10 @@ public sealed class SearchFieldCensus
                 yield return $"SearchFieldCensus.Table: the member '{row.Site}' names no list";
             }
 
-            if (deferred)
-            {
-                if (row.Deferred != Cb35b)
-                {
-                    yield return $"SearchFieldCensus.Table: the member '{row.Site}' points at {row.Deferred}, not CB-35b's {Cb35b}";
-                }
-
-                if (row.Facts is not null)
-                {
-                    yield return $"SearchFieldCensus.Table: the member '{row.Site}' is CB-35b's and names facts; move it to the held members";
-                }
-
-                continue;
-            }
-
             if (row.List is { } list && !listIds.Contains(list))
             {
-                yield return $"SearchFieldCensus.Table: the member '{row.Site}' names the list '{list}', which no element of the shell's XAML carries as its AutomationId";
+                yield return $"SearchFieldCensus.Table: the member '{row.Site}' names the list '{list}', which is no id the shell gives "
+                    + "an element (in XAML or in code) and no grid answers by that name";
             }
 
             if (row.Facts is not { Length: > 0 } facts)
@@ -361,14 +382,288 @@ public sealed class SearchFieldCensus
         path.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase)
         || path.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>Every AutomationId the shell's XAML gives an element.</summary>
-    private static HashSet<string> ListIds(IEnumerable<(string File, XDocument Document)> documents) =>
+    /// <summary>Every id the shell gives a list: each AutomationId and grid GridAutomationId its
+    /// XAML sets, each literal id its code sets (<see cref="CodeIds"/>), and the x:Name of a grid
+    /// that answers by its name (<see cref="GridsByName"/>).</summary>
+    internal static HashSet<string> ListIds(
+        IReadOnlyList<(string File, XDocument Document)> documents,
+        CSharpCompilation compilation,
+        IReadOnlyDictionary<string, string[]> mapped,
+        CodeIds code)
+    {
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        foreach (XElement element in documents.SelectMany(document => document.Document.Descendants()))
+        {
+            if (Attribute(element, "AutomationProperties.AutomationId") is { Length: > 0 } id)
+            {
+                _ = ids.Add(id);
+            }
+
+            if (Attribute(element, "GridAutomationId") is { Length: > 0 } gridId)
+            {
+                _ = ids.Add(gridId);
+            }
+        }
+
+        ids.UnionWith(code.Ids);
+        ids.UnionWith(GridsByName(documents, compilation, mapped, code));
+        return ids;
+    }
+
+    /// <summary>The grids built in code with no id of their own that the default-id rule
+    /// (<see cref="GridsByName"/>) does not count, each in a file named here with the reason:
+    /// the grid is shown in a window of its own, so its default id is no id inside the shell's
+    /// window. MainWindow is the only class of the shell that derives from Window; a file
+    /// listed here builds a separate one. An entry whose file builds no Window, or other than
+    /// exactly one grid without an id, fails, and so does one whose grid's method is used
+    /// anywhere in the shell outside a method of the file that builds a Window
+    /// (<see cref="StaleOwnWindowGrids"/>).</summary>
+    internal static readonly (string File, string Reason)[] OwnWindowGrids =
     [
-        .. documents
-            .SelectMany(document => document.Document.Descendants())
-            .Select(element => Attribute(element, "AutomationProperties.AutomationId"))
-            .OfType<string>(),
+        ("Reading/ReadingTableGrid.cs", "shown in its own window, ReadingTableGridWindow"),
     ];
+
+    /// <summary>What the shell's code says about ids: each literal id it passes to
+    /// <c>AutomationProperties.SetAutomationId</c> or assigns to a <c>GridAutomationId</c> (each
+    /// branch of a conditional counted); the names whose <c>GridAutomationId</c> it assigns
+    /// outside an initializer; each grid it builds with no id of its own (file, line and the
+    /// method it is built in); each file that builds a Window, and each method that does; and
+    /// each use of a method an <see cref="OwnWindowGrids"/> file declares (file, line and the
+    /// method the use sits in).</summary>
+    internal sealed record CodeIds(
+        HashSet<string> Ids,
+        HashSet<string> GridIdTargets,
+        List<(string File, int Line, IMethodSymbol? Builder)> DefaultGrids,
+        HashSet<string> WindowFiles,
+        HashSet<IMethodSymbol> WindowBuilders,
+        List<(IMethodSymbol Target, string File, int Line, IMethodSymbol? Caller)> OwnWindowUses);
+
+    internal static CodeIds CodeIdsOf(CSharpCompilation compilation, IEnumerable<(string Relative, SyntaxTree Tree)> trees)
+    {
+        INamedTypeSymbol grid = compilation.GetTypeByMetadataName("SlateWindows.Grids.AccessibleDataGrid")
+            ?? throw new Xunit.Sdk.XunitException("AccessibleDataGrid did not bind.");
+        INamedTypeSymbol window = compilation.GetTypeByMetadataName("System.Windows.Window")
+            ?? throw new Xunit.Sdk.XunitException("Window did not bind.");
+        var code = new CodeIds(
+            new HashSet<string>(StringComparer.Ordinal),
+            new HashSet<string>(StringComparer.Ordinal),
+            [],
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase),
+            new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default),
+            []);
+        (string File, SyntaxTree Tree)[] sources = [.. trees.Select(source => (source.Relative.Replace('\\', '/'), source.Tree))];
+        // The red team's re-check, nit 6: the methods the listed files declare, so that each use
+        // of one, anywhere in the shell, is recorded with the method it sits in.
+        var listed = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
+        foreach ((string file, SyntaxTree tree) in sources)
+        {
+            if (OwnWindowGrids.Any(entry => string.Equals(entry.File, file, StringComparison.OrdinalIgnoreCase)))
+            {
+                SemanticModel model = compilation.GetSemanticModel(tree);
+                foreach (MethodDeclarationSyntax method in tree.GetRoot().DescendantNodes().OfType<MethodDeclarationSyntax>())
+                {
+                    if (model.GetDeclaredSymbol(method) is { } declared)
+                    {
+                        _ = listed.Add(declared);
+                    }
+                }
+            }
+        }
+
+        var listedNames = new HashSet<string>(listed.Select(method => method.Name), StringComparer.Ordinal);
+        foreach ((string file, SyntaxTree tree) in sources)
+        {
+            SemanticModel model = compilation.GetSemanticModel(tree);
+            foreach (SyntaxNode node in tree.GetRoot().DescendantNodes())
+            {
+                switch (node)
+                {
+                    case InvocationExpressionSyntax invocation
+                        when model.GetOperation(invocation) is IInvocationOperation { TargetMethod: { Name: "SetAutomationId", ContainingType.Name: "AutomationProperties" } } call
+                            && call.Arguments.Length == 2:
+                        code.Ids.UnionWith(Literals(call.Arguments[1].Value));
+                        break;
+                    case AssignmentExpressionSyntax assignment
+                        when model.GetOperation(assignment) is ISimpleAssignmentOperation { Target: IPropertyReferenceOperation { Property.Name: "GridAutomationId" } target } set:
+                        code.Ids.UnionWith(Literals(set.Value));
+                        if (GridIdTarget(target.Instance) is { } name)
+                        {
+                            _ = code.GridIdTargets.Add(name);
+                        }
+
+                        break;
+                    case BaseObjectCreationExpressionSyntax creation
+                        when model.GetTypeInfo(creation).Type is INamedTypeSymbol created:
+                        if (DerivesFrom(created, window))
+                        {
+                            _ = code.WindowFiles.Add(file);
+                            if (EnclosingMethod(model, creation) is { } builder)
+                            {
+                                _ = code.WindowBuilders.Add(builder);
+                            }
+                        }
+                        else if (DerivesFrom(created, grid)
+                            && creation.Initializer?.Expressions.OfType<AssignmentExpressionSyntax>()
+                                .Any(set => set.Left is IdentifierNameSyntax { Identifier.ValueText: "GridAutomationId" }) != true)
+                        {
+                            code.DefaultGrids.Add((file, creation.GetLocation().GetLineSpan().StartLinePosition.Line + 1, EnclosingMethod(model, creation)));
+                        }
+
+                        break;
+                    case IdentifierNameSyntax reference when listedNames.Contains(reference.Identifier.ValueText):
+                        SymbolInfo info = model.GetSymbolInfo(reference);
+                        if ((info.Symbol ?? info.CandidateSymbols.FirstOrDefault()) is IMethodSymbol used
+                            && listed.Contains(used.OriginalDefinition))
+                        {
+                            code.OwnWindowUses.Add((used.OriginalDefinition, file, reference.GetLocation().GetLineSpan().StartLinePosition.Line + 1, EnclosingMethod(model, reference)));
+                        }
+
+                        break;
+                }
+            }
+        }
+
+        return code;
+    }
+
+    /// <summary>The method a node sits in, out of any lambda or local function there; none for a
+    /// field's or a property's initializer.</summary>
+    private static IMethodSymbol? EnclosingMethod(SemanticModel model, SyntaxNode node)
+    {
+        ISymbol? symbol = model.GetEnclosingSymbol(node.SpanStart);
+        while (symbol is IMethodSymbol { MethodKind: MethodKind.AnonymousFunction or MethodKind.LocalFunction })
+        {
+            symbol = symbol.ContainingSymbol;
+        }
+
+        return symbol as IMethodSymbol;
+    }
+
+    private static string MethodName(IMethodSymbol? method) =>
+        method is null ? "no method" : $"{method.ContainingType.Name}.{method.Name}";
+
+    /// <summary>The red team's M4: the grid a <c>GridAutomationId</c> assignment writes, named
+    /// through the semantic model, so <c>X.GridAutomationId</c>, <c>this.X.GridAutomationId</c>
+    /// and a cast or parenthesized <c>X</c> all name <c>X</c>. A grid's own initializer or its own
+    /// class (an implicit receiver) names none.</summary>
+    private static string? GridIdTarget(IOperation? instance) => instance switch
+    {
+        IFieldReferenceOperation field => field.Field.Name,
+        IPropertyReferenceOperation property => property.Property.Name,
+        ILocalReferenceOperation local => local.Local.Name,
+        IParameterReferenceOperation parameter => parameter.Parameter.Name,
+        IConversionOperation conversion => GridIdTarget(conversion.Operand),
+        IParenthesizedOperation parenthesized => GridIdTarget(parenthesized.Operand),
+        _ => null,
+    };
+
+    /// <summary>An <see cref="OwnWindowGrids"/> entry stands only while its file builds a Window
+    /// and exactly one grid with no id, its window's (the red team's M5: the entry covers the
+    /// whole file, so a second grid with no id there would pass unseen). One that exempts
+    /// nothing goes, and one that would exempt more fails. The red team's re-check, nit 6: the
+    /// grid is in its window only while the method that builds it builds the Window too, or is
+    /// used only in methods of the file that build one. A use anywhere else in the shell could
+    /// put the grid in the shell's window, and so could a method nothing uses, which leaves the
+    /// window to no one.</summary>
+    internal static IEnumerable<string> StaleOwnWindowGrids(CodeIds code)
+    {
+        foreach ((string file, _) in OwnWindowGrids)
+        {
+            if (!code.WindowFiles.Contains(file))
+            {
+                yield return $"SearchFieldCensus.OwnWindowGrids: '{file}' no longer builds a Window; its grid is in the shell's window";
+            }
+
+            (string File, int Line, IMethodSymbol? Builder)[] grids = [.. code.DefaultGrids.Where(grid => string.Equals(grid.File, file, StringComparison.OrdinalIgnoreCase))];
+            if (grids.Length == 0)
+            {
+                yield return $"SearchFieldCensus.OwnWindowGrids: '{file}' builds no grid without an id; the entry exempts nothing";
+            }
+            else if (grids.Length > 1)
+            {
+                yield return $"SearchFieldCensus.OwnWindowGrids: '{file}' builds {grids.Length} grids without an id (lines {string.Join(", ", grids.Select(grid => grid.Line))}); "
+                    + "the entry exempts one, its own window's grid";
+            }
+            else if (grids[0].Builder is not { } builder)
+            {
+                yield return $"SearchFieldCensus.OwnWindowGrids: '{file}' builds its grid outside a method (line {grids[0].Line}); no Window is known to hold it";
+            }
+            else if (!code.WindowBuilders.Contains(builder))
+            {
+                (IMethodSymbol Target, string File, int Line, IMethodSymbol? Caller)[] uses =
+                    [.. code.OwnWindowUses.Where(use => SymbolEqualityComparer.Default.Equals(use.Target, builder))];
+                if (uses.Length == 0)
+                {
+                    yield return $"SearchFieldCensus.OwnWindowGrids: '{file}' builds its grid in {MethodName(builder)}, which builds no Window and which nothing in the shell uses";
+                }
+
+                foreach ((_, string useFile, int useLine, IMethodSymbol? caller) in uses)
+                {
+                    if (!string.Equals(useFile, file, StringComparison.OrdinalIgnoreCase) || caller is null || !code.WindowBuilders.Contains(caller))
+                    {
+                        yield return $"SearchFieldCensus.OwnWindowGrids: '{file}' builds its grid in {MethodName(builder)}, which is used at {useFile}:{useLine} "
+                            + $"in {MethodName(caller)}, not in a method of '{file}' that builds a Window; that grid can sit in the shell's window";
+                    }
+                }
+            }
+        }
+    }
+
+    /// <summary>The string constants an id expression can take: a constant, or each branch of
+    /// a conditional. An interpolated id has none.</summary>
+    private static IEnumerable<string> Literals(IOperation value) => value switch
+    {
+        { ConstantValue: { HasValue: true, Value: string text } } => [text],
+        IConditionalOperation conditional => [.. Literals(conditional.WhenTrue), .. conditional.WhenFalse is { } otherwise ? Literals(otherwise) : []],
+        IConversionOperation conversion => Literals(conversion.Operand),
+        _ => [],
+    };
+
+    /// <summary>The default-id rule (CB-35b, red team S24): a grid that sets no id of its own
+    /// answers the substrate's default, so it is named by its x:Name only when it is the one
+    /// grid of the shell that answers that default: no other grid in the XAML lacks a
+    /// GridAutomationId, no grid built in code lacks one (outside the files
+    /// <see cref="OwnWindowGrids"/> names), and no code assigns this grid one.</summary>
+    internal static IEnumerable<string> GridsByName(
+        IReadOnlyList<(string File, XDocument Document)> documents,
+        CSharpCompilation compilation,
+        IReadOnlyDictionary<string, string[]> mapped,
+        CodeIds code)
+    {
+        INamedTypeSymbol grid = compilation.GetTypeByMetadataName("SlateWindows.Grids.AccessibleDataGrid")
+            ?? throw new Xunit.Sdk.XunitException("AccessibleDataGrid did not bind.");
+        XElement[] unnamed =
+        [
+            .. documents
+                .SelectMany(document => document.Document.Descendants())
+                .Where(element => XamlType(element, compilation, mapped) is { } type && DerivesFrom(type, grid)
+                    && Attribute(element, "GridAutomationId") is null),
+        ];
+        bool otherDefault = code.DefaultGrids.Any(built =>
+            !OwnWindowGrids.Any(entry => string.Equals(entry.File, built.File, StringComparison.OrdinalIgnoreCase)));
+        if (unnamed.Length != 1 || otherDefault)
+        {
+            yield break;
+        }
+
+        if (unnamed[0].Attribute(XName.Get("Name", Xaml))?.Value is { Length: > 0 } name && !code.GridIdTargets.Contains(name))
+        {
+            yield return name;
+        }
+    }
+
+    private static bool DerivesFrom(ITypeSymbol type, INamedTypeSymbol baseType)
+    {
+        for (ITypeSymbol? at = type; at is not null; at = at.BaseType)
+        {
+            if (SymbolEqualityComparer.Default.Equals(at, baseType))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     /// <summary>Every URI XAML namespace the compilation's assemblies map with
     /// <c>XmlnsDefinition</c>, to the CLR namespaces it holds: WPF's presentation namespace

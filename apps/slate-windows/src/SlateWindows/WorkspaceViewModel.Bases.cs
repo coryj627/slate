@@ -1338,13 +1338,45 @@ internal sealed partial class WorkspaceViewModel
     }
 
     /// <summary>Rebuild the dock's FILE document at a renamed path —
-    /// silent (INV-4: the user did nothing; the target moved).</summary>
-    internal void RedockBaseFileSilently(string path)
+    /// silent (INV-4: the user did nothing; the target moved). Plan 47
+    /// CB-35b (#2070), the lead's R2: the new document starts from the
+    /// retired one's reader row, as a tab's does
+    /// (<see cref="BaseDocumentFor"/>'s seedRow), and the lead's ruling (i):
+    /// with the row comes the reader's column, set before the dock shows the
+    /// new document. Codex round 1: the rename from <paramref name="source"/> to
+    /// <paramref name="destination"/> moves the row's path too when it covers the row's note
+    /// (<see cref="MovedReaderRow"/>). The merge judge's reviews of #2174: another session's
+    /// rename (<see cref="BaseRetargetOrigin.ChangeFeed"/>) carries the retired document's own
+    /// moves and its kept row caught up through them (<see cref="CarriedReaderRow"/>), with the
+    /// reader's column, and never records the feed's own pair.</summary>
+    internal void RedockBaseFileSilently(string path, string source, string destination, BaseRetargetOrigin origin)
     {
         if (BasesDockTarget is not { Kind: BasesDockTargetKind.File } target)
         {
             return;
         }
+        // Codex round 1 on NVDA route 7D: the rows the retired document shows, which the dock keeps
+        // showing until the new document's rows arrive, bound the moves it keeps.
+        // The merge judge's reviews of #2174: another session's rename through the change feed
+        // carries the retired document's own moves and its kept row caught up through them
+        // (CarriedReaderRow), never the feed's own pair.
+        bool seeded = origin == BaseRetargetOrigin.OwnRename;
+        IReadOnlyList<string> shownBefore = BasesDockDocument is { } retired ? RowPathsShown(retired) : [];
+        MovedRow seed = seeded && BasesDockDocument is { } dockDocument
+            ? MovedReaderRow(
+                dockDocument.SelectedRow,
+                dockDocument.SelectedRowSeq,
+                dockDocument.Moves,
+                dockDocument.LastMoveSeq,
+                dockDocument.QueryGeneration,
+                shownBefore,
+                source,
+                destination,
+                seed: true)
+            : BasesDockDocument is { } feedRetired
+                ? CarriedReaderRow(feedRetired)
+                : new MovedRow(null, 0, [], 0);
+        (string Header, int Index)? readersColumn = BasesDockDocument?.ReadersColumn;
         ClearBasesDockDocuments();
         BasesDockTarget = target with
         {
@@ -1357,6 +1389,11 @@ internal sealed partial class WorkspaceViewModel
         {
             ThisPath = BasesDockActiveNotePath(),
         };
+        // The red team's round 6 m-1: the seeded moves are numbered again for this document, and
+        // the seeded row is current through all of them.
+        fileDocument.SeedFromRename(seed.Row, [.. seed.Moves.Select(move => (move.Source, move.Destination))]);
+        fileDocument.ReadersColumn = readersColumn;
+        fileDocument.RowPathsBeforeTheMoves = shownBefore;
         fileDocument.MembershipChanged += OnBaseMembershipChanged;
         BasesDockDocument = fileDocument;
         fileDocument.Load();
@@ -1447,11 +1484,13 @@ internal sealed partial class WorkspaceViewModel
 
     /// <summary>
     /// ONE attach funnel for every site that gives a tab its item.
-    /// The SIX call sites, by their enclosing methods:
+    /// The SEVEN call sites, by their enclosing methods:
     /// <c>ReplaceTabItem</c> (the in-place replace of the current or transient tab),
     /// <c>AddTab</c>, <c>DuplicateActiveTab</c>, <c>RestoreNode</c>,
     /// <c>ReloadOpenTabFromDisk</c> (the unadmitted history reload) and
-    /// <c>ReloadOpenTabFromDiskAdmitted</c> (the admitted restore's, WB-2).
+    /// <c>ReloadOpenTabFromDiskAdmitted</c> (the admitted restore's, WB-2) and
+    /// <c>ReseatMissingTabs</c> (a missing tab's base found again under its stored spelling,
+    /// seeded with the retired document's row and column; plan 47 CB-35b).
     /// </summary>
     /// <remarks>
     /// The W4-6 lesson was that two sweeps missed sites — the duplicate
@@ -1473,15 +1512,19 @@ internal sealed partial class WorkspaceViewModel
     /// CD-32 retarget's seed).</param>
     /// <param name="baseSeed">The re-seat's too: a file-backed base
     /// constructed here starts from the retired document's reader row.</param>
+    /// <param name="baseColumnSeed">Plan 47 CB-35b (#2070), the lead's ruling
+    /// on R4-1: and from its record of the reader's column, set with the row
+    /// (<see cref="BaseDocumentFor"/>'s seedColumn).</param>
     private void AttachTabDocumentsIfNeeded(
         WorkspaceTabViewModel tab,
         bool load = true,
         SlateWindows.Canvas.CanvasSelection? canvasSeed = null,
-        BasesRow? baseSeed = null)
+        BasesRow? baseSeed = null,
+        (string Header, int Index)? baseColumnSeed = null)
     {
         if (tab.IsBase)
         {
-            tab.AttachBaseDocument(BaseDocumentFor(tab.Path, load, baseSeed));
+            tab.AttachBaseDocument(BaseDocumentFor(tab.Path, load, baseSeed, baseColumnSeed));
         }
         else if (tab.IsSavedQueryTab && tab.Item.Id is { Length: > 0 } id)
         {

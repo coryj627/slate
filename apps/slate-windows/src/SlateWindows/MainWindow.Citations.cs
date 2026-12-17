@@ -389,8 +389,13 @@ public partial class MainWindow
         _observedWorkspace.CloseCitationDetailsCommand.Execute(null);
     }
 
-    private void BibliographyEntries_Changed(object? sender, EventArgs eventArgs) =>
+    /// <summary>Plan 47 CB-35b (#2070): the entries' publication ends here, laid out (contract
+    /// 28's CB-35 rule): a keystroke's filter, the load and Reload's clear.</summary>
+    private void BibliographyEntries_Changed(object? sender, EventArgs eventArgs)
+    {
         BindBibliographyEntriesGrid();
+        PublishedList.Settle(BibliographyEntriesGrid);
+    }
 
     private void BibliographyUnresolved_Changed(object? sender, EventArgs eventArgs) =>
         BindBibliographyUnresolvedGrid();

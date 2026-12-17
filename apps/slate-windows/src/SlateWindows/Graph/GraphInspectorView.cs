@@ -82,6 +82,9 @@ internal sealed class GraphInspectorView : UserControl
             if (!_synchronizing)
             {
                 Model?.SetNameQuery(_nameQuery.Text);
+                // Plan 47 CB-35b (#2070): the reader's keystroke ends laid out,
+                // inside the guard (the graph filter's rule).
+                PublishedList.Settle(this);
             }
         };
         _attachments = Flag("GraphInspectorAttachments", GraphPhrase.InspectorAttachmentsLabel, GraphPhrase.InspectorAttachmentsHint);

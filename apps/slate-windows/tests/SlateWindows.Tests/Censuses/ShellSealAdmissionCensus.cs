@@ -89,6 +89,18 @@ public sealed class ShellSealAdmissionCensus
             "IME composition tracking only (IsComposing); a taken key never reaches the IME",
         [("SlateTextEditor.cs", "TextCompositionManager.TextInputEvent")] =
             "IME composition tracking only (IsComposing); a taken key never reaches the IME",
+        [("BaseSurfaceView.cs", "Keyboard.PreviewKeyDownEvent")] =
+            "plan 47 CB-35b record P only: RecordAPress sets or clears this surface's own record of a Tab pressed outside its "
+            + "grid, and forgets the tab header it heard; it marks nothing handled, moves no focus and says nothing, so it acts "
+            + "on nothing the seal took; handled-too because a press the shell handled must still clear the record",
+        [("BaseSurfaceView.cs", "Mouse.PreviewMouseDownEvent")] =
+            "plan 47 CB-35b records P and W only: ForgetTheRecordsOnAMousePress clears this surface's own records; it marks "
+            + "nothing handled, moves no focus and says nothing, so it acts on nothing the seal took; handled-too because a "
+            + "press the shell handled must still clear the records",
+        [("BaseSurfaceView.cs", "Keyboard.GotKeyboardFocusEvent")] =
+            "plan 47 CB-35b record W only: ForgetTheHeaderOnceItHoldsTheKeys forgets the tab header this surface heard once a "
+            + "header holds the keys; it marks nothing handled, moves no focus and says nothing, so it acts on nothing the seal "
+            + "took; handled-too because a focus move the shell handled must still clear the record",
     };
 
     /// <summary>Class handlers for a BUBBLING input event, each reviewed. One

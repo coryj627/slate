@@ -131,13 +131,17 @@ public sealed partial class RescanTests
     /// <summary>The keys on a base's MIDDLE row: the re-seated base's first
     /// publication binds its grid through the grid's key restore, which reads
     /// the reader's row key off the retired document's rows, so the keys stay
-    /// on that note's row.</summary>
+    /// on that note's row. Plan 47 CB-35b (#2070), the lead's ruling (i): the
+    /// base shows three columns and the reader is on that row's cell in the
+    /// second; the re-seated base starts from the retired one's column as from
+    /// its row, so the keys and the grid's current cell stay in the second
+    /// column too.</summary>
     [Fact]
     public void ACaseOnlyReseatKeepsTheKeysOnTheReadersBaseRow() => RunSta(() =>
     {
         using var h = new Harness(
             "reseat-base-keys",
-            ("notes.base", NamedColumnsBase),
+            ("notes.base", ThreeColumnsBase),
             ("b.md", "# B\n"),
             ("d.md", "# D\n"),
             ("f.md", "# F\n"));
@@ -157,9 +161,19 @@ public sealed partial class RescanTests
         try
         {
             AccessibleDataGrid grid = surface.GridForTests;
+            Assert.Equal(3, grid.Grid.Columns.Count);
             Assert.True(grid.SelectRow(row => ((BaseGridRowViewModel)row).RowKey == "d.md", moveFocus: true));
             PumpedDispatcher.Drain();
             Assert.Equal("d.md", RowKeyOfFocusedCell());
+            object reader = grid.Grid.Items.Cast<object>().Single(row => ((BaseGridRowViewModel)row).RowKey == "d.md");
+            Assert.True(
+                grid.Grid.Columns[1].GetCellContent(reader)?.Parent is DataGridCell second && second.Focus(),
+                "premise: d.md's cell in the second column refused the keys");
+            PumpedDispatcher.Drain();
+            Assert.True(
+                Keyboard.FocusedElement is DataGridCell { Column: var seated } && grid.Grid.Columns.IndexOf(seated) == 1,
+                "premise: the keys are not on d.md's cell in the second column");
+            Assert.Same(grid.Grid.Columns[1], grid.Grid.CurrentCell.Column);
             h.Events.Clear();
             changes.Clear();
             OpenALoadingGap(h);
@@ -174,6 +188,12 @@ public sealed partial class RescanTests
             Assert.NotSame(retired, tab.Base);
             AssertKeysInside(surface);
             Assert.Equal("d.md", RowKeyOfFocusedCell());
+            Assert.True(
+                Keyboard.FocusedElement is DataGridCell { Column: var column } && grid.Grid.Columns.IndexOf(column) == 1,
+                "the keys are on d.md's row but not in the reader's column, the second");
+            Assert.True(
+                grid.Grid.CurrentCell.Column is { } current && grid.Grid.Columns.IndexOf(current) == 1,
+                "the grid's current cell is not in the reader's column, the second");
             AssertOneFocusChangeNeverTheWindow(changes);
             Assert.Equal(["Files refreshed. 1 new or changed, 1 removed."], h.Spoken);
         }
@@ -182,6 +202,97 @@ public sealed partial class RescanTests
             window.Close();
         }
     });
+
+    /// <summary>Plan 47 CB-35b (#2070), the red team's R4-1: the same re-seat
+    /// with the keys in the base's quick filter, where WPF's grid has dropped
+    /// its current cell, its column included (#2158). The re-seated base is
+    /// still loading when the surface shows it, so the surface first lands the
+    /// keys out of the quick filter on the rows it still shows, and that
+    /// landing reads the new document's record of the reader's column. The new
+    /// document starts from the retired one's column, set with its row before
+    /// the attach, so the landing and the first publication both put the keys
+    /// and the grid's current cell on d.md's cell in the second column. Set
+    /// once the attach had returned, the column came after the landing, which
+    /// found no record and wrote the first column into it.</summary>
+    [Fact]
+    public void ACaseOnlyReseatFromTheQuickFilterKeepsTheReadersColumn() => RunSta(() =>
+    {
+        using var h = new Harness(
+            "reseat-base-filter",
+            ("notes.base", ThreeColumnsBase),
+            ("b.md", "# B\n"),
+            ("d.md", "# D\n"),
+            ("f.md", "# F\n"));
+        if (!h.VolumeAliasesCase())
+        {
+            return;
+        }
+
+        WorkspaceTabViewModel tab = h.Open("notes.base");
+        h.PumpUntil(() => tab.Base?.State == BaseLoadState.Ready, "the base's first load");
+        BaseDocumentViewModel retired = Assert.IsType<BaseDocumentViewModel>(tab.Base);
+        var surface = new BaseSurfaceView { DataContext = tab };
+        _ = surface.SetBinding(BaseSurfaceView.TabProperty, new Binding());
+        _ = surface.SetBinding(BaseSurfaceView.ModelProperty, new Binding(nameof(WorkspaceTabViewModel.Base)));
+        Window window = ShowHosted(surface);
+        List<IInputElement> changes = RecordFocusChanges(window);
+        try
+        {
+            AccessibleDataGrid grid = surface.GridForTests;
+            Assert.Equal(3, grid.Grid.Columns.Count);
+            Assert.True(grid.SelectRow(row => ((BaseGridRowViewModel)row).RowKey == "d.md", moveFocus: true));
+            PumpedDispatcher.Drain();
+            object reader = grid.Grid.Items.Cast<object>().Single(row => ((BaseGridRowViewModel)row).RowKey == "d.md");
+            Assert.True(
+                grid.Grid.Columns[1].GetCellContent(reader)?.Parent is DataGridCell second && second.Focus(),
+                "premise: d.md's cell in the second column refused the keys");
+            PumpedDispatcher.Drain();
+            Assert.True(
+                Keyboard.FocusedElement is DataGridCell { Column: var seated } && grid.Grid.Columns.IndexOf(seated) == 1,
+                "premise: the keys are not on d.md's cell in the second column");
+            Assert.Same(grid.Grid.Columns[1], grid.Grid.CurrentCell.Column);
+
+            Assert.True(surface.QuickFilterForTests.Focus(), "premise: the base's quick filter refused the keys");
+            PumpedDispatcher.Drain();
+            Assert.True(
+                grid.Grid.CurrentCell.Column is null,
+                "premise: with the keys in the quick filter the grid's current cell is still in a column. WPF's grid drops its current cell, "
+                + "its column included, as the keys leave it (#2158), and this fact reads the re-seat after that drop");
+            h.Events.Clear();
+            changes.Clear();
+            OpenALoadingGap(h);
+
+            File.Move(Path.Combine(h.Root, "notes.base"), Path.Combine(h.Root, "Notes.base"));
+            h.Context.Await(h.Lifecycle.RescanAsync(RescanReason.Explicit));
+            h.PumpUntil(
+                () => tab.Base is { Path: "Notes.base", State: BaseLoadState.Ready },
+                "the re-seated base's load");
+            Settle(window);
+
+            Assert.NotSame(retired, tab.Base);
+            AssertKeysInside(surface);
+            Assert.Equal("d.md", RowKeyOfFocusedCell());
+            Assert.True(
+                Keyboard.FocusedElement is DataGridCell { Column: var column } && grid.Grid.Columns.IndexOf(column) == 1,
+                "the keys are on d.md's row but not in the reader's column, the second");
+            Assert.True(
+                grid.Grid.CurrentCell.Column is { } current && grid.Grid.Columns.IndexOf(current) == 1,
+                "the grid's current cell is not in the reader's column, the second");
+            Assert.True(
+                !changes.Any(focus => focus is Window),
+                "the keys went through the window: " + string.Join(" -> ", changes.Select(focus => focus.GetType().Name)));
+        }
+        finally
+        {
+            window.Close();
+        }
+    });
+
+    /// <summary>Plan 47 CB-35b (#2070), the lead's ruling (i): a table of the
+    /// notes with three columns, the file's name, folder and extension, so the
+    /// reader can sit in a column other than the first.</summary>
+    private const string ThreeColumnsBase =
+        "filters: 'file.ext == \"md\"'\nviews:\n  - type: table\n    name: Main\n    order:\n      - file.name\n      - file.folder\n      - file.ext\n";
 
     private const string ListViewBase =
         "filters: 'file.ext == \"md\"'\nviews:\n  - type: list\n    name: Main\n";
