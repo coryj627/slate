@@ -471,10 +471,14 @@ public sealed partial class ReadingDiagramTests
             // it cannot finish first.
             using var release = new ManualResetEventSlim(false);
             var slots = new EditorInteractionCoordinator.SvgDecodeSlots();
+            bool ranOut = false;
             EditorInteractionCoordinator.SvgDecodeSlotsForTests = slots;
             EditorInteractionCoordinator.SvgDecodeBodyForTests = (_, _) =>
             {
-                release.Wait(TimeSpan.FromSeconds(10));
+                if (!release.Wait(TimeSpan.FromSeconds(10)))
+                {
+                    Volatile.Write(ref ranOut, true);
+                }
                 return null;
             };
             EditorInteractionCoordinator.SvgDecodeWaitForTests = (_, _) => 0x102;
@@ -486,6 +490,9 @@ public sealed partial class ReadingDiagramTests
                     Array.Empty<CodeBlock>(),
                     Array.Empty<MathBlock>(),
                     new[] { rendered });
+                Assert.False(
+                    Volatile.Read(ref ranOut),
+                    "the parked decode was to be held across the build, and its 10 s bound ran out before the release");
 
                 string text = new System.Windows.Documents.TextRange(
                     built.Document.ContentStart,
@@ -557,6 +564,7 @@ public sealed partial class ReadingDiagramTests
                 Assert.True(SpinWait.SpinUntil(
                     () => Volatile.Read(ref slots.Live) == 0, TimeSpan.FromSeconds(10)));
             }
+            decodes.AssertNoneRanOut();
         });
     }
 

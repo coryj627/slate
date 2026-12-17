@@ -235,18 +235,25 @@ public sealed partial class RescanTests
         w.HostTab.ReadingCreatedForTests = reading => reading.FetchFaultForTests = () =>
         {
             parked.Set();
-            _ = release.Wait(TimeSpan.FromSeconds(30));
+            _ = release.Wait(Parks.Bound);
             return null;
         };
-        w.Announced.Clear();
         using var cancellation = new CancellationTokenSource();
+        Task<WorkspaceViewModel.RescanDocumentsOutcome> documents;
+        try
+        {
+            w.Announced.Clear();
 
-        Task<WorkspaceViewModel.RescanDocumentsOutcome> documents = w.ReSyncHostAsync(cancellation.Token);
-        Assert.True(PumpedDispatcher.PumpUntil(() => parked.IsSet), "the reloaded note's projection parking");
-        PumpedDispatcher.Drain();
-        Assert.False(documents.IsCompleted, "the re-sync completed before the reloaded note's projection published");
+            documents = w.ReSyncHostAsync(cancellation.Token);
+            Assert.True(PumpedDispatcher.PumpUntil(() => parked.IsSet), "the reloaded note's projection parking");
+            PumpedDispatcher.Drain();
+            Assert.False(documents.IsCompleted, "the re-sync completed before the reloaded note's projection published");
+        }
+        finally
+        {
+            release.Set();
+        }
 
-        release.Set();
         Assert.True(PumpedDispatcher.PumpUntil(() => documents.IsCompleted), "the document re-sync");
         Assert.Equal(0UL, documents.Result.Failed);
         Assert.Empty(w.Announced);
@@ -305,20 +312,26 @@ public sealed partial class RescanTests
             reading.FetchFaultForTests = () =>
             {
                 parked.Set();
-                _ = release.Wait(TimeSpan.FromSeconds(30));
+                _ = release.Wait(Parks.Bound);
                 return null;
             };
         };
-        w.Announced.Clear();
         using var cancellation = new CancellationTokenSource();
+        try
+        {
+            w.Announced.Clear();
 
-        Task<WorkspaceViewModel.RescanDocumentsOutcome> documents = w.ReSyncHostAsync(cancellation.Token);
-        Assert.True(PumpedDispatcher.PumpUntil(() => parked.IsSet), "the reloaded note's projection parking");
-        cancellation.Cancel();
-        Assert.True(PumpedDispatcher.PumpUntil(() => documents.IsCompleted), "the cancelled re-sync ending");
-        Assert.True(documents.IsCanceled);
+            Task<WorkspaceViewModel.RescanDocumentsOutcome> documents = w.ReSyncHostAsync(cancellation.Token);
+            Assert.True(PumpedDispatcher.PumpUntil(() => parked.IsSet), "the reloaded note's projection parking");
+            cancellation.Cancel();
+            Assert.True(PumpedDispatcher.PumpUntil(() => documents.IsCompleted), "the cancelled re-sync ending");
+            Assert.True(documents.IsCanceled);
+        }
+        finally
+        {
+            release.Set();
+        }
 
-        release.Set();
         ReadingContentViewModel reading = Assert.IsType<ReadingContentViewModel>(created);
         Assert.True(
             PumpedDispatcher.PumpUntil(() => reading.WhenRefreshWorkDrained().IsCompleted),

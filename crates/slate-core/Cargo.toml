@@ -89,7 +89,7 @@ libc = "0.2"
 
 # The system Trash outside macOS: the Recycle Bin on Windows, the
 # freedesktop Trash on Linux. macOS calls NSFileManager itself (below).
-[target.'cfg(not(target_os = "macos"))'.dependencies]
+[target.'cfg(not(any(target_os = "macos", target_family = "wasm")))'.dependencies]
 trash = { workspace = true }
 
 # #1450: the macOS Trash handoff calls `NSFileManager trashItemAtURL:` with a
@@ -108,6 +108,11 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
     "NSString",
     "NSURL",
 ] }
+
+# The browser build (Stylus runs slate-core in a Web Worker): getrandom draws
+# from `crypto.getRandomValues` there, the only entropy a worker has.
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+getrandom = { workspace = true, features = ["wasm_js"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = ["Wdk_Foundation", "Wdk_Storage_FileSystem", "Win32_Security", "Win32_System_IO"] }

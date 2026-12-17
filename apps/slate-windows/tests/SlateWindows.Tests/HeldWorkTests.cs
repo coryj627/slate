@@ -18,9 +18,9 @@ public sealed class HeldWorkTests
             Task worker = Task.Run(expiring.Hook);
             Assert.True(worker.Wait(TimeSpan.FromSeconds(10)), "the expiring hold never returned");
             Assert.True(expiring.Entered);
+            expiring.Release();
             Exception failure = Assert.ThrowsAny<Exception>(expiring.AssertHeldUntilReleased);
             Assert.Contains("the hold timed out before the fact released it", failure.Message, StringComparison.Ordinal);
-            expiring.Release();
             Assert.Null(seam);
         }
 

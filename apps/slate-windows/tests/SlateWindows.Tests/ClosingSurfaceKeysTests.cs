@@ -184,7 +184,7 @@ public sealed class ClosingSurfaceKeysTests
                 }
 
                 Parked.Set();
-                _ = Release.Wait(TimeSpan.FromMinutes(2));
+                _ = Release.Wait(Parks.Bound);
                 return null;
             };
         }

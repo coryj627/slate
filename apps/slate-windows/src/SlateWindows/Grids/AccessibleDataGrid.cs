@@ -183,9 +183,16 @@ internal sealed class AccessibleDataGrid : UserControl
         // per opening from the current row.
         _grid.ContextMenu = _persistentMenu;
         AutomationProperties.SetAutomationId(_grid, "AccessibleDataGrid");
-        // The grid precedes the summary in tab order — MoveFocus(First)
-        // and plain Tab must land on cells, never on the summary that
-        // happens to sit earlier in the tree (adversarial round 1).
+        // TabIndex 0 puts the grid before the summary (TabIndex 1) only where
+        // the grid is a group of its own: DataGrid's ControlTabNavigation is
+        // Once, so Control+Tab navigation, and a MoveFocus(First) made while
+        // Control is held, land on a cell (adversarial round 1). The grid is
+        // no stop for plain Tab (DataGrid's IsTabStop is false and its
+        // TabNavigation is Continue), so its cells take their places among the
+        // stops of the group around it, and the summary's TabIndex 1 puts it
+        // before every stop of that group that keeps the default index, the
+        // cells included: plain Tab, and a MoveFocus(First) made without
+        // Control, reach the summary first (plan 47 CB-35b, #2070).
         _grid.TabIndex = 0;
 
         _summary = new TextBlock
@@ -435,19 +442,156 @@ internal sealed class AccessibleDataGrid : UserControl
     /// its own rule (the graph table's Term F4): the current column while it
     /// is still bound, else the first — SILENT, seated now or once realized,
     /// exactly as <see cref="FocusCurrentOrFirstCell"/>, which a row the grid
-    /// does not hold falls back to.
+    /// does not hold falls back to. Plan 47 CB-35b (#2070), F-1: with
+    /// <paramref name="inTheReadersColumn"/> the cell is in the reader's column
+    /// (<see cref="ReadersColumn"/>), which outlives WPF's drop of the current
+    /// cell as the keys leave the grid (#2158); the fallback is unchanged.
     /// </summary>
     /// <returns>Whether a realized cell, or the empty grid, took the keys
     /// now.</returns>
-    internal bool FocusRowCell(object row)
+    internal bool FocusRowCell(object row, bool inTheReadersColumn = false)
     {
         ArgumentNullException.ThrowIfNull(row);
         if (_grid.Columns.Count == 0 || !_items.Contains(row))
         {
             return FocusCurrentOrFirstCell();
         }
-        return FocusCellElement(row, CurrentOrFirstCell().Column, silent: true) == LandingSeat.Seated;
+        DataGridColumn column = inTheReadersColumn ? ReadersColumn() : CurrentOrFirstCell().Column;
+        return FocusCellElement(row, column, silent: true) == LandingSeat.Seated;
     }
+
+    /// <summary>
+    /// Plan 47 CB-35b (#2070), the lead's (c''): whether <paramref name="cell"/>
+    /// is the cell a landing on <paramref name="row"/> goes to
+    /// (<see cref="SeatRowCell"/>): that row's cell in the reader's column
+    /// (<see cref="ReadersColumn"/>).
+    /// </summary>
+    internal bool IsRowLandingCell(DataGridCell cell, object row)
+    {
+        ArgumentNullException.ThrowIfNull(cell);
+        return _grid.Columns.Count > 0
+            && ReferenceEquals(cell.DataContext, row)
+            && ReferenceEquals(cell.Column, ReadersColumn());
+    }
+
+    /// <summary>
+    /// Plan 47 CB-35b (#2070), the lead's (c''): <see cref="FocusRowCell"/>'s
+    /// seat on <paramref name="row"/>'s cell, in the reader's column
+    /// (<see cref="ReadersColumn"/>), as the tri-state, silent, with no
+    /// deferred seat. It is for a caller that runs while WPF is moving the keys
+    /// somewhere else: a deferred seat keyed on where the keys are now would be
+    /// retired by that move, so the caller arms its own once they have landed
+    /// (<see cref="SeatRowCellLater"/>). A row the grid does not hold, or a
+    /// grid with no columns, is refused, and nothing moves.
+    /// </summary>
+    internal LandingSeat SeatRowCell(object row)
+    {
+        ArgumentNullException.ThrowIfNull(row);
+        return _grid.Columns.Count == 0 || !_items.Contains(row)
+            ? LandingSeat.Refused
+            : FocusCellElement(row, ReadersColumn(), silent: true, seatLater: false);
+    }
+
+    /// <summary>
+    /// Plan 47 CB-35b (#2070), the lead's (c''), the NotYet arm: seat
+    /// <paramref name="row"/>'s cell once that cell can take the keys, silently,
+    /// and only while the keys stay where they are now
+    /// (<see cref="SelectorFocus.SeatLater"/>), so any later landing retires it.
+    /// The cell is in <paramref name="column"/>, the reader's column as the
+    /// caller heard the landing, or with none in the reader's column as it is
+    /// now (<see cref="ReadersColumn"/>).
+    /// </summary>
+    internal void SeatRowCellLater(object row, DataGridColumn? column = null)
+    {
+        ArgumentNullException.ThrowIfNull(row);
+        if (_grid.Columns.Count == 0)
+        {
+            return;
+        }
+
+        DataGridColumn readers = column ?? ReadersColumn();
+        SelectorFocus.SeatLater(
+            _grid,
+            () => _items.Contains(row)
+                && _grid.Columns.Contains(readers)
+                && SeatCell(row, readers, silent: true) == LandingSeat.Seated);
+    }
+
+    /// <summary>Plan 47 CB-35b (#2070), the lead's fix (C) for R3-1: the host's
+    /// record of the reader's column in the document this grid shows, by its
+    /// header and its index, read when it is needed. The host keeps one record per
+    /// document (<c>BaseDocumentViewModel.ReadersColumn</c>) and hands the grid the
+    /// read and the write (<see cref="KeepTheReadersColumn"/>). A grid whose host
+    /// keeps none has neither.</summary>
+    private Func<(string Header, int Index)?>? _readersColumnRecord;
+
+    /// <summary>The host's write of that record
+    /// (<see cref="RecordTheReadersColumn"/>).</summary>
+    private Action<(string Header, int Index)>? _recordTheReadersColumn;
+
+    /// <summary>Plan 47 CB-35b (#2070), the lead's fix (C) for R3-1: the host's
+    /// record of the reader's column, which <paramref name="read"/> reads and
+    /// <paramref name="write"/> writes, each for the document the grid shows when
+    /// it runs. The grid writes it each time its current cell moves to one of its
+    /// columns (<see cref="RecordTheReadersColumn"/>) and reads it for a landing on
+    /// a row (<see cref="ReadersColumn"/>) and for a new document's first bind
+    /// (<see cref="Bind"/>'s <c>readerRow</c>).</summary>
+    internal void KeepTheReadersColumn(Func<(string Header, int Index)?> read, Action<(string Header, int Index)> write)
+    {
+        ArgumentNullException.ThrowIfNull(read);
+        ArgumentNullException.ThrowIfNull(write);
+        _readersColumnRecord = read;
+        _recordTheReadersColumn = write;
+    }
+
+    /// <summary>Plan 47 CB-35b (#2070), fix (C) and the red team's R3-4: each move
+    /// of the current cell to one of the grid's columns puts the reader in that
+    /// column, so it goes to the host's record. WPF's drop of the current cell
+    /// (#2158), whatever takes the keys away (a focus change, the window's
+    /// deactivation, the focused cell's removal), moves it to no column and
+    /// records nothing, so the record keeps the column the reader was in.</summary>
+    private void RecordTheReadersColumn()
+    {
+        if (_recordTheReadersColumn is { } write
+            && _grid.CurrentCell.Column is { Header: string header } column
+            && _grid.Columns.IndexOf(column) is int index and >= 0)
+        {
+            write((header, index));
+        }
+    }
+
+    /// <summary>The grid's column the host's record names, if any: the column at
+    /// its index when that column has its header, else the first column with its
+    /// header, as the sort's re-apply finds a column (<see cref="Bind"/>). None
+    /// when no column has it, as when a view change removed it.</summary>
+    private DataGridColumn? RecordedColumn()
+    {
+        if (_readersColumnRecord?.Invoke() is not { } recorded)
+        {
+            return null;
+        }
+
+        if (recorded.Index < _grid.Columns.Count && HasHeader(_grid.Columns[recorded.Index], recorded.Header))
+        {
+            return _grid.Columns[recorded.Index];
+        }
+
+        return _grid.Columns.FirstOrDefault(column => HasHeader(column, recorded.Header));
+    }
+
+    private static bool HasHeader(DataGridColumn column, string header) =>
+        column.Header is string text && string.Equals(text, header, StringComparison.Ordinal);
+
+    /// <summary>Plan 47 CB-35b (#2070): the reader's column. It is the column the
+    /// host's record names, when one of the grid's columns has its header (fix (C)
+    /// for R3-1); otherwise the current column while it is bound, else the first,
+    /// as <see cref="CurrentOrFirstCell"/> takes it. Only for a grid with
+    /// columns.</summary>
+    internal DataGridColumn ReadersColumn() =>
+        RecordedColumn()
+        ?? (_grid.CurrentCell.Column is { } currentColumn && _grid.Columns.Contains(currentColumn)
+            ? currentColumn
+            : _grid.Columns[0]);
 
     /// <summary>The grid substrate that owns <paramref name="grid"/>, if
     /// any — every grid in the shell is one's.</summary>
@@ -538,8 +682,14 @@ internal sealed class AccessibleDataGrid : UserControl
     /// that answered "in the set" would let a grid-level fallback
     /// consume a focus request nothing ever satisfied (codex B round 1,
     /// B1 — the same defect A14 was rewritten over on the outline).
+    ///
+    /// Plan 47 CB-35b (#2070), R2-1 (b): with
+    /// <paramref name="inTheReadersColumn"/> the column is
+    /// <see cref="ReadersColumn"/>'s, which outlives WPF's drop of the current
+    /// cell as the keys leave the grid (#2158); without it, the current column
+    /// while it is bound, else the first, as before.
     /// </summary>
-    internal bool SelectRow(Func<object, bool> predicate, bool moveFocus = false)
+    internal bool SelectRow(Func<object, bool> predicate, bool moveFocus = false, bool inTheReadersColumn = false)
     {
         ArgumentNullException.ThrowIfNull(predicate);
         if (_grid.Columns.Count == 0)
@@ -554,8 +704,9 @@ internal sealed class AccessibleDataGrid : UserControl
         // The reader's COLUMN survives: someone reading down the Color
         // column must not be dropped back to column 0 because another
         // pane moved the shared selection.
-        DataGridColumn column = _grid.CurrentCell.Column is { } currentColumn
-            && _grid.Columns.Contains(currentColumn)
+        DataGridColumn column = inTheReadersColumn
+            ? ReadersColumn()
+            : _grid.CurrentCell.Column is { } currentColumn && _grid.Columns.Contains(currentColumn)
                 ? currentColumn
                 : _grid.Columns[0];
         bool focusedTheRow = false;
@@ -789,7 +940,23 @@ internal sealed class AccessibleDataGrid : UserControl
     /// non-empty cell, else its distinguisher; where rows share one, their
     /// distinguishers tell them apart (<see cref="NameRows"/>). A row's position never
     /// names it. A surface's teardown is <see cref="Clear"/>, never a bind of
-    /// nothing.
+    /// nothing. <paramref name="readerRow"/> (plan 47 CB-35b, #2070, the lead's
+    /// D1) names the reader's row among <paramref name="rows"/> for this bind:
+    /// the reader-position restore puts the reader's cell on the row it matches,
+    /// in place of the row whose key the grid held, and on no row when it
+    /// matches none. The restore's column is the index the current cell's
+    /// column had among the columns before this bind, applied to the new
+    /// columns; where the host keeps the reader's column
+    /// (<see cref="KeepTheReadersColumn"/>) it is instead the column the new
+    /// document's own record names, else the first. With no current column
+    /// before the bind (the grid drops its current cell whenever the keys leave
+    /// it, for any element outside it, #2158) the restore returns before it
+    /// reads <paramref name="readerRow"/> and restores no row; a surface that
+    /// keeps a row seats the grid's current cell on it itself afterwards
+    /// (BaseSurfaceView's ReconcileGridSelection, in the reader's column,
+    /// <see cref="ReadersColumn"/>). A surface that binds a different document
+    /// passes it, so neither the row nor the column the grid held for the last
+    /// document is carried into the next. Null restores by that key, as before.
     /// </summary>
     public void Bind(
         IReadOnlyList<AccessibleGridColumn> columns,
@@ -804,7 +971,8 @@ internal sealed class AccessibleDataGrid : UserControl
         Func<ExportFormat, string>? exportProducer = null,
         Action<object>? rowActivated = null,
         Func<object, string?>? rowItemStatus = null,
-        Action<object>? rowActivatedModified = null)
+        Action<object>? rowActivatedModified = null,
+        Func<object, bool>? readerRow = null)
     {
         ArgumentNullException.ThrowIfNull(columns);
         ArgumentNullException.ThrowIfNull(rows);
@@ -888,6 +1056,18 @@ internal sealed class AccessibleDataGrid : UserControl
             _grid.Columns.Add(gridColumn);
         }
 
+        // Plan 47 CB-35b (#2070), fix (C) and the lead's D1: a new document's
+        // first bind carries nothing of the last document's reader position, its
+        // column included. Where the host keeps the reader's column, the restore
+        // is in the column the new document's own record names, else the first;
+        // the index the last document's current column had is not used.
+        int restoreColumnIndex = readerRow is not null
+            && _readersColumnRecord is not null
+            && previousColumnIndex >= 0
+            && _grid.Columns.Count > 0
+                ? _grid.Columns.IndexOf(RecordedColumn() ?? _grid.Columns[0])
+                : previousColumnIndex;
+
         // Native row identity (§8.7 "headers on entry", adversarial
         // round 1): the row-header column — the core ColumnRole
         // Primary twin — feeds real DataGrid row headers, so the UIA
@@ -912,13 +1092,16 @@ internal sealed class AccessibleDataGrid : UserControl
         AutomationProperties.SetName(_grid, accessibilityLabel);
 
         WithoutAnnouncing(() => RestoreReaderPosition(
-            previousRowKey, previousColumnIndex, previousRowOrdinal));
+            previousRowKey, restoreColumnIndex, previousRowOrdinal, readerRow));
 
         // Re-apply silently: ApplySort posts a GridSorted announcement,
         // which is right when the USER sorts and wrong when a
         // background re-publish restores what they already chose. A
         // column that is gone, renamed, or no longer sortable drops the
         // sort rather than moving it somewhere the user did not choose.
+        // Nor does it lay out (plan 47 CB-35b, ruling 5), unless the grid
+        // holds the keys and the reader's cell is focused again: Bind cannot
+        // know where its caller's operation ends (see ApplySort's layOut).
         if (previousSort is { } sort)
         {
             for (int index = 0; index < _columns.Count; index++)
@@ -927,7 +1110,7 @@ internal sealed class AccessibleDataGrid : UserControl
                     && string.Equals(
                         _columns[index].Header, sort.Header, StringComparison.Ordinal))
                 {
-                    WithoutAnnouncing(() => ApplySort(index, sort.Ascending));
+                    WithoutAnnouncing(() => ApplySort(index, sort.Ascending, layOut: false));
                     break;
                 }
             }
@@ -996,13 +1179,20 @@ internal sealed class AccessibleDataGrid : UserControl
     /// A row that is GONE after the republish is NOT substituted with a
     /// neighbour. Neither its old item nor its detached column may remain
     /// current: later selection and activation must use the new binding.
+    ///
+    /// Plan 47 CB-35b (#2070), the lead's D1: where the caller named the
+    /// reader's row (<paramref name="readerRow"/>), that row is the match in
+    /// place of the key's, and a name that matches no row restores none. Like
+    /// the key, the name is read only when the grid had a current column
+    /// before the bind and its index is one of the new columns'
+    /// (<paramref name="columnIndex"/>); otherwise nothing is restored.
     /// </summary>
     private void RestoreReaderPosition(
-        string? rowKey, int columnIndex, int previousOrdinal)
+        string? rowKey, int columnIndex, int previousOrdinal, Func<object, bool>? readerRow)
     {
         _grid.CurrentCell = new DataGridCellInfo();
         _grid.SelectedCells.Clear();
-        if (rowKey is null
+        if ((rowKey is null && readerRow is null)
             || columnIndex < 0
             || columnIndex >= _grid.Columns.Count)
         {
@@ -1017,7 +1207,10 @@ internal sealed class AccessibleDataGrid : UserControl
         int best = -1;
         for (int index = 0; index < _items.Count; index++)
         {
-            if (!string.Equals(KeyOf(_items[index]), rowKey, StringComparison.Ordinal))
+            bool matches = readerRow is { } named
+                ? named(_items[index])
+                : string.Equals(KeyOf(_items[index]), rowKey, StringComparison.Ordinal);
+            if (!matches)
             {
                 continue;
             }
@@ -1094,7 +1287,17 @@ internal sealed class AccessibleDataGrid : UserControl
     /// Returns the rendered announcement text it posted, or null for
     /// an unsortable column.
     /// </summary>
-    internal string? ApplySort(int columnIndex, bool ascending)
+    /// <param name="layOut">Whether the sort lays the reordered rows out
+    /// before it returns. Plan 47 CB-35b (#2070, the lead's ruling 5):
+    /// <see cref="Bind"/>'s silent re-apply of a held sort passes false. A
+    /// layout there ran inside its caller's operation, a canvas model swap
+    /// among them, and moved the board of a pane behind another tab
+    /// (measured); the member's own settle or the render pass lays the rows
+    /// out. The reader's own sorts keep it. False skips only this flush:
+    /// when the grid holds the keys, the sort still focuses the reader's
+    /// cell again (<see cref="FocusCellElement"/>), and that lays its row
+    /// out.</param>
+    internal string? ApplySort(int columnIndex, bool ascending, bool layOut = true)
     {
         if (columnIndex < 0 || columnIndex >= _columns.Count)
         {
@@ -1141,7 +1344,7 @@ internal sealed class AccessibleDataGrid : UserControl
         // session defers layout indefinitely — an AT (and the gate)
         // would keep reading the pre-sort rows (measured 2026-08-01:
         // GridSorted announced, row 0 stale for the full wait).
-        if (_grid.IsLoaded)
+        if (layOut && _grid.IsLoaded)
         {
             _grid.UpdateLayout();
         }
@@ -1231,12 +1434,19 @@ internal sealed class AccessibleDataGrid : UserControl
 
     private void OnCurrentCellChanged(object? sender, EventArgs e)
     {
-        CurrentRowChanged?.Invoke(
-            _grid.CurrentCell.Item is { } current
+        object? onARow = (CurrentRowChanged is not null || _recordTheReadersColumn is not null)
+            && _grid.CurrentCell.Item is { } current
             && current != CollectionView.NewItemPlaceholder
             && _items.Contains(current)
                 ? current
-                : null);
+                : null;
+        CurrentRowChanged?.Invoke(onARow);
+        // Plan 47 CB-35b (#2070): the rows are scanned only for a listener or fix (C)'s record.
+        if (onARow is not null && ReferenceEquals(_grid.CurrentCell.Item, onARow))
+        {
+            RecordTheReadersColumn();
+        }
+
         if (_grid.CurrentCell.Item is not object row
             || row == CollectionView.NewItemPlaceholder
             || _grid.CurrentCell.Column is not AccessibleGridTextColumn column)
@@ -1260,6 +1470,36 @@ internal sealed class AccessibleDataGrid : UserControl
                 _columns[column.ColumnIndex].Header,
                 _columns[column.ColumnIndex].Cell(row)));
         }
+    }
+
+    /// <summary>
+    /// Plan 47 CB-35b (#2070), the kept-cell arms: makes <paramref name="cell"/>, the
+    /// cell WPF is about to give the keys, the grid's current cell now, silently. The value
+    /// is the one WPF's own landing sets (DataGridCellInfo(DataGridCell), which names this
+    /// grid as its owner), so the landing sets an equal value, raises no CurrentCellChanged
+    /// and says no cell move. A value made from the row and the column, as
+    /// <see cref="SelectRow"/> makes, names no owner, and DataGridCellInfo's equality reads
+    /// the owner, so the landing would change the current cell again and say a cell move.
+    /// When the grid already holds the keys, it seats nothing. A seat then would change the
+    /// current cell's owner and make WPF focus the cell again inside this focus change. The
+    /// route that can reach it, a move between two bases in one surface, has the cell seated
+    /// already, silently, by the bind's restore.
+    /// </summary>
+    internal void SeatTheCurrentCellOn(DataGridCell cell)
+    {
+        ArgumentNullException.ThrowIfNull(cell);
+        if (_grid.IsKeyboardFocusWithin)
+        {
+            return;
+        }
+
+        WithoutAnnouncing(() =>
+        {
+            _lastAnnouncedRow = cell.DataContext;
+            _grid.CurrentCell = new DataGridCellInfo(cell);
+            _grid.SelectedCells.Clear();
+            _grid.SelectedCells.Add(_grid.CurrentCell);
+        });
     }
 
     /// <summary>

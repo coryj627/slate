@@ -53,10 +53,17 @@ public sealed class FilesCitingNamingTests : IDisposable
         // the hold, a fast lookup can publish before the first assertion
         // (#1759).
         using var hold = new ManualResetEventSlim();
+        bool ranOut = false;
         var sheet = new FilesCitingViewModel(
             _session, "knuth1984", returnFocusToken: null, synchronousForTests: false)
         {
-            InterleaveForTests = () => hold.Wait(TimeSpan.FromSeconds(30)),
+            InterleaveForTests = () =>
+            {
+                if (!hold.Wait(TimeSpan.FromSeconds(30)))
+                {
+                    Volatile.Write(ref ranOut, true);
+                }
+            },
         };
 
         sheet.Load();
@@ -74,6 +81,8 @@ public sealed class FilesCitingNamingTests : IDisposable
         {
             hold.Set();
         }
+
+        Assert.False(Volatile.Read(ref ranOut), "the held publish was to be held across the reads of the loading sheet, and its 30 s bound ran out before the release");
     }
 
     [Fact]

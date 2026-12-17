@@ -239,7 +239,7 @@ public sealed class MenuAccessKeyTests
         {
             Work = Task.Run(() =>
             {
-                _ = _released.Task.Wait(TimeSpan.FromSeconds(60));
+                _ = _released.Task.Wait(Parks.Bound);
                 work();
             });
             return Work;

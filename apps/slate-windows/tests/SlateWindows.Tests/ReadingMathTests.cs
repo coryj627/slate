@@ -1426,18 +1426,25 @@ public sealed class ReadingMathTests
             reading.FetchFaultForTests = () =>
             {
                 Interlocked.Increment(ref fetches);
-                gate.Wait(TimeSpan.FromSeconds(20));
+                _ = gate.Wait(Parks.Bound);
                 return null;
             };
 
-            reading.Refresh();
-            reading.InvalidateForPrefsChange();
+            ReadingSurface surface;
+            try
+            {
+                reading.Refresh();
+                reading.InvalidateForPrefsChange();
 
-            // Bind BEFORE the old fetch is released: the poisoned
-            // generation means EnsureProjected must start a fresh
-            // refresh rather than waiting on the doomed one.
-            var surface = new ReadingSurface { Model = reading };
-            gate.Set();
+                // Bind BEFORE the old fetch is released: the poisoned
+                // generation means EnsureProjected must start a fresh
+                // refresh rather than waiting on the doomed one.
+                surface = new ReadingSurface { Model = reading };
+            }
+            finally
+            {
+                gate.Set();
+            }
             WaitForUi(() => reading.Document is not null);
             WaitForUi(() =>
                 new System.Windows.Documents.TextRange(

@@ -169,7 +169,7 @@ public sealed class ExitWatchTests : IDisposable
         _exitHandlers += (_, _) =>
         {
             entered.Set();
-            release.Wait(TimeSpan.FromSeconds(30));
+            release.Wait(Parks.Bound);
         };
         ExitWatch watch = Watch(TimeSpan.FromMilliseconds(300));
         watch.Dispose();

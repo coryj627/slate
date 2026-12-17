@@ -357,18 +357,21 @@ internal sealed partial class WorkspaceViewModel
     /// board constructed here with the retired board's selection, marks
     /// and projection, as a rename's retarget does (CD-32), and
     /// <paramref name="baseSeed"/> a base constructed here with the retired
-    /// document's reader row (codex's merge-delta check, finding 2).</summary>
+    /// document's reader row (codex's merge-delta check, finding 2), and
+    /// <paramref name="baseColumnSeed"/> with its record of the reader's
+    /// column (plan 47 CB-35b, #2070, the lead's ruling on R4-1).</summary>
     private void ReplaceTabItem(
         WorkspaceTabViewModel tab,
         WorkspaceItemState item,
         bool load = true,
         SlateWindows.Canvas.CanvasSelection? canvasSeed = null,
-        BasesRow? baseSeed = null)
+        BasesRow? baseSeed = null,
+        (string Header, int Index)? baseColumnSeed = null)
     {
         WorkspaceTabViewModel? peer = FindSamePathTab(item, excluding: tab);
         _hotExit?.EndEpisodeByReader(tab);
         tab.ReplaceItem(item);
-        AttachTabDocumentsIfNeeded(tab, load, canvasSeed, baseSeed);
+        AttachTabDocumentsIfNeeded(tab, load, canvasSeed, baseSeed, baseColumnSeed);
         ReleaseUnreferencedBaseDocuments();
         ReleaseUnreferencedDashboards();
         ReleaseUnreferencedCanvasDocuments();

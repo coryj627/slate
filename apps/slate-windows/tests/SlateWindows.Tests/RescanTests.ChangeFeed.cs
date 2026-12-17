@@ -665,21 +665,28 @@ public sealed partial class RescanTests
                 if (Interlocked.Increment(ref treeReads) == 1)
                 {
                     parked.Set();
-                    _ = unpark.Wait(TimeSpan.FromSeconds(30));
+                    _ = unpark.Wait(Parks.Bound);
                 }
 
                 work();
             },
             token);
 
-        Task run = h.Lifecycle.RescanAsync(RescanReason.Explicit);
-        h.Context.RunUntil(() => parked.IsSet, "the run's tree refresh parking");
-        using (VaultSession other = VaultSession.OpenFilesystem(h.Root))
+        Task run;
+        try
         {
-            _ = other.CreateExclusive("two.md", "# Two\n");
+            run = h.Lifecycle.RescanAsync(RescanReason.Explicit);
+            h.Context.RunUntil(() => parked.IsSet, "the run's tree refresh parking");
+            using (VaultSession other = VaultSession.OpenFilesystem(h.Root))
+            {
+                _ = other.CreateExclusive("two.md", "# Two\n");
+            }
+        }
+        finally
+        {
+            unpark.Set();
         }
 
-        unpark.Set();
         h.Context.Await(run);
 
         Assert.Equal(2, windows.Count);
@@ -1123,21 +1130,36 @@ public sealed partial class RescanTests
                 disposed.Set();
             }
         };
+        // The seam runs for every cancel; the first one's hold is the record.
+        int cancels = 0;
+        bool heldTheCancel = false;
         h.BeforeCoreCall = operation =>
         {
             if (operation == "cancel")
             {
-                _ = disposed.Wait(TimeSpan.FromSeconds(2));
+                bool held = !disposed.Wait(TimeSpan.FromSeconds(2));
+                if (Interlocked.Increment(ref cancels) == 1)
+                {
+                    heldTheCancel = held;
+                }
             }
         };
         h.CoreCalls.Clear();
 
-        Task run = h.Lifecycle.RescanAsync(RescanReason.Explicit);
-        h.PumpUntil(() => started, "the run's graph publication parking");
-        h.Context.Await(h.Lifecycle.CancelRunningRescanForTests());
-        parked.SetResult();
-        h.Context.Await(run);
+        try
+        {
+            Task run = h.Lifecycle.RescanAsync(RescanReason.Explicit);
+            h.PumpUntil(() => started, "the run's graph publication parking");
+            h.Context.Await(h.Lifecycle.CancelRunningRescanForTests());
+            parked.SetResult();
+            h.Context.Await(run);
+        }
+        finally
+        {
+            disposed.Set();
+        }
 
+        Assert.True(heldTheCancel, "the seam was to hold the first cancel for 2 s with the run's token undisposed: no cancel reached it, or the token was disposed first");
         Assert.DoesNotContain(
             h.CoreCallOutcomes,
             outcome => outcome.Operation == "cancel" && outcome.Failure is not null);
@@ -1567,23 +1589,30 @@ public sealed partial class RescanTests
                 if (Interlocked.Increment(ref treeReads) == 1)
                 {
                     parked.Set();
-                    _ = unpark.Wait(TimeSpan.FromSeconds(30));
+                    _ = unpark.Wait(Parks.Bound);
                 }
 
                 work();
             },
             token);
 
-        Task run = h.Lifecycle.RescanAsync(RescanReason.Explicit);
-        h.Context.RunUntil(() => parked.IsSet, "the run's tree refresh parking");
-        Assert.Equal("b.md", a.Path);
-        Assert.Equal("c.md", b.Path);
-        using (VaultSession other = VaultSession.OpenFilesystem(h.Root))
+        Task run;
+        try
         {
-            _ = other.RenameFile("b.md", "d.md");
+            run = h.Lifecycle.RescanAsync(RescanReason.Explicit);
+            h.Context.RunUntil(() => parked.IsSet, "the run's tree refresh parking");
+            Assert.Equal("b.md", a.Path);
+            Assert.Equal("c.md", b.Path);
+            using (VaultSession other = VaultSession.OpenFilesystem(h.Root))
+            {
+                _ = other.RenameFile("b.md", "d.md");
+            }
+        }
+        finally
+        {
+            unpark.Set();
         }
 
-        unpark.Set();
         h.Context.Await(run);
 
         Assert.Equal(2, windows.Count);

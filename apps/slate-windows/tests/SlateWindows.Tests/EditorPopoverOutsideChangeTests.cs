@@ -2552,7 +2552,7 @@ public sealed class EditorPopoverOutsideChangeTests
                     if (Volatile.Read(ref _parking))
                     {
                         _parked.Set();
-                        _ = _release.Wait(TimeSpan.FromSeconds(30));
+                        _ = _release.Wait(Parks.Bound);
                     }
                 }
                 else if (kind == EditorInteractionWorkerKind.SourceCheck)
@@ -2565,13 +2565,13 @@ public sealed class EditorPopoverOutsideChangeTests
                     if (Volatile.Read(ref _parkingChecks))
                     {
                         _checkParked.Set();
-                        _ = _checkRelease.Wait(TimeSpan.FromSeconds(30));
+                        _ = _checkRelease.Wait(Parks.Bound);
                     }
                 }
                 else if (kind == EditorInteractionWorkerKind.Artifact && Volatile.Read(ref _parkingLinks))
                 {
                     _linksParked.Set();
-                    _ = _linksRelease.Wait(TimeSpan.FromSeconds(30));
+                    _ = _linksRelease.Wait(Parks.Bound);
                 }
 
                 return null;

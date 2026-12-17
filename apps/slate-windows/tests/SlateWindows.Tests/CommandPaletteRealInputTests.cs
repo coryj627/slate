@@ -362,7 +362,7 @@ public sealed class CommandPaletteRealInputTests
 
                             // Held until the desk is disposed, or for longer
                             // than the desk waits for its workers.
-                            _ = stop.WaitHandle.WaitOne(TimeSpan.FromSeconds(40));
+                            _ = stop.WaitHandle.WaitOne(Parks.Bound);
                         });
                     Assert.Fail("the planted throw never reached the fact while its drag's driver ran");
                 }
@@ -735,6 +735,11 @@ public sealed class CommandPaletteRealInputTests
             DragDropEffects effect = DragDropEffects.None;
             bool cancelled = false;
             bool abandoned = false;
+
+            // Which of the driver's waits ran out: a gate set after the driver
+            // gave up on it must not read as delivered.
+            bool readyRanOut = false;
+            bool startedRanOut = false;
             Dispatcher? sourceDispatcher = null;
             CancellationToken disposing = _disposing.Token;
             Task sourceThread = Track(Task.Run(() => StaThread.Run(
@@ -796,13 +801,14 @@ public sealed class CommandPaletteRealInputTests
                 },
                 TimeSpan.FromSeconds(90),
                 "the CB-38 drag source timed out.")));
-            Task driver = Track(Task.Run(() =>
+            Task<bool> driver = Track(Task.Run(() =>
             {
                 try
                 {
                     if (!ready.Wait(TimeSpan.FromSeconds(30), disposing))
                     {
-                        return;
+                        Volatile.Write(ref readyRanOut, true);
+                        return true;
                     }
 
                     if (holdTheDriver is not null)
@@ -810,7 +816,7 @@ public sealed class CommandPaletteRealInputTests
                         // Test-only: a held driver sends nothing, whatever
                         // ends the hold.
                         holdTheDriver(disposing);
-                        return;
+                        return true;
                     }
 
                     Thread.Sleep(300);
@@ -823,7 +829,8 @@ public sealed class CommandPaletteRealInputTests
                     {
                         if (!started.Wait(TimeSpan.FromSeconds(3), disposing))
                         {
-                            return;
+                            Volatile.Write(ref startedRanOut, true);
+                            return true;
                         }
 
                         Thread.Sleep(250);
@@ -854,18 +861,21 @@ public sealed class CommandPaletteRealInputTests
                         disposing.ThrowIfCancellationRequested();
                         TouchAndDropNative.MoveCursor(targetPixel + new Vector(nudge % 2, 1));
                     }
+
+                    return ended.IsSet;
                 }
                 catch (OperationCanceledException) when (disposing.IsCancellationRequested)
                 {
                     // The desk is being disposed, and puts back what this
                     // sent once this has ended.
+                    return true;
                 }
             }));
             try
             {
                 Assert.True(PumpedDispatcher.PumpUntil(() => driver.IsCompleted, TimeSpan.FromSeconds(75)), "the drag's driver never finished");
-                driver.GetAwaiter().GetResult();
-                if (!ready.IsSet)
+                Assert.True(driver.GetAwaiter().GetResult(), "the drag never ended: its 60 nudges ran out");
+                if (!ready.IsSet || Volatile.Read(ref readyRanOut))
                 {
                     if (sourceThread.IsFaulted)
                     {
@@ -877,6 +887,7 @@ public sealed class CommandPaletteRealInputTests
                     sourceDispatcher?.BeginInvokeShutdown(DispatcherPriority.Send);
                     if (refusalFails)
                     {
+                        Assert.False(Volatile.Read(ref readyRanOut) && ready.IsSet, "the drag source's window showed only after the driver had stopped waiting for it, after this desktop had delivered a drag");
                         Assert.Fail("the drag source's window never showed, after this desktop had delivered a drag");
                     }
 
@@ -894,7 +905,14 @@ public sealed class CommandPaletteRealInputTests
                 sourceThread.GetAwaiter().GetResult();
                 TouchAndDropNative.MoveCursor(sourcePixel);
                 PumpedDispatcher.Drain();
-                return started.IsSet && !cancelled ? effect : null;
+
+                // A press that reached the source only after the driver had
+                // stopped waiting for it is a refused press, as one that never
+                // reached it.
+                Assert.False(
+                    refusalFails && Volatile.Read(ref startedRanOut) && started.IsSet,
+                    "the press reached the drag source only after the driver had stopped waiting for it, after this desktop had delivered a drag");
+                return started.IsSet && !Volatile.Read(ref startedRanOut) && !cancelled ? effect : null;
             }
             finally
             {

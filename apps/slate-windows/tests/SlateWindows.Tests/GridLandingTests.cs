@@ -19,7 +19,7 @@ namespace SlateWindows.Tests;
 /// real press through the input manager, and every grid sits between four
 /// buttons, so an arrow that leaves lands somewhere observable.
 /// </summary>
-public sealed class GridLandingTests
+public sealed partial class GridLandingTests
 {
     private sealed record Row(string Name);
 
@@ -443,6 +443,9 @@ public sealed class GridLandingTests
         internal Button Above { get; } = above;
 
         internal Button Left { get; } = left;
+
+        /// <summary>Every keyboard focus change since <see cref="RecordFocus"/>.</summary>
+        internal IReadOnlyList<IInputElement> FocusChanges => _focusChanges;
 
         internal void RecordFocus() =>
             window.AddHandler(

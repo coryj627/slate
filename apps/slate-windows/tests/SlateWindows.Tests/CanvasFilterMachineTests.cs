@@ -190,6 +190,7 @@ public sealed class CanvasFilterMachineTests
         var matcher = new Matcher();
         using var parked = new ManualResetEventSlim(false);
         using var go = new ManualResetEventSlim(false);
+        bool ranOut = false;
         var probe = new CanvasFilterProbeForTests
         {
             OnPoint = point =>
@@ -197,29 +198,40 @@ public sealed class CanvasFilterMachineTests
                 if (point == CanvasFilterPoint.BeforeLock)
                 {
                     parked.Set();
-                    _ = go.Wait(Budget);
+                    if (!go.Wait(Budget))
+                    {
+                        Volatile.Write(ref ranOut, true);
+                    }
                 }
             },
         };
-        (CanvasPublicationSlot slot, _) = LoadedSlot("root");
+        CanvasPublicationSlot slot;
         var workers = new List<CanvasWorker>();
-        var machine = new CanvasFilterMachine(
-            slot,
-            matcher,
-            body =>
-            {
-                var worker = new CanvasWorker(body);
-                workers.Add(worker);
-                worker.Start();
-            },
-            probe);
+        try
+        {
+            (slot, _) = LoadedSlot("root");
+            var machine = new CanvasFilterMachine(
+                slot,
+                matcher,
+                body =>
+                {
+                    var worker = new CanvasWorker(body);
+                    workers.Add(worker);
+                    worker.Start();
+                },
+                probe);
 
-        machine.Typed("a");
-        Assert.True(parked.Wait(Budget), "premise: the job parked before its lock.");
+            machine.Typed("a");
+            Assert.True(parked.Wait(Budget), "premise: the job parked before its lock.");
 
-        machine.Typed(" ");
-        go.Set();
+            machine.Typed(" ");
+        }
+        finally
+        {
+            go.Set();
+        }
         Assert.True(workers.TrueForAll(worker => worker.Join(Budget)), "premise: the job finished.");
+        Assert.False(Volatile.Read(ref ranOut), "the parked job ran out before its release");
 
         Assert.True(
             matcher.Matches == 0,

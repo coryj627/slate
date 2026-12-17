@@ -164,33 +164,46 @@ public sealed class W2EditorInteractionRedTeamTests
         using var lines = new DiagnosticLines();
         var slots = new EditorInteractionCoordinator.SvgDecodeSlots();
         int finished = 0;
-        WithSvgDecodeSeams(
-            slots,
-            budgetMilliseconds: 100,
-            body: (_, _) =>
-            {
-                release.Wait(TimeSpan.FromSeconds(10));
-                Interlocked.Increment(ref finished);
-                return null;
-            },
-            () =>
-            {
-                // DecodeImage is back while the decoder is still held: the
-                // sentence, the abandoned slot and the unfinished decoder say
-                // the decode was not waited on. No elapsed time is asserted.
-                Assert.Null(EditorInteractionCoordinator.DecodeImage(
-                    Encoding.UTF8.GetBytes(SmallSvg), "image/svg+xml", out string? reason));
-                Assert.Equal("Image not shown: decoding took longer than 5 seconds.", reason);
-                Assert.Equal(1, Volatile.Read(ref slots.Abandoned));
-                Assert.Equal(1, Volatile.Read(ref slots.Live));
-                Assert.Equal(0, Volatile.Read(ref finished));
-            });
-        Assert.Contains(
-            lines.Snapshot,
-            line => line.StartsWith(
-                $"SlateWindows.{HostDiagnosticEvent.SvgDecodeAbandoned} (bytes=",
-                StringComparison.Ordinal));
-        release.Set();
+        bool ranOut = false;
+        try
+        {
+            WithSvgDecodeSeams(
+                slots,
+                budgetMilliseconds: 100,
+                body: (_, _) =>
+                {
+                    if (!release.Wait(TimeSpan.FromSeconds(10)))
+                    {
+                        Volatile.Write(ref ranOut, true);
+                    }
+                    Interlocked.Increment(ref finished);
+                    return null;
+                },
+                () =>
+                {
+                    // DecodeImage is back while the decoder is still held: the
+                    // sentence, the abandoned slot and the unfinished decoder say
+                    // the decode was not waited on. No elapsed time is asserted.
+                    Assert.Null(EditorInteractionCoordinator.DecodeImage(
+                        Encoding.UTF8.GetBytes(SmallSvg), "image/svg+xml", out string? reason));
+                    Assert.False(
+                        Volatile.Read(ref ranOut),
+                        "the parked decode was to be held across the decode call, and its 10 s bound ran out before the release");
+                    Assert.Equal("Image not shown: decoding took longer than 5 seconds.", reason);
+                    Assert.Equal(1, Volatile.Read(ref slots.Abandoned));
+                    Assert.Equal(1, Volatile.Read(ref slots.Live));
+                    Assert.Equal(0, Volatile.Read(ref finished));
+                });
+            Assert.Contains(
+                lines.Snapshot,
+                line => line.StartsWith(
+                    $"SlateWindows.{HostDiagnosticEvent.SvgDecodeAbandoned} (bytes=",
+                    StringComparison.Ordinal));
+        }
+        finally
+        {
+            release.Set();
+        }
         WaitUntil(() => Volatile.Read(ref slots.Live) == 0);
         Assert.Equal(0, Volatile.Read(ref slots.Abandoned));
         Assert.Equal(1, Volatile.Read(ref finished));
@@ -204,26 +217,39 @@ public sealed class W2EditorInteractionRedTeamTests
     {
         using var release = new ManualResetEventSlim(false);
         var slots = new EditorInteractionCoordinator.SvgDecodeSlots();
-        WithSvgDecodeSeams(
-            slots,
-            budgetMilliseconds: 100,
-            body: (_, _) =>
-            {
-                release.Wait(TimeSpan.FromSeconds(10));
-                return null;
-            },
-            () =>
-            {
-                EditorEmbedPreviewNode node = EditorInteractionCoordinator.BuildEmbedPreviewNode(
-                    new EmbedResolution.Image(
-                        "slow.svg", Encoding.UTF8.GetBytes(SmallSvg), "image/svg+xml", null));
-                Assert.Null(node.Image);
-                Assert.True(node.IsWarning);
-                Assert.Equal(
-                    EditorInteractionCoordinator.SvgDecodeTimeExceededMessage,
-                    Assert.Single(node.Parts).Text);
-            });
-        release.Set();
+        bool ranOut = false;
+        try
+        {
+            WithSvgDecodeSeams(
+                slots,
+                budgetMilliseconds: 100,
+                body: (_, _) =>
+                {
+                    if (!release.Wait(TimeSpan.FromSeconds(10)))
+                    {
+                        Volatile.Write(ref ranOut, true);
+                    }
+                    return null;
+                },
+                () =>
+                {
+                    EditorEmbedPreviewNode node = EditorInteractionCoordinator.BuildEmbedPreviewNode(
+                        new EmbedResolution.Image(
+                            "slow.svg", Encoding.UTF8.GetBytes(SmallSvg), "image/svg+xml", null));
+                    Assert.False(
+                        Volatile.Read(ref ranOut),
+                        "the parked decode was to be held across the embed preview, and its 10 s bound ran out before the release");
+                    Assert.Null(node.Image);
+                    Assert.True(node.IsWarning);
+                    Assert.Equal(
+                        EditorInteractionCoordinator.SvgDecodeTimeExceededMessage,
+                        Assert.Single(node.Parts).Text);
+                });
+        }
+        finally
+        {
+            release.Set();
+        }
         WaitUntil(() => Volatile.Read(ref slots.Live) == 0);
 
         WithSvgDecodeSeams(
@@ -265,36 +291,48 @@ public sealed class W2EditorInteractionRedTeamTests
             Encoding.UTF8.GetBytes(FilledSvg("blue")),
             Encoding.UTF8.GetBytes(FilledSvg("black")),
         ];
-        WithSvgDecodeSeams(
-            slots,
-            budgetMilliseconds: 100,
-            body: (_, _) =>
-            {
-                Interlocked.Increment(ref bodyRuns);
-                release.Wait(TimeSpan.FromSeconds(10));
-                return null;
-            },
-            () =>
-            {
-                Assert.Null(EditorInteractionCoordinator.DecodeImage(svgs[0], "image/svg+xml", out _));
-                Assert.Null(EditorInteractionCoordinator.DecodeImage(svgs[1], "image/svg+xml", out _));
-                WaitUntil(() => Volatile.Read(ref bodyRuns) == 2);
-                Assert.Equal(
-                    EditorInteractionCoordinator.MaxAbandonedSvgDecodes,
-                    Volatile.Read(ref slots.Abandoned));
+        bool ranOut = false;
+        try
+        {
+            WithSvgDecodeSeams(
+                slots,
+                budgetMilliseconds: 100,
+                body: (_, _) =>
+                {
+                    Interlocked.Increment(ref bodyRuns);
+                    if (!release.Wait(TimeSpan.FromSeconds(20)))
+                    {
+                        Volatile.Write(ref ranOut, true);
+                    }
+                    return null;
+                },
+                () =>
+                {
+                    Assert.Null(EditorInteractionCoordinator.DecodeImage(svgs[0], "image/svg+xml", out _));
+                    Assert.Null(EditorInteractionCoordinator.DecodeImage(svgs[1], "image/svg+xml", out _));
+                    WaitUntil(() => Volatile.Read(ref bodyRuns) == 2);
+                    Assert.Equal(
+                        EditorInteractionCoordinator.MaxAbandonedSvgDecodes,
+                        Volatile.Read(ref slots.Abandoned));
 
-                Assert.Null(EditorInteractionCoordinator.DecodeImage(svgs[2], "image/svg+xml", out string? refused));
-                Assert.Equal(
-                    "Image not shown: earlier images are still decoding past their 5-second budget.",
-                    refused);
-                Assert.Equal(EditorInteractionCoordinator.SvgDecodeBusyMessage, refused);
-                Assert.Equal(2, Volatile.Read(ref bodyRuns));
-            });
-        Assert.Contains(
-            lines.Snapshot,
-            line => line == $"SlateWindows.{HostDiagnosticEvent.SvgDecodeRefusedAtCap}");
-
-        release.Set();
+                    Assert.Null(EditorInteractionCoordinator.DecodeImage(svgs[2], "image/svg+xml", out string? refused));
+                    Assert.False(
+                        Volatile.Read(ref ranOut),
+                        "a parked decode was to be held across the refusal, and its 20 s bound ran out before the release");
+                    Assert.Equal(
+                        "Image not shown: earlier images are still decoding past their 5-second budget.",
+                        refused);
+                    Assert.Equal(EditorInteractionCoordinator.SvgDecodeBusyMessage, refused);
+                    Assert.Equal(2, Volatile.Read(ref bodyRuns));
+                });
+            Assert.Contains(
+                lines.Snapshot,
+                line => line == $"SlateWindows.{HostDiagnosticEvent.SvgDecodeRefusedAtCap}");
+        }
+        finally
+        {
+            release.Set();
+        }
         WaitUntil(() => Volatile.Read(ref slots.Live) == 0);
         WithSvgDecodeSeams(
             slots,
@@ -314,6 +352,7 @@ public sealed class W2EditorInteractionRedTeamTests
         var slots = new EditorInteractionCoordinator.SvgDecodeSlots();
         int started = 0;
         byte[] svg = Encoding.UTF8.GetBytes(SmallSvg);
+        bool ranOut = false;
         Thread[] callers = Enumerable.Range(0, EditorInteractionCoordinator.MaxLiveSvgDecodes)
             .Select(index => new Thread(() => WithSvgDecodeSeams(
                 slots,
@@ -321,7 +360,10 @@ public sealed class W2EditorInteractionRedTeamTests
                 body: (_, _) =>
                 {
                     Interlocked.Increment(ref started);
-                    release.Wait(TimeSpan.FromSeconds(10));
+                    if (!release.Wait(TimeSpan.FromSeconds(20)))
+                    {
+                        Volatile.Write(ref ranOut, true);
+                    }
                     return null;
                 },
                 () => EditorInteractionCoordinator.DecodeImage(svg, "image/svg+xml", out _)))
@@ -345,6 +387,9 @@ public sealed class W2EditorInteractionRedTeamTests
                     Assert.Null(EditorInteractionCoordinator.DecodeImage(svg, "image/svg+xml", out string? refused));
                     Assert.Equal(EditorInteractionCoordinator.SvgDecodeBusyMessage, refused);
                 });
+            Assert.False(
+                Volatile.Read(ref ranOut),
+                "a parked decode was to be held across the refusal, and its 20 s bound ran out before the release");
             // None was abandoned: their callers are still waiting.
             Assert.Equal(0, Volatile.Read(ref slots.Abandoned));
         }
@@ -366,22 +411,35 @@ public sealed class W2EditorInteractionRedTeamTests
     {
         using var release = new ManualResetEventSlim(false);
         var slots = new EditorInteractionCoordinator.SvgDecodeSlots();
-        WithSvgDecodeSeams(
-            slots,
-            budgetMilliseconds: 100,
-            body: (_, _) =>
-            {
-                release.Wait(TimeSpan.FromSeconds(10));
-                throw new InvalidOperationException("the parked decode fails");
-            },
-            () =>
-            {
-                Assert.Null(EditorInteractionCoordinator.DecodeImage(
-                    Encoding.UTF8.GetBytes(SmallSvg), "image/svg+xml", out string? reason));
-                Assert.Equal(EditorInteractionCoordinator.SvgDecodeTimeExceededMessage, reason);
-                Assert.Equal(1, Volatile.Read(ref slots.Abandoned));
-            });
-        release.Set();
+        bool ranOut = false;
+        try
+        {
+            WithSvgDecodeSeams(
+                slots,
+                budgetMilliseconds: 100,
+                body: (_, _) =>
+                {
+                    if (!release.Wait(TimeSpan.FromSeconds(10)))
+                    {
+                        Volatile.Write(ref ranOut, true);
+                    }
+                    throw new InvalidOperationException("the parked decode fails");
+                },
+                () =>
+                {
+                    Assert.Null(EditorInteractionCoordinator.DecodeImage(
+                        Encoding.UTF8.GetBytes(SmallSvg), "image/svg+xml", out string? reason));
+                    Assert.False(
+                        Volatile.Read(ref ranOut),
+                        "the parked decode was to be held across the decode call, and its 10 s bound ran out before the release");
+                    Assert.Equal(EditorInteractionCoordinator.SvgDecodeTimeExceededMessage, reason);
+                    Assert.Equal(1, Volatile.Read(ref slots.Abandoned));
+                });
+        }
+        finally
+        {
+            release.Set();
+        }
         WaitUntil(() => Volatile.Read(ref slots.Live) == 0);
         Assert.Equal(0, Volatile.Read(ref slots.Abandoned));
     }
@@ -396,30 +454,43 @@ public sealed class W2EditorInteractionRedTeamTests
         var slots = new EditorInteractionCoordinator.SvgDecodeSlots();
         int charges = 0;
         int reservedAfterAbandon = -1;
-        WithSvgDecodeSeams(
-            slots,
-            budgetMilliseconds: 100,
-            body: (_, reserve) =>
-            {
-                release.Wait(TimeSpan.FromSeconds(10));
-                Volatile.Write(ref reservedAfterAbandon, reserve(64) ? 1 : 0);
-                return null;
-            },
-            () =>
-            {
-                Assert.Null(EditorInteractionCoordinator.DecodeImage(
-                    Encoding.UTF8.GetBytes(SmallSvg),
-                    "image/svg+xml",
-                    _ =>
+        bool ranOut = false;
+        try
+        {
+            WithSvgDecodeSeams(
+                slots,
+                budgetMilliseconds: 100,
+                body: (_, reserve) =>
+                {
+                    if (!release.Wait(TimeSpan.FromSeconds(10)))
                     {
-                        Interlocked.Increment(ref charges);
-                        return true;
-                    },
-                    out _,
-                    out string? reason));
-                Assert.Equal(EditorInteractionCoordinator.SvgDecodeTimeExceededMessage, reason);
-            });
-        release.Set();
+                        Volatile.Write(ref ranOut, true);
+                    }
+                    Volatile.Write(ref reservedAfterAbandon, reserve(64) ? 1 : 0);
+                    return null;
+                },
+                () =>
+                {
+                    Assert.Null(EditorInteractionCoordinator.DecodeImage(
+                        Encoding.UTF8.GetBytes(SmallSvg),
+                        "image/svg+xml",
+                        _ =>
+                        {
+                            Interlocked.Increment(ref charges);
+                            return true;
+                        },
+                        out _,
+                        out string? reason));
+                    Assert.False(
+                        Volatile.Read(ref ranOut),
+                        "the parked decode was to be held across the decode call, and its 10 s bound ran out before the release");
+                    Assert.Equal(EditorInteractionCoordinator.SvgDecodeTimeExceededMessage, reason);
+                });
+        }
+        finally
+        {
+            release.Set();
+        }
         WaitUntil(() => Volatile.Read(ref slots.Live) == 0);
         Assert.Equal(0, Volatile.Read(ref reservedAfterAbandon));
         Assert.Equal(0, Volatile.Read(ref charges));
@@ -436,10 +507,15 @@ public sealed class W2EditorInteractionRedTeamTests
         using var release = new ManualResetEventSlim(false);
         var slots = new EditorInteractionCoordinator.SvgDecodeSlots();
         int callbackReturned = 0;
+        bool waitRanOut = false;
+        bool bodyRanOut = false;
         // The wait ends its budget only once the decoder is in the callback.
         EditorInteractionCoordinator.SvgDecodeWaitForTests = (_, _) =>
         {
-            inCallback.Wait(TimeSpan.FromSeconds(10));
+            if (!inCallback.Wait(TimeSpan.FromSeconds(10)))
+            {
+                Volatile.Write(ref waitRanOut, true);
+            }
             return 0x102;
         };
         try
@@ -452,7 +528,10 @@ public sealed class W2EditorInteractionRedTeamTests
                     reserve(64);
                     // Parked after the callback, so the caller's abandon,
                     // not the decode's end, follows the callback.
-                    release.Wait(TimeSpan.FromSeconds(10));
+                    if (!release.Wait(TimeSpan.FromSeconds(10)))
+                    {
+                        Volatile.Write(ref bodyRanOut, true);
+                    }
                     return null;
                 },
                 () =>
@@ -469,6 +548,12 @@ public sealed class W2EditorInteractionRedTeamTests
                         },
                         out _,
                         out string? reason));
+                    Assert.False(
+                        Volatile.Read(ref waitRanOut),
+                        "the wait seam's park ran out before the decoder entered the callback");
+                    Assert.False(
+                        Volatile.Read(ref bodyRanOut),
+                        "the parked decode was to be held across the decode call, and its 10 s bound ran out before the release");
                     Assert.Equal(1, Volatile.Read(ref callbackReturned));
                     Assert.Equal(EditorInteractionCoordinator.SvgDecodeTimeExceededMessage, reason);
                 });
@@ -812,6 +897,7 @@ public sealed class W2EditorInteractionRedTeamTests
             decodes.Release();
             WaitUntil(() => Volatile.Read(ref slots.Live) == 0);
         }
+        decodes.AssertNoneRanOut();
     }
 
     /// <summary>#1610 (the red team's m6): the embeds leaf's card and the
@@ -921,6 +1007,7 @@ public sealed class W2EditorInteractionRedTeamTests
             decodes.Release();
             WaitUntil(() => Volatile.Read(ref slots.Live) == 0);
         }
+        decodes.AssertNoneRanOut();
         Assert.Contains(
             $"SlateWindows.{HostDiagnosticEvent.SvgDecodeRefusedRemembered} (bytes={svg.Length})",
             lines.Snapshot);
@@ -939,6 +1026,7 @@ public sealed class W2EditorInteractionRedTeamTests
         var decodes = new ParkedSvgDecodes();
         byte[] svg = Encoding.UTF8.GetBytes(FilledSvg("coral"));
         RememberATimeout(slots, decodes, svg);
+        decodes.AssertNoneRanOut();
         WithSvgDecodeSeams(
             slots,
             budgetMilliseconds: null,
@@ -982,6 +1070,7 @@ public sealed class W2EditorInteractionRedTeamTests
         byte[] remembered = Encoding.UTF8.GetBytes(FilledSvg("peru"));
         byte[] fresh = Encoding.UTF8.GetBytes(FilledSvg("sienna"));
         RememberATimeout(slots, decodes, remembered);
+        decodes.AssertNoneRanOut();
         var deadline = new EditorInteractionCoordinator.SvgDecodeDeadline(1_000);
         WithSvgDecodeSeams(
             slots,
@@ -1023,6 +1112,7 @@ public sealed class W2EditorInteractionRedTeamTests
         byte[] refusedAsBusy = Encoding.UTF8.GetBytes(FilledSvg("salmon"));
         byte[] ending = Encoding.UTF8.GetBytes(FilledSvg("tan"));
         RememberATimeout(slots, decodes, remembered);
+        decodes.AssertNoneRanOut();
         var deadline = new EditorInteractionCoordinator.SvgDecodeDeadline(60_000);
         WithSvgDecodeSeams(
             slots,
@@ -1090,6 +1180,7 @@ public sealed class W2EditorInteractionRedTeamTests
             decodes.Release();
             WaitUntil(() => Volatile.Read(ref slots.Live) == 0);
         }
+        decodes.AssertNoneRanOut();
 
         WithSvgDecodeSeams(
             slots,
@@ -1430,6 +1521,7 @@ public sealed class W2EditorInteractionRedTeamTests
             cut.Release();
             WaitUntil(() => Volatile.Read(ref cutSlots.Live) == 0);
         }
+        cut.AssertNoneRanOut();
         WithSvgDecodeSeams(
             cutSlots,
             budgetMilliseconds: null,
@@ -1481,6 +1573,7 @@ public sealed class W2EditorInteractionRedTeamTests
             decodes.Release();
             WaitUntil(() => Volatile.Read(ref slots.Live) == 0);
         }
+        decodes.AssertNoneRanOut();
         string[] decodeLines =
         [
             .. lines.Snapshot.Where(line => line.StartsWith("SlateWindows.SvgDecode", StringComparison.Ordinal)),
@@ -1543,6 +1636,7 @@ public sealed class W2EditorInteractionRedTeamTests
             decodes.Release();
             WaitUntil(() => Volatile.Read(ref slots.Live) == 0);
         }
+        decodes.AssertNoneRanOut();
     }
 
     private static byte[][] GallerySvgs(params string[] fills) =>

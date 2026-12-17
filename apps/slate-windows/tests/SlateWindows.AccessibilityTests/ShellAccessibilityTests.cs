@@ -8434,13 +8434,11 @@ public sealed partial class ShellAccessibilityTests
                 "the converted card lost its connection row before Delete Connection; rows: "
                 + RowsDump());
             RunPaletteCommand("Delete Connection", "Canvas: Delete Connection…");
-            if (TryWaitForElement(window, "CanvasPromptSheet", TimeSpan.FromSeconds(2)) is not null)
-            {
-                // More than one connection would list a picker; Enter takes
-                // the first. One connection deletes directly.
-                PressKey(VirtualKeyShort.ENTER);
-                WaitForSheetToClose("CanvasPromptSheet", "Delete Connection");
-            }
+            // One connection deletes directly: no picker opens. The wait's
+            // expiry is the passing path, so it is asserted (#2150).
+            Assert.True(
+                TryWaitForElement(window, "CanvasPromptSheet", TimeSpan.FromSeconds(2)) is null,
+                "Delete Connection on one connection opened a picker; one connection deletes directly");
             if (!SpinWait.SpinUntil(() => ConnectionRows().Length == 0, TimeSpan.FromSeconds(10)))
             {
                 Assert.Fail(

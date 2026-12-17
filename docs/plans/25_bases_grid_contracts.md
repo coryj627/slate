@@ -83,6 +83,20 @@ continues routing to app find).
 filter keeps Ctrl+F on a Base. The window's find-in-note Ctrl+F is a bubbling
 `KeyBinding` that acts only on a key no surface claimed, so a focused grid's
 `FilterCommand` takes it first (`CtrlFOnABaseTabReachesTheQuickFilterNotTheBar`).
+*Note 2026-12-11 (plan 47 CB-35b, #2070; the lead's ruling 4):* the
+surface's one landing serves every route: Escape from the quick filter; every
+editor-pane landing (the F6 ring, and each route that lands the editor pane:
+a switch back to the Base's tab, Quick Open's commit, the tab switcher's
+commit, a close's fallback); and the region guard's landing (View as Table, a
+publication with no rows, a failed reload). Each returns the keys to
+the grid's row the base keeps selected while that row is bound, else to the
+grid's current or first row. WPF's grid drops its current cell when the keys
+leave it (#2158), so Escape and the tab landing had landed on the first row
+after the keys went to the quick filter: inside the debounce, with a filter
+already active, and after filters that ran with the keys in the field. The
+landing says nothing (`EscapeFromTheBaseFilterLandsOnTheKeptRow`,
+`TheTabLandingAfterTheBaseFilterLandsOnTheKeptRow`; the region guard's route
+is heard in the NVDA pass).
 
 **C6 — Sort is transactional and single-slot.** Transient sort =
 `BaseSetTransientSort` + re-execute. If the re-execute fails, the engine
@@ -131,6 +145,15 @@ own document). Reading embed cards re-project on any `.md` change while a
 base card is published (a base's membership cannot be enumerated as a
 dependency list); the artifact digest makes a no-change re-project a memo
 hit. Announcements belong ONLY to the in-app write funnel (INV-4).
+*Note 2026-12-11 (plan 47 CB-35b, #2070; the lead's ruling 4):* after each
+publication the surface also puts the grid's current cell on the kept row,
+silently and without moving the keys. While the keys are in the quick filter
+the grid has dropped its current cell (#2158), so the re-seat puts it in the
+first column. The facts read the grid's current cell on the reader's row
+after a filter and after its clear
+(`BaseFilterKeepsTheReadersRowAsTheCurrentCell`), and after the tab landing
+(`TheTabLandingAfterTheBaseFilterLandsOnTheKeptRow`). A filter that excludes
+the row still drops it.
 
 **C10 — Embeds are read-only and layered (G28).** A `.base` embed in the
 reading view renders NO live grid inside the FlowDocument (an embedded grid

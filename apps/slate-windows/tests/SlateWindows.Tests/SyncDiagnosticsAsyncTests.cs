@@ -83,6 +83,7 @@ public sealed class SyncDiagnosticsAsyncTests : IDisposable
         using var parked = new ManualResetEventSlim(false);
         using var release = new ManualResetEventSlim(false);
         int hits = 0;
+        bool ranOut = false;
         // Only the FIRST load parks: the seam runs after both FFI
         // calls, so load one's report is fixed at {Git} while it waits.
         panel.LoadInterleaveForTests = () =>
@@ -90,23 +91,31 @@ public sealed class SyncDiagnosticsAsyncTests : IDisposable
             if (Interlocked.Increment(ref hits) == 1)
             {
                 parked.Set();
-                _ = release.Wait(TimeSpan.FromSeconds(10));
+                if (!release.Wait(TimeSpan.FromSeconds(20)))
+                {
+                    Volatile.Write(ref ranOut, true);
+                }
             }
         };
-
-        panel.Reload();
-        Assert.True(parked.Wait(TimeSpan.FromSeconds(10)));
-        // The vault gains a marker while load one is parked, so the
-        // two probes see genuinely different worlds.
-        Directory.CreateDirectory(Path.Combine(_root, ".stfolder"));
-        panel.Reload();
-        Assert.True(SpinWait.SpinUntil(
-            () => panel.Report is { } report && report.Providers.Length == 2,
-            TimeSpan.FromSeconds(10)));
-
-        release.Set();
+        try
+        {
+            panel.Reload();
+            Assert.True(parked.Wait(TimeSpan.FromSeconds(10)));
+            // The vault gains a marker while load one is parked, so the
+            // two probes see genuinely different worlds.
+            Directory.CreateDirectory(Path.Combine(_root, ".stfolder"));
+            panel.Reload();
+            Assert.True(SpinWait.SpinUntil(
+                () => panel.Report is { } report && report.Providers.Length == 2,
+                TimeSpan.FromSeconds(10)));
+        }
+        finally
+        {
+            release.Set();
+        }
         panel.LoadInterleaveForTests = null;
         await QuiesceAsync(panel);
+        Assert.False(Volatile.Read(ref ranOut), "the parked first load ran out before its release");
 
         // SDINV-3: load one resumed LAST and its publish was dropped by
         // the sequence guard. Without the bump it would overwrite the
@@ -127,19 +136,29 @@ public sealed class SyncDiagnosticsAsyncTests : IDisposable
         panel.Published += (_, _) => publishes++;
         using var parked = new ManualResetEventSlim(false);
         using var release = new ManualResetEventSlim(false);
+        bool ranOut = false;
         panel.LoadInterleaveForTests = () =>
         {
             parked.Set();
-            _ = release.Wait(TimeSpan.FromSeconds(10));
+            if (!release.Wait(TimeSpan.FromSeconds(10)))
+            {
+                Volatile.Write(ref ranOut, true);
+            }
         };
-
-        panel.Reload();
-        Assert.True(parked.Wait(TimeSpan.FromSeconds(10)));
-        // Teardown lands while the probe holds a completed report.
-        panel.Shutdown();
-        release.Set();
+        try
+        {
+            panel.Reload();
+            Assert.True(parked.Wait(TimeSpan.FromSeconds(10)));
+            // Teardown lands while the probe holds a completed report.
+            panel.Shutdown();
+        }
+        finally
+        {
+            release.Set();
+        }
         panel.LoadInterleaveForTests = null;
         await QuiesceAsync(panel);
+        Assert.False(Volatile.Read(ref ranOut), "the parked load ran out before its release");
 
         // SDINV-8: nothing publishes into a dying UI. (IsLoading stays
         // set — the publish that would have cleared it was the one

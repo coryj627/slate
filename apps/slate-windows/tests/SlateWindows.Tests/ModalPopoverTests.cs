@@ -858,8 +858,10 @@ public sealed class ModalPopoverTests
 
     /// <summary>The embed preview's resolve, parked in the workers' fault seam for every tab
     /// the workspace builds from now on, until <see cref="Release"/>
-    /// (EditorPopoverPresenceAndSwapTests' park). The events are left to the collector
-    /// (#1673): a resolve still waking on the release must not meet a disposed event.</summary>
+    /// (EditorPopoverPresenceAndSwapTests' park). The park outlasts every fact's budget
+    /// (<see cref="Parks.Bound"/>), so inside the fact only Release ends it; Dispose always
+    /// releases it. The events are left to the collector (#1673): a resolve still waking on
+    /// the release must not meet a disposed event.</summary>
     private sealed class ParkedPreview : IDisposable
     {
         private readonly WorkspaceViewModel _workspace;
@@ -875,7 +877,7 @@ public sealed class ModalPopoverTests
                 }
 
                 Parked.Set();
-                _ = Release.Wait(TimeSpan.FromSeconds(30));
+                _ = Release.Wait(Parks.Bound);
                 return null;
             };
         }

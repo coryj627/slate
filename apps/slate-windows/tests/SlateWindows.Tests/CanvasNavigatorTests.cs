@@ -4880,6 +4880,77 @@ public sealed partial class CanvasNavigatorTests : IDisposable
     });
 
     /// <summary>
+    /// Plan 47 CB-35b (#2070; the lead's ruling 5, a find on the way): the fact above with pane B's
+    /// canvas table holding the reader's sort. The table has shown once and the reader sorted it, so
+    /// the grid's <c>Bind</c> re-applies that sort whenever the table rebinds, and the tab switch
+    /// rebinds it inside the canvas surface's model swap. That re-apply is silent and lays nothing
+    /// out: a layout run inside the swap reaches pane B's board, which no one can see, and moves it.
+    /// The reader's own sort still lays its rows out before it returns.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ABoardHiddenBehindAnotherTabStaysStillWhenItsTableHoldsASort(bool follows) => RunSta(() =>
+    {
+        CanvasDocumentViewModel document = Open("board.canvas");
+        using WorkspaceTabViewModel canvasTab = CanvasTab(document, "board.canvas");
+        using WorkspaceTabViewModel noteTab = NoteTab("note0.md");
+        using HostedWindow host = HostBoardBesideATabbedPane(
+            document, [canvasTab, noteTab], out _, out TabControl tabsB);
+        CanvasSurfaceView paneB = SurfaceIn(tabsB);
+        CanvasRendererView boardB = paneB.VisualForTests;
+        PumpUntil(() => boardB.Engine.Current is not null, "premise: pane B's board never installed its first state.");
+        if (!follows)
+        {
+            _ = paneB.ViewportCommand(CanvasViewportVerb.ToggleFollowSelection);
+            Assert.False(boardB.Engine.CommittedViewport.FollowSelection, "premise: pane B still follows.");
+        }
+
+        // The table is loaded only once it has shown: show it, sort it as the reader does, and
+        // return to the board.
+        Grids.AccessibleDataGrid table = paneB.TableForTests.GridForTests;
+        document.ShowSurface(CanvasSurfaceKind.Table, announce: false);
+        host.UpdateLayout();
+        Pump();
+        Assert.True(table.IsLoaded, "premise: pane B's table never loaded.");
+        _ = table.ApplySort(0, ascending: false);
+        Assert.True(
+            table.Grid.Items.Count > 0
+            && table.Grid.ItemContainerGenerator.ContainerFromIndex(0) is DataGridRow first
+            && ReferenceEquals(first.Item, table.Grid.Items[0]),
+            "the reader's sort returned before it laid out its rows: row 0 has no realized container holding "
+            + "the sorted first row (the reader's own sort keeps its layout, CB-35b).");
+        Pump();
+        document.ShowSurface(CanvasSurfaceKind.Visual, announce: false);
+        host.UpdateLayout();
+        Pump();
+        PumpUntil(() => boardB.IsVisible && boardB.Engine.Current is not null, "premise: pane B's board never showed again.");
+        Assert.True(table.ActiveSort is not null, "premise: pane B's table holds no sort.");
+
+        document.SeatSelectionSilently("question");
+        boardB.Engine.CommitViewport(view => view.PannedTo(-5000, -5000));
+        PumpUntil(
+            () => boardB.Engine.Current!.Viewport.SameGeometry(boardB.Engine.CommittedViewport),
+            "premise: pane B's pan-away never installed.");
+        CanvasViewportState parked = boardB.Engine.CommittedViewport;
+
+        tabsB.SelectedItem = noteTab;
+        host.UpdateLayout();
+        Pump();
+        Assert.True(
+            ReferenceEquals(SurfaceIn(tabsB), paneB) && paneB.Model is null,
+            "premise: the tab switch did not unbind pane B's canvas surface in place.");
+        Assert.True(
+            parked.SameGeometry(boardB.Engine.CommittedViewport),
+            "pane B's board moved at the tab switch: a layout ran inside the canvas surface's model swap, where "
+            + "the table rebinds and re-applies its held sort, and reached a board no one can see (CB-35b).");
+        Pump();
+        Assert.True(
+            parked.SameGeometry(boardB.Engine.CommittedViewport),
+            "pane B's board moved after the tab switch, while its tab was behind another.");
+    });
+
+    /// <summary>
     /// Follow-up #1271, codex's final check — a reveal the board still OWED
     /// when its tab went behind another is still owed when the tab returns,
     /// if the seat has not moved since: the seat moves while the outline

@@ -571,7 +571,7 @@ public sealed class PropertiesLandingTests
         tab.SaveWriteHookForTests = () =>
         {
             parked.Set();
-            _ = release.Wait(TimeSpan.FromSeconds(30));
+            _ = release.Wait(Parks.Bound);
         };
         PropertyRowViewModel due = Row(properties, "due");
         try

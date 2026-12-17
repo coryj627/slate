@@ -341,20 +341,26 @@ public sealed partial class RescanTests
             h.Sidebar.TrashWorkerStartingForTesting = token =>
             {
                 parked.Set();
-                _ = release.Wait(TimeSpan.FromSeconds(30));
+                _ = release.Wait(Parks.Bound);
             };
             h.Sidebar.ConfirmRecycle = _ => false;
             int scans = h.ScanCalls;
-            h.Sidebar.SelectedNode = Assert.Single(h.Sidebar.RootNodes, node => node.Path == "full");
-            h.Sidebar.DeleteCommand.Execute(null);
-            h.Context.RunUntil(() => parked.IsSet, "the trash worker parking");
-            Assert.True(h.Sidebar.IsTrashing);
-            h.Write("late.md", "# Late\n");
-            h.SignalExternalChange();
-            h.Settle();
-            Assert.Equal(scans, h.ScanCalls);
+            try
+            {
+                h.Sidebar.SelectedNode = Assert.Single(h.Sidebar.RootNodes, node => node.Path == "full");
+                h.Sidebar.DeleteCommand.Execute(null);
+                h.Context.RunUntil(() => parked.IsSet, "the trash worker parking");
+                Assert.True(h.Sidebar.IsTrashing);
+                h.Write("late.md", "# Late\n");
+                h.SignalExternalChange();
+                h.Settle();
+                Assert.Equal(scans, h.ScanCalls);
+            }
+            finally
+            {
+                release.Set();
+            }
 
-            release.Set();
             h.Context.RunUntil(
                 () => !h.Sidebar.IsTrashing && h.ScanCalls == scans + 1 && !h.Lifecycle.IsRescanActive,
                 "the recorded watcher run after the trash");
