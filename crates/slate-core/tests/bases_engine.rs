@@ -1737,6 +1737,7 @@ fn linked_source_depth_one_limits_candidates_and_later_depths_fail_loudly() {
     linked.source = QuerySource::Linked {
         from_path: "Projects/Alpha.md".to_string(),
         depth: 1,
+        chosen_from_list: false,
     };
     linked.columns = vec![column("file.path")];
 
@@ -1750,6 +1751,7 @@ fn linked_source_depth_one_limits_candidates_and_later_depths_fail_loudly() {
     linked.source = QuerySource::Linked {
         from_path: "Projects/Alpha.md".to_string(),
         depth: 2,
+        chosen_from_list: false,
     };
     let result = execute(&linked, &conn, &EngineCtx::default(), &CancelToken::new())
         .expect("execute unsupported linked depth");
@@ -1788,6 +1790,7 @@ fn linked_source_preserves_exact_public_path_over_contextual_collision() {
     linked.source = QuerySource::Linked {
         from_path: "Hub.md".to_string(),
         depth: 1,
+        chosen_from_list: false,
     };
     linked.columns = vec![column("file.path")];
 
@@ -2908,6 +2911,7 @@ fn engine_census_query(seed: u64, family: usize) -> SlateQuery {
             generated.source = QuerySource::Linked {
                 from_path: census_file(seed, 0).path,
                 depth: 1,
+                chosen_from_list: false,
             };
         }
         18..=23 => {

@@ -506,19 +506,31 @@ public sealed class GraphPreferencesTests : IDisposable
             var writer = new GraphConfigWriter();
             using var gate = new ManualResetEventSlim(false);
             using var reached = new ManualResetEventSlim(false);
+            bool ranOut = false;
             writer.WriteGateForTests = (_, _) =>
             {
                 reached.Set();
-                gate.Wait(TimeSpan.FromSeconds(10));
+                if (!gate.Wait(TimeSpan.FromSeconds(10)))
+                {
+                    Volatile.Write(ref ranOut, true);
+                }
             };
-            var preferences = new GraphPreferencesViewModel(_root, writer);
-            preferences.SetNameQuery("hub");
-            preferences.Shutdown();
-            Task drain = preferences.WhenWritesDrained();
-            Assert.True(reached.Wait(TimeSpan.FromSeconds(10)));
-            Assert.False(drain.IsCompleted, "the drain waits for the parked write");
-            gate.Set();
+            Task drain;
+            try
+            {
+                var preferences = new GraphPreferencesViewModel(_root, writer);
+                preferences.SetNameQuery("hub");
+                preferences.Shutdown();
+                drain = preferences.WhenWritesDrained();
+                Assert.True(reached.Wait(TimeSpan.FromSeconds(10)));
+                Assert.False(drain.IsCompleted, "the drain waits for the parked write");
+            }
+            finally
+            {
+                gate.Set();
+            }
             Assert.True(drain.Wait(TimeSpan.FromSeconds(10)));
+            Assert.False(Volatile.Read(ref ranOut), "the parked write ran out before its release");
             Assert.Equal("hub", OnDisk().Filters.NameQuery);
         });
     }

@@ -386,6 +386,7 @@ public sealed class CanvasLoadPipelineTests
         using var secondBuilt = new ManualResetEventSlim(false);
         using var go = new ManualResetEventSlim(false);
         var arrivals = 0;
+        bool ranOut = false;
         var probe = new CanvasLoadProbeForTests
         {
             OnPoint = point =>
@@ -393,32 +394,43 @@ public sealed class CanvasLoadPipelineTests
                 if (point == CanvasLoadPoint.Built)
                 {
                     (Interlocked.Increment(ref arrivals) == 1 ? firstBuilt : secondBuilt).Set();
-                    _ = go.Wait(LivenessBudget);
+                    if (!go.Wait(TimeSpan.FromSeconds(40)))
+                    {
+                        Volatile.Write(ref ranOut, true);
+                    }
                 }
             },
         };
-        var pipeline = new CanvasLoadPipeline(slot, source, probeForTests: probe);
-
-        CanvasLoadRequest first = pipeline.Request()!;
         CanvasLoadOutcome firstOutcome = CanvasLoadOutcome.Refused;
-        var firstWorker = new CanvasWorker(() => firstOutcome = pipeline.Deliver(first));
-        firstWorker.Start();
-        Assert.True(firstBuilt.Wait(LivenessBudget), "premise: the first worker built.");
-
-        // Superseded while the first worker holds an open handle.
-        CanvasLoadRequest second = pipeline.Request()!;
         CanvasLoadOutcome secondOutcome = CanvasLoadOutcome.Refused;
-        var secondWorker = new CanvasWorker(() => secondOutcome = pipeline.Deliver(second));
-        secondWorker.Start();
-        Assert.True(secondBuilt.Wait(LivenessBudget), "premise: the second worker built.");
-        Assert.True(
-            source.Opens == 2 && source.TotalCloses == 0,
-            "premise: two handles open at once, neither published.");
+        CanvasWorker firstWorker;
+        CanvasWorker secondWorker;
+        try
+        {
+            var pipeline = new CanvasLoadPipeline(slot, source, probeForTests: probe);
 
-        go.Set();
+            CanvasLoadRequest first = pipeline.Request()!;
+            firstWorker = new CanvasWorker(() => firstOutcome = pipeline.Deliver(first));
+            firstWorker.Start();
+            Assert.True(firstBuilt.Wait(LivenessBudget), "premise: the first worker built.");
+
+            // Superseded while the first worker holds an open handle.
+            CanvasLoadRequest second = pipeline.Request()!;
+            secondWorker = new CanvasWorker(() => secondOutcome = pipeline.Deliver(second));
+            secondWorker.Start();
+            Assert.True(secondBuilt.Wait(LivenessBudget), "premise: the second worker built.");
+            Assert.True(
+                source.Opens == 2 && source.TotalCloses == 0,
+                "premise: two handles open at once, neither published.");
+        }
+        finally
+        {
+            go.Set();
+        }
         Assert.True(
             firstWorker.Join(LivenessBudget) && secondWorker.Join(LivenessBudget),
             "premise: a worker did not finish.");
+        Assert.False(Volatile.Read(ref ranOut), "a parked delivery ran out before its release");
 
         Assert.True(
             firstOutcome == CanvasLoadOutcome.Refused

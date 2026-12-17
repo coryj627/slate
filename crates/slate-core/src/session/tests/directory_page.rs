@@ -279,13 +279,65 @@ fn equal_unicode_sort_keys_continue_by_binary_path_without_loss() {
     assert_eq!(second.dirs[0].path, "z-path");
 }
 
+/// Plan 47 CB-45c (design §6): another connection commits while a page's
+/// statements run on the read connection. The page answers whole, from the
+/// snapshot its read transaction began with, and the next page, whose
+/// cursor names that snapshot, is refused as stale.
 #[test]
-fn in_flight_external_commit_fails_the_whole_page() {
+fn an_external_commit_during_a_page_leaves_the_page_whole_and_refuses_the_next() {
+    let (_tmp, session, page) = page_with_an_external_commit_inside(false);
+
+    let page = page.expect("the page answers its own snapshot whole");
+    assert_eq!(page_names(&page), ["d:beta"]);
+    let next = session.list_dir_children_page(
+        "race",
+        Paging::after(page.next_cursor.expect("gamma is left"), 1),
+        &CancelToken::new(),
+    );
+    assert!(
+        matches!(
+            &next,
+            Err(VaultError::InvalidArgument { message }) if message.contains("stale")
+        ),
+        "{next:?}"
+    );
+}
+
+/// The partner (CB-45c, design §6): with the read connection disabled, the
+/// page runs on the session's connection, outside any read transaction,
+/// and a commit inside it fails the whole page, as before.
+#[test]
+fn in_flight_external_commit_fails_the_whole_page_on_the_sessions_connection() {
+    let (_tmp, _session, page) = page_with_an_external_commit_inside(true);
+
+    assert!(
+        matches!(
+            &page,
+            Err(VaultError::InvalidArgument { message }) if message.contains("stale")
+        ),
+        "{page:?}"
+    );
+}
+
+/// `race/alpha`, `race/beta` and `race/gamma`, the first page of one, and
+/// the second page, during which another session creates `race/delta`
+/// (after the page's directory query); with `on_main`, the session has no
+/// read connection from before the first page.
+fn page_with_an_external_commit_inside(
+    on_main: bool,
+) -> (
+    tempfile::TempDir,
+    VaultSession,
+    Result<DirListingPage, VaultError>,
+) {
     let (tmp, session) = make_vault(|_| {});
     for name in ["race/alpha", "race/beta", "race/gamma"] {
         mkdir(tmp.path(), name);
     }
     session.scan_initial(&CancelToken::new()).unwrap();
+    if on_main {
+        session.disable_read_connection_for_tests();
+    }
     let first = session
         .list_dir_children_page("race", Paging::first(1), &CancelToken::new())
         .unwrap();
@@ -326,10 +378,7 @@ fn in_flight_external_commit_fails_the_whole_page() {
         &CancelToken::new(),
     );
     writer.join().unwrap().unwrap();
-    assert!(matches!(
-        result,
-        Err(VaultError::InvalidArgument { message }) if message.contains("stale")
-    ));
+    (tmp, session, result)
 }
 
 #[test]

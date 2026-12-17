@@ -42,22 +42,31 @@ public sealed partial class RescanTests
         reading.FetchFaultForTests = () =>
         {
             parked.Set();
-            _ = release.Wait(TimeSpan.FromSeconds(30));
+            _ = release.Wait(Parks.Bound);
             return null;
         };
-        w.Announced.Clear();
         using var cancellation = new CancellationTokenSource();
+        Task<ulong> dependents;
+        Func<int> spoken;
+        Func<int> fellThrough;
+        try
+        {
+            w.Announced.Clear();
 
-        Task<ulong> dependents = w.ReSyncDependentsAsync(cancellation.Token);
-        Assert.True(PumpedDispatcher.PumpUntil(() => parked.IsSet), "the rescan's re-projection parking");
-        (Func<int> spoken, Func<int> fellThrough) = hosted.RequestTheLanding();
+            dependents = w.ReSyncDependentsAsync(cancellation.Token);
+            Assert.True(PumpedDispatcher.PumpUntil(() => parked.IsSet), "the rescan's re-projection parking");
+            (spoken, fellThrough) = hosted.RequestTheLanding();
 
-        Assert.True(
-            hosted.Surface.IsFocusLandingPending,
-            "the landing was seated on a projection the rescan's refresh is about to replace");
-        Assert.Same(hosted.Sentinel, Keyboard.FocusedElement);
+            Assert.True(
+                hosted.Surface.IsFocusLandingPending,
+                "the landing was seated on a projection the rescan's refresh is about to replace");
+            Assert.Same(hosted.Sentinel, Keyboard.FocusedElement);
+        }
+        finally
+        {
+            release.Set();
+        }
 
-        release.Set();
         Assert.True(
             PumpedDispatcher.PumpUntil(() => dependents.IsCompleted && !hosted.Surface.IsFocusLandingPending),
             "the rescan's re-projection settling the held landing");
@@ -79,18 +88,27 @@ public sealed partial class RescanTests
         reading.FetchFaultForTests = () =>
         {
             parked.Set();
-            _ = release.Wait(TimeSpan.FromSeconds(30));
+            _ = release.Wait(Parks.Bound);
             return new InvalidOperationException("injected reading fetch failure");
         };
-        w.Announced.Clear();
         using var cancellation = new CancellationTokenSource();
+        Task<ulong> dependents;
+        Func<int> spoken;
+        Func<int> fellThrough;
+        try
+        {
+            w.Announced.Clear();
 
-        Task<ulong> dependents = w.ReSyncDependentsAsync(cancellation.Token);
-        Assert.True(PumpedDispatcher.PumpUntil(() => parked.IsSet), "the rescan's re-projection parking");
-        (Func<int> spoken, Func<int> fellThrough) = hosted.RequestTheLanding();
-        Assert.True(hosted.Surface.IsFocusLandingPending);
+            dependents = w.ReSyncDependentsAsync(cancellation.Token);
+            Assert.True(PumpedDispatcher.PumpUntil(() => parked.IsSet), "the rescan's re-projection parking");
+            (spoken, fellThrough) = hosted.RequestTheLanding();
+            Assert.True(hosted.Surface.IsFocusLandingPending);
+        }
+        finally
+        {
+            release.Set();
+        }
 
-        release.Set();
         Assert.True(
             PumpedDispatcher.PumpUntil(() => dependents.IsCompleted && !hosted.Surface.IsFocusLandingPending),
             "the failed re-projection settling the held landing");
@@ -116,21 +134,29 @@ public sealed partial class RescanTests
         reading.FetchFaultForTests = () =>
         {
             parked.Set();
-            _ = release.Wait(TimeSpan.FromSeconds(30));
+            _ = release.Wait(Parks.Bound);
             return null;
         };
-        w.Announced.Clear();
         using var cancellation = new CancellationTokenSource();
+        Func<int> spoken;
+        Func<int> fellThrough;
+        try
+        {
+            w.Announced.Clear();
 
-        Task<ulong> dependents = w.ReSyncDependentsAsync(cancellation.Token);
-        Assert.True(PumpedDispatcher.PumpUntil(() => parked.IsSet), "the rescan's re-projection parking");
-        (Func<int> spoken, Func<int> fellThrough) = hosted.RequestTheLanding();
-        Assert.True(hosted.Surface.IsFocusLandingPending);
+            Task<ulong> dependents = w.ReSyncDependentsAsync(cancellation.Token);
+            Assert.True(PumpedDispatcher.PumpUntil(() => parked.IsSet), "the rescan's re-projection parking");
+            (spoken, fellThrough) = hosted.RequestTheLanding();
+            Assert.True(hosted.Surface.IsFocusLandingPending);
 
-        cancellation.Cancel();
-        Assert.True(PumpedDispatcher.PumpUntil(() => dependents.IsCompleted), "the cancelled re-sync ending");
-        Assert.True(dependents.IsCanceled);
-        release.Set();
+            cancellation.Cancel();
+            Assert.True(PumpedDispatcher.PumpUntil(() => dependents.IsCompleted), "the cancelled re-sync ending");
+            Assert.True(dependents.IsCanceled);
+        }
+        finally
+        {
+            release.Set();
+        }
 
         // The cancelled fetch publishes nothing, and its refresh is over: the
         // landing settles on the content it kept — never left waiting for a

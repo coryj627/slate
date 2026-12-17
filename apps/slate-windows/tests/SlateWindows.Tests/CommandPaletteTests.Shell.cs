@@ -347,7 +347,7 @@ public sealed partial class CommandPaletteTests
                 () =>
                 {
                     running.Set();
-                    bool released = gate.Wait(TimeSpan.FromSeconds(30));
+                    bool released = gate.Wait(Parks.Bound);
                     if (Volatile.Read(ref _holdTheLaneAtTeardown))
                     {
                         _ = Teardown.Hold();

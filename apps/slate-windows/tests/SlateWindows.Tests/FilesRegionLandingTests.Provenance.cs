@@ -1470,7 +1470,7 @@ public sealed partial class FilesRegionLandingTests
 
     /// <summary>The reader selects <paramref name="row"/> and the tree's
     /// landing puts the keys on it.</summary>
-    private static void SelectAndLand(Host host, FileTreeNodeViewModel row)
+    internal static void SelectAndLand(Host host, FileTreeNodeViewModel row)
     {
         host.Sidebar.SelectedNode = row;
         host.Pane.UpdateLayout();
@@ -1483,7 +1483,7 @@ public sealed partial class FilesRegionLandingTests
     /// <summary>The reader picks <paramref name="path"/> in a list, through the
     /// list's own selection, so the window's handler sets the sidebar's
     /// selection.</summary>
-    private static FileTreeNodeViewModel PickInList(Host host, string listId, IList<FileTreeNodeViewModel> rows, string path)
+    internal static FileTreeNodeViewModel PickInList(Host host, string listId, IList<FileTreeNodeViewModel> rows, string path)
     {
         Assert.True(PumpedDispatcher.PumpUntil(() => rows.Any(row => row.Path == path)), $"premise: the list never listed {path}");
         host.Pane.UpdateLayout();

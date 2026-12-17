@@ -12,10 +12,12 @@
 # over the model shards' evidence (#1624): the 70-minute timer inside the
 # 90-minute job, the dump of a test process that fails fast, the checkpoints
 # in the log, and a failed attempt's artifact named apart from the report,
-# over the week the shell gate's binaries are kept (#1647), and over the
-# generated-table checks (#1699): contracts 34, 35 and 38's in the app job,
-# each with the test that shows it catching its drift, and the parity
-# matrix's in the docs census job.
+# over the week the shell gate's binaries are kept (#1647), over the app
+# job's limit (#2122): 80 minutes, under the home lane's cap, when the router
+# sends it home, and 120 minutes on Namespace, and over the generated-table
+# checks (#1699): contracts 34, 35 and 38's in the app job, each with the test
+# that shows it catching its drift, and the parity matrix's in the docs census
+# job.
 # YAML parsing happens on push (GitHub refuses a malformed workflow at the
 # first run); these tests pin the routing contract, the delete switch, the
 # gate and the pause themselves, and the path filters that make
@@ -99,16 +101,30 @@ Describe 'windows.yml routing through the router' {
             $block = Get-JobBlock $windows $pair[0]
             $block | Should -Match (Get-JobLine 'needs: [changes, route]')
             $block | Should -Match (Get-JobLine $pair[3]) -Because "lane $($pair[0]) must run when route was skipped or failed"
-            $block.Contains("runs-on: `${{ $(Get-Predicate "$($pair[1])-pool") && 'slate-win-$($pair[1])' || $($vendor[$pair[2]]) }}") | Should -BeTrue -Because "lane $($pair[0])"
+            # The job's own runs-on line, whole: a commented copy beside a changed line does not count.
+            $block | Should -MatchExactly (Get-JobLine "runs-on: `${{ $(Get-Predicate "$($pair[1])-pool") && 'slate-win-$($pair[1])' || $($vendor[$pair[2]]) }}") -Because "lane $($pair[0])"
             $block | Should -Match (Get-CacheGate (Get-Predicate "$($pair[1])-pool")) -Because "the cache gate of $($pair[0])"
         }
         $shards = Get-JobBlock $windows 'windows-model-shard'
         $shards | Should -Match (Get-JobLine 'needs: [changes, route]')
         $shards | Should -Match (Get-JobLine $fullPredicate) -Because 'the model shards must run when route was skipped or failed'
         $selector = "(needs.route.outputs.attempt == github.run_attempt && ((matrix.shard == 0 && needs.route.outputs.model-0-pool == 'home') || (matrix.shard == 1 && needs.route.outputs.model-1-pool == 'home')))"
-        $shards.Contains("runs-on: `${{ $selector && 'slate-win-model' || $($vendor.model) }}") | Should -BeTrue
+        $shards | Should -MatchExactly (Get-JobLine "runs-on: `${{ $selector && 'slate-win-model' || $($vendor.model) }}") -Because 'the model shards'' own runs-on line'
         $shards | Should -Match (Get-CacheGate $selector) -Because 'the cache gate of windows-model-shard'
         ([regex]::Matches($windows, 'namespacelabs/nscloud-cache-action')).Count | Should -Be 5 -Because 'the three routed lanes, rust-real-trash and rust-weak-volumes, which are always on Namespace'
+    }
+    It 'times the app job out on GitHub before the home host reclaims its VM, and gives a run on Namespace 120 minutes (#2122)' {
+        $block = Get-JobBlock $windows 'windows'
+        $limit = [regex]::Match($block, '(?m)^    timeout-minutes: \$\{\{ (?<predicate>.+) && (?<home>\d+) \|\| (?<vendor>\d+) \}\}[ \t]*\r?$')
+        $limit.Success | Should -BeTrue -Because 'the app job''s limit depends on where the router sent it'
+        $limit.Groups['predicate'].Value | Should -BeExactly (Get-Predicate 'app-pool') -Because 'the predicate its runs-on uses'
+        $block | Should -MatchExactly ('(?m)^    runs-on: ' + [regex]::Escape("`${{ $($limit.Groups['predicate'].Value) && 'slate-win-app' || ")) -Because 'the limit and the runner are chosen by one predicate, so they cannot disagree'
+        $cap = (Get-Content -Raw (Join-Path $PSScriptRoot '..' 'config.json') | ConvertFrom-Json).Lanes.app.MaxMinutes
+        [int]$limit.Groups['home'].Value | Should -BeLessOrEqual ([int]$cap) -Because 'no routed job''s timeout-minutes exceeds its lane''s cap (docs/runbooks/self-hosted-windows-runner.md), so GitHub times a home job out before the host forces its VM off'
+        # The host's clock starts at provisioning, not at the job's start, and a handed-off runner may wait up to 15
+        # minutes for its claim: 80 keeps about 30 minutes between GitHub's limit and the host's 110.
+        [int]$limit.Groups['home'].Value | Should -Be 80 -Because 'a home run keeps the margin it had before (#2122)'
+        [int]$limit.Groups['vendor'].Value | Should -Be 120
     }
     It 'runs the shell gate on windows-latest in every mode but home-only, and for a fork pull request or a Dependabot run even then, and only after a green app build whatever happened to route' {
         $flaui = Get-JobBlock $windows 'flaui'
@@ -1317,8 +1333,86 @@ Describe 'windows-ci-pilot.yml home candidate' {
         $pilot | Should -Match '10\.77\.0\.1'
         $pilot | Should -Match 'github\.com'
     }
-    It 'times a home build out before the host reclaims the app-lane VM' {
-        $pilot.Contains("timeout-minutes: `${{ inputs.runner == 'home' && 100 || 120 }}") | Should -BeTrue
+    It 'times a home build out before the host reclaims the app-lane VM, and gives every other candidate 180 minutes' {
+        # Comment lines go first: YAML ignores their indentation, and an outdented one would end the job's block early.
+        $code = $pilot -replace '(?m)^[ \t]*#[^\n]*\n', ''
+        $block = Get-JobBlock $code 'build-app'
+        # The build job's own limit line, whole: a comment, a step's line or another job's line does not count.
+        $limit = [regex]::Match($block, '(?m)^    timeout-minutes: \$\{\{ (?<predicate>.+) && (?<home>\d+) \|\| (?<other>\d+) \}\}[ \t]*\r?$')
+        $limit.Success | Should -BeTrue -Because 'the build job''s limit depends on the candidate'
+        $limit.Groups['predicate'].Value | Should -BeExactly "inputs.runner == 'home'"
+        # The job's own runs-on line, whole: only the home predicate picks the home label, so the limit and the runner cannot disagree.
+        $block | Should -MatchExactly (Get-JobLine "runs-on: `${{ $($limit.Groups['predicate'].Value) && 'slate-win-app' || inputs.runner == 'namespace-4x8' && 'nscloud-windows-2022-amd64-4x8' || inputs.runner == 'namespace-8x16' && 'nscloud-windows-2022-amd64-8x16' || 'windows-latest' }}")
+        # Every timeout-minutes key, quoted or not, a step's included, and its value without a trailing comment.
+        $key = '(?m)^[ \t]*(?:-[ \t]+)?(?:timeout-minutes|"timeout-minutes"|''timeout-minutes'')[ \t]*:[ \t]*(?<value>.*?)(?:[ \t]+#.*)?\r?$'
+        ([regex]::Matches($block, $key)).Count | Should -Be 1 -Because 'no step of the build job has a limit of its own that stops the app tests first'
+        # Only the build job's limit is an expression. Every other limit is a number, and its value is that job's own.
+        @([regex]::Matches($code, $key) | Where-Object { $_.Groups['value'].Value.Contains('${{') }).Count | Should -Be 1 -Because 'no other job or step takes an expression-valued limit, a copy of the build job''s included'
+        $cap = (Get-Content -Raw (Join-Path $PSScriptRoot '..' 'config.json') | ConvertFrom-Json).Lanes.app.MaxMinutes
+        [int]$limit.Groups['home'].Value | Should -BeLessOrEqual ([int]$cap) -Because 'no routed job''s timeout-minutes exceeds its lane''s cap (docs/runbooks/self-hosted-windows-runner.md)'
+        [int]$limit.Groups['home'].Value | Should -Be 100 -Because 'home keeps its limit; the host''s clock is #2134'
+        # A hosted build spent about 44 minutes before its app tests, and they ran 75 minutes before 120 cancelled them
+        # (run 48371539603, attempt 2). GitHub-hosted jobs stop at 360.
+        [int]$limit.Groups['other'].Value | Should -Be 180
+    }
+}
+
+Describe 'windows-ci-pilot.yml app and model filters' {
+    It 'leaves the benchmark facts out of the app tests as the lane does, and keeps the model shard on the model facts alone' {
+        # Comment lines go first, as in the limit fact: a commented filter does not count, and an outdented comment does not end a block.
+        $code = $pilot -replace '(?m)^[ \t]*#[^\n]*\n', ''
+        # Inside run: >- every line at ten spaces or more is part of the folded command, a # line too. A # there can start
+        # a pwsh comment (a # line, a trailing # or a <# block) that hides the rest of the command, the filter included, so
+        # no line of the two steps at ten spaces or more holds a #. This copy keeps those lines. It drops only the comment
+        # lines a ten-space run block cannot hold, so an outdented comment still does not end a block.
+        $live = $pilot -replace '(?m)^ {0,9}#[^\n]*\n', ''
+        $appName = Get-Lines @('      - name: App tests')
+        $modelName = Get-Lines @('      - name: Execute all three model facts over this complete global-ordinal partition')
+        # The build job's one App tests step, found by its whole name line.
+        $app = @(Get-Steps (Get-JobBlock $code 'build-app') | Where-Object { $_ -cmatch $appName })
+        $app.Count | Should -Be 1 -Because 'the build job has one App tests step'
+        # One filter in the step, on a whole line of its own: windows.yml's app job filter (#1674, plan 44 WB-7).
+        ([regex]::Matches($app[0], '--filter\b')).Count | Should -Be 1 -Because 'the step passes one filter, and that filter decides what runs'
+        $app[0] | Should -MatchExactly (Get-Lines @('          --filter "FullyQualifiedName!~ConnectionsLeafTests.TheModelOf&kind!=benchmark"')) -Because 'facts tagged kind=benchmark stay out of every gate (#1323)'
+        $appLive = @(Get-Steps (Get-JobBlock $live 'build-app') | Where-Object { $_ -cmatch $appName })
+        $appLive.Count | Should -Be 1 -Because 'the build job has one App tests step'
+        $appLive[0] | Should -Not -Match '(?m)^ {10,}[^\n]*#' -Because 'pwsh would read the rest of the folded command as a comment, the filter included'
+        # The whole step, every key and every line of its run block: a second command, another target, another argument,
+        # another scalar form or another key would change what runs. Trailing spaces fold to spaces and do not count.
+        (($app[0] -split '\r?\n' | ForEach-Object { $_.TrimEnd() }) -join "`n").TrimEnd() | Should -BeExactly (@(
+                '      - name: App tests'
+                '        run: >-'
+                '          dotnet test apps/slate-windows/tests/SlateWindows.Tests/SlateWindows.Tests.csproj'
+                '          --configuration Release --no-build'
+                '          --filter "FullyQualifiedName!~ConnectionsLeafTests.TheModelOf&kind!=benchmark"'
+                '          --logger "trx;LogFileName=app.trx"'
+                '          --results-directory "${{ runner.temp }}\windows-pilot\app"'
+                '          --blame-hang-timeout 10m --blame-hang-dump-type mini'
+            ) -join "`n") -Because 'the step runs one dotnet test over the test project, with these arguments and nothing else'
+        # The model shard runs the model facts alone, and its filter does not take the benchmark term.
+        $model = @(Get-Steps (Get-JobBlock $code 'model-shard') | Where-Object { $_ -cmatch $modelName })
+        $model.Count | Should -Be 1 -Because 'each model shard has one step that runs the model facts'
+        ([regex]::Matches($model[0], '--filter\b')).Count | Should -Be 1 -Because 'the step passes one filter, and that filter decides what runs'
+        $model[0] | Should -MatchExactly (Get-Lines @('          --filter "FullyQualifiedName~ConnectionsLeafTests.TheModelOf"')) -Because 'the model shard runs the three model facts and nothing else'
+        $modelLive = @(Get-Steps (Get-JobBlock $live 'model-shard') | Where-Object { $_ -cmatch $modelName })
+        $modelLive.Count | Should -Be 1 -Because 'each model shard has one step that runs the model facts'
+        $modelLive[0] | Should -Not -Match '(?m)^ {10,}[^\n]*#' -Because 'pwsh would read the rest of the folded command as a comment, the filter included'
+        (($model[0] -split '\r?\n' | ForEach-Object { $_.TrimEnd() }) -join "`n").TrimEnd() | Should -BeExactly (@(
+                '      - name: Execute all three model facts over this complete global-ordinal partition'
+                '        run: >-'
+                '          dotnet test'
+                '          apps/slate-windows/tests/SlateWindows.Tests/bin/Release/net10.0-windows/SlateWindows.Tests.dll'
+                '          --filter "FullyQualifiedName~ConnectionsLeafTests.TheModelOf"'
+                '          --logger "trx;LogFileName=model.trx"'
+                '          --results-directory "${{ runner.temp }}\windows-pilot\model-diagnostics"'
+                '          --blame-hang-timeout ${{ (inputs.runner || ''hosted'') == ''hosted'' && ''70m'' || ''45m'' }}'
+                '          --blame-hang-dump-type mini'
+                '        env:'
+                '          SLATE_MODEL_SHARD_INDEX: ''${{ matrix.shard }}'''
+                '          SLATE_MODEL_SHARD_COUNT: ''2'''
+                '          SLATE_MODEL_REPORT_DIR: ''${{ runner.temp }}\windows-pilot\model-coverage'''
+                '          SLATE_MODEL_ONLY: '''''
+            ) -join "`n") -Because 'the shard runs one dotnet test over the built test assembly, with these arguments and its shard environment'
     }
 }
 

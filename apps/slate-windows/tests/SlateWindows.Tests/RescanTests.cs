@@ -1209,21 +1209,27 @@ public sealed partial class RescanTests
             () =>
             {
                 parked.Set();
-                _ = unpark.Wait(TimeSpan.FromSeconds(30));
+                _ = unpark.Wait(Parks.Bound);
                 work();
             },
             token);
-        h.Write("late.md", "# Late\n");
+        Task run;
+        try
+        {
+            h.Write("late.md", "# Late\n");
 
-        Task run = h.Lifecycle.RescanAsync(RescanReason.Explicit);
-        h.Context.RunUntil(() => parked.IsSet, "the tree refresh parking on its worker");
-        h.Settle();
+            run = h.Lifecycle.RescanAsync(RescanReason.Explicit);
+            h.Context.RunUntil(() => parked.IsSet, "the tree refresh parking on its worker");
+            h.Settle();
 
-        Assert.False(run.IsCompleted);
-        Assert.Empty(h.Events);
-        Assert.DoesNotContain(h.Sidebar.RootNodes, node => node.Path == "late.md");
-
-        unpark.Set();
+            Assert.False(run.IsCompleted);
+            Assert.Empty(h.Events);
+            Assert.DoesNotContain(h.Sidebar.RootNodes, node => node.Path == "late.md");
+        }
+        finally
+        {
+            unpark.Set();
+        }
         h.Context.Await(run);
         Assert.Contains(h.Sidebar.RootNodes, node => node.Path == "late.md");
         Assert.Equal([Explicit1], h.Spoken);
@@ -1254,7 +1260,7 @@ public sealed partial class RescanTests
                     // applies.
                     work();
                     read.Set();
-                    _ = unpark.Wait(TimeSpan.FromSeconds(30));
+                    _ = unpark.Wait(Parks.Bound);
                 },
                 CancellationToken.None)
             : Task.Run(work, token);
@@ -1267,12 +1273,19 @@ public sealed partial class RescanTests
             }
         };
 
-        Task run = h.Lifecycle.RescanAsync(RescanReason.Explicit);
-        h.Context.RunUntil(() => read.IsSet, "the rescan's tree snapshot");
-        int batches = h.QuickOpen.AppliedChangeBatchesForTests;
-        h.CreateInCore("made.md", "# Made\n");
-        h.Context.RunUntil(() => h.QuickOpen.AppliedChangeBatchesForTests > batches, "the Slate write's event");
-        unpark.Set();
+        Task run;
+        try
+        {
+            run = h.Lifecycle.RescanAsync(RescanReason.Explicit);
+            h.Context.RunUntil(() => read.IsSet, "the rescan's tree snapshot");
+            int batches = h.QuickOpen.AppliedChangeBatchesForTests;
+            h.CreateInCore("made.md", "# Made\n");
+            h.Context.RunUntil(() => h.QuickOpen.AppliedChangeBatchesForTests > batches, "the Slate write's event");
+        }
+        finally
+        {
+            unpark.Set();
+        }
         h.Context.Await(run);
 
         Assert.True(writeShownAtTheSentence, "the tree the sentence settled on lacked the Slate write");
@@ -1436,22 +1449,27 @@ public sealed partial class RescanTests
         y.TaskToggleBeforeWriteForTests = () =>
         {
             holding.Set();
-            _ = hold.Wait(TimeSpan.FromSeconds(30));
+            _ = hold.Wait(Parks.Bound);
         };
-        TaskItem task = h.Lifecycle.SessionForTests!.TasksForFile("y.md")[0];
         var toggleEvents = new List<A11yEvent>();
-        Assert.Equal(TabTaskToggle.Started, y.ToggleTask(task, toggleEvents.Add));
-        Assert.True(holding.Wait(TimeSpan.FromSeconds(10)), "the toggle never reached its write");
-        Assert.True(y.IsTaskToggleInFlight);
+        try
+        {
+            TaskItem task = h.Lifecycle.SessionForTests!.TasksForFile("y.md")[0];
+            Assert.Equal(TabTaskToggle.Started, y.ToggleTask(task, toggleEvents.Add));
+            Assert.True(holding.Wait(TimeSpan.FromSeconds(10)), "the toggle never reached its write");
+            Assert.True(y.IsTaskToggleInFlight);
 
-        h.Context.Await(h.Lifecycle.RescanAsync(RescanReason.Explicit));
+            h.Context.Await(h.Lifecycle.RescanAsync(RescanReason.Explicit));
 
-        Assert.Equal(["Files refreshed. 1 new or changed, 0 removed."], h.Spoken);
-        Assert.Equal("- [ ] task\nmine\n", y.Text);
-        Assert.True(y.EditorDocument!.UndoStack.CanUndo, "the rescan reloaded a tab whose save was in flight");
-        Assert.True(y.IsExternallyStale);
-
-        hold.Set();
+            Assert.Equal(["Files refreshed. 1 new or changed, 0 removed."], h.Spoken);
+            Assert.Equal("- [ ] task\nmine\n", y.Text);
+            Assert.True(y.EditorDocument!.UndoStack.CanUndo, "the rescan reloaded a tab whose save was in flight");
+            Assert.True(y.IsExternallyStale);
+        }
+        finally
+        {
+            hold.Set();
+        }
         Assert.True(
             PumpedDispatcher.PumpUntil(() => !y.IsTaskToggleInFlight),
             "the toggle never completed");
@@ -1474,7 +1492,7 @@ public sealed partial class RescanTests
             if (operation == "read")
             {
                 parked.Set();
-                _ = release.Wait(TimeSpan.FromSeconds(30));
+                _ = release.Wait(Parks.Bound);
             }
         };
         return (parked, release);
@@ -1499,16 +1517,22 @@ public sealed partial class RescanTests
         using (parked)
         using (release)
         {
-            h.Events.Clear();
-            Task run = h.Lifecycle.RescanAsync(RescanReason.Explicit);
-            h.Context.RunUntil(() => parked.IsSet, "the read parking");
+            Task run;
+            try
+            {
+                h.Events.Clear();
+                run = h.Lifecycle.RescanAsync(RescanReason.Explicit);
+                h.Context.RunUntil(() => parked.IsSet, "the read parking");
 
-            h.Workspace.OpenPath("b.md", WorkspaceOpenTarget.CurrentTab, fromSelection: true);
-            h.Context.Drain();
-            Assert.Same(tab, Assert.Single(h.AllTabs, candidate => candidate.Path == "b.md"));
-            Assert.Equal(emptyHash, tab.SavedContentHash);
-
-            release.Set();
+                h.Workspace.OpenPath("b.md", WorkspaceOpenTarget.CurrentTab, fromSelection: true);
+                h.Context.Drain();
+                Assert.Same(tab, Assert.Single(h.AllTabs, candidate => candidate.Path == "b.md"));
+                Assert.Equal(emptyHash, tab.SavedContentHash);
+            }
+            finally
+            {
+                release.Set();
+            }
             h.Context.Await(run);
         }
 
@@ -1536,11 +1560,18 @@ public sealed partial class RescanTests
         using (parked)
         using (release)
         {
-            Task run = h.Lifecycle.RescanAsync(RescanReason.Explicit);
-            h.Context.RunUntil(() => parked.IsSet, "the read parking");
-            x.Text = "x0\nmine\n";
-            Assert.True(x.IsDirty);
-            release.Set();
+            Task run;
+            try
+            {
+                run = h.Lifecycle.RescanAsync(RescanReason.Explicit);
+                h.Context.RunUntil(() => parked.IsSet, "the read parking");
+                x.Text = "x0\nmine\n";
+                Assert.True(x.IsDirty);
+            }
+            finally
+            {
+                release.Set();
+            }
             h.Context.Await(run);
         }
 
@@ -1564,16 +1595,23 @@ public sealed partial class RescanTests
         using (parked)
         using (release)
         {
-            Task run = h.Lifecycle.RescanAsync(RescanReason.Explicit);
-            h.Context.RunUntil(() => parked.IsSet, "the read parking");
+            Task run;
+            try
+            {
+                run = h.Lifecycle.RescanAsync(RescanReason.Explicit);
+                h.Context.RunUntil(() => parked.IsSet, "the read parking");
 
-            // Another app puts the file back under the tab, and the tab saves
-            // its own edit over it (its expected hash matches the disk).
-            h.Write("x.md", "x0\n");
-            x.Text = "mine\n";
-            Assert.True(x.Save());
-            h.Context.Drain();
-            release.Set();
+                // Another app puts the file back under the tab, and the tab saves
+                // its own edit over it (its expected hash matches the disk).
+                h.Write("x.md", "x0\n");
+                x.Text = "mine\n";
+                Assert.True(x.Save());
+                h.Context.Drain();
+            }
+            finally
+            {
+                release.Set();
+            }
             h.Context.Await(run);
         }
 
@@ -1637,6 +1675,7 @@ public sealed partial class RescanTests
         var h = new Harness("untrack-held-rescan", ("x.md", "# X\n"));
         ConnectionsLeafViewModel leaf = h.Workspace.Connections;
         bool disposed = false;
+        bool ranOut = false;
         try
         {
             h.Workspace.OpenPath("x.md", WorkspaceOpenTarget.NewTab);
@@ -1644,7 +1683,10 @@ public sealed partial class RescanTests
             int untracked = 0;
             leaf.BeforeUntrackForTests = ended =>
             {
-                held.Wait(TimeSpan.FromSeconds(60));
+                if (!held.Wait(TimeSpan.FromSeconds(60)))
+                {
+                    Volatile.Write(ref ranOut, true);
+                }
                 Interlocked.Increment(ref untracked);
             };
             h.Context.Await(h.Lifecycle.RescanAsync(RescanReason.Explicit));
@@ -1652,6 +1694,7 @@ public sealed partial class RescanTests
             // seam, so the rescan did not wait for one. No elapsed time is
             // asserted: a rescan that did wait is still out when the
             // harness's own bound ends, or comes back with this count at one.
+            Assert.False(Volatile.Read(ref ranOut), "the held untracking was to be held across the rescan, and its 60 s bound ran out before the release");
             Assert.Equal(0, Volatile.Read(ref untracked));
             Assert.True(leaf.PendingWorkForTests > 0, "the probe's ended work is still listed");
         }
@@ -1681,6 +1724,7 @@ public sealed partial class RescanTests
         var h = new Harness("untrack-held-close", ("x.md", "# X\n"));
         ConnectionsLeafViewModel leaf = h.Workspace.Connections;
         bool disposed = false;
+        bool ranOut = false;
         try
         {
             h.Workspace.OpenPath("x.md", WorkspaceOpenTarget.NewTab);
@@ -1688,7 +1732,10 @@ public sealed partial class RescanTests
             int untracked = 0;
             leaf.BeforeUntrackForTests = ended =>
             {
-                held.Wait(TimeSpan.FromSeconds(60));
+                if (!held.Wait(TimeSpan.FromSeconds(60)))
+                {
+                    Volatile.Write(ref ranOut, true);
+                }
                 Interlocked.Increment(ref untracked);
             };
             h.Workspace.NotifyGraphOfVaultChange();
@@ -1701,6 +1748,7 @@ public sealed partial class RescanTests
             // seam, so the close did not wait for one. A close that waits
             // comes back only when the seam's hold runs out, with this count
             // at one. No elapsed time is asserted.
+            Assert.False(Volatile.Read(ref ranOut), "the held untracking was to be held across the close, and its 60 s bound ran out before the release");
             Assert.Equal(0, Volatile.Read(ref untracked));
         }
         finally
@@ -2132,7 +2180,7 @@ public sealed partial class RescanTests
                 if (park)
                 {
                     harness.Parked.Set();
-                    _ = harness.Release.Wait(TimeSpan.FromSeconds(30));
+                    _ = harness.Release.Wait(Parks.Bound);
                 }
 
                 return result;
@@ -2611,14 +2659,14 @@ public sealed partial class RescanTests
                     if (_parkBeforeTheScan)
                     {
                         OpenParked.Set();
-                        _ = OpenRelease.Wait(TimeSpan.FromSeconds(30));
+                        _ = OpenRelease.Wait(Parks.Bound);
                     }
 
                     T loaded = work();
                     if (!_parkBeforeTheScan)
                     {
                         OpenParked.Set();
-                        _ = OpenRelease.Wait(TimeSpan.FromSeconds(30));
+                        _ = OpenRelease.Wait(Parks.Bound);
                     }
 
                     return loaded;
@@ -2631,7 +2679,7 @@ public sealed partial class RescanTests
                 {
                     T loaded = work();
                     Parked.Set();
-                    Release.Wait(TimeSpan.FromSeconds(30));
+                    Release.Wait(Parks.Bound);
                     return loaded;
                 });
             }

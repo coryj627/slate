@@ -648,25 +648,9 @@ internal sealed partial class FilesSidebarViewModel
             _ = keys.Add(focused);
         }
 
-        HashSet<FileTreeNodeViewModel> staying = RowsThatStay([.. FilterResults], desired, selected, keys);
-        for (int index = FilterResults.Count - 1; index >= 0; index--)
-        {
-            if (!staying.Contains(FilterResults[index]))
-            {
-                FilterResults.RemoveAt(index);
-            }
-        }
-
-        for (int index = 0; index < desired.Count; index++)
-        {
-            if (index < FilterResults.Count && ReferenceEquals(FilterResults[index], desired[index]))
-            {
-                continue;
-            }
-
-            FilterResults.Insert(index, desired[index]);
-        }
-
+        // Plan 47 CB-41 (#1668, Call 14): the tree's move rule, shared with a
+        // publication and a pin.
+        OrderLevel(FilterResults, desired, selected, keys, moved: null, attachNew: null);
         if (dropsTheSelection)
         {
             HandAnUnshownSelectionToTheTree(pickedRowOnly: true);

@@ -323,7 +323,7 @@ public sealed partial class FilesRegionLandingTests
 
     /// <summary>Every row the tree SHOWS, by its key (<see cref="RowKeyOf"/>),
     /// with its container.</summary>
-    private static Dictionary<string, TreeViewItem> ShownRowContainers(Host host)
+    internal static Dictionary<string, TreeViewItem> ShownRowContainers(Host host)
     {
         var rows = new Dictionary<string, TreeViewItem>(StringComparer.Ordinal);
         Visit(host.Tree, host.Sidebar.RootNodes, string.Empty);
@@ -347,7 +347,7 @@ public sealed partial class FilesRegionLandingTests
 
     /// <summary>Open <paramref name="folder"/>'s row and wait until it lists
     /// its rows, laid out.</summary>
-    private static void ExpandAndList(Host host, FileTreeNodeViewModel folder)
+    internal static void ExpandAndList(Host host, FileTreeNodeViewModel folder)
     {
         folder.IsExpanded = true;
         Assert.True(

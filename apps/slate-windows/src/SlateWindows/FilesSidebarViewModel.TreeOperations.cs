@@ -36,6 +36,18 @@ internal sealed partial class FilesSidebarViewModel
     /// a refresh still running after that has nothing left to
     /// overwrite.</summary>
     private int _settledTreeGeneration;
+    /// <summary>Plan 47 CB-41 (#1668, Codex rounds 2 and 3): the ordering the
+    /// tree shows: the sort, the grouping and the pins its latest publication
+    /// listed with, and the pins stepped in memory since. A later change whose
+    /// refresh failed or was cancelled leaves it apart from the settings; null
+    /// before the first publication.</summary>
+    private DirectoryOrdering? _shownOrdering;
+    /// <summary>Plan 47 CB-41 (#1668, Codex round 7): a folder's level was
+    /// published since the latest whole-tree publication with another sort,
+    /// grouping or pins than <see cref="_shownOrdering"/> records, so the tree
+    /// shows levels in two orderings and the record cannot say which. Cleared
+    /// by the next whole-tree publication.</summary>
+    private bool _treeShowsMixedOrderings;
     private ObservableCollection<FileTreeNodeViewModel> _rootNodes = [];
     private bool _isExpandingLoaded;
 
@@ -626,7 +638,8 @@ internal sealed partial class FilesSidebarViewModel
             restoredOverflowPath,
             tags,
             tagGeneration,
-            listRowPath is null ? null : new ListRowFile(listRowPath, IndexHolds(listRowPath)));
+            listRowPath is null ? null : new ListRowFile(listRowPath, IndexHolds(listRowPath)),
+            ordering);
     }
 
     /// <summary>Plan 47 CB-40 (#1669, D2 (c)): whether the index holds the
@@ -700,6 +713,8 @@ internal sealed partial class FilesSidebarViewModel
         using IDisposable held = Commands.CommandKeysFirst.Hold();
         _settledTreeGeneration = _treeGeneration;
         _treePublishedOnce = true;
+        _shownOrdering = outcome.Ordering;
+        _treeShowsMixedOrderings = false;
         // WB-6 (#1515): the selected row's place, read before anything moves
         // — the reconcile removes a row from its kept folder's or group's own
         // rows, so the old tree cannot be walked afterwards — and an earlier
@@ -960,7 +975,12 @@ internal sealed partial class FilesSidebarViewModel
 
                 // Expand Loaded is deliberately snapshot-based: children that
                 // materialize here are not recursively expanded in this run.
-                node.ReplaceChildren(level.Nodes);
+                // Plan 47 CB-41 (Codex round 4): a pin made while the run read
+                // the folder.
+                List<FileTreeNodeViewModel> listed = [.. level.Nodes];
+                SortListedRows(listed, ordering);
+                node.ReplaceChildren(listed);
+                NoteLevelPublished(ordering);
                 reading = null;
                 // Dispatcher publication boundary (codex round 7):
                 // recursive check projection.
@@ -1143,7 +1163,8 @@ internal sealed partial class FilesSidebarViewModel
         string? RestoredOverflowPath,
         TagLoadOutcome Tags,
         int TagGeneration,
-        ListRowFile? ListRowFile);
+        ListRowFile? ListRowFile,
+        DirectoryOrdering Ordering);
 
     /// <summary>Plan 47 CB-40 (#1669, D2 (c)): the file of the list's row that
     /// held the selection when the refresh was asked for, and whether the

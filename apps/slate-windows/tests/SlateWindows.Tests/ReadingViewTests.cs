@@ -2708,7 +2708,7 @@ public sealed partial class ReadingViewTests
             reading.FetchFaultForTests = () =>
             {
                 parked.Set();
-                _ = release.Wait(TimeSpan.FromSeconds(30));
+                _ = release.Wait(Parks.Bound);
                 return null;
             };
             try

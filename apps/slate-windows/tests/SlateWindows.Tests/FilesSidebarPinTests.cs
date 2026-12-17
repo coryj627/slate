@@ -37,6 +37,26 @@ public sealed class FilesSidebarPinTests
         Assert.Equal(spoken, rig.Announced.Count);
     }
 
+    /// <summary>Plan 47 CB-41 (F10, the diff red team's Minor 4): a prune that
+    /// drops the vault's last pin raises Unpin all's state, so its menu row does
+    /// not stay on with nothing pinned. Red on 3a286de6: the commit raised
+    /// nothing, and every raise before it saw the pin.</summary>
+    [Fact]
+    public void APruneThatDropsTheLastPinRaisesUnpinAllsState()
+    {
+        using var rig = Rig.Create(pins: ["a.md"]);
+        rig.DeleteOutside("a.md");
+        System.Windows.Input.ICommand unpinAll = rig.Sidebar.UnpinAllCommand;
+        Assert.True(unpinAll.CanExecute(null), "premise: Unpin all is off with a pin set");
+        bool? seen = null;
+        unpinAll.CanExecuteChanged += (_, _) => seen = unpinAll.CanExecute(null);
+
+        rig.RefreshAndDrain();
+
+        Assert.Empty(rig.MemoryPins());
+        Assert.True(seen == false, $"Unpin all's last raise saw {(seen is null ? "no raise at all" : "it on")}");
+    }
+
     [Fact]
     public void AStalePinIsNotPrunedFromATruncatedLevel()
     {

@@ -260,7 +260,7 @@ public partial class HandleLifetimeCensus
                 if (e is ScanProgress.FileIndexed && !entered.IsSet)
                 {
                     entered.Set();
-                    gate.Wait(TimeSpan.FromSeconds(10));
+                    gate.Wait(Parks.Bound);
                 }
             },
         };
@@ -281,10 +281,16 @@ public partial class HandleLifetimeCensus
             }
         });
 
-        Assert.True(entered.Wait(TimeSpan.FromSeconds(30)), "scan never entered native dispatch");
-        racing.Dispose(); // while the native call is provably in flight
-        token.Cancel();
-        gate.Set();
+        try
+        {
+            Assert.True(entered.Wait(TimeSpan.FromSeconds(30)), "scan never entered native dispatch");
+            racing.Dispose(); // while the native call is provably in flight
+            token.Cancel();
+        }
+        finally
+        {
+            gate.Set();
+        }
 
         // uniffi's call counter must keep the native handle alive until the
         // in-flight call returns — any outcome is fine as long as it's a

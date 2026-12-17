@@ -310,7 +310,7 @@ struct BaseQueryBuilderSheet: View {
                     rows: filteredNotes,
                     selected: linkedPath,
                     label: { $0 },
-                    action: { model.source = .linked(fromPath: $0) })
+                    action: { model.chooseLinkedNote($0) })
             }
         }
     }
@@ -1504,7 +1504,7 @@ struct BaseQueryBuilderSheet: View {
     }
 
     private var linkedPath: String? {
-        if case .linked(let path) = model.source { return path }
+        if case .linked(let path, _) = model.source { return path }
         return nil
     }
 

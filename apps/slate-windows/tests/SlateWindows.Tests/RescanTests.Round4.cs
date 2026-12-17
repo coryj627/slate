@@ -146,33 +146,40 @@ public sealed partial class RescanTests
         h.QuickOpen.InsideRankForTests = () =>
         {
             parked.Set();
-            _ = release.Wait(TimeSpan.FromSeconds(30));
+            _ = release.Wait(Parks.Bound);
         };
-        h.Write("late.md", "# Late\n");
-        h.Events.Clear();
-
-        Task run = h.Lifecycle.RescanAsync(RescanReason.Explicit);
-        h.Context.RunUntil(() => parked.IsSet, "the re-rank parked inside its native call");
-        long releasedAt = 0;
-        _ = Task.Run(async () =>
+        try
         {
-            await Task.Delay(1500);
-            Volatile.Write(ref releasedAt, h.Clock.ElapsedMilliseconds);
-            release.Set();
-        });
-        h.Lifecycle.CloseVault();
-        long closedAt = h.Clock.ElapsedMilliseconds;
-        h.Context.Await(run, "the closed rescan");
+            h.Write("late.md", "# Late\n");
+            h.Events.Clear();
 
-        long released = Volatile.Read(ref releasedAt);
-        Assert.True(
-            released > 0 && closedAt >= released,
-            $"the close returned at {closedAt} ms, before the admitted rank returned at {released} ms");
-        Task<SwitcherRankPage> next = QuickSwitcherRankCoordinator.Shared.RankAsync(
-            () => SlateUniffiMethods.SwitcherRankTop([], string.Empty, [], 1),
-            CancellationToken.None);
-        Assert.True(next.Wait(TimeSpan.FromSeconds(1)), "the next vault's rank waited on the closed vault's");
-        Assert.DoesNotContain(h.Events, e => e is A11yEvent.VaultRescanFinished or A11yEvent.VaultRescanIncomplete);
+            Task run = h.Lifecycle.RescanAsync(RescanReason.Explicit);
+            h.Context.RunUntil(() => parked.IsSet, "the re-rank parked inside its native call");
+            long releasedAt = 0;
+            _ = Task.Run(async () =>
+            {
+                await Task.Delay(1500);
+                Volatile.Write(ref releasedAt, h.Clock.ElapsedMilliseconds);
+                release.Set();
+            });
+            h.Lifecycle.CloseVault();
+            long closedAt = h.Clock.ElapsedMilliseconds;
+            h.Context.Await(run, "the closed rescan");
+
+            long released = Volatile.Read(ref releasedAt);
+            Assert.True(
+                released > 0 && closedAt >= released,
+                $"the close returned at {closedAt} ms, before the admitted rank returned at {released} ms");
+            Task<SwitcherRankPage> next = QuickSwitcherRankCoordinator.Shared.RankAsync(
+                () => SlateUniffiMethods.SwitcherRankTop([], string.Empty, [], 1),
+                CancellationToken.None);
+            Assert.True(next.Wait(TimeSpan.FromSeconds(1)), "the next vault's rank waited on the closed vault's");
+            Assert.DoesNotContain(h.Events, e => e is A11yEvent.VaultRescanFinished or A11yEvent.VaultRescanIncomplete);
+        }
+        finally
+        {
+            release.Set();
+        }
     });
 
     // --- the low: a silent tag failure keeps the status line ------------------
@@ -198,16 +205,23 @@ public sealed partial class RescanTests
                 {
                     work();
                     read.Set();
-                    _ = unpark.Wait(TimeSpan.FromSeconds(30));
+                    _ = unpark.Wait(Parks.Bound);
                 },
                 CancellationToken.None)
             : Task.Run(work, token);
 
-        Task run = h.Lifecycle.RescanAsync(RescanReason.Explicit);
-        h.Context.RunUntil(() => read.IsSet, "the rescan's tree snapshot");
-        h.Sidebar.AfterTagTreeForTests = () => throw new VaultException.Io("injected tag tree failure");
-        h.Sidebar.CreateNoteCommand.Execute(null);
-        unpark.Set();
+        Task run;
+        try
+        {
+            run = h.Lifecycle.RescanAsync(RescanReason.Explicit);
+            h.Context.RunUntil(() => read.IsSet, "the rescan's tree snapshot");
+            h.Sidebar.AfterTagTreeForTests = () => throw new VaultException.Io("injected tag tree failure");
+            h.Sidebar.CreateNoteCommand.Execute(null);
+        }
+        finally
+        {
+            unpark.Set();
+        }
         h.Context.Await(run);
         h.Context.RunUntil(() => !h.Sidebar.IsRefreshingTree, "the replacement's publication");
 

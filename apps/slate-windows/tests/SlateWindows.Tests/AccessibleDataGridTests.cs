@@ -16,7 +16,7 @@ namespace SlateWindows.Tests;
 /// separately-focusable summary region, cell-label grammar, row
 /// actions, type-ahead, and export sourcing.
 /// </summary>
-public sealed class AccessibleDataGridTests
+public sealed partial class AccessibleDataGridTests
 {
     private sealed record Person(string Name, string Role);
 

@@ -416,6 +416,7 @@ public sealed class W1VaultCloseBarrierTests
         using FixtureVault fixture = FixtureVault.Create(2, "tree-dispose-opening");
         using var providerStarted = new ManualResetEventSlim();
         using var releaseProvider = new ManualResetEventSlim();
+        bool ranOut = false;
         var lifecycle = new VaultLifecycleViewModel(
             pickVault: () => Task.FromResult<string?>(fixture.Root),
             enqueueUi: action => action(),
@@ -425,25 +426,38 @@ public sealed class W1VaultCloseBarrierTests
             treeWorker: (work, _) => Task.Run(() =>
             {
                 providerStarted.Set();
-                releaseProvider.Wait(TimeSpan.FromSeconds(30));
+                if (!releaseProvider.Wait(TimeSpan.FromSeconds(30)))
+                {
+                    Volatile.Write(ref ranOut, true);
+                }
                 work();
             }));
-        Task open = lifecycle.OpenVaultAsync(fixture.Root);
-        Assert.True(providerStarted.Wait(TimeSpan.FromSeconds(30)), "the open's first tree read never started");
-        // The read can start before the open stores its assembly.
-        Assert.True(
-            SpinWait.SpinUntil(() => lifecycle.AssembledSidebarForTests is not null, TimeSpan.FromSeconds(5)),
-            "the open never stored its assembly");
-        Assert.Null(lifecycle.FileSidebar);
-        FilesSidebarViewModel sidebar = Assert.IsType<FilesSidebarViewModel>(lifecycle.AssembledSidebarForTests);
+        Task open;
+        Task dispose;
+        try
+        {
+            open = lifecycle.OpenVaultAsync(fixture.Root);
+            Assert.True(providerStarted.Wait(TimeSpan.FromSeconds(30)), "the open's first tree read never started");
+            // The read can start before the open stores its assembly.
+            Assert.True(
+                SpinWait.SpinUntil(() => lifecycle.AssembledSidebarForTests is not null, TimeSpan.FromSeconds(5)),
+                "the open never stored its assembly");
+            Assert.Null(lifecycle.FileSidebar);
+            FilesSidebarViewModel sidebar = Assert.IsType<FilesSidebarViewModel>(lifecycle.AssembledSidebarForTests);
 
-        Task dispose = Task.Run(lifecycle.Dispose);
-        Assert.True(SpinWait.SpinUntil(
-            () => sidebar.SessionShutdownStarted,
-            TimeSpan.FromSeconds(5)), "the disposal never shut the unpublished sidebar down");
-        Assert.False(dispose.IsCompleted);
-
-        releaseProvider.Set();
+            dispose = Task.Run(lifecycle.Dispose);
+            Assert.True(SpinWait.SpinUntil(
+                () => sidebar.SessionShutdownStarted,
+                TimeSpan.FromSeconds(5)), "the disposal never shut the unpublished sidebar down");
+            Assert.False(
+                Volatile.Read(ref ranOut),
+                "the parked tree read was to be held until the disposal was seen waiting for it, and its 30 s bound ran out first");
+            Assert.False(dispose.IsCompleted);
+        }
+        finally
+        {
+            releaseProvider.Set();
+        }
         await dispose.WaitAsync(TimeSpan.FromSeconds(5));
         await open.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Null(lifecycle.Workspace);
@@ -463,6 +477,9 @@ public sealed class W1VaultCloseBarrierTests
         using FixtureVault fixture = FixtureVault.Create(2, "tree-open-bound");
         using var providerStarted = new ManualResetEventSlim();
         using var releaseProvider = new ManualResetEventSlim();
+        // The read's park runs out only if nothing released it: the read then
+        // ended by itself, which this fact must not read as the close's await.
+        bool providerRanOut = false;
         var lifecycle = new VaultLifecycleViewModel(
             pickVault: () => Task.FromResult<string?>(fixture.Root),
             enqueueUi: action => action(),
@@ -472,21 +489,37 @@ public sealed class W1VaultCloseBarrierTests
             treeWorker: (work, _) => Task.Run(() =>
             {
                 providerStarted.Set();
-                releaseProvider.Wait(TimeSpan.FromSeconds(30));
+                // Call 9's counting rule (#2150, ruling 9 (i)): from the park's
+                // start, the open's WaitAsync (10 s) and the release's timer
+                // (50 ms) sum 10.05 s; main's 30 s leaves about 20 s past that,
+                // and the rule asks for 10 s, so it keeps its bound.
+                if (!releaseProvider.Wait(TimeSpan.FromSeconds(30)))
+                {
+                    Volatile.Write(ref providerRanOut, true);
+                }
                 work();
             }));
-        lifecycle.FirstTreePublicationBound = TimeSpan.FromMilliseconds(200);
+        try
+        {
+            lifecycle.FirstTreePublicationBound = TimeSpan.FromMilliseconds(200);
 
-        await lifecycle.OpenVaultAsync(fixture.Root).WaitAsync(TimeSpan.FromSeconds(10));
-        Assert.True(providerStarted.IsSet, "premise: the open's first tree read started");
-        Assert.True(lifecycle.IsVaultOpen, "the open waited past its bound");
-        FilesSidebarViewModel sidebar = Assert.IsType<FilesSidebarViewModel>(lifecycle.FileSidebar);
-        Assert.True(sidebar.IsRefreshingTree, "premise: the first read is still in flight");
+            await lifecycle.OpenVaultAsync(fixture.Root).WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.True(providerStarted.IsSet, "premise: the open's first tree read started");
+            Assert.True(lifecycle.IsVaultOpen, "the open waited past its bound");
+            FilesSidebarViewModel sidebar = Assert.IsType<FilesSidebarViewModel>(lifecycle.FileSidebar);
+            Assert.True(sidebar.IsRefreshingTree, "premise: the first read is still in flight");
 
-        using var release = new Timer(_ => releaseProvider.Set(), null, TimeSpan.FromMilliseconds(50), Timeout.InfiniteTimeSpan);
-        Assert.True(lifecycle.PrepareForApplicationClose(), "the application close was refused while the tree read was in flight");
-        Assert.True(sidebar.TreeRefreshCompletion.IsCompleted, "the close returned before the read ended");
-        lifecycle.Dispose();
+            using var release = new Timer(_ => releaseProvider.Set(), null, TimeSpan.FromMilliseconds(50), Timeout.InfiniteTimeSpan);
+            Assert.True(lifecycle.PrepareForApplicationClose(), "the application close was refused while the tree read was in flight");
+            Assert.True(sidebar.TreeRefreshCompletion.IsCompleted, "the close returned before the read ended");
+            lifecycle.Dispose();
+        }
+        finally
+        {
+            releaseProvider.Set();
+        }
+
+        Assert.False(Volatile.Read(ref providerRanOut), "the tree read's park ran out before the close released it");
     }
 
     [Fact]

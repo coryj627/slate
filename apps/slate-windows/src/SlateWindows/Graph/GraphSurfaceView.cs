@@ -851,6 +851,10 @@ internal sealed class GraphSurfaceView : UserControl, IGraphSurfacePresenter
         if (!_synchronizingFilter)
         {
             Model?.Navigator?.SetNameQuery(_filterField.Text);
+            // Plan 47 CB-35b (#2070): the reader's keystroke ends laid out (the
+            // header's Clear and summary). Inside the guard, so an install's or
+            // a model swap's own write of the field runs no settle.
+            PublishedList.Settle(this);
         }
     }
 
@@ -1068,6 +1072,11 @@ internal sealed class GraphSurfaceView : UserControl, IGraphSurfacePresenter
                 WithdrawPending();
                 break;
         }
+        // Plan 47 CB-35b (#2070): every lineage end (an install, a rows-only
+        // failure, a pair failure, a rejection) ends laid out, the state host
+        // and the header with it.
+        // The installs' one settle: LineageEnded(Install) follows PublicationInstalled in one call.
+        PublishedList.Settle(this);
     }
 
     private void WithdrawPending()

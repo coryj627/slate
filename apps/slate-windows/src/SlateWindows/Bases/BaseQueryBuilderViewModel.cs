@@ -290,11 +290,40 @@ internal sealed class BaseQueryBuilderViewModel : PanelWorkScheduler
         bool synchronousForTests = false) =>
         new(
             session,
-            (JsonObject)JsonNode.Parse(savedQuery.QueryJson)!,
+            SavedQueryDocument(savedQuery.QueryJson),
             new BuilderEditContext(
                 null, 0, savedQuery.Id, savedQuery.Name, savedQuery.Description),
             announce,
             synchronousForTests);
+
+    /// <summary>Plan 47 CB-45c (#1718; a find on the way): core stores a
+    /// saved query in its envelope, <c>{"v":1,"query":{...}}</c>, and
+    /// <c>GetSavedQuery</c> returns it as stored. The builder's document is
+    /// the query inside it, as the Mac's <c>queryRoot</c> reads it. With the
+    /// envelope as the document, the builder listed none of the saved
+    /// filters, its preview and Save as base sent core JSON that is not a
+    /// query, and Update saved query dropped every condition added in the
+    /// builder (core reads only the envelope's query) while saying it had
+    /// updated the query.
+    ///
+    /// Only version 1 is opened, the version core reads (a numeric
+    /// <c>v</c> of 1, as core's <c>parse_saved_query_envelope</c> reads
+    /// it). Any other envelope, which a newer Slate wrote, stays whole as
+    /// the document (Codex round 2): core keeps such a row inert, so the
+    /// builder previews nothing from it and Update saved query sends the
+    /// envelope back, which core refuses in its own words. Opened, its
+    /// inner query went back bare and core stored it as version 1,
+    /// dropping the newer envelope.</summary>
+    internal static JsonObject SavedQueryDocument(string queryJson)
+    {
+        var root = (JsonObject)JsonNode.Parse(queryJson)!;
+        return root["v"] is JsonValue version
+            && version.TryGetValue(out long v)
+            && v == 1
+            && root["query"] is JsonObject query
+            ? (JsonObject)query.DeepClone()
+            : root;
+    }
 
     public BuilderEditContext Context { get; }
 

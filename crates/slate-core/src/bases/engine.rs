@@ -569,7 +569,11 @@ pub fn execute(
         deleted_content_regexes: RefCell::new(BTreeMap::new()),
     };
     let mut resolved_query = None;
-    if let QuerySource::Linked { from_path, depth } = &query.source
+    if let QuerySource::Linked {
+        from_path,
+        depth,
+        chosen_from_list,
+    } = &query.source
         && authored_link_path_is_extensionless(from_path)
     {
         match vault.resolve_link(from_path) {
@@ -578,6 +582,7 @@ pub fn execute(
                 canonical.source = QuerySource::Linked {
                     from_path: resolved_path,
                     depth: *depth,
+                    chosen_from_list: *chosen_from_list,
                 };
                 resolved_query = Some(canonical);
             }
@@ -978,7 +983,9 @@ fn source_predicates(source: &QuerySource, ctx: &EngineCtx<'_>, plan: &mut SqlPl
             plan.clauses.push("mtime_ms >= ?".to_string());
             plan.params.push(cutoff.to_string());
         }
-        QuerySource::Linked { from_path, depth } if *depth == 1 => {
+        QuerySource::Linked {
+            from_path, depth, ..
+        } if *depth == 1 => {
             plan.clauses.push(
                 "path IN (
                     SELECT l.target_path
@@ -4143,6 +4150,7 @@ mod tests {
                 QuerySource::Linked {
                     from_path: "Index.md".to_string(),
                     depth: 1,
+                    chosen_from_list: false,
                 },
             ),
         ];

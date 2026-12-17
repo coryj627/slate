@@ -31,32 +31,32 @@ public sealed partial class ConnectionsLeafTests
             host.Clear();
 
             // Away then back before the completion lands: SPEAKING at apply.
-            (ManualResetEventSlim gate, ManualResetEventSlim reached) = Park(leaf);
-            using (gate)
-            using (reached)
+            ParkedFetch parked = Park(leaf);
+            using (parked)
             {
                 host.Workspace.ShowConnections();
-                Assert.True(reached.Wait(TimeSpan.FromSeconds(10)), "the load never reached the gate");
+                Assert.True(parked.Reached.Wait(TimeSpan.FromSeconds(10)), "the load never reached the gate");
                 host.Workspace.ActiveLeaf = Host.OutlineLeaf;
                 host.ActivateLeaf();
-                gate.Set();
+                parked.Gate.Set();
                 host.Settle();
+                Assert.False(parked.TimedOut, "the parked fetch was to be held until its release, and its 30 s bound ran out first");
                 Assert.Equal([PanelLine(), Summary(leaf)], host.RelayLines);
                 Assert.Equal(["LeafPanelShown", "LeafPanelShown"], host.ShellEvents.Select(e => e.GetType().Name));
             }
 
             // Hide then away: not ACTIVE at apply — silent, whatever MOUNTED.
             host.Clear();
-            (ManualResetEventSlim gate2, ManualResetEventSlim reached2) = Park(leaf);
-            using (gate2)
-            using (reached2)
+            ParkedFetch parked2 = Park(leaf);
+            using (parked2)
             {
                 host.Workspace.ShowConnections();
-                Assert.True(reached2.Wait(TimeSpan.FromSeconds(10)), "the load never reached the gate");
+                Assert.True(parked2.Reached.Wait(TimeSpan.FromSeconds(10)), "the load never reached the gate");
                 host.Workspace.IsRightPaneVisible = false;
                 host.Workspace.ActiveLeaf = Host.OutlineLeaf;
-                gate2.Set();
+                parked2.Gate.Set();
                 host.Settle();
+                Assert.False(parked2.TimedOut, "the parked fetch was to be held until its release, and its 30 s bound ran out first");
                 Assert.Equal([PanelLine()], host.RelayLines);
                 Assert.Equal(ConnectionsLoadState.Ready, leaf.Publication.State);
             }

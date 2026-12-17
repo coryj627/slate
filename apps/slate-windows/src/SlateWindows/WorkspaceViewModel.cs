@@ -696,6 +696,11 @@ internal sealed partial class WorkspaceTabViewModel : BindableBase, IDisposable
                 : PropsCollapsed,
             ActiveCanvasSurface);
 
+    /// <summary>CB-38c test seam (E14): runs where a reload hands an open
+    /// popover to the tab's new coordinator; throwing here is a carry that
+    /// fails.</summary>
+    internal Action? PopoverCarryFaultForTests { get; set; }
+
     public void ReplaceItem(WorkspaceItemState item)
     {
         // W7-7 PR 7 (#1252, R-9; codex's final merge-delta check, note 2;
@@ -706,6 +711,11 @@ internal sealed partial class WorkspaceTabViewModel : BindableBase, IDisposable
         // the fault moves to the new document with the item, and every gate
         // still refuses.
         bool carriesFault = LastSaveFaulted && item == Item;
+        // Plan 47 CB-38c (Design 3): the rescan's same-item reload and a
+        // missing tab's re-seat carry an open popover the keys are in to the
+        // new coordinator, which has it before the host sees that coordinator.
+        EditorInteractionCoordinator.PopoverCarry? popoverCarry =
+            (_reloadingForRescan || _reseatingInPlace) && item == Item ? _editorInteractions?.CarryForReload() : null;
         // WB-22 (#1112): the find bar belongs to the note it searched; an
         // in-place change of item (navigation, a Base or canvas opened here)
         // closes it without moving focus. A same-item reload keeps it open
@@ -769,6 +779,26 @@ internal sealed partial class WorkspaceTabViewModel : BindableBase, IDisposable
         NotifyItemChanged();
         Load();
         InitializeEditorSession();
+        if (popoverCarry is not null)
+        {
+            try
+            {
+                PopoverCarryFaultForTests?.Invoke();
+                _editorInteractions?.AdoptCarriedPopover(popoverCarry);
+            }
+            catch (Exception exception) when (
+                exception is not OutOfMemoryException
+                    and not StackOverflowException
+                    and not AccessViolationException)
+            {
+                // CB-38c (D22, E14): a carry that fails is dropped and the
+                // popover closed, as a reload without a carry leaves it, so no
+                // half-adopted popover stays open and the tab's notifications
+                // below still run. The failure is logged by its type alone.
+                HostLog.Write(HostDiagnosticEvent.EditorPopoverCarryFailed, exception);
+                _editorInteractions?.CloseTransientUi();
+            }
+        }
 
         // Navigation replaces the tab's item IN PLACE; a reading-mode tab
         // must re-project or the surface keeps showing the previous
@@ -2396,6 +2426,26 @@ internal sealed partial class WorkspaceTabViewModel : BindableBase, IDisposable
     // W7-7 PR 7 (codex PR 7 round 4, finding 3): set while a rescan replaces
     // this tab in place.
     private bool _reloadingForRescan;
+
+    // Plan 47 CB-38c (Design 3): set while a Slate-owned Created or Renamed
+    // re-seats this missing tab in place (ReseatMissingTabs).
+    private bool _reseatingInPlace;
+
+    /// <summary>Plan 47 CB-38c: the funnel's re-seat of this missing tab, a
+    /// same-item replace that carries an open popover the keys are in.</summary>
+    internal void ReseatInPlace()
+    {
+        _reseatingInPlace = true;
+        try
+        {
+            ReplaceItem(Item);
+        }
+        finally
+        {
+            _reseatingInPlace = false;
+        }
+    }
+
     private CancellationToken _rescanReload;
 
     /// <summary>The last rescan reload's reading projection — completing at
@@ -2620,8 +2670,23 @@ internal sealed partial class WorkspaceViewModel : BindableBase, IDisposable
     /// constructed here with the retired document's reader row — its
     /// identity, PR 3's row key (the note's path, and a task's place in it)
     /// — so the surfaces' first publication reconciles its selection onto
-    /// that row, as a rename's retarget carries a board's (CD-32).</param>
-    internal Bases.BaseDocumentViewModel BaseDocumentFor(string path, bool load = true, BasesRow? seedRow = null)
+    /// that row, as a rename's retarget carries a board's (CD-32). Plan 47
+    /// CB-35b (#2070), the lead's R2: a base's rename seeds it the same way
+    /// (<see cref="RetargetBaseDocuments"/>).</param>
+    /// <param name="seedColumn">Plan 47 CB-35b (#2070), the lead's ruling on
+    /// the red team's R4-1: the retired document's record of the reader's
+    /// column, which rides with <paramref name="seedRow"/>. Both are set on a
+    /// document constructed here before anything can read them: before the
+    /// load, and before the caller attaches the document, whose surface lands
+    /// the keys on the reader's row in the reader's column. A document the
+    /// registry already holds keeps its own row and column alike.</param>
+    internal Bases.BaseDocumentViewModel BaseDocumentFor(
+        string path,
+        bool load = true,
+        BasesRow? seedRow = null,
+        (string Header, int Index)? seedColumn = null,
+        IReadOnlyList<(string Source, string Destination)>? seedMoves = null,
+        IReadOnlyList<string>? seedRowPaths = null)
     {
         string key = "file:" + path;
         if (!_baseDocuments.TryGetValue(key, out Bases.BaseDocumentViewModel? document))
@@ -2633,10 +2698,11 @@ internal sealed partial class WorkspaceViewModel : BindableBase, IDisposable
                 synchronousForTests: !_startInteractionBackgroundWork);
             _baseDocuments[key] = document;
             InstallBaseDocumentSeams(document);
-            if (seedRow is not null)
-            {
-                document.SelectedRow = seedRow;
-            }
+            // The red team's round 6 m-1: the seeded moves are numbered again for this document,
+            // and the seeded row is current through all of them.
+            document.SeedFromRename(seedRow, seedMoves ?? []);
+            document.ReadersColumn = seedColumn;
+            document.RowPathsBeforeTheMoves = seedRowPaths ?? [];
 
             // W7-7 PR 7 (codex PR 7 round 5, fix 3): a caller that loads the
             // document itself (the rescan's re-seat) constructs it unloaded.
@@ -3760,7 +3826,7 @@ internal sealed partial class WorkspaceViewModel : BindableBase, IDisposable
         // renamed tab keeps a document whose Retry reopens the OLD
         // path forever, and whose stale key the next release sweep
         // shuts down UNDER the live tab (red team round 2 blocker).
-        RetargetBaseDocuments(source, destination);
+        RetargetBaseDocuments(source, destination, BaseRetargetOrigin.OwnRename);
         // Same reason, same shape, for the canvas registry (CD-32).
         RetargetCanvasDocuments(source, destination);
         // W6-2 PR B2 (rule D, the rename hook; B2D-9): the Connections
@@ -3777,8 +3843,32 @@ internal sealed partial class WorkspaceViewModel : BindableBase, IDisposable
         SyncPanels();
     }
 
-    private void RetargetBaseDocuments(string source, string destination)
+    /// <summary>Plan 47 CB-35b (#2070), the merge judge's reviews of #2174: whose rename a
+    /// retarget of the Bases documents carries out. Every caller names it; there is no
+    /// default.</summary>
+    internal enum BaseRetargetOrigin
     {
+        /// <summary>A rename of this session's own: the moved base's document is seeded with the
+        /// retired one's moves and its kept row caught up through them, and the kept rows of the
+        /// bases that stay record the move.</summary>
+        OwnRename,
+
+        /// <summary>Another Slate session's rename, heard through the change feed
+        /// (<see cref="RetargetPathsForFeedRenames"/>). It records no move and moves no kept row: a
+        /// publication read from the shared index after the other session's commit and before this
+        /// retarget would otherwise have the rename replayed onto it twice (core's index revision is
+        /// the remedy, #2175). A moved base's document starts from the retired one's own moves,
+        /// which are this session's renames, recorded at their commit, with the kept row caught up
+        /// through those it has not gone through, and the reader's column; the feed's own pair is
+        /// never a move. Its surface finds the row by its key, as on <c>main</c>; a row the feed's
+        /// rename covered stays at its old path and matches nothing.</summary>
+        ChangeFeed,
+    }
+
+    /// <param name="origin">Whose rename this is (<see cref="BaseRetargetOrigin"/>).</param>
+    private void RetargetBaseDocuments(string source, string destination, BaseRetargetOrigin origin)
+    {
+        bool ownRename = origin == BaseRetargetOrigin.OwnRename;
         foreach (string oldKey in _baseDocuments.Keys
             .Where(key => key.StartsWith("file:", StringComparison.Ordinal)
                 && TryRetargetPath(key["file:".Length..], source, destination, out _))
@@ -3786,6 +3876,10 @@ internal sealed partial class WorkspaceViewModel : BindableBase, IDisposable
         {
             Bases.BaseDocumentViewModel oldDocument = _baseDocuments[oldKey];
             _baseDocuments.Remove(oldKey);
+            // Codex round 1 on NVDA route 7D: the rows the retired document shows, which a
+            // surface keeps showing until the new document's rows arrive, read before its
+            // shutdown.
+            IReadOnlyList<string> shownBefore = RowPathsShown(oldDocument);
             oldDocument.Shutdown();
             TrackRetiredBasesWork(oldDocument.WhenHandleClosed());
             _ = TryRetargetPath(
@@ -3795,7 +3889,47 @@ internal sealed partial class WorkspaceViewModel : BindableBase, IDisposable
                 .Where(candidate => candidate.IsBase
                     && string.Equals(candidate.Path, newPath, StringComparison.Ordinal)))
             {
-                tab.AttachBaseDocument(BaseDocumentFor(newPath));
+                if (!ownRename)
+                {
+                    // The merge judge's second blocker on #2174: a fresh document with no kept row
+                    // gave its surface's first bind nothing to match, and the keeper seated the
+                    // first row. The judge's review of 84a9d7f4 (M15B): the retired document's own
+                    // moves come too, with the kept row caught up through them, so a row chosen on
+                    // the old rows of this session's folder rename is found when the rows arrive.
+                    // The feed's own pair is never a move.
+                    MovedRow carried = CarriedReaderRow(oldDocument);
+                    tab.AttachBaseDocument(BaseDocumentFor(
+                        newPath,
+                        seedRow: carried.Row,
+                        seedColumn: oldDocument.ReadersColumn,
+                        seedMoves: [.. carried.Moves.Select(move => (move.Source, move.Destination))],
+                        seedRowPaths: shownBefore));
+                    continue;
+                }
+
+                // Plan 47 CB-35b (#2070), the lead's R2: the document at the new path
+                // starts from the retired one's reader row, as the rescan's re-seat does,
+                // and the surface finds that row among the new rows by its key. The
+                // lead's ruling (i): its reader's column comes with the row, seeded
+                // with it (the lead's ruling on R4-1).
+                // Codex round 1: a folder renamed under the reader moves the row's note
+                // too, so the row's path moves with it, as the base's own does.
+                MovedRow seed = MovedReaderRow(
+                    oldDocument.SelectedRow,
+                    oldDocument.SelectedRowSeq,
+                    oldDocument.Moves,
+                    oldDocument.LastMoveSeq,
+                    oldDocument.QueryGeneration,
+                    shownBefore,
+                    source,
+                    destination,
+                    seed: true);
+                tab.AttachBaseDocument(BaseDocumentFor(
+                    newPath,
+                    seedRow: seed.Row,
+                    seedColumn: oldDocument.ReadersColumn,
+                    seedMoves: [.. seed.Moves.Select(move => (move.Source, move.Destination))],
+                    seedRowPaths: shownBefore));
             }
         }
         if (BasesDockDocument is { } dockDocument
@@ -3804,8 +3938,195 @@ internal sealed partial class WorkspaceViewModel : BindableBase, IDisposable
         {
             // Silent re-dock at the new path: the target moved, the
             // user did nothing — no announcement (INV-4).
-            RedockBaseFileSilently(dockPath);
+            RedockBaseFileSilently(dockPath, source, destination, origin);
         }
+
+        if (ownRename)
+        {
+            MoveTheKeptReaderRows(source, destination);
+        }
+    }
+
+    /// <summary>Plan 47 CB-35b (#2070), NVDA route 7D: a rename from <paramref name="source"/> to
+    /// <paramref name="destination"/> moves the reader's row of every live base document whose
+    /// kept row it covers, whether or not it moved the base, and keeps the move for every live
+    /// base document showing a row it covers. The Files tree hands a folder's rename over one pair
+    /// per file, in path order: the base's own pair makes the document at the new path from the
+    /// row's old path, and only the row's own pair, later, covers the row; a base outside the
+    /// folder is never moved at all. The row is first caught up by the moves it still carries,
+    /// then moved as <see cref="MovedReaderRow"/> moves a new document's seed. Codex round 1 on
+    /// route 7D: the moves of the rows beside it are kept too, so a surface still showing the old
+    /// rows finds the kept row, or a row the reader chooses there, among the new ones, and its
+    /// first rows at the new paths end the moves. A rename that covers no row a document shows and
+    /// not its kept row changes nothing of it.</summary>
+    private void MoveTheKeptReaderRows(string source, string destination)
+    {
+        var seen = new HashSet<Bases.BaseDocumentViewModel>(ReferenceEqualityComparer.Instance);
+        IEnumerable<Bases.BaseDocumentViewModel> documents = BasesDockDocument is { } dock
+            ? _baseDocuments.Values.Append(dock)
+            : _baseDocuments.Values;
+        foreach (Bases.BaseDocumentViewModel document in documents.ToList())
+        {
+            if (!seen.Add(document))
+            {
+                continue;
+            }
+
+            MovedRow moved = MovedReaderRow(
+                document.SelectedRow,
+                document.SelectedRowSeq,
+                document.Moves,
+                document.LastMoveSeq,
+                document.QueryGeneration,
+                RowPathsShown(document),
+                source,
+                destination);
+            if (!ReferenceEquals(moved.Moves, document.Moves))
+            {
+                document.KeepMoves(moved.Moves, moved.LastSeq);
+            }
+
+            if (moved.RowSeq != document.SelectedRowSeq || !Equals(moved.Row, document.SelectedRow))
+            {
+                document.KeepRow(moved.Row, moved.RowSeq);
+            }
+        }
+    }
+
+    /// <summary>Plan 47 CB-35b (#2070), Codex round 1 on NVDA route 7D: the row paths a base
+    /// document shows: its rows, else, for a document made for a rename that has none yet, the
+    /// rows its retired document showed.</summary>
+    internal static IReadOnlyList<string> RowPathsShown(Bases.BaseDocumentViewModel document) =>
+        document.Result is { } result
+            ? [.. result.Rows.Select(row => row.FilePath).Distinct(StringComparer.Ordinal)]
+            : document.RowPathsBeforeTheMoves;
+
+    /// <summary>Plan 47 CB-35b (#2070), the merge judge's review of 84a9d7f4 (M15B): what
+    /// another Slate session's rename of a base's own file carries from the retired
+    /// <paramref name="document"/> to the new one: the retired document's own moves, which are this
+    /// session's renames, recorded at their commit, and its kept row caught up through those it has
+    /// not gone through, each by the first that covers it. The feed's own pair is not among them
+    /// (<see cref="BaseRetargetOrigin.ChangeFeed"/>).</summary>
+    internal static MovedRow CarriedReaderRow(Bases.BaseDocumentViewModel document)
+    {
+        BasesRow? row = document.SelectedRow is { } kept
+            && TryMovePath(kept.FilePath, document.Moves, document.SelectedRowSeq, out string caughtUp)
+                ? kept with { FilePath = caughtUp }
+                : document.SelectedRow;
+        return new MovedRow(row, document.LastMoveSeq, document.Moves, document.LastMoveSeq);
+    }
+
+    /// <summary>Plan 47 CB-35b (#2070), Codex round 1 on NVDA route 7D and the lead's R5:
+    /// <paramref name="path"/> at its moved path, by the first of <paramref name="moves"/> after
+    /// <paramref name="afterSeq"/> that covers it, if any does.</summary>
+    internal static bool TryMovePath(
+        string path, IReadOnlyList<Bases.BaseDocumentViewModel.RowMove> moves, long afterSeq, out string moved)
+    {
+        foreach (Bases.BaseDocumentViewModel.RowMove move in moves)
+        {
+            if (move.Seq > afterSeq && TryRetargetPath(path, move.Source, move.Destination, out moved))
+            {
+                return true;
+            }
+        }
+
+        moved = path;
+        return false;
+    }
+
+    /// <summary>Plan 47 CB-35b (#2070), the lead's R5: what a rename leaves of a base document's
+    /// kept row and moves: the row, the move <c>Seq</c> it is current through, the moves, and the
+    /// last <c>Seq</c> handed out.</summary>
+    internal readonly record struct MovedRow(
+        BasesRow? Row, long RowSeq, IReadOnlyList<Bases.BaseDocumentViewModel.RowMove> Moves, long LastSeq);
+
+    /// <summary>Plan 47 CB-35b (#2070), Codex round 1: the reader's row for a document made at a
+    /// renamed path, or moved under a document that stays, and the moves the document keeps. A
+    /// rename from <paramref name="source"/> to <paramref name="destination"/> that covers the
+    /// row's note (a folder that holds the base and its notes) moves the row's path as it moves
+    /// the base's, keeping its task ordinal; the moves are returned so the surface can still find
+    /// the row under its old path until it binds rows at the new paths. Codex round 2: a landing
+    /// on the rows the surface still shows may have written the row back at an old path, so the
+    /// row is first caught up through the moves it has not gone through (<paramref name="rowSeq"/>,
+    /// the lead's R5), each by the first that covers it, then moved by this rename; the row and
+    /// its sequence are written together, only when this rename covers the caught-up row (the
+    /// red team's round 6 m-2), or always for a <paramref name="seed"/>, whose document starts
+    /// from them. A pending move whose destination this rename covers is joined with it, from
+    /// the old rows' paths, and takes this rename's <paramref name="generation"/>. Codex round 1
+    /// on route 7D: this rename's move is added, with the next sequence and
+    /// <paramref name="generation"/>, when it covers a row path the document shows
+    /// (<paramref name="shown"/>) that no pending move carries, or a kept row that no pending
+    /// move brought to its path, so a row the reader chooses beside the kept one on the old rows
+    /// is found among the new ones too. The list is bounded by what the document shows: a shown
+    /// path adds a move at most once, since a later rename that covers it joins that move, the
+    /// kept row adds at most one more, and no move is kept twice, so it holds at most one move
+    /// per row path shown, plus one.</summary>
+    internal static MovedRow MovedReaderRow(
+        BasesRow? row,
+        long rowSeq,
+        IReadOnlyList<Bases.BaseDocumentViewModel.RowMove> pending,
+        long lastSeq,
+        int generation,
+        IReadOnlyList<string> shown,
+        string source,
+        string destination,
+        bool seed = false)
+    {
+        BasesRow? caughtUp = row is not null && TryMovePath(row.FilePath, pending, rowSeq, out string caughtUpPath)
+            ? row with { FilePath = caughtUpPath }
+            : row;
+        string? keptBefore = caughtUp?.FilePath;
+        string movedPath = string.Empty;
+        bool coversTheKeptRow = keptBefore is not null && TryRetargetPath(keptBefore, source, destination, out movedPath);
+
+        // This rename's move is kept when it covers a row path shown that no pending move carries
+        // (a pending move covering it is joined below), or the kept row when no pending move
+        // brought the row to where it is. Each shown path is tested against this rename alone
+        // first, and against the pending moves only when this rename covers it, so a folder's
+        // report of one pair per file costs one pass over the rows a pair.
+        bool coversAnUncarriedRow = shown.Any(path =>
+            TryRetargetPath(path, source, destination, out _)
+            && !pending.Any(carried => TryRetargetPath(path, carried.Source, carried.Destination, out _)));
+        bool coversAnUncarriedKeptRow = coversTheKeptRow
+            && !pending.Any(carried => TryRetargetPath(keptBefore!, carried.Destination, carried.Destination, out _));
+        bool adds = coversAnUncarriedRow || coversAnUncarriedKeptRow;
+        bool joins = pending.Any(carried => TryRetargetPath(carried.Destination, source, destination, out _));
+
+        // Codex round 2 on route 7D: a pair that joins no move and adds none leaves the list as it
+        // is, which every pair whose row a move already carries does, and every pair of the
+        // listener's second pass; rebuilding it each time made a folder's report cost the cube of
+        // its size. A rebuild checks each move once, through a hash set.
+        IReadOnlyList<Bases.BaseDocumentViewModel.RowMove> moves = pending;
+        if (joins || adds)
+        {
+            var rebuilt = new List<Bases.BaseDocumentViewModel.RowMove>(pending.Count + 1);
+            var kept = new HashSet<(string Source, string Destination)>(pending.Count + 1);
+            foreach (Bases.BaseDocumentViewModel.RowMove move in pending)
+            {
+                bool joined = TryRetargetPath(move.Destination, source, destination, out string further);
+                string now = joined ? further : move.Destination;
+                if (!string.Equals(move.Source, now, StringComparison.Ordinal) && kept.Add((move.Source, now)))
+                {
+                    rebuilt.Add(joined ? move with { Destination = now, Gen = generation } : move);
+                }
+            }
+
+            if (adds && kept.Add((source, destination)))
+            {
+                rebuilt.Add(new Bases.BaseDocumentViewModel.RowMove(source, destination, ++lastSeq, generation));
+            }
+
+            moves = rebuilt;
+        }
+
+        if (coversTheKeptRow)
+        {
+            return new MovedRow(caughtUp! with { FilePath = movedPath }, lastSeq, moves, lastSeq);
+        }
+
+        return seed
+            ? new MovedRow(caughtUp, lastSeq, moves, lastSeq)
+            : new MovedRow(row, rowSeq, moves, lastSeq);
     }
 
     /// <summary>#1077 (contract I6): after a Created or Renamed
@@ -3849,11 +4170,31 @@ internal sealed partial class WorkspaceViewModel : BindableBase, IDisposable
             {
                 continue;
             }
+            // Plan 47 CB-35b (#2070): a base tab gets its base again after the
+            // in-place re-seat, at the stored spelling and seeded with the
+            // reader's row, through the attach funnel the rescan's replace
+            // uses (ReplaceTabItem), and the base sweep retires a document
+            // left at the old spelling. Only the base sweep runs: the
+            // replace's canvas sweep could retire a board that an earlier
+            // canvas re-seat left at its old spelling, and that board's
+            // shutdown can speak a mode's restoration. A canvas tab gets no
+            // board here, because its load and mode-restoration sentences
+            // need a screen-reader pass (#2164).
+            BasesRow? baseSeat = tab.IsBase ? tab.Base?.SelectedRow : null;
+            // The reader's column rides with the row (fix (C), as the lead's ruling
+            // (i) carries it at the other seeds), seeded with it (the lead's ruling
+            // on R4-1).
+            (string Header, int Index)? baseColumn = tab.IsBase ? tab.Base?.ReadersColumn : null;
             if (!string.Equals(stored, tab.Path, StringComparison.Ordinal))
             {
                 tab.RetargetPath(stored);
             }
-            tab.ReplaceItem(tab.Item);
+            tab.ReseatInPlace();
+            if (tab.IsBase)
+            {
+                AttachTabDocumentsIfNeeded(tab, baseSeed: baseSeat, baseColumnSeed: baseColumn);
+                ReleaseUnreferencedBaseDocuments();
+            }
         }
     }
 
@@ -4639,12 +4980,23 @@ internal sealed partial class WorkspaceViewModel : BindableBase, IDisposable
             || normalized.StartsWith(ancestor + "/", StringComparison.Ordinal);
     }
 
-    private static bool TryRetargetPath(
+    /// <summary>Plan 47 CB-35b (#2070), the lead's ruling on the wall-clock census: the calls of
+    /// <see cref="TryRetargetPath"/> made on this thread, each one path compared with a rename.
+    /// The cost facts read it before and after the work they measure, so a cost that grows
+    /// faster than they allow fails on a count, not a clock; it is per thread, so facts on other
+    /// threads cannot move it, and nothing else reads it.</summary>
+    [ThreadStatic]
+    private static long t_pathComparisons;
+
+    internal static long PathComparisonsForTests => t_pathComparisons;
+
+    internal static bool TryRetargetPath(
         string path,
         string source,
         string destination,
         out string retargeted)
     {
+        t_pathComparisons++;
         string normalized = NormalizeWorkspacePath(path);
         if (string.Equals(normalized, source, StringComparison.Ordinal))
         {

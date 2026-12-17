@@ -319,11 +319,14 @@ public partial class MainWindow
         }
     }
 
+    /// <summary>Plan 47 CB-35b (#2070): a run's publication (a preview, the apply, a failure, an
+    /// apply that never ran) ends here, laid out.</summary>
     private void BulkRenameSheet_RunPublished()
     {
         if (_observedBulkRenameSheet is { } sheet)
         {
             BindBulkRenameGrid(sheet);
+            PublishedList.Settle(BulkRenamePreviewGrid);
         }
     }
 

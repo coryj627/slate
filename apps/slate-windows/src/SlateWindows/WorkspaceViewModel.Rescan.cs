@@ -296,7 +296,10 @@ internal sealed partial class WorkspaceViewModel
             {
                 // The registries can hold a tab's own document, so only a
                 // rename that moved its tabs, or found none, moves them.
-                RetargetBaseDocuments(source, destination);
+                // Plan 47 CB-35b (#2070), the merge judge's reviews of #2174: another session's
+                // rename records no move and moves no kept row (#2175); a moved base carries its
+                // own moves and kept row, caught up through them, found again by key.
+                RetargetBaseDocuments(source, destination, BaseRetargetOrigin.ChangeFeed);
                 RetargetCanvasDocuments(source, destination);
             }
 
@@ -651,6 +654,10 @@ internal sealed partial class WorkspaceViewModel
                 // row in the document's first publication.
                 CanvasSelection? seat = tab.Canvas?.Selection;
                 uniffi.slate_uniffi.BasesRow? baseSeat = tab.Base?.SelectedRow;
+                // Plan 47 CB-35b (#2070), the lead's ruling (i): the reader's column
+                // rides with the row, seeded with it so the attach's own landing and
+                // the base's first publication read it (the lead's ruling on R4-1).
+                (string Header, int Index)? baseColumn = tab.Base?.ReadersColumn;
                 if (respelled)
                 {
                     tab.RetargetPath(stored);
@@ -664,7 +671,7 @@ internal sealed partial class WorkspaceViewModel
                 // the stored spelling is constructed WITHOUT a load of its
                 // own (the RetargetCanvasDocuments precedent), so the run's
                 // load below is its one load.
-                ReplaceTabItem(tab, tab.Item, load: false, canvasSeed: seat, baseSeed: baseSeat);
+                ReplaceTabItem(tab, tab.Item, load: false, canvasSeed: seat, baseSeed: baseSeat, baseColumnSeed: baseColumn);
                 if (tab.Canvas is { } board)
                 {
                     if (!reseated.Add(board))

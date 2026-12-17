@@ -259,7 +259,38 @@ const MIGRATIONS: &[Migration] = &[
 /// `cache_size_pages` sets the SQLite page cache; per `SessionConfig` defaults
 /// this is 4096 on desktop and 512 on mobile (see `docs/plans/05` §9.3.5).
 pub fn open_database(path: &Path, cache_size_pages: u32) -> Result<Connection, DbError> {
-    let conn = open_connection(path, Access::ReadWrite).inspect_err(|error| {
+    finish_database(
+        open_connection(path, Access::ReadWrite),
+        path,
+        cache_size_pages,
+    )
+}
+
+/// Plan 47 CB-45c (Call F (a); Codex round 1): [`open_database`], with the
+/// device and inode of the file the connection opened, as SQLite's own
+/// `fstat` of its descriptor reported them while it opened
+/// ([`anchored::opened_file`]); `None` when it reported none. The identity
+/// is the open file's, never the name's, so a file replaced at the cache's
+/// name after the open is not taken for it.
+#[cfg(all(
+    any(target_os = "macos", target_os = "linux"),
+    target_pointer_width = "64"
+))]
+pub(crate) fn open_database_identified(
+    path: &Path,
+    cache_size_pages: u32,
+) -> Result<(Connection, Option<FileIdentity>), DbError> {
+    let (opened, identity) = anchored::opened_file(|| open_connection(path, Access::ReadWrite));
+    Ok((finish_database(opened, path, cache_size_pages)?, identity))
+}
+
+/// The rest of [`open_database`] after its open.
+fn finish_database(
+    opened: rusqlite::Result<Connection>,
+    path: &Path,
+    cache_size_pages: u32,
+) -> Result<Connection, DbError> {
+    let conn = opened.inspect_err(|error| {
         // A session's cache opens by its synthetic anchored path; the
         // diagnostic names the cache a person would recognise (plan 43 PR
         // 22a, design §4.2), and only at `debug` (the #507 privacy rule).
@@ -351,7 +382,24 @@ pub(crate) enum ReaderOpen {
     /// The connection did not answer read-only for its main database, so
     /// it is not the connection the session asked for.
     NotReadOnly,
+    /// Plan 47 CB-45c (Call F (a)): the file at the cache's name, just
+    /// before the open or just after it, is not the file the session's
+    /// connection opened, as when a sync client replaced it. A connection to
+    /// it would answer from another index, so the session reads on its main
+    /// connection for its whole life.
+    #[cfg(all(
+        any(target_os = "macos", target_os = "linux"),
+        target_pointer_width = "64"
+    ))]
+    NotSameFile,
 }
+
+/// Plan 47 CB-45c (Call F (a)): a file's device and inode.
+#[cfg(all(
+    any(target_os = "macos", target_os = "linux"),
+    target_pointer_width = "64"
+))]
+pub(crate) type FileIdentity = (libc::dev_t, libc::ino_t);
 
 /// A session's read connection (plan 47 CB-45b, #1718; CB-45's design §1
 /// and §2): read-only, through [`open_connection`]'s one exit, with core's
@@ -359,9 +407,75 @@ pub(crate) enum ReaderOpen {
 /// 512 pages, a 250 ms busy timeout, and two checks. An error from either
 /// check is an error, which the caller treats as a failed open it may try
 /// again; only the checks' answers mean the session has no read
-/// connection.
+/// connection. On macOS and Linux the session opens it through
+/// `open_reader_of` instead (CB-45c, Call F (a)).
+#[cfg(not(all(
+    any(target_os = "macos", target_os = "linux"),
+    target_pointer_width = "64"
+)))]
 pub(crate) fn open_reader(path: &Path, cache_size_pages: u32) -> rusqlite::Result<ReaderOpen> {
-    let conn = open_connection(path, Access::ReadOnly)?;
+    configure_reader(open_connection(path, Access::ReadOnly)?, cache_size_pages)
+}
+
+/// Plan 47 CB-45c (Call F (a)): the session's read connection on macOS and
+/// Linux, configured and checked as `open_reader` does elsewhere, reading
+/// only the file `expected` names: the file the session's connection opened
+/// ([`open_database_identified`]). The identity compared is the one of the
+/// file this open reached, as SQLite's own `fstat` of its descriptor
+/// reported it ([`anchored::opened_file`]), never the one of the file at the
+/// cache's name, so no replacement at the name before, during or after the
+/// open can pass (Codex round 1). A different file, or none reported,
+/// answers [`ReaderOpen::NotSameFile`] before any statement reads it, and
+/// the connection is closed through SQLite, which keeps the process's locks
+/// on the session's file.
+#[cfg(all(
+    any(target_os = "macos", target_os = "linux"),
+    target_pointer_width = "64"
+))]
+pub(crate) fn open_reader_of(
+    path: &Path,
+    cache_size_pages: u32,
+    expected: FileIdentity,
+) -> rusqlite::Result<ReaderOpen> {
+    let (opened, identity) = anchored::opened_file(|| open_connection(path, Access::ReadOnly));
+    let conn = opened?;
+    #[cfg(test)]
+    reader_open_seam::fire();
+    if identity != Some(expected) {
+        return Ok(ReaderOpen::NotSameFile);
+    }
+    configure_reader(conn, cache_size_pages)
+}
+
+/// Test seam (CB-45c, Codex round 1): runs once on this thread right after
+/// [`open_reader_of`]'s open and before its check, so a fact can put the
+/// session's file back at the cache's name after the read connection opened
+/// another one.
+#[cfg(all(
+    test,
+    any(target_os = "macos", target_os = "linux"),
+    target_pointer_width = "64"
+))]
+pub(crate) mod reader_open_seam {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static AFTER_OPEN: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+    }
+
+    pub(crate) fn install(after_open: impl FnOnce() + 'static) {
+        AFTER_OPEN.with(|slot| *slot.borrow_mut() = Some(Box::new(after_open)));
+    }
+
+    pub(super) fn fire() {
+        if let Some(after_open) = AFTER_OPEN.with(|slot| slot.borrow_mut().take()) {
+            after_open();
+        }
+    }
+}
+
+/// The read connection's configuration and its two checks.
+fn configure_reader(conn: Connection, cache_size_pages: u32) -> rusqlite::Result<ReaderOpen> {
     // First: `cache_size` reads the schema, which a writer holding a cache
     // not in WAL locked would otherwise keep waiting for under rusqlite's
     // five-second default (Codex round 1).

@@ -28,7 +28,7 @@ namespace SlateWindows.Tests.Censuses;
 /// <para>
 /// Rule 3 (#1673) is the first. A later rule is appended as a block of its
 /// own at the end of the file: rules 1 and 2 (plan 47 CB-6) stand after it,
-/// and rule 4 (plan 47 CB-7) after them.
+/// rule 4 (plan 47 CB-7) after them, and rule 5 (#2150) last.
 /// </para>
 /// </remarks>
 [Trait("census", "test-wait")]
@@ -1509,7 +1509,7 @@ public sealed class TestWaitCensus
         /// lambda, anonymous method, local function, method or accessor.</summary>
         public static SyntaxNode? FunctionAround(SyntaxNode node) => node.Ancestors().FirstOrDefault(IsFunction);
 
-        private static bool IsFunction(SyntaxNode node) =>
+        internal static bool IsFunction(SyntaxNode node) =>
             node is AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax or BaseMethodDeclarationSyntax or AccessorDeclarationSyntax;
 
         /// <summary>Whether a loop that can end early stands between
@@ -2917,6 +2917,11 @@ public sealed class TestWaitCensus
             "quiesce: 40 drains of the leaf, then no row has been resolved"),
         ("CitationAsyncInterleavingTests.cs", "AReloadPublishesTheClearBeforeTheNewReadLands", 1,
             "quiesce: 40 drains of the leaf, so the first load's publications are all in before they are counted"),
+        ("EditorPopoverOutsideChangeTests.cs", "AwayAndBack", 1,
+            "timeout-under-test: away past ForegroundRescanRoute.MinimumAway (2 s), so the return runs what waited"),
+        ("EditorPopoverOutsideChangeTests.cs", "EveryRunReasonKeepsThePopover", 1,
+            "timeout-under-test: past the open scan's 5 s Foreground cooldown, so the Foreground run is not skipped; "
+            + "the lifecycle's scan clock has no seam the shown window's bench reaches"),
         ("HistoryAsyncInterleavingTests.cs", "QuiesceAsync", 1, "quiesce: 10 drains, since a drained body can queue follow-up work"),
         ("HotExitTests.cs", "AChangedSnapshotIsWrittenAfterTheDebounce", 1,
             "late-arrival: 200 ms into the fact's own 5 s debounce the second edit is not written"),
@@ -3027,6 +3032,9 @@ public sealed class TestWaitCensus
     [Fact]
     public void NoNewFixedDelayStandsBeforeAnAssertion()
     {
+        // Every project's faults are gathered first, so no project's red
+        // hides another's (#2150 W3).
+        List<string> failures = [];
         foreach (TestProject read in Walk.Value)
         {
             string project = read.Name;
@@ -3034,7 +3042,8 @@ public sealed class TestWaitCensus
             foreach ((string _, string name, int floor) in DelayCallsAtLeast.Where(entry => entry.Project == project))
             {
                 int seen = calls.Count(call => call.Name == name);
-                Assert.True(
+                AddUnless(
+                    failures,
                     seen >= floor,
                     $"rule 1 saw {seen} calls to {name} in {project}; it saw at least {floor} when the census was written, so "
                     + "it has lost sight of the name.");
@@ -3044,14 +3053,29 @@ public sealed class TestWaitCensus
                 [.. calls.Where(call => call.Standing == Standing.Site).Select(call => call.At)],
                 project == UnitProject ? UnitFixedDelays : GateFixedDelays,
                 project == UnitProject ? UnitDelayReasons : GateDelayReasons);
-            Assert.True(
+            AddUnless(
+                failures,
                 faults.Count == 0,
                 $"{project}: a fixed delay stands before an assertion, and the pinned list does not hold it as it is.\n"
                 + "new: wait on the condition, or add an entry and say in the PR why none could be waited on.\n"
                 + "stale: lower or remove it.\n"
                 + string.Join("\n", faults));
         }
+        AssertNoneFailed(failures);
     }
+
+    /// <summary>Each fault of a rule fact, gathered across projects.</summary>
+    private static void AddUnless(List<string> failures, bool holds, string message)
+    {
+        if (!holds)
+        {
+            failures.Add(message);
+        }
+    }
+
+    /// <summary>One assert for every project's faults.</summary>
+    private static void AssertNoneFailed(List<string> failures) =>
+        Assert.True(failures.Count == 0, string.Join("\n\n", failures));
 
     /// <summary>Rule 1's reading of every call to a delay's name in
     /// <paramref name="sources"/>.</summary>
@@ -3412,6 +3436,7 @@ public sealed class TestWaitCensus
     [Fact]
     public void AnElapsedCeilingGoesThroughWallClockBudgetOrIsABenchmark()
     {
+        List<string> failures = [];
         foreach (TestProject read in Walk.Value)
         {
             bool unit = read.Name == UnitProject;
@@ -3419,7 +3444,8 @@ public sealed class TestWaitCensus
                 ElapsedCeilings(read.Compilation, read.Sources, FileIn(read.Name)),
                 unit ? UnitElapsedCeilings : GateElapsedCeilings,
                 unit ? UnitCeilingReasons : GateCeilingReasons);
-            Assert.True(
+            AddUnless(
+                failures,
                 faults.Count == 0,
                 $"{read.Name}: a fact asserts that a wall-clock reading stayed under a ceiling, and the pinned list does not "
                 + "hold it as it is. A loaded runner lengthens every reading.\n"
@@ -3429,6 +3455,7 @@ public sealed class TestWaitCensus
                 + "stale: lower or remove it.\n"
                 + string.Join("\n", faults));
         }
+        AssertNoneFailed(failures);
     }
 
     /// <summary>Rule 2: every elapsed-time ceiling a fact asserts in
@@ -5118,4 +5145,4645 @@ public sealed class TestWaitCensus
                 && GateFileMethods.Contains(name)
                 && IsOnGateFile(call, model ??= compilation.GetSemanticModel(tree)));
         });
+
+    // ---- Rule 5 (#2150): a park outlasts its fact, and every path releases it ----
+    //
+    // A park is a wait whose answer is discarded, with a bound, on a thread
+    // other than its fact's. Rule 5 reads one as a wait (by the method's
+    // symbol: ManualResetEventSlim, SemaphoreSlim and CountdownEvent's
+    // Wait, Task.Wait and Task.WaitAll, WaitHandle.WaitOne and WaitAll,
+    // Barrier.SignalAndWait, Thread.Join, SpinWait.SpinUntil) with a bound
+    // argument, whose answer is not used, and whose innermost function is
+    // none of: a fact's own body (an attribute deriving from xUnit's
+    // FactAttribute); a lambda handed as the body to StaThread.Run or
+    // RunPumped, or to a member that hands its own delegate parameter to one
+    // of them (one level); a lambda handed to PumpedDispatcher.Run or to an
+    // xUnit Assert method; a method that implements IDisposable.Dispose or
+    // IAsyncDisposable.DisposeAsync. Everything else is a park: a seam
+    // lambda, a worker, a local function, a member of a double.
+    //
+    // An answer is used when it reaches an Assert argument, a throw or a
+    // fault the expiry hands back (a lambda returning an Exception), a loop
+    // condition whose exit path counts, an if or ?: through the expiry's
+    // path, a local followed to its reads, a record (a local an Assert in
+    // its declaring function reads, or a field or property of a test-assembly
+    // type, which 5d holds to its holders), a return followed to every call,
+    // or a test member's parameter; five steps at most. A path that
+    // branches (an if, a switch, a try and its catches, a loop body that may
+    // not run, the arms of a ?: or a switch expression, the right side of
+    // &&, ||, ?? and ?.) counts only when every branch it reaches counts; a
+    // goto fails it.
+    //
+    // 5a: a park's bound folds to exactly its project's park bound
+    //     (Parks.Bound in the unit project, GateParkBound in the gate's).
+    // 5b: every StaThread budget plus its unwind grace is below Parks.Bound,
+    //     every bounded Thread.Join in the gate project is below
+    //     GateParkBound, and each park bound plus 2 min is at or under the
+    //     hang dump of every workflow step that runs its project.
+    //
+    // What rule 5 does not prove. It reads shapes, not runs: a bound past
+    // every budget is a margin for a plain fact, not a proof. Its scope is by
+    // symbol, so a new helper that runs a lambda on the fact's thread makes
+    // that lambda's waits parks until it is named here. A wait with no bound
+    // is outside it, and so is one whose bound folds to Timeout.Infinite,
+    // InfiniteTimeSpan or any negative (it never runs out) or to zero (a
+    // poll, which never parks). Whether a park's expiry is its fact's
+    // design is a reading; the rule sees only whether its answer is used.
+
+    /// <summary>The gate project's park bound: its job's hang dump is 5 min
+    /// (windows.yml, the flaui job), so <see cref="Parks.Bound"/> would
+    /// outlast it. Three minutes is past the gate's own fact budget (a 120 s
+    /// <c>Thread.Join</c>) with 60 s of room, and leaves 2 min of the dump's
+    /// limit for a blocked fact's other steps.</summary>
+    internal static readonly TimeSpan GateParkBound = TimeSpan.FromMinutes(3);
+
+    /// <summary>The room a fact blocked on a park has for its other steps
+    /// under its job's hang dump: a margin, not a proof.</summary>
+    private static readonly TimeSpan HangRoom = TimeSpan.FromMinutes(2);
+
+    /// <summary>Rule 5's words, and the parts of it each exempts. No word
+    /// exempts 5e.</summary>
+    private static readonly Dictionary<string, string[]> ParkReasons = new(StringComparer.Ordinal)
+    {
+        // The wait runs on the fact's own thread through a helper the scope
+        // cannot see; its expiry lets the fact go on past an unmet wait.
+        ["fact-thread"] = ["5a", "5c"],
+        // StaThread's own bounded waits and the facts about them: each
+        // reports its expiry in the harness's own report, where an Assert
+        // would throw inside the timeout's report.
+        ["harness"] = ["5a", "5c"],
+        // A budget the fold cannot reach, with its worst case.
+        ["computed-budget"] = ["5b"],
+        // A model call site whose park the fact reads through the cell's
+        // resources.
+        ["model-arrangement"] = ["5d"],
+        // A static record no creation holds, so no holder can be followed;
+        // the reason names the readers that fail a fact on it.
+        ["static-record"] = ["5d"],
+        // A read made only to describe a failure: wherever the gate's journeys
+        // use it, its answer only shapes the message of an assert that fails
+        // either way (#2150 W3, the lead's ruling: no message carried through
+        // string interpolation counts as a use). For this one pin only.
+        ["diagnosis read"] = ["5a"],
+    };
+
+    /// <summary>The unit project's pinned waits and budgets. A count is the
+    /// number of its member's sites the rule its reason exempts names.</summary>
+    private static readonly (string File, string Member, int Count, string Reason)[] UnitParkPins =
+    [
+        ("CanvasPublicationSlotTests.cs", "AssertVictimCompletesUnderContention", 2,
+            "fact-thread: the helper's spin and its contender's Join run on the fact's thread"),
+        ("CommandPaletteRealInputTests.cs", "WaitOn", 1,
+            "fact-thread: WaitOn's spin runs on the fact's thread, in its cleanup"),
+        ("Support/CanvasWorker.cs", "Join", 1,
+            "fact-thread: CanvasWorker.Join runs on the fact's thread and rethrows what the body threw"),
+        ("Support/StaThread.cs", "Run", 1,
+            "harness: the run's own join; its expiry waits again for the unwind, then throws the timeout's report"),
+        ("Support/StaThread.cs", "RunDumper", 2,
+            "harness: the dump's output waits return the sentence the timeout's report carries"),
+        ("Support/StaThread.cs", "StackOf", 1,
+            "harness: the stack wait returns the sentence the timeout's report carries"),
+        ("Support/StaThread.cs", "FreeClasses", 1,
+            "harness: the OS exit wait returns the sentence the timeout's report carries"),
+        ("StaThreadTests.cs", "AWedgedBodyWhoseThreadStartedLateIsStillTracked", 1,
+            "harness: a fact about the harness's own wedge report, whose 0.2 s budget the park outlives by design"),
+        ("ReadingDiagramTests.cs", "RunSta", 1,
+            "computed-budget: LandingWait's budget, at worst 110 s"),
+        ("Censuses/ReadingEmbeddedElementCensus.cs", "Run", 1,
+            "computed-budget: LandingWait's budget, at worst 130 s"),
+        ("ConnectionsLeafTests.Model.cs", "FailedArrangement", 1,
+            "model-arrangement: it discards Arrange's answer; its park goes to resources.Parked, which the fact asserts"),
+        ("Support/StaThread.cs", "Run", 1,
+            "static-record: s_wedged; LeakedDispatcherGuard throws Wedged()'s report after every fact, and StaThreadTests assert it"),
+    ];
+
+    /// <summary>The gate project's pinned waits: helpers that run on the
+    /// fact's own thread, and one read made only to describe a
+    /// failure.</summary>
+    private static readonly (string File, string Member, int Count, string Reason)[] GateParkPins =
+    [
+        ("ShellAccessibilityTests.cs", "WaitForRealizedItemBounds", 1,
+            "fact-thread: the helper's spin runs on the fact's thread"),
+        ("ShellAccessibilityTests.cs", "AssertAnArrowRevealsAnOffBoardDestination", 1,
+            "fact-thread: the helper's spin runs on the fact's thread"),
+        ("ShellAccessibilityTests.cs", "ChooseRadio", 1,
+            "fact-thread: its expiry presses Space, and an asserted wait follows"),
+        ("ShellAccessibilityTests.ReadingCaretMouse.cs", "PointsBeside", 1,
+            "fact-thread: the spin runs on the fact's thread"),
+        ("ShellAccessibilityTests.RegionStops.cs", "ClickFilterFromOutsideTheGroup", 1,
+            "fact-thread: the helper's spin runs on the fact's thread"),
+        ("ShellAccessibilityTests.ReadingDiagramLines.cs", "DiagramLinesStderrOf", 1,
+            "fact-thread: its expiry leaves the diagnosis without stderr"),
+        ("ShellAccessibilityTests.NoteHeader.cs", "TryBoundedDiagnosisRead", 1,
+            "diagnosis read: in the gate's journeys the answer and `failure` only shape the message of the Assert.Fail at NoteHeader 273, which fails either way; RestingPointerDiagnosisTests asserts the answer itself"),
+    ];
+
+    /// <summary>The gate's bounded <c>Thread.Join</c> calls on main, read by
+    /// name: a new one is read and added here.</summary>
+    private static readonly (string File, string Member)[] GateJoins =
+    [
+        ("ShellAccessibilityTests.cs", "FluentShell_UiaPatternsKeyboardFocusAndAxe_AreClean"),
+        ("ShellAccessibilityTests.Rescan.cs", "InAnotherSession"),
+    ];
+
+    /// <summary>Every workflow step that runs a test project, with the hang
+    /// dump its park bound must stay under.</summary>
+    private static readonly (string Project, string Workflow, string Job, string Step)[] HangLimitSteps =
+    [
+        (UnitProject, "windows.yml", "windows", "Test"),
+        (UnitProject, "windows.yml", "windows-model-shard", "Test (the Connections model)"),
+        (UnitProject, "nightly.yml", "windows-full-stress", "Run expanded Windows stress families"),
+        (UnitProject, "windows-ci-pilot.yml", "build-app", "App tests"),
+        (UnitProject, "windows-ci-pilot.yml", "model-shard", "Execute all three model facts over this complete global-ordinal partition"),
+        (GateProject, "windows.yml", "flaui", "Shell accessibility gate (FlaUI + axe-windows)"),
+        (GateProject, "windows-ci-pilot.yml", "shell", "Complete shell accessibility gate with real UIA and axe-windows"),
+    ];
+
+    private static (string File, string Member, int Count, string Reason)[] ParkPinsOf(string project) =>
+        project == UnitProject ? UnitParkPins : GateParkPins;
+
+    /// <summary>The entries a part of rule 5 hands the pinned-list check:
+    /// those whose reason exempts it.</summary>
+    private static (string File, string Member, int Count, string Reason)[] PinsExempting(string project, string rule) =>
+        [.. ParkPinsOf(project).Where(entry =>
+            ParkReasons.TryGetValue(entry.Reason.Split(':')[0].Trim(), out string[]? exempts) && exempts.Contains(rule))];
+
+    private static HashSet<string> WordsExempting(string rule) =>
+        new(ParkReasons.Where(pair => pair.Value.Contains(rule)).Select(pair => pair.Key), StringComparer.Ordinal);
+
+    /// <summary>A project's park bound: <see cref="Parks.Bound"/>, read by
+    /// folding its initialiser from the unit compilation, or
+    /// <see cref="GateParkBound"/>.</summary>
+    private static TimeSpan ParkBoundOf(TestProject project) =>
+        project.Name == UnitProject ? ParkBoundIn(project.Compilation) : GateParkBound;
+
+    private static TimeSpan ParkBoundIn(CSharpCompilation unit)
+    {
+        IFieldSymbol bound = unit.GetTypeByMetadataName("SlateWindows.Tests.Parks")?.GetMembers("Bound").OfType<IFieldSymbol>().SingleOrDefault()
+            ?? throw new InvalidOperationException("the unit compilation has no SlateWindows.Tests.Parks.Bound");
+        return new ParkReading(unit, []).FoldField(bound)
+            ?? throw new InvalidOperationException("Parks.Bound's initialiser does not fold");
+    }
+
+    [Fact]
+    public void ThePinnedParksGiveARuleFiveReason()
+    {
+        List<string> faults = [];
+        foreach ((string project, (string File, string Member, int Count, string Reason)[] pins) in
+            new[] { (UnitProject, UnitParkPins), (GateProject, GateParkPins) })
+        {
+            foreach ((string file, string member, int count, string reason) in pins)
+            {
+                string word = reason.Split(':')[0].Trim();
+                if (!ParkReasons.ContainsKey(word))
+                {
+                    faults.Add($"{project}: {file} ({member}) says \"{word}\", which is not one of rule 5's words "
+                        + $"({string.Join(", ", ParkReasons.Keys.Order(StringComparer.Ordinal))})");
+                }
+                else if (!reason.Contains(':') || reason[(reason.IndexOf(':') + 1)..].Trim().Length == 0)
+                {
+                    faults.Add($"{project}: {file} ({member}) says {word} and not what holds it");
+                }
+                if (count < 1)
+                {
+                    faults.Add($"{project}: {file} ({member}) holds {count}; an entry holds at least one");
+                }
+            }
+        }
+        Assert.True(faults.Count == 0, "Rule 5's pinned list:\n" + string.Join("\n", faults));
+    }
+
+    [Fact]
+    public void EveryParkHoldsTheParkBound()
+    {
+        List<string> failures = [];
+        foreach (TestProject read in Walk.Value)
+        {
+            TimeSpan bound = ParkBoundOf(read);
+            string boundName = BoundNameOf(read.Name);
+            IReadOnlyList<ClockSite> found = ParksOffTheBound(read.Compilation, read.Sources, FileIn(read.Name), bound, boundName);
+            IReadOnlyList<string> faults = PinnedListFaults(found, PinsExempting(read.Name, "5a"), WordsExempting("5a"));
+            AddUnless(
+                failures,
+                faults.Count == 0,
+                $"{read.Name}: a park whose answer nothing reads waits with a bound other than "
+                + boundName + $" ({bound}).\n"
+                + "A shorter bound can run out before its fact releases it, and the work it held goes on early without "
+                + "a word (#2150). new, on the fact's own thread: assert the answer, or pin the helper that waits there "
+                + "(fact-thread); the park bound would only block a failing fact for that long. new, on any other thread: "
+                + "assert the answer; or wait with the park bound; or, where the expiry is the fact's design, record "
+                + "the expiry and assert the record (the recorded form). stale: lower or remove the entry.\n"
+                + string.Join("\n", faults));
+        }
+        AssertNoneFailed(failures);
+    }
+
+    /// <summary>The name a project's park bound goes by in a fault.</summary>
+    internal static string BoundNameOf(string project) => project == UnitProject ? "Parks.Bound" : "GateParkBound";
+
+    [Fact]
+    public void NoFactsBudgetReachesTheParkBound()
+    {
+        TimeSpan unitBound = ParkBoundIn(Walk.Value.Single(project => project.Name == UnitProject).Compilation);
+        List<string> failures = [];
+        foreach (TestProject read in Walk.Value)
+        {
+            Budgets budgets = BudgetsAgainstTheParkBound(read.Compilation, read.Sources, FileIn(read.Name), unitBound, read.Name == GateProject);
+            AddUnless(
+                failures,
+                budgets.Over.Count == 0,
+                $"{read.Name}: a fact's budget plus its unwind grace reaches the park bound, so a park it reaches can run "
+                + $"out while it is alive. Shorten the budget, or raise {BoundNameOf(read.Name)} and check it against the hang limits:\n"
+                + string.Join("\n", budgets.Over));
+            IReadOnlyList<string> faults = PinnedListFaults(budgets.Unfolded, PinsExempting(read.Name, "5b"), WordsExempting("5b"));
+            AddUnless(
+                failures,
+                faults.Count == 0,
+                $"{read.Name}: a budget the census cannot fold.\nnew: write it so it folds, or pin it computed-budget "
+                + "with its worst case. stale: remove the entry.\n" + string.Join("\n", faults));
+            if (read.Name == GateProject)
+            {
+                string[] joins = [.. budgets.Joins.Select(join => $"{join.File} ({join.Member})").Distinct().Order(StringComparer.Ordinal)];
+                string[] listed = [.. GateJoins.Select(join => $"{join.File} ({join.Member})").Order(StringComparer.Ordinal)];
+                AddUnless(
+                    failures,
+                    joins.SequenceEqual(listed, StringComparer.Ordinal),
+                    "The gate's bounded Thread.Join calls are not the ones GateJoins lists. Read each new one: a thread "
+                    + "that runs a fact's body bounds that fact, and GateParkBound must outlast it.\nseen: "
+                    + string.Join(", ", joins) + "\nlisted: " + string.Join(", ", listed));
+            }
+        }
+        AssertNoneFailed(failures);
+    }
+
+    [Fact]
+    public void EveryParkIsReleasedOnEveryPath()
+    {
+        List<string> failures = [];
+        foreach (TestProject read in Walk.Value)
+        {
+            // The pins act on 5c as a filter only: their counts are checked
+            // under 5a, which flags every site 5c can (lead ruling,
+            // 2026-12-14).
+            HashSet<(string File, string Member)> pinned = [.. PinsExempting(read.Name, "5c").Select(pin => (pin.File, pin.Member))];
+            List<ClockSite> found = [.. ParksNotReleased(read.Compilation, read.Sources, FileIn(read.Name))
+                .Where(site => !pinned.Contains((site.File, site.Member)))];
+            AddUnless(
+                failures,
+                found.Count == 0,
+                $"{read.Name}: a park whose gate a path leaves shut. When its fact ends on an assertion or a throw "
+                + "before the release, the park waits out its whole bound on a thread nothing joins, and the next fact "
+                + "runs beside it (#2150). Release the gate in a finally or in its owner's Dispose, or record the expiry "
+                + "and assert the record.\n" + string.Join("\n", found));
+        }
+        AssertNoneFailed(failures);
+    }
+
+    [Fact]
+    public void EveryRecordIsAssertedByEachHolder()
+    {
+        List<string> failures = [];
+        foreach (TestProject read in Walk.Value)
+        {
+            IReadOnlyList<ClockSite> found = RecordsNotAsserted(read.Compilation, read.Sources, FileIn(read.Name));
+            IReadOnlyList<string> faults = PinnedListFaults(found, PinsExempting(read.Name, "5d"), WordsExempting("5d"));
+            AddUnless(
+                failures,
+                faults.Count == 0,
+                $"{read.Name}: a park records its expiry, and a function that holds the record's owner does not assert "
+                + "it after its last release, once per creation. A record nothing reads is a way round the park bound "
+                + "that no fact sees (#2150). new: assert the record after the release (the owner's asserting member, "
+                + "or the record in an Assert); stale: lower or remove the entry.\n" + string.Join("\n", faults));
+        }
+        AssertNoneFailed(failures);
+    }
+
+    [Fact]
+    public void EveryPlainFactsParkAfterAProductCallRecords()
+    {
+        List<string> failures = [];
+        foreach (TestProject read in Walk.Value)
+        {
+            IReadOnlyList<ClockSite> found = PlainFactParksAfterAProductCall(read.Compilation, read.Sources, FileIn(read.Name));
+            AddUnless(
+                failures,
+                found.Count == 0,
+                $"{read.Name}: a plain fact releases a park after calling the product. No budget ends a plain fact, "
+                + "so no bound is provably past it: when the product waits on the park, its expiry lets the step go on "
+                + "silently (#2150). Record the expiry and assert the record; no pin clears this rule.\n"
+                + string.Join("\n", found));
+        }
+        AssertNoneFailed(failures);
+    }
+
+    [Fact]
+    public void TheParkBoundsStayUnderTheJobsHangLimits()
+    {
+        TimeSpan unitBound = ParkBoundIn(Walk.Value.Single(project => project.Name == UnitProject).Compilation);
+        string folder = Path.Combine(SourceText.RepoRoot(), ".github", "workflows");
+        IReadOnlyList<string> faults = HangLimitFaults(
+            HangLimitSteps.Select(step => (step.Project, step.Workflow, File.ReadAllText(Path.Combine(folder, step.Workflow)), step.Job, step.Step)),
+            unitBound,
+            GateParkBound);
+        Assert.True(
+            faults.Count == 0,
+            "A park bound plus the 2 min a blocked fact has for its other steps passes a hang dump, or a step the "
+            + "bounds are read against is gone:\n" + string.Join("\n", faults));
+    }
+
+    /// <summary>One workflow step's hang dump in minutes: the smallest
+    /// <c>(\d+)m</c> in its <c>--blame-hang-timeout</c> value, since the
+    /// pilot's model shard writes an expression that picks one. A missing
+    /// job, step or option is a fault naming the file, the job and the
+    /// step.</summary>
+    internal static (int Minutes, string? Fault) HangLimit(string file, string workflow, string job, string step)
+    {
+        string[] lines = workflow.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n');
+        if (!lines.Contains($"  {job}:"))
+        {
+            return (0, $"{file} has no job '{job}' (looked for its step '{step}')");
+        }
+        int named = DeviceStateCensus.Job(workflow, job).Split("\n      - ")
+            .Count(candidate => candidate.StartsWith($"name: {step}\n", StringComparison.Ordinal));
+        if (named != 1)
+        {
+            return (0, $"{file}: job '{job}' has {named} steps named '{step}', not one");
+        }
+        string text = DeviceStateCensus.Step(workflow, job, step);
+        System.Text.RegularExpressions.Match option = System.Text.RegularExpressions.Regex.Match(
+            text, @"--blame-hang-timeout\s+(\$\{\{.*?\}\}|\S+)");
+        if (!option.Success)
+        {
+            return (0, $"{file}: job '{job}', step '{step}' has no --blame-hang-timeout");
+        }
+        int[] minutes = [.. System.Text.RegularExpressions.Regex.Matches(option.Groups[1].Value, @"(\d+)m\b")
+            .Select(match => int.Parse(match.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture))];
+        return minutes.Length == 0
+            ? (0, $"{file}: job '{job}', step '{step}' gives --blame-hang-timeout {option.Groups[1].Value}, with no minutes in it")
+            : (minutes.Min(), null);
+    }
+
+    /// <summary>Each step whose hang dump a park bound plus
+    /// <see cref="HangRoom"/> passes, and each step that cannot be
+    /// read.</summary>
+    internal static IReadOnlyList<string> HangLimitFaults(
+        IEnumerable<(string Project, string File, string Text, string Job, string Step)> steps,
+        TimeSpan unitBound,
+        TimeSpan gateBound)
+    {
+        List<string> faults = [];
+        foreach ((string project, string file, string text, string job, string step) in steps)
+        {
+            (int minutes, string? fault) = HangLimit(file, text, job, step);
+            if (fault is not null)
+            {
+                faults.Add(fault);
+                continue;
+            }
+            (string name, TimeSpan bound) = project == UnitProject ? ("Parks.Bound", unitBound) : ("GateParkBound", gateBound);
+            if (bound + HangRoom > TimeSpan.FromMinutes(minutes))
+            {
+                faults.Add($"{name} ({bound.TotalMinutes} min) plus {HangRoom.TotalMinutes} min passes {file}'s job '{job}', "
+                    + $"step '{step}', whose hang dump is {minutes} min");
+            }
+        }
+        return faults;
+    }
+
+    /// <summary>5a: every park whose bound is not the park bound.</summary>
+    internal static IReadOnlyList<ClockSite> ParksOffTheBound(
+        CSharpCompilation compilation, IReadOnlyList<SyntaxTree> sources, Func<SyntaxTree, string> fileOf, TimeSpan bound, string boundName)
+    {
+        var reading = new ParkReading(compilation, sources);
+        List<ClockSite> found = [];
+        foreach (ParkReading.Park park in reading.Parks())
+        {
+            if (park.Bound == bound)
+            {
+                continue;
+            }
+            // A bound that is the member's own parameter folds at each call
+            // of the member, and each call's bound must be the park bound
+            // (#2150 W3, as ruling 2 sends an answer back to its call).
+            if (park.Bound is null && reading.BoundsAtCalls(park) is { Count: > 0 } calls)
+            {
+                // Named at the park, so a pin keeps its member; the calls
+                // that pass another bound are listed in its text.
+                string[] off = [.. calls
+                    .Where(each => each.Passed != bound)
+                    .Select(each => each.Passed is { } span
+                        ? $"{fileOf(each.Call.SyntaxTree)}:{LineOf(each.Call)} passes {span}"
+                        : $"{fileOf(each.Call.SyntaxTree)}:{LineOf(each.Call)} passes one that does not fold")];
+                if (off.Length > 0)
+                {
+                    found.Add(new ClockSite(fileOf(park.Call.SyntaxTree), ClockSyntax.MemberOf(park.Call), LineOf(park.Call),
+                        $"{TextOf(park.Call)} (its bound is the parameter {calls[0].Parameter}, and each call must pass {boundName} {bound}: {string.Join("; ", off)})"));
+                }
+                continue;
+            }
+            string said = park.Bound is { } folded
+                ? $"its bound is {folded}, not the park bound {boundName} {bound}"
+                : $"the bound does not fold: use {boundName}";
+            found.Add(new ClockSite(fileOf(park.Call.SyntaxTree), ClockSyntax.MemberOf(park.Call), LineOf(park.Call), $"{TextOf(park.Call)} ({said})"));
+        }
+        return found;
+    }
+
+    /// <summary>5b's reading: the budgets that reach the park bound, the
+    /// ones that do not fold, and the gate's bounded joins.</summary>
+    internal sealed record Budgets(IReadOnlyList<ClockSite> Over, IReadOnlyList<ClockSite> Unfolded, IReadOnlyList<ClockSite> Joins);
+
+    internal static Budgets BudgetsAgainstTheParkBound(
+        CSharpCompilation compilation, IReadOnlyList<SyntaxTree> sources, Func<SyntaxTree, string> fileOf, TimeSpan unitBound, bool gate)
+    {
+        var reading = new ParkReading(compilation, sources);
+        List<ClockSite> over = [];
+        List<ClockSite> unfolded = [];
+        List<ClockSite> joins = [];
+        INamedTypeSymbol? sta = compilation.GetTypeByMetadataName("SlateWindows.Tests.StaThread");
+        TimeSpan? defaultTimeout = sta?.GetMembers("DefaultTimeout").OfType<IFieldSymbol>().FirstOrDefault() is { } timeoutField
+            ? reading.FoldField(timeoutField)
+            : null;
+        TimeSpan? defaultGrace = sta?.GetMembers("UnwindGrace").OfType<IFieldSymbol>().FirstOrDefault() is { } graceField
+            ? reading.FoldField(graceField)
+            : null;
+        foreach (SyntaxTree tree in sources)
+        {
+            SemanticModel model = reading.ModelOf(tree.GetRoot());
+            foreach (InvocationExpressionSyntax call in tree.GetRoot().DescendantNodes().OfType<InvocationExpressionSyntax>())
+            {
+                string? name = ClockSyntax.NameCalled(call.Expression);
+                // A call inside StaThread itself is skipped: Run(Action) and
+                // RunPumped forward their own parameters, which do not fold;
+                // the budgets they carry are read at their callers.
+                if (name is "Run" or "RunPumped"
+                    && model.GetSymbolInfo(call).Symbol is IMethodSymbol run
+                    && ParkReading.IsStaRun(run)
+                    && !SymbolEqualityComparer.Default.Equals(model.GetEnclosingSymbol(call.SpanStart)?.ContainingType, run.ContainingType))
+                {
+                    TimeSpan? timeout = reading.FoldOptional(call, model, "timeout", defaultTimeout);
+                    TimeSpan? grace = run.Name == "RunPumped" ? defaultGrace : reading.FoldOptional(call, model, "unwindGrace", defaultGrace);
+                    var at = new ClockSite(fileOf(tree), ClockSyntax.MemberOf(call), LineOf(call), TextOf(call));
+                    if (timeout is not { } budget || grace is not { } unwind)
+                    {
+                        unfolded.Add(at);
+                    }
+                    else if (budget + unwind >= unitBound)
+                    {
+                        over.Add(at with { Text = $"{at.Text} (budget {budget} plus grace {unwind} reaches {unitBound})" });
+                    }
+                }
+                else if (gate && name == "Join"
+                    && model.GetSymbolInfo(call).Symbol is IMethodSymbol join
+                    && ParkReading.IsMemberOf(join, "Thread", "System.Threading")
+                    && reading.BoundOf(call, join, model) is { } bounded)
+                {
+                    var at = new ClockSite(fileOf(tree), ClockSyntax.MemberOf(call), LineOf(call), TextOf(call));
+                    joins.Add(at);
+                    if (reading.FoldBound(bounded, join, model) is not { } limit)
+                    {
+                        unfolded.Add(at);
+                    }
+                    else if (limit >= GateParkBound)
+                    {
+                        over.Add(at with { Text = $"{at.Text} (the join's {limit} reaches GateParkBound {GateParkBound})" });
+                    }
+                }
+            }
+        }
+        return new Budgets(over, unfolded, joins);
+    }
+
+    /// <summary>5c: every park with a gate that some path leaves shut: a
+    /// requirement of its gate (both arms of a <c>?:</c>, a parameter's
+    /// argument at each call) that no release in a <c>finally</c>, in the
+    /// owner's <c>Dispose</c>, or in a member of the owner one of those calls
+    /// opens.</summary>
+    internal static IReadOnlyList<ClockSite> ParksNotReleased(
+        CSharpCompilation compilation, IReadOnlyList<SyntaxTree> sources, Func<SyntaxTree, string> fileOf)
+    {
+        var reading = new ParkReading(compilation, sources);
+        List<ClockSite> found = [];
+        foreach (ParkReading.Park park in reading.Parks().ToList())
+        {
+            if (reading.GateOf(park) is not { } gate || reading.Unreleased(gate) is not { } shut)
+            {
+                continue;
+            }
+            string names = string.Join(" or ", shut
+                .Select(key => key.Elements ? $"every element of {key.Symbol.Name}" : key.Symbol.Name)
+                .Order(StringComparer.Ordinal));
+            found.Add(new ClockSite(fileOf(park.Call.SyntaxTree), ClockSyntax.MemberOf(park.Call), LineOf(park.Call),
+                $"{TextOf(park.Call)} (nothing in a finally or the owner's Dispose releases {names})"));
+        }
+        return found;
+    }
+
+    /// <summary>5d: every holder of a record that asserts none of it, reads
+    /// it before its last release, keeps two creations in one local or drops
+    /// it; every owner with a recorded park that nothing creates; and, for an
+    /// owner a host type creates in an initialiser, every arming the flag
+    /// rule cannot tie to a fact that asserts after it.</summary>
+    internal static IReadOnlyList<ClockSite> RecordsNotAsserted(
+        CSharpCompilation compilation, IReadOnlyList<SyntaxTree> sources, Func<SyntaxTree, string> fileOf)
+    {
+        var reading = new ParkReading(compilation, sources);
+        return [.. reading.RecordFaults().Select(fault =>
+            new ClockSite(fileOf(fault.Site.SyntaxTree), ClockSyntax.MemberOf(fault.Site), LineOf(fault.Site), fault.Text))];
+    }
+
+    /// <summary>5e: every park released in a plain fact's own code, or in a
+    /// member that code calls, after a product call in the release's
+    /// window. Such a park takes the recorded form; the park bound does not
+    /// clear it.</summary>
+    internal static IReadOnlyList<ClockSite> PlainFactParksAfterAProductCall(
+        CSharpCompilation compilation, IReadOnlyList<SyntaxTree> sources, Func<SyntaxTree, string> fileOf)
+    {
+        var reading = new ParkReading(compilation, sources);
+        List<ClockSite> found = [];
+        foreach (ParkReading.Park park in reading.Parks().ToList())
+        {
+            if (reading.PlainFactRelease(park) is not { } selected)
+            {
+                continue;
+            }
+            string product = selected.Product.ToString().ReplaceLineEndings(" ");
+            if (product.Length > 80)
+            {
+                product = product[..77] + "...";
+            }
+            found.Add(new ClockSite(fileOf(park.Call.SyntaxTree), ClockSyntax.MemberOf(park.Call), LineOf(park.Call),
+                $"{TextOf(park.Call)} (released at {fileOf(selected.Release.SyntaxTree)}:{LineOf(selected.Release)} after the product call "
+                + $"{product} at line {LineOf(selected.Product)})"));
+        }
+        return found;
+    }
+
+    /// <summary>Rule 5's reading of a set of sources over the compilation
+    /// that binds them: what is a wait, what is a park, how a bound folds and
+    /// whether an answer is used.</summary>
+    private sealed class ParkReading(CSharpCompilation compilation, IReadOnlyList<SyntaxTree> sources)
+    {
+        /// <summary>Whether at most one of these creation sites runs: each
+        /// pair stands in the two arms of one <c>if</c> (Codex round 1, M12),
+        /// so one local holds one creation on every path.</summary>
+        private static bool OnlyOneRuns(IReadOnlyList<SyntaxNode> sites) =>
+            sites.SelectMany((one, at) => sites.Skip(at + 1).Select(other => (one, other)))
+                .All(pair => pair.one.Ancestors().OfType<IfStatementSyntax>().Any(branch => branch.Else is { } otherwise
+                    && ((branch.Statement.Span.Contains(pair.one.Span) && otherwise.Span.Contains(pair.other.Span))
+                        || (otherwise.Span.Contains(pair.one.Span) && branch.Statement.Span.Contains(pair.other.Span)))));
+
+        /// <summary>The most steps an answer is followed through (rules 5, 6
+        /// and 7 of the Words).</summary>
+        private const int StepLimit = 5;
+
+        private readonly Dictionary<SyntaxTree, SemanticModel> _models = [];
+        private Dictionary<string, List<InvocationExpressionSyntax>>? _callsByName;
+        private HashSet<(ISymbol Method, int Parameter)>? _staWrappers;
+
+        /// <summary>One park: the wait, its method, and its bound folded
+        /// (null where it does not fold).</summary>
+        public sealed record Park(InvocationExpressionSyntax Call, IMethodSymbol Method, ExpressionSyntax BoundArgument, TimeSpan? Bound);
+
+        /// <summary>The field and property records the parks' answers reach,
+        /// which 5d holds to their holders.</summary>
+        public HashSet<ISymbol> Records { get; } = new(SymbolEqualityComparer.Default);
+
+        /// <summary>Each field or property record, with the waits whose
+        /// answer reaches it (5d's waiting members).</summary>
+        public Dictionary<ISymbol, List<InvocationExpressionSyntax>> RecordWaits { get; } = new(SymbolEqualityComparer.Default);
+
+        /// <summary>The wait whose answer <see cref="IsUsed"/> is following,
+        /// so a record it reaches is kept with it.</summary>
+        private InvocationExpressionSyntax? _reading;
+
+        public CSharpCompilation Compilation => compilation;
+
+        public SemanticModel ModelOf(SyntaxNode node) =>
+            _models.TryGetValue(node.SyntaxTree, out SemanticModel? model)
+                ? model
+                : _models[node.SyntaxTree] = compilation.GetSemanticModel(node.SyntaxTree);
+
+        // ---- What a wait is ----
+
+        public static bool IsMemberOf(IMethodSymbol method, string type, string inNamespace)
+        {
+            INamedTypeSymbol? owner = (method.ReducedFrom ?? method).OriginalDefinition.ContainingType;
+            return owner is not null && owner.Name == type && owner.ContainingNamespace?.ToDisplayString() == inNamespace;
+        }
+
+        public static bool IsAWait(IMethodSymbol method) => method.Name switch
+        {
+            "Wait" => IsMemberOf(method, "ManualResetEventSlim", "System.Threading")
+                || IsMemberOf(method, "SemaphoreSlim", "System.Threading")
+                || IsMemberOf(method, "CountdownEvent", "System.Threading")
+                || IsMemberOf(method, "Task", "System.Threading.Tasks"),
+            "WaitAll" => IsMemberOf(method, "Task", "System.Threading.Tasks") || IsMemberOf(method, "WaitHandle", "System.Threading"),
+            "WaitOne" => IsMemberOf(method, "WaitHandle", "System.Threading"),
+            "SignalAndWait" => IsMemberOf(method, "Barrier", "System.Threading"),
+            "Join" => IsMemberOf(method, "Thread", "System.Threading"),
+            "SpinUntil" => IsMemberOf(method, "SpinWait", "System.Threading"),
+            _ => false,
+        };
+
+        public bool IsAWaitCall(InvocationExpressionSyntax call) =>
+            ClockSyntax.NameCalled(call.Expression) is "Wait" or "WaitAll" or "WaitOne" or "SignalAndWait" or "Join" or "SpinUntil"
+            && ModelOf(call).GetSymbolInfo(call).Symbol is IMethodSymbol method
+            && IsAWait(method);
+
+        /// <summary>A wait whose bound folds to zero: a poll, which answers
+        /// at once, so an expiry's path that polls has not waited again
+        /// (ruling (a)).</summary>
+        private bool IsAPoll(InvocationExpressionSyntax call)
+        {
+            SemanticModel model = ModelOf(call);
+            return model.GetSymbolInfo(call).Symbol is IMethodSymbol method
+                && BoundOf(call, method, model) is { } bound
+                && FoldBound(bound, method, model) == TimeSpan.Zero;
+        }
+
+        public static bool IsStaRun(IMethodSymbol method) =>
+            method.Name is "Run" or "RunPumped" && IsMemberOf(method, "StaThread", "SlateWindows.Tests");
+
+        private static bool IsPumpedRun(IMethodSymbol method) =>
+            method.Name == "Run" && IsMemberOf(method, "PumpedDispatcher", "SlateWindows.Tests");
+
+        public static bool IsAnAssert(IMethodSymbol method) => IsMemberOf(method, "Assert", "Xunit");
+
+        private bool IsAnAssertCall(InvocationExpressionSyntax call) =>
+            ModelOf(call).GetSymbolInfo(call).Symbol is IMethodSymbol method && IsAnAssert(method);
+
+        /// <summary>The argument a wait's bound is: the one bound to a
+        /// parameter named <c>timeout</c> or <c>millisecondsTimeout</c>, where
+        /// the call passes one.</summary>
+        public ExpressionSyntax? BoundOf(InvocationExpressionSyntax call, IMethodSymbol method, SemanticModel model)
+        {
+            if (!method.Parameters.Any(parameter => parameter.Name is "timeout" or "millisecondsTimeout"))
+            {
+                return null;
+            }
+            if (model.GetOperation(call) is IInvocationOperation operation)
+            {
+                return operation.Arguments
+                    .Where(argument => argument.ArgumentKind != ArgumentKind.DefaultValue
+                        && argument.Parameter?.Name is "timeout" or "millisecondsTimeout"
+                        && argument.Syntax is ArgumentSyntax)
+                    .Select(argument => ((ArgumentSyntax)argument.Syntax).Expression)
+                    .FirstOrDefault();
+            }
+            return null;
+        }
+
+        /// <summary>A bound folded to a span: a <c>TimeSpan</c> folded as
+        /// one, an <c>int</c> as milliseconds.</summary>
+        public TimeSpan? FoldBound(ExpressionSyntax bound, IMethodSymbol method, SemanticModel model)
+        {
+            if (model.GetTypeInfo(bound).ConvertedType?.SpecialType != SpecialType.System_Int32)
+            {
+                return FoldSpan(bound, 0);
+            }
+            if (FoldNumber(bound, 0) is not { } milliseconds)
+            {
+                return null;
+            }
+            return TimeSpan.FromMilliseconds(milliseconds);
+        }
+
+        /// <summary>Where a park's bound is a parameter of the member it
+        /// stands in (not a lambda's), each call of that member with the
+        /// bound it passes, folded (its default where it passes none). Empty
+        /// where the bound is no such parameter or nothing calls the member.</summary>
+        public List<(InvocationExpressionSyntax Call, string Parameter, TimeSpan? Passed)> BoundsAtCalls(Park park)
+        {
+            SemanticModel model = ModelOf(park.Call);
+            if (model.GetSymbolInfo(ClockSyntax.Bare(park.BoundArgument)).Symbol is not IParameterSymbol { ContainingSymbol: IMethodSymbol { MethodKind: not MethodKind.AnonymousFunction } member } parameter)
+            {
+                return [];
+            }
+            List<(InvocationExpressionSyntax, string, TimeSpan?)> calls = [];
+            foreach (InvocationExpressionSyntax call in CallsOf(member))
+            {
+                SemanticModel callModel = ModelOf(call);
+                TimeSpan? passed = null;
+                if (callModel.GetOperation(call) is IInvocationOperation operation
+                    && operation.Arguments.FirstOrDefault(argument => SymbolEqualityComparer.Default.Equals(argument.Parameter?.OriginalDefinition, parameter.OriginalDefinition)) is { } given)
+                {
+                    passed = given.ArgumentKind == ArgumentKind.DefaultValue || given.Syntax is not ArgumentSyntax syntax
+                        ? null
+                        : FoldBound(syntax.Expression, member, callModel);
+                }
+                calls.Add((call, parameter.Name, passed));
+            }
+            return calls;
+        }
+
+        /// <summary>Every park of the sources: a wait with a bound that is not
+        /// infinite, whose answer is not used, outside the fact's own
+        /// thread.</summary>
+        public IEnumerable<Park> Parks()
+        {
+            foreach (SyntaxTree tree in sources)
+            {
+                SemanticModel model = ModelOf(tree.GetRoot());
+                foreach (InvocationExpressionSyntax call in tree.GetRoot().DescendantNodes().OfType<InvocationExpressionSyntax>())
+                {
+                    if (ClockSyntax.NameCalled(call.Expression) is not ("Wait" or "WaitAll" or "WaitOne" or "SignalAndWait" or "Join" or "SpinUntil")
+                        || model.GetSymbolInfo(call).Symbol is not IMethodSymbol method
+                        || !IsAWait(method)
+                        || method.ReturnType.SpecialType != SpecialType.System_Boolean
+                        || BoundOf(call, method, model) is not { } bound)
+                    {
+                        continue;
+                    }
+                    TimeSpan? folded = FoldBound(bound, method, model);
+                    if (folded is { } span && span <= TimeSpan.Zero)
+                    {
+                        // Timeout.Infinite, InfiniteTimeSpan or any negative:
+                        // outside rule 5 (it never runs out). Zero: a poll,
+                        // which answers at once and never parks.
+                        continue;
+                    }
+                    if (!IsParked(call))
+                    {
+                        continue;
+                    }
+                    _reading = call;
+                    bool used = IsUsed(call);
+                    _reading = null;
+                    if (used)
+                    {
+                        continue;
+                    }
+                    yield return new Park(call, method, bound, folded);
+                }
+            }
+        }
+
+        // ---- Scope: what runs on the fact's own thread ----
+
+        /// <summary>Whether a wait's innermost function is a park's: none of
+        /// a fact's body, a lambda StaThread or a one-level wrapper of it,
+        /// PumpedDispatcher.Run or an Assert runs, or a Dispose.</summary>
+        public bool IsParked(SyntaxNode wait)
+        {
+            SyntaxNode? function = wait.Ancestors().FirstOrDefault(node =>
+                node is AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax or BaseMethodDeclarationSyntax
+                    or AccessorDeclarationSyntax or PropertyDeclarationSyntax or IndexerDeclarationSyntax or FieldDeclarationSyntax);
+            switch (function)
+            {
+                case BaseMethodDeclarationSyntax method:
+                    return ModelOf(method).GetDeclaredSymbol(method) is not IMethodSymbol declared
+                        || !(IsAFact(declared) || ImplementsDispose(declared));
+                case AnonymousFunctionExpressionSyntax lambda:
+                    return !RunsOnTheFactsThread(lambda);
+                default:
+                    return true;
+            }
+        }
+
+        public static bool IsAFact(IMethodSymbol method) => method.GetAttributes().Any(attribute =>
+        {
+            for (INamedTypeSymbol? type = attribute.AttributeClass; type is not null; type = type.BaseType)
+            {
+                if (type.Name == "FactAttribute" && type.ContainingNamespace?.ToDisplayString() == "Xunit")
+                {
+                    return true;
+                }
+            }
+            return false;
+        });
+
+        public static bool ImplementsDispose(IMethodSymbol method)
+        {
+            foreach (INamedTypeSymbol contract in method.ContainingType.AllInterfaces)
+            {
+                if (contract.ToDisplayString() is not ("System.IDisposable" or "System.IAsyncDisposable"))
+                {
+                    continue;
+                }
+                foreach (IMethodSymbol member in contract.GetMembers().OfType<IMethodSymbol>())
+                {
+                    if (SymbolEqualityComparer.Default.Equals(method.ContainingType.FindImplementationForInterfaceMember(member), method))
+                    {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        /// <summary>Whether a lambda is handed to a call that runs it on the
+        /// fact's thread: StaThread.Run or RunPumped as their body, a member
+        /// that hands its own delegate parameter to one of them, PumpedDispatcher.Run, or an
+        /// Assert method.</summary>
+        public bool RunsOnTheFactsThread(AnonymousFunctionExpressionSyntax lambda)
+        {
+            ExpressionSyntax handed = ClockSyntax.Outermost(lambda);
+            if (ClockSyntax.TakenBy(handed) is not InvocationExpressionSyntax taking
+                || ModelOf(taking).GetSymbolInfo(taking).Symbol is not IMethodSymbol method)
+            {
+                return false;
+            }
+            IMethodSymbol declared = (method.ReducedFrom ?? method).OriginalDefinition;
+            if (IsAnAssert(declared) || IsPumpedRun(declared))
+            {
+                return true;
+            }
+            IParameterSymbol? parameter = ParameterOf(handed, taking);
+            if (IsStaRun(declared))
+            {
+                return parameter?.Name == "body";
+            }
+            return parameter is not null && StaWrappers().Contains((declared, parameter.Ordinal));
+        }
+
+        /// <summary>The parameter an argument is bound to.</summary>
+        public IParameterSymbol? ParameterOf(ExpressionSyntax argument, ExpressionSyntax call) =>
+            ModelOf(call).GetOperation(call) switch
+            {
+                IInvocationOperation invocation => invocation.Arguments
+                    .FirstOrDefault(bound => bound.Syntax is ArgumentSyntax syntax && syntax.Expression == argument)?.Parameter?.OriginalDefinition,
+                IObjectCreationOperation creation => creation.Arguments
+                    .FirstOrDefault(bound => bound.Syntax is ArgumentSyntax syntax && syntax.Expression == argument)?.Parameter?.OriginalDefinition,
+                _ => null,
+            };
+
+        /// <summary>The members that hand one of their own delegate
+        /// parameters to StaThread.Run or RunPumped as its body, by
+        /// parameter.</summary>
+        private HashSet<(ISymbol Method, int Parameter)> StaWrappers()
+        {
+            if (_staWrappers is not null)
+            {
+                return _staWrappers;
+            }
+            HashSet<(ISymbol, int)> wrappers = new(new WrapperComparer());
+            foreach (SyntaxTree tree in sources)
+            {
+                SemanticModel? model = null;
+                foreach (InvocationExpressionSyntax call in tree.GetRoot().DescendantNodes().OfType<InvocationExpressionSyntax>())
+                {
+                    if (ClockSyntax.NameCalled(call.Expression) is not ("Run" or "RunPumped"))
+                    {
+                        continue;
+                    }
+                    model ??= ModelOf(tree.GetRoot());
+                    if (model.GetSymbolInfo(call).Symbol is not IMethodSymbol run || !IsStaRun(run))
+                    {
+                        continue;
+                    }
+                    ExpressionSyntax? body = ClockSyntax.ArgumentFor(call, model, "body");
+                    foreach (IParameterSymbol parameter in body is null ? [] : HandedParameters(ClockSyntax.Bare(body), model))
+                    {
+                        if (parameter.ContainingSymbol is IMethodSymbol wrapper && !IsStaRun(wrapper))
+                        {
+                            wrappers.Add((wrapper.OriginalDefinition, parameter.Ordinal));
+                        }
+                    }
+                }
+            }
+            return _staWrappers = wrappers;
+        }
+
+        /// <summary>The wrapper's own delegate parameters a StaThread body
+        /// runs: the parameter itself, or each one a lambda invokes in its own
+        /// code, as <c>OnOwnThread</c>'s <c>() =&gt; { ... body(); ... }</c>
+        /// does (one level; a lambda or local function nested in that lambda
+        /// does not count). A body that calls <c>log(); body();</c> runs both.</summary>
+        private static List<IParameterSymbol> HandedParameters(ExpressionSyntax body, SemanticModel model)
+        {
+            if (model.GetSymbolInfo(body).Symbol is IParameterSymbol direct)
+            {
+                return [direct];
+            }
+            if (body is not AnonymousFunctionExpressionSyntax lambda)
+            {
+                return [];
+            }
+            List<IParameterSymbol> handed = [];
+            foreach (InvocationExpressionSyntax invoked in lambda.Body
+                .DescendantNodesAndSelf(node => node == lambda.Body || node is not (AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax))
+                .OfType<InvocationExpressionSyntax>())
+            {
+                ExpressionSyntax callee = invoked.Expression is MemberAccessExpressionSyntax { Name.Identifier.ValueText: "Invoke" } access
+                    ? access.Expression
+                    : invoked.Expression;
+                if (model.GetSymbolInfo(ClockSyntax.Bare(callee)).Symbol is IParameterSymbol parameter
+                    && parameter.ContainingSymbol is IMethodSymbol { MethodKind: not MethodKind.AnonymousFunction }
+                    && !handed.Contains(parameter, SymbolEqualityComparer.Default))
+                {
+                    handed.Add(parameter);
+                }
+            }
+            return handed;
+        }
+
+        private sealed class WrapperComparer : IEqualityComparer<(ISymbol Method, int Parameter)>
+        {
+            public bool Equals((ISymbol Method, int Parameter) x, (ISymbol Method, int Parameter) y) =>
+                x.Parameter == y.Parameter && SymbolEqualityComparer.Default.Equals(x.Method, y.Method);
+
+            public int GetHashCode((ISymbol Method, int Parameter) obj) =>
+                HashCode.Combine(SymbolEqualityComparer.Default.GetHashCode(obj.Method), obj.Parameter);
+        }
+
+        // ---- The fold ----
+
+        /// <summary>A static readonly or const field's initialiser, folded.</summary>
+        public TimeSpan? FoldField(IFieldSymbol field) =>
+            InitializerOf(field) is { } value ? FoldSpan(value, 1) : null;
+
+        /// <summary>An optional TimeSpan? argument, folded: its default where
+        /// the call passes none or passes null.</summary>
+        public TimeSpan? FoldOptional(InvocationExpressionSyntax call, SemanticModel model, string parameter, TimeSpan? absent)
+        {
+            if (model.GetOperation(call) is not IInvocationOperation operation)
+            {
+                return null;
+            }
+            IArgumentOperation? argument = operation.Arguments.FirstOrDefault(candidate => candidate.Parameter?.Name == parameter);
+            if (argument is null || argument.ArgumentKind == ArgumentKind.DefaultValue || argument.Syntax is not ArgumentSyntax syntax)
+            {
+                return absent;
+            }
+            ExpressionSyntax value = ClockSyntax.Bare(syntax.Expression);
+            return value.IsKind(SyntaxKind.NullLiteralExpression) || value.IsKind(SyntaxKind.DefaultLiteralExpression)
+                ? absent
+                : FoldSpan(value, 0);
+        }
+
+        private static ExpressionSyntax? InitializerOf(IFieldSymbol field) =>
+            field.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is VariableDeclaratorSyntax { Initializer.Value: { } value }
+                ? value
+                : null;
+
+        /// <summary>A local's one value: its initialiser, where nothing
+        /// assigns it again.</summary>
+        private ExpressionSyntax? OnceValueOf(ILocalSymbol local)
+        {
+            if (local.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is not VariableDeclaratorSyntax { Initializer.Value: { } value } declarator)
+            {
+                return null;
+            }
+            SyntaxNode? scope = ClockSyntax.FunctionAround(declarator);
+            if (scope is null)
+            {
+                return null;
+            }
+            SemanticModel model = ModelOf(scope);
+            foreach (IdentifierNameSyntax name in scope.DescendantNodes().OfType<IdentifierNameSyntax>())
+            {
+                if (name.Identifier.ValueText != local.Name
+                    || !SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(name).Symbol, local))
+                {
+                    continue;
+                }
+                if (IsWritten(name))
+                {
+                    return null;
+                }
+            }
+            return value;
+        }
+
+        private static bool IsWritten(ExpressionSyntax name) => name.Parent switch
+        {
+            AssignmentExpressionSyntax assignment => assignment.Left == name,
+            PrefixUnaryExpressionSyntax prefix => prefix.IsKind(SyntaxKind.PreIncrementExpression) || prefix.IsKind(SyntaxKind.PreDecrementExpression),
+            PostfixUnaryExpressionSyntax postfix => postfix.IsKind(SyntaxKind.PostIncrementExpression) || postfix.IsKind(SyntaxKind.PostDecrementExpression),
+            ArgumentSyntax argument => !argument.RefKindKeyword.IsKind(SyntaxKind.None) && !argument.RefKindKeyword.IsKind(SyntaxKind.InKeyword),
+            _ => false,
+        };
+
+        public TimeSpan? FoldSpan(ExpressionSyntax expression, int depth)
+        {
+            if (depth > 6)
+            {
+                return null;
+            }
+            expression = ClockSyntax.Bare(expression);
+            SemanticModel model = ModelOf(expression);
+            switch (expression)
+            {
+                case InvocationExpressionSyntax { ArgumentList.Arguments.Count: 1 } call
+                    when model.GetSymbolInfo(call).Symbol is IMethodSymbol { IsStatic: true } factory
+                        && IsMemberOf(factory, "TimeSpan", "System"):
+                    if (FoldNumber(call.ArgumentList.Arguments[0].Expression, depth + 1) is not { } amount)
+                    {
+                        return null;
+                    }
+                    return factory.Name switch
+                    {
+                        "FromMilliseconds" => TimeSpan.FromMilliseconds(amount),
+                        "FromSeconds" => TimeSpan.FromSeconds(amount),
+                        "FromMinutes" => TimeSpan.FromMinutes(amount),
+                        "FromHours" => TimeSpan.FromHours(amount),
+                        "FromTicks" => TimeSpan.FromTicks((long)amount),
+                        _ => null,
+                    };
+                case BinaryExpressionSyntax sum when sum.IsKind(SyntaxKind.AddExpression) || sum.IsKind(SyntaxKind.SubtractExpression):
+                    if (FoldSpan(sum.Left, depth + 1) is not { } left || FoldSpan(sum.Right, depth + 1) is not { } right)
+                    {
+                        return null;
+                    }
+                    return sum.IsKind(SyntaxKind.AddExpression) ? left + right : left - right;
+                case BinaryExpressionSyntax product when product.IsKind(SyntaxKind.MultiplyExpression) || product.IsKind(SyntaxKind.DivideExpression):
+                    bool spanFirst = IsATimeSpan(product.Left, model);
+                    if (FoldSpan(spanFirst ? product.Left : product.Right, depth + 1) is not { } span
+                        || FoldNumber(spanFirst ? product.Right : product.Left, depth + 1) is not { } factor)
+                    {
+                        return null;
+                    }
+                    if (product.IsKind(SyntaxKind.MultiplyExpression))
+                    {
+                        return span * factor;
+                    }
+                    if (!spanFirst || factor == 0)
+                    {
+                        return null;
+                    }
+                    return span / factor;
+                case IdentifierNameSyntax or MemberAccessExpressionSyntax:
+                    switch (model.GetSymbolInfo(expression).Symbol)
+                    {
+                        case IFieldSymbol { Name: "InfiniteTimeSpan" } infinite when infinite.ContainingType.Name == "Timeout":
+                            return Timeout.InfiniteTimeSpan;
+                        case IFieldSymbol known when known.ContainingType.Name == "TimeSpan" && known.ContainingNamespace?.ToDisplayString() == "System":
+                            return known.Name switch
+                            {
+                                "Zero" => TimeSpan.Zero,
+                                "MaxValue" => TimeSpan.MaxValue,
+                                _ => null,
+                            };
+                        case IFieldSymbol field when (field.IsConst || (field.IsStatic && field.IsReadOnly)) && InitializerOf(field) is { } value:
+                            return FoldSpan(value, depth + 1);
+                        case ILocalSymbol local when OnceValueOf(local) is { } value:
+                            return FoldSpan(value, depth + 1);
+                    }
+                    return null;
+            }
+            return null;
+        }
+
+        private static bool IsATimeSpan(ExpressionSyntax expression, SemanticModel model) =>
+            model.GetTypeInfo(expression).Type is { Name: "TimeSpan" };
+
+        public double? FoldNumber(ExpressionSyntax expression, int depth)
+        {
+            if (depth > 6)
+            {
+                return null;
+            }
+            SemanticModel model = ModelOf(expression);
+            Optional<object?> constant = model.GetConstantValue(expression);
+            if (constant.HasValue && constant.Value is not null and not string and not bool)
+            {
+                return Convert.ToDouble(constant.Value, System.Globalization.CultureInfo.InvariantCulture);
+            }
+            expression = ClockSyntax.Bare(expression);
+            switch (expression)
+            {
+                case PrefixUnaryExpressionSyntax negated when negated.IsKind(SyntaxKind.UnaryMinusExpression):
+                    return -FoldNumber(negated.Operand, depth + 1);
+                case BinaryExpressionSyntax binary:
+                    if (FoldNumber(binary.Left, depth + 1) is not { } left || FoldNumber(binary.Right, depth + 1) is not { } right)
+                    {
+                        return null;
+                    }
+                    return binary.Kind() switch
+                    {
+                        SyntaxKind.AddExpression => left + right,
+                        SyntaxKind.SubtractExpression => left - right,
+                        SyntaxKind.MultiplyExpression => left * right,
+                        SyntaxKind.DivideExpression when right != 0 => left / right,
+                        _ => null,
+                    };
+                case IdentifierNameSyntax or MemberAccessExpressionSyntax:
+                    return model.GetSymbolInfo(expression).Symbol switch
+                    {
+                        IFieldSymbol field when field.IsStatic && field.IsReadOnly && InitializerOf(field) is { } value => FoldNumber(value, depth + 1),
+                        ILocalSymbol local when OnceValueOf(local) is { } value => FoldNumber(value, depth + 1),
+                        _ => null,
+                    };
+            }
+            return null;
+        }
+
+        // ---- Answer used ----
+
+        /// <summary>Whether a wait's answer is used. The field and property
+        /// records it reaches are added to <see cref="Records"/>.</summary>
+        public bool IsUsed(InvocationExpressionSyntax wait) => Flows(wait, false, 0) || PolledLocalUsed(wait);
+
+        /// <summary>A poll whose condition writes a local of the function
+        /// around it (captured, or an out argument) and answers true once that
+        /// local holds what it looked for: on the expiry the local still holds
+        /// nothing (null, read as false), so a read of it after the poll
+        /// carries the answer (#2150 W3, the gate's AwaitDiagnostic,
+        /// TryWaitForElement and FindDescendantWithin).</summary>
+        private bool PolledLocalUsed(InvocationExpressionSyntax wait)
+        {
+            if (wait.ArgumentList.Arguments.FirstOrDefault()?.Expression is not AnonymousFunctionExpressionSyntax condition
+                || ClockSyntax.FunctionAround(wait) is not { } function)
+            {
+                return false;
+            }
+            SemanticModel model = ModelOf(function);
+            HashSet<ILocalSymbol> written = new(SymbolEqualityComparer.Default);
+            foreach (SyntaxNode node in condition.Body.DescendantNodesAndSelf())
+            {
+                ExpressionSyntax? target = node switch
+                {
+                    AssignmentExpressionSyntax assignment => assignment.Left,
+                    ArgumentSyntax { RefKindKeyword.ValueText: "out" } outArgument => outArgument.Expression,
+                    _ => null,
+                };
+                if (target is not null
+                    && model.GetSymbolInfo(ClockSyntax.Bare(target)).Symbol is ILocalSymbol local
+                    && local.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is { } declared
+                    && function.Span.Contains(declared.Span)
+                    && !condition.Span.Contains(declared.Span))
+                {
+                    written.Add(local);
+                }
+            }
+            foreach (ILocalSymbol local in written)
+            {
+                if (!NullOnTheExpiry(condition, local, model))
+                {
+                    continue;
+                }
+                foreach (IdentifierNameSyntax read in function.DescendantNodes().OfType<IdentifierNameSyntax>())
+                {
+                    if (read.SpanStart > wait.Span.End
+                        && read.Identifier.ValueText == local.Name
+                        && !IsWritten(read)
+                        && SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(read).Symbol, local)
+                        && Flows(read, false, 1))
+                    {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        /// <summary>Null is the expiry's value only for an answer that is not
+        /// a bool: a bool? through ?. is false on the expiry (#2150 pass 5,
+        /// F3).</summary>
+        private bool HoldsNullOnTheExpiry(ExpressionSyntax expression) =>
+            ModelOf(expression).GetTypeInfo(expression).Type is { } type
+            && type.SpecialType != SpecialType.System_Boolean
+            && !(type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable
+                && nullable.TypeArguments[0].SpecialType == SpecialType.System_Boolean);
+
+        /// <summary>The poll's premise (spec 787): it answers true only once
+        /// the local holds something, so on the expiry the local is still
+        /// null. Every return in the condition's own code is <c>false</c>,
+        /// a test that the local is not null, or <c>true</c> inside an if
+        /// whose condition is that test or a <c>||</c> with it as a term
+        /// (#2150 pass 5, F4).</summary>
+        private static bool NullOnTheExpiry(AnonymousFunctionExpressionSyntax condition, ILocalSymbol local, SemanticModel model)
+        {
+            bool IsTheLocal(ExpressionSyntax candidate) =>
+                SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(ClockSyntax.Bare(candidate)).Symbol, local);
+            bool TestsNotNull(ExpressionSyntax test) => ClockSyntax.Bare(test) switch
+            {
+                IsPatternExpressionSyntax { Pattern: UnaryPatternSyntax { Pattern: ConstantPatternSyntax { Expression: LiteralExpressionSyntax nothing } } } pattern
+                    => nothing.IsKind(SyntaxKind.NullLiteralExpression) && IsTheLocal(pattern.Expression),
+                BinaryExpressionSyntax compared when compared.IsKind(SyntaxKind.NotEqualsExpression)
+                    => compared.Right.IsKind(SyntaxKind.NullLiteralExpression) && IsTheLocal(compared.Left),
+                _ => false,
+            };
+            bool HasTheTest(ExpressionSyntax test) => ClockSyntax.Bare(test) is BinaryExpressionSyntax either && either.IsKind(SyntaxKind.LogicalOrExpression)
+                ? HasTheTest(either.Left) || HasTheTest(either.Right)
+                : TestsNotNull(test);
+            List<(ExpressionSyntax Value, SyntaxNode At)> answers = condition.ExpressionBody is { } body
+                ? [(body, body)]
+                : [.. condition.Body
+                    .DescendantNodes(node => node == condition.Body || node is not (AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax))
+                    .OfType<ReturnStatementSyntax>()
+                    .Where(returned => returned.Expression is not null)
+                    .Select(returned => (returned.Expression!, (SyntaxNode)returned))];
+            return answers.Count > 0 && answers.All(answer => ClockSyntax.Bare(answer.Value) switch
+            {
+                LiteralExpressionSyntax no when no.IsKind(SyntaxKind.FalseLiteralExpression) => true,
+                LiteralExpressionSyntax yes when yes.IsKind(SyntaxKind.TrueLiteralExpression) =>
+                    answer.At.Ancestors().TakeWhile(around => around != condition).OfType<IfStatementSyntax>().FirstOrDefault() is { } guard
+                    && guard.Statement.Span.Contains(answer.At.Span)
+                    && HasTheTest(guard.Condition),
+                _ => TestsNotNull(answer.Value),
+            });
+        }
+
+        /// <summary>Where an expression of the answer goes. <paramref
+        /// name="expiry"/> is the value it holds when the wait ran out: true,
+        /// false, or null where the expiry does not decide it.</summary>
+        private bool Flows(ExpressionSyntax expression, bool? expiry, int steps)
+        {
+            if (steps > StepLimit)
+            {
+                return false;
+            }
+            SyntaxNode? parent = expression.Parent;
+            switch (parent)
+            {
+                case ParenthesizedExpressionSyntax or CastExpressionSyntax or CheckedExpressionSyntax:
+                    return Flows((ExpressionSyntax)parent, expiry, steps);
+                case PostfixUnaryExpressionSyntax forgiven when forgiven.IsKind(SyntaxKind.SuppressNullableWarningExpression):
+                    return Flows(forgiven, expiry, steps);
+                case PrefixUnaryExpressionSyntax negation when negation.IsKind(SyntaxKind.LogicalNotExpression):
+                    return Flows(negation, expiry is { } value ? (bool?)!value : null, steps);
+                case BinaryExpressionSyntax binary when binary.IsKind(SyntaxKind.LogicalAndExpression) || binary.IsKind(SyntaxKind.LogicalOrExpression):
+                    bool both = binary.IsKind(SyntaxKind.LogicalAndExpression);
+                    // The right operand runs only when the left let it, so an
+                    // answer on the right decides the whole; one on the left
+                    // decides it only by short-circuit.
+                    bool? whole = binary.Right == expression
+                        ? expiry
+                        : both ? (expiry == false ? (bool?)false : null) : (expiry == true ? (bool?)true : null);
+                    return Flows(binary, whole, steps);
+                // gate?.Wait(...) is the answer, or null with no gate; on the
+                // left of ?? it is the whole whenever it is not null.
+                case ConditionalAccessExpressionSyntax access when access.WhenNotNull == expression:
+                    return Flows(access, expiry, steps);
+                // x ?? throw: an expiry that leaves x null throws.
+                case BinaryExpressionSyntax thrown when thrown.IsKind(SyntaxKind.CoalesceExpression) && thrown.Left == expression
+                    && ClockSyntax.Bare(thrown.Right) is ThrowExpressionSyntax raised && HoldsNullOnTheExpiry(expression):
+                    return (expiry == false && ThrowEnd(raised, steps) == PathEnd.Counts) || Flows(thrown, null, steps);
+                case BinaryExpressionSyntax coalesced when coalesced.IsKind(SyntaxKind.CoalesceExpression) && coalesced.Left == expression:
+                    return Flows(coalesced, expiry, steps);
+                // A value tested against null: null reads as false (a poll's
+                // local that still holds nothing).
+                case IsPatternExpressionSyntax { Pattern: ConstantPatternSyntax { Expression: LiteralExpressionSyntax nothing } } tested
+                    when tested.Expression == expression && nothing.IsKind(SyntaxKind.NullLiteralExpression) && HoldsNullOnTheExpiry(expression):
+                    return Flows(tested, expiry is { } isNull ? !isNull : null, steps);
+                case IsPatternExpressionSyntax { Pattern: UnaryPatternSyntax { Pattern: ConstantPatternSyntax { Expression: LiteralExpressionSyntax nothing } } } tested
+                    when tested.Expression == expression && nothing.IsKind(SyntaxKind.NullLiteralExpression) && HoldsNullOnTheExpiry(expression):
+                    return Flows(tested, expiry, steps);
+                case BinaryExpressionSyntax compared when (compared.IsKind(SyntaxKind.EqualsExpression) || compared.IsKind(SyntaxKind.NotEqualsExpression))
+                    && compared.Left == expression && compared.Right.IsKind(SyntaxKind.NullLiteralExpression) && HoldsNullOnTheExpiry(expression):
+                    return Flows(compared, compared.IsKind(SyntaxKind.EqualsExpression) ? (expiry is { } isNull2 ? !isNull2 : null) : expiry, steps);
+                case ConditionalExpressionSyntax conditional when conditional.Condition == expression:
+                    return ConditionalUses(conditional, expiry, steps);
+                case IfStatementSyntax branch when branch.Condition == expression:
+                    return IfUses(branch, expiry, steps);
+                case WhileStatementSyntax loop when loop.Condition == expression:
+                    return After(loop, steps) == PathEnd.Counts;
+                case DoStatementSyntax loop when loop.Condition == expression:
+                    return After(loop, steps) == PathEnd.Counts;
+                case ForStatementSyntax loop when loop.Condition == expression:
+                    return After(loop, steps) == PathEnd.Counts;
+                case ArgumentSyntax { Parent: ArgumentListSyntax { Parent: ExpressionSyntax taking } }:
+                    return ArgumentUses(expression, taking, expiry, steps);
+                case EqualsValueClauseSyntax { Parent: VariableDeclaratorSyntax declarator }:
+                    return ModelOf(declarator).GetDeclaredSymbol(declarator) is ILocalSymbol local && LocalUses(local, expiry, steps + 1);
+                case AssignmentExpressionSyntax assignment when assignment.Right == expression && assignment.IsKind(SyntaxKind.SimpleAssignmentExpression):
+                    switch (ModelOf(assignment).GetSymbolInfo(assignment.Left).Symbol)
+                    {
+                        case ILocalSymbol stored:
+                            return LocalUses(stored, expiry, steps + 1);
+                        case ISymbol kept when kept is IFieldSymbol or IPropertySymbol:
+                            return RecordCounts(kept);
+                        default:
+                            return false;
+                    }
+                case ReturnStatementSyntax:
+                    return ReturnUses(parent, expiry, steps);
+                case ArrowExpressionClauseSyntax arrow when arrow.Expression == expression:
+                    return ReturnUses(arrow, expiry, steps);
+                case AnonymousFunctionExpressionSyntax lambda when lambda.ExpressionBody == expression:
+                    return ReturnUses(lambda, expiry, steps);
+                case MemberAccessExpressionSyntax access when access.Expression == expression:
+                    return CarrierUses(access, expiry, steps);
+                case AwaitExpressionSyntax awaited:
+                    return Flows(awaited, expiry, steps + 1);
+                default:
+                    return false;
+            }
+        }
+
+        /// <summary><c>Task&lt;T&gt;.Result</c> and
+        /// <c>GetAwaiter().GetResult()</c> carry a task's answer (rule 6).</summary>
+        private bool CarrierUses(MemberAccessExpressionSyntax access, bool? expiry, int steps)
+        {
+            string member = access.Name.Identifier.ValueText;
+            if (member == "Result")
+            {
+                return Flows(access, expiry, steps + 1);
+            }
+            if (member == "GetAwaiter"
+                && access.Parent is InvocationExpressionSyntax awaiter
+                && awaiter.Parent is MemberAccessExpressionSyntax { Name.Identifier.ValueText: "GetResult" } next
+                && next.Parent is InvocationExpressionSyntax result)
+            {
+                return Flows(result, expiry, steps + 1);
+            }
+            return false;
+        }
+
+        /// <summary>Rule 4 for a <c>?:</c>: the expiry's arm throws, or hands
+        /// back an exception from a fault seam (rule 2).</summary>
+        private bool ConditionalUses(ConditionalExpressionSyntax conditional, bool? expiry, int steps)
+        {
+            if (expiry is not { } value)
+            {
+                return false;
+            }
+            ExpressionSyntax arm = ClockSyntax.Bare(value ? conditional.WhenTrue : conditional.WhenFalse);
+            if (arm is ThrowExpressionSyntax)
+            {
+                return ThrowEnd(arm, steps) == PathEnd.Counts;
+            }
+            SemanticModel model = ModelOf(conditional);
+            return arm is BaseObjectCreationExpressionSyntax creation
+                && IsAnException(model.GetTypeInfo(creation).Type)
+                && ReturnedFromAFaultSeam(ClockSyntax.Outermost(conditional));
+        }
+
+        private static bool IsAnException(ITypeSymbol? type)
+        {
+            for (ITypeSymbol? current = type; current is not null; current = current.BaseType)
+            {
+                if (current.Name == "Exception" && current.ContainingNamespace?.ToDisplayString() == "System")
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /// <summary>Whether an expression is what a lambda whose delegate
+        /// returns an exception gives back.</summary>
+        private bool ReturnedFromAFaultSeam(ExpressionSyntax value)
+        {
+            AnonymousFunctionExpressionSyntax? lambda = value.Parent switch
+            {
+                AnonymousFunctionExpressionSyntax body when body.ExpressionBody == value => body,
+                ReturnStatementSyntax ret => ClockSyntax.FunctionAround(ret) as AnonymousFunctionExpressionSyntax,
+                _ => null,
+            };
+            return lambda is not null
+                && ModelOf(lambda).GetTypeInfo(lambda).ConvertedType is INamedTypeSymbol { DelegateInvokeMethod: { } invoke }
+                && IsAnException(invoke.ReturnType);
+        }
+
+        /// <summary>Rule 4: an <c>if</c> through the expiry's path.</summary>
+        private bool IfUses(IfStatementSyntax branch, bool? expiry, int steps)
+        {
+            if (expiry is not { } value)
+            {
+                return false;
+            }
+            if (value)
+            {
+                PathEnd taken = Run(branch.Statement, steps);
+                return (taken == PathEnd.Falls ? After(branch, steps) : taken) == PathEnd.Counts;
+            }
+            if (branch.Else is { } otherwise)
+            {
+                PathEnd taken = Run(otherwise.Statement, steps);
+                return (taken == PathEnd.Falls ? After(branch, steps) : taken) == PathEnd.Counts;
+            }
+            return AlwaysLeaves(branch.Statement) && After(branch, steps) == PathEnd.Counts;
+        }
+
+        /// <summary>Whether a catch writes the exception it caught, or a
+        /// value built from it, to a record that counts: a local an Assert in
+        /// its declaring function reads, or a test-assembly field or property
+        /// kept for 5d, whose holders must assert it after the release, as
+        /// for a record the expiry's own branch writes.</summary>
+        private bool CatchRecords(CatchClauseSyntax handler)
+        {
+            if (handler.Declaration is not { Identifier.ValueText.Length: > 0 } declaration
+                || ModelOf(handler).GetDeclaredSymbol(declaration) is not ILocalSymbol caught)
+            {
+                return false;
+            }
+            SemanticModel model = ModelOf(handler);
+            bool recorded = false;
+            foreach (SyntaxNode write in handler.Block
+                .DescendantNodes(node => node is not (AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax))
+                .Where(node => node is AssignmentExpressionSyntax or InvocationExpressionSyntax))
+            {
+                if (!RunsWheneverTheCatchDoes(write, handler)
+                    || RecordWritten(write) is not { } record
+                    || !write.DescendantNodes().OfType<IdentifierNameSyntax>()
+                        .Any(name => SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(name).Symbol, caught)))
+                {
+                    continue;
+                }
+                // Each such record is kept, so 5d asks its holders for all.
+                recorded |= RecordCounts(record);
+            }
+            return recorded;
+        }
+
+        /// <summary>Whether a write in a catch runs whenever the catch does
+        /// (the lead's ruling on Codex round 1, M6): no <c>if</c>,
+        /// <c>switch</c>, <c>?:</c>, <c>&amp;&amp;</c>, <c>||</c>, <c>??</c>,
+        /// loop or lambda stands between them, and no statement before it in
+        /// the catch returns, throws or jumps.</summary>
+        private static bool RunsWheneverTheCatchDoes(SyntaxNode write, CatchClauseSyntax handler)
+        {
+            foreach (SyntaxNode step in write.Ancestors().TakeWhile(node => node != handler))
+            {
+                if (step is IfStatementSyntax or SwitchStatementSyntax or SwitchExpressionSyntax or ConditionalExpressionSyntax
+                    or AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax or WhileStatementSyntax or DoStatementSyntax
+                    or ForStatementSyntax or CommonForEachStatementSyntax or TryStatementSyntax
+                    || (step is BinaryExpressionSyntax binary && binary.Kind() is SyntaxKind.LogicalAndExpression
+                        or SyntaxKind.LogicalOrExpression or SyntaxKind.CoalesceExpression))
+                {
+                    return false;
+                }
+                if (step is StatementSyntax statement && statement.Parent is BlockSyntax block
+                    && block.Statements.TakeWhile(each => each != statement).Any(before => before.DescendantNodesAndSelf()
+                        .Any(node => node is ReturnStatementSyntax or ThrowStatementSyntax or ThrowExpressionSyntax
+                            or BreakStatementSyntax or ContinueStatementSyntax or GotoStatementSyntax)))
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        private static bool AlwaysLeaves(StatementSyntax statement) =>
+            (statement is BlockSyntax block ? block.Statements.LastOrDefault() : statement)
+                is ReturnStatementSyntax or ThrowStatementSyntax or BreakStatementSyntax or ContinueStatementSyntax;
+
+        private enum PathEnd
+        {
+            Counts,
+            Fails,
+            Falls,
+        }
+
+        /// <summary>One statement of the expiry's path: it counts when, before
+        /// it makes another wait or leaves its function without a value, it
+        /// asserts, throws, writes a record that counts, or returns a value
+        /// that is used; it falls through when it does none of these. An
+        /// <c>if</c>, a <c>switch</c>, a <c>try</c> and its catches, and a loop
+        /// body that may run no time are walked branch by branch: the path
+        /// counts only when every branch counts, and fails when one fails, so
+        /// the answer does not hang on source order (ruling (d); pass 2-3
+        /// fixes, m3). A <c>goto</c> fails it.</summary>
+        private PathEnd Run(StatementSyntax statement, int steps)
+        {
+            switch (statement)
+            {
+                case BlockSyntax block:
+                    foreach (StatementSyntax inner in block.Statements)
+                    {
+                        PathEnd end = Run(inner, steps);
+                        if (end != PathEnd.Falls)
+                        {
+                            return end;
+                        }
+                    }
+                    return PathEnd.Falls;
+                case IfStatementSyntax branch:
+                    {
+                        PathEnd head = Scan(branch.Condition, steps);
+                        if (head != PathEnd.Falls)
+                        {
+                            return head;
+                        }
+                        PathEnd taken = Run(branch.Statement, steps);
+                        PathEnd other = branch.Else is { } otherwise ? Run(otherwise.Statement, steps) : PathEnd.Falls;
+                        return Every(taken, other);
+                    }
+                case SwitchStatementSyntax choice:
+                    {
+                        PathEnd head = Scan(choice.Expression, steps);
+                        if (head != PathEnd.Falls)
+                        {
+                            return head;
+                        }
+                        PathEnd all = choice.Sections.Any(section => section.Labels.Any(label => label is DefaultSwitchLabelSyntax))
+                            ? PathEnd.Counts
+                            : PathEnd.Falls;
+                        foreach (SwitchSectionSyntax section in choice.Sections)
+                        {
+                            PathEnd end = PathEnd.Falls;
+                            foreach (StatementSyntax inner in section.Statements)
+                            {
+                                end = Run(inner, steps);
+                                if (end != PathEnd.Falls)
+                                {
+                                    break;
+                                }
+                            }
+                            all = Every(all, end);
+                        }
+                        return all;
+                    }
+                case TryStatementSyntax attempt:
+                    {
+                        // The try body and each catch are branches; a finally
+                        // runs after whichever ran.
+                        PathEnd body = Run(attempt.Block, steps);
+                        foreach (CatchClauseSyntax handler in attempt.Catches)
+                        {
+                            body = Every(body, Run(handler.Block, steps));
+                        }
+                        if (attempt.Finally is { } last)
+                        {
+                            PathEnd closing = Run(last.Block, steps);
+                            if (closing == PathEnd.Fails || body == PathEnd.Falls)
+                            {
+                                return closing;
+                            }
+                        }
+                        return body;
+                    }
+                case WhileStatementSyntax or ForStatementSyntax or CommonForEachStatementSyntax or DoStatementSyntax:
+                    {
+                        // A loop on the path: its head runs first; a body that may
+                        // run no time is a branch beside the loop's end.
+                        PathEnd head = statement switch
+                        {
+                            WhileStatementSyntax whileLoop => Scan(whileLoop.Condition, steps),
+                            ForStatementSyntax forLoop => InOrder(
+                                [forLoop.Declaration, .. forLoop.Initializers, forLoop.Condition], steps),
+                            CommonForEachStatementSyntax eachLoop => Scan(eachLoop.Expression, steps),
+                            _ => PathEnd.Falls,
+                        };
+                        if (head != PathEnd.Falls)
+                        {
+                            return head;
+                        }
+                        PathEnd body = Run(BodyOf(statement)!, steps);
+                        if (statement is DoStatementSyntax doLoop)
+                        {
+                            return body != PathEnd.Falls ? body : Scan(doLoop.Condition, steps);
+                        }
+                        return RunsOnlyAgain(statement) ? body : Every(body, PathEnd.Falls);
+                    }
+                case GotoStatementSyntax:
+                    // Too complex to walk: fail closed.
+                    return PathEnd.Fails;
+                case UsingStatementSyntax or LockStatementSyntax or LabeledStatementSyntax or CheckedStatementSyntax or FixedStatementSyntax:
+                    {
+                        StatementSyntax inner = statement switch
+                        {
+                            UsingStatementSyntax used => used.Statement,
+                            LockStatementSyntax locked => locked.Statement,
+                            LabeledStatementSyntax labeled => labeled.Statement,
+                            CheckedStatementSyntax checkedBlock => checkedBlock.Block,
+                            _ => ((FixedStatementSyntax)statement).Statement,
+                        };
+                        PathEnd head = statement switch
+                        {
+                            UsingStatementSyntax { Expression: { } resource } => Scan(resource, steps),
+                            UsingStatementSyntax { Declaration: { } declared } => Scan(declared, steps),
+                            LockStatementSyntax locked => Scan(locked.Expression, steps),
+                            FixedStatementSyntax fixedStatement => Scan(fixedStatement.Declaration, steps),
+                            _ => PathEnd.Falls,
+                        };
+                        return head != PathEnd.Falls ? head : Run(inner, steps);
+                    }
+                default:
+                    return Scan(statement, steps);
+            }
+        }
+
+        /// <summary>Two branches of one path: both must count for it to count,
+        /// either failing fails it, and otherwise the path goes on past them
+        /// (a branch that counts has already ended well).</summary>
+        private static PathEnd Every(PathEnd one, PathEnd other) =>
+            one == PathEnd.Fails || other == PathEnd.Fails ? PathEnd.Fails
+            : one == PathEnd.Counts && other == PathEnd.Counts ? PathEnd.Counts
+            : PathEnd.Falls;
+
+        /// <summary>The events of a statement or an expression with no
+        /// branch <see cref="Run"/> splits, in the order they run. The arms of
+        /// a <c>?:</c> or a <c>switch</c> expression are branches, and the
+        /// right side of <c>&amp;&amp;</c>, <c>||</c>, <c>??</c>, <c>??=</c> and
+        /// <c>?.</c> may not run, so it is a branch beside nothing.</summary>
+        private PathEnd Scan(SyntaxNode node, int steps)
+        {
+            switch (node)
+            {
+                case AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax:
+                    return PathEnd.Falls;
+                case ConditionalExpressionSyntax choice:
+                    {
+                        PathEnd head = Scan(choice.Condition, steps);
+                        return head != PathEnd.Falls ? head : Every(Scan(choice.WhenTrue, steps), Scan(choice.WhenFalse, steps));
+                    }
+                case BinaryExpressionSyntax shortCircuit when shortCircuit.IsKind(SyntaxKind.LogicalAndExpression)
+                    || shortCircuit.IsKind(SyntaxKind.LogicalOrExpression)
+                    || shortCircuit.IsKind(SyntaxKind.CoalesceExpression):
+                    {
+                        PathEnd head = Scan(shortCircuit.Left, steps);
+                        return head != PathEnd.Falls ? head : Every(Scan(shortCircuit.Right, steps), PathEnd.Falls);
+                    }
+                case AssignmentExpressionSyntax coalescing when coalescing.IsKind(SyntaxKind.CoalesceAssignmentExpression):
+                    {
+                        PathEnd head = Scan(coalescing.Left, steps);
+                        return head != PathEnd.Falls ? head : Every(Scan(coalescing.Right, steps), PathEnd.Falls);
+                    }
+                case ConditionalAccessExpressionSyntax access:
+                    {
+                        PathEnd head = Scan(access.Expression, steps);
+                        return head != PathEnd.Falls ? head : Every(Scan(access.WhenNotNull, steps), PathEnd.Falls);
+                    }
+                case SwitchExpressionSyntax choice:
+                    {
+                        PathEnd head = Scan(choice.GoverningExpression, steps);
+                        if (head != PathEnd.Falls || choice.Arms.Count == 0)
+                        {
+                            return head;
+                        }
+                        PathEnd all = PathEnd.Counts;
+                        foreach (SwitchExpressionArmSyntax arm in choice.Arms)
+                        {
+                            PathEnd guard = arm.WhenClause is { } guardClause ? Scan(guardClause.Condition, steps) : PathEnd.Falls;
+                            all = Every(all, guard != PathEnd.Falls ? guard : Scan(arm.Expression, steps));
+                        }
+                        return all;
+                    }
+            }
+            foreach (SyntaxNode child in node.ChildNodes())
+            {
+                PathEnd end = Scan(child, steps);
+                if (end != PathEnd.Falls)
+                {
+                    return end;
+                }
+            }
+            return EventOf(node, steps);
+        }
+
+        /// <summary>Nodes that run one after another.</summary>
+        private PathEnd InOrder(IEnumerable<SyntaxNode?> nodes, int steps)
+        {
+            foreach (SyntaxNode? node in nodes)
+            {
+                PathEnd end = node is null ? PathEnd.Falls : Scan(node, steps);
+                if (end != PathEnd.Falls)
+                {
+                    return end;
+                }
+            }
+            return PathEnd.Falls;
+        }
+
+        /// <summary>Where a throw on the expiry's path ends: a catch around
+        /// it that does not throw again may swallow it, so it fails closed,
+        /// whatever type it catches, unless it records the caught exception
+        /// (the lead's ruling, option (a), after the 92af95c1 run). A throw
+        /// leaves each try around it as a return does: each finally runs
+        /// before the exception goes out. A throw statement, a <c>?:</c>
+        /// throw arm and <c>?? throw</c> all end here (Codex round 1, M5).</summary>
+        private PathEnd ThrowEnd(SyntaxNode node, int steps)
+        {
+            if (node.Ancestors().TakeWhile(around => !ClockSyntax.IsFunction(around)).OfType<TryStatementSyntax>()
+                .Any(attempt => attempt.Block.Span.Contains(node.Span)
+                    && attempt.Catches.Any(handler => handler.Block.Statements.LastOrDefault() is not ThrowStatementSyntax
+                        && !CatchRecords(handler))))
+            {
+                return PathEnd.Fails;
+            }
+            PathEnd closing = FinallysOnTheWayOut(node, steps);
+            return closing != PathEnd.Falls ? closing : PathEnd.Counts;
+        }
+
+        /// <summary>What one node does to the path, after its children ran.</summary>
+        private PathEnd EventOf(SyntaxNode node, int steps)
+        {
+            switch (node)
+            {
+                case InvocationExpressionSyntax call when IsAWaitCall(call) && !IsAPoll(call):
+                    return PathEnd.Fails;
+                case InvocationExpressionSyntax call when IsAnAssertCall(call):
+                    return PathEnd.Counts;
+                case ThrowStatementSyntax or ThrowExpressionSyntax:
+                    return ThrowEnd(node, steps);
+                case ReturnStatementSyntax { Expression: null }:
+                    return PathEnd.Fails;
+                case ReturnStatementSyntax returned:
+                    {
+                        // A return leaves each try or catch around it through its
+                        // finally, which runs before the value goes out.
+                        PathEnd closing = FinallysOnTheWayOut(returned, steps);
+                        if (closing != PathEnd.Falls)
+                        {
+                            return closing;
+                        }
+                        // Rule 2: an exception the expiry creates, handed back to
+                        // the product through a fault seam, as a ?: arm is.
+                        if (ClockSyntax.Bare(returned.Expression) is BaseObjectCreationExpressionSyntax created
+                            && IsAnException(ModelOf(created).GetTypeInfo(created).Type)
+                            && ReturnedFromAFaultSeam(returned.Expression))
+                        {
+                            return PathEnd.Counts;
+                        }
+                        return ReturnUses(returned, null, steps) ? PathEnd.Counts : PathEnd.Fails;
+                    }
+                case BreakStatementSyntax leave:
+                    return LoopAround(leave, throughSwitch: false) is { } broken and not SwitchStatementSyntax
+                        ? After(broken, steps)
+                        : PathEnd.Falls;
+                case ContinueStatementSyntax again:
+                    return LoopAround(again, throughSwitch: true) is { } looped
+                        ? Again(looped, steps)
+                        : PathEnd.Fails;
+                case GotoStatementSyntax:
+                    return PathEnd.Fails;
+                case AssignmentExpressionSyntax or PrefixUnaryExpressionSyntax or PostfixUnaryExpressionSyntax or InvocationExpressionSyntax:
+                    // A write that does not count is not an end: the path
+                    // goes on to what follows it (M1).
+                    return RecordWritten(node) is { } record && RecordCounts(record) ? PathEnd.Counts : PathEnd.Falls;
+                default:
+                    return PathEnd.Falls;
+            }
+        }
+
+        /// <summary>The loop (or, for a <c>break</c>, the switch) a
+        /// <c>break</c> or <c>continue</c> leaves: a <c>continue</c> passes
+        /// through a switch to its loop.</summary>
+        private static StatementSyntax? LoopAround(SyntaxNode leave, bool throughSwitch) =>
+            leave.Ancestors()
+                .TakeWhile(around => !ClockSyntax.IsFunction(around))
+                .OfType<StatementSyntax>()
+                .FirstOrDefault(around => (!throughSwitch && around is SwitchStatementSyntax) || around is WhileStatementSyntax or DoStatementSyntax
+                    or CommonForEachStatementSyntax or ForStatementSyntax);
+
+        /// <summary>A loop that only runs again: not a foreach, and its
+        /// condition absent or the constant true.</summary>
+        private bool RunsOnlyAgain(StatementSyntax loop)
+        {
+            ExpressionSyntax? condition = loop switch
+            {
+                WhileStatementSyntax whileLoop => whileLoop.Condition,
+                DoStatementSyntax doLoop => doLoop.Condition,
+                ForStatementSyntax forLoop => forLoop.Condition,
+                _ => null,
+            };
+            return loop is not CommonForEachStatementSyntax
+                && (condition is null || ModelOf(condition).GetConstantValue(condition) is { HasValue: true, Value: true });
+        }
+        /// <summary>The end of a loop's body, or a <c>continue</c>: a loop
+        /// whose condition is absent or the constant true only runs again,
+        /// which counts; any other may end, so its exit path is read (M2).</summary>
+        private PathEnd Again(StatementSyntax loop, int steps) =>
+            RunsOnlyAgain(loop) ? PathEnd.Counts : After(loop, steps);
+
+        /// <summary>What follows a statement on its path, out to its
+        /// function's end: the end of a loop's body runs the loop again or
+        /// reads its exit path (<see cref="Again"/>), and the function's end
+        /// fails (it leaves without a value).</summary>
+        private PathEnd After(StatementSyntax statement, int steps)
+        {
+            SyntaxNode current = statement;
+            while (current.Parent is { } parent)
+            {
+                switch (parent)
+                {
+                    case BlockSyntax block:
+                        foreach (StatementSyntax next in block.Statements.SkipWhile(candidate => candidate != current).Skip(1))
+                        {
+                            PathEnd end = Run(next, steps);
+                            if (end != PathEnd.Falls)
+                            {
+                                return end;
+                            }
+                        }
+                        current = block;
+                        continue;
+                    // The rest of a switch section runs after the statement
+                    // (its break then leaves the switch).
+                    case SwitchSectionSyntax section when current is StatementSyntax:
+                        foreach (StatementSyntax next in section.Statements.SkipWhile(candidate => candidate != current).Skip(1))
+                        {
+                            PathEnd end = Run(next, steps);
+                            if (end != PathEnd.Falls)
+                            {
+                                return end;
+                            }
+                        }
+                        current = section;
+                        continue;
+                    // Leaving a try body or a catch runs the finally first.
+                    case TryStatementSyntax attempt when attempt.Finally is { } last && current != last:
+                        {
+                            PathEnd closing = Run(last.Block, steps);
+                            if (closing != PathEnd.Falls)
+                            {
+                                return closing;
+                            }
+                            current = attempt;
+                            continue;
+                        }
+                    case WhileStatementSyntax or DoStatementSyntax or ForStatementSyntax or CommonForEachStatementSyntax
+                        when parent is StatementSyntax loop && BodyOf(loop) == current:
+                        return Again(loop, steps);
+                    case StatementSyntax or ElseClauseSyntax or CatchClauseSyntax or FinallyClauseSyntax or SwitchSectionSyntax:
+                        current = parent;
+                        continue;
+                    default:
+                        return PathEnd.Fails;
+                }
+            }
+            return PathEnd.Fails;
+        }
+
+        /// <summary>The finallys a return passes on its way out of its
+        /// function, innermost first: the first that does not fall through
+        /// ends the path.</summary>
+        private PathEnd FinallysOnTheWayOut(SyntaxNode leaving, int steps)
+        {
+            SyntaxNode current = leaving;
+            foreach (SyntaxNode around in leaving.Ancestors().TakeWhile(node => !ClockSyntax.IsFunction(node)))
+            {
+                if (around is TryStatementSyntax attempt && attempt.Finally is { } last && current != last)
+                {
+                    PathEnd closing = Run(last.Block, steps);
+                    if (closing != PathEnd.Falls)
+                    {
+                        return closing;
+                    }
+                }
+                current = around;
+            }
+            return PathEnd.Falls;
+        }
+
+        private static StatementSyntax? BodyOf(StatementSyntax loop) => loop switch
+        {
+            WhileStatementSyntax whileLoop => whileLoop.Statement,
+            DoStatementSyntax doLoop => doLoop.Statement,
+            ForStatementSyntax forLoop => forLoop.Statement,
+            CommonForEachStatementSyntax eachLoop => eachLoop.Statement,
+            _ => null,
+        };
+
+        /// <summary>The local, field or property a node writes, where it is a
+        /// write: an assignment, an increment, <c>Volatile.Write</c> or an
+        /// <c>Interlocked</c> call on it, or an <c>Add</c> or <c>Enqueue</c>
+        /// to it.</summary>
+        private ISymbol? RecordWritten(SyntaxNode node)
+        {
+            SemanticModel model = ModelOf(node);
+            ExpressionSyntax? target = node switch
+            {
+                AssignmentExpressionSyntax assignment => assignment.Left,
+                PrefixUnaryExpressionSyntax prefix when prefix.IsKind(SyntaxKind.PreIncrementExpression) || prefix.IsKind(SyntaxKind.PreDecrementExpression) => prefix.Operand,
+                PostfixUnaryExpressionSyntax postfix when postfix.IsKind(SyntaxKind.PostIncrementExpression) || postfix.IsKind(SyntaxKind.PostDecrementExpression) => postfix.Operand,
+                InvocationExpressionSyntax call when model.GetSymbolInfo(call).Symbol is IMethodSymbol method
+                    && ((method.Name == "Write" && IsMemberOf(method, "Volatile", "System.Threading"))
+                        || IsMemberOf(method, "Interlocked", "System.Threading"))
+                    && call.ArgumentList.Arguments.Count > 0 => call.ArgumentList.Arguments[0].Expression,
+                InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax { Name.Identifier.ValueText: "Add" or "Enqueue" or "TryAdd" or "Push" } access } => access.Expression,
+                _ => null,
+            };
+            if (target is null)
+            {
+                return null;
+            }
+            ISymbol? symbol = model.GetSymbolInfo(ClockSyntax.Bare(target)).Symbol;
+            return symbol is ILocalSymbol or IFieldSymbol or IPropertySymbol ? symbol : null;
+        }
+
+        /// <summary>A record counts when an Assert reads it: a local, in the
+        /// function that declares it (or through one collection it adds to,
+        /// read by an Assert); a field or property of a test-assembly type,
+        /// by every holder 5d names, so it is kept for 5d. A product type's
+        /// field or property is not a record: 5d holds only test-assembly
+        /// owners, so it does not count.</summary>
+        private bool RecordCounts(ISymbol record)
+        {
+            if (record is ILocalSymbol local)
+            {
+                return LocalReadByAnAssert(local, 2);
+            }
+            if (!SymbolEqualityComparer.Default.Equals(record.ContainingType?.OriginalDefinition.ContainingAssembly, compilation.Assembly))
+            {
+                return false;
+            }
+            Records.Add(record.OriginalDefinition);
+            if (_reading is not null)
+            {
+                if (!RecordWaits.TryGetValue(record.OriginalDefinition, out List<InvocationExpressionSyntax>? waits))
+                {
+                    RecordWaits[record.OriginalDefinition] = waits = [];
+                }
+                if (!waits.Contains(_reading))
+                {
+                    waits.Add(_reading);
+                }
+            }
+            return true;
+        }
+
+        /// <summary>Whether an Assert in a local's declaring function reads
+        /// it, or a condition there reads it and adds to a collection that
+        /// such an Assert reads (one hop further, at most
+        /// <paramref name="hops"/>).</summary>
+        private bool LocalReadByAnAssert(ILocalSymbol local, int hops)
+        {
+            if (local.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is not { } declaration
+                || ClockSyntax.FunctionAround(declaration) is not { } function)
+            {
+                return false;
+            }
+            SemanticModel model = ModelOf(function);
+            List<IdentifierNameSyntax> reads = [.. function.DescendantNodes().OfType<IdentifierNameSyntax>()
+                .Where(name => name.Identifier.ValueText == local.Name
+                    && SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(name).Symbol, local))];
+            if (reads.Any(read => read.Ancestors().OfType<InvocationExpressionSyntax>().Any(IsAnAssertCall)))
+            {
+                return true;
+            }
+            if (hops <= 0)
+            {
+                return false;
+            }
+            foreach (IdentifierNameSyntax read in reads)
+            {
+                if (read.Ancestors().OfType<IfStatementSyntax>().FirstOrDefault(branch => branch.Condition.Span.Contains(read.Span)) is not { } branch)
+                {
+                    continue;
+                }
+                foreach (InvocationExpressionSyntax add in branch.Statement.DescendantNodesAndSelf().OfType<InvocationExpressionSyntax>())
+                {
+                    if (add.Expression is MemberAccessExpressionSyntax { Name.Identifier.ValueText: "Add" } access
+                        && model.GetSymbolInfo(ClockSyntax.Bare(access.Expression)).Symbol is ILocalSymbol collection
+                        && !SymbolEqualityComparer.Default.Equals(collection, local)
+                        && LocalReadByAnAssert(collection, hops - 1))
+                    {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        /// <summary>Rule 5: a local the answer is stored in, followed to each
+        /// of its reads. Every read is walked, so each record an expiry
+        /// writes is kept for 5d, not only the first that counts. A read that
+        /// its own function returns is the local's step: rule 6 takes the
+        /// value out with no step of its own (the Words, rule 5's "rule 6's
+        /// returns apply to that value").</summary>
+        private bool LocalUses(ILocalSymbol local, bool? expiry, int steps)
+        {
+            if (steps > StepLimit
+                || local.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is not { } declaration
+                || ClockSyntax.FunctionAround(declaration) is not { } function)
+            {
+                return false;
+            }
+            SemanticModel model = ModelOf(function);
+            List<bool> uses = [.. function.DescendantNodes().OfType<IdentifierNameSyntax>()
+                .Where(name => name.Identifier.ValueText == local.Name
+                    && !IsWritten(name)
+                    && SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(name).Symbol, local))
+                .ToList()
+                .Select(read => Flows(
+                    read,
+                    expiry,
+                    read.Parent is ReturnStatementSyntax && ClockSyntax.FunctionAround(read) == function ? steps - 1 : steps))];
+            return uses.Contains(true);
+        }
+
+        /// <summary>Rules 1 and 7: an Assert argument, or a test member's
+        /// argument followed into its parameter.</summary>
+        private bool ArgumentUses(ExpressionSyntax argument, ExpressionSyntax taking, bool? expiry, int steps)
+        {
+            SemanticModel model = ModelOf(taking);
+            if (model.GetSymbolInfo(taking).Symbol is not IMethodSymbol method)
+            {
+                return false;
+            }
+            if (IsAnAssert(method))
+            {
+                return true;
+            }
+            if (!SymbolEqualityComparer.Default.Equals(method.ContainingAssembly, compilation.Assembly)
+                || ParameterOf(argument, taking) is not { } parameter
+                || parameter.ContainingSymbol.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is not { } body)
+            {
+                return false;
+            }
+            SemanticModel inside = ModelOf(body);
+            // The parameter's answer goes back only out of this call, so a
+            // return of it is followed to this call, not to every call of the
+            // member (rule 6 reads a member's own answer at every call).
+            _through.Add((body, taking));
+            try
+            {
+                List<bool> uses = [.. body.DescendantNodes().OfType<IdentifierNameSyntax>()
+                    .Where(name => name.Identifier.ValueText == parameter.Name
+                        && SymbolEqualityComparer.Default.Equals(inside.GetSymbolInfo(name).Symbol?.OriginalDefinition, parameter))
+                    .ToList()
+                    .Select(read => Flows(read, expiry, steps + 1))];
+                return uses.Contains(true);
+            }
+            finally
+            {
+                _through.RemoveAt(_through.Count - 1);
+            }
+        }
+
+        /// <summary>The member bodies an answer entered through a parameter,
+        /// innermost last, with the call that handed it in.</summary>
+        private readonly List<(SyntaxNode Body, ExpressionSyntax Taking)> _through = [];
+
+        /// <summary>Rule 6: a returned answer, followed to where its
+        /// function's answer goes: every call of a named member, or the call a
+        /// lambda is handed to.</summary>
+        private bool ReturnUses(SyntaxNode returned, bool? expiry, int steps)
+        {
+            SyntaxNode? function = returned is AnonymousFunctionExpressionSyntax lambda ? lambda : ClockSyntax.FunctionAround(returned);
+            switch (function)
+            {
+                case AnonymousFunctionExpressionSyntax handed:
+                    if (ModelOf(handed).GetTypeInfo(handed).ConvertedType is not INamedTypeSymbol { DelegateInvokeMethod: { ReturnsVoid: false } })
+                    {
+                        return false;
+                    }
+                    return ClockSyntax.TakenBy(ClockSyntax.Outermost(handed)) is { } taking && Flows(taking, expiry, steps + 1);
+                case MethodDeclarationSyntax or LocalFunctionStatementSyntax:
+                    if (ModelOf(function).GetDeclaredSymbol(function) is not IMethodSymbol method || method.ReturnsVoid)
+                    {
+                        return false;
+                    }
+                    List<InvocationExpressionSyntax> calls = CallsOf(method);
+                    for (int at = _through.Count - 1; at >= 0; at--)
+                    {
+                        if (_through[at].Body == function && _through[at].Taking is InvocationExpressionSyntax handedIn)
+                        {
+                            calls = [handedIn];
+                            break;
+                        }
+                    }
+                    return calls.Count > 0 && calls.All(call => Flows(call, expiry, steps + 1));
+                default:
+                    return false;
+            }
+        }
+
+        /// <summary>Every call of a member in the sources, by symbol.</summary>
+        public List<InvocationExpressionSyntax> CallsOf(IMethodSymbol method)
+        {
+            _callsByName ??= sources
+                .SelectMany(tree => tree.GetRoot().DescendantNodes().OfType<InvocationExpressionSyntax>())
+                .Where(call => ClockSyntax.NameCalled(call.Expression) is not null)
+                .GroupBy(call => ClockSyntax.NameCalled(call.Expression)!, StringComparer.Ordinal)
+                .ToDictionary(group => group.Key, group => group.ToList(), StringComparer.Ordinal);
+            ISymbol declared = (method.ReducedFrom ?? method).OriginalDefinition;
+            return _callsByName.TryGetValue(method.Name, out List<InvocationExpressionSyntax>? named)
+                ? [.. named.Where(call => ModelOf(call).GetSymbolInfo(call).Symbol is IMethodSymbol bound
+                    && SymbolEqualityComparer.Default.Equals((bound.ReducedFrom ?? bound).OriginalDefinition, declared))]
+                : [];
+        }
+
+        private Dictionary<string, List<SimpleNameSyntax>>? _namesByText;
+
+        /// <summary>Every use of a method as a method group (a name that is
+        /// not called where it stands: a delegate made of it), by symbol.</summary>
+        public List<SimpleNameSyntax> MethodGroupUses(IMethodSymbol method)
+        {
+            _namesByText ??= sources
+                .SelectMany(tree => tree.GetRoot().DescendantNodes().OfType<SimpleNameSyntax>())
+                .GroupBy(name => name.Identifier.ValueText, StringComparer.Ordinal)
+                .ToDictionary(group => group.Key, group => group.ToList(), StringComparer.Ordinal);
+            ISymbol declared = method.OriginalDefinition;
+            if (!_namesByText.TryGetValue(method.Name, out List<SimpleNameSyntax>? named))
+            {
+                return [];
+            }
+            return [.. named.Where(name =>
+            {
+                ExpressionSyntax used = name.Parent is MemberAccessExpressionSyntax access && access.Name == name ? access : name;
+                return !(used.Parent is InvocationExpressionSyntax call && call.Expression == used)
+                    && name.Parent is not (MethodDeclarationSyntax or LocalFunctionStatementSyntax)
+                    && ModelOf(name).GetSymbolInfo(name) is var info
+                    && (info.Symbol ?? info.CandidateSymbols.FirstOrDefault()) is IMethodSymbol bound
+                    && SymbolEqualityComparer.Default.Equals(bound.OriginalDefinition, declared);
+            })];
+        }
+
+        // ---- 5c: a gate's identity, and where it is released ----
+
+        /// <summary>One name a gate goes by: a local, parameter, field or
+        /// property, or every element of a collection one of them holds.</summary>
+        public readonly record struct GateKey(ISymbol Symbol, bool Elements);
+
+        private sealed class GateKeyComparer : IEqualityComparer<GateKey>
+        {
+            public bool Equals(GateKey x, GateKey y) =>
+                x.Elements == y.Elements && SymbolEqualityComparer.Default.Equals(x.Symbol, y.Symbol);
+
+            public int GetHashCode(GateKey key) =>
+                HashCode.Combine(SymbolEqualityComparer.Default.GetHashCode(key.Symbol), key.Elements);
+        }
+
+        private static readonly GateKeyComparer KeyComparer = new();
+
+        private static HashSet<GateKey> NoKeys() => new(KeyComparer);
+
+        /// <summary>One release: the call (or method group) that opens a gate,
+        /// the names it opens it by, and whether it stands where 5c counts
+        /// it.</summary>
+        public sealed record Release(SyntaxNode Site, HashSet<GateKey> Keys, bool Counts);
+
+        private List<Release>? _releases;
+
+        private static readonly HashSet<string> ReleaseNames = new(StringComparer.Ordinal)
+        {
+            "Set", "Release", "Signal", "Cancel", "CancelAsync", "TrySetResult", "SetResult",
+            "TrySetCanceled", "SetCanceled", "TrySetException", "SetException",
+        };
+
+        /// <summary>A call that opens a gate: a release member of a type in
+        /// <c>System.Threading</c> or <c>System.Threading.Tasks</c>.</summary>
+        public static bool IsARelease(IMethodSymbol method) =>
+            ReleaseNames.Contains(method.Name)
+            && (method.ReducedFrom ?? method).OriginalDefinition.ContainingType?.ContainingNamespace?.ToDisplayString()
+                is "System.Threading" or "System.Threading.Tasks";
+
+        /// <summary>The receiver of <c>a.M</c> or <c>a?.M</c>.</summary>
+        public static ExpressionSyntax? ReceiverOf(ExpressionSyntax callee) => callee switch
+        {
+            MemberAccessExpressionSyntax access => access.Expression,
+            MemberBindingExpressionSyntax binding => binding.Ancestors().OfType<ConditionalAccessExpressionSyntax>()
+                .FirstOrDefault(around => around.WhenNotNull.Span.Contains(binding.Span))?.Expression,
+            _ => null,
+        };
+
+        /// <summary>The gate a park waits on: the wait's receiver, or none
+        /// for a spin, a join, a static wait or a task that is not a
+        /// <c>TaskCompletionSource</c>'s.</summary>
+        public ExpressionSyntax? GateOf(Park park)
+        {
+            if (park.Method.IsStatic || park.Method.Name is "Join" or "SpinUntil" || ReceiverOf(park.Call.Expression) is not { } receiver)
+            {
+                return null;
+            }
+            if (IsMemberOf(park.Method, "Task", "System.Threading.Tasks"))
+            {
+                return ClockSyntax.Bare(receiver) is MemberAccessExpressionSyntax { Name.Identifier.ValueText: "Task" } task
+                    && ModelOf(task).GetTypeInfo(task.Expression).Type?.Name == "TaskCompletionSource"
+                    ? receiver
+                    : null;
+            }
+            return receiver;
+        }
+
+        /// <summary>What must be released for a gate: one set of names per
+        /// requirement, any of which a counted release must open. Both arms
+        /// of a <c>?:</c> are a requirement each, and a parameter's argument
+        /// at each call is one.</summary>
+        public List<HashSet<GateKey>> RequirementsOf(ExpressionSyntax gate)
+        {
+            ExpressionSyntax bare = ClockSyntax.Bare(gate);
+            if (bare is ConditionalExpressionSyntax both)
+            {
+                return [.. RequirementsOf(both.WhenTrue), .. RequirementsOf(both.WhenFalse)];
+            }
+            HashSet<GateKey> keys = NoKeys();
+            List<HashSet<GateKey>> perCall = [];
+            Name(bare, keys, perCall, 0, release: false);
+            if (perCall.Count == 0)
+            {
+                return [keys];
+            }
+            foreach (HashSet<GateKey> alternative in perCall)
+            {
+                alternative.UnionWith(keys);
+            }
+            return perCall;
+        }
+
+        /// <summary>The names a release's receiver opens.</summary>
+        private HashSet<GateKey> KeysReleasedBy(ExpressionSyntax receiver)
+        {
+            HashSet<GateKey> keys = NoKeys();
+            List<HashSet<GateKey>> perCall = [];
+            ExpressionSyntax? outer = _releasing;
+            _releasing = receiver;
+            try
+            {
+                Name(receiver, keys, perCall, 0, release: true);
+            }
+            finally
+            {
+                _releasing = outer;
+            }
+            foreach (HashSet<GateKey> alternative in perCall)
+            {
+                keys.UnionWith(alternative);
+            }
+            return keys;
+        }
+
+        /// <summary>The receiver of the release being named, if any.</summary>
+        private ExpressionSyntax? _releasing;
+
+        /// <summary>Whether a while loop releases the gates its condition
+        /// takes: the release stands in the loop itself, its condition or its
+        /// body, not in a lambda or local function there. A loop that only
+        /// takes, its gate released after it, releases none (#2150 ruling 3).
+        /// A branch in the body may hand a round's gate to a member that
+        /// takes it again (ReadingFocusTests' LetTheHeldFetchRunOut), which
+        /// this reading cannot follow, so a branch around the release is
+        /// allowed. The loop credits every element only when it can end only
+        /// by its condition: a break, return, throw or goto out of it fails
+        /// closed (the lead's ruling, pass 5, F7).</summary>
+        private static bool ReleasesInTheLoop(WhileStatementSyntax drain, ExpressionSyntax receiver) =>
+            drain.Span.Contains(receiver.Span)
+            && !receiver.Ancestors().TakeWhile(node => node != drain)
+                .Any(node => node is AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax)
+            && !drain.Statement.DescendantNodesAndSelf(node => node is not (AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax))
+                .Any(node => node is ReturnStatementSyntax or ThrowStatementSyntax or GotoStatementSyntax
+                    || (node is BreakStatementSyntax leave
+                        && leave.Ancestors().FirstOrDefault(around => around is WhileStatementSyntax or DoStatementSyntax
+                            or ForStatementSyntax or CommonForEachStatementSyntax or SwitchStatementSyntax) == drain));
+
+        /// <summary>The identities 1 to 10: the names an expression of a
+        /// gate goes by. <paramref name="release"/> reads a release's
+        /// receiver, where one element of a collection names no gate of it and
+        /// a loop over it names every one.</summary>
+        private void Name(ExpressionSyntax expression, HashSet<GateKey> keys, List<HashSet<GateKey>>? perCall, int depth, bool release)
+        {
+            if (depth > 4)
+            {
+                return;
+            }
+            ExpressionSyntax bare = ClockSyntax.Bare(expression);
+            SemanticModel model = ModelOf(bare);
+            switch (bare)
+            {
+                case ConditionalExpressionSyntax both:
+                    Name(both.WhenTrue, keys, null, depth + 1, release);
+                    Name(both.WhenFalse, keys, null, depth + 1, release);
+                    return;
+                case MemberAccessExpressionSyntax { Name.Identifier.ValueText: "Task" } task
+                    when model.GetTypeInfo(task.Expression).Type?.Name == "TaskCompletionSource":
+                    Name(task.Expression, keys, perCall, depth + 1, release);
+                    return;
+                case MemberAccessExpressionSyntax { Name.Identifier.ValueText: "WaitHandle" } handle
+                    when model.GetTypeInfo(handle.Expression).Type?.Name == "CancellationToken":
+                    NameTheTokenSource(handle.Expression, keys, depth + 1);
+                    return;
+                case ElementAccessExpressionSyntax element:
+                    if (!release && CollectionOf(element.Expression) is { } elements)
+                    {
+                        keys.Add(new GateKey(elements, true));
+                    }
+                    return;
+                case InvocationExpressionSyntax call:
+                    NameTheCall(call, keys, depth, release);
+                    return;
+            }
+            switch (model.GetSymbolInfo(bare).Symbol)
+            {
+                case IFieldSymbol or IPropertySymbol:
+                    keys.Add(new GateKey(model.GetSymbolInfo(bare).Symbol!.OriginalDefinition, false));
+                    return;
+                case ILocalSymbol local:
+                    keys.Add(new GateKey(local, false));
+                    NameTheLocal(local, keys, depth, release);
+                    return;
+                case IParameterSymbol parameter:
+                    keys.Add(new GateKey(parameter.OriginalDefinition, false));
+                    if (perCall is not null && depth <= 1)
+                    {
+                        foreach (ExpressionSyntax argument in ArgumentsAt(parameter.OriginalDefinition))
+                        {
+                            HashSet<GateKey> atThisCall = NoKeys();
+                            Name(argument, atThisCall, null, depth + 1, release);
+                            perCall.Add(atThisCall);
+                        }
+                    }
+                    return;
+            }
+        }
+
+        /// <summary>Identity 3's calls: <c>Volatile.Read(ref f)</c>, an
+        /// element read by LINQ, or a method of the same type whose return
+        /// expression names the gate (one level).</summary>
+        private void NameTheCall(InvocationExpressionSyntax call, HashSet<GateKey> keys, int depth, bool release)
+        {
+            SemanticModel model = ModelOf(call);
+            if (model.GetSymbolInfo(call).Symbol is not IMethodSymbol method)
+            {
+                return;
+            }
+            if (method.Name == "Read" && IsMemberOf(method, "Volatile", "System.Threading") && call.ArgumentList.Arguments.Count == 1)
+            {
+                Name(call.ArgumentList.Arguments[0].Expression, keys, null, depth + 1, release);
+                return;
+            }
+            // A release in a while loop that takes a gate of a collection in
+            // its condition, round after round, until none is left, opens
+            // every element, as a loop over the collection does: only when
+            // the release stands in the loop (#2150 ruling 3).
+            if (release && call.Ancestors().OfType<WhileStatementSyntax>().FirstOrDefault() is { } drain
+                && drain.Condition.Span.Contains(call.Span)
+                && _releasing is { } releasing && ReleasesInTheLoop(drain, releasing))
+            {
+                release = false;
+            }
+            if (method.Name is "First" or "FirstOrDefault" or "Last" or "LastOrDefault" or "Single" or "SingleOrDefault" or "ElementAt" or "ElementAtOrDefault"
+                && ReceiverOf(call.Expression) is { } source)
+            {
+                if (!release && CollectionOf(source) is { } elements)
+                {
+                    keys.Add(new GateKey(elements, true));
+                }
+                return;
+            }
+            IMethodSymbol declared = (method.ReducedFrom ?? method).OriginalDefinition;
+            if (depth <= 1
+                && SymbolEqualityComparer.Default.Equals(declared.ContainingType, model.GetEnclosingSymbol(call.SpanStart)?.ContainingType)
+                && declared.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is MethodDeclarationSyntax body)
+            {
+                foreach (ExpressionSyntax returned in ReturnedBy(body))
+                {
+                    Name(returned, keys, null, depth + 1, release);
+                }
+            }
+        }
+
+        private static IEnumerable<ExpressionSyntax> ReturnedBy(BaseMethodDeclarationSyntax method)
+        {
+            if (method.ExpressionBody is { } arrow)
+            {
+                return [arrow.Expression];
+            }
+            if (method.Body is null)
+            {
+                return [];
+            }
+            return method.Body
+                .DescendantNodes(node => node is not (AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax))
+                .OfType<ReturnStatementSyntax>()
+                .Where(statement => statement.Expression is not null)
+                .Select(statement => statement.Expression!);
+        }
+
+        /// <summary>The collection a read of one element comes from: a field,
+        /// property or local, read directly or through <c>Volatile.Read</c>.</summary>
+        private ISymbol? CollectionOf(ExpressionSyntax source)
+        {
+            ExpressionSyntax bare = ClockSyntax.Bare(source);
+            if (bare is InvocationExpressionSyntax read
+                && ModelOf(read).GetSymbolInfo(read).Symbol is IMethodSymbol { Name: "Read" } method
+                && IsMemberOf(method, "Volatile", "System.Threading")
+                && read.ArgumentList.Arguments.Count == 1)
+            {
+                bare = ClockSyntax.Bare(read.ArgumentList.Arguments[0].Expression);
+            }
+            ISymbol? symbol = ModelOf(bare).GetSymbolInfo(bare).Symbol;
+            return symbol is IFieldSymbol or IPropertySymbol or ILocalSymbol ? symbol.OriginalDefinition : null;
+        }
+
+        /// <summary>A local's other names: its one initial value (never a
+        /// value taken by <c>Interlocked.Exchange</c>, which names the gate
+        /// it replaced), the tuple element it is deconstructed from, the
+        /// expression a pattern variable tests, the collection a loop variable
+        /// walks, and a collection field it is added to.</summary>
+        private void NameTheLocal(ILocalSymbol local, HashSet<GateKey> keys, int depth, bool release)
+        {
+            SyntaxNode? declaration = local.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax();
+            switch (declaration)
+            {
+                case VariableDeclaratorSyntax:
+                    if (OnceValueOf(local) is { } value)
+                    {
+                        Name(value, keys, null, depth + 1, release);
+                    }
+                    break;
+                case SingleVariableDesignationSyntax designation:
+                    if (designation.Parent is DeclarationPatternSyntax or VarPatternSyntax or RecursivePatternSyntax
+                        && designation.Ancestors().OfType<IsPatternExpressionSyntax>().FirstOrDefault() is { } tested)
+                    {
+                        Name(tested.Expression, keys, null, depth + 1, release);
+                    }
+                    else if (TupleElementOf(designation) is { } element)
+                    {
+                        Name(element, keys, null, depth + 1, release);
+                    }
+                    break;
+                case ForEachStatementSyntax loop:
+                    if (CollectionOf(loop.Expression) is { } walked)
+                    {
+                        keys.Add(new GateKey(walked, true));
+                    }
+                    break;
+            }
+            if (declaration is not null && ClockSyntax.FunctionAround(declaration) is { } function)
+            {
+                SemanticModel model = ModelOf(function);
+                foreach (InvocationExpressionSyntax add in function.DescendantNodes().OfType<InvocationExpressionSyntax>())
+                {
+                    if (add.Expression is MemberAccessExpressionSyntax { Name.Identifier.ValueText: "Add" } access
+                        && add.ArgumentList.Arguments.Count == 1
+                        && SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(ClockSyntax.Bare(add.ArgumentList.Arguments[0].Expression)).Symbol, local)
+                        && model.GetSymbolInfo(ClockSyntax.Bare(access.Expression)).Symbol is IFieldSymbol or IPropertySymbol)
+                    {
+                        keys.Add(new GateKey(model.GetSymbolInfo(ClockSyntax.Bare(access.Expression)).Symbol!.OriginalDefinition, true));
+                    }
+                }
+            }
+        }
+
+        /// <summary>Identity 8: the expression a deconstructed local takes
+        /// from the tuple the called method returns.</summary>
+        private ExpressionSyntax? TupleElementOf(SingleVariableDesignationSyntax designation)
+        {
+            int index;
+            SyntaxNode? deconstruction;
+            if (designation.Parent is ParenthesizedVariableDesignationSyntax tuple)
+            {
+                index = tuple.Variables.IndexOf(designation);
+                deconstruction = tuple.Parent?.Parent;
+            }
+            else if (designation.Parent is DeclarationExpressionSyntax { Parent: ArgumentSyntax { Parent: TupleExpressionSyntax written } argument })
+            {
+                index = written.Arguments.IndexOf(argument);
+                deconstruction = written.Parent;
+            }
+            else
+            {
+                return null;
+            }
+            if (deconstruction is not AssignmentExpressionSyntax { Right: InvocationExpressionSyntax call }
+                || ModelOf(call).GetSymbolInfo(call).Symbol is not IMethodSymbol method
+                || (method.ReducedFrom ?? method).OriginalDefinition.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is not MethodDeclarationSyntax body)
+            {
+                return null;
+            }
+            return ReturnedBy(body)
+                .Select(ClockSyntax.Bare)
+                .OfType<TupleExpressionSyntax>()
+                .Where(returned => index < returned.Arguments.Count)
+                .Select(returned => returned.Arguments[index].Expression)
+                .FirstOrDefault();
+        }
+
+        /// <summary>Identity 5: the <c>CancellationTokenSource</c> a token
+        /// comes from, through a local or field it was read into or a
+        /// parameter it was handed to (one level).</summary>
+        private void NameTheTokenSource(ExpressionSyntax token, HashSet<GateKey> keys, int depth)
+        {
+            if (depth > 4)
+            {
+                return;
+            }
+            ExpressionSyntax bare = ClockSyntax.Bare(token);
+            if (bare is MemberAccessExpressionSyntax { Name.Identifier.ValueText: "Token" } access)
+            {
+                Name(access.Expression, keys, null, depth + 1, release: false);
+                return;
+            }
+            ISymbol? symbol = ModelOf(bare).GetSymbolInfo(bare).Symbol;
+            ExpressionSyntax? initial = symbol switch
+            {
+                ILocalSymbol local => OnceValueOf(local),
+                IFieldSymbol field => InitializerOf(field),
+                _ => null,
+            };
+            if (initial is not null)
+            {
+                NameTheTokenSource(initial, keys, depth + 1);
+                return;
+            }
+            if (symbol is IParameterSymbol parameter && depth <= 2)
+            {
+                foreach (ExpressionSyntax argument in ArgumentsAt(parameter.OriginalDefinition))
+                {
+                    NameTheTokenSource(argument, keys, depth + 1);
+                }
+            }
+        }
+
+        /// <summary>Identity 7: the argument at each call of a member's
+        /// parameter, or at each invocation of the delegate parameter a
+        /// lambda is handed to.</summary>
+        private List<ExpressionSyntax> ArgumentsAt(IParameterSymbol parameter)
+        {
+            List<ExpressionSyntax> arguments = [];
+            if (parameter.ContainingSymbol is not IMethodSymbol owner)
+            {
+                return arguments;
+            }
+            if (owner.MethodKind == MethodKind.AnonymousFunction)
+            {
+                if (owner.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is not AnonymousFunctionExpressionSyntax lambda
+                    || ClockSyntax.TakenBy(ClockSyntax.Outermost(lambda)) is not InvocationExpressionSyntax taking
+                    || ParameterOf(ClockSyntax.Outermost(lambda), taking) is not { } handedTo
+                    || handedTo.ContainingSymbol.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is not { } body)
+                {
+                    return arguments;
+                }
+                SemanticModel inside = ModelOf(body);
+                foreach (InvocationExpressionSyntax invoked in body.DescendantNodes().OfType<InvocationExpressionSyntax>())
+                {
+                    ExpressionSyntax callee = invoked.Expression is MemberAccessExpressionSyntax { Name.Identifier.ValueText: "Invoke" } invoke
+                        ? invoke.Expression
+                        : invoked.Expression;
+                    if (SymbolEqualityComparer.Default.Equals(inside.GetSymbolInfo(ClockSyntax.Bare(callee)).Symbol?.OriginalDefinition, handedTo)
+                        && parameter.Ordinal < invoked.ArgumentList.Arguments.Count)
+                    {
+                        arguments.Add(invoked.ArgumentList.Arguments[parameter.Ordinal].Expression);
+                    }
+                }
+                return arguments;
+            }
+            foreach (InvocationExpressionSyntax call in CallsOf(owner))
+            {
+                if (ModelOf(call).GetOperation(call) is IInvocationOperation invocation
+                    && invocation.Arguments.FirstOrDefault(bound =>
+                        SymbolEqualityComparer.Default.Equals(bound.Parameter?.OriginalDefinition, parameter)
+                        && bound.Syntax is ArgumentSyntax)?.Syntax is ArgumentSyntax argument)
+                {
+                    arguments.Add(argument.Expression);
+                }
+            }
+            return arguments;
+        }
+
+        /// <summary>Every release in the sources: a release call or method
+        /// group, with the names it opens and whether it counts (it stands in
+        /// a <c>finally</c>, or in the <c>Dispose</c> of a type that owns or
+        /// holds the gate, or in a member of the gate's owning type that one
+        /// of those calls, one level).</summary>
+        public List<Release> Releases()
+        {
+            if (_releases is not null)
+            {
+                return _releases;
+            }
+            _releases = [];
+            foreach (SyntaxTree tree in sources)
+            {
+                SemanticModel model = ModelOf(tree.GetRoot());
+                foreach (SyntaxNode node in tree.GetRoot().DescendantNodes())
+                {
+                    ExpressionSyntax? receiver = null;
+                    if (node is InvocationExpressionSyntax call
+                        && ClockSyntax.NameCalled(call.Expression) is { } called && ReleaseNames.Contains(called)
+                        && model.GetSymbolInfo(call).Symbol is IMethodSymbol method && IsARelease(method))
+                    {
+                        receiver = ReceiverOf(call.Expression);
+                    }
+                    else if (node is MemberAccessExpressionSyntax group
+                        && ReleaseNames.Contains(group.Name.Identifier.ValueText)
+                        && group.Parent is not InvocationExpressionSyntax
+                        && model.GetSymbolInfo(group) is var info
+                        && (info.Symbol ?? info.CandidateSymbols.FirstOrDefault()) is IMethodSymbol grouped && IsARelease(grouped))
+                    {
+                        receiver = group.Expression;
+                    }
+                    if (receiver is null)
+                    {
+                        continue;
+                    }
+                    HashSet<GateKey> keys = KeysReleasedBy(receiver);
+                    _releases.Add(new Release(node, keys, StandsWhereItCounts(node, keys, 0)));
+                }
+            }
+            return _releases;
+        }
+
+        /// <summary>Whether a site in a <c>finally</c> runs whenever the
+        /// <c>finally</c> does (the lead's ruling on Codex round 1, H2): no
+        /// <c>if</c>, <c>switch</c>, <c>?:</c>, <c>&amp;&amp;</c>, <c>||</c>,
+        /// <c>??</c> or lambda stands between them, and nothing before it in
+        /// the <c>finally</c> can throw: no <c>throw</c>, and no call that is
+        /// not itself a release. A loop around it is read by ruling 3, and a
+        /// <c>?.</c> receiver by the release itself.</summary>
+        private bool FirstInItsFinally(SyntaxNode site, FinallyClauseSyntax around)
+        {
+            foreach (SyntaxNode step in site.Ancestors().TakeWhile(node => node != around))
+            {
+                if (step is IfStatementSyntax or SwitchStatementSyntax or SwitchExpressionSyntax or ConditionalExpressionSyntax
+                    or AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax or CatchClauseSyntax
+                    || (step is BinaryExpressionSyntax binary && binary.Kind() is SyntaxKind.LogicalAndExpression
+                        or SyntaxKind.LogicalOrExpression or SyntaxKind.CoalesceExpression))
+                {
+                    return false;
+                }
+                if (step is not StatementSyntax statement || statement.Parent is not BlockSyntax block)
+                {
+                    continue;
+                }
+                foreach (StatementSyntax before in block.Statements.TakeWhile(each => each != statement))
+                {
+                    if (before.DescendantNodesAndSelf().Any(node => node is ThrowStatementSyntax or ThrowExpressionSyntax))
+                    {
+                        return false;
+                    }
+                    SemanticModel model = ModelOf(before);
+                    if (before.DescendantNodes().OfType<InvocationExpressionSyntax>().Any(call =>
+                        !(ClockSyntax.NameCalled(call.Expression) is { } called && ReleaseNames.Contains(called)
+                            && model.GetSymbolInfo(call).Symbol is IMethodSymbol method && IsARelease(method))))
+                    {
+                        return false;
+                    }
+                }
+            }
+            return true;
+        }
+
+        private bool StandsWhereItCounts(SyntaxNode site, HashSet<GateKey> keys, int level)
+        {
+            if (site.Ancestors().OfType<FinallyClauseSyntax>().FirstOrDefault() is { } around)
+            {
+                return FirstInItsFinally(site, around);
+            }
+            SyntaxNode? member = site.Ancestors().FirstOrDefault(ancestor => ancestor is BaseMethodDeclarationSyntax or LocalFunctionStatementSyntax or AccessorDeclarationSyntax);
+            if (member is not BaseMethodDeclarationSyntax method || ModelOf(method).GetDeclaredSymbol(method) is not IMethodSymbol declared)
+            {
+                return false;
+            }
+            if (ImplementsDispose(declared) && keys.Any(key => OwnsOrHolds(declared.ContainingType, key.Symbol)))
+            {
+                return true;
+            }
+            if (level > 0 || !keys.Any(key => OwnsOrHolds(declared.ContainingType, key.Symbol)))
+            {
+                return false;
+            }
+            return CallsOf(declared).Any(call => StandsWhereItCounts(call, keys, level + 1));
+        }
+
+        /// <summary>Whether a type owns a gate's name (declares it, or
+        /// declares the member it is a local or parameter of) or holds its
+        /// owner in a field or property (one level).</summary>
+        private static bool OwnsOrHolds(INamedTypeSymbol type, ISymbol key)
+        {
+            INamedTypeSymbol? owner = key.ContainingType?.OriginalDefinition;
+            if (owner is null)
+            {
+                return false;
+            }
+            if (SymbolEqualityComparer.Default.Equals(type.OriginalDefinition, owner))
+            {
+                return true;
+            }
+            foreach (ISymbol member in type.GetMembers())
+            {
+                ITypeSymbol? held = member switch
+                {
+                    IFieldSymbol field => field.Type,
+                    IPropertySymbol property => property.Type,
+                    _ => null,
+                };
+                if (held is not null && SymbolEqualityComparer.Default.Equals(held.OriginalDefinition, owner))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /// <summary>The first requirement of a park's gate that no counted
+        /// release opens, or null where every one is opened.</summary>
+        public HashSet<GateKey>? Unreleased(ExpressionSyntax gate)
+        {
+            foreach (HashSet<GateKey> requirement in RequirementsOf(gate))
+            {
+                if (!Releases().Any(release => release.Counts && release.Keys.Overlaps(requirement)))
+                {
+                    return requirement;
+                }
+            }
+            return null;
+        }
+
+        // ---- 5e: a plain fact's park after a product call ----
+
+        /// <summary>The product's assembly: a call into it is a product
+        /// call. The bindings and the core are not.</summary>
+        private const string ProductAssembly = "SlateWindows";
+
+        private readonly Dictionary<(ISymbol Member, int Level), bool> _productBodies = new(new MemberLevelComparer());
+
+        private sealed class MemberLevelComparer : IEqualityComparer<(ISymbol Member, int Level)>
+        {
+            public bool Equals((ISymbol Member, int Level) x, (ISymbol Member, int Level) y) =>
+                x.Level == y.Level && SymbolEqualityComparer.Default.Equals(x.Member, y.Member);
+
+            public int GetHashCode((ISymbol Member, int Level) key) =>
+                HashCode.Combine(SymbolEqualityComparer.Default.GetHashCode(key.Member), key.Level);
+        }
+
+        /// <summary>A park 5e selects: a release of its gate in a plain
+        /// fact's own code, or in a member that code calls, with a product
+        /// call in its window. Null where none.</summary>
+        public (SyntaxNode Release, SyntaxNode Product)? PlainFactRelease(Park park)
+        {
+            if (GateOf(park) is not { } gate)
+            {
+                return null;
+            }
+            List<HashSet<GateKey>> requirements = RequirementsOf(gate);
+            AnonymousFunctionExpressionSyntax? install = ClockSyntax.FunctionAround(park.Call) as AnonymousFunctionExpressionSyntax;
+            foreach (Release release in Releases())
+            {
+                if (!requirements.Any(requirement => release.Keys.Overlaps(requirement))
+                    || WindowOf(release.Site) is not { } function)
+                {
+                    continue;
+                }
+                int start = install is not null && function.Span.Contains(install.SpanStart) && install.SpanStart < release.Site.SpanStart
+                    ? install.SpanStart
+                    : function.SpanStart;
+                if (ProductCallIn(function, start, release.Site.SpanStart) is { } product)
+                {
+                    return (release.Site, product);
+                }
+            }
+            return null;
+        }
+
+        /// <summary>The function whose text before a release is its window:
+        /// the fact or the member (a local function included) the release
+        /// stands in, read out through every lambda that runs at once on the
+        /// fact's thread. A call that is handed such a lambda, or that stands
+        /// before the call that is, runs before the release, so it is in the
+        /// window. A member counts where a plain fact's own code calls
+        /// it.</summary>
+        private SyntaxNode? WindowOf(SyntaxNode release)
+        {
+            SyntaxNode? function = ClockSyntax.FunctionAround(release);
+            while (function is AnonymousFunctionExpressionSyntax lambda && RunsAtOnce(lambda, plain: true))
+            {
+                function = ClockSyntax.FunctionAround(lambda);
+            }
+            return function is BaseMethodDeclarationSyntax or LocalFunctionStatementSyntax
+                && ModelOf(function).GetDeclaredSymbol(function) is IMethodSymbol member
+                && (IsAFact(member) || CallsOf(member).Any(call => IsPlainFactCode(call)))
+                ? function
+                : null;
+        }
+
+        /// <summary>Whether a node runs in a plain fact's own code: a fact's
+        /// body, or a lambda in it that runs at once on its thread, with no
+        /// StaThread body between them and no local function.</summary>
+        private bool IsPlainFactCode(SyntaxNode node)
+        {
+            foreach (SyntaxNode around in node.Ancestors())
+            {
+                switch (around)
+                {
+                    case AnonymousFunctionExpressionSyntax lambda:
+                        if (!RunsAtOnce(lambda, plain: true))
+                        {
+                            return false;
+                        }
+                        continue;
+                    case LocalFunctionStatementSyntax or AccessorDeclarationSyntax or PropertyDeclarationSyntax
+                        or FieldDeclarationSyntax or IndexerDeclarationSyntax:
+                        return false;
+                    case BaseMethodDeclarationSyntax method:
+                        return ModelOf(method).GetDeclaredSymbol(method) is IMethodSymbol declared && IsAFact(declared);
+                }
+            }
+            return false;
+        }
+
+        private static readonly HashSet<string> LaterRunners = new(StringComparer.Ordinal)
+        {
+            "BeginInvoke", "InvokeAsync", "Invoke", "Post", "Send", "BeginInvokeShutdown", "ContinueWith", "Register",
+        };
+
+        /// <summary>Definition 3: a lambda runs at once on the thread that
+        /// reaches it unless it is assigned to a field, property or local,
+        /// or handed to a dispatcher, a task, the thread pool, a continuation,
+        /// a registration, or a new thread or timer, itself or by a test type's
+        /// constructor. A plain fact's lambda also must not be a StaThread
+        /// body.</summary>
+        private bool RunsAtOnce(AnonymousFunctionExpressionSyntax lambda, bool plain)
+        {
+            ExpressionSyntax handed = ClockSyntax.Outermost(lambda);
+            if (handed.Parent is AssignmentExpressionSyntax or EqualsValueClauseSyntax or ReturnStatementSyntax or ArrowExpressionClauseSyntax)
+            {
+                return false;
+            }
+            ExpressionSyntax? taking = ClockSyntax.TakenBy(handed);
+            if (taking is BaseObjectCreationExpressionSyntax creation)
+            {
+                return !IsAThreadOrTimer(creation) && !IsHandedOnToAThread(handed, creation);
+            }
+            if (taking is not InvocationExpressionSyntax call || ModelOf(call).GetSymbolInfo(call).Symbol is not IMethodSymbol method)
+            {
+                return true;
+            }
+            IMethodSymbol declared = (method.ReducedFrom ?? method).OriginalDefinition;
+            if (plain && (IsStaRun(declared)
+                || (ParameterOf(handed, call) is { } parameter && StaWrappers().Contains((declared, parameter.Ordinal)))))
+            {
+                return false;
+            }
+            if (LaterRunners.Contains(method.Name))
+            {
+                return false;
+            }
+            return declared.ContainingType?.Name is not ("Task" or "TaskFactory" or "ThreadPool" or "Parallel");
+        }
+
+        private bool IsAThreadOrTimer(BaseObjectCreationExpressionSyntax creation) =>
+            ModelOf(creation).GetTypeInfo(creation).Type?.Name is "Thread" or "Timer" or "DispatcherTimer";
+
+        /// <summary>Whether a test type's constructor hands the delegate it is
+        /// given here on to a new thread or timer: the parameter itself, or a
+        /// lambda that calls it, as <c>CanvasWorker</c>'s does (one level). A
+        /// method that does so is not read, since it may join the thread
+        /// before it returns, as <c>StaThread.Run</c> does.</summary>
+        private bool IsHandedOnToAThread(ExpressionSyntax handed, BaseObjectCreationExpressionSyntax creation) =>
+            ParameterOf(handed, creation) is { ContainingSymbol: IMethodSymbol constructor } parameter
+            && SymbolEqualityComparer.Default.Equals(constructor.ContainingAssembly, compilation.Assembly)
+            && constructor.DeclaringSyntaxReferences
+                .SelectMany(reference => reference.GetSyntax().DescendantNodes().OfType<BaseObjectCreationExpressionSyntax>())
+                .Where(IsAThreadOrTimer)
+                .SelectMany(started => started.ArgumentList is { } given ? given.Arguments : default)
+                .Any(argument => HandedParameters(ClockSyntax.Bare(argument.Expression), ModelOf(argument))
+                    .Contains(parameter, SymbolEqualityComparer.Default));
+
+        /// <summary>The first product call in a function's text between two
+        /// positions, outside lambdas that run later and local functions.</summary>
+        private SyntaxNode? ProductCallIn(SyntaxNode function, int start, int end)
+        {
+            // The function itself is read even when it is a local function:
+            // DescendantNodes asks the predicate of its root too.
+            foreach (SyntaxNode node in function.DescendantNodes(inner => inner == function || KeepsReading(inner)))
+            {
+                if (node.SpanStart >= start && node.SpanStart < end && IsAProductCall(node, 0))
+                {
+                    return node;
+                }
+            }
+            return null;
+        }
+
+        private bool KeepsReading(SyntaxNode node) =>
+            node is not LocalFunctionStatementSyntax
+            && !(node is AnonymousFunctionExpressionSyntax lambda && !RunsAtOnce(lambda, plain: false));
+
+        /// <summary>A call, creation or property set of a product member, or
+        /// a call of a test member whose body makes one (two levels).</summary>
+        private bool IsAProductCall(SyntaxNode node, int level)
+        {
+            SemanticModel model = ModelOf(node);
+            IMethodSymbol? called = node switch
+            {
+                InvocationExpressionSyntax call => model.GetSymbolInfo(call).Symbol as IMethodSymbol,
+                BaseObjectCreationExpressionSyntax creation => model.GetSymbolInfo(creation).Symbol as IMethodSymbol,
+                AssignmentExpressionSyntax assignment when model.GetSymbolInfo(assignment.Left).Symbol is IPropertySymbol property => property.SetMethod,
+                _ => null,
+            };
+            if (called is null)
+            {
+                return false;
+            }
+            IMethodSymbol declared = (called.ReducedFrom ?? called).OriginalDefinition;
+            if (declared.ContainingAssembly?.Name == ProductAssembly)
+            {
+                return true;
+            }
+            if (level >= 2 || declared.IsImplicitlyDeclared || !SymbolEqualityComparer.Default.Equals(declared.ContainingAssembly, compilation.Assembly))
+            {
+                return false;
+            }
+            if (_productBodies.TryGetValue((declared, level), out bool known))
+            {
+                return known;
+            }
+            _productBodies[(declared, level)] = false;
+            bool found = declared.DeclaringSyntaxReferences
+                .Select(reference => reference.GetSyntax())
+                .Any(body => body.DescendantNodes(inner => inner == body || KeepsReading(inner)).Any(inner => IsAProductCall(inner, level + 1)));
+            _productBodies[(declared, level)] = found;
+            return found;
+        }
+
+        // ---- 5d: the records, their holders and the flag rule ----
+
+        /// <summary>One end of an owner's reference: the function that holds
+        /// it, the local (or field) it is held in, where it lands, and how it
+        /// ends: held, dropped by a discard or a deconstruction, or asserted
+        /// null.</summary>
+        public sealed record HolderEnd(SyntaxNode Function, ISymbol? Local, SyntaxNode Site, string How, bool Installed);
+
+        private const int HandOffLimit = 5;
+
+        /// <summary>A fault of 5d: the site it names, and what it says.</summary>
+        public sealed record RecordFault(SyntaxNode Site, string Text);
+
+        /// <summary>Every 5d fault over the sources, after the parks are read
+        /// (the records are found while the answers are followed).</summary>
+        public List<RecordFault> RecordFaults()
+        {
+            _ = Parks().ToList();
+            List<RecordFault> faults = [];
+            Dictionary<INamedTypeSymbol, List<ISymbol>> owners = new(SymbolEqualityComparer.Default);
+            foreach (ISymbol record in RecordWaits.Keys)
+            {
+                if (record.ContainingType?.OriginalDefinition is not { } owner
+                    || !SymbolEqualityComparer.Default.Equals(owner.ContainingAssembly, compilation.Assembly))
+                {
+                    continue;
+                }
+                if (!owners.TryGetValue(owner, out List<ISymbol>? records))
+                {
+                    owners[owner] = records = [];
+                }
+                records.Add(record);
+            }
+            foreach ((INamedTypeSymbol owner, List<ISymbol> records) in owners)
+            {
+                faults.AddRange(FaultsOf(owner, records));
+            }
+            return faults;
+        }
+
+        private sealed class RecordOwner(INamedTypeSymbol type, List<ISymbol> records)
+        {
+            public INamedTypeSymbol Type { get; } = type;
+
+            public HashSet<ISymbol> Records { get; } = new(records, SymbolEqualityComparer.Default);
+
+            /// <summary>The members whose body holds a recorded wait.</summary>
+            public HashSet<ISymbol> Waiting { get; } = new(SymbolEqualityComparer.Default);
+
+            /// <summary>The members that are or reach a waiting member (two
+            /// levels): a use of one installs the park.</summary>
+            public HashSet<ISymbol> Installing { get; } = new(SymbolEqualityComparer.Default);
+
+            /// <summary>The records the expiry writes: each must be asserted
+            /// (#2150 ruling 4).</summary>
+            public HashSet<ISymbol> Expiry { get; } = new(records, SymbolEqualityComparer.Default);
+
+            /// <summary>For each record and each property that reads records,
+            /// the expiry's records an assert of it reads.</summary>
+            public Dictionary<ISymbol, HashSet<ISymbol>> Covering { get; } = new(SymbolEqualityComparer.Default);
+
+            /// <summary>For each member that asserts some of the record, the
+            /// expiry's records it asserts.</summary>
+            public Dictionary<ISymbol, HashSet<ISymbol>> AssertsOf { get; } = new(SymbolEqualityComparer.Default);
+
+            /// <summary>The members that assert every record of the expiry,
+            /// the owner's own and a holding type's (one level).</summary>
+            public HashSet<ISymbol> Asserting { get; } = new(SymbolEqualityComparer.Default);
+
+            /// <summary>The owner's members whose body makes a release.</summary>
+            public HashSet<ISymbol> Releasing { get; } = new(SymbolEqualityComparer.Default);
+
+            public bool ConstructorInstalls { get; set; }
+        }
+
+        private IEnumerable<RecordFault> FaultsOf(INamedTypeSymbol type, List<ISymbol> records)
+        {
+            RecordOwner owner = DescribeOwner(type, records);
+            List<BaseObjectCreationExpressionSyntax> creations = CreationsOf(type);
+            List<BaseObjectCreationExpressionSyntax> inInitialisers = [.. creations.Where(IsAnInitialiser)];
+            List<BaseObjectCreationExpressionSyntax> inFunctions = [.. creations.Where(creation => !IsAnInitialiser(creation))];
+            foreach (RecordFault fault in FlagRuleFaults(owner, inInitialisers))
+            {
+                yield return fault;
+            }
+            List<HolderEnd> ends = [];
+            foreach (BaseObjectCreationExpressionSyntax creation in inFunctions)
+            {
+                foreach (HolderEnd end in Follow(owner, creation, 0, owner.ConstructorInstalls))
+                {
+                    // Ends that land at one site (the same call, reached by
+                    // alternative paths through the members it calls) are one
+                    // value: one run of that site yields one owner.
+                    // By tree and span, not node identity: one site reached
+                    // through two declarations' syntax is still one site.
+                    int same = ends.FindIndex(known => SameNode(known.Site, end.Site) && SameNode(known.Function, end.Function)
+                        && known.How == end.How && SymbolEqualityComparer.Default.Equals(known.Local, end.Local));
+                    if (same < 0)
+                    {
+                        ends.Add(end);
+                    }
+                    else if (end.Installed && !ends[same].Installed)
+                    {
+                        ends[same] = ends[same] with { Installed = true };
+                    }
+                }
+            }
+            if (creations.Count == 0)
+            {
+                // Named at its first recorded wait, so a pin can name the
+                // member that records it.
+                SyntaxNode named = RecordWaits[records[0]][0];
+                yield return new RecordFault(named, $"{owner.Type.Name} records an expiry and nothing creates it, so no holder reads its record");
+                yield break;
+            }
+            foreach (IGrouping<(SyntaxNode Function, ISymbol? Local), HolderEnd> held in ends
+                .Where(end => end.Installed && end.How != "null")
+                .GroupBy(end => (end.Function, end.Local), new HolderComparer()))
+            {
+                HolderEnd first = held.First();
+                if (first.How == "drops")
+                {
+                    foreach (HolderEnd dropped in held)
+                    {
+                        yield return new RecordFault(dropped.Site, $"{FunctionName(dropped.Function)} drops the {owner.Type.Name} it is handed (a discard or a deconstruction), so nothing asserts its record");
+                    }
+                    continue;
+                }
+                if (held.Count() > 1 && !OnlyOneRuns([.. held.Select(each => each.Site)]))
+                {
+                    yield return new RecordFault(first.Site, $"{FunctionName(first.Function)} keeps {held.Count()} creations of {owner.Type.Name} in one local; give each its own local and read each");
+                    continue;
+                }
+                (int? read, int? release, List<ISymbol> missing) = ReadAndRelease(owner, first);
+                if (read is null && missing.Count < owner.Expiry.Count)
+                {
+                    yield return new RecordFault(first.Site, $"{FunctionName(first.Function)} holds a {owner.Type.Name} and does not assert every record its expiry writes (unasserted: {string.Join(", ", missing.Select(record => record.Name))})");
+                }
+                else if (read is null)
+                {
+                    yield return new RecordFault(first.Site, $"{FunctionName(first.Function)} holds a {owner.Type.Name} and asserts none of its record ({string.Join(", ", owner.Records.Select(record => record.Name))})");
+                }
+                else if (release is { } last && read < last)
+                {
+                    yield return new RecordFault(first.Site, $"{FunctionName(first.Function)} reads its {owner.Type.Name}'s record before its last release (line {LineAt(first.Site, last)}); read it after");
+                }
+            }
+        }
+
+        private sealed class HolderComparer : IEqualityComparer<(SyntaxNode Function, ISymbol? Local)>
+        {
+            public bool Equals((SyntaxNode Function, ISymbol? Local) x, (SyntaxNode Function, ISymbol? Local) y) =>
+                SameNode(x.Function, y.Function) && SymbolEqualityComparer.Default.Equals(x.Local, y.Local);
+
+            public int GetHashCode((SyntaxNode Function, ISymbol? Local) key) =>
+                HashCode.Combine(key.Function.SyntaxTree, key.Function.Span, key.Local is null ? 0 : SymbolEqualityComparer.Default.GetHashCode(key.Local));
+        }
+
+        /// <summary>One node by its tree and span, whichever object holds it.</summary>
+        private static bool SameNode(SyntaxNode one, SyntaxNode other) =>
+            one.SyntaxTree == other.SyntaxTree && one.Span == other.Span && one.RawKind == other.RawKind;
+
+        private static string FunctionName(SyntaxNode function) => function switch
+        {
+            MethodDeclarationSyntax method => method.Identifier.ValueText,
+            LocalFunctionStatementSyntax local => local.Identifier.ValueText,
+            ConstructorDeclarationSyntax constructor => constructor.Identifier.ValueText,
+            AnonymousFunctionExpressionSyntax lambda => "a lambda in " + ClockSyntax.MemberOf(lambda),
+            _ => ClockSyntax.MemberOf(function),
+        };
+
+        private static int LineAt(SyntaxNode node, int position) =>
+            node.SyntaxTree.GetLineSpan(new Microsoft.CodeAnalysis.Text.TextSpan(position, 0)).StartLinePosition.Line + 1;
+
+        private RecordOwner DescribeOwner(INamedTypeSymbol type, List<ISymbol> records)
+        {
+            var owner = new RecordOwner(type, records);
+            foreach (ISymbol record in records)
+            {
+                foreach (InvocationExpressionSyntax wait in RecordWaits[record])
+                {
+                    SyntaxNode? member = wait.Ancestors().FirstOrDefault(around => around is BaseMethodDeclarationSyntax or PropertyDeclarationSyntax or IndexerDeclarationSyntax);
+                    if (member is not null && ModelOf(member).GetDeclaredSymbol(member) is { } declared)
+                    {
+                        owner.Waiting.Add(declared.OriginalDefinition);
+                        if (declared is IMethodSymbol { MethodKind: MethodKind.Constructor })
+                        {
+                            owner.ConstructorInstalls = true;
+                        }
+                    }
+                }
+            }
+            // A property of the owner that reads a record is the record too
+            // (TeardownWitness.LateRuns reads _lateRuns).
+            foreach (IPropertySymbol property in type.GetMembers().OfType<IPropertySymbol>())
+            {
+                if (!owner.Records.Contains(property.OriginalDefinition) && BodyUses(property, owner.Records))
+                {
+                    owner.Records.Add(property.OriginalDefinition);
+                }
+            }
+            foreach (ISymbol record in records)
+            {
+                owner.Covering[record] = new HashSet<ISymbol>(SymbolEqualityComparer.Default) { record };
+            }
+            // A property covers the records its body reads, through another
+            // property too (two passes).
+            for (int pass = 0; pass < 2; pass++)
+            {
+                foreach (ISymbol property in owner.Records.Where(record => record is IPropertySymbol && !owner.Expiry.Contains(record)).ToList())
+                {
+                    HashSet<ISymbol> bases = new(SymbolEqualityComparer.Default);
+                    if (BodyOf(property) is { } propertyBody)
+                    {
+                        SemanticModel propertyModel = ModelOf(propertyBody);
+                        foreach (SimpleNameSyntax name in propertyBody.DescendantNodes().OfType<SimpleNameSyntax>())
+                        {
+                            if (propertyModel.GetSymbolInfo(name).Symbol?.OriginalDefinition is { } read
+                                && !SymbolEqualityComparer.Default.Equals(read, property)
+                                && owner.Covering.TryGetValue(read, out HashSet<ISymbol>? under))
+                            {
+                                bases.UnionWith(under);
+                            }
+                        }
+                    }
+                    owner.Covering[property] = bases;
+                }
+            }
+            owner.Installing.UnionWith(owner.Waiting);
+            for (int level = 0; level < 2; level++)
+            {
+                foreach (ISymbol member in type.GetMembers())
+                {
+                    if (!owner.Installing.Contains(member.OriginalDefinition) && BodyUses(member, owner.Installing))
+                    {
+                        owner.Installing.Add(member.OriginalDefinition);
+                    }
+                }
+            }
+            foreach (IMethodSymbol constructor in type.InstanceConstructors)
+            {
+                if (BodyUses(constructor, owner.Installing))
+                {
+                    owner.ConstructorInstalls = true;
+                }
+            }
+            foreach (IMethodSymbol member in type.GetMembers().OfType<IMethodSymbol>())
+            {
+                if (BodyOf(member) is not { } body)
+                {
+                    continue;
+                }
+                if (body.DescendantNodesAndSelf().Any(node => IsAReleaseNode(node)))
+                {
+                    owner.Releasing.Add(member.OriginalDefinition);
+                }
+                if (AssertedRecords(owner, body, receiver: null) is { Count: > 0 } covered)
+                {
+                    owner.AssertsOf[member.OriginalDefinition] = covered;
+                }
+            }
+            // A type that holds the owner in a field or property: its members
+            // that assert the owner's record through it count as the owner's
+            // (one level).
+            foreach (INamedTypeSymbol holder in TypesHolding(type))
+            {
+                foreach (IMethodSymbol member in holder.GetMembers().OfType<IMethodSymbol>())
+                {
+                    if (BodyOf(member) is not { } body)
+                    {
+                        continue;
+                    }
+                    SemanticModel model = ModelOf(body);
+                    HashSet<ISymbol> covered = AssertedRecords(owner, body, receiver: null);
+                    foreach (InvocationExpressionSyntax call in body.DescendantNodes().OfType<InvocationExpressionSyntax>())
+                    {
+                        if (model.GetSymbolInfo(call).Symbol is IMethodSymbol called
+                            && owner.AssertsOf.TryGetValue(called.OriginalDefinition, out HashSet<ISymbol>? through))
+                        {
+                            covered.UnionWith(through);
+                        }
+                    }
+                    if (covered.Count > 0)
+                    {
+                        owner.AssertsOf[member.OriginalDefinition] = covered;
+                    }
+                    bool releases = body.DescendantNodesAndSelf().Any(node => IsAReleaseNode(node))
+                        || body.DescendantNodes().OfType<InvocationExpressionSyntax>().Any(call =>
+                            model.GetSymbolInfo(call).Symbol is IMethodSymbol called && owner.Releasing.Contains(called.OriginalDefinition));
+                    if (releases)
+                    {
+                        owner.Releasing.Add(member.OriginalDefinition);
+                    }
+                }
+            }
+            foreach ((ISymbol member, HashSet<ISymbol> covered) in owner.AssertsOf)
+            {
+                if (covered.IsSupersetOf(owner.Expiry))
+                {
+                    owner.Asserting.Add(member);
+                }
+            }
+            return owner;
+        }
+
+        /// <summary>The expiry's records a body reads in an Assert, each
+        /// read through the record or a property that reads it.</summary>
+        private HashSet<ISymbol> AssertedRecords(RecordOwner owner, SyntaxNode body, ISymbol? receiver)
+        {
+            SemanticModel model = ModelOf(body);
+            HashSet<ISymbol> covered = new(SymbolEqualityComparer.Default);
+            foreach (SyntaxNode read in RecordReads(body, owner.Records, receiver))
+            {
+                if (ReadIsAsserted(read)
+                    && model.GetSymbolInfo(read).Symbol?.OriginalDefinition is { } symbol
+                    && owner.Covering.TryGetValue(symbol, out HashSet<ISymbol>? under))
+                {
+                    covered.UnionWith(under);
+                }
+            }
+            return covered;
+        }
+
+        private static SyntaxNode? BodyOf(ISymbol member) =>
+            (member.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is { } declaration
+                && declaration is BaseMethodDeclarationSyntax or PropertyDeclarationSyntax or AccessorDeclarationSyntax or LocalFunctionStatementSyntax)
+                ? declaration
+                : null;
+
+        private bool BodyUses(ISymbol member, HashSet<ISymbol> used)
+        {
+            if (BodyOf(member) is not { } body)
+            {
+                return false;
+            }
+            SemanticModel model = ModelOf(body);
+            return body.DescendantNodes().OfType<SimpleNameSyntax>().Any(name =>
+                model.GetSymbolInfo(name).Symbol is { } symbol && used.Contains(symbol.OriginalDefinition));
+        }
+
+        private bool IsAReleaseNode(SyntaxNode node)
+        {
+            SemanticModel model = ModelOf(node);
+            return node switch
+            {
+                InvocationExpressionSyntax call => model.GetSymbolInfo(call).Symbol is IMethodSymbol method && IsARelease(method),
+                MemberAccessExpressionSyntax group when group.Parent is not InvocationExpressionSyntax =>
+                    (model.GetSymbolInfo(group).Symbol ?? model.GetSymbolInfo(group).CandidateSymbols.FirstOrDefault()) is IMethodSymbol method && IsARelease(method),
+                _ => false,
+            };
+        }
+
+        private IEnumerable<INamedTypeSymbol> TypesHolding(INamedTypeSymbol owner)
+        {
+            HashSet<INamedTypeSymbol> holders = new(SymbolEqualityComparer.Default);
+            foreach (SyntaxTree tree in sources)
+            {
+                SemanticModel model = ModelOf(tree.GetRoot());
+                foreach (TypeDeclarationSyntax declaration in tree.GetRoot().DescendantNodes().OfType<TypeDeclarationSyntax>())
+                {
+                    if (model.GetDeclaredSymbol(declaration) is not INamedTypeSymbol type
+                        || SymbolEqualityComparer.Default.Equals(type.OriginalDefinition, owner))
+                    {
+                        continue;
+                    }
+                    bool holds = type.GetMembers().Any(member => member switch
+                    {
+                        IFieldSymbol field => SymbolEqualityComparer.Default.Equals(field.Type.OriginalDefinition, owner),
+                        IPropertySymbol property => SymbolEqualityComparer.Default.Equals(property.Type.OriginalDefinition, owner),
+                        _ => false,
+                    });
+                    if (holds)
+                    {
+                        holders.Add(type.OriginalDefinition);
+                    }
+                }
+            }
+            return holders;
+        }
+
+        /// <summary>Whether a body reads one of the records in an Assert:
+        /// as an Assert's argument, or in an <c>if</c> whose branch asserts,
+        /// throws or adds to a collection an Assert reads (one more
+        /// <c>Add</c> at most). With a receiver, only a read through it.</summary>
+        private IEnumerable<SyntaxNode> RecordReads(SyntaxNode body, HashSet<ISymbol> records, ISymbol? receiver)
+        {
+            SemanticModel model = ModelOf(body);
+            foreach (SimpleNameSyntax name in body.DescendantNodes().OfType<SimpleNameSyntax>())
+            {
+                if (model.GetSymbolInfo(name).Symbol is not { } symbol || !records.Contains(symbol.OriginalDefinition))
+                {
+                    continue;
+                }
+                if (receiver is null)
+                {
+                    yield return name;
+                    continue;
+                }
+                ExpressionSyntax? through = name.Parent switch
+                {
+                    MemberAccessExpressionSyntax access when access.Name == name => access.Expression,
+                    MemberBindingExpressionSyntax binding => ReceiverOf(binding),
+                    _ => name.Ancestors().OfType<SubpatternSyntax>().Any()
+                        ? name.Ancestors().OfType<IsPatternExpressionSyntax>().FirstOrDefault()?.Expression
+                        : null,
+                };
+                if (through is not null && SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(ClockSyntax.Bare(through)).Symbol, receiver))
+                {
+                    yield return name;
+                }
+            }
+        }
+
+        private bool ReadIsAsserted(SyntaxNode read)
+        {
+            foreach (SyntaxNode around in read.Ancestors())
+            {
+                if (around is InvocationExpressionSyntax call && IsAnAssertCall(call))
+                {
+                    return true;
+                }
+                if (around is IfStatementSyntax branch && branch.Condition.Span.Contains(read.Span))
+                {
+                    return Run(branch.Statement, 0) == PathEnd.Counts;
+                }
+                if (around is ArgumentSyntax { Parent: ArgumentListSyntax { Parent: InvocationExpressionSyntax collect } } argument
+                    && !IsAnAssertCall(collect)
+                    && CollectorAsserts(collect, argument))
+                {
+                    return true;
+                }
+                if (around is StatementSyntax or AnonymousFunctionExpressionSyntax)
+                {
+                    if (around is not ExpressionStatementSyntax and not LocalDeclarationStatementSyntax)
+                    {
+                        return false;
+                    }
+                }
+            }
+            return false;
+        }
+
+        /// <summary>A record read in a collector's argument, as
+        /// <c>findings.Expect(!held.RanOut, ...)</c>: the collector's member,
+        /// in the test assembly, reads that parameter in an <c>if</c> whose
+        /// branch adds to a field of its type, and the same function calls
+        /// afterwards, on the same collector, a member of that type that reads
+        /// the field in an Assert (one level each way).</summary>
+        private bool CollectorAsserts(InvocationExpressionSyntax collect, ArgumentSyntax argument)
+        {
+            SemanticModel model = ModelOf(collect);
+            if (collect.Expression is not MemberAccessExpressionSyntax access
+                || model.GetSymbolInfo(collect).Symbol is not IMethodSymbol method
+                || !SymbolEqualityComparer.Default.Equals(method.ContainingAssembly, compilation.Assembly)
+                || model.GetSymbolInfo(ClockSyntax.Bare(access.Expression)).Symbol is not { } collector
+                || collector is not (ILocalSymbol or IFieldSymbol or IPropertySymbol or IParameterSymbol)
+                || model.GetOperation(argument) is not IArgumentOperation { Parameter: { } parameter }
+                || BodyOf(method.OriginalDefinition) is not { } body
+                || ClockSyntax.FunctionAround(collect) is not { } function)
+            {
+                return false;
+            }
+            SemanticModel inner = ModelOf(body);
+            HashSet<ISymbol> fields = new(SymbolEqualityComparer.Default);
+            foreach (IdentifierNameSyntax name in body.DescendantNodes().OfType<IdentifierNameSyntax>())
+            {
+                if (!SymbolEqualityComparer.Default.Equals(inner.GetSymbolInfo(name).Symbol, parameter.OriginalDefinition)
+                    || name.Ancestors().OfType<IfStatementSyntax>().FirstOrDefault(branch => branch.Condition.Span.Contains(name.Span)) is not { } branch)
+                {
+                    continue;
+                }
+                foreach (InvocationExpressionSyntax add in branch.Statement.DescendantNodesAndSelf().OfType<InvocationExpressionSyntax>())
+                {
+                    if (add.Expression is MemberAccessExpressionSyntax { Name.Identifier.ValueText: "Add" } adds
+                        && inner.GetSymbolInfo(ClockSyntax.Bare(adds.Expression)).Symbol is { } field
+                        && field is IFieldSymbol or IPropertySymbol
+                        && SymbolEqualityComparer.Default.Equals(field.ContainingType?.OriginalDefinition, method.ContainingType.OriginalDefinition))
+                    {
+                        fields.Add(field.OriginalDefinition);
+                    }
+                }
+            }
+            if (fields.Count == 0)
+            {
+                return false;
+            }
+            foreach (InvocationExpressionSyntax later in function.DescendantNodes().OfType<InvocationExpressionSyntax>())
+            {
+                if (later.SpanStart < collect.Span.End
+                    || later.Expression is not MemberAccessExpressionSyntax on
+                    || !SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(ClockSyntax.Bare(on.Expression)).Symbol, collector)
+                    || model.GetSymbolInfo(later).Symbol is not IMethodSymbol check
+                    || BodyOf(check.OriginalDefinition) is not { } checkBody)
+                {
+                    continue;
+                }
+                SemanticModel checkModel = ModelOf(checkBody);
+                if (checkBody.DescendantNodes().OfType<IdentifierNameSyntax>().Any(name =>
+                    checkModel.GetSymbolInfo(name).Symbol is { } read
+                    && fields.Contains(read.OriginalDefinition)
+                    && name.Ancestors().OfType<InvocationExpressionSyntax>().Any(IsAnAssertCall)))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private List<BaseObjectCreationExpressionSyntax> CreationsOf(INamedTypeSymbol type)
+        {
+            List<BaseObjectCreationExpressionSyntax> found = [];
+            foreach (SyntaxTree tree in sources)
+            {
+                SemanticModel model = ModelOf(tree.GetRoot());
+                foreach (BaseObjectCreationExpressionSyntax creation in tree.GetRoot().DescendantNodes().OfType<BaseObjectCreationExpressionSyntax>())
+                {
+                    if (SymbolEqualityComparer.Default.Equals(model.GetTypeInfo(creation).Type?.OriginalDefinition, type))
+                    {
+                        found.Add(creation);
+                    }
+                }
+            }
+            return found;
+        }
+
+        private static bool IsAnInitialiser(BaseObjectCreationExpressionSyntax creation) =>
+            ClockSyntax.FunctionAround(creation) is null
+            && creation.Ancestors().Any(around => around is FieldDeclarationSyntax or PropertyDeclarationSyntax);
+
+        /// <summary>Where an owner's reference ends, from one expression
+        /// that carries it: a return moves it to each call of the function,
+        /// an assignment to a local of an enclosing function moves it there,
+        /// and anything else ends it in the function it stands in.</summary>
+        private List<HolderEnd> Follow(RecordOwner owner, ExpressionSyntax value, int handOffs, bool installed)
+        {
+            ExpressionSyntax outer = ClockSyntax.Outermost(value);
+            SyntaxNode? function = ClockSyntax.FunctionAround(outer);
+            if (function is null)
+            {
+                return [];
+            }
+            SemanticModel model = ModelOf(outer);
+            switch (outer.Parent)
+            {
+                case EqualsValueClauseSyntax { Parent: VariableDeclaratorSyntax declarator }
+                    when model.GetDeclaredSymbol(declarator) is ILocalSymbol local:
+                    return FollowLocal(owner, local, function, outer, handOffs, installed);
+                case AssignmentExpressionSyntax assignment when assignment.Right == outer:
+                    switch (model.GetSymbolInfo(assignment.Left).Symbol)
+                    {
+                        case ILocalSymbol local:
+                            return FollowLocal(owner, local, function, outer, handOffs, installed);
+                        // A value parameter assigned in its member is a local
+                        // of that member (DriveComposed's parked).
+                        case IParameterSymbol { RefKind: RefKind.None } parameter:
+                            return FollowLocal(owner, parameter, function, outer, handOffs, installed);
+                        case IFieldSymbol or IPropertySymbol:
+                            ISymbol stored = model.GetSymbolInfo(assignment.Left).Symbol!;
+                            bool storeInstalls = installed || Installs(owner, function, stored);
+                            // Stored by a constructor in a field of another
+                            // test type: that type holds the owner, so its
+                            // creations are followed (the host-type clause,
+                            // one level).
+                            if (function is ConstructorDeclarationSyntax
+                                && stored.ContainingType?.OriginalDefinition is { } host
+                                && !SymbolEqualityComparer.Default.Equals(host, owner.Type)
+                                && handOffs < HandOffLimit)
+                            {
+                                List<HolderEnd> viaHost = [.. CreationsOf(host)
+                                    .Where(creation => !IsAnInitialiser(creation))
+                                    .SelectMany(creation => Follow(owner, creation, handOffs + 1, storeInstalls))];
+                                if (viaHost.Count > 0)
+                                {
+                                    return viaHost;
+                                }
+                            }
+                            return [new HolderEnd(function, stored, outer, "holds", storeInstalls)];
+                        case IDiscardSymbol:
+                            return [new HolderEnd(function, null, outer, "drops", installed)];
+                    }
+                    if (assignment.Left is IdentifierNameSyntax { Identifier.ValueText: "_" })
+                    {
+                        return [new HolderEnd(function, null, outer, "drops", installed)];
+                    }
+                    if (assignment.Left is TupleExpressionSyntax or DeclarationExpressionSyntax)
+                    {
+                        return [new HolderEnd(function, null, outer, "drops", installed)];
+                    }
+                    return [new HolderEnd(function, null, outer, "holds", installed)];
+                case ExpressionStatementSyntax:
+                    return [new HolderEnd(function, null, outer, "drops", installed)];
+                case ReturnStatementSyntax or ArrowExpressionClauseSyntax:
+                    return FollowReturn(owner, function, handOffs, installed);
+                case AnonymousFunctionExpressionSyntax { ExpressionBody: { } body } when body == outer:
+                    return FollowReturn(owner, function, handOffs, installed);
+                case ArgumentSyntax { Parent: ArgumentListSyntax { Parent: InvocationExpressionSyntax taking } }
+                    when model.GetSymbolInfo(taking).Symbol is IMethodSymbol { Name: "Null" } asserted && IsAnAssert(asserted):
+                    return [new HolderEnd(function, null, outer, "null", installed)];
+                // An Assert that hands its argument back (IsType<T>,
+                // IsAssignableFrom<T>, NotNull): the owner goes on where the
+                // Assert's value goes.
+                case ArgumentSyntax { Parent: ArgumentListSyntax { Parent: InvocationExpressionSyntax passing } }
+                    when model.GetSymbolInfo(passing).Symbol is IMethodSymbol { Name: "IsType" or "IsAssignableFrom" or "NotNull", ReturnsVoid: false } handing
+                        && IsAnAssert(handing):
+                    return Follow(owner, passing, handOffs, installed);
+                case ArgumentSyntax { Parent: TupleExpressionSyntax tuple }:
+                    // Returned in a tuple: each caller takes it apart, or keeps
+                    // the tuple.
+                    return (ClockSyntax.Outermost(tuple).Parent is ReturnStatementSyntax or ArrowExpressionClauseSyntax)
+                        ? FollowReturn(owner, function, handOffs, installed)
+                        : [new HolderEnd(function, null, outer, "holds", installed)];
+                default:
+                    // Passed as an argument, invoked with, or kept: the duty
+                    // stays here.
+                    return [new HolderEnd(function, null, outer, "holds", installed || Installs(owner, function, null, outer))];
+            }
+        }
+
+        private List<HolderEnd> FollowReturn(RecordOwner owner, SyntaxNode function, int handOffs, bool installed)
+        {
+            if (handOffs >= HandOffLimit)
+            {
+                return [new HolderEnd(function, null, function, "holds", installed)];
+            }
+            switch (function)
+            {
+                case AnonymousFunctionExpressionSyntax lambda:
+                    return ClockSyntax.TakenBy(ClockSyntax.Outermost(lambda)) is InvocationExpressionSyntax taking
+                        ? Follow(owner, taking, handOffs + 1, installed)
+                        : [];
+                case BaseMethodDeclarationSyntax or LocalFunctionStatementSyntax
+                    when ModelOf(function).GetDeclaredSymbol(function) is IMethodSymbol method:
+                    List<HolderEnd> ends = [];
+                    foreach (InvocationExpressionSyntax call in CallsOf(method))
+                    {
+                        if (IsAssertedNull(call))
+                        {
+                            ends.Add(new HolderEnd(ClockSyntax.FunctionAround(call) ?? call, null, call, "null", installed));
+                            continue;
+                        }
+                        ends.AddRange(Follow(owner, call, handOffs + 1, installed));
+                    }
+                    return ends;
+                default:
+                    return [];
+            }
+        }
+
+        private bool IsAssertedNull(ExpressionSyntax call) =>
+            ClockSyntax.TakenBy(ClockSyntax.Outermost(call)) is InvocationExpressionSyntax taking
+            && ModelOf(taking).GetSymbolInfo(taking).Symbol is IMethodSymbol { Name: "Null" } asserted
+            && IsAnAssert(asserted);
+
+        /// <summary>A local the reference lands in: a return of it, or an
+        /// assignment of it to a local of an enclosing function, moves the
+        /// follow on; an <c>Assert.Null</c> of it ends it with no owner;
+        /// otherwise its declaring function holds it.</summary>
+        private List<HolderEnd> FollowLocal(RecordOwner owner, ISymbol local, SyntaxNode from, SyntaxNode site, int handOffs, bool installed)
+        {
+            SyntaxNode? declaration = local.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax();
+            SyntaxNode? declaring = declaration is null ? null : ClockSyntax.FunctionAround(declaration);
+            if (declaring is null)
+            {
+                return [];
+            }
+            if (declaring != from)
+            {
+                handOffs++;
+            }
+            installed = installed || Installs(owner, declaring, local) || (declaring != from && Installs(owner, from, local));
+            if (handOffs >= HandOffLimit)
+            {
+                return [new HolderEnd(declaring, local, site, "holds", installed)];
+            }
+            SemanticModel model = ModelOf(declaring);
+            List<IdentifierNameSyntax> uses = [.. declaring.DescendantNodes().OfType<IdentifierNameSyntax>()
+                .Where(name => name.Identifier.ValueText == local.Name && SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(name).Symbol, local))];
+            if (uses.Any(use => IsAssertedNull(ClockSyntax.Outermost(use))))
+            {
+                return [new HolderEnd(declaring, local, site, "null", installed)];
+            }
+            List<HolderEnd> moved = [];
+            bool returned = false;
+            foreach (IdentifierNameSyntax use in uses)
+            {
+                ExpressionSyntax outer = ClockSyntax.Outermost(use);
+                if (outer.Parent is ReturnStatementSyntax && ClockSyntax.FunctionAround(outer) == declaring)
+                {
+                    returned = true;
+                    moved.AddRange(FollowReturn(owner, declaring, handOffs, installed));
+                }
+                else if (outer.Parent is ArrowExpressionClauseSyntax && ClockSyntax.FunctionAround(outer) == declaring)
+                {
+                    returned = true;
+                    moved.AddRange(FollowReturn(owner, declaring, handOffs, installed));
+                }
+                else if (outer.Parent is ArgumentSyntax { Parent: TupleExpressionSyntax tuple }
+                    && ClockSyntax.Outermost(tuple).Parent is ReturnStatementSyntax or ArrowExpressionClauseSyntax
+                    && ClockSyntax.FunctionAround(tuple) == declaring)
+                {
+                    returned = true;
+                    moved.AddRange(FollowReturn(owner, declaring, handOffs, installed));
+                }
+                else if (outer.Parent is AssignmentExpressionSyntax assignment && assignment.Right == outer
+                    && model.GetSymbolInfo(assignment.Left).Symbol is ILocalSymbol outward
+                    && !SymbolEqualityComparer.Default.Equals(outward, local)
+                    && outward.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is { } outwardDeclaration
+                    && ClockSyntax.FunctionAround(outwardDeclaration) is { } enclosing
+                    && enclosing != declaring
+                    && enclosing.Span.Contains(declaring.Span))
+                {
+                    moved.AddRange(FollowLocal(owner, outward, declaring, assignment, handOffs, installed));
+                }
+            }
+            if (moved.Count > 0)
+            {
+                return moved;
+            }
+            if (returned && handOffs < HandOffLimit && declaring is BaseMethodDeclarationSyntax or LocalFunctionStatementSyntax
+                && ModelOf(declaring).GetDeclaredSymbol(declaring) is IMethodSymbol factory
+                && MethodGroupUses(factory).Count == 0)
+            {
+                // Returned from a member or local function nothing calls: no
+                // run makes it, so no one holds it. A lambda's return still
+                // holds here, as the product may call it, and so does a
+                // member used as a method group: the delegate made of it may
+                // be called where this reading cannot follow, so the member
+                // stays the holder.
+                return [];
+            }
+            return [new HolderEnd(declaring, local, site, "holds", installed)];
+        }
+
+        /// <summary>Whether a function installs the owner's park through a
+        /// reference: a use of an installing member on it, or a hand-off of it
+        /// to a test member that makes one on its parameter (one level).</summary>
+        private bool Installs(RecordOwner owner, SyntaxNode function, ISymbol? reference, SyntaxNode? passed = null)
+        {
+            SemanticModel model = ModelOf(function);
+            foreach (SimpleNameSyntax name in function.DescendantNodes().OfType<SimpleNameSyntax>())
+            {
+                if (model.GetSymbolInfo(name).Symbol is not { } symbol || !owner.Installing.Contains(symbol.OriginalDefinition))
+                {
+                    continue;
+                }
+                if (name.Parent is MemberAccessExpressionSyntax access && access.Name == name
+                    && (reference is null
+                        ? passed is not null && access.Expression.Span.Contains(passed.Span)
+                        : SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(ClockSyntax.Bare(access.Expression)).Symbol, reference)))
+                {
+                    return true;
+                }
+            }
+            List<ExpressionSyntax> handed = [];
+            if (reference is null)
+            {
+                if (passed is ExpressionSyntax expression)
+                {
+                    handed.Add(expression);
+                }
+            }
+            else
+            {
+                handed.AddRange(function.DescendantNodes().OfType<IdentifierNameSyntax>()
+                    .Where(name => SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(name).Symbol, reference)));
+            }
+            foreach (ExpressionSyntax argument in handed)
+            {
+                if (ClockSyntax.TakenBy(ClockSyntax.Outermost(argument)) is ExpressionSyntax taking
+                    && ParameterOf(ClockSyntax.Outermost(argument), taking) is { } parameter
+                    && SymbolEqualityComparer.Default.Equals(parameter.ContainingAssembly, compilation.Assembly)
+                    && parameter.ContainingSymbol.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is { } body)
+                {
+                    SemanticModel inside = ModelOf(body);
+                    if (body.DescendantNodes().OfType<SimpleNameSyntax>().Any(name =>
+                        inside.GetSymbolInfo(name).Symbol is { } symbol && owner.Installing.Contains(symbol.OriginalDefinition)
+                        && name.Parent is MemberAccessExpressionSyntax access && access.Name == name
+                        && SymbolEqualityComparer.Default.Equals(inside.GetSymbolInfo(ClockSyntax.Bare(access.Expression)).Symbol?.OriginalDefinition, parameter)))
+                    {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        /// <summary>A holder's last asserting read of its owner and its last
+        /// release of it, as text positions (null where there is none). A
+        /// call of a member that both releases and asserts is a read after
+        /// its own release.</summary>
+        private (int? Read, int? Release, List<ISymbol> Missing) ReadAndRelease(RecordOwner owner, HolderEnd end)
+        {
+            (int? read, int? release, Dictionary<ISymbol, int> lastRead) = ReadsAndReleases(owner, end);
+            List<ISymbol> missing = [.. owner.Expiry.Where(record => !lastRead.ContainsKey(record))];
+            // Every record the expiry writes is asserted (#2150 ruling 4),
+            // and each one's read follows the release (339 with 773): the
+            // holder's read is the earliest of each record's last read.
+            int? holderRead = missing.Count > 0 ? null
+                : owner.Expiry.Count > 0 ? owner.Expiry.Min(record => lastRead[record])
+                : read;
+            return (holderRead, release, missing);
+        }
+
+        private (int? Read, int? Release, Dictionary<ISymbol, int> LastRead) ReadsAndReleases(RecordOwner owner, HolderEnd end)
+        {
+            SyntaxNode function = end.Function;
+            SemanticModel model = ModelOf(function);
+            int? read = null;
+            int? release = null;
+            Dictionary<ISymbol, int> covered = new(SymbolEqualityComparer.Default);
+            void Read(int at, IEnumerable<ISymbol> covers)
+            {
+                read = read is { } before ? Math.Max(before, at) : at;
+                foreach (ISymbol record in covers)
+                {
+                    covered[record] = covered.TryGetValue(record, out int last) ? Math.Max(last, at) : at;
+                }
+            }
+            void Released(int at) => release = release is { } before ? Math.Max(before, at) : at;
+            if (end.Local is null)
+            {
+                // Passed on with no name kept: the member it is passed to
+                // reads it, or nothing does.
+                if (end.Site is ExpressionSyntax passed && PassedToAMemberThat(owner, passed, asserts: true))
+                {
+                    Read(passed.SpanStart, owner.Expiry);
+                }
+                return (read, release, covered);
+            }
+            foreach (SyntaxNode read2 in RecordReads(function, owner.Records, end.Local))
+            {
+                if (ReadIsAsserted(read2)
+                    && model.GetSymbolInfo(read2).Symbol?.OriginalDefinition is { } readSymbol
+                    && owner.Covering.TryGetValue(readSymbol, out HashSet<ISymbol>? under))
+                {
+                    Read(read2.SpanStart, under);
+                }
+            }
+            foreach (SimpleNameSyntax name in function.DescendantNodes().OfType<SimpleNameSyntax>())
+            {
+                if (!SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(name).Symbol, end.Local))
+                {
+                    continue;
+                }
+                ExpressionSyntax outer = ClockSyntax.Outermost(name);
+                // A member called through ?.: held?.AssertHeld().
+                if (outer.Parent is ConditionalAccessExpressionSyntax { WhenNotNull: InvocationExpressionSyntax { Expression: MemberBindingExpressionSyntax binding } } conditional
+                    && conditional.Expression == outer
+                    && model.GetSymbolInfo(binding).Symbol is IMethodSymbol bound)
+                {
+                    ISymbol declaredBound = bound.OriginalDefinition;
+                    if (owner.Releasing.Contains(declaredBound) || IsARelease(bound))
+                    {
+                        Released(binding.SpanStart);
+                    }
+                    if (owner.AssertsOf.TryGetValue(declaredBound, out HashSet<ISymbol>? boundCovers))
+                    {
+                        Read(binding.SpanStart, boundCovers);
+                    }
+                    continue;
+                }
+                // A member of the owner on it: a call or a method group.
+                if (outer.Parent is MemberAccessExpressionSyntax access && access.Expression == outer
+                    && model.GetSymbolInfo(access) is var info
+                    && (info.Symbol ?? info.CandidateSymbols.FirstOrDefault()) is IMethodSymbol member)
+                {
+                    ISymbol declared = member.OriginalDefinition;
+                    bool invoked = access.Parent is InvocationExpressionSyntax;
+                    bool handedToAnAssert = !invoked && ClockSyntax.TakenBy(access) is InvocationExpressionSyntax taking && IsAnAssertCall(taking);
+                    if (owner.Releasing.Contains(declared) || IsARelease(member))
+                    {
+                        Released(access.SpanStart);
+                    }
+                    if (owner.AssertsOf.TryGetValue(declared, out HashSet<ISymbol>? memberCovers) && (invoked || handedToAnAssert))
+                    {
+                        Read(access.SpanStart, memberCovers);
+                    }
+                    continue;
+                }
+                // A release through its gate: local.Gate.Set().
+                if (outer.Parent is MemberAccessExpressionSyntax { Parent: MemberAccessExpressionSyntax gateAccess }
+                    && gateAccess.Parent is InvocationExpressionSyntax gateCall
+                    && model.GetSymbolInfo(gateCall).Symbol is IMethodSymbol gateRelease && IsARelease(gateRelease))
+                {
+                    Released(gateCall.SpanStart);
+                    continue;
+                }
+                // The same through ?.: local?.Gate.Set().
+                if (outer.Parent is ConditionalAccessExpressionSyntax { WhenNotNull: InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax { Expression: MemberBindingExpressionSyntax } } boundGateCall } boundGate
+                    && boundGate.Expression == outer
+                    && model.GetSymbolInfo(boundGateCall).Symbol is IMethodSymbol boundGateRelease && IsARelease(boundGateRelease))
+                {
+                    Released(boundGateCall.SpanStart);
+                    continue;
+                }
+                // Handed to a test member that reads or releases it.
+                if (PassedToAMemberThat(owner, outer, asserts: true))
+                {
+                    Read(outer.SpanStart, owner.Expiry);
+                }
+                if (PassedToAMemberThat(owner, outer, asserts: false))
+                {
+                    Released(outer.SpanStart);
+                }
+            }
+            return (read, release, covered);
+        }
+
+        /// <summary>Whether a test member an expression is handed to asserts
+        /// the owner's record (or calls its asserting member) on that
+        /// parameter, or releases it (one level).</summary>
+        private bool PassedToAMemberThat(RecordOwner owner, ExpressionSyntax argument, bool asserts)
+        {
+            if (ClockSyntax.TakenBy(argument) is not ExpressionSyntax taking
+                || ParameterOf(argument, taking) is not { } parameter
+                || !SymbolEqualityComparer.Default.Equals(parameter.ContainingAssembly, compilation.Assembly)
+                || parameter.ContainingSymbol.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is not { } body)
+            {
+                return false;
+            }
+            SemanticModel inside = ModelOf(body);
+            // The member's own asserts and those of the owner's members it
+            // calls on the parameter add up (spec 773; #2150 pass 5, F6).
+            HashSet<ISymbol> covered = asserts ? AssertedRecords(owner, body, parameter) : new(SymbolEqualityComparer.Default);
+            foreach (InvocationExpressionSyntax call in body.DescendantNodes().OfType<InvocationExpressionSyntax>())
+            {
+                if (inside.GetSymbolInfo(call).Symbol is not IMethodSymbol called
+                    || ReceiverOf(call.Expression) is not { } receiver
+                    || !SymbolEqualityComparer.Default.Equals(inside.GetSymbolInfo(ClockSyntax.Bare(receiver)).Symbol?.OriginalDefinition, parameter))
+                {
+                    continue;
+                }
+                if (asserts && owner.AssertsOf.TryGetValue(called.OriginalDefinition, out HashSet<ISymbol>? through))
+                {
+                    covered.UnionWith(through);
+                }
+                else if (!asserts && owner.Releasing.Contains(called.OriginalDefinition))
+                {
+                    return true;
+                }
+            }
+            return asserts && covered.IsSupersetOf(owner.Expiry);
+        }
+
+        /// <summary>The flag rule: an owner a host type creates in an
+        /// initialiser has no holder, so each call of its waiting member is
+        /// read for who arms it, and each arming caller must be a fact that
+        /// asserts after arming.</summary>
+        private IEnumerable<RecordFault> FlagRuleFaults(RecordOwner owner, List<BaseObjectCreationExpressionSyntax> inInitialisers)
+        {
+            if (inInitialisers.Count == 0)
+            {
+                yield break;
+            }
+            foreach (ISymbol waiting in owner.Waiting)
+            {
+                if (waiting is not IMethodSymbol method)
+                {
+                    continue;
+                }
+                foreach (InvocationExpressionSyntax call in CallsOf(method))
+                {
+                    foreach (RecordFault fault in ArmingFaults(owner, call))
+                    {
+                        yield return fault;
+                    }
+                }
+            }
+        }
+
+        private IEnumerable<RecordFault> ArmingFaults(RecordOwner owner, InvocationExpressionSyntax call)
+        {
+            SemanticModel model = ModelOf(call);
+            if (GuardOf(call) is { } guard)
+            {
+                List<SyntaxNode> writers = WritersOfTrue(guard);
+                if (writers.Count == 0)
+                {
+                    yield return new RecordFault(call, $"{owner.Type.Name}'s wait is guarded by {guard.Name}, which nothing sets true");
+                    yield break;
+                }
+                foreach (SyntaxNode writer in writers)
+                {
+                    SyntaxNode? member = writer.Ancestors().FirstOrDefault(around => around is BaseMethodDeclarationSyntax or LocalFunctionStatementSyntax);
+                    if (member is null or ConstructorDeclarationSyntax)
+                    {
+                        yield return new RecordFault(call, $"{owner.Type.Name}'s wait is guarded by {guard.Name}, which an initialiser or a constructor sets: no fact arms it");
+                        continue;
+                    }
+                    foreach (RecordFault fault in ArmedBy(owner, member, writer))
+                    {
+                        yield return fault;
+                    }
+                }
+                yield break;
+            }
+            if (ClockSyntax.FunctionAround(call) is AnonymousFunctionExpressionSyntax seam
+                && ClockSyntax.Outermost(seam).Parent is AssignmentExpressionSyntax assignment
+                && model.GetSymbolInfo(assignment.Left).Symbol is IPropertySymbol or IFieldSymbol
+                && ClockSyntax.FunctionAround(assignment) is { } arming)
+            {
+                foreach (RecordFault fault in ArmedBy(owner, arming, assignment))
+                {
+                    yield return fault;
+                }
+                yield break;
+            }
+            yield return new RecordFault(call, $"{owner.Type.Name}'s wait is neither guarded by a field nor in a seam a member assigns: the flag rule cannot read who arms it");
+        }
+
+        /// <summary>The field whose read guards a call: an <c>if</c>
+        /// condition around it, or the left operand of an <c>&amp;&amp;</c>
+        /// whose right operand holds it. The guard is read first.</summary>
+        private IFieldSymbol? GuardOf(InvocationExpressionSyntax call)
+        {
+            SemanticModel model = ModelOf(call);
+            foreach (SyntaxNode around in call.Ancestors())
+            {
+                if (around is AnonymousFunctionExpressionSyntax or BaseMethodDeclarationSyntax or LocalFunctionStatementSyntax)
+                {
+                    break;
+                }
+                ExpressionSyntax? condition = around switch
+                {
+                    BinaryExpressionSyntax both when both.IsKind(SyntaxKind.LogicalAndExpression) && both.Right.Span.Contains(call.Span) => both.Left,
+                    IfStatementSyntax branch when !branch.Condition.Span.Contains(call.Span) => branch.Condition,
+                    _ => null,
+                };
+                if (condition?.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>()
+                    .Select(name => model.GetSymbolInfo(name).Symbol)
+                    .OfType<IFieldSymbol>()
+                    .FirstOrDefault(field => !field.IsConst) is { } guard)
+                {
+                    return (IFieldSymbol)guard.OriginalDefinition;
+                }
+            }
+            return null;
+        }
+
+        /// <summary>Every write of <c>true</c> to a field: an assignment, a
+        /// <c>Volatile.Write</c>, or an initialiser.</summary>
+        private List<SyntaxNode> WritersOfTrue(IFieldSymbol field)
+        {
+            List<SyntaxNode> writers = [];
+            if (InitializerOf(field) is LiteralExpressionSyntax initial && initial.IsKind(SyntaxKind.TrueLiteralExpression))
+            {
+                writers.Add(initial);
+            }
+            foreach (SyntaxTree tree in sources)
+            {
+                SemanticModel model = ModelOf(tree.GetRoot());
+                foreach (IdentifierNameSyntax name in tree.GetRoot().DescendantNodes().OfType<IdentifierNameSyntax>())
+                {
+                    if (name.Identifier.ValueText != field.Name
+                        || !SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(name).Symbol?.OriginalDefinition, field))
+                    {
+                        continue;
+                    }
+                    ExpressionSyntax written = name is { Parent: MemberAccessExpressionSyntax access } && access.Name == name ? access : (ExpressionSyntax)name;
+                    ExpressionSyntax outer = ClockSyntax.Outermost(written);
+                    if (outer.Parent is AssignmentExpressionSyntax assignment && assignment.Left == outer
+                        && assignment.Right.IsKind(SyntaxKind.TrueLiteralExpression))
+                    {
+                        writers.Add(assignment);
+                    }
+                    else if (outer.Parent is ArgumentSyntax { Parent: ArgumentListSyntax { Parent: InvocationExpressionSyntax write } list }
+                        && model.GetSymbolInfo(write).Symbol is IMethodSymbol { Name: "Write" } method
+                        && IsMemberOf(method, "Volatile", "System.Threading")
+                        && list.Arguments.Count == 2
+                        && list.Arguments[1].Expression.IsKind(SyntaxKind.TrueLiteralExpression))
+                    {
+                        writers.Add(write);
+                    }
+                }
+            }
+            return writers;
+        }
+
+        /// <summary>An arming site in a member: a fact must call the owner's
+        /// asserting member after it; another member's callers must each be
+        /// such a fact.</summary>
+        private IEnumerable<RecordFault> ArmedBy(RecordOwner owner, SyntaxNode member, SyntaxNode arming)
+        {
+            // An arming in a lambda (a RunSta body, say) is its member's:
+            // what follows it in the member's text runs after it.
+            if (member is AnonymousFunctionExpressionSyntax
+                && member.Ancestors().FirstOrDefault(around => around is BaseMethodDeclarationSyntax or LocalFunctionStatementSyntax) is { } named)
+            {
+                member = named;
+            }
+            if (ModelOf(member).GetDeclaredSymbol(member) is not IMethodSymbol declared)
+            {
+                yield return new RecordFault(arming, $"{owner.Type.Name}'s hold is armed where no member can be read");
+                yield break;
+            }
+            if (IsAFact(declared))
+            {
+                if (!AssertsAfter(owner, member, arming.SpanStart))
+                {
+                    yield return new RecordFault(arming, $"{declared.Name} arms {owner.Type.Name}'s hold and never asserts its record after");
+                }
+                yield break;
+            }
+            List<InvocationExpressionSyntax> callers = CallsOf(declared);
+            if (callers.Count == 0)
+            {
+                yield return new RecordFault(arming, $"{declared.Name} arms {owner.Type.Name}'s hold and no fact calls it");
+            }
+            foreach (InvocationExpressionSyntax caller in callers)
+            {
+                SyntaxNode? fact = caller.Ancestors().OfType<BaseMethodDeclarationSyntax>().FirstOrDefault();
+                if (fact is null
+                    || ModelOf(fact).GetDeclaredSymbol(fact) is not IMethodSymbol factSymbol
+                    || !IsAFact(factSymbol)
+                    || !AssertsAfter(owner, fact, caller.SpanStart))
+                {
+                    yield return new RecordFault(caller, $"{ClockSyntax.MemberOf(caller)} arms {owner.Type.Name}'s hold through {declared.Name} and does not assert its record after, as a fact");
+                }
+            }
+        }
+
+        /// <summary>Whether the calls after <paramref name="position"/>
+        /// together assert every record the expiry writes (#2150 ruling 4).</summary>
+        private bool AssertsAfter(RecordOwner owner, SyntaxNode function, int position)
+        {
+            SemanticModel model = ModelOf(function);
+            HashSet<ISymbol> covered = new(SymbolEqualityComparer.Default);
+            foreach (InvocationExpressionSyntax call in function.DescendantNodes().OfType<InvocationExpressionSyntax>())
+            {
+                if (call.SpanStart > position
+                    && model.GetSymbolInfo(call).Symbol is IMethodSymbol called
+                    && owner.AssertsOf.TryGetValue(called.OriginalDefinition, out HashSet<ISymbol>? through))
+                {
+                    covered.UnionWith(through);
+                }
+            }
+            return covered.IsSupersetOf(owner.Expiry);
+        }
+    }
+
+    /// <summary>Rule 5 on planted sources: each bound, budget, scope and
+    /// answer shape is read as the Words and the design read it.</summary>
+    [Theory]
+    [MemberData(nameof(PlantedParks))]
+    public void TheParkRuleSeesAPlantedPark(string form, string project, string planted, string expected)
+    {
+        CSharpCompilation host = Walk.Value.Single(read => read.Name == project).Compilation;
+        SyntaxTree tree = CSharpSyntaxTree.ParseText(
+            PlantedParkOpening(project) + planted + "\n}\n",
+            (CSharpParseOptions)host.SyntaxTrees.First().Options,
+            path: "Planted.cs");
+        Assert.DoesNotContain(tree.GetDiagnostics(), diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
+        CSharpCompilation compilation = host.AddSyntaxTrees(tree);
+        Diagnostic[] unbound = [.. compilation.GetSemanticModel(tree).GetDiagnostics()
+            .Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error)];
+        Assert.True(unbound.Length == 0, $"{form}: the planted source does not bind:\n" + string.Join("\n", unbound.Select(d => d.ToString())));
+
+        List<(string Rule, IReadOnlyList<ClockSite> Sites)> broken = [.. PlantedParkRules(compilation, tree, project)
+            .Where(rule => rule.Sites.Count > 0)];
+        string seen = broken.Count == 0 ? "clean" : string.Join("+", broken.Select(rule => rule.Rule));
+        Assert.True(
+            expected == seen,
+            $"{form}: expected {expected}, rule 5 answered {seen}\n"
+            + string.Join("\n", broken.SelectMany(rule => rule.Sites.Select(site => $"{rule.Rule}: {site}"))));
+    }
+
+    /// <summary>Each part of rule 5 on a planted source, in order, with the
+    /// sites it names.</summary>
+    private static IEnumerable<(string Rule, IReadOnlyList<ClockSite> Sites)> PlantedParkRules(CSharpCompilation compilation, SyntaxTree tree, string project)
+    {
+        Func<SyntaxTree, string> planted = _ => "Planted.cs";
+        TimeSpan unitBound = project == UnitProject ? ParkBoundIn(compilation) : Parks.Bound;
+        TimeSpan bound = project == UnitProject ? unitBound : GateParkBound;
+        yield return ("5a", ParksOffTheBound(compilation, [tree], planted, bound, BoundNameOf(project)));
+        Budgets budgets = BudgetsAgainstTheParkBound(compilation, [tree], planted, unitBound, project == GateProject);
+        yield return ("5b", budgets.Over.Concat(budgets.Unfolded).ToList());
+        yield return ("5c", ParksNotReleased(compilation, [tree], planted));
+        yield return ("5d", RecordsNotAsserted(compilation, [tree], planted));
+        yield return ("5e", PlainFactParksAfterAProductCall(compilation, [tree], planted));
+    }
+
+    /// <summary>What every planted park stands in: a seam with hooks of each
+    /// delegate shape, a lane that runs a lambda and hands back its answer,
+    /// and a class with gates, flags and the wrappers the scope reads. P's own
+    /// gates are released in its Dispose, so a row about 5a or 5b is not also
+    /// a row about 5c.</summary>
+    private static string PlantedParkOpening(string project) =>
+        "using System.Threading;\nusing System.Threading.Tasks;\nusing Xunit;\n"
+        + "namespace SlateWindows.Tests.Planted;\n"
+        + "sealed class Seam { public Action? HookForTests; public Func<bool>? AskForTests; "
+        + "public Func<Exception?>? FaultForTests; public Func<object?>? ValueForTests; public Action<int>? CountForTests; }\n"
+        + "static class Lane { public static Task<bool> Run(Func<bool> body) => Task.FromResult(body()); "
+        + "public static T Track<T>(T task) => task; public static void Ignore(bool answer) { } "
+        + "public static void Check(bool answer) => Assert.True(answer); public static void Now(Action body) => body(); }\n"
+        + "sealed class P : IDisposable { private readonly ManualResetEventSlim gate = new(false); private readonly ManualResetEventSlim other = new(false); "
+        + "private readonly Seam seam = new(); private bool g = true; private int late; "
+        + "private static readonly TimeSpan SixMinutes = TimeSpan.FromMinutes(6); private static readonly TimeSpan FiveMinutes = TimeSpan.FromMinutes(5); "
+        + "public void Dispose() { gate.Set(); other.Set(); } "
+        + (project == UnitProject
+            ? "private static void RunSta(Action body) => SlateWindows.Tests.StaThread.Run(body, TimeSpan.FromSeconds(180)); "
+                + "private static void RunStaTwice(Action body) => RunSta(body); "
+                + "private global::SlateWindows.Canvas.CanvasUndoStack Stack { get; } = new(); "
+            : string.Empty)
+        + "private void Press() { } private static TimeSpan Computed() => TimeSpan.FromSeconds(30);\n";
+
+    /// <summary>A planted owner whose expiry writes two records, each
+    /// asserted by its own member, held by the fact that creates it.</summary>
+    private const string TwoRecordWitness =
+        "sealed class Witness { private readonly ManualResetEventSlim opened = new(false); private bool timedOut; private int lateRuns; public bool TimedOut => timedOut; "
+        + "public bool Hold() { bool open = opened.Wait(SlateWindows.Tests.Parks.Bound); if (!open) { timedOut = true; } bool late = !open; if (late) { Interlocked.Increment(ref lateRuns); } return late; } "
+        + "public void Open() => opened.Set(); public void AssertNoTimeOut() => Assert.False(TimedOut); public void AssertNoLateRun() => Assert.Equal(0, Volatile.Read(ref lateRuns)); } ";
+
+    /// <summary>A planted owner whose expiry throws inside a try, and whose
+    /// catch records the exception and releases.</summary>
+    private const string CatchRecordingCell =
+        "sealed class Cell : IDisposable { private readonly ManualResetEventSlim gate = new(false); public readonly List<Exception> Faults = new(); "
+        + "public void Hook() { try { if (!gate.Wait(TimeSpan.FromSeconds(30))) { throw new TimeoutException(); } } catch (Exception exception) { Faults.Add(exception); gate.Set(); } } "
+        + "public void Release() => gate.Set(); public void Dispose() => gate.Set(); } "
+        + "static Cell Make(Seam s) { var made = new Cell(); s.HookForTests = made.Hook; return made; } ";
+
+    /// <summary>A planted owner of a record (5d): its wait records the expiry
+    /// in a field, <c>AssertHeld</c> asserts it, <c>Release</c> and
+    /// <c>Dispose</c> open its gate, and <c>RanOut</c> reads the record.</summary>
+    private const string HeldOwner =
+        "sealed class Held : IDisposable { private readonly ManualResetEventSlim gate = new(false); private bool ranOut; "
+        + "public bool RanOut => ranOut; public void Hook() { if (!gate.Wait(SlateWindows.Tests.Parks.Bound)) { ranOut = true; } } "
+        + "public void Release() => gate.Set(); public void AssertHeld() => Assert.False(ranOut); "
+        + "public void ReleaseAndAssert() { gate.Set(); Assert.False(ranOut); } public void Dispose() => gate.Set(); } "
+        + "static Held Make(Seam s) { var made = new Held(); s.HookForTests = made.Hook; return made; } "
+        + "static Held? MakeOrNull(Seam s) { if (s.HookForTests is null) { return null; } var made = new Held(); s.HookForTests = made.Hook; return made; } "
+        + "static void Use(Held held) { } ";
+
+    /// <summary>A planted owner the flag rule reads: a witness a fixture
+    /// creates in a property initialiser, armed by a guard field or by a seam
+    /// a member assigns.</summary>
+    private const string WitnessOwner =
+        "sealed class Witness { private readonly ManualResetEventSlim opened = new(false); private int lateRuns; "
+        + "public bool Hold() { bool late = !opened.Wait(SlateWindows.Tests.Parks.Bound); if (late) { Interlocked.Increment(ref lateRuns); } return late; } "
+        + "public void Open() => opened.Set(); public void AssertTheTeardownWaited() => Assert.Equal(0, Volatile.Read(ref lateRuns)); } ";
+
+    private const string GuardedFixture =
+        "sealed class Fixture { public Witness Teardown { get; } = new(); private bool armed; public void Arm() => armed = true; "
+        + "public void Run() { if (Volatile.Read(ref armed)) { _ = Teardown.Hold(); } } } ";
+
+    public static TheoryData<string, string, string, string> PlantedParks() => new()
+    {
+        // 5c: the release, each park at Parks.Bound.
+        // The lead's ruling on Codex round 1, H2: a release in a finally
+        // counts only when nothing before it there can throw and nothing
+        // makes it conditional.
+        { "a finally that releases first, then asserts", UnitProject, "sealed class C { private readonly ManualResetEventSlim held = new(false); public void Hook() { _ = held.Wait(SlateWindows.Tests.Parks.Bound); } public void Then() { try { } finally { held.Set(); Assert.True(true); } } }", "clean" },
+        { "a finally that clears a switch in its own try, then releases in a nested finally", UnitProject, "sealed class C { private readonly ManualResetEventSlim held = new(false); public void Hook() { _ = held.Wait(SlateWindows.Tests.Parks.Bound); } public void Then() { try { } finally { try { Environment.SetEnvironmentVariable(\"SLATE_TEST_SWITCH\", null); } finally { held.Set(); } } } }", "clean" },
+        { "a finally that asserts before it releases", UnitProject, "sealed class C { private readonly ManualResetEventSlim held = new(false); public void Hook() { _ = held.Wait(SlateWindows.Tests.Parks.Bound); } public void Then() { try { } finally { Assert.True(true); held.Set(); } } }", "5c" },
+        { "a finally that releases only under an if", UnitProject, "sealed class C { private readonly ManualResetEventSlim held = new(false); private bool c = true; public void Hook() { _ = held.Wait(SlateWindows.Tests.Parks.Bound); } public void Then() { try { } finally { if (c) { held.Set(); } } } }", "5c" },
+        { "released only inline after an assertion", UnitProject, "sealed class C { private readonly ManualResetEventSlim held = new(false); public void Hook() { _ = held.Wait(SlateWindows.Tests.Parks.Bound); } public void Then() { Assert.True(true); held.Set(); } }", "5c" },
+        { "released in the owning type's Dispose", UnitProject, "sealed class C : IDisposable { private readonly ManualResetEventSlim held = new(false); public void Hook() { _ = held.Wait(SlateWindows.Tests.Parks.Bound); } public void Dispose() => held.Set(); }", "clean" },
+        { "released in a member the owner's Dispose calls", UnitProject, "sealed class C : IDisposable { private readonly ManualResetEventSlim held = new(false); public void Hook() { _ = held.Wait(SlateWindows.Tests.Parks.Bound); } private void Let() => held.Set(); public void Dispose() => Let(); }", "clean" },
+        { "released in a member called only inline", UnitProject, "sealed class C { private readonly ManualResetEventSlim held = new(false); public void Hook() { _ = held.Wait(SlateWindows.Tests.Parks.Bound); } private void Let() => held.Set(); public void Then() { Let(); } }", "5c" },
+        { "a gate handed in, released in the caller's finally", UnitProject, "sealed class C { private static void Hold(ManualResetEventSlim held) { _ = held.Wait(SlateWindows.Tests.Parks.Bound); } public void Then() { var x = new ManualResetEventSlim(false); try { _ = Task.Run(() => Hold(x)); } finally { x.Set(); } } }", "clean" },
+        { "a gate handed in, released inline", UnitProject, "sealed class C { private static void Hold(ManualResetEventSlim held) { _ = held.Wait(SlateWindows.Tests.Parks.Bound); } public void Then() { var x = new ManualResetEventSlim(false); _ = Task.Run(() => Hold(x)); x.Set(); } }", "5c" },
+        { "a local read by Volatile.Read, its field released by a member a finally calls", UnitProject, "sealed class C { private ManualResetEventSlim f = new(false); public void Hook() { var held = Volatile.Read(ref f); _ = held.Wait(SlateWindows.Tests.Parks.Bound); } private void Let() => f.Set(); public void Then() { try { } finally { Let(); } } }", "clean" },
+        { "a release written Volatile.Read(ref f).Set() in a member a finally calls", UnitProject, "sealed class C { private ManualResetEventSlim f = new(false); public void Hook() { _ = f.Wait(SlateWindows.Tests.Parks.Bound); } private void Let() => Volatile.Read(ref f).Set(); public void Then() { try { } finally { Let(); } } }", "clean" },
+        { "a park on f[^1] with f[0] released in a finally", UnitProject, "sealed class C { private readonly ManualResetEventSlim[] f = new[] { new ManualResetEventSlim(false), new ManualResetEventSlim(false) }; public void Hook() { _ = f[^1].Wait(SlateWindows.Tests.Parks.Bound); } public void Then() { try { } finally { f[0].Set(); } } }", "5c" },
+        { "a park on f[^1] with a loop over f in a finally", UnitProject, "sealed class C { private readonly ManualResetEventSlim[] f = new[] { new ManualResetEventSlim(false), new ManualResetEventSlim(false) }; public void Hook() { _ = f[^1].Wait(SlateWindows.Tests.Parks.Bound); } public void Then() { try { } finally { foreach (ManualResetEventSlim each in f) { each.Set(); } } } }", "clean" },
+        { "a finally that releases only what Interlocked.Exchange took", UnitProject, "sealed class C { private ManualResetEventSlim f = new(false); public void Hook() { _ = f.Wait(SlateWindows.Tests.Parks.Bound); } private void Let() { var previous = Interlocked.Exchange(ref f, new ManualResetEventSlim(false)); previous.Set(); } public void Then() { try { } finally { Let(); } } }", "5c" },
+        { "tcs.Task.Wait with TrySetResult in a finally", UnitProject, "sealed class C { private readonly TaskCompletionSource tcs = new(); public void Hook() { _ = tcs.Task.Wait(SlateWindows.Tests.Parks.Bound); } public void Then() { try { } finally { tcs.TrySetResult(); } } }", "clean" },
+        { "tcs.Task.Wait completed inline", UnitProject, "sealed class C { private readonly TaskCompletionSource tcs = new(); public void Hook() { _ = tcs.Task.Wait(SlateWindows.Tests.Parks.Bound); } public void Then() { tcs.TrySetResult(); } }", "5c" },
+        { "token.WaitHandle with the source cancelled in the owner's Dispose", UnitProject, "sealed class C : IDisposable { private readonly CancellationTokenSource source = new(); private static void Hook(CancellationToken token) { _ = token.WaitHandle.WaitOne(SlateWindows.Tests.Parks.Bound); } public void Then() { _ = Task.Run(() => Hook(source.Token)); } public void Dispose() => source.Cancel(); }", "clean" },
+        { "(c ? a : b) with a in a finally and b inline", UnitProject, "sealed class C { private readonly ManualResetEventSlim a = new(false); private readonly ManualResetEventSlim b = new(false); private bool c = true; public void Hook() { _ = (c ? a : b).Wait(SlateWindows.Tests.Parks.Bound); } public void Then() { try { } finally { a.Set(); } b.Set(); } }", "5c" },
+        { "other.Gate released in its type's Dispose", UnitProject, "sealed class Owner : IDisposable { public ManualResetEventSlim Gate { get; } = new(false); public void Dispose() => Gate.Set(); } sealed class C { private readonly Owner other = new(); public void Hook() { _ = other.Gate.Wait(SlateWindows.Tests.Parks.Bound); } }", "clean" },
+        { "a gate a same-type method reads from _gates[^1], released by a loop in Dispose", UnitProject, "sealed class C : IDisposable { private readonly List<ManualResetEventSlim> gates = new(); private ManualResetEventSlim Last() => gates[^1]; public void Hook() { _ = Last().Wait(SlateWindows.Tests.Parks.Bound); } public void Dispose() { foreach (ManualResetEventSlim each in gates) { each.Set(); } } }", "clean" },
+        { "a gate added to a list field, released by a loop in Dispose", UnitProject, "sealed class C : IDisposable { private readonly List<ManualResetEventSlim> gates = new(); public void Hook() { var held = new ManualResetEventSlim(false); gates.Add(held); _ = held.Wait(SlateWindows.Tests.Parks.Bound); } public void Dispose() { foreach (ManualResetEventSlim each in gates) { each.Set(); } } }", "clean" },
+        { "a deconstructed gate released in a finally", UnitProject, "sealed class C { private readonly ManualResetEventSlim held = new(false); private (ManualResetEventSlim Gate, int N) Park() => (held, 1); public void Hook() { (var gate, var _) = Park(); _ = gate.Wait(SlateWindows.Tests.Parks.Bound); } public void Then() { try { } finally { held.Set(); } } }", "clean" },
+        { "a gate an owner holds through another type whose Dispose releases it", UnitProject, "sealed class Inner { public ManualResetEventSlim Gate { get; } = new(false); public void Hook() { _ = Gate.Wait(SlateWindows.Tests.Parks.Bound); } } sealed class Outer : IDisposable { private readonly Inner inner = new(); public void Dispose() => inner.Gate.Set(); }", "clean" },
+        // W3 run: ReadingFocusTests' fixture drains its fetch gates in Dispose
+        // with a while loop that takes the oldest held one until none is left.
+        { "a while loop in Dispose that takes each held gate until none is left", UnitProject, "sealed class C : IDisposable { private readonly List<ManualResetEventSlim> gates = [new(false)]; private ManualResetEventSlim? FirstHeld() => gates.FirstOrDefault(each => !each.IsSet); public void Hook() { ManualResetEventSlim held = gates[^1]; _ = held.Wait(SlateWindows.Tests.Parks.Bound); } public void Dispose() { while (FirstHeld() is { } next) { next.Set(); } } }", "clean" },
+        { "the same with an if that takes only the first", UnitProject, "sealed class C : IDisposable { private readonly List<ManualResetEventSlim> gates = [new(false)]; private ManualResetEventSlim? FirstHeld() => gates.FirstOrDefault(each => !each.IsSet); public void Hook() { ManualResetEventSlim held = gates[^1]; _ = held.Wait(SlateWindows.Tests.Parks.Bound); } public void Dispose() { if (FirstHeld() is { } next) { next.Set(); } } }", "5c" },
+        // Ruling 3: the release must stand in the loop; one branch of the
+        // body may hand its round to a member (ReadingFocusTests' awaited
+        // branch). A loop that only takes, leaving each release to a
+        // callback that may never run, releases none.
+        { "a while drain that releases in one branch of its body", UnitProject, "sealed class C : IDisposable { private readonly List<ManualResetEventSlim> gates = [new(false)]; private bool awaited; private ManualResetEventSlim? FirstHeld() => gates.FirstOrDefault(each => !each.IsSet); private void RunOut() => FirstHeld()?.Set(); public void Hook() { ManualResetEventSlim held = gates[^1]; _ = held.Wait(SlateWindows.Tests.Parks.Bound); } public void Dispose() { while (FirstHeld() is { } next) { if (awaited) { RunOut(); } else { next.Set(); } } } }", "clean" },
+        // Pass 5, F7, the lead's ruling: the drain credits every element only
+        // when it can end only by its condition.
+        { "a while drain that can break before every gate is taken", UnitProject, "sealed class C : IDisposable { private readonly List<ManualResetEventSlim> gates = [new(false)]; private bool stop; private ManualResetEventSlim? FirstHeld() => gates.FirstOrDefault(each => !each.IsSet); public void Hook() { ManualResetEventSlim held = gates[^1]; _ = held.Wait(SlateWindows.Tests.Parks.Bound); } public void Dispose() { while (FirstHeld() is { } next) { if (stop) { break; } next.Set(); } } }", "5c" },
+        { "a while drain that can return before every gate is taken", UnitProject, "sealed class C : IDisposable { private readonly List<ManualResetEventSlim> gates = [new(false)]; private bool stop; private ManualResetEventSlim? FirstHeld() => gates.FirstOrDefault(each => !each.IsSet); public void Hook() { ManualResetEventSlim held = gates[^1]; _ = held.Wait(SlateWindows.Tests.Parks.Bound); } public void Dispose() { while (FirstHeld() is { } next) { if (stop) { return; } next.Set(); } } }", "5c" },
+        { "a while drain with a break inside a switch in its body", UnitProject, "sealed class C : IDisposable { private readonly List<ManualResetEventSlim> gates = [new(false)]; private int k; private ManualResetEventSlim? FirstHeld() => gates.FirstOrDefault(each => !each.IsSet); public void Hook() { ManualResetEventSlim held = gates[^1]; _ = held.Wait(SlateWindows.Tests.Parks.Bound); } public void Dispose() { while (FirstHeld() is { } next) { switch (k) { case 1: break; } next.Set(); } } }", "clean" },
+        { "a while drain whose release stands in a lambda it runs", UnitProject, "sealed class C : IDisposable { private readonly List<ManualResetEventSlim> gates = [new(false)]; private ManualResetEventSlim? FirstHeld() => gates.FirstOrDefault(each => !each.IsSet); public void Hook() { ManualResetEventSlim held = gates[^1]; _ = held.Wait(SlateWindows.Tests.Parks.Bound); } public void Dispose() { while (FirstHeld() is { } next) { Action open = () => next.Set(); open(); } } }", "5c" },
+        { "a while loop that only takes, each release left to a callback", UnitProject, "sealed class C : IDisposable { private readonly List<ManualResetEventSlim> gates = [new(false)]; private readonly List<Action> later = []; private ManualResetEventSlim? FirstHeld() => gates.FirstOrDefault(each => !each.IsSet); public void Hook() { ManualResetEventSlim held = gates[^1]; _ = held.Wait(SlateWindows.Tests.Parks.Bound); } public void Dispose() { while (FirstHeld() is { } next && later.Count < 1) { later.Add(() => next.Set()); } } }", "5c" },
+        // 5d: the record and its holders.
+        { "an owner held by a fact that asserts it", UnitProject, HeldOwner + "[Fact] public void F() { using var held = new Held(); seam.HookForTests = held.Hook; held.Release(); held.AssertHeld(); }", "clean" },
+        { "a second fact that holds it and calls nothing", UnitProject, HeldOwner + "[Fact] public void F() { using var held = new Held(); seam.HookForTests = held.Hook; held.Release(); held.AssertHeld(); } [Fact] public void G() { using var held = new Held(); seam.HookForTests = held.Hook; held.Release(); }", "5d" },
+        { "a fact that deconstructs the owner from a factory", UnitProject, HeldOwner + "static (Held Held, int N) Pair(Seam s) { var made = new Held(); s.HookForTests = made.Hook; return (made, 1); } [Fact] public void F() { var (held, _) = Pair(seam); held.Release(); held.AssertHeld(); }", "5d" },
+        { "a factory that installs and returns the owner to a fact that asserts", UnitProject, HeldOwner + "[Fact] public void F() { using var held = Make(seam); held.Release(); held.AssertHeld(); }", "clean" },
+        { "the owner returned through an arranger into its caller's local, asserted by the caller", UnitProject, HeldOwner + "[Fact] public void F() { Held? held = null; Lane.Now(() => held = Make(seam)); held!.Release(); held.AssertHeld(); }", "clean" },
+        { "a function that passes the owner to a helper and asserts nothing", UnitProject, HeldOwner + "[Fact] public void F() { var held = new Held(); seam.HookForTests = held.Hook; Use(held); held.Release(); }", "5d" },
+        { "a fact that builds the owner and never installs it", UnitProject, HeldOwner + "[Fact] public void F() { using var held = new Held(); held.Release(); }", "clean" },
+        { "an owner whose constructor installs the fact's delegate, asserted", UnitProject, "sealed class Hooked : IDisposable { private readonly ManualResetEventSlim gate = new(false); private bool ranOut; public Hooked(Action<Action> install) => install(Hook); public void Hook() { if (!gate.Wait(SlateWindows.Tests.Parks.Bound)) { ranOut = true; } } public void Release() => gate.Set(); public void AssertHeld() => Assert.False(ranOut); public void Dispose() => gate.Set(); } [Fact] public void F() { using var held = new Hooked(hook => seam.HookForTests = hook); held.Release(); held.AssertHeld(); }", "clean" },
+        { "an owner whose constructor installs the fact's delegate, not asserted", UnitProject, "sealed class Hooked : IDisposable { private readonly ManualResetEventSlim gate = new(false); private bool ranOut; public Hooked(Action<Action> install) => install(Hook); public void Hook() { if (!gate.Wait(SlateWindows.Tests.Parks.Bound)) { ranOut = true; } } public void Release() => gate.Set(); public void AssertHeld() => Assert.False(ranOut); public void Dispose() => gate.Set(); } [Fact] public void F() { using var held = new Hooked(hook => seam.HookForTests = hook); held.Release(); }", "5d" },
+        { "a record tested into mismatch, then failures, then asserted", UnitProject, HeldOwner + "[Fact] public void F() { var failures = new List<string>(); var mismatch = new List<string>(); using var held = Make(seam); held.Release(); if (held is { RanOut: true }) { mismatch.Add(\"ran out\"); } if (mismatch.Count > 0) { failures.Add(\"cell\"); } Assert.True(failures.Count == 0); }", "clean" },
+        { "the same with the second Add removed", UnitProject, HeldOwner + "[Fact] public void F() { var failures = new List<string>(); var mismatch = new List<string>(); using var held = Make(seam); held.Release(); if (held is { RanOut: true }) { mismatch.Add(\"ran out\"); } Assert.True(failures.Count == 0); }", "5d" },
+        { "an owner held in another type's field, asserted through it", UnitProject, HeldOwner + "sealed class Host : IDisposable { private readonly Held held; public Host(Seam s) { held = new Held(); s.HookForTests = held.Hook; } public void Check() => held.AssertHeld(); public void Dispose() => held.Release(); } [Fact] public void F() { var host = new Host(seam); host.Dispose(); host.Check(); }", "clean" },
+        { "an owner held in another type's field, nothing called", UnitProject, HeldOwner + "sealed class Host : IDisposable { private readonly Held held; public Host(Seam s) { held = new Held(); s.HookForTests = held.Hook; } public void Check() => held.AssertHeld(); public void Dispose() => held.Release(); } [Fact] public void F() { var host = new Host(seam); host.Dispose(); }", "5d" },
+        // W3 run: an owner through an Assert that hands it back, a member
+        // called through ?., and one call that returns either of two
+        // creations (ConnectionsLeafTests.Model's Arrange).
+        { "an owner through Assert.IsType, asserted", UnitProject, HeldOwner + "[Fact] public void F() { Held held = Assert.IsType<Held>(Make(seam)); held.Release(); held.AssertHeld(); }", "clean" },
+        { "an owner through Assert.IsType, not asserted", UnitProject, HeldOwner + "[Fact] public void F() { Held held = Assert.IsType<Held>(Make(seam)); held.Release(); }", "5d" },
+        { "an owner released through ?.Gate.Set(), then asserted", UnitProject, "sealed class G { public ManualResetEventSlim Gate { get; } = new(false); private bool ranOut; public void Hook() { if (!Gate.Wait(SlateWindows.Tests.Parks.Bound)) { ranOut = true; } } public void AssertHeld() => Assert.False(ranOut); } static G Make(Seam s) { var made = new G(); s.HookForTests = made.Hook; return made; } [Fact] public void F() { G? held = Make(seam); held?.Gate.Set(); held?.AssertHeld(); }", "clean" },
+        { "an owner asserted, then released through ?.Gate.Set()", UnitProject, "sealed class G { public ManualResetEventSlim Gate { get; } = new(false); private bool ranOut; public void Hook() { if (!Gate.Wait(SlateWindows.Tests.Parks.Bound)) { ranOut = true; } } public void AssertHeld() => Assert.False(ranOut); } static G Make(Seam s) { var made = new G(); s.HookForTests = made.Hook; return made; } [Fact] public void F() { G? held = Make(seam); held?.AssertHeld(); held?.Gate.Set(); }", "5d" },
+        { "an owner released and asserted through ?.", UnitProject, HeldOwner + "[Fact] public void F() { Held? held = null; try { held = Make(seam); } finally { held?.Release(); } held?.AssertHeld(); }", "clean" },
+        { "an owner released through ?. and never asserted", UnitProject, HeldOwner + "[Fact] public void F() { Held? held = null; try { held = Make(seam); } finally { held?.Release(); } }", "5d" },
+        // M12: creations in the two arms of one if are one holder.
+        { "a creation in each arm of one if, asserted", UnitProject, HeldOwner + "[Fact] public void F() { Held held; if (g) { held = Make(seam); } else { held = Make(seam); } held.Release(); held.AssertHeld(); }", "clean" },        { "one call that returns either of two creations, asserted", UnitProject, HeldOwner + "static Held Either(Seam s, bool b) { if (b) { return Make(s); } return Make(s); } [Fact] public void F() { var held = Either(seam, g); held.Release(); held.AssertHeld(); }", "clean" },
+        { "the same call discarded", UnitProject, HeldOwner + "static Held Either(Seam s, bool b) { if (b) { return Make(s); } return Make(s); } [Fact] public void F() { _ = Either(seam, g); }", "5d" },
+        // A factory nothing calls holds nothing; one used as a method group
+        // stays the holder, as the delegate made of it may be called.
+        { "a factory used only as a method group", UnitProject, HeldOwner + "[Fact] public void F() { Func<Seam, Held> make = Make; seam.AskForTests = () => make is not null; }", "5d" },
+        { "an owner assigned to a parameter and returned, asserted by the caller", UnitProject, HeldOwner + "static Held Drive(Seam s, Held? held) { held = Make(s); return held; } [Fact] public void F() { var held = Drive(seam, null); held.Release(); held.AssertHeld(); }", "clean" },
+        { "the same driver, its caller discarding the owner", UnitProject, HeldOwner + "static Held Drive(Seam s, Held? held) { held = Make(s); return held; } [Fact] public void F() { _ = Drive(seam, null); }", "5d" },
+        // 5d, precedence: a return or an outward assignment moves the follow on.
+        { "an arranger that assigns outward, then invokes a delegate with the owner", UnitProject, HeldOwner + "[Fact] public void F() { Held? held = null; Action<Held> own = _ => { }; Lane.Now(() => { held = Make(seam); own(held); }); held!.Release(); held.AssertHeld(); }", "clean" },
+        { "an arranger that passes the owner to a check, then returns it", UnitProject, HeldOwner + "static void Check(Held held) { } static Held Arrange(Seam s) { var held = Make(s); Check(held); return held; } [Fact] public void F() { var held = Arrange(seam); held.Release(); held.AssertHeld(); }", "clean" },
+        { "a driver that stores the owner in a gate object and returns it", UnitProject, HeldOwner + "sealed class Box { public Held? Parked { get; set; } } static Held Drive(Seam s, Box box) { var held = Make(s); box.Parked = held; return held; } [Fact] public void F() { var held = Drive(seam, new Box()); held.Release(); held.AssertHeld(); }", "clean" },
+        { "the same driver whose caller discards the owner", UnitProject, HeldOwner + "sealed class Box { public Held? Parked { get; set; } } static Held Drive(Seam s, Box box) { var held = Make(s); box.Parked = held; return held; } [Fact] public void F() { _ = Drive(seam, new Box()); }", "5d" },
+        { "a fact that hands the owner to a worker lambda and asserts", UnitProject, HeldOwner + "[Fact] public void F() { using var hold = Make(seam); _ = Task.Run(() => Use(hold)); hold.Release(); hold.AssertHeld(); }", "clean" },
+        { "a fact that hands the owner to a worker lambda and asserts nothing", UnitProject, HeldOwner + "[Fact] public void F() { using var hold = Make(seam); _ = Task.Run(() => Use(hold)); hold.Release(); }", "5d" },
+        // 5d, no owner.
+        { "var p = arranger; Assert.Null(p)", UnitProject, HeldOwner + "[Fact] public void F() { var p = MakeOrNull(seam); Assert.Null(p); }", "clean" },
+        { "Assert.Null round the arranger", UnitProject, HeldOwner + "[Fact] public void F() { Assert.Null(MakeOrNull(seam)); }", "clean" },
+        { "the arranger's answer discarded", UnitProject, HeldOwner + "[Fact] public void F() { _ = MakeOrNull(seam); }", "5d" },
+        // 5d, an owner nothing creates (n2).
+        { "an owner with a recorded park that nothing creates", UnitProject, "sealed class Orphan { private readonly ManualResetEventSlim gate = new(false); private bool ranOut; public void Hook() { if (!gate.Wait(SlateWindows.Tests.Parks.Bound)) { ranOut = true; } } public void AssertHeld() => Assert.False(ranOut); }", "5d" },
+        { "a static record, as StaThread.s_wedged", UnitProject, "static class Shared { private static readonly ManualResetEventSlim gate = new(false); private static bool ranOut; public static void Hook() { if (!gate.Wait(SlateWindows.Tests.Parks.Bound)) { ranOut = true; } } public static void AssertHeld() => Assert.False(ranOut); }", "5d" },
+        // 5d, the order and the creations.
+        { "a read before the holder's last release", UnitProject, HeldOwner + "[Fact] public void F() { using var held = Make(seam); held.AssertHeld(); held.Release(); }", "5d" },
+        { "a read through a method group after the release", UnitProject, HeldOwner + "[Fact] public void F() { using var held = Make(seam); held.Release(); Assert.ThrowsAny<Exception>(held.AssertHeld); }", "clean" },
+        { "an asserting member that releases before it reads", UnitProject, HeldOwner + "[Fact] public void F() { using var held = Make(seam); held.ReleaseAndAssert(); }", "clean" },
+        { "a record read in findings.Expect, the collector's AssertNone called", UnitProject, HeldOwner + "sealed class Findings { private readonly List<string> missed = new(); public void Expect(bool held, string what) { if (!held) { missed.Add(what); } } public void AssertNone() => Assert.Empty(missed); } [Fact] public void F() { var findings = new Findings(); using var held = Make(seam); held.Release(); findings.Expect(!held.RanOut, \"the hold ran out\"); findings.AssertNone(); }", "clean" },
+        { "a record read in findings.Expect, AssertNone not called", UnitProject, HeldOwner + "sealed class Findings { private readonly List<string> missed = new(); public void Expect(bool held, string what) { if (!held) { missed.Add(what); } } public void AssertNone() => Assert.Empty(missed); } [Fact] public void F() { var findings = new Findings(); using var held = Make(seam); held.Release(); findings.Expect(!held.RanOut, \"the hold ran out\"); }", "5d" },
+        { "two creations, each read", UnitProject, HeldOwner + "[Fact] public void F() { using var first = Make(seam); using var second = Make(seam); first.Release(); second.Release(); first.AssertHeld(); second.AssertHeld(); }", "clean" },
+        { "two creations, one read", UnitProject, HeldOwner + "[Fact] public void F() { using var first = Make(seam); using var second = Make(seam); first.Release(); second.Release(); first.AssertHeld(); }", "5d" },
+        { "two creations in one local reassigned between them", UnitProject, HeldOwner + "[Fact] public void F() { var held = Make(seam); held.Release(); held = Make(seam); held.Release(); held.AssertHeld(); }", "5d" },
+        { "a release only by the using's disposal, after the read", UnitProject, HeldOwner + "[Fact] public void F() { using var held = Make(seam); held.AssertHeld(); }", "clean" },
+        // 5d, the flag rule.
+        { "a guarded hold armed by a member whose one caller asserts", UnitProject, WitnessOwner + GuardedFixture + "[Fact] public void F() { var fixture = new Fixture(); fixture.Arm(); fixture.Teardown.Open(); fixture.Teardown.AssertTheTeardownWaited(); }", "clean" },
+        { "the same caller not asserting", UnitProject, WitnessOwner + GuardedFixture + "[Fact] public void F() { var fixture = new Fixture(); fixture.Arm(); fixture.Teardown.Open(); }", "5d" },
+        { "a second caller that does not assert", UnitProject, WitnessOwner + GuardedFixture + "[Fact] public void F() { var fixture = new Fixture(); fixture.Arm(); fixture.Teardown.Open(); fixture.Teardown.AssertTheTeardownWaited(); } [Fact] public void G() { var fixture = new Fixture(); fixture.Arm(); }", "5d" },
+        { "the guard read first in a seam's &&", UnitProject, WitnessOwner + "sealed class Fixture { public Witness Teardown { get; } = new(); private bool armed; public void Arm() => armed = true; public void Install(Seam s) => s.AskForTests = () => Volatile.Read(ref armed) && Teardown.Hold(); } [Fact] public void F() { var fixture = new Fixture(); fixture.Install(seam); fixture.Arm(); fixture.Teardown.AssertTheTeardownWaited(); }", "clean" },
+        { "a hold in a seam a member assigns, its caller asserting", UnitProject, WitnessOwner + "sealed class Fixture { public Witness Teardown { get; } = new(); public void HoldTheStage(Seam s) => s.HookForTests = () => Teardown.Hold(); } [Fact] public void F() { var fixture = new Fixture(); fixture.HoldTheStage(seam); fixture.Teardown.AssertTheTeardownWaited(); }", "clean" },
+        { "a hold in a seam a member assigns, its caller not asserting", UnitProject, WitnessOwner + "sealed class Fixture { public Witness Teardown { get; } = new(); public void HoldTheStage(Seam s) => s.HookForTests = () => Teardown.Hold(); } [Fact] public void F() { var fixture = new Fixture(); fixture.HoldTheStage(seam); }", "5d" },
+        { "a fact that assigns the seam itself and asserts", UnitProject, WitnessOwner + "sealed class Fixture { public Witness Teardown { get; } = new(); } [Fact] public void F() { var fixture = new Fixture(); seam.HookForTests = () => fixture.Teardown.Hold(); fixture.Teardown.AssertTheTeardownWaited(); }", "clean" },
+        { "a fact that assigns the seam itself and does not assert", UnitProject, WitnessOwner + "sealed class Fixture { public Witness Teardown { get; } = new(); } [Fact] public void F() { var fixture = new Fixture(); seam.HookForTests = () => fixture.Teardown.Hold(); }", "5d" },
+        { "a guard written only by the constructor", UnitProject, WitnessOwner + "sealed class Fixture { public Witness Teardown { get; } = new(); private bool armed; public Fixture() => armed = true; public void Run() { if (Volatile.Read(ref armed)) { _ = Teardown.Hold(); } } }", "5d" },
+        { "a hold in neither form", UnitProject, WitnessOwner + "sealed class Fixture { public Witness Teardown { get; } = new(); public void Run() => _ = Teardown.Hold(); }", "5d" },
+        // W3 run: a hold armed in a fact's RunSta body, and a witness whose
+        // expiry writes two records (TeardownWitness: _timedOut, and
+        // _lateRuns through late). Ruling 4: each record must be asserted,
+        // so asserting only the second is a 5d; one member or two that
+        // together assert both is clean.
+        { "a fact whose RunSta body assigns the seam and asserts", UnitProject, WitnessOwner + "sealed class Fixture { public Witness Teardown { get; } = new(); } [Fact] public void F() => RunSta(() => { var fixture = new Fixture(); seam.HookForTests = () => fixture.Teardown.Hold(); fixture.Teardown.AssertTheTeardownWaited(); });", "clean" },
+        { "a fact whose RunSta body assigns the seam and does not assert", UnitProject, WitnessOwner + "sealed class Fixture { public Witness Teardown { get; } = new(); } [Fact] public void F() => RunSta(() => { var fixture = new Fixture(); seam.HookForTests = () => fixture.Teardown.Hold(); });", "5d" },
+        { "an expiry that writes two records, the holder asserting the second", UnitProject, "sealed class Witness { private readonly ManualResetEventSlim opened = new(false); private bool timedOut; private int lateRuns; public bool TimedOut => timedOut; "
+            + "public bool Hold() { bool open = opened.Wait(SlateWindows.Tests.Parks.Bound); if (!open) { timedOut = true; } bool late = !open; if (late) { Interlocked.Increment(ref lateRuns); } return late; } "
+            + "public void Open() => opened.Set(); public void AssertTheTeardownWaited() => Assert.Equal(0, Volatile.Read(ref lateRuns)); } "
+            + "sealed class Fixture { public Witness Teardown { get; } = new(); } [Fact] public void F() { var fixture = new Fixture(); seam.HookForTests = () => fixture.Teardown.Hold(); fixture.Teardown.Open(); fixture.Teardown.AssertTheTeardownWaited(); }", "5d" },
+        { "an expiry that writes two records, the holder asserting both", UnitProject, "sealed class Witness { private readonly ManualResetEventSlim opened = new(false); private bool timedOut; private int lateRuns; public bool TimedOut => timedOut; "
+            + "public bool Hold() { bool open = opened.Wait(SlateWindows.Tests.Parks.Bound); if (!open) { timedOut = true; } bool late = !open; if (late) { Interlocked.Increment(ref lateRuns); } return late; } "
+            + "public void Open() => opened.Set(); public void AssertTheTeardownWaited() { Assert.False(TimedOut); Assert.Equal(0, Volatile.Read(ref lateRuns)); } } "
+            + "sealed class Fixture { public Witness Teardown { get; } = new(); } [Fact] public void F() { var fixture = new Fixture(); seam.HookForTests = () => fixture.Teardown.Hold(); fixture.Teardown.Open(); fixture.Teardown.AssertTheTeardownWaited(); }", "clean" },
+        // Pass 5, F5: each record's read follows the release (339 with 773).
+        { "a held witness released, then each record asserted", UnitProject, TwoRecordWitness + "[Fact] public void F() { var w = new Witness(); seam.HookForTests = () => w.Hold(); w.Open(); w.AssertNoTimeOut(); w.AssertNoLateRun(); }", "clean" },
+        { "a held witness with one record asserted before the release", UnitProject, TwoRecordWitness + "[Fact] public void F() { var w = new Witness(); seam.HookForTests = () => w.Hold(); w.AssertNoTimeOut(); w.Open(); w.AssertNoLateRun(); }", "5d" },
+        // Pass 5, F6: a helper's asserts through different members add up.
+        { "a held witness handed to a helper that asserts each record through its own member", UnitProject, TwoRecordWitness + "static void Check(Witness w) { w.AssertNoTimeOut(); w.AssertNoLateRun(); } [Fact] public void F() { var w = new Witness(); seam.HookForTests = () => w.Hold(); w.Open(); Check(w); }", "clean" },
+        { "an expiry that writes two records, the holder asserting each through its own member", UnitProject, "sealed class Witness { private readonly ManualResetEventSlim opened = new(false); private bool timedOut; private int lateRuns; public bool TimedOut => timedOut; "
+            + "public bool Hold() { bool open = opened.Wait(SlateWindows.Tests.Parks.Bound); if (!open) { timedOut = true; } bool late = !open; if (late) { Interlocked.Increment(ref lateRuns); } return late; } "
+            + "public void Open() => opened.Set(); public void AssertNoTimeOut() => Assert.False(TimedOut); public void AssertNoLateRun() => Assert.Equal(0, Volatile.Read(ref lateRuns)); } "
+            + "sealed class Fixture { public Witness Teardown { get; } = new(); } [Fact] public void F() { var fixture = new Fixture(); seam.HookForTests = () => fixture.Teardown.Hold(); fixture.Teardown.Open(); fixture.Teardown.AssertNoTimeOut(); fixture.Teardown.AssertNoLateRun(); }", "clean" },
+        // 5e: a plain fact's park after a product call, each a seam park at
+        // 10 s released in a finally.
+        { "released in a fact after a product call", UnitProject, "[Fact] public void F() { seam.HookForTests = () => { _ = gate.Wait(TimeSpan.FromSeconds(10)); }; try { Stack.Clear(); } finally { gate.Set(); } }", "5a+5e" },
+        { "the same, recorded and asserted", UnitProject, "[Fact] public void F() { bool ranOut = false; seam.HookForTests = () => { if (!gate.Wait(TimeSpan.FromSeconds(10))) { ranOut = true; } }; try { Stack.Clear(); } finally { gate.Set(); } Assert.False(ranOut); }", "clean" },
+        { "the release in a PumpedDispatcher.Run lambda", UnitProject, "[Fact] public void F() => SlateWindows.Tests.PumpedDispatcher.Run(() => { seam.HookForTests = () => { _ = gate.Wait(TimeSpan.FromSeconds(10)); }; try { Stack.Clear(); } finally { gate.Set(); } });", "5a+5e" },
+        { "the release in a StaThread.RunPumped lambda", UnitProject, "[Fact] public void F() => SlateWindows.Tests.StaThread.RunPumped(() => { seam.HookForTests = () => { _ = gate.Wait(TimeSpan.FromSeconds(10)); }; try { Stack.Clear(); } finally { gate.Set(); } });", "5a" },
+        { "only test-member calls before the release", UnitProject, "[Fact] public void F() { seam.HookForTests = () => { _ = gate.Wait(TimeSpan.FromSeconds(10)); }; try { Press(); } finally { gate.Set(); } }", "5a" },
+        { "a test helper whose body calls the product", UnitProject, "private void Touch() => Stack.Clear(); [Fact] public void F() { seam.HookForTests = () => { _ = gate.Wait(TimeSpan.FromSeconds(10)); }; try { Touch(); } finally { gate.Set(); } }", "5a+5e" },
+        { "the product call before the park's install", UnitProject, "[Fact] public void F() { Stack.Clear(); seam.HookForTests = () => { _ = gate.Wait(TimeSpan.FromSeconds(10)); }; try { Press(); } finally { gate.Set(); } }", "5a" },
+        { "a product property set before the release", UnitProject, "[Fact] public void F() { seam.HookForTests = () => { _ = gate.Wait(TimeSpan.FromSeconds(10)); }; try { global::SlateWindows.Canvas.CanvasSurfaceView.ShellOverlayIsOpen = static () => false; } finally { gate.Set(); } }", "5a+5e" },
+        { "installed and released in a member the fact calls, a product call between", UnitProject, "private void Arm() { seam.HookForTests = () => { _ = gate.Wait(TimeSpan.FromSeconds(10)); }; try { Stack.Clear(); } finally { gate.Set(); } } [Fact] public void F() => Arm();", "5a+5e" },
+        { "the same member with the product call before the install", UnitProject, "private void Arm() { Stack.Clear(); seam.HookForTests = () => { _ = gate.Wait(TimeSpan.FromSeconds(10)); }; try { Press(); } finally { gate.Set(); } } [Fact] public void F() => Arm();", "5a" },
+        { "released through an owner's member with no product call, after one in the fact", UnitProject, "sealed class Held : IDisposable { private readonly ManualResetEventSlim held = new(false); public void Hook() { _ = held.Wait(TimeSpan.FromSeconds(10)); } public void Let() { try { } finally { held.Set(); } } public void Dispose() => held.Set(); } [Fact] public void F() { var h = new Held(); seam.HookForTests = h.Hook; Stack.Clear(); h.Let(); }", "5a" },
+        { "the product call through a harness property of a product type", UnitProject, "sealed class Harness { public global::SlateWindows.Canvas.CanvasUndoStack Overlay { get; } = new(); } [Fact] public void F() { var harness = new Harness(); seam.HookForTests = () => { _ = gate.Wait(TimeSpan.FromSeconds(10)); }; try { harness.Overlay.Clear(); } finally { gate.Set(); } }", "5a+5e" },
+        { "an inline seam setter before the lambda head, no other product call", UnitProject, "[Fact] public void F() { global::SlateWindows.CanvasMediaPolicy.BetweenCheckAndLaunchForTests = () => { _ = gate.Wait(TimeSpan.FromSeconds(10)); }; try { Press(); } finally { gate.Set(); } }", "5a" },
+        { "a product creation as the only product call", UnitProject, "[Fact] public void F() { seam.HookForTests = () => { _ = gate.Wait(TimeSpan.FromSeconds(10)); }; try { _ = new global::SlateWindows.Canvas.CanvasUndoStack(); } finally { gate.Set(); } }", "5a+5e" },
+        { "the only product call in a lambda handed to Task.Run", UnitProject, "[Fact] public void F() { seam.HookForTests = () => { _ = gate.Wait(TimeSpan.FromSeconds(10)); }; try { _ = Task.Run(() => Stack.Clear()); } finally { gate.Set(); } }", "5a" },
+        { "the only product call in a lambda a test helper runs at once", UnitProject, "[Fact] public void F() { seam.HookForTests = () => { _ = gate.Wait(TimeSpan.FromSeconds(10)); }; try { Lane.Now(() => Stack.Clear()); } finally { gate.Set(); } }", "5a+5e" },
+        { "the window calls A, A calls B, B calls the product", UnitProject, "private void A() => B(); private void B() => Stack.Clear(); [Fact] public void F() { seam.HookForTests = () => { _ = gate.Wait(TimeSpan.FromSeconds(10)); }; try { A(); } finally { gate.Set(); } }", "5a+5e" },
+        { "the product call one member too deep", UnitProject, "private void A() => B(); private void B() => C(); private void C() => Stack.Clear(); [Fact] public void F() { seam.HookForTests = () => { _ = gate.Wait(TimeSpan.FromSeconds(10)); }; try { A(); } finally { gate.Set(); } }", "5a" },
+        { "the release in a local function, the product call in the fact before its call", UnitProject, "[Fact] public void F() { seam.HookForTests = () => { _ = gate.Wait(TimeSpan.FromSeconds(10)); }; void Let() { try { } finally { gate.Set(); } } Stack.Clear(); Let(); }", "5a" },
+        { "the release in a local function after a product call inside it", UnitProject, "[Fact] public void F() { seam.HookForTests = () => { _ = gate.Wait(TimeSpan.FromSeconds(10)); }; void Let() { try { Stack.Clear(); } finally { gate.Set(); } } Let(); }", "5a+5e" },
+        // 5e: the window of a release in a lambda that runs at once is read
+        // out through that lambda, to the fact or member around it.
+        { "the release in a callback handed to the only product call", UnitProject, "[Fact] public void F() { seam.HookForTests = () => { _ = gate.Wait(TimeSpan.FromSeconds(10)); }; _ = global::SlateWindows.EditorInteractionCoordinator.DecodeImage([0], \"image/svg+xml\", _ => { gate.Set(); return true; }, out _, out _); }", "5a+5e" },
+        { "the release in a lambda a test helper runs at once, after a product call", UnitProject, "[Fact] public void F() { seam.HookForTests = () => { _ = gate.Wait(TimeSpan.FromSeconds(10)); }; Stack.Clear(); Lane.Now(() => gate.Set()); }", "5a+5e" },
+        { "the same in a member the fact calls", UnitProject, "private void Arm() { seam.HookForTests = () => { _ = gate.Wait(TimeSpan.FromSeconds(10)); }; Stack.Clear(); Lane.Now(() => gate.Set()); } [Fact] public void F() => Arm();", "5a+5e" },
+        { "the release in a lambda a test helper runs at once, the product call before the install", UnitProject, "[Fact] public void F() { Stack.Clear(); seam.HookForTests = () => { _ = gate.Wait(TimeSpan.FromSeconds(10)); }; Lane.Now(() => gate.Set()); }", "5a" },
+        { "the release in a lambda handed to Task.Run, after a product call", UnitProject, "[Fact] public void F() { seam.HookForTests = () => { _ = gate.Wait(TimeSpan.FromSeconds(10)); }; Stack.Clear(); _ = Task.Run(() => gate.Set()); }", "5a" },
+        // 5e: a lambda a test type's constructor hands on to a new thread
+        // runs later, as one handed to the thread itself does.
+        { "the park and the only product call in a CanvasWorker body", UnitProject, "[Fact] public void F() { var worker = new SlateWindows.Tests.CanvasWorker(() => { _ = gate.Wait(TimeSpan.FromSeconds(10)); Stack.Clear(); }); worker.Start(); gate.Set(); }", "5a" },
+        { "the only product call in a delegate a constructor hands straight to a new thread", UnitProject, "sealed class Runner { private readonly Thread thread; public Runner(ThreadStart body) => thread = new Thread(body); public void Start() => thread.Start(); } [Fact] public void F() { seam.HookForTests = () => { _ = gate.Wait(TimeSpan.FromSeconds(10)); }; var runner = new Runner(() => Stack.Clear()); runner.Start(); gate.Set(); }", "5a" },
+        { "the only product call in the delegate a constructor runs at once, beside one it hands to a thread", UnitProject, "sealed class Runner { private readonly Thread thread; public Runner(Action now, Action later) { now(); thread = new Thread(() => later()); } public void Start() => thread.Start(); } [Fact] public void F() { seam.HookForTests = () => { _ = gate.Wait(TimeSpan.FromSeconds(10)); }; var runner = new Runner(() => Stack.Clear(), () => { }); runner.Start(); gate.Set(); }", "5a+5e" },
+        { "the release in a CanvasWorker body, after a product call", UnitProject, "[Fact] public void F() { seam.HookForTests = () => { _ = gate.Wait(TimeSpan.FromSeconds(10)); }; Stack.Clear(); new SlateWindows.Tests.CanvasWorker(() => gate.Set()).Start(); }", "5a" },
+        // 5a: the bound.
+        { "a seam park at 30 s", UnitProject, "void F() { seam.HookForTests = () => { _ = gate.Wait(TimeSpan.FromSeconds(30)); }; }", "5a" },
+        { "a seam park at Parks.Bound", UnitProject, "void F() { seam.HookForTests = () => { _ = gate.Wait(SlateWindows.Tests.Parks.Bound); }; }", "clean" },
+        { "Parks.Bound less a second", UnitProject, "void F() { seam.HookForTests = () => { _ = gate.Wait(SlateWindows.Tests.Parks.Bound - TimeSpan.FromSeconds(1)); }; }", "5a" },
+        { "a literal 7 min (exactness)", UnitProject, "void F() { seam.HookForTests = () => { _ = gate.Wait(TimeSpan.FromMinutes(7)); }; }", "5a" },
+        { "a literal 6 min", UnitProject, "void F() { seam.HookForTests = () => { _ = gate.Wait(TimeSpan.FromMinutes(6)); }; }", "clean" },
+        { "a static readonly field of 6 min", UnitProject, "void F() { seam.HookForTests = () => { _ = gate.Wait(SixMinutes); }; }", "clean" },
+        { "a static readonly field of 5 min", UnitProject, "void F() { seam.HookForTests = () => { _ = gate.Wait(FiveMinutes); }; }", "5a" },
+        { "a local set once to 6 min", UnitProject, "void F() { TimeSpan bound = TimeSpan.FromMinutes(6); seam.HookForTests = () => { _ = gate.Wait(bound); }; }", "clean" },
+        { "the same local assigned again", UnitProject, "void F() { TimeSpan bound = TimeSpan.FromMinutes(6); bound = TimeSpan.FromMinutes(6); seam.HookForTests = () => { _ = gate.Wait(bound); }; }", "5a" },
+        { "an int bound of 30000 in a double's member", UnitProject, "sealed class Held : IDisposable { private readonly ManualResetEventSlim held = new(false); public void Hold() { _ = held.Wait(30000); } public void Dispose() => held.Set(); }", "5a" },
+        { "a bound that does not fold", UnitProject, "void F() { seam.HookForTests = () => { _ = gate.Wait(Computed()); }; }", "5a" },
+        { "FromMilliseconds of a constant, 6 min", UnitProject, "void F() { seam.HookForTests = () => { _ = gate.Wait(TimeSpan.FromMilliseconds(360000)); }; }", "clean" },
+        { "a const int of 360000 ms", UnitProject, "private const int Ms = 360000; void F() { seam.HookForTests = () => { _ = gate.Wait(Ms); }; }", "clean" },
+        { "a const int of 30000 ms", UnitProject, "private const int Ms = 30000; void F() { seam.HookForTests = () => { _ = gate.Wait(Ms); }; }", "5a" },
+        // W3 run, the gate's five: a bound that is the member's parameter
+        // folds at each call, and every call must pass the park bound.
+        { "a parameter bound every call passes as the park bound", UnitProject, "void Park(TimeSpan bound) { seam.HookForTests = () => { _ = gate.Wait(bound); }; } void F() { Park(SlateWindows.Tests.Parks.Bound); Park(TimeSpan.FromMinutes(6)); }", "clean" },
+        { "a parameter bound one call passes shorter", UnitProject, "void Park(TimeSpan bound) { seam.HookForTests = () => { _ = gate.Wait(bound); }; } void F() { Park(SlateWindows.Tests.Parks.Bound); Park(TimeSpan.FromSeconds(30)); }", "5a" },
+        { "a parameter bound nothing passes", UnitProject, "void Park(TimeSpan bound) { seam.HookForTests = () => { _ = gate.Wait(bound); }; }", "5a" },
+        // A poll whose condition writes a local the function reads after it:
+        // the local carries the answer (null on the expiry).
+        { "a poll's local read after it with ?? throw", UnitProject, "static string? Found() => null; void F() { seam.HookForTests = () => { string? line = null; _ = SpinWait.SpinUntil(() => { line = Found(); return line is not null; }, TimeSpan.FromSeconds(30)); _ = line ?? throw new TimeoutException(); }; }", "clean" },
+        { "a poll's local tested is null and thrown on", UnitProject, "static string? Found() => null; void F() { seam.HookForTests = () => { string? line = null; _ = SpinWait.SpinUntil(() => { line = Found(); return line is not null; }, TimeSpan.FromSeconds(30)); if (line is null) { throw new TimeoutException(); } }; }", "clean" },
+        // Pass 5, F3: a bool? answer through ?. is false on the expiry, not null.
+        { "a bool? answer through ?. with ?? throw", UnitProject, "void F() { ManualResetEventSlim? maybe = gate; seam.HookForTests = () => { _ = maybe?.Wait(TimeSpan.FromSeconds(30)) ?? throw new InvalidOperationException(); }; }", "5a" },
+        { "a bool? answer through ?. tested is null and thrown on", UnitProject, "void F() { ManualResetEventSlim? maybe = gate; seam.HookForTests = () => { if (maybe?.Wait(TimeSpan.FromSeconds(30)) is null) { throw new TimeoutException(); } }; }", "5a" },
+        // Pass 5, F4: the poll must answer true only once its local holds
+        // something; a local tested for a value keeps the last read.
+        { "a poll's local that holds its last read on the expiry", UnitProject, "static string? Found() => null; void F() { seam.HookForTests = () => { string? line = null; _ = SpinWait.SpinUntil(() => { line = Found(); return line == \"ready\"; }, TimeSpan.FromSeconds(30)); Assert.NotNull(line); }; }", "5a" },
+        { "a poll's local that returns true on a non-null term of ||", UnitProject, "static string? Found() => null; static bool Gone() => false; void F() { seam.HookForTests = () => { string? line = null; _ = SpinWait.SpinUntil(() => { line = Found(); if (line is not null || Gone()) { return true; } return false; }, TimeSpan.FromSeconds(30)); _ = line ?? throw new TimeoutException(); }; }", "clean" },
+        { "a poll's local never read after it", UnitProject, "static string? Found() => null; void F() { seam.HookForTests = () => { string? line = null; _ = SpinWait.SpinUntil(() => { line = Found(); return line is not null; }, TimeSpan.FromSeconds(30)); Press(); }; }", "5a" },
+        { "5 min + 1 min", UnitProject, "void F() { seam.HookForTests = () => { _ = gate.Wait(TimeSpan.FromMinutes(5) + TimeSpan.FromMinutes(1)); }; }", "clean" },
+        { "3 min * 2", UnitProject, "void F() { seam.HookForTests = () => { _ = gate.Wait(TimeSpan.FromMinutes(3) * 2); }; }", "clean" },
+        { "12 min / 2 (ruling (c))", UnitProject, "void F() { seam.HookForTests = () => { _ = gate.Wait(TimeSpan.FromMinutes(12) / 2); }; }", "clean" },
+        { "FromHours(1) / 10 (ruling (c))", UnitProject, "void F() { seam.HookForTests = () => { _ = gate.Wait(TimeSpan.FromHours(1) / 10); }; }", "clean" },
+        { "FromTicks of 6 min (ruling (c))", UnitProject, "void F() { seam.HookForTests = () => { _ = gate.Wait(TimeSpan.FromTicks(3600000000)); }; }", "clean" },
+        { "a two-level field chain to 6 min (ruling (c))", UnitProject, "private static readonly TimeSpan Inner = TimeSpan.FromMinutes(6); private static readonly TimeSpan Outer = Inner; void F() { seam.HookForTests = () => { _ = gate.Wait(Outer); }; }", "clean" },
+        { "a two-level field chain to 5 min (ruling (c))", UnitProject, "private static readonly TimeSpan Inner = TimeSpan.FromMinutes(5); private static readonly TimeSpan Outer = Inner; void F() { seam.HookForTests = () => { _ = gate.Wait(Outer); }; }", "5a" },
+        { "TimeSpan.MaxValue (ruling (c))", UnitProject, "void F() { seam.HookForTests = () => { _ = gate.Wait(TimeSpan.MaxValue); }; }", "5a" },
+        { "TimeSpan.Zero, a poll (ruling (a))", UnitProject, "void F() { seam.HookForTests = () => { _ = gate.Wait(TimeSpan.Zero); }; }", "clean" },
+        { "an int bound of 0, a poll (ruling (a))", UnitProject, "void F() { seam.HookForTests = () => { _ = gate.Wait(0); }; }", "clean" },
+        { "a poll on the expiry's path is not another wait (ruling (a))", UnitProject, "void F() { seam.HookForTests = () => { if (!gate.Wait(TimeSpan.FromSeconds(30))) { _ = other.Wait(0); throw new TimeoutException(); } }; }", "clean" },
+        { "a negative int bound, read as infinite (ruling (c))", UnitProject, "void F() { seam.HookForTests = () => { _ = gate.Wait(-5); }; }", "clean" },
+        // Each wait kind, a 30 s park in a double's member. Where the wait
+        // has a gate 5c can name, the double's Dispose releases it, so the
+        // row is 5a alone. Thread.Join and SpinWait.SpinUntil name no gate,
+        // so 5c does not read them; a Barrier is a gate with no release 5c
+        // counts (ReleaseNames has no Barrier member), so its row is 5a+5c.
+        { "SemaphoreSlim.Wait", UnitProject, "sealed class W : IDisposable { private readonly SemaphoreSlim held = new(0); public void Hook() { _ = held.Wait(TimeSpan.FromSeconds(30)); } public void Dispose() => held.Release(); }", "5a" },
+        { "CountdownEvent.Wait (ruling (c))", UnitProject, "sealed class W : IDisposable { private readonly CountdownEvent held = new(1); public void Hook() { _ = held.Wait(TimeSpan.FromSeconds(30)); } public void Dispose() => held.Signal(); }", "5a" },
+        { "Task.Wait", UnitProject, "sealed class W : IDisposable { private readonly TaskCompletionSource held = new(); public void Hook() { _ = held.Task.Wait(TimeSpan.FromSeconds(30)); } public void Dispose() => held.TrySetResult(); }", "5a" },
+        { "Task.WaitAll", UnitProject, "sealed class W : IDisposable { private readonly TaskCompletionSource held = new(); public void Hook() { _ = Task.WaitAll([held.Task], TimeSpan.FromSeconds(30)); } public void Dispose() => held.TrySetResult(); }", "5a" },
+        { "WaitHandle.WaitOne", UnitProject, "sealed class W : IDisposable { private readonly ManualResetEvent held = new(false); public void Hook() { _ = held.WaitOne(TimeSpan.FromSeconds(30)); } public void Dispose() => held.Set(); }", "5a" },
+        { "WaitHandle.WaitAll (ruling (c))", UnitProject, "sealed class W : IDisposable { private readonly ManualResetEvent[] held = [new(false)]; public void Hook() { _ = WaitHandle.WaitAll(held, TimeSpan.FromSeconds(30)); } public void Dispose() { foreach (ManualResetEvent each in held) { each.Set(); } } }", "5a" },
+        { "Barrier.SignalAndWait", UnitProject, "sealed class W { private readonly Barrier held = new(2); public void Hook() { _ = held.SignalAndWait(TimeSpan.FromSeconds(30)); } }", "5a+5c" },
+        { "Thread.Join", UnitProject, "sealed class W { private readonly Thread held = new(() => { }); public void Hook() { _ = held.Join(TimeSpan.FromSeconds(30)); } }", "5a" },
+        { "SpinWait.SpinUntil", UnitProject, "sealed class W { private bool done; public void Hook() { _ = SpinWait.SpinUntil(() => done, TimeSpan.FromSeconds(30)); } }", "5a" },
+        { "a worker park", UnitProject, "void F() { _ = Task.Run(() => { _ = gate.Wait(TimeSpan.FromSeconds(30)); g = false; }); }", "5a" },
+        // The gate project.
+        { "a gate seam park at 3 min", GateProject, "void F() { seam.HookForTests = () => { _ = gate.Wait(TimeSpan.FromMinutes(3)); }; }", "clean" },
+        { "a gate seam park at 4 min", GateProject, "void F() { seam.HookForTests = () => { _ = gate.Wait(TimeSpan.FromMinutes(4)); }; }", "5a" },
+        { "a gate join at 200 s", GateProject, "void F() { var thread = new Thread(() => { }); thread.Start(); Assert.True(thread.Join(TimeSpan.FromSeconds(200))); }", "5b" },
+        { "a gate join that does not fold", GateProject, "void F() { var thread = new Thread(() => { }); thread.Start(); Assert.True(thread.Join(Computed())); }", "5b" },
+        // Scope.
+        { "a 30 s wait in a fact body", UnitProject, "[Fact] public void F() { _ = gate.Wait(TimeSpan.FromSeconds(30)); }", "clean" },
+        { "in a lambda handed to StaThread.RunPumped", UnitProject, "[Fact] public void F() => SlateWindows.Tests.StaThread.RunPumped(() => { _ = gate.Wait(TimeSpan.FromSeconds(30)); });", "clean" },
+        { "in a lambda handed to a RunSta wrapper", UnitProject, "[Fact] public void F() => RunSta(() => { _ = gate.Wait(TimeSpan.FromSeconds(30)); });", "clean" },
+        { "in a lambda handed to PumpedDispatcher.Run", UnitProject, "[Fact] public void F() => SlateWindows.Tests.PumpedDispatcher.Run(() => { _ = gate.Wait(TimeSpan.FromSeconds(30)); });", "clean" },
+        { "in a lambda handed to Assert.Throws", UnitProject, "[Fact] public void F() => Assert.Throws<InvalidOperationException>(() => { _ = gate.Wait(TimeSpan.FromSeconds(30)); Press(); });", "clean" },
+        { "in a Dispose that implements IDisposable", UnitProject, "sealed class Owner : IDisposable { private readonly ManualResetEventSlim held = new(false); public void Dispose() { _ = held.Wait(TimeSpan.FromSeconds(30)); } }", "clean" },
+        { "in an explicit IDisposable.Dispose", UnitProject, "sealed class Owner : IDisposable { private readonly ManualResetEventSlim held = new(false); void IDisposable.Dispose() { _ = held.Wait(TimeSpan.FromSeconds(30)); } }", "clean" },
+        { "in a DisposeAsync that implements IAsyncDisposable", UnitProject, "sealed class Owner : IAsyncDisposable { private readonly ManualResetEventSlim held = new(false); public ValueTask DisposeAsync() { _ = held.Wait(TimeSpan.FromSeconds(30)); return ValueTask.CompletedTask; } }", "clean" },
+        { "a 30 s wait in a theory body", UnitProject, "[Theory] [InlineData(1)] public void F(int n) { _ = gate.Wait(TimeSpan.FromSeconds(30)); }", "clean" },
+        { "in a lambda handed straight to StaThread.Run", UnitProject, "[Fact] public void F() => SlateWindows.Tests.StaThread.Run(() => { _ = gate.Wait(TimeSpan.FromSeconds(30)); });", "clean" },
+        { "in a lambda handed to StaThread.Run<T>", UnitProject, "[Fact] public void F() { int n = SlateWindows.Tests.StaThread.Run<int>(() => { _ = gate.Wait(TimeSpan.FromSeconds(30)); return 1; }); Assert.Equal(1, n); }", "clean" },
+        { "a seam lambda inside a RunSta body", UnitProject, "[Fact] public void F() => RunSta(() => { seam.HookForTests = () => { _ = gate.Wait(TimeSpan.FromSeconds(30)); }; });", "5a" },
+        { "in a local function inside a fact", UnitProject, "[Fact] public void F() { void Hold() { _ = gate.Wait(TimeSpan.FromSeconds(30)); } Hold(); }", "5a" },
+        { "in a lambda handed to a two-level wrapper", UnitProject, "[Fact] public void F() => RunStaTwice(() => { _ = gate.Wait(TimeSpan.FromSeconds(30)); });", "5a" },
+        // W3 run: TextScaleTests.OnOwnThread hands StaThread.Run a lambda
+        // that invokes its body, a one-level wrapper by the spec's name.
+        { "in a lambda handed to a wrapper whose StaThread body invokes it", UnitProject, "private static void OnOwn(Action body) => SlateWindows.Tests.StaThread.Run(() => { body(); }, TimeSpan.FromSeconds(180)); [Fact] public void F() => OnOwn(() => { _ = gate.Wait(TimeSpan.FromSeconds(30)); });", "clean" },
+        { "in a lambda handed as the second delegate a wrapper's StaThread body invokes", UnitProject, "private static void OnOwn(Action log, Action body) => SlateWindows.Tests.StaThread.Run(() => { log(); body(); }, TimeSpan.FromSeconds(180)); [Fact] public void F() => OnOwn(() => { }, () => { _ = gate.Wait(TimeSpan.FromSeconds(30)); });", "clean" },
+        { "in a lambda handed to that wrapper wrapped again", UnitProject, "private static void OnOwn(Action body) => SlateWindows.Tests.StaThread.Run(() => { body(); }, TimeSpan.FromSeconds(180)); private static void OnOwnTwice(Action body) => OnOwn(() => body()); [Fact] public void F() => OnOwnTwice(() => { _ = gate.Wait(TimeSpan.FromSeconds(30)); });", "5a" },
+        { "in a Dispose that implements nothing", UnitProject, "sealed class Owner { private readonly ManualResetEventSlim held = new(false); public void Dispose() { _ = held.Wait(TimeSpan.FromSeconds(30)); } public void Let() { try { } finally { held.Set(); } } }", "5a" },
+        // The answer: round 1's shapes.
+        { "an asserted answer in a seam", UnitProject, "void F() { seam.HookForTests = () => Assert.True(gate.Wait(TimeSpan.FromSeconds(1))); }", "clean" },
+        { "an expiry that throws", UnitProject, "void F() { seam.HookForTests = () => { if (!gate.Wait(TimeSpan.FromSeconds(30))) throw new TimeoutException(); }; }", "clean" },
+        { "an answer stored and never read", UnitProject, "void F() { seam.HookForTests = () => { bool ok = gate.Wait(TimeSpan.FromSeconds(30)); }; }", "5a" },
+        { "an answer stored and asserted", UnitProject, "void F() { seam.HookForTests = () => { bool ok = gate.Wait(TimeSpan.FromSeconds(30)); Assert.True(ok); }; }", "clean" },
+        { "a returned answer whose task is discarded", UnitProject, "void F() { _ = Lane.Run(() => { return gate.Wait(TimeSpan.FromSeconds(30)); }); }", "5a" },
+        { "a returned answer whose task's Result is asserted", UnitProject, "void F() { Assert.True(Lane.Run(() => { return gate.Wait(TimeSpan.FromSeconds(30)); }).Result); }", "clean" },
+        { "no bound", UnitProject, "void F() { seam.HookForTests = () => { gate.Wait(); }; }", "clean" },
+        { "Timeout.Infinite", UnitProject, "void F() { seam.HookForTests = () => { _ = gate.Wait(Timeout.Infinite); }; }", "clean" },
+        { "Timeout.InfiniteTimeSpan", UnitProject, "void F() { seam.HookForTests = () => { _ = gate.Wait(Timeout.InfiniteTimeSpan); }; }", "clean" },
+        // The answer: round 2's narrowing.
+        { "a recorded expiry asserted in the declaring fact", UnitProject, "[Fact] public void F() { bool ranOut = false; seam.HookForTests = () => { if (!gate.Wait(TimeSpan.FromSeconds(30))) { ranOut = true; } }; Assert.False(ranOut); }", "clean" },
+        // A recorded limit (Codex round 1, H1, which the lead took out of this
+        // PR, to be filed): 5c does not read a park whose expiry is used, so a
+        // recorded or asserted park released only inline answers clean.
+        { "a limit: a recorded park on a local gate released inline", UnitProject, "[Fact] public void F() { var held = new ManualResetEventSlim(false); bool ranOut = false; seam.HookForTests = () => { if (!held.Wait(TimeSpan.FromSeconds(30))) { ranOut = true; } }; Stack.Clear(); held.Set(); Assert.False(ranOut); }", "clean" },
+        { "a limit: an asserted park on a seam's gate released inline after an assert and a product call", UnitProject, "[Fact] public void F() { using var held = new ManualResetEventSlim(false); seam.HookForTests = () => { Assert.True(held.Wait(TimeSpan.FromSeconds(30)), \"never released\"); }; Assert.True(true); Stack.Clear(); held.Set(); }", "clean" },
+        { "a recorded park on a local gate released in a finally", UnitProject, "[Fact] public void F() { var held = new ManualResetEventSlim(false); bool ranOut = false; seam.HookForTests = () => { if (!held.Wait(TimeSpan.FromSeconds(30))) { ranOut = true; } }; try { Stack.Clear(); } finally { held.Set(); } Assert.False(ranOut); }", "clean" },
+        { "a recorded expiry nothing asserts", UnitProject, "[Fact] public void F() { bool ranOut = false; seam.HookForTests = () => { if (!gate.Wait(TimeSpan.FromSeconds(30))) { ranOut = true; } }; }", "5a" },
+        { "an expiry that falls through", UnitProject, "void F() { seam.HookForTests = () => { if (gate.Wait(TimeSpan.FromSeconds(30))) { Thread.Sleep(500); } }; }", "5a" },
+        { "a bare return on expiry in a void worker", UnitProject, "void F() { seam.HookForTests = () => { if (!gate.Wait(TimeSpan.FromSeconds(30))) { return; } g = false; }; }", "5a" },
+        { "a return when opened, a throw after", UnitProject, "void F() { seam.HookForTests = () => { if (gate.Wait(TimeSpan.FromSeconds(30))) { return; } throw new TimeoutException(); }; }", "clean" },
+        { "the same if ending a for body", UnitProject, "void F() { seam.HookForTests = () => { for (int i = 0; i < 3; i++) { if (gate.Wait(TimeSpan.FromSeconds(30))) { return; } } throw new TimeoutException(); }; }", "clean" },
+        { "an expiry that presses at a for body's end, the loop then ending the lambda (M2)", UnitProject, "void F() { seam.HookForTests = () => { for (int i = 0; i < 3; i++) { if (!gate.Wait(TimeSpan.FromSeconds(30))) { Press(); } } }; }", "5a" },
+        { "the same at a while (true) body's end, which only runs again", UnitProject, "void F() { seam.HookForTests = () => { while (true) { if (!gate.Wait(TimeSpan.FromSeconds(30))) { Press(); } else { return; } } }; }", "clean" },
+        { "a continue in a for loop that then ends the lambda (M2)", UnitProject, "void F() { seam.HookForTests = () => { for (int i = 0; i < 3; i++) { if (!gate.Wait(TimeSpan.FromSeconds(30))) { continue; } return; } }; }", "5a" },
+        { "a continue in a for (;;) loop", UnitProject, "void F() { seam.HookForTests = () => { for (;;) { if (!gate.Wait(TimeSpan.FromSeconds(30))) { continue; } return; } }; }", "clean" },
+        { "a continue in a switch inside a for (;;) loop goes to the loop", UnitProject, "void F() { int k = 1; seam.HookForTests = () => { for (;;) { switch (k) { case 1: if (!gate.Wait(TimeSpan.FromSeconds(30))) { continue; } return; default: return; } } }; }", "clean" },
+        { "the expiry's path: a try that presses, its catch rethrows", UnitProject, "void F() { seam.HookForTests = () => { if (!gate.Wait(TimeSpan.FromSeconds(30))) { try { Press(); } catch { throw; } } }; }", "5a" },
+        { "the expiry's path: a try that throws, its catch throws", UnitProject, "void F() { seam.HookForTests = () => { if (!gate.Wait(TimeSpan.FromSeconds(30))) { try { throw new TimeoutException(); } catch (InvalidOperationException) { throw; } } }; }", "clean" },
+        { "the expiry's path: a throw in a try whose catch swallows it", UnitProject, "void F() { seam.HookForTests = () => { if (!gate.Wait(TimeSpan.FromSeconds(30))) { try { throw new TimeoutException(); } catch (TimeoutException) { Press(); } } }; }", "5a" },
+        { "the expiry's path: a throw in a finally", UnitProject, "void F() { seam.HookForTests = () => { if (!gate.Wait(TimeSpan.FromSeconds(30))) { try { Press(); } finally { throw new TimeoutException(); } } }; }", "clean" },
+        { "the expiry's path: a throw in a while body that may not run", UnitProject, "void F() { seam.HookForTests = () => { if (!gate.Wait(TimeSpan.FromSeconds(30))) { while (g) { throw new TimeoutException(); } } }; }", "5a" },
+        { "the expiry's path: a throw in a do body, which runs once", UnitProject, "void F() { seam.HookForTests = () => { if (!gate.Wait(TimeSpan.FromSeconds(30))) { do { throw new TimeoutException(); } while (g); } }; }", "clean" },
+        { "the expiry's path: a throw in one ?: arm", UnitProject, "void F() { seam.HookForTests = () => { if (!gate.Wait(TimeSpan.FromSeconds(30))) { _ = g ? 1 : throw new TimeoutException(); } }; }", "5a" },
+        { "the expiry's path: a throw in one ?: arm, an Assert in the other", UnitProject, "void F() { seam.HookForTests = () => { if (!gate.Wait(TimeSpan.FromSeconds(30))) { _ = g ? throw new TimeoutException() : Assert.IsType<int>(1); } }; }", "clean" },
+        { "the expiry's path: an Assert on the right of &&", UnitProject, "void F() { seam.HookForTests = () => { if (!gate.Wait(TimeSpan.FromSeconds(30))) { _ = g && Assert.IsType<bool>(true); } }; }", "5a" },
+        { "the expiry's path: a throw on the right of ??", UnitProject, "void F() { string? name = null; seam.HookForTests = () => { if (!gate.Wait(TimeSpan.FromSeconds(30))) { _ = name ?? throw new TimeoutException(); } }; }", "5a" },
+        // The expiry's path leaves a try through its finally, and goes on
+        // through the rest of a switch section.
+        { "the expiry's path: leaving a try through a finally that waits", UnitProject, "void F() { seam.HookForTests = () => { try { if (gate.Wait(TimeSpan.FromSeconds(30))) { return; } } finally { Assert.True(other.Wait(TimeSpan.FromSeconds(30))); } throw new TimeoutException(); }; }", "5a" },
+        { "the expiry's path: leaving a try through a finally that does not wait", UnitProject, "void F() { seam.HookForTests = () => { try { if (gate.Wait(TimeSpan.FromSeconds(30))) { return; } } finally { Press(); } throw new TimeoutException(); }; }", "clean" },
+        { "the expiry's path: leaving a catch through a finally that waits", UnitProject, "void F() { seam.HookForTests = () => { try { Press(); } catch (InvalidOperationException) { if (gate.Wait(TimeSpan.FromSeconds(30))) { return; } } finally { Assert.True(other.Wait(TimeSpan.FromSeconds(30))); } throw new TimeoutException(); }; }", "5a" },
+        { "the expiry's path: an if that returns the exception from a fault seam", UnitProject, "void F() { seam.FaultForTests = () => { if (!gate.Wait(TimeSpan.FromSeconds(30))) { return new TimeoutException(); } return null; }; }", "clean" },
+        { "the expiry's path: an if that returns null from a fault seam", UnitProject, "void F() { seam.FaultForTests = () => { if (!gate.Wait(TimeSpan.FromSeconds(30))) { return null; } return new TimeoutException(); }; }", "5a" },
+        { "the expiry's path: a return through a finally that waits", UnitProject, "void F() { seam.FaultForTests = () => { try { if (!gate.Wait(TimeSpan.FromSeconds(30))) { return new TimeoutException(); } return null; } finally { Assert.True(other.Wait(TimeSpan.FromSeconds(30))); } }; }", "5a" },
+        { "the expiry's path: a throw through a finally that waits", UnitProject, "void F() { seam.HookForTests = () => { try { if (!gate.Wait(TimeSpan.FromSeconds(30))) { throw new TimeoutException(); } } finally { Assert.True(other.Wait(TimeSpan.FromSeconds(30))); } }; }", "5a" },
+        { "the expiry's path: a throw through a finally that does not wait", UnitProject, "void F() { seam.HookForTests = () => { try { if (!gate.Wait(TimeSpan.FromSeconds(30))) { throw new TimeoutException(); } } finally { Press(); } }; }", "clean" },
+        // Pass 5, F2: a catch that may swallow the throw fails closed.
+        // The lead's ruling on F2, option (a): a catch that records the caught
+        // exception counts, with 5d and the order rule on its record.
+        { "a throw a catch records, asserted after the release", UnitProject, CatchRecordingCell + "[Fact] public void F() { using var cell = Make(seam); cell.Release(); Assert.Empty(cell.Faults); }", "clean" },
+        { "a throw a catch records, never asserted", UnitProject, CatchRecordingCell + "[Fact] public void F() { using var cell = Make(seam); cell.Release(); }", "5d" },
+        { "a throw a catch records, asserted before the release", UnitProject, CatchRecordingCell + "[Fact] public void F() { using var cell = Make(seam); Assert.Empty(cell.Faults); cell.Release(); }", "5d" },
+        // The lead's ruling on Codex round 1, M5: a ?: throw arm goes
+        // through the same catch check as a throw statement.
+        { "a ?: throw arm a catch around it swallows", UnitProject, "[Fact] public void F() { seam.HookForTests = () => { try { _ = gate.Wait(TimeSpan.FromSeconds(30)) ? true : throw new TimeoutException(); } catch (TimeoutException) { } }; }", "5a" },
+        { "a ?: throw arm a catch around it records, asserted", UnitProject, "[Fact] public void F() { var faults = new List<Exception>(); seam.HookForTests = () => { try { _ = gate.Wait(TimeSpan.FromSeconds(30)) ? true : throw new TimeoutException(); } catch (TimeoutException exception) { faults.Add(exception); } }; Assert.Empty(faults); }", "clean" },
+        // M6: a catch counts only when its record write is unconditional.
+        { "a throw a catch records only under an if", UnitProject, CatchRecordingCell.Replace("public readonly List<Exception> Faults = new(); ", "public readonly List<Exception> Faults = new(); public bool Enabled; ").Replace("Faults.Add(exception);", "if (Enabled) { Faults.Add(exception); }") + "[Fact] public void F() { using var cell = Make(seam); cell.Release(); Assert.Empty(cell.Faults); }", "5a" },
+        { "the expiry's path: a throw a catch around it swallows", UnitProject, "void F() { seam.HookForTests = () => { try { if (!gate.Wait(TimeSpan.FromSeconds(30))) { throw new TimeoutException(); } } catch (TimeoutException) { Press(); } }; }", "5a" },
+        { "the expiry's path: a return through a finally that does not wait", UnitProject, "void F() { seam.FaultForTests = () => { try { if (!gate.Wait(TimeSpan.FromSeconds(30))) { return new TimeoutException(); } return null; } finally { Press(); } }; }", "clean" },
+        { "the expiry's path: the rest of a switch section throws", UnitProject, "void F() { int k = 1; seam.HookForTests = () => { switch (k) { case 1: if (gate.Wait(TimeSpan.FromSeconds(30))) { return; } throw new TimeoutException(); default: return; } }; }", "clean" },
+        { "the expiry's path: the rest of a switch section presses", UnitProject, "void F() { int k = 1; seam.HookForTests = () => { switch (k) { case 1: if (gate.Wait(TimeSpan.FromSeconds(30))) { return; } Press(); break; default: return; } }; }", "5a" },
+        { "the expiry's path: a goto", UnitProject, "void F() { seam.HookForTests = () => { if (!gate.Wait(TimeSpan.FromSeconds(30))) { goto late; } return; late: throw new TimeoutException(); }; }", "5a" },
+        { "the expiry writes a product type's static property (m5)", UnitProject, "void F() { seam.HookForTests = () => { if (!gate.Wait(TimeSpan.FromSeconds(30))) { global::SlateWindows.Canvas.CanvasSurfaceView.ShellOverlayIsOpen = static () => true; } }; }", "5a" },
+        { "a local counted, then a throw (M1)", UnitProject, "void F() { int tries = 0; seam.HookForTests = () => { if (!gate.Wait(TimeSpan.FromSeconds(30))) { tries++; throw new TimeoutException(); } }; }", "clean" },
+        { "a nested if whose one branch throws (ruling (d))", UnitProject, "void F() { seam.HookForTests = () => { if (!gate.Wait(TimeSpan.FromSeconds(30))) { if (g) { throw new TimeoutException(); } } }; }", "5a" },
+        { "a nested if: press, else throw (ruling (d))", UnitProject, "void F() { seam.HookForTests = () => { if (!gate.Wait(TimeSpan.FromSeconds(30))) { if (g) { Press(); } else { throw new TimeoutException(); } } }; }", "5a" },
+        { "the same branches swapped (ruling (d))", UnitProject, "void F() { seam.HookForTests = () => { if (!gate.Wait(TimeSpan.FromSeconds(30))) { if (g) { throw new TimeoutException(); } else { Press(); } } }; }", "5a" },
+        { "a nested if: throw, else another wait (n3)", UnitProject, "void F() { seam.HookForTests = () => { if (!gate.Wait(TimeSpan.FromSeconds(30))) { if (g) { throw new TimeoutException(); } else { Assert.True(other.Wait(TimeSpan.FromSeconds(1))); } } }; }", "5a" },
+        { "the same branches swapped (n3)", UnitProject, "void F() { seam.HookForTests = () => { if (!gate.Wait(TimeSpan.FromSeconds(30))) { if (g) { Assert.True(other.Wait(TimeSpan.FromSeconds(1))); } else { throw new TimeoutException(); } } }; }", "5a" },
+        { "a nested if whose branches both count (ruling (d))", UnitProject, "void F() { seam.HookForTests = () => { if (!gate.Wait(TimeSpan.FromSeconds(30))) { if (g) { throw new TimeoutException(); } else { Assert.Fail(\"ran out\"); } } }; }", "clean" },
+        { "CommandPaletteTests.Lane.cs:1005's five-step shape", UnitProject, "private static Task<bool> ReleaseOnce(ManualResetEventSlim asked, ManualResetEventSlim held) => Task.Run(() => { bool waited = asked.Wait(TimeSpan.FromSeconds(30)); held.Set(); return waited; }); private static void AssertReleased(Task<bool> release) => Assert.True(release.Wait(TimeSpan.FromSeconds(30)) && release.Result, \"never asked\"); [Fact] public void F() { Task<bool> release = ReleaseOnce(other, gate); AssertReleased(release); }", "clean" },
+        // W3 run: the five-step shape counts the local its own lambda
+        // returns as one step with the return; a sixth step is past the limit.
+        { "the five-step shape with a sixth step", UnitProject, "private static Task<bool> ReleaseOnce(ManualResetEventSlim asked, ManualResetEventSlim held) => Task.Run(() => { bool waited = asked.Wait(TimeSpan.FromSeconds(30)); held.Set(); return waited; }); private static void AssertReleased(Task<bool> release) => Check(release); private static void Check(Task<bool> handed) => Assert.True(handed.Result, \"never asked\"); [Fact] public void F() { Task<bool> release = ReleaseOnce(other, gate); AssertReleased(release); }", "5a" },
+        // W3 run: CommandPaletteTests 1212 and 1267 assert gate?.Wait(...) ?? true.
+        { "an answer through ?. and ?? in an Assert", UnitProject, "void F() { ManualResetEventSlim? maybe = gate; seam.HookForTests = () => Assert.True(maybe?.Wait(TimeSpan.FromSeconds(30)) ?? true); }", "clean" },
+        { "the same answer discarded", UnitProject, "void F() { ManualResetEventSlim? maybe = gate; seam.HookForTests = () => { _ = maybe?.Wait(TimeSpan.FromSeconds(30)) ?? true; }; }", "5a" },
+        // W3 run: CommandPaletteRealInputTests' Track<T> hands each task back
+        // to the call that passed it; its other calls carry other tasks.
+        { "a generic pass-through whose other calls carry other tasks", UnitProject, "static T Pass<T>(T task) => task; [Fact] public void F() { Task<bool> t = Pass(Task.Run(() => gate.Wait(TimeSpan.FromSeconds(30)))); _ = Pass(Task.CompletedTask); Assert.True(t.Result); }", "clean" },
+        { "the same pass-through, its own call's task never read", UnitProject, "static T Pass<T>(T task) => task; [Fact] public void F() { Task<bool> t = Pass(Task.Run(() => gate.Wait(TimeSpan.FromSeconds(30)))); Assert.True(Pass(Task.FromResult(true)).Result); }", "5a" },
+        { "an expiry that presses, then another wait", UnitProject, "void F() { seam.HookForTests = () => { if (!gate.Wait(TimeSpan.FromSeconds(30))) { Press(); } Assert.True(other.Wait(TimeSpan.FromSeconds(1))); }; }", "5a" },
+        { "g && !answer with a throwing branch", UnitProject, "void F() { seam.HookForTests = () => { if (g && !gate.Wait(TimeSpan.FromSeconds(30))) throw new TimeoutException(); }; }", "clean" },
+        { "!answer && g with a throwing branch", UnitProject, "void F() { seam.HookForTests = () => { if (!gate.Wait(TimeSpan.FromSeconds(30)) && g) throw new TimeoutException(); }; }", "5a" },
+        { "!answer || g with a throwing branch", UnitProject, "void F() { seam.HookForTests = () => { if (!gate.Wait(TimeSpan.FromSeconds(30)) || g) throw new TimeoutException(); }; }", "clean" },
+        { "a fault seam's TimeoutException", UnitProject, "void F() { seam.FaultForTests = () => gate.Wait(TimeSpan.FromSeconds(30)) ? null : new TimeoutException(); }", "clean" },
+        { "an answer handed to a helper that asserts it", UnitProject, "void F() { seam.HookForTests = () => Lane.Check(gate.Wait(TimeSpan.FromSeconds(30))); }", "clean" },
+        { "an answer handed to a helper that ignores it", UnitProject, "void F() { seam.HookForTests = () => Lane.Ignore(gate.Wait(TimeSpan.FromSeconds(30))); }", "5a" },
+        // The answer: round 3's Words.
+        // Its record is a field, so it is held the way 5d asks: an owner the
+        // fact creates, installs, releases and then asserts.
+        { "late = !opened || g, counted and asserted", UnitProject, "sealed class Witness : IDisposable { private readonly ManualResetEventSlim opened = new(false); private bool g = true; private int late; "
+            + "public void Hold() { bool opened = this.opened.Wait(TimeSpan.FromSeconds(30)); bool late = !opened || g; if (late) Interlocked.Increment(ref this.late); } "
+            + "public void Open() => opened.Set(); public void AssertNoneLate() => Assert.Equal(0, Volatile.Read(ref late)); public void Dispose() => opened.Set(); } "
+            + "[Fact] public void F() { using var witness = new Witness(); seam.HookForTests = witness.Hold; witness.Open(); witness.AssertNoneLate(); }", "clean" },
+        { "return late into if (Hold()) throw at each call", UnitProject, "sealed class Hold2 : IDisposable { private readonly ManualResetEventSlim opened = new(false); public bool Hold() { bool late = !opened.Wait(TimeSpan.FromSeconds(30)); return late; } public void Dispose() => opened.Set(); } void A(Hold2 w) { if (w.Hold()) throw new TimeoutException(); } void B(Hold2 w) { if (w.Hold()) throw new TimeoutException(); }", "clean" },
+        { "the same with one call discarding it", UnitProject, "sealed class Hold2 : IDisposable { private readonly ManualResetEventSlim opened = new(false); public bool Hold() { bool late = !opened.Wait(TimeSpan.FromSeconds(30)); return late; } public void Dispose() => opened.Set(); } void A(Hold2 w) { if (w.Hold()) throw new TimeoutException(); } void B(Hold2 w) { _ = w.Hold(); }", "5a" },
+        { "late = opened && g", UnitProject, "[Fact] public void F() { seam.HookForTests = () => { bool opened = gate.Wait(TimeSpan.FromSeconds(30)); bool late = opened && g; if (late) Interlocked.Increment(ref this.late); }; Assert.Equal(0, late); }", "5a" },
+        { "Task.Run's answer through Result", UnitProject, "[Fact] public void F() { Task<bool> t = Task.Run(() => gate.Wait(TimeSpan.FromSeconds(30))); Assert.True(t.Result); }", "clean" },
+        { "Task.Run's answer through GetResult", UnitProject, "[Fact] public void F() { Task<bool> t = Task.Run(() => gate.Wait(TimeSpan.FromSeconds(30))); Assert.True(t.GetAwaiter().GetResult()); }", "clean" },
+        { "Task.Run's answer through await", UnitProject, "[Fact] public async Task F() { Task<bool> t = Task.Run(() => gate.Wait(TimeSpan.FromSeconds(30))); Assert.True(await t); }", "clean" },
+        { "the same shape as a Func<object?>", UnitProject, "void F() { seam.ValueForTests = () => gate.Wait(TimeSpan.FromSeconds(30)) ? null : new TimeoutException(); }", "5a" },
+        { "a nudge loop ending a lambda with no value", UnitProject, "void F() { _ = Task.Run(() => { for (int i = 0; i < 60 && !gate.Wait(TimeSpan.FromSeconds(1)); i++) { g = !g; } }); }", "5a" },
+        { "the same loop followed by a throw", UnitProject, "void F() { _ = Task.Run(() => { for (int i = 0; i < 60 && !gate.Wait(TimeSpan.FromSeconds(1)); i++) { g = !g; } throw new TimeoutException(); }); }", "clean" },
+        { "852's shape: five steps", UnitProject, "[Fact] public void F() { Task<bool> driver = Lane.Track(Task.Run(() => { for (int i = 0; i < 60 && !gate.Wait(TimeSpan.FromSeconds(1)); i++) { g = !g; } return gate.IsSet; })); Assert.True(driver.GetAwaiter().GetResult()); }", "clean" },
+        { "852's shape, never asserted", UnitProject, "[Fact] public void F() { Task<bool> driver = Lane.Track(Task.Run(() => { for (int i = 0; i < 60 && !gate.Wait(TimeSpan.FromSeconds(1)); i++) { g = !g; } return gate.IsSet; })); driver.GetAwaiter().GetResult(); }", "5a" },
+        { "852's shape with a sixth step", UnitProject, "[Fact] public void F() { Task<bool> driver = Lane.Track(Task.Run(() => { for (int i = 0; i < 60 && !gate.Wait(TimeSpan.FromSeconds(1)); i++) { g = !g; } return gate.IsSet; })); bool ended = driver.GetAwaiter().GetResult(); Assert.True(ended); }", "5a" },
+        // 5b: budgets.
+        { "a 6 min budget", UnitProject, "[Fact] public void F() => SlateWindows.Tests.StaThread.Run(() => { }, TimeSpan.FromMinutes(6));", "5b" },
+        { "a 300 s budget with a 60 s grace", UnitProject, "[Fact] public void F() => SlateWindows.Tests.StaThread.Run(() => { }, TimeSpan.FromSeconds(300), \"m\", unwindGrace: TimeSpan.FromSeconds(60));", "5b" },
+        { "a pumped 349 s budget", UnitProject, "[Fact] public void F() => SlateWindows.Tests.StaThread.RunPumped(() => { }, TimeSpan.FromSeconds(349));", "clean" },
+        { "a pumped 350 s budget (the boundary)", UnitProject, "[Fact] public void F() => SlateWindows.Tests.StaThread.RunPumped(() => { }, TimeSpan.FromSeconds(350));", "5b" },
+        { "a local budget set once to 20 s", UnitProject, "[Fact] public void F() { TimeSpan limit = TimeSpan.FromSeconds(20); SlateWindows.Tests.StaThread.Run(() => { }, limit); }", "clean" },
+        { "the same local assigned again", UnitProject, "[Fact] public void F() { TimeSpan limit = TimeSpan.FromSeconds(20); limit = TimeSpan.FromSeconds(30); SlateWindows.Tests.StaThread.Run(() => { }, limit); }", "5b" },
+        { "an explicit null budget, the default", UnitProject, "[Fact] public void F() => SlateWindows.Tests.StaThread.Run(() => { }, null);", "clean" },
+        { "an explicit default budget", UnitProject, "[Fact] public void F() => SlateWindows.Tests.StaThread.Run(() => { }, default);", "clean" },
+        { "a named timeout: of 6 min", UnitProject, "[Fact] public void F() => SlateWindows.Tests.StaThread.Run(() => { }, timeout: TimeSpan.FromMinutes(6));", "5b" },
+        { "a Run<T> budget of 6 min", UnitProject, "[Fact] public void F() => Assert.Equal(1, SlateWindows.Tests.StaThread.Run<int>(() => 1, TimeSpan.FromMinutes(6)));", "5b" },
+    };
+
+    /// <summary>The hang-limit reading on planted workflows: main's limits
+    /// read clean, and each way a limit can be too short or a step can go
+    /// missing is named.</summary>
+    [Theory]
+    [MemberData(nameof(PlantedHangLimits))]
+    public void TheHangLimitsComeFromTheWorkflow(string form, string change, string expected)
+    {
+        Dictionary<string, List<(string Job, string Step, string? Limit)>> workflows = new(StringComparer.Ordinal)
+        {
+            ["windows.yml"] =
+            [
+                ("windows", "Test", "10m"),
+                ("windows-model-shard", "Test (the Connections model)", "70m"),
+                ("flaui", "Shell accessibility gate (FlaUI + axe-windows)", "5m"),
+            ],
+            ["nightly.yml"] = [("windows-full-stress", "Run expanded Windows stress families", "10m")],
+            ["windows-ci-pilot.yml"] =
+            [
+                ("build-app", "App tests", "10m"),
+                ("model-shard", "Execute all three model facts over this complete global-ordinal partition",
+                    "${{ (inputs.runner || 'hosted') == 'hosted' && '70m' || '45m' }}"),
+                ("shell", "Complete shell accessibility gate with real UIA and axe-windows", "5m"),
+            ],
+        };
+        void Set(string file, string job, string? limit, string? step = null)
+        {
+            List<(string Job, string Step, string? Limit)> jobs = workflows[file];
+            int at = jobs.FindIndex(entry => entry.Job == job);
+            jobs[at] = (job, step ?? jobs[at].Step, limit);
+        }
+        (string File, string Job)? doubled = null;
+        switch (change)
+        {
+            case "none":
+                break;
+            case "unit 7m":
+                Set("windows.yml", "windows", "7m");
+                break;
+            case "unit 8m":
+                Set("windows.yml", "windows", "8m");
+                break;
+            case "nightly 7m":
+                Set("nightly.yml", "windows-full-stress", "7m");
+                break;
+            case "gate 4m":
+                Set("windows.yml", "flaui", "4m");
+                break;
+            case "pilot 7m":
+                Set("windows-ci-pilot.yml", "model-shard", "${{ (inputs.runner || 'hosted') == 'hosted' && '70m' || '7m' }}");
+                break;
+            case "no job":
+                workflows["windows-ci-pilot.yml"].RemoveAll(entry => entry.Job == "model-shard");
+                break;
+            case "no step":
+                Set("windows.yml", "windows", "10m", "Test the app");
+                break;
+            case "no option":
+                Set("nightly.yml", "windows-full-stress", null);
+                break;
+            case "two steps":
+                doubled = ("windows.yml", "windows");
+                break;
+            default:
+                throw new ArgumentException($"no such change: {change}", nameof(change));
+        }
+        string Text(string file) => "jobs:\n" + string.Concat(workflows[file].Select(entry =>
+            $"  {entry.Job}:\n    runs-on: windows-latest\n    steps:\n      - name: Check out\n        run: echo\n"
+            + $"      - name: {entry.Step}\n        run: >-\n          dotnet test x.dll\n"
+            + (entry.Limit is null ? string.Empty : $"          --blame-hang-timeout {entry.Limit} --blame-hang-dump-type mini\n")
+            + (doubled == (file, entry.Job) ? $"      - name: {entry.Step}\n        run: echo\n" : string.Empty)));
+        IReadOnlyList<string> faults = HangLimitFaults(
+            HangLimitSteps.Select(step => (step.Project, step.Workflow, Text(step.Workflow), step.Job, step.Step)),
+            Parks.Bound,
+            GateParkBound);
+        string said = string.Join("\n", faults);
+        if (expected == "clean")
+        {
+            Assert.True(faults.Count == 0, $"{form}: expected clean, the reading said:\n{said}");
+            return;
+        }
+        Assert.True(faults.Count > 0, $"{form}: expected a fault naming {expected}, the reading said nothing");
+        foreach (string named in expected.Split('|'))
+        {
+            Assert.True(said.Contains(named, StringComparison.Ordinal), $"{form}: the fault does not name {named}:\n{said}");
+        }
+    }
+
+    public static TheoryData<string, string, string> PlantedHangLimits() => new()
+    {
+        { "main's seven limits", "none", "clean" },
+        { "the unit step at 7m", "unit 7m", "Parks.Bound|windows.yml|'windows'|'Test'" },
+        { "the unit step at 8m, at the limit", "unit 8m", "clean" },
+        { "the nightly step at 7m", "nightly 7m", "Parks.Bound|nightly.yml|'windows-full-stress'|'Run expanded Windows stress families'" },
+        { "the gate step at 4m", "gate 4m", "GateParkBound|windows.yml|'flaui'" },
+        { "the pilot's expression with '7m'", "pilot 7m", "Parks.Bound|windows-ci-pilot.yml|'model-shard'" },
+        { "a workflow without the model shard's job", "no job", "windows-ci-pilot.yml|'model-shard'" },
+        { "a job without the step", "no step", "windows.yml|'windows'|'Test'" },
+        { "a step without --blame-hang-timeout", "no option", "nightly.yml|'windows-full-stress'|--blame-hang-timeout" },
+        { "two steps that share a name", "two steps", "windows.yml|'windows'|has 2 steps named 'Test'" },
+    };
 }

@@ -565,6 +565,7 @@ fn from_sources_support_outgoing_and_boolean_negation() {
         QuerySource::Linked {
             from_path: "Hub".to_string(),
             depth: 1,
+            chosen_from_list: false,
         }
     );
     assert!(linked.filters.is_none());

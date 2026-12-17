@@ -20,7 +20,13 @@ internal sealed record EditorEmbedPreviewNode(
     string? SourcePath,
     bool IsDisclosure,
     bool InitiallyExpanded,
-    bool IsWarning);
+    bool IsWarning)
+{
+    /// <summary>Plan 47 CB-38c (Call 8): a nested card's target as its embed
+    /// wrote it (core's <c>NestedEmbed.RawTarget</c>), so its Jump to source
+    /// can say what is gone; null for a card that is not nested.</summary>
+    public string? NestedTarget { get; init; }
+}
 
 /// <summary>
 /// Recursive native disclosure renderer for the core EmbedResolution tree.
@@ -63,8 +69,70 @@ internal sealed class EditorEmbedPreviewView : ContentControl
         DependencyPropertyChangedEventArgs eventArgs) =>
         ((EditorEmbedPreviewView)dependencyObject).Rebuild();
 
-    private void Rebuild() =>
+    private EditorEmbedPreviewNode? _builtFrom;
+
+    /// <remarks>Plan 47 CB-38c (option B, D18, E12): when the card is built
+    /// again from the same note (a refresh after the note changed, or a link
+    /// rewritten to another section of it), each expander the reader opened or
+    /// closed keeps its state, matched by the nested targets on its way from
+    /// the root and its occurrence among siblings of the same target, not by
+    /// position, so a nested embed added before it does not take its state. A
+    /// card from another note starts as built.</remarks>
+    private void Rebuild()
+    {
+        var expanded = new Dictionary<string, bool>(StringComparer.Ordinal);
+        if (Content is DependencyObject old
+            && _builtFrom?.SourcePath is { } before
+            && string.Equals(before, Root?.SourcePath, StringComparison.Ordinal))
+        {
+            Walk(old, string.Empty, new Dictionary<string, int>(StringComparer.Ordinal), (place, expander) => expanded[place] = expander.IsExpanded);
+        }
+
         Content = Root is null ? null : BuildNode(Root);
+        _builtFrom = Root;
+        if (Content is DependencyObject now && expanded.Count > 0)
+        {
+            Walk(now, string.Empty, new Dictionary<string, int>(StringComparer.Ordinal), (place, expander) =>
+            {
+                if (expanded.TryGetValue(place, out bool state))
+                {
+                    expander.IsExpanded = state;
+                }
+            });
+        }
+    }
+
+    /// <summary>Each expander of a built card with its place: the nested
+    /// targets on its way from the root (each expander's Tag), each with its
+    /// occurrence among the expanders of the same target at its level.</summary>
+    private static void Walk(DependencyObject element, string place, Dictionary<string, int> seen, Action<string, Expander> visit)
+    {
+        switch (element)
+        {
+            case Expander expander:
+                {
+                    string target = expander.Tag as string ?? string.Empty;
+                    int occurrence = seen.GetValueOrDefault(target);
+                    seen[target] = occurrence + 1;
+                    string at = $"{place}/{target.Length}:{target}#{occurrence}";
+                    visit(at, expander);
+                    if (expander.Content is DependencyObject inner)
+                    {
+                        Walk(inner, at, new Dictionary<string, int>(StringComparer.Ordinal), visit);
+                    }
+
+                    break;
+                }
+
+            case Panel panel:
+                foreach (UIElement child in panel.Children)
+                {
+                    Walk(child, place, seen, visit);
+                }
+
+                break;
+        }
+    }
 
     private FrameworkElement BuildNode(EditorEmbedPreviewNode node)
     {
@@ -87,6 +155,8 @@ internal sealed class EditorEmbedPreviewView : ContentControl
             IsExpanded = node.InitiallyExpanded,
             Content = content,
             Margin = new Thickness(0, 4, 0, 4),
+            // CB-38c (D18): the expander's place for a rebuild of the same card.
+            Tag = node.NestedTarget,
         };
         TakesItsPresentersColour((TextBlock)expander.Header);
         AutomationProperties.SetName(expander, node.Title);
@@ -178,11 +248,12 @@ internal sealed class EditorEmbedPreviewView : ContentControl
             };
             TakesItsPresentersColour((TextBlock)open.Content);
             AutomationProperties.SetName(open, $"Jump to source: {sourcePath}");
+            string? nestedTarget = node.NestedTarget;
             open.Click += (_, _) =>
             {
                 if (InteractionSession is { } session)
                 {
-                    session.OpenEmbedSource(sourcePath);
+                    session.OpenEmbedSource(sourcePath, nestedTarget);
                 }
                 else
                 {

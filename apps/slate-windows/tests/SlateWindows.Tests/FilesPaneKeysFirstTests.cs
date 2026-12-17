@@ -474,7 +474,7 @@ public sealed class FilesPaneKeysFirstTests
         {
             if (Interlocked.Increment(ref workers) == 1)
             {
-                _ = held.Wait(TimeSpan.FromSeconds(30));
+                _ = held.Wait(Parks.Bound);
             }
         };
         pane.Select("a.md");
@@ -524,7 +524,7 @@ public sealed class FilesPaneKeysFirstTests
         {
             if (Interlocked.Increment(ref workers) == 1)
             {
-                _ = held.Wait(TimeSpan.FromSeconds(30));
+                _ = held.Wait(Parks.Bound);
             }
         };
         pane.Select("a.md");
@@ -782,44 +782,52 @@ public sealed class FilesPaneKeysFirstTests
         using var held = new ManualResetEventSlim();
         StatusBar bar = host.Shell.ShellStatusBar;
         Button cancel;
+        AutomationPeer peer;
         Task ended;
-        if (work == "import")
+        try
         {
-            pane.Sidebar.ImportCommand.Execute(null);
-            Assert.True(PumpedDispatcher.PumpUntil(() => import.WorkersStarted == 1, TimeSpan.FromSeconds(10)), "premise: the import's worker never started");
-            cancel = LogicalById<Button>(bar, "CancelImport");
-        }
-        else
-        {
-            int workers = 0;
-            pane.Sidebar.TrashWorkerStartingForTesting = ignoredToken =>
+            if (work == "import")
             {
-                if (Interlocked.Increment(ref workers) == 1)
+                pane.Sidebar.ImportCommand.Execute(null);
+                Assert.True(PumpedDispatcher.PumpUntil(() => import.WorkersStarted == 1, TimeSpan.FromSeconds(10)), "premise: the import's worker never started");
+                cancel = LogicalById<Button>(bar, "CancelImport");
+            }
+            else
+            {
+                int workers = 0;
+                pane.Sidebar.TrashWorkerStartingForTesting = ignoredToken =>
                 {
-                    _ = held.Wait(TimeSpan.FromSeconds(30));
-                }
-            };
-            pane.Select("a.md");
-            pane.Sidebar.DeleteCommand.Execute(null);
-            Assert.True(PumpedDispatcher.PumpUntil(() => Volatile.Read(ref workers) == 1 && pane.Sidebar.ShowTrashProgress, TimeSpan.FromSeconds(10)), "premise: the trash never started");
-            cancel = LogicalById<Button>(bar, "CancelTrash");
-        }
+                    if (Interlocked.Increment(ref workers) == 1)
+                    {
+                        _ = held.Wait(Parks.Bound);
+                    }
+                };
+                pane.Select("a.md");
+                pane.Sidebar.DeleteCommand.Execute(null);
+                Assert.True(PumpedDispatcher.PumpUntil(() => Volatile.Read(ref workers) == 1 && pane.Sidebar.ShowTrashProgress, TimeSpan.FromSeconds(10)), "premise: the trash never started");
+                cancel = LogicalById<Button>(bar, "CancelTrash");
+            }
 
-        host.Settle();
-        AutomationPeer peer = UIElementAutomationPeer.CreatePeerForElement(cancel);
-        Assert.True(peer.IsEnabled(), "premise: the Cancel's peer says it is off while its work runs");
-        pane.TakeTheKeys(bar);
-        pane.TakeTheKeys(cancel);
+            host.Settle();
+            peer = UIElementAutomationPeer.CreatePeerForElement(cancel);
+            Assert.True(peer.IsEnabled(), "premise: the Cancel's peer says it is off while its work runs");
+            pane.TakeTheKeys(bar);
+            pane.TakeTheKeys(cancel);
 
-        if (work == "import")
-        {
-            import.ReleaseTheWorker();
-            ended = pane.Sidebar.ImportCompletion;
+            if (work == "import")
+            {
+                import.ReleaseTheWorker();
+                ended = pane.Sidebar.ImportCompletion;
+            }
+            else
+            {
+                held.Set();
+                ended = pane.Sidebar.TrashCompletion;
+            }
         }
-        else
+        finally
         {
             held.Set();
-            ended = pane.Sidebar.TrashCompletion;
         }
 
         PumpedDispatcher.PumpUntilDrained(ended, TimeSpan.FromSeconds(30));
@@ -847,7 +855,7 @@ public sealed class FilesPaneKeysFirstTests
         {
             if (Interlocked.Increment(ref workers) == 1)
             {
-                _ = held.Wait(TimeSpan.FromSeconds(30));
+                _ = held.Wait(Parks.Bound);
             }
         };
         IInputElement? atTheQuestion = null;

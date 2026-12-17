@@ -608,6 +608,7 @@ fn parse_source(source: &str, offset: usize, warnings: &mut Vec<DqlWarning>) -> 
             source: Some(QuerySource::Linked {
                 from_path: link,
                 depth: 1,
+                chosen_from_list: false,
             }),
             filter: None,
         };

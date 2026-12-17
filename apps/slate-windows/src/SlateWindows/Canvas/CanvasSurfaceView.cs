@@ -1187,10 +1187,16 @@ internal sealed class CanvasSurfaceView : UserControl, ICanvasSurfacePresenter
         view.TryDeliverFocus();
     }
 
+    /// <summary>Plan 47 CB-35b (#2070): the last subscriber of the outline's
+    /// publication (a keystroke, the posted answer, a load, a reload, a
+    /// mutation's refresh, a repair, a state change), so the publication ends
+    /// here, laid out. The model swap is no site: a settle there moved a
+    /// canvas board in a pane behind another tab (measured).</summary>
     private void OnOutlinePublished(object? sender, EventArgs e)
     {
         Render();
         TryDeliverFocus();
+        PublishedList.Settle(this);
     }
 
     /// <summary>

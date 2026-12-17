@@ -562,6 +562,8 @@ public sealed partial class GraphDocumentTests
             using var reached = new ManualResetEventSlim(false);
             using var secondReached = new ManualResetEventSlim(false);
             int parks = 0;
+            bool firstRanOut = false;
+            bool secondRanOut = false;
             // BOTH pairs park (W6-2 PR B, TGB-2): the stale one so the world
             // can move past it, and the superseding one so the "nothing
             // installed yet" assertion below is a fact and not a race — the
@@ -573,30 +575,44 @@ public sealed partial class GraphDocumentTests
                 if (park == 1)
                 {
                     reached.Set();
-                    gate.Wait(TimeSpan.FromSeconds(10));
+                    if (!gate.Wait(TimeSpan.FromSeconds(60)))
+                    {
+                        Volatile.Write(ref firstRanOut, true);
+                    }
                 }
                 else if (park == 2)
                 {
                     secondReached.Set();
-                    gate.Wait(TimeSpan.FromSeconds(10));
+                    if (!gate.Wait(TimeSpan.FromSeconds(40)))
+                    {
+                        Volatile.Write(ref secondRanOut, true);
+                    }
                 }
             };
-            document.ViewState.Filter = new GraphFilter(true, true, false);
-            GraphLoadToken inFlight = document.Load(GraphLoadKind.Pair, GraphAnnouncePolicy.Silent);
-            // The pair has made BOTH crossings at G1 before the world moves
-            // (IPB-6): its envelope is the stale one by construction.
-            Assert.True(reached.Wait(TimeSpan.FromSeconds(10)), "the pair never reached the gate");
-            _ = host.Session.CreateExclusive("theta.md", "# Theta\n\n[[a]]\n");
-            host.Workspace.NotifyGraphOfVaultChange();
-            // The probe's apply issues the superseding silent pair: a fresh
-            // seq while the first pair is still parked.
-            Assert.True(
-                PumpedDispatcher.PumpUntil(() => document.SeqForTests > inFlight.Seq),
-                "the probe never superseded the in-flight pair");
-            Assert.True(secondReached.Wait(TimeSpan.FromSeconds(10)), "the superseding pair never reached the gate");
-            Assert.Empty(installed);
-            gate.Set();
+            try
+            {
+                document.ViewState.Filter = new GraphFilter(true, true, false);
+                GraphLoadToken inFlight = document.Load(GraphLoadKind.Pair, GraphAnnouncePolicy.Silent);
+                // The pair has made BOTH crossings at G1 before the world moves
+                // (IPB-6): its envelope is the stale one by construction.
+                Assert.True(reached.Wait(TimeSpan.FromSeconds(10)), "the pair never reached the gate");
+                _ = host.Session.CreateExclusive("theta.md", "# Theta\n\n[[a]]\n");
+                host.Workspace.NotifyGraphOfVaultChange();
+                // The probe's apply issues the superseding silent pair: a fresh
+                // seq while the first pair is still parked.
+                Assert.True(
+                    PumpedDispatcher.PumpUntil(() => document.SeqForTests > inFlight.Seq),
+                    "the probe never superseded the in-flight pair");
+                Assert.True(secondReached.Wait(TimeSpan.FromSeconds(10)), "the superseding pair never reached the gate");
+                Assert.Empty(installed);
+            }
+            finally
+            {
+                gate.Set();
+            }
             host.Settle();
+            Assert.False(Volatile.Read(ref firstRanOut), "the stale pair ran out before its release");
+            Assert.False(Volatile.Read(ref secondRanOut), "the superseding pair ran out before its release");
 
             // Exactly ONE install — the superseding pair's; the stale G1
             // result dropped at step (i) of the receiver.
@@ -890,21 +906,36 @@ public sealed partial class GraphDocumentTests
         {
             using var host = new Host(vault.Root);
             var gate = new ManualResetEventSlim(false);
-            var creator = new RecordingCreator(host.Session, beforeCreate: () => gate.Wait(TimeSpan.FromSeconds(10)));
-            host.Workspace.GraphNoteCreator = creator;
-            host.Workspace.OpenGraph();
-            host.Settle();
-            GraphDocumentViewModel document = host.Document;
-            GraphTableRow ghost = document.Publication.Rows.First(r => r.Kind == GraphNodeKind.Ghost);
-            string expectedPath = SlateUniffiMethods.GraphGhostNotePath(ghost.Label);
+            bool ranOut = false;
+            var creator = new RecordingCreator(host.Session, beforeCreate: () =>
+            {
+                if (!gate.Wait(TimeSpan.FromSeconds(10)))
+                {
+                    Volatile.Write(ref ranOut, true);
+                }
+            });
+            string expectedPath;
+            try
+            {
+                host.Workspace.GraphNoteCreator = creator;
+                host.Workspace.OpenGraph();
+                host.Settle();
+                GraphDocumentViewModel document = host.Document;
+                GraphTableRow ghost = document.Publication.Rows.First(r => r.Kind == GraphNodeKind.Ghost);
+                expectedPath = SlateUniffiMethods.GraphGhostNotePath(ghost.Label);
 
-            document.Activate(ghost, modified: false);
-            host.Workspace.CloseActiveTabCommand.Execute(null);
-            Assert.Null(host.Workspace.GraphDocument);
-            host.ShellEvents.Clear();
-            gate.Set();
+                document.Activate(ghost, modified: false);
+                host.Workspace.CloseActiveTabCommand.Execute(null);
+                Assert.Null(host.Workspace.GraphDocument);
+                host.ShellEvents.Clear();
+            }
+            finally
+            {
+                gate.Set();
+            }
             PumpedDispatcher.PumpUntilDrained(host.Workspace.DrainGraphNoteCreationForTests());
             PumpedDispatcher.Drain();
+            Assert.False(Volatile.Read(ref ranOut), "the parked create ran out before its release");
 
             Assert.Equal([expectedPath], creator.Landed);
             Assert.Contains(host.ShellEvents, e => e is A11yEvent.Graph g && g.Event is GraphA11yEvent.GraphStatus { Note: GraphStatusNote.NoteCreated });
@@ -1226,24 +1257,40 @@ public sealed partial class GraphDocumentTests
         {
             using var host = new Host(vault.Root);
             using var gate = new ManualResetEventSlim(false);
-            var creator = new RecordingCreator(host.Session, beforeCreate: () => gate.Wait(TimeSpan.FromSeconds(10)));
-            host.Workspace.GraphNoteCreator = creator;
-            host.Workspace.OpenGraph();
-            host.Settle();
-            GraphDocumentViewModel document = host.Document;
-            GraphTableRow ghost = document.Publication.Rows.First(r => r.Kind == GraphNodeKind.Ghost);
-            string expectedPath = SlateUniffiMethods.GraphGhostNotePath(ghost.Label);
-            string note = document.Publication.Rows.First(r => r.Kind == GraphNodeKind.Note).Path!;
+            bool ranOut = false;
+            var creator = new RecordingCreator(host.Session, beforeCreate: () =>
+            {
+                if (!gate.Wait(TimeSpan.FromSeconds(10)))
+                {
+                    Volatile.Write(ref ranOut, true);
+                }
+            });
+            string expectedPath;
+            WorkspaceTabViewModel moved;
+            try
+            {
+                host.Workspace.GraphNoteCreator = creator;
+                host.Workspace.OpenGraph();
+                host.Settle();
+                GraphDocumentViewModel document = host.Document;
+                GraphTableRow ghost = document.Publication.Rows.First(r => r.Kind == GraphNodeKind.Ghost);
+                expectedPath = SlateUniffiMethods.GraphGhostNotePath(ghost.Label);
+                string note = document.Publication.Rows.First(r => r.Kind == GraphNodeKind.Note).Path!;
 
-            document.Activate(ghost, modified: false);
-            // The reader moves to a note while the create is parked.
-            host.Workspace.OpenPath(note, WorkspaceOpenTarget.NewTab);
-            WorkspaceTabViewModel moved = host.Workspace.ActiveGroup.ActiveTab!;
-            Assert.False(moved.IsGraph);
-            host.ShellEvents.Clear();
-            gate.Set();
+                document.Activate(ghost, modified: false);
+                // The reader moves to a note while the create is parked.
+                host.Workspace.OpenPath(note, WorkspaceOpenTarget.NewTab);
+                moved = host.Workspace.ActiveGroup.ActiveTab!;
+                Assert.False(moved.IsGraph);
+                host.ShellEvents.Clear();
+            }
+            finally
+            {
+                gate.Set();
+            }
             PumpedDispatcher.PumpUntilDrained(host.Workspace.DrainGraphNoteCreationForTests());
             PumpedDispatcher.Drain();
+            Assert.False(Volatile.Read(ref ranOut), "the parked create ran out before its release");
 
             Assert.Equal([expectedPath], creator.Landed);
             Assert.Same(moved, host.Workspace.ActiveGroup.ActiveTab);
@@ -1317,29 +1364,46 @@ public sealed partial class GraphDocumentTests
             document.PublicationInstalled += _ => installs++;
             using var gate = new ManualResetEventSlim(false);
             using var reached = new ManualResetEventSlim(false);
+            // The park runs out only if nothing released it: the pair then
+            // went on by itself, which this fact must not read as a drain.
+            bool ranOut = false;
             document.FetchGateForTests = () =>
             {
                 reached.Set();
-                gate.Wait(TimeSpan.FromSeconds(10));
-            };
-            document.ViewState.Filter = new GraphFilter(true, true, false);
-            _ = document.Load(GraphLoadKind.Pair, GraphAnnouncePolicy.Silent);
-            Assert.True(reached.Wait(TimeSpan.FromSeconds(10)), "the pair never reached the gate");
-            // The release comes from the pool ONLY once the teardown has
-            // retired the document (IPC-2's deterministic barrier: the
-            // retirement happens inside Dispose, before its bounded wait);
-            // this thread never pumps.
-            _ = Task.Run(() =>
-            {
-                var spin = new SpinWait();
-                while (!document.IsRetired)
+                // Call 9's counting rule (#2150, ruling 9 (i)): reached returns
+                // when the park starts, and Dispose up to the retirement has no
+                // bound of its own, so the sum is 0 s; with 10 s of room, 10 s.
+                if (!gate.Wait(TimeSpan.FromSeconds(10)))
                 {
-                    spin.SpinOnce();
+                    Volatile.Write(ref ranOut, true);
                 }
+            };
+            try
+            {
+                document.ViewState.Filter = new GraphFilter(true, true, false);
+                _ = document.Load(GraphLoadKind.Pair, GraphAnnouncePolicy.Silent);
+                Assert.True(reached.Wait(TimeSpan.FromSeconds(10)), "the pair never reached the gate");
+                // The release comes from the pool ONLY once the teardown has
+                // retired the document (IPC-2's deterministic barrier: the
+                // retirement happens inside Dispose, before its bounded wait);
+                // this thread never pumps.
+                _ = Task.Run(() =>
+                {
+                    var spin = new SpinWait();
+                    while (!document.IsRetired)
+                    {
+                        spin.SpinOnce();
+                    }
+                    gate.Set();
+                });
+                host.Workspace.Dispose();
+            }
+            finally
+            {
                 gate.Set();
-            });
-            host.Workspace.Dispose();
+            }
 
+            Assert.False(Volatile.Read(ref ranOut), "the parked pair's gate ran out before the teardown released it");
             Assert.True(document.IsRetired);
             // Read before anything pumps: the teardown's own bounded drain
             // saw the tracked work end. A teardown that ran out its bound

@@ -211,7 +211,14 @@ public sealed class PanelWorkSchedulerTests
         Assert.NotNull(probe);
         // Never disposed: a removal that reaches the seam late must find it set.
         var untrack = new ManualResetEventSlim();
-        probe.BeforeUntrackForTests = _ => untrack.Wait(TimeSpan.FromSeconds(30));
+        bool ranOut = false;
+        probe.BeforeUntrackForTests = _ =>
+        {
+            if (!untrack.Wait(TimeSpan.FromSeconds(30)))
+            {
+                Volatile.Write(ref ranOut, true);
+            }
+        };
         try
         {
             probe.Run();
@@ -224,6 +231,7 @@ public sealed class PanelWorkSchedulerTests
                 await Task.WhenAny(drain, Task.Delay(TimeSpan.FromSeconds(5))) == drain,
                 "the drain waited for the pool to remove work that had already ended");
             await drain;
+            Assert.False(Volatile.Read(ref ranOut), "the held removal ran out before its release");
         }
         finally
         {
@@ -247,7 +255,14 @@ public sealed class PanelWorkSchedulerTests
         });
         Assert.NotNull(probe);
         var untrack = new ManualResetEventSlim();
-        probe.BeforeUntrackForTests = _ => untrack.Wait(TimeSpan.FromSeconds(30));
+        bool ranOut = false;
+        probe.BeforeUntrackForTests = _ =>
+        {
+            if (!untrack.Wait(TimeSpan.FromSeconds(30)))
+            {
+                Volatile.Write(ref ranOut, true);
+            }
+        };
         try
         {
             probe.Run(beforeComputeReturns: () => throw new InvalidOperationException("a compute that throws"));
@@ -259,6 +274,7 @@ public sealed class PanelWorkSchedulerTests
             InvalidOperationException fault = await Assert.ThrowsAsync<InvalidOperationException>(() => drain);
             Assert.Equal("a compute that throws", fault.Message);
             Assert.Equal(0, probe.Applies);
+            Assert.False(Volatile.Read(ref ranOut), "the held removal ran out before its release");
         }
         finally
         {
@@ -284,11 +300,15 @@ public sealed class PanelWorkSchedulerTests
         probe.GateWorkOn(Task.CompletedTask);
         var untrack = new ManualResetEventSlim();
         Task? listed = null;
+        bool ranOut = false;
         probe.BeforeUntrackForTests = ended =>
         {
             Volatile.Write(ref listed, ended);
             // The `finally` below releases it on every path (#1851).
-            _ = untrack.Wait(ParkedWorkSafetyNet);
+            if (!untrack.Wait(ParkedWorkSafetyNet))
+            {
+                Volatile.Write(ref ranOut, true);
+            }
         };
         try
         {
@@ -300,6 +320,7 @@ public sealed class PanelWorkSchedulerTests
             Task drain = Task.Run(probe.DrainAll);
             Assert.True(await Task.WhenAny(drain, Task.Delay(TimeSpan.FromSeconds(5))) == drain, "the drain never ended");
             _ = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => drain);
+            Assert.False(Volatile.Read(ref ranOut), "the held removal ran out before its release");
         }
         finally
         {
@@ -517,7 +538,7 @@ public sealed class PanelWorkSchedulerTests
             // The fact's `finally` releases it on every path. A 10 s timer here
             // let a runner stalled past it run the callback before the shutdown,
             // so the apply landed (#1851, #1765).
-            _ = Release.Wait(ParkedWorkSafetyNet);
+            _ = Release.Wait(Parks.Bound);
             d(state);
         }
     }
@@ -587,6 +608,7 @@ public sealed class PanelWorkSchedulerTests
         using var insideOperation = new ManualResetEventSlim(false);
         using var releaseOperation = new ManualResetEventSlim(false);
         using var queued = new ManualResetEventSlim(false);
+        bool ranOut = false;
         var thread = new Thread(() =>
         {
             dispatcher = Dispatcher.CurrentDispatcher;
@@ -617,7 +639,10 @@ public sealed class PanelWorkSchedulerTests
                 {
                     insideOperation.Set();
                     // The `finally` below releases it on every path (#1851).
-                    _ = releaseOperation.Wait(ParkedWorkSafetyNet);
+                    if (!releaseOperation.Wait(ParkedWorkSafetyNet))
+                    {
+                        Volatile.Write(ref ranOut, true);
+                    }
                     dispatcher.InvokeShutdown();
                 }));
             Assert.True(insideOperation.Wait(TimeSpan.FromSeconds(10)), "the dispatcher never entered the blocking operation");
@@ -632,6 +657,7 @@ public sealed class PanelWorkSchedulerTests
             Task drain = probe.DrainAll();
             Assert.True(await Task.WhenAny(drain, Task.Delay(TimeSpan.FromSeconds(10))) == drain, "the drain waited on an aborted operation");
             await drain;
+            Assert.False(Volatile.Read(ref ranOut), "the blocking operation ran out before its release");
             Assert.NotNull(probe.ComputeThread);
             Assert.Equal(0, probe.Applies);
             Assert.True(Untracked(probe), "the ended work never left the tracked set");
