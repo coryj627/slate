@@ -276,6 +276,24 @@ impl Default for DiagramBudgets {
 /// The diagram the warm-up draws: one node, so one text measurement.
 const RENDERER_WARM_UP_SOURCE: &str = "flowchart LR\nA";
 
+/// A font family no machine has. Its measurement misses the renderer's
+/// disk font cache, which keeps only faces it found, so it reads the
+/// system fonts on every machine, cache or not. Measuring only the
+/// default family could be served from that cache and leave the scan to
+/// the first diagram that needs a family the cache lacks (an
+/// entity-relationship badge's, say), inside that diagram's budget.
+const RENDERER_WARM_UP_FONT_FAMILY: &str = "slate-renderer-warm-up";
+
+/// The warm-up's renders: the unknown family's, which reads the system
+/// fonts, then the default family's, which loads its face. What they
+/// return is not needed.
+fn warm_the_renderer() {
+    let mut options = mermaid_rs_renderer::RenderOptions::default();
+    options.theme.font_family = RENDERER_WARM_UP_FONT_FAMILY.to_owned();
+    let _ = mermaid_rs_renderer::render_with_options(RENDERER_WARM_UP_SOURCE, options);
+    let _ = mermaid_rs_renderer::render(RENDERER_WARM_UP_SOURCE);
+}
+
 /// The renderer's one-time warm-up in this process (#2131).
 static RENDERER_WARM_UP: RendererWarmUp = RendererWarmUp::new();
 
@@ -366,7 +384,7 @@ impl RendererWarmUp {
                         let _ = seam(RENDERER_WARM_UP_SOURCE);
                         return;
                     }
-                    let _ = mermaid_rs_renderer::render(RENDERER_WARM_UP_SOURCE);
+                    warm_the_renderer();
                 }));
             })
             .is_ok()
@@ -2063,8 +2081,10 @@ mod tests {
     }
 
     /// #2131: the warm-up's diagram reaches the real renderer's layout,
-    /// where its label is measured. A source the renderer refused at parse
-    /// would measure nothing and leave the renderer cold.
+    /// where its label is measured, in the default family and in the
+    /// unknown one. A source the renderer refused at parse would measure
+    /// nothing and leave the renderer cold; a family the renderer did not
+    /// take would leave the system fonts to the disk cache.
     #[test]
     fn the_warm_up_diagram_is_drawn_with_its_label() {
         let svg = mermaid_rs_renderer::render(RENDERER_WARM_UP_SOURCE)
@@ -2072,6 +2092,15 @@ mod tests {
         assert!(
             svg.contains(">A<"),
             "the warm-up diagram's label is not in its drawing"
+        );
+        let mut options = mermaid_rs_renderer::RenderOptions::default();
+        options.theme.font_family = RENDERER_WARM_UP_FONT_FAMILY.to_owned();
+        let svg = mermaid_rs_renderer::render_with_options(RENDERER_WARM_UP_SOURCE, options)
+            .expect("the warm-up diagram renders in the unknown family");
+        assert!(svg.contains(">A<"));
+        assert!(
+            svg.contains(RENDERER_WARM_UP_FONT_FAMILY),
+            "the renderer did not take the warm-up's family"
         );
     }
 
