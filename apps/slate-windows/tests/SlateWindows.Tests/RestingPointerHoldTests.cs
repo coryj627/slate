@@ -122,7 +122,12 @@ public sealed class RestingPointerHoldTests
             RestingPointerHold.Release(route);
             RestingPointerHold.Begin(route, rows);
             RestingPointerHold.Begin(route, rows);
-            Move(route);
+            // A move through WPF's input manager, as a real one comes: only a press reads.
+            InputManager.Current.ProcessInput(new MouseEventArgs(Mouse.PrimaryDevice, Environment.TickCount)
+            {
+                RoutedEvent = Mouse.PreviewMouseMoveEvent,
+                Source = route,
+            });
             Assert.True(said.Count == 0, $"a move at the held place had WPF read again: {string.Join(", ", said)}.");
 
             Press(route);

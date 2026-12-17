@@ -24,6 +24,9 @@
 // Plan 47 CB-38 (#1695) adds a touch's own events and the three drag
 // previews to the routes, a drag's arguments to what counts as input, and
 // the touch and stylus hooks to what sees input ahead of the routes.
+// #2096 adds the one input-manager hook the owner allowed (2026-12-16;
+// contract 40 AR-49 and the #1275 record carry the call): RestingPointerHold's
+// read before a press, pinned with every part of its own code.
 
 using System.Reflection;
 using System.Runtime.CompilerServices;
@@ -130,22 +133,23 @@ public sealed class ShellSealAdmissionCensus
     private static readonly Dictionary<(string File, string Handler), string> InputManagerHooksAllowed = new()
     {
         [("RestingPointerHold.cs", "ReadBeforeAPress")] =
-            "#2096 (owner's call): while a resting-pointer hold lasts, every press has WPF read what lies "
-            + "under the pointer first. It marks nothing handled, cancels nothing and takes no press; the "
-            + "press still goes through the window's routes and the seal's admission. With no hold on its "
-            + "thread the hook does nothing; with one, it only has WPF read again, which at a still pointer "
-            + "raises nothing.",
+            "#2096 (owner's call, 2026-12-16): while a resting-pointer hold lasts, every press has WPF read "
+            + "what lies under the pointer first. The handler marks nothing handled, cancels nothing and takes "
+            + "no press: the press goes on to WPF's own test and its routes as it came. With no hold on its "
+            + "thread the hook does nothing. With one, the read can raise a move or a mouse-over change, as "
+            + "WPF's own reads on a capture change do, and a move reaches the hold's OnMove. What the shell's "
+            + "move handlers may do there is not pinned (an accepted risk, #2180).",
     };
 
     /// <summary>The file that holds the one allowed input-manager hook, and its owning type.</summary>
     private const string InputManagerHookFile = "RestingPointerHold.cs";
     private const string InputManagerHookOwner = "RestingPointerHold";
 
-    /// <summary>Everything the allowed hook reaches besides its handler, token for token: the
-    /// holds it reads, the once-per-thread guard that subscribes it, and the read it makes
-    /// through <c>MouseForTests</c> down to WPF's <c>Mouse.Synchronize</c>. The hook's whole
-    /// effect lives in these parts and the handler, so each is pinned, and each is declared
-    /// once.</summary>
+    /// <summary>The hook's own code besides its handler, token for token: the holds it reads,
+    /// the once-per-thread guard that subscribes it, and the read it makes through
+    /// <c>MouseForTests</c> down to WPF's <c>Mouse.Synchronize</c>. Each is pinned and declared
+    /// once. What WPF's read then raises (a move, a mouse-over change) reaches handlers these
+    /// parts don't pin, such as the hold's OnMove; that is #2180's accepted risk.</summary>
     private static readonly Dictionary<string, string> InputManagerHookParts = new()
     {
         ["Holds"] = "privatestaticreadonlyConditionalWeakTable<UIElement,Hold>Holds=new();",
@@ -365,7 +369,7 @@ public sealed class ShellSealAdmissionCensus
     // reviewed body: the same hook elsewhere, another hook in its file, or its handler changed
     // to act on input is still refused.
     [InlineData("input-manager-allowed-elsewhere", "class Other { void M() { InputManager.Current.PreProcessInput += ReadBeforeAPress; } }")]
-    [InlineData("input-manager-allowed-file-other-hook", "class RestingPointerHold { void M() { InputManager.Current.PostProcessInput += ReadBeforeAPress; } static void ReadBeforeAPress(object sender, ProcessInputEventArgs e) { if (e.StagingItem.Input.RoutedEvent != Mouse.PreviewMouseDownEvent) { return; } foreach (KeyValuePair<UIElement, Hold> held in Holds) { if (held.Key.Dispatcher.CheckAccess()) { MouseForTests.Synchronize(); return; } } } }")]
+    [InlineData("input-manager-hook-part", "        Holds.Remove(route);|=>|        Holds.Remove(route);\n        InputManager.Current.PostProcessInput += (_, _) => { };")]
     [InlineData("input-manager-allowed-shadowed", "            PreProcessInputEventHandler ReadBeforeAPress = (_, e) => e.Cancel();\n            InputManager.Current.PreProcessInput += ReadBeforeAPress;")]
     [InlineData("input-manager-allowed-twice", "            InputManager.Current.PreProcessInput += ReadBeforeAPress;\n            InputManager.Current.PreProcessInput += ReadBeforeAPress;")]
     [InlineData("input-manager-read-replaced", "class Other { void M() { RestingPointerHold.MouseForTests = null!; } }")]
@@ -384,7 +388,7 @@ public sealed class ShellSealAdmissionCensus
     [InlineData("input-manager-hook-part", "using System.Windows.Input;|=>|using System.Windows.Input;\nusing ThreadStaticAttribute = System.NonSerializedAttribute;")]
     [InlineData("input-manager-hook-part", "        Holds.Remove(route);|=>|        Holds.Remove(route);\n        t_readsBeforeAPress = false;")]
     [InlineData("input-manager-hook-part", "    private sealed class WpfMouse : IHeldMouse|=>|    private static class Mouse\n    {\n        internal static readonly RoutedEvent PreviewMouseDownEvent = System.Windows.Input.Mouse.PreviewMouseDownEvent;\n\n        internal static void Synchronize() => Keyboard.ClearFocus();\n    }\n\n    private sealed class WpfMouse : IHeldMouse")]
-    [InlineData("input-manager-allowed-body-changed", "class RestingPointerHold { void M() { InputManager.Current.PreProcessInput += ReadBeforeAPress; } static void ReadBeforeAPress(object sender, PreProcessInputEventArgs e) { if (e.StagingItem.Input.RoutedEvent != Mouse.PreviewMouseDownEvent) { return; } foreach (KeyValuePair<UIElement, Hold> held in Holds) { if (held.Key.Dispatcher.CheckAccess()) { MouseForTests.Synchronize(); e.Cancel(); return; } } } }")]
+    [InlineData("input-manager-hook-part", "                MouseForTests.Synchronize();|=>|                MouseForTests.Synchronize();\n                e.Cancel();")]
     [InlineData("double-click-class-handler", "class Other { static Other() { EventManager.RegisterClassHandler(typeof(ListBox), Control.MouseDoubleClickEvent, new MouseButtonEventHandler(X), true); } }")]
     [InlineData("double-click-override", "class Other : ListBox { protected override void OnMouseDoubleClick(MouseButtonEventArgs e) => Run(); }")]
     [InlineData("click-count-read", "class Other { void Pressed(object s, MouseButtonEventArgs e) { if (e.ClickCount == 2) Run(); } }")]
@@ -549,8 +553,6 @@ public sealed class ShellSealAdmissionCensus
             "focus-allowance-other-input" => PastHandledOffenders([new Unit("RegionFocusGuard.cs", Parse(source))]),
             "row-tracker-input-key" or "row-tracker-input-pointer" =>
                 PastHandledOffenders([new Unit("ComboBoxRowPlaces.cs", Parse(source))]),
-            "input-manager-allowed-file-other-hook" or "input-manager-allowed-body-changed" =>
-                PastHandledOffenders([new Unit("RestingPointerHold.cs", Parse(source))]),
             _ => PastHandledOffenders([new Unit("Other.cs", Parse(source))]),
         };
         Assert.True(found.Count > 0, $"the census missed a planted {bypass} bypass");
