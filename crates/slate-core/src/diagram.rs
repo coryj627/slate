@@ -216,11 +216,19 @@ pub const MAX_RENDER_TIME_PER_NOTE: Duration = Duration::from_secs(20);
 pub const MAX_ABANDONED_RENDERS: usize = 2;
 
 /// Longest the renderer's one-time warm-up is waited on (#2131). The
-/// first text measurement in a process makes mermaid-rs-renderer 0.3.1
-/// read every system font while it holds its process-wide text measurer,
-/// and every render waits on that lock. Its cost is the machine's (its
-/// fonts, its disk, its load), never a note's, so it runs once, on a
-/// fixed one-node diagram, before any diagram's or note's clock starts.
+/// first measurement of a font family that mermaid-rs-renderer 0.3.1 has
+/// not cached on disk makes it read the system fonts while it holds its
+/// process-wide text measurer, and every render waits on that lock. Its
+/// disk cache needs `HOME` or `XDG_CACHE_HOME`, which Windows does not
+/// set, so there every process reads them once. The cost is the
+/// machine's (its fonts, its disk, its load), never a note's, so the
+/// warm-up draws a fixed one-node diagram once, before any diagram's or
+/// note's clock starts.
+///
+/// The first call in a process that renders a diagram may wait this long
+/// on the warm-up and then `MAX_RENDER_TIME_PER_NOTE` on the note: 50 s
+/// at most, once. Calls that arrive while the warm-up runs wait for what
+/// is left of it.
 pub const MAX_RENDERER_WARM_UP_TIME: Duration = Duration::from_secs(30);
 
 /// Most `url(` references one attribute value or `<style>` declaration
@@ -279,8 +287,12 @@ enum WarmUpState {
 }
 
 /// One warm-up render, shared by every caller that arrives while it runs.
-/// It ends warm whatever its render returned: the fonts were read either
-/// way. Nothing makes a warm renderer cold again.
+/// It ends warm whatever its render returned, as a render that measured
+/// its label has paid for the fonts. Nothing makes a warm renderer cold
+/// again. Fonts the warm-up's family did not need (an entity-relationship
+/// diagram's badge has a family of its own) are still read by the first
+/// diagram that needs them, inside its own budget; on Windows the system
+/// scan they would start has already run here.
 #[derive(Debug)]
 struct RendererWarmUp {
     state: std::sync::Mutex<WarmUpState>,
@@ -1989,10 +2001,10 @@ mod tests {
     #[test]
     fn a_slow_first_render_is_not_charged_to_the_first_diagram() {
         let _guard = renderer_test_guard();
-        let (_seam, calls) = slow_first_render(Duration::from_millis(400));
+        let (_seam, calls) = slow_first_render(Duration::from_secs(2));
         let rendered = render_diagram_blocks_reporting(
             &[flowchart(), flowchart()],
-            cold_budgets(Duration::from_millis(100)),
+            cold_budgets(Duration::from_secs(1)),
         );
         let statuses: Vec<DiagramRenderStatus> = rendered
             .blocks
@@ -2019,16 +2031,16 @@ mod tests {
     #[test]
     fn a_warm_up_past_its_budget_refuses_the_render_without_caching_it() {
         let _guard = renderer_test_guard();
-        let (_seam, calls) = slow_first_render(Duration::from_secs(1));
+        let (_seam, calls) = slow_first_render(Duration::from_secs(2));
         let budgets = DiagramBudgets {
-            max_warm_up_time: Duration::from_millis(100),
+            max_warm_up_time: Duration::from_millis(200),
             ..cold_budgets(MAX_RENDER_TIME_PER_DIAGRAM)
         };
         let started = Instant::now();
         let refused = render_diagram_blocks_reporting(&[flowchart(), flowchart()], budgets);
         let waited = started.elapsed();
         assert!(
-            waited < Duration::from_millis(800),
+            waited < Duration::from_millis(1500),
             "the note waited {waited:?} on a warm-up past its budget"
         );
         let starting = DiagramRenderStatus::RenderFailed {
@@ -2042,6 +2054,7 @@ mod tests {
             refused.transient,
             "a refusal while the renderer starts must not be cached"
         );
+        assert!(reaches(&calls, 1), "the warm-up never started its render");
         assert_eq!(calls.load(Ordering::SeqCst), 1, "only the warm-up ran");
         assert!(warms_up(budgets.warm_up), "the warm-up never ended");
         let after = render_diagram_blocks_reporting(&[flowchart()], budgets);
@@ -2049,17 +2062,30 @@ mod tests {
         assert!(!after.transient);
     }
 
+    /// #2131: the warm-up's diagram reaches the real renderer's layout,
+    /// where its label is measured. A source the renderer refused at parse
+    /// would measure nothing and leave the renderer cold.
+    #[test]
+    fn the_warm_up_diagram_is_drawn_with_its_label() {
+        let svg = mermaid_rs_renderer::render(RENDERER_WARM_UP_SOURCE)
+            .expect("the warm-up diagram renders");
+        assert!(
+            svg.contains(">A<"),
+            "the warm-up diagram's label is not in its drawing"
+        );
+    }
+
     /// #2131: the renderer's one-time set-up is not charged to the note's
     /// budget either.
     #[test]
     fn a_slow_first_render_is_not_charged_to_the_note() {
         let _guard = renderer_test_guard();
-        let (_seam, _calls) = slow_first_render(Duration::from_millis(400));
+        let (_seam, _calls) = slow_first_render(Duration::from_secs(2));
         let blocks = render_diagram_blocks_bounded(
             &[flowchart(), flowchart()],
             DiagramBudgets {
-                max_render_time_per_note: Duration::from_millis(150),
-                ..cold_budgets(Duration::from_millis(100))
+                max_render_time_per_note: Duration::from_millis(1500),
+                ..cold_budgets(Duration::from_secs(1))
             },
         );
         assert_eq!(blocks[0].render_status, DiagramRenderStatus::Ok);
@@ -2421,8 +2447,11 @@ mod tests {
             !RENDERER_POISONED.load(Ordering::SeqCst),
             "a parse diagnosis set the session-long flag"
         );
+        // This fact is about the flag, not time: the follow-up render has a
+        // budget no loaded runner reaches (#2131).
         assert_eq!(
-            render_diagram(&flowchart()).render_status,
+            render_diagram_within(&flowchart(), budgets_with(Duration::from_secs(60)))
+                .render_status,
             DiagramRenderStatus::Ok,
             "the render after a diagram whose error quotes its source"
         );
