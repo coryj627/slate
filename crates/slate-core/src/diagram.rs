@@ -2447,11 +2447,8 @@ mod tests {
             !RENDERER_POISONED.load(Ordering::SeqCst),
             "a parse diagnosis set the session-long flag"
         );
-        // This fact is about the flag, not time: the follow-up render has a
-        // budget no loaded runner reaches (#2131).
         assert_eq!(
-            render_diagram_within(&flowchart(), budgets_with(Duration::from_secs(60)))
-                .render_status,
+            render_diagram(&flowchart()).render_status,
             DiagramRenderStatus::Ok,
             "the render after a diagram whose error quotes its source"
         );
