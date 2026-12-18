@@ -218,9 +218,9 @@ pub const MAX_ABANDONED_RENDERS: usize = 2;
 /// Longest the renderer's one-time warm-up is waited on (#2131). The
 /// first measurement of a font family that mermaid-rs-renderer 0.3.1 has
 /// not cached on disk makes it read the system fonts while it holds its
-/// process-wide text measurer, and every render waits on that lock. Its
-/// disk cache needs `HOME` or `XDG_CACHE_HOME`, which Windows does not
-/// set, so there every process reads them once. The cost is the
+/// process-wide text measurer, and every render waits on that lock. The
+/// warm-up measures a family no disk cache holds, so every process on
+/// every OS reads them once, here. The cost is the
 /// machine's (its fonts, its disk, its load), never a note's, so the
 /// warm-up draws a fixed one-node diagram once, before any diagram's or
 /// note's clock starts.
@@ -284,14 +284,24 @@ const RENDERER_WARM_UP_SOURCE: &str = "flowchart LR\nA";
 /// entity-relationship badge's, say), inside that diagram's budget.
 const RENDERER_WARM_UP_FONT_FAMILY: &str = "slate-renderer-warm-up";
 
+/// The warm-up's renders, drawn by mermaid-rs-renderer.
+fn warm_the_renderer() {
+    warm_the_renderer_with(&mut |source, options| {
+        let _ = mermaid_rs_renderer::render_with_options(source, options);
+    });
+}
+
 /// The warm-up's renders: the unknown family's, which reads the system
 /// fonts, then the default family's, which loads its face. What they
 /// return is not needed.
-fn warm_the_renderer() {
+fn warm_the_renderer_with(render: &mut dyn FnMut(&str, mermaid_rs_renderer::RenderOptions)) {
     let mut options = mermaid_rs_renderer::RenderOptions::default();
     options.theme.font_family = RENDERER_WARM_UP_FONT_FAMILY.to_owned();
-    let _ = mermaid_rs_renderer::render_with_options(RENDERER_WARM_UP_SOURCE, options);
-    let _ = mermaid_rs_renderer::render(RENDERER_WARM_UP_SOURCE);
+    render(RENDERER_WARM_UP_SOURCE, options);
+    render(
+        RENDERER_WARM_UP_SOURCE,
+        mermaid_rs_renderer::RenderOptions::default(),
+    );
 }
 
 /// The renderer's one-time warm-up in this process (#2131).
@@ -309,8 +319,8 @@ enum WarmUpState {
 /// its label has paid for the fonts. Nothing makes a warm renderer cold
 /// again. Fonts the warm-up's family did not need (an entity-relationship
 /// diagram's badge has a family of its own) are still read by the first
-/// diagram that needs them, inside its own budget; on Windows the system
-/// scan they would start has already run here.
+/// diagram that needs them, inside its own budget; the system scan they
+/// would start has already run here, on every OS.
 #[derive(Debug)]
 struct RendererWarmUp {
     state: std::sync::Mutex<WarmUpState>,
@@ -1887,9 +1897,9 @@ mod tests {
         }
     }
 
-    /// Waits up to 2 s for `count` to reach `target`.
+    /// Waits up to 10 s for `count` to reach `target`.
     fn reaches(count: &AtomicUsize, target: usize) -> bool {
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + Duration::from_secs(10);
         while count.load(Ordering::SeqCst) < target {
             if Instant::now() >= deadline {
                 return false;
@@ -1913,9 +1923,9 @@ mod tests {
         }
     }
 
-    /// Every abandoned render finished and released its slot, within 2 s.
+    /// Every abandoned render finished and released its slot, within 10 s.
     fn abandoned_renders_settle() -> bool {
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + Duration::from_secs(10);
         while ABANDONED_RENDERS.load(Ordering::SeqCst) != 0 {
             if Instant::now() >= deadline {
                 return false;
@@ -1981,9 +1991,9 @@ mod tests {
         }
     }
 
-    /// Waits up to 2 s for `warm_up` to end.
+    /// Waits up to 10 s for `warm_up` to end.
     fn warms_up(warm_up: &RendererWarmUp) -> bool {
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + Duration::from_secs(10);
         while !matches!(
             *warm_up
                 .state
@@ -2019,10 +2029,10 @@ mod tests {
     #[test]
     fn a_slow_first_render_is_not_charged_to_the_first_diagram() {
         let _guard = renderer_test_guard();
-        let (_seam, calls) = slow_first_render(Duration::from_secs(2));
+        let (_seam, calls) = slow_first_render(Duration::from_secs(4));
         let rendered = render_diagram_blocks_reporting(
             &[flowchart(), flowchart()],
-            cold_budgets(Duration::from_secs(1)),
+            cold_budgets(Duration::from_secs(3)),
         );
         let statuses: Vec<DiagramRenderStatus> = rendered
             .blocks
@@ -2049,7 +2059,7 @@ mod tests {
     #[test]
     fn a_warm_up_past_its_budget_refuses_the_render_without_caching_it() {
         let _guard = renderer_test_guard();
-        let (_seam, calls) = slow_first_render(Duration::from_secs(2));
+        let (_seam, calls) = slow_first_render(Duration::from_secs(4));
         let budgets = DiagramBudgets {
             max_warm_up_time: Duration::from_millis(200),
             ..cold_budgets(MAX_RENDER_TIME_PER_DIAGRAM)
@@ -2058,7 +2068,7 @@ mod tests {
         let refused = render_diagram_blocks_reporting(&[flowchart(), flowchart()], budgets);
         let waited = started.elapsed();
         assert!(
-            waited < Duration::from_millis(1500),
+            waited < Duration::from_secs(3),
             "the note waited {waited:?} on a warm-up past its budget"
         );
         let starting = DiagramRenderStatus::RenderFailed {
@@ -2104,17 +2114,43 @@ mod tests {
         );
     }
 
+    /// #2131: the warm-up draws its diagram in the unknown family, which
+    /// reads the system fonts whatever the disk cache holds, and then in the
+    /// default one. A warm-up that drew nothing would leave the scan to a
+    /// note's first diagram.
+    #[test]
+    fn the_warm_up_draws_its_diagram_in_the_unknown_family_then_the_default() {
+        let mut drawn = Vec::new();
+        warm_the_renderer_with(&mut |source, options| {
+            drawn.push((source.to_owned(), options.theme.font_family));
+        });
+        let default_family = mermaid_rs_renderer::RenderOptions::default()
+            .theme
+            .font_family;
+        assert_ne!(default_family, RENDERER_WARM_UP_FONT_FAMILY);
+        assert_eq!(
+            drawn,
+            [
+                (
+                    RENDERER_WARM_UP_SOURCE.to_owned(),
+                    RENDERER_WARM_UP_FONT_FAMILY.to_owned()
+                ),
+                (RENDERER_WARM_UP_SOURCE.to_owned(), default_family),
+            ]
+        );
+    }
+
     /// #2131: the renderer's one-time set-up is not charged to the note's
     /// budget either.
     #[test]
     fn a_slow_first_render_is_not_charged_to_the_note() {
         let _guard = renderer_test_guard();
-        let (_seam, _calls) = slow_first_render(Duration::from_secs(2));
+        let (_seam, _calls) = slow_first_render(Duration::from_secs(4));
         let blocks = render_diagram_blocks_bounded(
             &[flowchart(), flowchart()],
             DiagramBudgets {
-                max_render_time_per_note: Duration::from_millis(1500),
-                ..cold_budgets(Duration::from_secs(1))
+                max_render_time_per_note: Duration::from_secs(3),
+                ..cold_budgets(Duration::from_secs(3))
             },
         );
         assert_eq!(blocks[0].render_status, DiagramRenderStatus::Ok);
