@@ -351,12 +351,18 @@ Toolchain, matching the Namespace image the lanes run on today:
 - `rustup` with the pinned toolchain from `rust-toolchain.toml` (1.97.1) and
   the `x86_64-pc-windows-msvc` and `aarch64-pc-windows-msvc` targets
   pre-materialised.
-- .NET 10 SDK (current 10.0.4xx) installed to `C:\dotnet`, owned by
-  `runner`, with machine-wide `DOTNET_ROOT` and `DOTNET_INSTALL_DIR` pointing
-  there and `C:\dotnet` first on `PATH`. `actions/setup-dotnet` still runs
-  in the workflow: it finds the version there and skips the download, and
-  when a newer 10.0.x patch exists it can install it without elevation
-  (the default `C:\Program Files\dotnet` would fail for a standard user).
+- No .NET (#2118, CB-44, the owner's call of 2026-12-09; this replaces the
+  .NET 10 SDK the image installed into `C:\dotnet` until then).
+  Provisioning installs none. It creates `C:\dotnet` empty and owned by
+  `runner`, and keeps the machine-wide `DOTNET_ROOT` and
+  `DOTNET_INSTALL_DIR` pointing there and `C:\dotnet` on `PATH`, for re-runs
+  of runs made before CB-44, whose `actions/setup-dotnet` installs there.
+  Every CI job that runs .NET installs the SDK `global.json` pins itself
+  (#1614, `scripts/windows/install-dotnet-sdk.ps1`), into its own
+  `runner.temp`, from the exact archive and SHA-512
+  `scripts/windows/dotnet-sdk.json` names, and puts it first on `PATH` and
+  in the roots; no workflow uses `actions/setup-dotnet`. The build refuses
+  to seal a fresh image with any entry in `C:\dotnet`.
 - `rustup` installed per-user as `runner` (so `rustup target add` and
   `cargo install` write to `runner`'s own profile); VS Build Tools, git
   and PowerShell 7 (the MSI, on the machine `PATH`: every Windows lane
@@ -390,18 +396,19 @@ Toolchain, matching the Namespace image the lanes run on today:
 - `ci/windows-runner/golden/versions.json` is the golden image's single pin
   file (runner, Python, Git and rustup-init versions, each with its
   SHA-256 and, in `sources`, where the hash was published; Rust toolchain,
-  uniffi-bindgen-cs tag, .NET channel, resolvers); the Pester suite
-  asserts its Rust and bindgen pins equal `rust-toolchain.toml` and
-  `apps/slate-windows/uniffi-bindgen-cs.version`. The two evergreen
-  downloads (the VS Build Tools bootstrapper and `dotnet-install.ps1`,
-  which Microsoft replaces at every release, so no hash can pin them)
-  must carry a valid Authenticode signature from `Microsoft Corporation`
-  instead; every download is checked one way or the other.
+  uniffi-bindgen-cs tag, resolvers); it pins no .NET (CB-44). The Pester
+  suite asserts its Rust and bindgen pins equal `rust-toolchain.toml` and
+  `apps/slate-windows/uniffi-bindgen-cs.version`. The one evergreen
+  download, the VS Build Tools bootstrapper, which Microsoft replaces at
+  every release, so no hash can pin it, must carry a valid Authenticode
+  signature from `Microsoft Corporation` instead; every download is checked
+  one way or the other.
 
 Refresh triggers (runbook): the Rust toolchain pin, the uniffi-bindgen-cs
-tag, the runner version (GitHub refuses runners older than its support
-window), or the .NET SDK band changes. A refresh rebuilds the golden disk;
-cache parents are untouched.
+tag, or the runner version (GitHub refuses runners older than its support
+window). A move of the .NET SDK pin needs no refresh: provisioning installs
+no .NET (CB-44). A refresh rebuilds the golden disk; cache parents are
+untouched.
 
 ### 5. Workflow changes
 

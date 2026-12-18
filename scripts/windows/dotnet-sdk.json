@@ -1,0 +1,8 @@
+{
+  "version": "10.0.404",
+  "runtime": "10.0.15",
+  "url": "https://builds.dotnet.microsoft.com/dotnet/Sdk/10.0.404/dotnet-sdk-10.0.404-win-x64.zip",
+  "sha512": "330ddd2665b43cd2e428216a0d8ea1ac7bb19b5434fdc530e62010dc3b52823a620bf95489d628e1ed6f5122401793ee4887cca4a019122361a1231497f632ee",
+  "released": "2026-11-10",
+  "source": "https://builds.dotnet.microsoft.com/dotnet/release-metadata/10.0/releases.json"
+}

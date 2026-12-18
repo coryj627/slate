@@ -22,10 +22,13 @@ on:
       - 'scripts/windows/wer-dumps.ps1'
       - '.github/workflows/nightly.yml'
       - '.github/workflows/windows-ci-pilot.yml'
-      # The setup-dotnet guards read the composite build action and the SDK pin,
-      # and refuse a second global.json anywhere.
+      # The .NET SDK guards read the composite build action and the SDK pin,
+      # and refuse a second global.json anywhere; DotnetSdk.Tests.ps1 runs the
+      # install's script against a test pin (#1614).
       - '.github/actions/windows-native-build/action.yml'
       - '**/global.json'
+      - 'scripts/windows/install-dotnet-sdk.ps1'
+      - 'scripts/windows/dotnet-sdk.json'
       # The branch-cleanup guard (Workflows.Tests.ps1) and behaviour test
       # (BranchCleanup.Tests.ps1) must run when that workflow or its script changes.
       - '.github/workflows/branch-cleanup.yml'
