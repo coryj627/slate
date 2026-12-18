@@ -1379,8 +1379,9 @@ internal static class ReadingDocumentBuilder
     /// projection-wide pool (<paramref name="remainingDiagramRenderBytes"/>,
     /// charged on entry — a failed decode spent the work too), the visual
     /// frozen so it can cross from the diagram stage's worker to the
-    /// dispatcher. Core's "busy" render and the host's "image-busy" decode
-    /// are transient: shown, never remembered, retried by the next refresh.
+    /// dispatcher. Core's "busy" and "starting" renders and the host's
+    /// "image-busy" decode are transient: shown, never remembered, retried by
+    /// the next refresh.
     /// </summary>
     internal static DiagramOutcome ResolveDiagramOutcome(
         DiagramBlock? matched, ref int remainingDiagramRenderBytes)
@@ -1412,7 +1413,9 @@ internal static class ReadingDocumentBuilder
                 return new DiagramOutcome.Failed(
                     description, landing, "Diagram could not be rendered", failed.Message,
                     Transient: string.Equals(
-                        failed.Message, CoreDiagramBusyMessage, StringComparison.Ordinal));
+                            failed.Message, CoreDiagramBusyMessage, StringComparison.Ordinal)
+                        || string.Equals(
+                            failed.Message, CoreDiagramStartingMessage, StringComparison.Ordinal));
         }
         if (matched.Svg is not { Length: > 0 } svg)
         {
@@ -1470,6 +1473,20 @@ internal static class ReadingDocumentBuilder
     internal static string CoreDiagramBusyMessage =>
         s_coreDiagramBusyMessage ??= SlateUniffiMethods.RenderTimeExceededMessage(
             "busy", CoreDiagramRenderBudgetSeconds);
+
+    /// <summary>Core's renderer warm-up budget in seconds
+    /// (<c>MAX_RENDERER_WARM_UP_TIME</c>, diagram.rs), which names it in
+    /// the "starting" sentence.</summary>
+    internal const ulong CoreRendererWarmUpBudgetSeconds = 30;
+
+    private static string? s_coreDiagramStartingMessage;
+
+    /// <summary>Core's sentence for a render refused while its renderer's
+    /// one-time warm-up still runs past its budget (#2131): a refusal, not a
+    /// failure of this diagram, so it is never remembered. Read once.</summary>
+    internal static string CoreDiagramStartingMessage =>
+        s_coreDiagramStartingMessage ??= SlateUniffiMethods.RenderTimeExceededMessage(
+            "starting", CoreRendererWarmUpBudgetSeconds);
 
     /// <summary>Main's rendered shape around <paramref name="element"/>
     /// (WB-20, #1317), for a fresh build and for the in-place completion:

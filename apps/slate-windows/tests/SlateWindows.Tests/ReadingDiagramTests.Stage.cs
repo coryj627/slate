@@ -841,6 +841,41 @@ public sealed partial class ReadingDiagramTests
         });
     }
 
+    /// <summary>#2131: core's refusal while its renderer is still starting
+    /// past its warm-up budget is transient as "busy" is: shown but never
+    /// landed, so the next refresh retries it and draws the diagram. The
+    /// sentence is core's own, read through the bindings.</summary>
+    [Fact]
+    public void AStartingDiagramRefusalIsRetriedByTheNextRefresh()
+    {
+        RunSta(() =>
+        {
+            string starting = SlateUniffiMethods.RenderTimeExceededMessage("starting", 30);
+            bool refusing = true;
+            using var harness = StageHarness.Open(
+                "reading-diagram-starting",
+                StageNote,
+                model => model.DiagramBlocksOverrideForTests = blocks => refusing
+                    ? blocks.Select(block => block with
+                    {
+                        Svg = null,
+                        RenderStatus = new DiagramRenderStatus.RenderFailed(starting),
+                    }).ToArray()
+                    : blocks);
+            harness.Land();
+            Assert.Contains(starting, harness.PatternText(), StringComparison.Ordinal);
+
+            refusing = false;
+            int applies = harness.Applies;
+            harness.Model.Refresh();
+            PumpedDispatcher.Drain();
+            Assert.Equal(applies + 1, harness.Applies);
+            Assert.True(harness.Model.DiagramsPendingForTests);
+            harness.Land();
+            Assert.NotNull(harness.Placeholder().Content);
+        });
+    }
+
     private const string PanickedNote =
         "# Diagram\n\n```mermaid\nflowchart LR\ncb27panic --> B\n```\n\n"
         + "Between the diagrams.\n\n```mermaid\nflowchart LR\nC --> D\n```\n\n"

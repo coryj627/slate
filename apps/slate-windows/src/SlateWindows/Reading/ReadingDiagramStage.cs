@@ -27,8 +27,8 @@ internal abstract record DiagramOutcome
 
     /// <summary>An honest failure: the header, the reason and the source go
     /// in the paragraph's text. <paramref name="Transient"/> marks a refusal
-    /// that a retry may not repeat — core's "busy" render or the host's
-    /// "image-busy" decode — which is shown but never remembered, so the
+    /// that a retry may not repeat — core's "busy" or "starting" render or the
+    /// host's "image-busy" decode — which is shown but never remembered, so the
     /// next refresh retries it (the owner's call of 2026-10-26).</summary>
     internal sealed record Failed(
         string Description, string Landing, string Header, string Reason, bool Transient)
