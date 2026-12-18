@@ -92,6 +92,9 @@ public sealed partial class ShellAccessibilityTests
     /// run on, and core's single-flight cache
     /// (<c>VaultSession::get_diagram_blocks</c>) renders the flowchart once,
     /// while the other diagram's dialect is refused before any render starts.
+    /// "starting" (30 s, #2131): the renderer's one-time warm-up past its own
+    /// budget, a stall of more than 30 s; the app never lands it, so the next
+    /// refresh retries it.
     /// </summary>
     private static string[] DiagramLinesRenderBudgetReasons() =>
     [

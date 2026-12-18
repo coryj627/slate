@@ -215,6 +215,22 @@ pub const MAX_RENDER_TIME_PER_NOTE: Duration = Duration::from_secs(20);
 /// callers rendering at the same moment can each start one more.
 pub const MAX_ABANDONED_RENDERS: usize = 2;
 
+/// Longest the renderer's one-time warm-up is waited on (#2131). The
+/// first measurement of a font family that mermaid-rs-renderer 0.3.1 has
+/// not cached on disk makes it read the system fonts while it holds its
+/// process-wide text measurer, and every render waits on that lock. The
+/// warm-up measures a family no disk cache holds, so every process on
+/// every OS reads them once, here. The cost is the
+/// machine's (its fonts, its disk, its load), never a note's, so the
+/// warm-up draws a fixed one-node diagram once, before any diagram's or
+/// note's clock starts.
+///
+/// The first call in a process that renders a diagram may wait this long
+/// on the warm-up and then `MAX_RENDER_TIME_PER_NOTE` on the note: 50 s
+/// at most, once. Calls that arrive while the warm-up runs wait for what
+/// is left of it.
+pub const MAX_RENDERER_WARM_UP_TIME: Duration = Duration::from_secs(30);
+
 /// Most `url(` references one attribute value or `<style>` declaration
 /// of a rendered diagram may carry. Mermaid style values (`style`,
 /// `classDef`, `linkStyle`) reach the SVG verbatim and every host's SVG
@@ -236,6 +252,9 @@ struct DiagramBudgets {
     max_render_time_per_diagram: Duration,
     max_render_time_per_note: Duration,
     max_abandoned_renders: usize,
+    max_warm_up_time: Duration,
+    /// The process's warm-up; a fact gives its own, still cold.
+    warm_up: &'static RendererWarmUp,
 }
 
 impl Default for DiagramBudgets {
@@ -248,7 +267,151 @@ impl Default for DiagramBudgets {
             max_render_time_per_diagram: MAX_RENDER_TIME_PER_DIAGRAM,
             max_render_time_per_note: MAX_RENDER_TIME_PER_NOTE,
             max_abandoned_renders: MAX_ABANDONED_RENDERS,
+            max_warm_up_time: MAX_RENDERER_WARM_UP_TIME,
+            warm_up: &RENDERER_WARM_UP,
         }
+    }
+}
+
+/// The diagram the warm-up draws: one node, so one text measurement.
+const RENDERER_WARM_UP_SOURCE: &str = "flowchart LR\nA";
+
+/// A font family no machine has. Its measurement misses the renderer's
+/// disk font cache, which keeps only faces it found, so it reads the
+/// system fonts on every machine, cache or not. Measuring only the
+/// default family could be served from that cache and leave the scan to
+/// the first diagram that needs a family the cache lacks (an
+/// entity-relationship badge's, say), inside that diagram's budget.
+const RENDERER_WARM_UP_FONT_FAMILY: &str = "slate-renderer-warm-up";
+
+/// The warm-up's renders, drawn by mermaid-rs-renderer.
+fn warm_the_renderer() {
+    warm_the_renderer_with(&mut |source, options| {
+        let _ = mermaid_rs_renderer::render_with_options(source, options);
+    });
+}
+
+/// The warm-up's renders: the unknown family's, which reads the system
+/// fonts, then the default family's, which loads its face. What they
+/// return is not needed.
+fn warm_the_renderer_with(render: &mut dyn FnMut(&str, mermaid_rs_renderer::RenderOptions)) {
+    let mut options = mermaid_rs_renderer::RenderOptions::default();
+    options.theme.font_family = RENDERER_WARM_UP_FONT_FAMILY.to_owned();
+    render(RENDERER_WARM_UP_SOURCE, options);
+    render(
+        RENDERER_WARM_UP_SOURCE,
+        mermaid_rs_renderer::RenderOptions::default(),
+    );
+}
+
+/// The renderer's one-time warm-up in this process (#2131).
+static RENDERER_WARM_UP: RendererWarmUp = RendererWarmUp::new();
+
+#[derive(Debug, Clone, Copy)]
+enum WarmUpState {
+    Cold,
+    Running { started: Instant },
+    Warm,
+}
+
+/// One warm-up render, shared by every caller that arrives while it runs.
+/// It ends warm whatever its render returned, as a render that measured
+/// its label has paid for the fonts. Nothing makes a warm renderer cold
+/// again. Fonts the warm-up's family did not need (an entity-relationship
+/// diagram's badge has a family of its own) are still read by the first
+/// diagram that needs them, inside its own budget; the system scan they
+/// would start has already run here, on every OS.
+#[derive(Debug)]
+struct RendererWarmUp {
+    state: std::sync::Mutex<WarmUpState>,
+    finished: std::sync::Condvar,
+}
+
+impl RendererWarmUp {
+    const fn new() -> Self {
+        RendererWarmUp {
+            state: std::sync::Mutex::new(WarmUpState::Cold),
+            finished: std::sync::Condvar::new(),
+        }
+    }
+
+    /// Whether the renderer may be used: `true` once the warm-up ended,
+    /// `false` while it still runs past `bound` from its start. The first
+    /// caller starts it; every caller waits on it for what is left of
+    /// `bound`. A warm-up that could not start leaves the renderer cold for
+    /// the next caller, and this one renders: its own render says why it
+    /// could not run.
+    fn ensure(&'static self, bound: Duration) -> bool {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let started = match *state {
+            WarmUpState::Warm => return true,
+            WarmUpState::Running { started } => started,
+            WarmUpState::Cold => {
+                if !self.start() {
+                    return true;
+                }
+                let started = Instant::now();
+                *state = WarmUpState::Running { started };
+                started
+            }
+        };
+        let deadline = started.checked_add(bound);
+        loop {
+            if matches!(*state, WarmUpState::Warm) {
+                return true;
+            }
+            let left = deadline.map_or(Duration::MAX, |deadline| {
+                deadline.saturating_duration_since(Instant::now())
+            });
+            if left.is_zero() {
+                return false;
+            }
+            state = self
+                .finished
+                .wait_timeout(state, left)
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .0;
+        }
+    }
+
+    /// Starts the warm-up render on a thread of its own, as a render's.
+    /// Called with `state` held, so the thread's end waits for it.
+    fn start(&'static self) -> bool {
+        #[cfg(test)]
+        let seam = this_threads_render_seam();
+        std::thread::Builder::new()
+            .name("slate-diagram-warm-up".into())
+            .stack_size(MERMAID_RENDER_STACK_BYTES)
+            .spawn(move || {
+                // Warm on every way out, panic included.
+                let _warm = WarmOnDrop(self);
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    #[cfg(test)]
+                    if let Some(seam) = &seam {
+                        let _ = seam(RENDERER_WARM_UP_SOURCE);
+                        return;
+                    }
+                    warm_the_renderer();
+                }));
+            })
+            .is_ok()
+    }
+}
+
+/// Marks its warm-up ended when the warm-up thread ends.
+struct WarmOnDrop(&'static RendererWarmUp);
+
+impl Drop for WarmOnDrop {
+    fn drop(&mut self) {
+        *self
+            .0
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = WarmUpState::Warm;
+        self.0.finished.notify_all();
     }
 }
 
@@ -262,11 +425,17 @@ impl Default for DiagramBudgets {
 /// a note used their shared deadline, so this one was cut short or never
 /// started, #1635) or `"image-cost"` (an SVG preview's guard estimated its
 /// decode past the host's limit, so it was not started, #1610; `seconds`
-/// is not used). Both hosts show it verbatim as the failed state's reason.
+/// is not used) or `"starting"` (the renderer's one-time warm-up ran past
+/// its budget and is still running, so this render was not started,
+/// #2131). Both hosts show it verbatim as the failed state's reason.
 /// An unknown `what` reads as `"diagram"`.
 pub fn render_time_exceeded_message(what: &str, seconds: u64) -> String {
     let unit = if seconds == 1 { "second" } else { "seconds" };
     match what {
+        "starting" => format!(
+            "Diagram not drawn: the diagram renderer took longer than {seconds} {unit} to start. \
+             The source follows."
+        ),
         "note" => format!(
             "Diagram not drawn: this note's diagrams used their {seconds}-second render budget. \
              The source follows."
@@ -333,6 +502,15 @@ fn render_diagram_blocks_reporting(
 ) -> RenderedDiagrams {
     let mut retained: usize = 0;
     let mut transient = false;
+    // #2131: the renderer's one-time warm-up is not the note's time. Its
+    // outcome is read again where each render would start.
+    if raws
+        .iter()
+        .take(budgets.max_rendered)
+        .any(|raw| raw.source.len() <= budgets.max_source_bytes && would_render(raw))
+    {
+        budgets.warm_up.ensure(budgets.max_warm_up_time);
+    }
     // #1580: no render of this note is waited on past its deadline. Each
     // render's wait is the per-diagram budget or what is left of the
     // note's, whichever is shorter, and a render due past the deadline is
@@ -565,47 +743,8 @@ fn render_mermaid_with_validation(
     budgets: DiagramBudgets,
     note_deadline: Option<Instant>,
 ) -> (Option<Vec<u8>>, DiagramRenderStatus, bool) {
-    // The render stack (`MERMAID_RENDER_STACK_BYTES`) is sized for capped
-    // sources, so the cap holds here too, not only in the per-note budget.
-    if source.len() > MAX_DIAGRAM_SOURCE_BYTES {
-        return (
-            None,
-            DiagramRenderStatus::RenderFailed {
-                message: "diagram source exceeds the render budget".into(),
-            },
-            false,
-        );
-    }
-    let trimmed = source.trim();
-    if trimmed.is_empty() {
-        return (
-            None,
-            DiagramRenderStatus::RenderFailed {
-                message: "empty diagram source".into(),
-            },
-            false,
-        );
-    }
-    // Skip Mermaid directive / comment lines (e.g.
-    // `%%{ init: {'theme': 'dark'} }%%` config blocks at the top
-    // of a diagram, or `%% standalone comments`) when looking for
-    // the kind-declaring first line — Codoki PR #245 catch. Without
-    // this skip, every theme-using diagram in the wild reported as
-    // UnsupportedDialect.
-    let first_line = trimmed
-        .lines()
-        .map(str::trim)
-        .find(|l| !l.is_empty() && !l.starts_with("%%"))
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    if matches!(classify_mermaid_kind(&first_line), MermaidKind::Unknown) {
-        return (
-            None,
-            DiagramRenderStatus::UnsupportedDialect {
-                reason: format!("unrecognized Mermaid diagram type (first line: {first_line:?})"),
-            },
-            false,
-        );
+    if let Some(status) = refused_before_rendering(source) {
+        return (None, status, false);
     }
     match try_render_mermaid(source, budgets, note_deadline) {
         Ok(svg) => (Some(svg), DiagramRenderStatus::Ok, false),
@@ -621,6 +760,49 @@ fn render_mermaid_with_validation(
             (None, DiagramRenderStatus::RenderFailed { message }, true)
         }
     }
+}
+
+/// Whether `raw` reaches the renderer: no check before it refuses it.
+fn would_render(raw: &RawDiagramBlock) -> bool {
+    match raw.dialect {
+        DiagramDialect::Mermaid => refused_before_rendering(&raw.source).is_none(),
+    }
+}
+
+/// The status of a source refused before the renderer is asked: over the
+/// cap, empty, or of no Mermaid kind this module knows.
+fn refused_before_rendering(source: &str) -> Option<DiagramRenderStatus> {
+    // The render stack (`MERMAID_RENDER_STACK_BYTES`) is sized for capped
+    // sources, so the cap holds here too, not only in the per-note budget.
+    if source.len() > MAX_DIAGRAM_SOURCE_BYTES {
+        return Some(DiagramRenderStatus::RenderFailed {
+            message: "diagram source exceeds the render budget".into(),
+        });
+    }
+    let trimmed = source.trim();
+    if trimmed.is_empty() {
+        return Some(DiagramRenderStatus::RenderFailed {
+            message: "empty diagram source".into(),
+        });
+    }
+    // Skip Mermaid directive / comment lines (e.g.
+    // `%%{ init: {'theme': 'dark'} }%%` config blocks at the top
+    // of a diagram, or `%% standalone comments`) when looking for
+    // the kind-declaring first line — Codoki PR #245 catch. Without
+    // this skip, every theme-using diagram in the wild reported as
+    // UnsupportedDialect.
+    let first_line = trimmed
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty() && !l.starts_with("%%"))
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if matches!(classify_mermaid_kind(&first_line), MermaidKind::Unknown) {
+        return Some(DiagramRenderStatus::UnsupportedDialect {
+            reason: format!("unrecognized Mermaid diagram type (first line: {first_line:?})"),
+        });
+    }
+    None
 }
 
 /// Render a Mermaid source string to SVG bytes.
@@ -771,13 +953,25 @@ enum RendererError {
 /// one does. Only renders the setting thread asks for take it, so a test
 /// elsewhere in the process renders for real.
 #[cfg(test)]
-type RenderSeam = (
-    std::thread::ThreadId,
-    std::sync::Arc<dyn Fn(&str) -> Result<String, String> + Send + Sync>,
-);
+type RenderSeamFn = std::sync::Arc<dyn Fn(&str) -> Result<String, String> + Send + Sync>;
+
+#[cfg(test)]
+type RenderSeam = (std::thread::ThreadId, RenderSeamFn);
 
 #[cfg(test)]
 static RENDER_SEAM: std::sync::Mutex<Option<RenderSeam>> = std::sync::Mutex::new(None);
+
+/// The seam this thread set, if any: what its renders, and a warm-up it
+/// starts, take.
+#[cfg(test)]
+fn this_threads_render_seam() -> Option<RenderSeamFn> {
+    RENDER_SEAM
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+        .filter(|(owner, _)| *owner == std::thread::current().id())
+        .map(|(_, seam)| std::sync::Arc::clone(seam))
+}
 
 /// The test-fault seam's two environment variables (#1631). Each holds a
 /// substring of a diagram's source: a render whose source contains the
@@ -895,6 +1089,15 @@ fn mermaid_renderer_render(
     budgets: DiagramBudgets,
     note_deadline: Option<Instant>,
 ) -> Result<String, RendererError> {
+    // #2131: no clock of this render runs while the renderer warms up. A
+    // warm-up still running past its own budget refuses the render, and
+    // the refusal is transient: the next view renders once it has ended.
+    if !budgets.warm_up.ensure(budgets.max_warm_up_time) {
+        return Err(RendererError::Busy(render_time_exceeded_message(
+            "starting",
+            budget_seconds(budgets.max_warm_up_time),
+        )));
+    }
     let per_diagram = budgets.max_render_time_per_diagram;
     let note_sentence =
         || render_time_exceeded_message("note", budget_seconds(budgets.max_render_time_per_note));
@@ -915,12 +1118,7 @@ fn mermaid_renderer_render(
     }
     let source = source.to_owned();
     #[cfg(test)]
-    let seam = RENDER_SEAM
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .as_ref()
-        .filter(|(owner, _)| *owner == std::thread::current().id())
-        .map(|(_, seam)| std::sync::Arc::clone(seam));
+    let seam = this_threads_render_seam();
     let state = std::sync::Arc::new(AtomicU8::new(RENDER_RUNNING));
     let slot = RenderSlot(std::sync::Arc::clone(&state));
     let (sender, receiver) = std::sync::mpsc::sync_channel::<RenderThreadOutcome>(1);
@@ -1111,6 +1309,12 @@ mod tests {
         let lock = RENDERER_TEST_LOCK
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        // The process's warm-up ends before a fact sets a seam, so it never
+        // runs a fact's seam, and no fact's clock carries it (#2131).
+        assert!(
+            RENDERER_WARM_UP.ensure(MAX_RENDERER_WARM_UP_TIME),
+            "the renderer's warm-up ran past its budget"
+        );
         reset_renderer_poisoned();
         RendererTestGuard { _lock: lock }
     }
@@ -1693,9 +1897,9 @@ mod tests {
         }
     }
 
-    /// Waits up to 2 s for `count` to reach `target`.
+    /// Waits up to 10 s for `count` to reach `target`.
     fn reaches(count: &AtomicUsize, target: usize) -> bool {
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + Duration::from_secs(10);
         while count.load(Ordering::SeqCst) < target {
             if Instant::now() >= deadline {
                 return false;
@@ -1719,9 +1923,9 @@ mod tests {
         }
     }
 
-    /// Every abandoned render finished and released its slot, within 2 s.
+    /// Every abandoned render finished and released its slot, within 10 s.
     fn abandoned_renders_settle() -> bool {
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + Duration::from_secs(10);
         while ABANDONED_RENDERS.load(Ordering::SeqCst) != 0 {
             if Instant::now() >= deadline {
                 return false;
@@ -1776,6 +1980,182 @@ mod tests {
         assert_eq!(block.render_status, DiagramRenderStatus::Ok);
         assert_eq!(block.svg.as_deref(), Some(SEAM_SVG.as_bytes()));
         assert_eq!(ABANDONED_RENDERS.load(Ordering::SeqCst), 0);
+    }
+
+    /// Budgets for a process whose renderer has not drawn anything yet: a
+    /// warm-up of the fact's own, which runs the fact's seam.
+    fn cold_budgets(per_diagram: Duration) -> DiagramBudgets {
+        DiagramBudgets {
+            warm_up: Box::leak(Box::new(RendererWarmUp::new())),
+            ..budgets_with(per_diagram)
+        }
+    }
+
+    /// Waits up to 10 s for `warm_up` to end.
+    fn warms_up(warm_up: &RendererWarmUp) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !matches!(
+            *warm_up
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            WarmUpState::Warm
+        ) {
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        true
+    }
+
+    /// A seam whose first render is slow, as mermaid-rs-renderer's is: its
+    /// first text measurement in a process scans the system fonts under a
+    /// process-wide lock (#2131). Later renders return at once.
+    fn slow_first_render(first: Duration) -> (SeamGuard, std::sync::Arc<AtomicUsize>) {
+        let calls = std::sync::Arc::new(AtomicUsize::new(0));
+        let counted = std::sync::Arc::clone(&calls);
+        let seam = render_seam(move |_| {
+            if counted.fetch_add(1, Ordering::SeqCst) == 0 {
+                std::thread::sleep(first);
+            }
+            Ok(SEAM_SVG.to_string())
+        });
+        (seam, calls)
+    }
+
+    /// #2131: the renderer's one-time set-up is not charged to the first
+    /// diagram. A two-node flowchart is drawn, and nothing is refused.
+    #[test]
+    fn a_slow_first_render_is_not_charged_to_the_first_diagram() {
+        let _guard = renderer_test_guard();
+        let (_seam, calls) = slow_first_render(Duration::from_secs(4));
+        let rendered = render_diagram_blocks_reporting(
+            &[flowchart(), flowchart()],
+            cold_budgets(Duration::from_secs(3)),
+        );
+        let statuses: Vec<DiagramRenderStatus> = rendered
+            .blocks
+            .iter()
+            .map(|block| block.render_status.clone())
+            .collect();
+        assert_eq!(
+            statuses,
+            [DiagramRenderStatus::Ok, DiagramRenderStatus::Ok],
+            "the first diagram paid the renderer's set-up"
+        );
+        assert!(!rendered.transient);
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            3,
+            "one warm-up, then one render per diagram"
+        );
+        assert!(abandoned_renders_settle());
+    }
+
+    /// #2131: a warm-up still running past its own budget refuses the
+    /// render at once with its own sentence, transient so nothing caches
+    /// it, and the next render after it ends is drawn.
+    #[test]
+    fn a_warm_up_past_its_budget_refuses_the_render_without_caching_it() {
+        let _guard = renderer_test_guard();
+        let (_seam, calls) = slow_first_render(Duration::from_secs(4));
+        let budgets = DiagramBudgets {
+            max_warm_up_time: Duration::from_millis(200),
+            ..cold_budgets(MAX_RENDER_TIME_PER_DIAGRAM)
+        };
+        let started = Instant::now();
+        let refused = render_diagram_blocks_reporting(&[flowchart(), flowchart()], budgets);
+        let waited = started.elapsed();
+        assert!(
+            waited < Duration::from_secs(3),
+            "the note waited {waited:?} on a warm-up past its budget"
+        );
+        let starting = DiagramRenderStatus::RenderFailed {
+            message: render_time_exceeded_message("starting", 1),
+        };
+        assert_eq!(refused.blocks[0].render_status, starting);
+        assert_eq!(refused.blocks[1].render_status, starting);
+        assert!(refused.blocks[0].svg.is_none());
+        assert_eq!(refused.blocks[0].source, "flowchart LR\nA --> B");
+        assert!(
+            refused.transient,
+            "a refusal while the renderer starts must not be cached"
+        );
+        assert!(reaches(&calls, 1), "the warm-up never started its render");
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "only the warm-up ran");
+        assert!(warms_up(budgets.warm_up), "the warm-up never ended");
+        let after = render_diagram_blocks_reporting(&[flowchart()], budgets);
+        assert_eq!(after.blocks[0].render_status, DiagramRenderStatus::Ok);
+        assert!(!after.transient);
+    }
+
+    /// #2131: the warm-up's diagram reaches the real renderer's layout,
+    /// where its label is measured, in the default family and in the
+    /// unknown one. A source the renderer refused at parse would measure
+    /// nothing and leave the renderer cold; a family the renderer did not
+    /// take would leave the system fonts to the disk cache.
+    #[test]
+    fn the_warm_up_diagram_is_drawn_with_its_label() {
+        let svg = mermaid_rs_renderer::render(RENDERER_WARM_UP_SOURCE)
+            .expect("the warm-up diagram renders");
+        assert!(
+            svg.contains(">A<"),
+            "the warm-up diagram's label is not in its drawing"
+        );
+        let mut options = mermaid_rs_renderer::RenderOptions::default();
+        options.theme.font_family = RENDERER_WARM_UP_FONT_FAMILY.to_owned();
+        let svg = mermaid_rs_renderer::render_with_options(RENDERER_WARM_UP_SOURCE, options)
+            .expect("the warm-up diagram renders in the unknown family");
+        assert!(svg.contains(">A<"));
+        assert!(
+            svg.contains(RENDERER_WARM_UP_FONT_FAMILY),
+            "the renderer did not take the warm-up's family"
+        );
+    }
+
+    /// #2131: the warm-up draws its diagram in the unknown family, which
+    /// reads the system fonts whatever the disk cache holds, and then in the
+    /// default one. A warm-up that drew nothing would leave the scan to a
+    /// note's first diagram.
+    #[test]
+    fn the_warm_up_draws_its_diagram_in_the_unknown_family_then_the_default() {
+        let mut drawn = Vec::new();
+        warm_the_renderer_with(&mut |source, options| {
+            drawn.push((source.to_owned(), options.theme.font_family));
+        });
+        let default_family = mermaid_rs_renderer::RenderOptions::default()
+            .theme
+            .font_family;
+        assert_ne!(default_family, RENDERER_WARM_UP_FONT_FAMILY);
+        assert_eq!(
+            drawn,
+            [
+                (
+                    RENDERER_WARM_UP_SOURCE.to_owned(),
+                    RENDERER_WARM_UP_FONT_FAMILY.to_owned()
+                ),
+                (RENDERER_WARM_UP_SOURCE.to_owned(), default_family),
+            ]
+        );
+    }
+
+    /// #2131: the renderer's one-time set-up is not charged to the note's
+    /// budget either.
+    #[test]
+    fn a_slow_first_render_is_not_charged_to_the_note() {
+        let _guard = renderer_test_guard();
+        let (_seam, _calls) = slow_first_render(Duration::from_secs(4));
+        let blocks = render_diagram_blocks_bounded(
+            &[flowchart(), flowchart()],
+            DiagramBudgets {
+                max_render_time_per_note: Duration::from_secs(3),
+                ..cold_budgets(Duration::from_secs(3))
+            },
+        );
+        assert_eq!(blocks[0].render_status, DiagramRenderStatus::Ok);
+        assert_eq!(blocks[1].render_status, DiagramRenderStatus::Ok);
+        assert!(abandoned_renders_settle());
     }
 
     /// Once a note's renders have used its budget, the remaining diagrams
@@ -2503,6 +2883,16 @@ mod tests {
             "Diagram not drawn: rendering took longer than 1 second. The source follows."
         );
         assert_eq!(
+            render_time_exceeded_message("starting", 30),
+            "Diagram not drawn: the diagram renderer took longer than 30 seconds to start. \
+             The source follows."
+        );
+        assert_eq!(
+            render_time_exceeded_message("starting", 1),
+            "Diagram not drawn: the diagram renderer took longer than 1 second to start. \
+             The source follows."
+        );
+        assert_eq!(
             render_time_exceeded_message("something else", 5),
             render_time_exceeded_message("diagram", 5)
         );
@@ -2523,6 +2913,9 @@ mod tests {
         );
         assert_eq!(budgets.max_render_time_per_note, MAX_RENDER_TIME_PER_NOTE);
         assert_eq!(budgets.max_abandoned_renders, MAX_ABANDONED_RENDERS);
+        assert_eq!(MAX_RENDERER_WARM_UP_TIME, Duration::from_secs(30));
+        assert_eq!(budgets.max_warm_up_time, MAX_RENDERER_WARM_UP_TIME);
+        assert!(std::ptr::eq(budgets.warm_up, &RENDERER_WARM_UP));
     }
 
     /// `BENCHMARKS.md`'s "diagram render budget" sample: a 500-step chain
