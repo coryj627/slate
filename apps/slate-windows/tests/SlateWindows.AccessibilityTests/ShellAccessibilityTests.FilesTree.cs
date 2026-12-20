@@ -423,7 +423,7 @@ public sealed partial class ShellAccessibilityTests
         File.WriteAllText(Path.Combine(vault, "a.md"), "# A\n");
         File.WriteAllText(Path.Combine(vault, "b.md"), "# B\n");
         File.WriteAllText(Path.Combine(vault, "p.md"), "# P\n");
-        File.SetLastWriteTime(Path.Combine(vault, "p.md"), DateTime.Now.AddDays(-60));
+        File.SetLastWriteTimeUtc(Path.Combine(vault, "p.md"), DateTime.UtcNow.AddDays(-60));
         Process? process = null;
         try
         {
