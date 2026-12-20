@@ -154,6 +154,110 @@ after a filter and after its clear
 (`BaseFilterKeepsTheReadersRowAsTheCurrentCell`), and after the tab landing
 (`TheTabLandingAfterTheBaseFilterLandsOnTheKeptRow`). A filter that excludes
 the row still drops it.
+*Note 2026-12-14, appended on 2026-12-19 (plan 47 CB-35b, #2070; the lead's D1, R2, R4, (c''), (C) and F-1):*
+on the grid's first bind of a document since the surface's model changed, the
+substrate restores that document's own row, never the last document's. The
+surface names the document's kept row to `Bind` (`readerRow`), found by
+`(FilePath, TaskOrdinal)`. The restore reads that name only when the grid had
+a current column before the bind and the new columns are not empty; it then
+puts the reader's cell on the named row, in the column the new document's own
+record names, else the first, and with no kept row it restores none. With no
+current column (WPF's grid drops its current cell whenever the keys leave it,
+for any element outside it, #2158) it restores no row, and the surface puts
+the grid's current cell on the kept row afterwards, silently, in the reader's
+column. Before, the restore went by the row key the grid held, which was the
+last document's row, and the new document's selection followed it. A base
+renamed in a tab or in the dock, re-seated by the rescan, or found again after
+Slate marked its tab missing starts its new document from the retired one's
+selected row and its column, both set on the new document before it loads
+and before its surface shows it.
+
+The reader's column: each document keeps it beside its kept row, by its
+header and its index (`BaseDocumentViewModel.ReadersColumn`). The grid
+records it each time its current cell moves to one of its columns, and WPF's
+drop of the current cell records nothing, so the column outlives the keys
+leaving the grid and the surface showing another document. A landing on the
+kept row goes to the column the record names, when one of the grid's columns
+has its header, else to the grid's current column, else to the first. A view
+change that removes the column falls back the same way. A bind of the same
+document with the keys in the grid restores the column by its index, as
+before, so an outside edit that reorders the view's columns moves the reader
+to the column now at that index, and the record follows.
+
+A Tab landing in a base's grid goes to the row the base keeps, in the
+reader's column, and the grid says no row or cell move: a Tab press, with
+any modifiers, that began outside the grid and lands on another cell of the
+grid is handed to that row's cell, and a landing that WPF's tab header makes
+in its content, the grid's summary or a cell, is handed there too. No fact
+reads a Control+Tab landing that record P alone hands on, one with no tab
+switch; the capture found none from the Bases dock's quick filter. A Tab
+landing on the grid's summary stands. A landing already on that row's cell, by
+such a Tab press or by the tab header, stands, with the grid's current cell
+put on it first, so it says no cell move where head said one after the grid
+dropped its current cell (#2158). When that row's cell cannot take the keys
+yet, the landing WPF chose keeps them, so the reader hears it first, and the
+row's cell takes them once it can. The grid is no tab stop of its own. The
+surface's own landing (F6's ring and every editor-pane landing, Escape from
+the quick filter, the region guard's landing) goes to the kept row's cell in
+the reader's column too; with no kept row it lands on the grid's first row, in
+its first column.
+
+The facts. The substrate:
+`ABindRestoresTheRowItsCallerNamesInTheReadersColumn`,
+`ABindOfANewDocumentRestoresInThatDocumentsOwnColumn` and
+`ARowCellNotYetRealizedIsSeatedOnceItIs` (its deferred seat). A new document
+and a renamed one: `TabLanding_ABaseOpenedFromAnothersKeptRowLandsOnItsFirstRow`,
+`TabLanding_FromOneBaseToAnotherLandsOnTheOthersKeptRow`,
+`TabLanding_TheChordToAnotherBaseLandsInThatBasesOwnColumn`,
+`TabLanding_ARoundTripToAnotherBaseKeepsTheReadersColumn`,
+`TabLanding_ARenamedBaseKeepsTheReadersRow`,
+`TabLanding_AMissingBaseFoundAgainKeepsTheReadersRow`,
+`RescanTests.ACaseOnlyReseatKeepsTheKeysOnTheReadersBaseRow` and
+`RescanTests.ACaseOnlyReseatFromTheQuickFilterKeepsTheReadersColumn`. The tab
+header's hand-off: `TabLanding_TheSwitchBackToTheBaseLandsOnTheKeptRow`,
+`TabLanding_AClickOnTheBaseTabFromTheNoteLandsOnTheKeptRow`,
+`TabLanding_AClickOnTheSelectedBaseTabKeepsTheKeysOnTheKeptRow`,
+`TabLanding_ControlTabFromTheNoteLandsOnTheKeptRow`,
+`TabLanding_AClickOnTheSecondGroupsBaseTabLandsOnTheKeptRow`,
+`TabLanding_UiaFocusOnTheBaseTabFromTheNoteLandsOnTheKeptRow`,
+`TabLanding_UiaFocusOnTheSelectedBaseTabStaysOnTheTab`,
+`TabLanding_ControlTabFromTheOnlyTabsFilterLandsOnTheKeptRow`,
+`TabLanding_WithNoKeptRowTheSwitchBackLandsOnTheFirstRow`,
+`TabLanding_ControlTabBackToTheBaseLandsInTheReadersColumn` and
+`TabLanding_AClickOnTheBaseTabSeatsTheKeptRowOnceItsCellCanBeRealized`. The
+surface's own landing and the publication's seat:
+`TabLanding_TheSurfacesLandingOnTheKeptRowLandsInTheReadersColumn` and
+`BaseFilterKeepsTheReadersColumnAsTheCurrentCell`. The Tab press:
+`TabLanding_TabFromTheBaseFilterLandsOnTheKeptRow`,
+`TabLanding_TabFromTheDockFilterLandsOnTheKeptRow`,
+`TabLanding_ShiftTabIntoTheBaseFromTheRegionAfterItLandsOnTheKeptRow`,
+`TabLanding_ShiftTabOntoTheKeptRowLandsInTheReadersColumn`,
+`TabLanding_ADownAfterATabOntoTheKeptRowMovesOn` and
+`TabLanding_AClickAfterATabLandsWhereItClicks`. The guards:
+`TabLanding_TabFromTheKeptRowMovesOn`,
+`TabLanding_ShiftTabFromTheKeptRowMovesBack`,
+`TabLanding_ShiftTabFromTheDockFilterNeverEntersTheGrid`,
+`TabLanding_ControlTabFromABaseCellStaysInTheBaseTab`,
+`TabLanding_ControlTabFromTheBaseFilterSwitchesToTheNote`,
+`TabLanding_TheChordToANoteLandsInItsEditorOrReadingSurface`,
+`TabLanding_AClickOnARowFromTheFilterLandsOnThatRow`,
+`TabLanding_AnEmptyResultNeverPutsTheKeysInTheGrid`,
+`TabLanding_TheTabOrderIsHeads` and
+`TabLanding_ASurfaceNoLongerShownHearsNoPresses`.
+
+The limit: a base that keeps no row, opened in a new tab of the group whose
+surface shows another base, so that surface shows it next, takes head's path.
+The tab's hand-off lands on the grid's summary while the new base has not
+published, and the open's landing then takes the keys to the new base's first
+row, silently, with that row as its selection and its file untouched. The
+keys reach the summary before the row there.
+
+A second limit: a switch in one surface from the last base's quick filter or
+view picker to a base that is loading, reloading or failed lands the keys on
+the last base's rows before the new base's rows arrive, and that landing's
+column goes into the new base's record when no column of the last base's has
+the header the new base recorded, or when the new base's row is not among the
+last base's rows.
 
 **C10 — Embeds are read-only and layered (G28).** A `.base` embed in the
 reading view renders NO live grid inside the FlowDocument (an embedded grid
