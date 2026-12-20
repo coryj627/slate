@@ -478,6 +478,11 @@ const FLOWS: &[Flow] = &[
                 session
                     .filter_files(&format!("word{index}"), None, None, &[], Paging::first(2))
                     .unwrap();
+                // CB-45d: the untagged list, on the read connection as the
+                // filter is, with a page size that changes per call.
+                session
+                    .untagged_files(Paging::first(2 + index as u32))
+                    .unwrap();
                 session
                     .files_with_property("status", "open", Paging::first(2 + index as u32))
                     .unwrap();
