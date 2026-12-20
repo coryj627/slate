@@ -3787,7 +3787,8 @@ public sealed partial class SearchFieldPublicationTests
     /// <summary>CB-35b round 6, fact 12 (Rule B's click guard): a click on another row's cell,
     /// with the keys in the quick filter, lands on that row: the clicked cell is the first and
     /// only focus inside the base, and the keys, the grid's current row and the base's selected
-    /// row all follow it. Rule B redirects only a recorded Tab press, never a click.</summary>
+    /// row all follow it. Rule B redirects only a recorded Tab press, never a click. The reader
+    /// scrolls topic-47 into view before the click (<see cref="CellInView"/>).</summary>
     [Fact]
     public void TabLanding_AClickOnARowFromTheFilterLandsOnThatRow() => Sta(() =>
     {
@@ -3797,10 +3798,7 @@ public sealed partial class SearchFieldPublicationTests
         AccessibleDataGrid grid = surface.GridForTests;
         SeatTheReader(host, grid, model);
         const string clicked = "topic-47.md";
-        object item = grid.Grid.Items.Cast<object>().Single(row => row is BaseGridRowViewModel { Row.FilePath: clicked });
-        DataGridCell cell = Assert.Single(
-            Descendants<DataGridCell>(Assert.IsType<DataGridRow>(grid.Grid.ItemContainerGenerator.ContainerFromItem(item))),
-            candidate => candidate.IsVisible);
+        DataGridCell cell = CellInView(host, grid, clicked);
         Assert.True(surface.QuickFilterForTests.Focus(), "premise: the quick filter refused the keys");
         host.Settle();
         var findings = new Findings();
@@ -4192,7 +4190,8 @@ public sealed partial class SearchFieldPublicationTests
     /// on the summary, which P leaves alone; a click on topic-47's cell follows with nothing
     /// settled between, so the Tab's own clear has not run. The Tab leaves the keys on the
     /// summary, and the keys end on topic-47, the grid's current row with them, and the base
-    /// keeps topic-47 selected, as a click does.</summary>
+    /// keeps topic-47 selected, as a click does. The reader scrolls topic-47 into view before the
+    /// Tabs (<see cref="CellInView"/>).</summary>
     [Fact]
     public void TabLanding_AClickAfterATabLandsWhereItClicks() => Sta(() =>
     {
@@ -4202,10 +4201,7 @@ public sealed partial class SearchFieldPublicationTests
         (BaseSurfaceView surface, BaseDocumentViewModel model) = OpenTheBase(host);
         AccessibleDataGrid grid = surface.GridForTests;
         SeatTheReader(host, grid, model);
-        object item = grid.Grid.Items.Cast<object>().Single(row => row is BaseGridRowViewModel { Row.FilePath: clicked });
-        DataGridCell cell = Assert.Single(
-            Descendants<DataGridCell>(Assert.IsType<DataGridRow>(grid.Grid.ItemContainerGenerator.ContainerFromItem(item))),
-            candidate => candidate.IsVisible);
+        DataGridCell cell = CellInView(host, grid, clicked);
         WorkspaceTabViewModel tab = host.Workspace.ActiveGroup.ActiveTab ?? throw new InvalidOperationException("premise: no tab is active");
         Assert.True(HeaderOf(host, tab).Focus(), "premise: the base's tab header refused the keys");
         host.Settle();
@@ -4877,6 +4873,30 @@ public sealed partial class SearchFieldPublicationTests
                 .Select(row => grid.Grid.ItemContainerGenerator.IndexFromContainer(row))
                 .Order(),
         ];
+    }
+
+    /// <summary>The reader's route to a row they mean to click: the grid scrolls
+    /// <paramref name="path"/>'s row into view, as a reader scrolls to a row before clicking it,
+    /// and the row's visible cell is returned. The keys, the grid's current cell and the base's
+    /// selected row stay where they were. Without the scroll a row past the viewport has a
+    /// container only by chance of the desktop: a 1200 by 800 window at scale 1 (the home
+    /// runner's 1920 by 1080 screen) ends the viewport on topic-45's bottom edge, and topic-47,
+    /// two rows on, has none, while the 1024 by 768 hosted screen's shorter window realizes
+    /// it.</summary>
+    private static DataGridCell CellInView(ShownShell host, AccessibleDataGrid grid, string path)
+    {
+        object item = grid.Grid.Items.Cast<object>().Single(row => row is BaseGridRowViewModel { Row.FilePath: var file } && file == path);
+        grid.Grid.ScrollIntoView(item);
+        host.Settle();
+        host.Settle();
+        int index = grid.Grid.Items.IndexOf(item);
+        int[] shown = RowsInView(grid);
+        Assert.True(
+            shown.Contains(index),
+            $"premise: after the scroll {path}'s row, row {index}, is not in view; the viewport shows rows {(shown.Length == 0 ? "none" : $"{shown[0]} to {shown[^1]}")}");
+        return Assert.Single(
+            Descendants<DataGridCell>(Assert.IsType<DataGridRow>(grid.Grid.ItemContainerGenerator.ContainerFromItem(item))),
+            candidate => candidate.IsVisible);
     }
 
     /// <summary>A key through WPF's input pipeline, down then up, to the element holding the
