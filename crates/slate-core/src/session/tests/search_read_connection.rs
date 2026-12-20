@@ -46,8 +46,9 @@ fn paths(page: &SidebarFilterPage) -> Vec<&str> {
     page.files.iter().map(|file| file.path.as_str()).collect()
 }
 
-/// [`tree_vault`]'s notes and one with no tag, `gone/plain.md`, which
-/// [`change_outside`] removes with its folder.
+/// [`tree_vault`]'s two folders (forty notes tagged `#keep` in `f`, five
+/// tagged `#gonetag` in `gone`) and one note with no tag, `gone/plain.md`,
+/// which [`change_outside`] removes with its folder.
 fn vault_with_an_untagged_note() -> (tempfile::TempDir, VaultSession) {
     scanned(|root| {
         for index in 0..40 {
@@ -398,10 +399,19 @@ fn a_search_cancelled_while_it_waits_is_cancelled() {
         "waiting for the seat: {:?}",
         answered.map(|answer| answer.map(|found| found.rows.len()))
     );
-    assert_eq!(
-        log,
-        [ReadEvent::WaitingForSeat],
-        "the search waited on the seat, was cancelled there, and neither connection served it"
+    // The seat's wait is 250 ms of real time. A fact thread that reads the
+    // log later than that finds the search already sent to the session's
+    // connection, whose wait the token ends too; no connection served it.
+    assert!(
+        matches!(
+            log.as_slice(),
+            [ReadEvent::WaitingForSeat]
+                | [
+                    ReadEvent::WaitingForSeat,
+                    ReadEvent::ServedByMain(Fallback::SeatBusy)
+                ]
+        ),
+        "the search waited on the seat and was cancelled in a wait, and the read connection never served it: {log:?}"
     );
 
     // For the session's connection: the session has no read connection.
@@ -472,6 +482,7 @@ fn search_cancelled_at_its_first_row(
     scope: &crate::SearchScope,
 ) -> Result<crate::QueryResultSet, VaultError> {
     let cancel = CancelToken::new();
+    // Whether the session had a read connection to set the trace on.
     let trace = |mask, hook| {
         session
             .with_read_connection_for_tests(|reader| {
@@ -487,7 +498,7 @@ fn search_cancelled_at_its_first_row(
                     );
                 }
             })
-            .expect("the session has a read connection");
+            .is_some()
     };
     struct Untrace<F: Fn()>(F);
     impl<F: Fn()> Drop for Untrace<F> {
@@ -495,8 +506,16 @@ fn search_cancelled_at_its_first_row(
             (self.0)();
         }
     }
-    trace(rusqlite::ffi::SQLITE_TRACE_ROW, Some(cancel_at_a_row));
-    let _untrace = Untrace(|| trace(0, None));
+    assert!(
+        trace(rusqlite::ffi::SQLITE_TRACE_ROW, Some(cancel_at_a_row)),
+        "premise: the session has a read connection"
+    );
+    // A read connection the search retired was closed, and its trace with
+    // it; with none left there is nothing to remove, and the guard must not
+    // panic while a failed fact unwinds.
+    let _untrace = Untrace(|| {
+        let _ = trace(0, None);
+    });
     session.full_text_search(query, scope, &cancel)
 }
 
@@ -508,7 +527,14 @@ fn search_cancelled_at_its_first_row(
 /// statements these reads run inside it.
 #[test]
 fn a_search_cancelled_inside_its_statement_leaves_the_read_connection_idle() {
-    let (_tmp, session) = tree_vault();
+    // Forty notes tagged `#keep` in `f`, and two notes with no tag.
+    let (_tmp, session) = scanned(|root| {
+        for index in 0..40 {
+            write(root, &format!("f/n{index:02}.md"), &note(index, "#keep"));
+        }
+        write(root, "plain0.md", "# Plain\n\nA note with no tag.\n");
+        write(root, "plain1.md", "# Plain\n\nA note with no tag.\n");
+    });
     let held_free = |when: &str| {
         assert_eq!(
             read_connection_is_idle(&session),
@@ -560,7 +586,8 @@ fn a_search_cancelled_inside_its_statement_leaves_the_read_connection_idle() {
     let page = filter(&session, "n", None, None, Paging::first(2)).unwrap();
     assert!(page.next_cursor.is_some(), "the page left rows unread");
     held_free("after a filter page");
-    session.untagged_files(Paging::first(2)).unwrap();
+    let page = session.untagged_files(Paging::first(1)).unwrap();
+    assert!(page.next_cursor.is_some(), "the page left a row unread");
     held_free("after an untagged page");
 
     let log = session.take_read_log_for_tests();
