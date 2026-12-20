@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Cory Joseph
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using FlaUI.Core.AutomationElements;
 using FlaUI.Core.Definitions;
@@ -396,6 +397,163 @@ public sealed partial class ShellAccessibilityTests
             try { process?.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
             process?.WaitForExit(10_000);
             try { Directory.Delete(root, recursive: true); } catch (IOException) { }
+        }
+    }
+
+    /// <summary>Plan 47 CB-18 (#1671): the issue's vault, grouped by date
+    /// and newest first, with a.md and b.md in "Today" and p.md alone in
+    /// "Older". The reader on p.md presses Delete, and "Older" leaves with
+    /// its only note. A client registered as a screen reader is, hears
+    /// p.md's row deselected and reads its enabled state inside the
+    /// handler, which is what NVDA does before it speaks: the read is
+    /// refused as "element not available". It answered false, and NVDA said
+    /// "unavailable" between the trash's report and the landing row. The
+    /// row's element held from before the delete is refused the same way,
+    /// and the keys move once, to the "Today" header, unselected. The
+    /// journey writes each event it heard to the test's output. It moves
+    /// one temp note to this machine's Recycle Bin.</summary>
+    [Fact]
+    public void FilesTree_DeletingAGroupsLastNoteLandsOnceAndNeverReadsUnavailable()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "slate-files-last-of-group-" + Guid.NewGuid().ToString("N"));
+        string vault = Path.Combine(root, "Vault");
+        string logs = Path.Combine(root, "logs");
+        Directory.CreateDirectory(vault);
+        SeedDateGroupedSidebar(vault);
+        File.WriteAllText(Path.Combine(vault, "a.md"), "# A\n");
+        File.WriteAllText(Path.Combine(vault, "b.md"), "# B\n");
+        File.WriteAllText(Path.Combine(vault, "p.md"), "# P\n");
+        File.SetLastWriteTime(Path.Combine(vault, "p.md"), DateTime.Now.AddDays(-60));
+        Process? process = null;
+        try
+        {
+            var start = new ProcessStartInfo(SlateWindowsExe()) { UseShellExecute = false };
+            ShellLaunch.ApplyDeviceState(start);
+            start.Environment["SLATE_CENSUS_INSTANCE_ID"] = "files-last-of-group-" + Guid.NewGuid().ToString("N");
+            start.Environment["SLATE_LOG_DIR"] = logs;
+            start.ArgumentList.Add(vault);
+            process = Process.Start(start) ?? throw new Xunit.Sdk.XunitException("Slate did not start.");
+            if (!HasInteractiveDesktop(process, "files-last-of-group")) { return; }
+            using var automation = new UIA3Automation();
+            Window window = WaitForMainWindow(process, automation, Path.Combine(logs, "slate-windows.log"), TimeSpan.FromSeconds(30));
+            window.SetForeground();
+            WaitForVaultOpen(window);
+            AutomationElement tree = WaitForElement(window, "FilesTree", TimeSpan.FromSeconds(10));
+            _ = WaitForTreeItemStartingWith(tree, automation, "Older");
+            AutomationElement reader = WaitForTreeItemStartingWith(tree, automation, "p.md");
+            reader.Focus();
+            _ = WaitForEditor(window, automation, "p.md editor", TimeSpan.FromSeconds(10));
+            AssertFocusStaysOnRow(automation, tree, "p.md", "The p.md row did not keep the keys before the delete.");
+            Assert.True(reader.Patterns.SelectionItem.Pattern.IsSelected.Value, "premise: p.md's row is not selected.");
+            Assert.Equal("True", ReadEnabledAsAScreenReaderDoes(reader));
+            int[] todayId = WaitForTreeItemStartingWith(tree, automation, "Today").Properties.RuntimeId.Value;
+
+            var focusMoves = new ConcurrentQueue<string>();
+            var deselected = new ConcurrentQueue<string>();
+            int slate = process.Id;
+            var recorder = automation.RegisterFocusChangedEvent(element =>
+            {
+                try
+                {
+                    if (element.Properties.ProcessId.ValueOrDefault == slate)
+                    {
+                        focusMoves.Enqueue($"{element.Properties.ControlType.ValueOrDefault} '{element.Properties.Name.ValueOrDefault}'");
+                    }
+                }
+                catch (Exception exception) when (IsTransientUiaFault(exception))
+                {
+                    focusMoves.Enqueue("<unreadable>");
+                }
+            });
+            try
+            {
+                using var selection = tree.RegisterAutomationEvent(
+                    automation.EventLibrary.SelectionItem.ElementRemovedFromSelectionEvent,
+                    TreeScope.Subtree,
+                    (element, _) => deselected.Enqueue(ReadEnabledAsAScreenReaderDoes(element)));
+                // Registration settles; nothing before the delete is the journey's.
+                Thread.Sleep(TimeSpan.FromMilliseconds(500));
+                focusMoves.Clear();
+                deselected.Clear();
+
+                PressKey(VirtualKeyShort.DELETE);
+
+                Assert.True(
+                    SpinWait.SpinUntil(() => !File.Exists(Path.Combine(vault, "p.md")), TimeSpan.FromSeconds(30)),
+                    "the Delete key never moved p.md out of the vault.");
+                Assert.True(
+                    SpinWait.SpinUntil(() => !TreeListedItemStartingWith(tree, automation, "Older"), TimeSpan.FromSeconds(30)),
+                    "the emptied date group never left the Files tree.");
+                Assert.True(
+                    SpinWait.SpinUntil(
+                        () => automation.FocusedElement() is { } focused
+                            && (focused.Properties.Name.ValueOrDefault ?? string.Empty).StartsWith("Today", StringComparison.Ordinal),
+                        TimeSpan.FromSeconds(10)),
+                    $"the keys did not land on the Today header; they are on {DescribeFocus(automation)}.");
+                // The events that must come: the landing's focus event and the
+                // row's deselection. A miss fails below, where each is named.
+                _ = SpinWait.SpinUntil(
+                    () => focusMoves.Any(move => move.Contains("'Today", StringComparison.Ordinal)) && !deselected.IsEmpty,
+                    TimeSpan.FromSeconds(10));
+                // Then the window in which a further focus event, which must
+                // not come, would arrive.
+                Thread.Sleep(FocusSettle);
+            }
+            finally
+            {
+                automation.UnregisterFocusChangedEvent(recorder);
+            }
+
+            string[] moves = [.. focusMoves];
+            string[] reads = [.. deselected];
+            TestContext.Current.TestOutputHelper?.WriteLine(
+                $"CB-18 focus events after Delete: {string.Join(" → ", moves)}");
+            TestContext.Current.TestOutputHelper?.WriteLine(
+                $"CB-18 enabled, read in each ElementRemovedFromSelection handler: {string.Join(" | ", reads)}");
+            Assert.True(reads.Length > 0, "the client never heard p.md's row deselected.");
+            Assert.True(
+                reads.All(read => read == "not available"),
+                $"a deselected row's enabled state, read as it was heard, was answered: {string.Join(" | ", reads)}");
+            Assert.Equal("not available", ReadEnabledAsAScreenReaderDoes(reader));
+            Assert.True(
+                moves.Length == 1 && moves[0].Contains("'Today", StringComparison.Ordinal),
+                $"the keys did not move once, straight to Today: {string.Join(" → ", moves)}");
+            AutomationElement landed = automation.FocusedElement();
+            Assert.Equal(ControlType.TreeItem, landed.ControlType);
+            Assert.True(
+                landed.Properties.RuntimeId.Value.SequenceEqual(todayId),
+                "the keys landed on a new Today element: the publication replaced the tree.");
+            Assert.False(landed.Patterns.SelectionItem.Pattern.IsSelected.Value, "the landing selected the Today header.");
+            Assert.Empty(tree.Patterns.Selection.Pattern.Selection.Value);
+        }
+        finally
+        {
+            try { process?.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
+            process?.WaitForExit(10_000);
+            try { Directory.Delete(root, recursive: true); } catch (IOException) { }
+        }
+    }
+
+    /// <summary>An element's enabled state read live, the way NVDA reads a
+    /// row's states: "True", "False", or "not available" when UI Automation
+    /// refuses the read because the element is gone
+    /// (<c>UIA_E_ELEMENTNOTAVAILABLE</c>). Any other refusal is named with
+    /// its type and code.</summary>
+    private static string ReadEnabledAsAScreenReaderDoes(AutomationElement element)
+    {
+        const int ElementNotAvailable = unchecked((int)0x80040201);
+        try
+        {
+            return element.Properties.IsEnabled.Value ? "True" : "False";
+        }
+        catch (Exception exception) when (IsTransientUiaFault(exception))
+        {
+            Exception cause = exception.InnerException ?? exception;
+            return exception is FlaUI.Core.Exceptions.ElementNotAvailableException
+                || exception.HResult == ElementNotAvailable
+                || cause.HResult == ElementNotAvailable
+                ? "not available"
+                : $"{cause.GetType().Name} 0x{cause.HResult:X8}";
         }
     }
 
