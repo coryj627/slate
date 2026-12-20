@@ -21,7 +21,8 @@ namespace SlateWindows.Tests;
 /// a held element of a row that left WITH its parent answers "element not
 /// available" in the turn of the change, before any layout or client read.
 /// A scroll, which clears containers with no change to any rows, resets
-/// nothing and leaves no record behind.
+/// nothing and leaves no record behind, and a change that follows a scroll
+/// in one turn leaves alone a container that serves another row by then.
 /// </summary>
 public sealed class LandingTreeTests
 {
@@ -32,7 +33,7 @@ public sealed class LandingTreeTests
         {
             foreach (string rows in (string[])["all", "standard", "recycling"])
             {
-                foreach (string change in (string[])["remove", "clear", "swap", "remove-nested", "replace-nested"])
+                foreach (string change in (string[])["remove", "clear", "swap", "remove-nested"])
                 {
                     foreach (string reach in (string[])["tree", "container"])
                     {
@@ -49,9 +50,9 @@ public sealed class LandingTreeTests
     /// all open. A client holds the elements of the rows under A, reached
     /// from the tree's own element or from A's container's (a row whose
     /// parent has no item element). Then A leaves (removed, the rows
-    /// cleared, or the rows' source replaced), or A1 leaves A (removed or
-    /// replaced). Every held row under the row that left answers "not
-    /// available" at once.</summary>
+    /// cleared, or the rows' source replaced), or A1 is removed from A.
+    /// Every held row under the row that left answers "not available" at
+    /// once.</summary>
     /// <param name="kind">The tree's class.</param>
     /// <param name="rows">Which rows the tree keeps containers for: all of
     /// them, or the rows in view (a container per row, or reused).</param>
@@ -87,15 +88,12 @@ public sealed class LandingTreeTests
             case "swap":
                 tree.ItemsSource = new ObservableCollection<Node> { new("N") };
                 break;
-            case "remove-nested":
-                Assert.True(a.Rows.Remove(a1));
-                break;
             default:
-                a.Rows[0] = new Node("R");
+                Assert.True(a.Rows.Remove(a1));
                 break;
         }
 
-        string[] left = change is "remove-nested" or "replace-nested" ? ["A1x"] : ["A1", "A1x", "A2"];
+        string[] left = change == "remove-nested" ? ["A1x"] : ["A1", "A1x", "A2"];
         Assert.All(left, name => AssertNotAvailable(held[name], $"{name}, in the turn of the change"));
         shown.UpdateLayout();
         PumpedDispatcher.Drain();
@@ -105,14 +103,59 @@ public sealed class LandingTreeTests
 
     /// <summary>A tree of 120 open folders of two rows, 200 tall, its rows'
     /// elements held by a client, scrolled half way. The scroll clears the
-    /// containers of the rows that left the view: each is recorded, none is
-    /// reset (a reset inside layout is a recursive peer call), and the
-    /// record is empty once the turn is over.</summary>
+    /// containers of the rows that left the view (in the layout, or in a
+    /// later pass of its own when each row has its own container): each is
+    /// recorded, none is reset (a reset inside layout is a recursive peer
+    /// call), and the record is empty once the turn is over.</summary>
     /// <param name="rows">A container per row in view, or reused.</param>
     [Theory]
     [InlineData("standard")]
     [InlineData("recycling")]
     public void AScrollResetsNothingAndKeepsNoRecord(string rows) => RunSta(() =>
+    {
+        using Shown shown = ShowFolders(rows, out TreeView tree);
+        int resets = LeavingRowPeers.Resets;
+        int recorded = LeavingRowPeers.Recorded;
+
+        ScrollHalfWay(tree);
+        shown.UpdateLayout();
+        PumpedDispatcher.Drain();
+
+        Assert.True(LeavingRowPeers.Recorded > recorded, "premise: the scroll cleared no container that had a peer");
+        Assert.Equal(0, LeavingRowPeers.Held);
+        Assert.Equal(resets, LeavingRowPeers.Resets);
+    });
+
+    /// <summary>The same tree, reusing its containers, scrolled half way
+    /// and laid out; then, in the same turn, its last folder (far out of
+    /// view, with no container) is removed. The removal resets the recorded
+    /// containers that are still gone, and not the ones the layout has
+    /// given to other rows: such a container's peer is its new row's
+    /// now.</summary>
+    [Fact]
+    public void AChangeAfterAScrollLeavesAContainerThatServesAnotherRow() => RunSta(() =>
+    {
+        using Shown shown = ShowFolders("recycling", out TreeView tree);
+        var roots = (ObservableCollection<Node>)tree.ItemsSource;
+        ScrollHalfWay(tree);
+        shown.UpdateLayout();
+        int held = LeavingRowPeers.Held;
+        int resets = LeavingRowPeers.Resets;
+        int recorded = LeavingRowPeers.Recorded;
+        Assert.True(held > 0, "premise: the scroll's layout recorded no container");
+
+        roots.RemoveAt(roots.Count - 1);
+
+        Assert.Equal(recorded, LeavingRowPeers.Recorded);
+        Assert.Equal(0, LeavingRowPeers.Held);
+        int reset = LeavingRowPeers.Resets - resets;
+        Assert.True(reset < held, $"the change reset all {held} recorded containers, the reused ones too");
+    });
+
+    /// <summary>120 open folders of two rows in a bare landing tree, 200
+    /// tall, shown, with every row in view reached by a client (so each
+    /// container has a peer) and the record empty.</summary>
+    private static Shown ShowFolders(string rows, out TreeView tree)
     {
         var roots = new ObservableCollection<Node>();
         for (int folder = 0; folder < 120; folder++)
@@ -123,26 +166,22 @@ public sealed class LandingTreeTests
             roots.Add(node);
         }
 
-        TreeView tree = Build("landing", rows, roots);
+        tree = Build("landing", rows, roots);
         tree.Height = 200;
-        using Shown shown = Show(tree);
+        Shown shown = Show(tree);
         Dictionary<string, AutomationPeer> held = Walk(UIElementAutomationPeer.CreatePeerForElement(tree));
         Assert.True(held.ContainsKey("F0a"), "premise: the client reached no row of the first folder");
         Assert.False(held.ContainsKey("F119"), "premise: the tree keeps a container for every row");
         PumpedDispatcher.Drain();
         Assert.Equal(0, LeavingRowPeers.Held);
-        int resets = LeavingRowPeers.Resets;
+        return shown;
+    }
+
+    private static void ScrollHalfWay(TreeView tree)
+    {
         ScrollViewer scroll = Descendant<ScrollViewer>(tree) ?? throw new InvalidOperationException("the tree has no scroll viewer");
-
         scroll.ScrollToVerticalOffset(scroll.ScrollableHeight / 2);
-        shown.UpdateLayout();
-
-        Assert.True(LeavingRowPeers.Held > 0, "premise: the scroll cleared no container that had a peer");
-        Assert.Equal(resets, LeavingRowPeers.Resets);
-        PumpedDispatcher.Drain();
-        Assert.Equal(0, LeavingRowPeers.Held);
-        Assert.Equal(resets, LeavingRowPeers.Resets);
-    });
+    }
 
     private static TreeView Build(string kind, string rows, ObservableCollection<Node> roots)
     {

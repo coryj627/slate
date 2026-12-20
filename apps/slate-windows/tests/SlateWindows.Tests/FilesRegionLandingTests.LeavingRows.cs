@@ -51,6 +51,7 @@ public sealed partial class FilesRegionLandingTests
         AssertNotAvailable(held["group:Older"], "Older's header, after a client's walk");
         AssertKeysOnUnselected(today);
         TreeViewItem landed = ContainerOf(host, today);
+        Assert.NotEmpty(host.FocusChanges);
         Assert.All(host.FocusChanges, focus => Assert.Same(landed, focus));
         AssertNothingSelected(host);
         Assert.Empty(opened);

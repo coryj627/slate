@@ -45,13 +45,12 @@ public sealed class FilesLeavingRowClientTests
             PumpedDispatcher.PumpUntil(() => client.Heard().Count > 0),
             "premise: the client never heard a row deselected");
 
-        List<(string Name, string Enabled)> heard = client.Heard();
-        foreach ((string name, string enabled) in heard)
+        List<(string Row, string Enabled)> heard = client.Heard();
+        foreach ((string row, string enabled) in heard)
         {
-            TestContext.Current.TestOutputHelper?.WriteLine($"ElementRemovedFromSelection from '{name}': enabled read in the handler: {enabled}");
+            TestContext.Current.TestOutputHelper?.WriteLine($"ElementRemovedFromSelection from {row}: enabled read in the handler: {enabled}");
         }
 
-        Assert.Contains(heard, read => read.Name.StartsWith("p.md", StringComparison.Ordinal));
         Assert.All(heard, read => Assert.Equal("not available", read.Enabled));
         Assert.Equal("not available", client.ReadHeldRow());
         AssertKeysOnUnselected(GroupHeader(host, "Today"));
@@ -64,14 +63,16 @@ public sealed class FilesLeavingRowClientTests
     /// <summary>A UI Automation client on other threads, as a screen reader
     /// connects: it holds p.md's row, listens for every row of the Files
     /// tree deselected, and reads the row's enabled state live inside its
-    /// handler (the name is the one cached as the event was raised). On
-    /// dispose it removes every handler UI Automation holds for the
-    /// process.</summary>
+    /// handler. It names the sender by its runtime id (the held row's, or
+    /// another's), since a row that is gone answers no name. Only p.md is
+    /// selected, so only p.md is deselected. On dispose it removes every
+    /// handler UI Automation holds for the process.</summary>
     private sealed class DeselectionClient : IDisposable
     {
         private readonly object _gate = new();
-        private readonly List<(string Name, string Enabled)> _heard = [];
+        private readonly List<(string Row, string Enabled)> _heard = [];
         private AutomationElement? _row;
+        private string _rowId = string.Empty;
 
         private DeselectionClient()
         {
@@ -91,24 +92,19 @@ public sealed class FilesLeavingRowClientTests
                     .FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TreeItem))
                     .Cast<AutomationElement>()
                     .Single(row => row.Current.Name.StartsWith("p.md", StringComparison.Ordinal));
-                var cache = new CacheRequest();
-                cache.Add(AutomationElement.NameProperty);
-                using (cache.Activate())
-                {
-                    Automation.AddAutomationEventHandler(
-                        SelectionItemPattern.ElementRemovedFromSelectionEvent,
-                        tree,
-                        TreeScope.Subtree,
-                        client.OnDeselected);
-                }
-
+                client._rowId = string.Join(".", client._row.GetRuntimeId());
+                Automation.AddAutomationEventHandler(
+                    SelectionItemPattern.ElementRemovedFromSelectionEvent,
+                    tree,
+                    TreeScope.Subtree,
+                    client.OnDeselected);
                 return 0;
             });
             return client;
         }
 
         /// <summary>Every deselection heard so far.</summary>
-        public List<(string Name, string Enabled)> Heard()
+        public List<(string Row, string Enabled)> Heard()
         {
             lock (_gate)
             {
@@ -129,20 +125,20 @@ public sealed class FilesLeavingRowClientTests
         private void OnDeselected(object sender, AutomationEventArgs e)
         {
             var row = (AutomationElement)sender;
-            string name;
+            string which;
             try
             {
-                name = row.Cached.Name;
+                which = string.Join(".", row.GetRuntimeId()) == _rowId ? "p.md's held row" : "another row";
             }
-            catch (InvalidOperationException)
+            catch (ElementNotAvailableException)
             {
-                name = "<no cached name>";
+                which = "a row that answers no runtime id";
             }
 
             string enabled = ReadEnabled(row);
             lock (_gate)
             {
-                _heard.Add((name, enabled));
+                _heard.Add((which, enabled));
             }
         }
 

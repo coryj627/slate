@@ -212,11 +212,11 @@ internal class LandingTreeViewItem : TreeViewItem
     {
         base.OnItemsChanged(e);
 
-        // Not on a Reset: a row's Reset is its own teardown, inside its
+        // On a Remove only. A row's Reset is its own teardown, inside its
         // owner's generator, or its container being prepared, inside layout.
-        if (e.Action is NotifyCollectionChangedAction.Remove
-            or NotifyCollectionChangedAction.Replace
-            or NotifyCollectionChangedAction.Move)
+        // A Replace clears no container (WPF reuses it), and no landing
+        // tree moves or replaces a row in place.
+        if (e.Action == NotifyCollectionChangedAction.Remove)
         {
             LeavingRowPeers.Forget();
         }
@@ -411,9 +411,9 @@ internal static class RealizedRowHold
 /// <para>
 /// Every container WPF clears is recorded with its own peer, when it has
 /// one; a container with no peer has no row's peer under it. The tree, on
-/// any change to its rows, and a row, on a Remove, Replace or Move of its
-/// rows, then reset the peer of each recorded container its owner's
-/// generator no longer knows. That is in the turn of the change and after
+/// any change to its rows, and a row, when a row is removed from it, then
+/// reset the peer of each recorded container its owner's generator no
+/// longer knows. That is in the turn of the change and after
 /// the generator has finished unlinking, so no client's read is served
 /// between the removal and the reset. The reset is on the container's own
 /// peer: WPF passes it to the row's item peer when there is one, and it is
@@ -424,9 +424,11 @@ internal static class RealizedRowHold
 /// rejects a reset there as a recursive peer call (see
 /// <c>LayoutItemAutomationPeer.ReadAgainIfRewrapped</c>). A row's Reset is
 /// both, so it resets nothing. A container cleared with no change to any
-/// rows (a scrolled-out row) is recorded and then dropped, unreset, by a
-/// callback queued at <see cref="DispatcherPriority.Send"/>: nothing is kept
-/// past its turn.
+/// rows (a scrolled-out row) is recorded, and a callback queued at
+/// <see cref="DispatcherPriority.Send"/> drops it unreset: nothing is kept
+/// past its turn. If a landing tree's rows change later in that same turn,
+/// the change resets it too, unless it serves another row by then (a
+/// reused container): its peer is that row's now.
 /// </para>
 /// </remarks>
 internal static class LeavingRowPeers
@@ -440,6 +442,9 @@ internal static class LeavingRowPeers
     [ThreadStatic]
     private static int _resets;
 
+    [ThreadStatic]
+    private static int _recorded;
+
     /// <summary>The containers recorded and not yet reset or dropped (the
     /// facts' witness).</summary>
     internal static int Held => _left?.Count ?? 0;
@@ -447,6 +452,10 @@ internal static class LeavingRowPeers
     /// <summary>How many peers this thread has reset (the facts'
     /// witness).</summary>
     internal static int Resets => _resets;
+
+    /// <summary>How many containers this thread has recorded (the facts'
+    /// witness).</summary>
+    internal static int Recorded => _recorded;
 
     /// <summary>WPF cleared <paramref name="element"/>, a landing tree's
     /// container.</summary>
@@ -459,6 +468,7 @@ internal static class LeavingRowPeers
         }
 
         (_left ??= []).Add((container, peer));
+        _recorded++;
         if (_dropQueued)
         {
             return;
@@ -498,9 +508,9 @@ internal static class LeavingRowPeers
     }
 
     /// <summary>Whether its owner's generator still knows
-    /// <paramref name="container"/>. Its visual parent does not say: a
-    /// cleared container is still its panel's child until the next
-    /// layout.</summary>
+    /// <paramref name="container"/>: false for a container that left, true
+    /// for one WPF has given to another row since it was
+    /// recorded.</summary>
     private static bool IsLinked(UIElement container) =>
         ItemsControl.ItemsControlFromItemContainer(container) is { } owner
         && owner.ItemContainerGenerator.ItemFromContainer(container) != DependencyProperty.UnsetValue;
