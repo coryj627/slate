@@ -119,9 +119,13 @@ public sealed class LandingTreeTests
 
         ScrollHalfWay(tree);
         shown.UpdateLayout();
-        PumpedDispatcher.Drain();
 
-        Assert.True(LeavingRowPeers.Recorded > recorded, "premise: the scroll cleared no container that had a peer");
+        // A tree with a container per row clears them in a pass of its own,
+        // some time after the layout.
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => LeavingRowPeers.Recorded > recorded),
+            "premise: the scroll cleared no container that had a peer");
+        PumpedDispatcher.Drain();
         Assert.Equal(0, LeavingRowPeers.Held);
         Assert.Equal(resets, LeavingRowPeers.Resets);
     });

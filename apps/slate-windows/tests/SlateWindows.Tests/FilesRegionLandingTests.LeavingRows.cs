@@ -96,7 +96,7 @@ public sealed partial class FilesRegionLandingTests
     public void ARowInsideAFolderARescanRemovesAnswersNotAvailable() => RunSta(() =>
     {
         using var host = new Host();
-        SeedNotes(host, ("outer/inner/x.md", DateTime.Now), ("outer/y.md", DateTime.Now), ("z.md", DateTime.Now));
+        SeedNotes(host, ("outer/inner/x.md", DateTime.Now), ("outer/y.md", DateTime.Now), ("w.md", DateTime.Now), ("z.md", DateTime.Now));
         host.Initialize();
         FileTreeNodeViewModel outer = host.Sidebar.RootNodes.Single(node => node.Path == "outer");
         ExpandAndList(host, outer);
@@ -118,7 +118,7 @@ public sealed partial class FilesRegionLandingTests
         _ = ShownRowElements(tree);
         AssertNotAvailable(held["outer"], "the outer folder's row, after a client's walk");
         AssertNotAvailable(held["outer/inner/x.md"], "the note's row, after a client's walk");
-        AssertKeysOnUnselected(host.Sidebar.RootNodes.Single(node => node.Path == "z.md"));
+        AssertKeysOnUnselected(host.Sidebar.RootNodes.Single(node => node.Path == "w.md"));
         AssertNothingSelected(host);
         Assert.Empty(opened);
     });
