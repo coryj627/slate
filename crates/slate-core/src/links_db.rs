@@ -1079,13 +1079,15 @@ fn present_snippet(snippet: String, span_start: u32, span_end: u32) -> String {
     // never fall inside the cluster at either end of the link (Codex
     // round 2).
     let start = if left_cut {
-        left_edge(&snippet, smallest).min(grapheme_floor(&snippet, smallest))
+        out_of_markup_left(&snippet, left_edge(&snippet, smallest), smallest)
+            .min(grapheme_floor(&snippet, smallest))
     } else {
         0
     };
     let end = if right_cut {
         let link_end = (largest + span_len).min(snippet.len());
-        right_edge(&snippet, link_end).max(grapheme_ceil(&snippet, link_end))
+        out_of_markup_right(&snippet, right_edge(&snippet, link_end), link_end)
+            .max(grapheme_ceil(&snippet, link_end))
     } else {
         snippet.len()
     };
@@ -1100,7 +1102,14 @@ fn present_snippet(snippet: String, span_start: u32, span_end: u32) -> String {
     let mut right_mark = right_cut;
     let limit = MAX_LINK_SNIPPET_BYTES - if left_cut { MARK.len_utf8() } else { 0 };
     if body.len() > limit {
-        body = &body[..grapheme_floor(body, limit)];
+        // One cluster longer than the ceiling at the start of the body has
+        // no grapheme boundary under it: break it at a char boundary rather
+        // than show an empty row (#1955 comment 7065704776).
+        let floor = match grapheme_floor(body, limit) {
+            0 => round_down_to_char_boundary(body, limit),
+            floor => floor,
+        };
+        body = &body[..floor];
         right_mark = true;
     }
     if !left_cut && !right_mark {
@@ -1220,6 +1229,81 @@ fn right_edge(text: &str, link_end: usize) -> usize {
         .map(|at| link_end + at)
         .find(|&at| is_known_grapheme_boundary(text, at))
         .unwrap_or(link_end)
+}
+
+/// Whether a space-delimited token holds link markup.
+fn holds_link_markup(token: &str) -> bool {
+    token.contains(['[', ']'])
+}
+
+/// [`left_edge`]'s start, moved out of a neighbouring link's markup: when
+/// it falls inside a space-delimited token that holds a bracket ("basic"
+/// inside `![[basic]]`), the side starts on that token, or after it when it
+/// is the first token, which the cut can have gone through. A token
+/// without a bracket keeps the word rule, so prose, punctuation and
+/// scripts without spaces read as CD22 has them. Never past the link at
+/// `link_start`, and never off a grapheme boundary that stands whatever
+/// the cut dropped (#1955 comment 7065704776).
+fn out_of_markup_left(text: &str, edge: usize, link_start: usize) -> usize {
+    if edge >= link_start {
+        return edge;
+    }
+    let context = &text[..link_start];
+    let token_start = context[..edge]
+        .char_indices()
+        .rev()
+        .find(|(_, c)| c.is_whitespace())
+        .map_or(0, |(at, c)| at + c.len_utf8());
+    let token_end = context[edge..]
+        .find(char::is_whitespace)
+        .map_or(link_start, |at| edge + at);
+    if !holds_link_markup(&context[token_start..token_end]) {
+        return edge;
+    }
+    let start = if token_start > 0 {
+        token_start
+    } else {
+        context[token_end..]
+            .find(|c: char| !c.is_whitespace())
+            .map_or(link_start, |at| token_end + at)
+    };
+    if start == link_start || is_known_grapheme_boundary(text, start) {
+        start
+    } else {
+        edge
+    }
+}
+
+/// [`right_edge`]'s end, moved out of a neighbouring link's markup, as
+/// [`out_of_markup_left`] does on the left: to the end of a whole token
+/// that holds a bracket (`[[other]]`), or back before the last token, which
+/// the cut can have gone through (`[[note-na`). Never before the link's
+/// end at `link_end`.
+fn out_of_markup_right(text: &str, edge: usize, link_end: usize) -> usize {
+    if edge <= link_end {
+        return edge;
+    }
+    let token_start = text[link_end..edge]
+        .char_indices()
+        .rev()
+        .find(|(_, c)| c.is_whitespace())
+        .map_or(link_end, |(at, c)| link_end + at + c.len_utf8());
+    let token_end = text[edge..]
+        .find(char::is_whitespace)
+        .map_or(text.len(), |at| edge + at);
+    if !holds_link_markup(&text[token_start..token_end]) {
+        return edge;
+    }
+    let end = if token_end < text.len() {
+        token_end
+    } else {
+        link_end + text[link_end..token_start].trim_end().len()
+    };
+    if end == link_end || is_known_grapheme_boundary(text, end) {
+        end
+    } else {
+        edge
+    }
 }
 
 /// Whether `text` has a grapheme cluster boundary at `at` that holds
@@ -1836,6 +1920,58 @@ mod tests {
                 assert!(shown.contains("([[Target]]) tail."), "{shown:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_trimmed_side_never_starts_or_ends_inside_a_neighbouring_links_markup() {
+        // The word rule alone put the left edge on "basic" inside
+        // "![[basic]]", so a reader heard "basic right bracket right
+        // bracket", and the right edge after "note" inside a cut
+        // "[[note-na", or after "other" inside a whole "[[other]]". A side
+        // whose edge falls inside a space-delimited token that holds a
+        // bracket moves to that token's edge when the token is whole, and
+        // past it when the cut went through it (#1955 comment 7065704776).
+        let left = "My [[basic]] ![[basic]] word word word word word word word word an \
+                    [[Target]] tail.";
+        assert_eq!(left.find("[[Target]]").unwrap() - 60, "My [[ba".len());
+        let cut_link = "Lead. [[Target]] word word word word word word word word word word \
+                        [[note-name]] end.";
+        let whole_link = format!("Lead. [[Target]] word [[other]] {}", "-".repeat(60));
+        let cases = [
+            (
+                left.to_string(),
+                "…![[basic]] word word word word word word word word an [[Target]] tail.",
+            ),
+            (
+                cut_link.to_string(),
+                "Lead. [[Target]] word word word word word word word word word word…",
+            ),
+            (whole_link, "Lead. [[Target]] word [[other]]…"),
+        ];
+        for (source, shown) in cases {
+            let read = snippets_read_back(&source);
+            assert_eq!(read.backlinks, [shown], "the backlink row of {source:?}");
+        }
+    }
+
+    #[test]
+    fn a_cluster_longer_than_the_ceiling_still_shows_some_of_the_row() {
+        // One grapheme cluster longer than the 4 KB ceiling, at the start
+        // of what is shown: the floor to a grapheme boundary was 0, and the
+        // row read as an empty "…" (#1955 comment 7065704776). It now
+        // breaks the cluster at a char boundary under the ceiling.
+        let link = format!("[{}](Target)", "\u{301}".repeat(3000));
+        let snippet = format!("{link} tail.");
+        let shown = present_snippet(snippet, 0, link.len() as u32);
+        let body = shown
+            .strip_suffix('…')
+            .expect("the ceiling marks the right side");
+        assert!(
+            body.starts_with("[\u{301}"),
+            "the row keeps its start: {shown:?}"
+        );
+        assert!(body.len() <= MAX_LINK_SNIPPET_BYTES, "{}", body.len());
+        assert!(body.len() > MAX_LINK_SNIPPET_BYTES - 8, "{}", body.len());
     }
 
     #[test]
