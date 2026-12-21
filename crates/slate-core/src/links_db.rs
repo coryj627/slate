@@ -1232,15 +1232,17 @@ fn right_edge(text: &str, link_end: usize) -> usize {
 }
 
 /// Where a link's markup sits in a stretch of a stored snippet, as byte
-/// ranges with whether the stretch ends inside them: whole wikilinks and
-/// embeds (`[[…]]`, `![[…]]`, single brackets allowed inside, as the
-/// parser takes them) and whole Markdown links and images (`[…](…)`,
-/// `![…](…)`, the destination's parentheses balanced). A bracket in prose
-/// that is not one of these (`[sic]`, `a[0]`, `[^1]`, `- [ ]`) is not a
-/// link. `open_head` also takes the tail of a link the cut went through at
-/// the stretch's start (`sic]]`, `page](https://…)`), when no `[` comes
-/// before it (`arr[idx[0]]` is not one), and `open_tail` the head of one
-/// at its end (`[[note-na`, `[the pa`, `[the page](https://ex`).
+/// ranges with whether the stretch ends inside them. Whole links are the
+/// ones the index's own parser finds in the stretch ([`extract_links`]:
+/// wikilinks and embeds, Markdown links and images, autolinks), so a
+/// bracket in prose that is not a link (`[sic]`, `a[0]`, `[^1]`, `- [ ]`)
+/// is not one, and labels, destinations and titles end where the parser
+/// says. `open_head` also takes the tail of a link the cut went through at
+/// the stretch's start: text up to a `]]`, or a `](…)`, whose bracket no
+/// `[` before it closes (`sic]]`, `a [b] cee]]`, `page](https://…)`, but not
+/// `arr[idx[0]]`). `open_tail` takes the head of one at the stretch's end:
+/// from a `[` nothing after it closes (`[[note-na`, `[the pa`), or from a
+/// label whose destination does not close (`[the page](https://ex`).
 fn link_ranges(text: &str, open_head: bool, open_tail: bool) -> Vec<(usize, usize, bool)> {
     let bytes = text.as_bytes();
     let with_bang = |at: usize| {
@@ -1251,16 +1253,20 @@ fn link_ranges(text: &str, open_head: bool, open_tail: bool) -> Vec<(usize, usiz
         }
     };
     // The end of a destination that opens at `open` (a `(`): after its
-    // balancing `)`, skipping escaped ones.
+    // balancing `)`, skipping escaped ones and those inside a quoted title.
     let destination_end = |open: usize| {
         let mut depth = 0usize;
         let mut escaped = false;
+        let mut quote = None;
         for (at, &byte) in bytes.iter().enumerate().skip(open) {
-            match byte {
+            match (byte, quote) {
                 _ if escaped => escaped = false,
-                b'\\' => escaped = true,
-                b'(' => depth += 1,
-                b')' => {
+                (b'\\', _) => escaped = true,
+                (b'"' | b'\'', None) if depth == 1 && at > open + 1 => quote = Some(byte),
+                (_, Some(q)) if byte == q => quote = None,
+                (_, Some(_)) => {}
+                (b'(', None) => depth += 1,
+                (b')', None) => {
                     depth -= 1;
                     if depth == 0 {
                         return Some(at + 1);
@@ -1271,61 +1277,63 @@ fn link_ranges(text: &str, open_head: bool, open_tail: bool) -> Vec<(usize, usiz
         }
         None
     };
-    let mut ranges = Vec::new();
-    let mut at = 0;
-    if open_head {
-        let wiki_close = text
-            .find("]]")
-            .filter(|&close| !text[..close].contains('['));
-        let markdown_close = text
-            .find("](")
-            .filter(|&mid| !text[..mid].contains('['))
-            .and_then(|mid| destination_end(mid + 1));
-        if let Some(end) = wiki_close.map(|close| close + 2).or(markdown_close) {
-            ranges.push((0, end, false));
-            at = end;
-        }
+    let mut ranges: Vec<(usize, usize, bool)> = Vec::new();
+    if text.contains(['[', '<']) {
+        ranges.extend(
+            crate::links::extract_links(text)
+                .into_iter()
+                .filter(|link| link.span_start < link.span_end && link.span_end <= text.len())
+                .map(|link| (link.span_start, link.span_end, false)),
+        );
     }
-    while let Some(found) = text[at..].find('[') {
-        let open = at + found;
-        if text[open..].starts_with("[[") {
-            let close = text[open + 2..]
-                .find("]]")
-                .map(|end| open + 2 + end + 2)
-                .filter(|&end| !text[open + 2..end - 2].contains("[["));
-            match close {
-                Some(end) => {
-                    ranges.push((with_bang(open), end, false));
-                    at = end;
-                }
-                None if open_tail && !text[open + 2..].contains("]]") => {
-                    ranges.push((with_bang(open), text.len(), true));
-                    break;
-                }
-                None => at = open + 2,
-            }
-            continue;
-        }
-        let label_end = text[open + 1..].find([']', '[']).map(|end| open + 1 + end);
-        match label_end {
-            Some(label_end) if text[label_end..].starts_with("](") => {
-                match destination_end(label_end + 1) {
-                    Some(end) => {
-                        ranges.push((with_bang(open), end, false));
-                        at = end;
-                    }
-                    None if open_tail => {
-                        ranges.push((with_bang(open), text.len(), true));
+    if open_head {
+        let first_whole = ranges.first().map_or(text.len(), |range| range.0);
+        let mut depth = 0usize;
+        for at in 0..first_whole {
+            match bytes[at] {
+                b'[' => depth += 1,
+                b']' if depth > 0 => depth -= 1,
+                b']' => {
+                    let end = if bytes.get(at + 1) == Some(&b']') {
+                        Some(at + 2)
+                    } else if at > 0 && bytes[at - 1] == b']' {
+                        Some(at + 1)
+                    } else if bytes.get(at + 1) == Some(&b'(') {
+                        destination_end(at + 1)
+                    } else {
+                        None
+                    };
+                    if let Some(end) = end.filter(|&end| end <= first_whole) {
+                        ranges.insert(0, (0, end, false));
                         break;
                     }
-                    None => at = label_end + 1,
                 }
+                _ => {}
             }
-            None if open_tail => {
-                ranges.push((with_bang(open), text.len(), true));
-                break;
+        }
+    }
+    if open_tail {
+        let from = ranges.last().map_or(0, |range| range.1);
+        let mut unclosed: Vec<usize> = Vec::new();
+        let mut open_label = None;
+        for at in from..bytes.len() {
+            match bytes[at] {
+                b'[' => unclosed.push(at),
+                b']' => {
+                    if let Some(label) = unclosed.pop()
+                        && unclosed.is_empty()
+                        && bytes.get(at + 1) == Some(&b'(')
+                        && destination_end(at + 1).is_none()
+                    {
+                        open_label = Some(label);
+                        break;
+                    }
+                }
+                _ => {}
             }
-            _ => at = open + 1,
+        }
+        if let Some(start) = unclosed.first().copied().or(open_label) {
+            ranges.push((with_bang(start), text.len(), true));
         }
     }
     ranges
@@ -2119,6 +2127,18 @@ mod tests {
             (
                 format!("Lead. [[Target]] {} [[other]] tail", words(10)),
                 format!("Lead. [[Target]] {}…", words(10)),
+            ),
+            (
+                format!("Go [[a [b] cee]] {}a [[Target]] tail.", "word ".repeat(9)),
+                format!("…{}a [[Target]] tail.", "word ".repeat(9)),
+            ),
+            (
+                format!("Lead. [[Target]] word [an [inner] label](https://example.com) {dashes}"),
+                "Lead. [[Target]] word [an [inner] label](https://example.com)…".to_string(),
+            ),
+            (
+                format!("Lead. [[Target]] word [Foo](Other \"a ) title\") {dashes}"),
+                "Lead. [[Target]] word [Foo](Other \"a ) title\")…".to_string(),
             ),
             (
                 index_prose.to_string(),
