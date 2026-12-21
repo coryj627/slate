@@ -2058,6 +2058,47 @@ fn begins_reference(text: &str) -> bool {
     length > 0 && body[length..].starts_with(';')
 }
 
+/// MathCAT's nesting limit (`libmathcat::interface::MAX_DEPTH`, 512 in
+/// 0.7.7): `<math>` at depth 0, and a tree with an element deeper than this
+/// refused.
+const MATHCAT_MAX_DEPTH: usize = 512;
+
+/// Whether `mathml` nests an element deeper than MathCAT takes (#2006).
+/// MathCAT refuses such a tree anyway, either at that element or at an
+/// error it meets first; but an element it rejects for its number of
+/// children prints the whole element into its error, recursing once per
+/// level with no limit, and deep content there overflowed the worker's
+/// stack and ended the app. Refusing here first gives the same source
+/// fallback without the recursion. One pass over the tags: an opening tag
+/// goes one level down, a closing tag one up, a self-closing one neither.
+fn nested_past_mathcats_depth_limit(mathml: &str) -> bool {
+    let mut depth = 0usize;
+    let mut rest = mathml;
+    while let Some(open) = rest.find('<') {
+        rest = &rest[open + 1..];
+        let Some(close) = rest.find('>') else {
+            break;
+        };
+        let tag = &rest[..close];
+        rest = &rest[close + 1..];
+        if tag.starts_with('/') {
+            depth = depth.saturating_sub(1);
+        } else if tag.starts_with('!') || tag.starts_with('?') {
+            continue;
+        } else {
+            // `<math>` is depth 0: the element opened here sits at the
+            // current depth, one below its parent's.
+            if depth > MATHCAT_MAX_DEPTH {
+                return true;
+            }
+            if !tag.ends_with('/') {
+                depth += 1;
+            }
+        }
+    }
+    false
+}
+
 /// MathML → speech + braille via MathCAT.
 fn mathml_to_speech_and_braille(
     mathml: &str,
@@ -2068,6 +2109,9 @@ fn mathml_to_speech_and_braille(
     }
     if mathml.len() > MATHCAT_MATHML_MAX_BYTES {
         return Err(MathCatError::MathmlTooLarge);
+    }
+    if nested_past_mathcats_depth_limit(mathml) {
+        return Err(MathCatError::TooDeep);
     }
     ensure_mathcat_initialized_on_this_thread()?;
     apply_prefs(prefs)?;
@@ -2096,7 +2140,8 @@ fn speech_and_braille_from_two_trees(
     braille_tree: &str,
     prefs: MathPrefs,
 ) -> Result<(String, Vec<u8>), MathCatError> {
-    if speech_tree.len() > MATHCAT_MATHML_MAX_BYTES {
+    if speech_tree.len() > MATHCAT_MATHML_MAX_BYTES || nested_past_mathcats_depth_limit(speech_tree)
+    {
         return mathml_to_speech_and_braille(braille_tree, prefs);
     }
     ensure_mathcat_initialized_on_this_thread()?;
@@ -2106,7 +2151,9 @@ fn speech_and_braille_from_two_trees(
     else {
         return mathml_to_speech_and_braille(braille_tree, prefs);
     };
-    if braille_tree.len() > MATHCAT_MATHML_MAX_BYTES {
+    if braille_tree.len() > MATHCAT_MATHML_MAX_BYTES
+        || nested_past_mathcats_depth_limit(braille_tree)
+    {
         return Ok((speech, Vec::new()));
     }
     let braille = libmathcat::set_mathml(braille_tree)
@@ -2154,6 +2201,10 @@ enum MathCatError {
     /// MathML payload exceeds MathCAT's 1 MiB internal cap. Audit
     /// #245 M4 — surface as a typed speech rather than empty.
     MathmlTooLarge,
+    /// MathML nested deeper than MathCAT takes (#2006): refused before
+    /// MathCAT sees it, with the source fallback MathCAT's own refusal
+    /// gives.
+    TooDeep,
     SetMathml(libmathcat::errors::Error),
     Speech(libmathcat::errors::Error),
     Preference(libmathcat::errors::Error),
@@ -2650,6 +2701,49 @@ mod tests {
         // The production cap aligns with the reading projection
         // ceiling — formulas past it can never all be displayed.
         assert_eq!(MAX_RENDERED_FORMULAS_PER_NOTE, 2_000);
+    }
+
+    /// #2006: content nested past MathCAT's depth limit (512) inside an
+    /// element MathCAT rejects for its number of children made MathCAT's
+    /// error printer recurse once per level and overflow the worker's
+    /// stack, ending the app. Such a formula now falls back to its source
+    /// before MathCAT sees it, as MathCAT's own depth check would have.
+    #[test]
+    fn a_formula_nested_past_mathcats_limit_falls_back_without_overflowing() {
+        let deep = |n: usize| format!("{}x{}", "{".repeat(n), "}".repeat(n));
+        for source in [
+            format!("\\frac{{{}}}\\sin", deep(8_000)),
+            format!("{}^\\rm a", deep(8_000)),
+        ] {
+            assert!(source.len() <= MAX_FORMULA_SOURCE_BYTES, "{}", source.len());
+            let block = render_math(
+                &RawMathBlock {
+                    source: source.clone(),
+                    display_style: MathDisplayStyle::Block,
+                    line: 1,
+                    byte_offset: 0,
+                },
+                MathPrefs::default(),
+            );
+            assert_eq!(block.speech, format!("Math expression: {source}"));
+            assert!(block.braille.is_empty());
+        }
+    }
+
+    /// The limit is MathCAT's: `<math>` at depth 0, and an element deeper
+    /// than 512 refused, so a tree MathCAT would take is never refused.
+    #[test]
+    fn the_depth_refusal_is_mathcats_limit() {
+        let nested = |elements_below_math: usize| {
+            format!(
+                "<math>{}<mi>x</mi>{}<mspace width=\"1em\"/></math>",
+                "<mrow>".repeat(elements_below_math - 1),
+                "</mrow>".repeat(elements_below_math - 1),
+            )
+        };
+        assert!(!nested_past_mathcats_depth_limit(&nested(512)));
+        assert!(nested_past_mathcats_depth_limit(&nested(513)));
+        assert!(!nested_past_mathcats_depth_limit("<math><mi>x</mi></math>"));
     }
 
     /// An oversized formula degrades BEFORE LaTeX → MathML burns
