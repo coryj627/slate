@@ -626,11 +626,48 @@ fn sequence_message_count(body: &str) -> usize {
             at = line_end_from(at + value + after.len() - after.trim_start().len());
             continue;
         }
-        let (end, next) = statement_end(body, at, line_end);
+        // After a keyword that opens Mermaid's ID or LINE state (a
+        // participant, an activation, a block's heading), `%%` is text.
+        let keyword = leading_word(rest).to_ascii_lowercase();
+        if ID_KEYWORDS.contains(&keyword.as_str()) {
+            // A participant's `@{ … }` configuration runs to its `}`,
+            // across lines and `;`, and its alias follows it.
+            let (end, _) = statement_end(body, at, line_end, true);
+            if let Some(open) = body[at..end].find("@{") {
+                let after = match body[at + open..].find('}') {
+                    Some(close) => at + open + close + 1,
+                    None => body.len(),
+                };
+                at = statement_end(body, after, line_end_from(after), true).1;
+                continue;
+            }
+        }
+        let percent_is_text =
+            ID_KEYWORDS.contains(&keyword.as_str()) || LINE_KEYWORDS.contains(&keyword.as_str());
+        let (end, next) = statement_end(body, at, line_end, percent_is_text);
         count += usize::from(is_sequence_message(body[at..end].trim()));
         at = next;
     }
     count
+}
+
+/// The keywords after which Mermaid's lexer reads an actor (its ID state).
+const ID_KEYWORDS: &[&str] = &["participant", "actor", "destroy", "activate", "deactivate"];
+
+/// The keywords whose heading Mermaid's lexer reads to the line's end, a
+/// `;` or a `#` (its LINE state).
+const LINE_KEYWORDS: &[&str] = &[
+    "box", "loop", "rect", "opt", "alt", "else", "par", "par_over", "and", "critical", "option",
+    "break",
+];
+
+/// The word a statement starts with, as Mermaid's keywords end: at the
+/// first character that is not a letter, a digit or `_`.
+fn leading_word(statement: &str) -> &str {
+    let end = statement
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .unwrap_or(statement.len());
+    &statement[..end]
 }
 
 /// Where an `accTitle` or `accDescr` field's value starts, when `rest`
@@ -664,12 +701,14 @@ fn accessibility_field(rest: &str, mark: char) -> Option<usize> {
 /// - any other `#` starts a comment that runs to the line's end, in a
 ///   message's text too, whose rule (`TXT`) stops at `#`;
 /// - a `%%` starts a comment to the line's end only before the
-///   statement's first `:`; after it, `TXT` takes it as text;
+///   statement's first `:`, and not at all after a keyword that opens the
+///   lexer's ID or LINE state (`percent_is_text`); after a `:`, `TXT`
+///   takes it as text;
 /// - otherwise the statement ends with its line.
-fn statement_end(body: &str, at: usize, line_end: usize) -> (usize, usize) {
+fn statement_end(body: &str, at: usize, line_end: usize, percent_is_text: bool) -> (usize, usize) {
     let line = &body[at..line_end];
     let bytes = line.as_bytes();
-    let mut in_text = false;
+    let mut in_text = percent_is_text;
     let mut offset = 0;
     while offset < bytes.len() {
         match bytes[offset] {
@@ -736,17 +775,12 @@ fn is_sequence_message(statement: &str) -> bool {
         "properties",
         "details",
         "over",
-        "accTitle",
-        "accDescr",
     ];
     const ARROWS: &[&str] = &[
         "->", "<-", "-x", "-X", "-)", "-|", "|-", "-/", "/-", "-\\", "\\-",
     ];
-    let word_end = statement
-        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-        .unwrap_or(statement.len());
-    let first = &statement[..word_end];
-    let after = statement[word_end..].chars().next();
+    let first = leading_word(statement);
+    let after = statement[first.len()..].chars().next();
     if first.eq_ignore_ascii_case("title") {
         if after.is_none_or(|c| c.is_whitespace() || c == ':') {
             return false;
@@ -1608,6 +1642,22 @@ mod tests {
             (
                 "sequenceDiagram\ntitle->>B: hi\nendpoint->>B: hi\nAndrew->>B: hi\n",
                 3,
+            ),
+            // Round 9: a field's name alone is an actor's; `%%` after a
+            // participant or a block's heading is text; a participant's
+            // `@{ … }` configuration is no statement of its own.
+            ("sequenceDiagram\naccTitle->>B: hi\naccDescr->>B: hi\n", 2),
+            (
+                "sequenceDiagram\nparticipant A as 100%%; A->>B: hi\nloop 50%% done; A->>B: again\nend\n",
+                2,
+            ),
+            (
+                "sequenceDiagram\nparticipant A@{\n \"alias\": \"worker; A->B\"\n}\nA->>B: hi\n",
+                1,
+            ),
+            (
+                "sequenceDiagram\nparticipant A@{ \"type\": \"actor\" } as Worker; A->>B: hi\n",
+                1,
             ),
             // Round 8: white space after a field's `:`, line breaks included.
             (
