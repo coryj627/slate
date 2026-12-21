@@ -494,10 +494,12 @@ static MATHCAT_WORKER: std::sync::OnceLock<std::sync::Mutex<MathCatWorker>> =
     std::sync::OnceLock::new();
 
 /// The MathCAT worker's stack. MathCAT recurses once or more per level of
-/// a formula's nesting, up to its limit of 512 levels; at the default 2 MiB
-/// a debug build overflowed at 225 nested groups or 125 nested roots, and an
-/// overflow ends the app (46-07's red team, with #2006). The stack is
-/// reserved, not committed, so the size costs address space only.
+/// a formula's nesting; at the default 2 MiB a debug build overflowed at
+/// 225 nested groups or 125 nested roots, and an overflow ends the app
+/// (46-07's red team, with #2006). [`MATH_NESTING_LIMIT`] now keeps such
+/// formulas from MathCAT on every host, so this is headroom for the parser
+/// that runs before that check. The stack is reserved, not committed, so
+/// the size costs address space only.
 const MATHCAT_WORKER_STACK_BYTES: usize = 64 * 1024 * 1024;
 
 fn worker_handle() -> &'static std::sync::Mutex<MathCatWorker> {
@@ -3126,10 +3128,11 @@ mod tests {
                 };
                 // A tree nested to the limit itself still reaches MathCAT and
                 // is spoken on this stack.
+                // Roots, which MathCAT keeps (it would collapse empty rows).
                 let at_the_limit = format!(
-                    "<math>{}<msqrt><mi>x</mi></msqrt>{}</math>",
-                    "<mrow>".repeat(MATH_NESTING_LIMIT - 2),
-                    "</mrow>".repeat(MATH_NESTING_LIMIT - 2),
+                    "<math>{}<mi>x</mi>{}</math>",
+                    "<msqrt>".repeat(MATH_NESTING_LIMIT - 1),
+                    "</msqrt>".repeat(MATH_NESTING_LIMIT - 1),
                 );
                 assert!(!nested_past_the_nesting_limit(&at_the_limit));
                 (
