@@ -4,8 +4,8 @@ Status: adopted by the owner's delivery instruction of 2026-11-15.
 Drafted on 2026-11-13; corrected on 2026-11-14 and 2026-11-15 for twelve
 merges that landed around it (§2.6). The owner answered §3 on
 2026-11-16; the answers are in §3.1, and nine of them depart from the
-recommendation. Waves C0 to C17 are delivered. The merged chunks are
-CB-0 to CB-17b, CB-19 to CB-45c, merged from 2026-11-16 to 2026-12-18,
+recommendation. Waves C0 to C18 are delivered. The merged chunks are
+CB-0 to CB-45d, merged from 2026-11-16 to 2026-12-21,
 with the owner-directed invalid-search change in wave C8. The waves overlapped: wave C10 ended
 on 2026-11-24 with CB-22b, wave C12 the same day with CB-34, wave C11 on
 2026-11-25 with CB-16, and wave C13 on 2026-11-26 with CB-35. Three
@@ -23,10 +23,11 @@ CB-44 and then CB-45c (§6). The account's weekly usage limit stopped
 all work from 2026-11-30 until the owner resumed it on 2026-12-05. Wave
 C17 ran to 2026-12-18 and is done: CB-41 (#2136), CB-45c (#2147) and
 CB-44 (#2128), with CB-38c (#2130), the tests-only PR for #2113 (#2126)
-and CB-35b (#2174) beside it. Wave C18 started on 2026-12-19 with CB-18
-and CB-45d, each with its own principal; CB-46 is wave C19. The owner
-rebuilt the golden image on 2026-12-19, and its `home-only` run is
-still to come (§8). §12 keeps the delivery record.
+and CB-35b (#2174) beside it. Wave C18 ran from 2026-12-19 to
+2026-12-21 and is done: CB-45d (#2191) and CB-18 (#2193), each with its
+own principal; CB-46 is wave C19. The owner rebuilt the golden image on 2026-12-19,
+and its `home-only` run is still to come (§8). §12 keeps the delivery
+record.
 Written from the requirements brief the owner approved on 2026-11-13
 (`docs/superpowers/specs/2026-11-13-plan-47-windows-core-closeout-design.md`).
 Baseline: `main` at c2377210 (#1927). The reading was done at 1ec9bf31
@@ -140,7 +141,9 @@ table is answered.
   One NVDA run confirms it (CB-24, CD16).
 - **#1671 is not the class #1867 fixed.** No trigger disables the row,
   and the landing already runs in the same turn. Its cause is unknown and
-  CB-18 starts with a diagnosis.
+  CB-18 starts with a diagnosis. Corrected on 2026-12-21: CB-18's
+  diagnosis found it, a row that leaves with its parent reading
+  disabled, and #2193 fixed it in `LandingTree.cs` (§12).
 - **#1775 is a core gap, not a Windows rendering defect.** Core's reading
   model has no callout, so by reading the Mac shows the `[!note]` marker
   too (CB-26).
@@ -501,7 +504,7 @@ owner can change any of them.
 | CD33 (CB-44's Call 1) | 2026-12-09 | **"Remove it (Recommended)",** to "Should the image stop installing .NET?" | Option C, in Principal W's variant: the golden image installs no .NET and `versions.json` names none; a fresh build refuses .NET in `C:\dotnet`, and `-VerifyOnly` does not, so a disk built before the merge still passes it. CD32's `dotnet-install.ps1` exception ends with it. #2118 stays open with `Refs` and closes on step 8's results after the owner's rebuild (§8; the lead's word of 2026-12-19). CB-44 delivered it (#2128). One departure from CD33's row, the lead's: the print of what a home VM loads is left to the first `home-only` run after the rebuild (§8). |
 | CD34 (CB-45c) | 2026-12-09 | **The question, "What should a screen-reader user hear from the Files tree, the tag tree and the file pickers while Slate rescans the vault?": "Accept (Recommended)", option (a). Call D, a base's Save As whose linked note the scan removed: "Refuse, new detail (Recommended)".** | (a): those surfaces answer at once from the vault as it stood before the scan, and their limits are AR-85 in contract 40; a Move to into a folder removed outside Slate still creates the folder again, and nothing is filed for it. Call D: Save As refuses such a note with "Base file could not be saved: <path> is no longer in the vault; choose the note again.", and the Mac's saved-query export speaks core's detail too. CB-45c delivered both (#2147). #1718 stays open for CB-45d. |
 | #2131 | 2026-12-17 | **"Fix it",** on the diagram renderer's first start passing its time limit, which turned CB-44's pilot red. The new sentence, approved the same day: "Diagram not drawn: the diagram renderer took longer than 30 seconds to start. The source follows." | A note's first diagram is no longer refused while the renderer reads the system fonts; a start that passes the new limit is refused with that sentence. #2182 delivered it and closed #2131. The Mac shows core's sentence unchanged; its VoiceOver pass is not made. |
-| CD34 (CB-45d) | 2026-12-19 | **CB-45d's question, "What should a screen-reader user hear from the sidebar filter and from search while Slate rescans the vault?", in three parts. Part 1, the sidebar filter during a rescan: "Accept two counts (Recommended)". Part 2, search during a rescan: "Accept, file re-run (Recommended)". Part 3, a filter typed while Slate itself is changing files: "Accept (Recommended)".** | Nothing is built beyond moving the filter and search to core's read connection. One AR row in contract 40 records all three parts: on Windows the filter speaks the count from before the scan and then the corrected count if the total changed; search keeps its rows and count until the reader edits the query or reopens it; during Slate's own change the corrected count is not spoken (W7-7's etiquette). The re-run of an open search after a rescan is filed as #2184, and the missing FFI cancellation token as #2185. CB-45d builds it and is not merged (§6). |
+| CD34 (CB-45d) | 2026-12-19 | **CB-45d's question, "What should a screen-reader user hear from the sidebar filter and from search while Slate rescans the vault?", in three parts. Part 1, the sidebar filter during a rescan: "Accept two counts (Recommended)". Part 2, search during a rescan: "Accept, file re-run (Recommended)". Part 3, a filter typed while Slate itself is changing files: "Accept (Recommended)".** | Nothing is built beyond moving the filter and search to core's read connection. One AR row in contract 40 records all three parts: on Windows the filter speaks the count from before the scan and then the corrected count if the total changed; search keeps its rows and count until the reader edits the query or reopens it; during Slate's own change the corrected count is not spoken (W7-7's etiquette). The re-run of an open search after a rescan is filed as #2184, and the missing FFI cancellation token as #2185. CB-45d delivered it and closed #1718 (#2191; corrected on 2026-12-21). |
 
 Two adopted rows changed in delivery by the lead's rulings, and §12's
 Wave C6 record says how. CB-14 speaks CD8's tab sentence before the new
@@ -622,7 +625,8 @@ allowance in `ShellSealAdmissionCensus` for #2181's press-time read,
 the end of #2181's Codex loop at round 3, and no sixth run; and one
 rerun of CB-44's shell gate. #2134, the home host's clock against a
 home job's time limit, is an owner decision still open. CB-45d's
-answer of 2026-12-19 is the last row, at wave C18's start.
+answer of 2026-12-19 is the last row, at wave C18's start. Wave C18
+brought no other owner answer; its record is in §12.
 
 ## 4. Rules (every chunk)
 
@@ -738,7 +742,7 @@ work the chunk carries.
 | CB-16 | A cancelled import says so, and the import summary and cancel sentences are core events that Windows speaks; the status bar shows an import running, with a Cancel that moves the keys first; the Files status line never stays on "Loading files…"; the sidebar filter's and the Bases export's cancel paths are checked | #1830 #1791 | M–L | windows, rust, swift | NVDA spot | CD10 |
 | CB-17a | One NVDA session hears a sheet opened from the menu and from the launcher, and each self-disabling button; the manifest census gains the keys-first witness and scrapes `Command=`, with today's sites as dated exceptions that CB-17b ends; the session's record is kept whatever it hears; no button is changed here | Refs #1866 | L (M until 2026-11-21: its spec sized it L, and the lead's ruling took L) | windows | NVDA: the session | CD11 |
 | CB-17b | Nothing holding the keys goes off as a sheet opens, over all fourteen sheets and the launcher; every self-disabling button the `Command=` scrape finds moves the keys first, heard to fail or not: the reading's six groups and any other the scrape lists, all of them here; no dated exception of this class is left. Scope added on 2026-11-21 from CB-17a's delivery (§12, Waves C9 and C10), in this order. First, the two finds of CB-17a's NVDA session: the keyboard is dead after a cancelled Import… box, until Alt, and the keys rest on the bare window after the launcher's template picker and Import's folder picker close; restore-after-box facts for Import…, Delete folder note and the Queries leaf's Delete…, and the launcher's restore (#1866 comment 7067654509). Then the Clear All Marks button, which is stuck off on the open marks list on `main` because nothing raises its command's `CanExecuteChanged`; CB-17a's red test is its failing fact (#1955 comment 7067701218). Then CB-17a's merge-judge findings, all seven deferred here (#1955 comment 7069935142): a witness that skips at run time counts as running, a witness is not tied to its recorder's root, a dated row could be rewritten as an own-press exemption with the ceiling lowered in the same edit, and four nits. And the 47 dated rows of the focus manifest, which this chunk ends: the menu's fourteen sheet triggers, the launcher's one and 32 more, where the reading counted about twenty buttons. It ships as two PRs (recorded 2026-11-21). PR 1 is the 32 buttons, with Import…'s box, Bulk Rename and Clear All Marks; it is Refs #1866 and takes the dated ceiling from 47 to 15. PR 2 is the fourteen sheets, the launcher and its restore, and the end of the dated kind, and it closes #1866. Its step 0 found that Space or a click on any button in a sheet that stays open sends the keys behind the sheet, because each sheet is a focus scope and `ButtonBase` gives the keys back when it loses capture. By the owner's answer of 2026-11-21 (§3.1), "Stay, and speak on a press", Bulk Rename's Preview and the Files pane's Expand loaded folders stay available while they run, and a press made during a run speaks a sentence from core and does nothing else | #1866 | L | windows (gate) | NVDA spot: three sheets, and one button of each group | CD11 |
-| CB-18 | Deleting the last note of a date group lands the keys with no "unavailable"; diagnosis first. It runs in wave C18 with Principal A, started 2026-12-19 (§6) | #1671 | M | windows (gate) | NVDA spot | — |
+| CB-18 | Deleting the last note of a date group lands the keys with no "unavailable"; diagnosis first. Corrected on 2026-12-21: it merged as #2193 on 2026-12-21 and closed #1671; the fix is in `LandingTree.cs`, for every landing tree (§12) | #1671 | M | windows (gate) | NVDA spot | — |
 | CB-19 | Every open combo box's rows report their place; `ComboBoxCensus`; the gate scans a list open in each family; probe first | #1783 #1836 | S–M | windows (gate) | NVDA spot | — |
 | CB-20 | Line reading speaks a diagram's description, rendered and pending; `ReadingEmbeddedElementCensus`; spike first | #1708 | M | windows (gate) | NVDA full, Narrator spot | CD12 |
 | CB-20b | A diagram's source is spoken on request, never on Tab | — (found by the sweep) | M | rust, windows, swift | NVDA spot | CD12 |
@@ -773,7 +777,7 @@ work the chunk carries.
 | CB-45 | A reviewed design for reads that do not wait behind a scan: a read-only second connection in WAL mode, phased from Quick Open; it cuts the chunks that build it, and the owner reads it before CB-45b starts. Its PR gets the red team and Codex, though it is documents only (the brief names Codex for this design; the plan lead's call, 2026-11-16). Its phasing is what keeps CB-45b inside one reviewable PR | Refs #1718 | S (docs) | none | — | CD34 |
 | CB-45b | Quick Open's reads do not wait behind a scan. This is the first implementation phase of CB-45's design (the phasing is the plan lead's call, 2026-11-16); the design cuts the phases after it. By the design (`specs/cb45_reads_do_not_wait_behind_a_scan.md`, #2042): it changes no FFI; it edits `windows.yml` and `Workflows.Tests.ps1` (the weak-volume job's session step and its pin) and `QuickSwitcherViewModel.cs` (Call 9's re-rank selection); it appends one AR row and one addendum after R-9 to doc 40; and its read connection opens through `db.rs`'s one configure function and joins the connections fact | Refs #1718 | M (L until 2026-11-22, by CB-45's design) | rust, windows, swift, runner | NVDA spot, with the design's section 5 sequences | CD34 |
 | CB-45c | The Files tree, the directory pages and the tag tree read through CB-45's read connection, so they do not wait behind a scan; so does the Windows `ShowTags` call, which today freezes the window for the rest of a scan (#2039), and `CopyWikilink` does only if `wikilink_for_path` moves; the Canvas vault file picker's listing, deferred here by CB-45, is checked with them. The second phase of CB-45's design, added 2026-11-22 (#2042); it brings its own owner call for what its surfaces speak during a rescan. Corrected on 2026-12-19: it merged as #2147 on 2026-12-10, with Refs #1718, and the owner's answers of 2026-12-09 (§3.1) gave AR-85 and Call D's refusal | Refs #1718 | M–L | rust, windows, swift | NVDA spot, and the VoiceOver check for #1718 (§8) | CD34 |
-| CB-45d | Search and the sidebar filter read through CB-45's read connection. The third and last phase of CB-45's design, added 2026-11-22 (#2042), with its own owner call for what its surfaces speak during a rescan; it joins the `lib.rs` row only if `filter_files` gains a cancellation token across the FFI. It runs in wave C18 with Principal B, started 2026-12-19, and the owner answered its question that day (§3.1) | #1718 | M | rust, windows, swift | NVDA spot | CD34 |
+| CB-45d | Search and the sidebar filter read through CB-45's read connection. The third and last phase of CB-45's design, added 2026-11-22 (#2042), with its own owner call for what its surfaces speak during a rescan; it joins the `lib.rs` row only if `filter_files` gains a cancellation token across the FFI. The owner answered its question on 2026-12-19 (§3.1). Corrected on 2026-12-21: it merged as #2191 on 2026-12-20 and closed #1718, with no FFI change; the cancellation token is #2185 | #1718 | M | rust, windows, swift | NVDA spot | CD34 |
 | CB-46 | The deferred finds are fixed, in several PRs cut by subsystem; every Windows or core defect filed since 2026-11-13 is fixed or decided; every dated census exception is gone or in the owner's table; the close-out count is recorded | — | M–L | as needed | as needed | the re-count's own table |
 
 ### Closure matrix
@@ -796,7 +800,7 @@ Only rows where something beyond the chunk's merge must happen.
 | #1727 | CB-13 | closes | the `rust-weak-volumes` job green with its skipped fact running |
 | #1903 | CB-43 | Refs, then closes | the golden rebuild and the home-VM probe (CD31); CB-43 merged as #2117 on 2026-11-30, so the owner's steps can start (§12, Waves C15 and C16). The owner rebuilt the image on 2026-12-19 for CB-43 and CB-44 together, and #1903 closes on step 8's results (§8) |
 | #1614 | CB-43, CB-44 | Refs, then closes at CB-44 (CD33) | the rebuild stays on the owner's steps; CB-43 merged as #2117, and #2118 (the image's SDK archive is not hash-checked) goes to CB-44 to weigh. CB-44 merged as #2128 on 2026-12-18 and closed #1614; #2118 stays open with Refs and closes on step 8's results (§8) |
-| #1718 | CB-45, CB-45b, CB-45c, then CB-45d (the three phases CB-45's design cuts, #2042) | Refs until CB-45d, which closes (CD34) | the owner has read the design (done on 2026-11-22, with its two confirmations, §3.1); CB-45d has merged. CB-45b merged as #2116 on 2026-11-30, and CB-45c as #2147 on 2026-12-10, each with Refs; CB-45d runs in wave C18 |
+| #1718 | CB-45, CB-45b, CB-45c, then CB-45d (the three phases CB-45's design cuts, #2042) | Refs until CB-45d, which closes (CD34) | the owner has read the design (done on 2026-11-22, with its two confirmations, §3.1); CB-45d has merged. CB-45b merged as #2116 on 2026-11-30, and CB-45c as #2147 on 2026-12-10, each with Refs; CB-45d merged as #2191 on 2026-12-20 and closed it (corrected on 2026-12-21) |
 | #2070 | CB-35b | closes | done: CB-35b merged as #2174 on 2026-12-16 and closed it |
 | #2113 | the tests-only PR beside wave C17 (§6) | closes | done: #2126 merged on 2026-12-10 and closed it |
 | #940 #1323 #1389 | CB-0 | by CD36 | the owner's answer; CB-0 makes the edits |
@@ -842,7 +846,8 @@ Waves C11 to C19 were re-cut on 2026-11-16 for the owner's answers
 `crates/slate-uniffi/src/lib.rs` (CB-14, CB-28, CB-16, CB-23, CB-20b,
 CB-26, CB-45b), and no wave holds two of them. Seven chunks from C11
 on edit the `MainWindow` files, one a wave, and CB-41 sits between CB-40
-and CB-18. Twenty waves is one valid slotting of that, not a count any
+and CB-18 (corrected on 2026-12-21: CB-18 merged without editing them,
+§12). Twenty waves is one valid slotting of that, not a count any
 one chunk forces, and the count is re-cut when each wave's specs are
 written. CB-45 is documents only, so it takes
 the first free slot from C3 on, which is C11's. CB-45b follows it in
@@ -1056,6 +1061,16 @@ CB-18 may also edit, and its recommended answers, which the owner chose
 on 2026-12-19, build nothing there (§3.1). If CB-18's spec edits a file
 CB-45d edits, the second to merge merges `main` in. C19 stays CB-46.
 
+Wave C18 ran from 2026-12-19 to 2026-12-21 and is done (§12, Wave
+C18). CB-45d (#2191) merged first, then CB-18 (#2193), which merged
+`main` in. They met in contract 40, CB-45d with AR-86 after AR-85
+and CB-18 with a section of its own at the end, and in the
+`FilesRegionLandingTests` partial class, each in its own file. CB-18's
+fix landed in `LandingTree.cs` and edited none of the
+`FilesSidebarViewModel`, `MainWindow` or focus manifest files its rows
+named. #2188, `main`'s red on #2187's merge, merged before both. The
+rows below take each file these PRs edited beyond their rows.
+
 Why this order:
 
 - **C0 is a morning,** and every later chunk works under its rule. Its
@@ -1112,29 +1127,29 @@ Sequenced on purpose, because they share files:
 | `.github/workflows/windows.yml` | CB-2 (model step), CB-3 (app job), CB-13 (the weak-volume job's skip), #2052 (not a chunk, merged: the app job's time limit from 60 to 80 minutes), CB-45b (merged: the weak-volume job's session step), then CB-43 (merged after CB-45b, with it merged in: the dump steps, in the app job and both model shards, and `windows-runner-tests.yml`), #2133 (not a chunk, merged: the app job's limit, 120 minutes on Namespace and 80 when routed home), then CB-44 (merged: the setup steps, each job installing the pinned SDK by its URL and hash, with `.github/actions/windows-native-build/action.yml`, `windows-runner-tests.yml`, `dependabot.yml`, `global.json`, `scripts/windows/dotnet-sdk.json` and `scripts/windows/install-dotnet-sdk.ps1`). The pilot, `windows-ci-pilot.yml`: #2135 (not a chunk, merged: the build job's 180 minutes, 100 when routed home), then CB-44 (merged) |
 | `Workflows.Tests.ps1` | CB-2, CB-3, CB-5, CB-13, CB-45b (merged: the weak-volume job's pin), CB-43 (merged), #2133 and #2135 (not chunks, merged: the limits' pins), CB-44 (merged, with a new `DotnetSdk.Tests.ps1`); each rebases and reruns the suite, never hand-merging |
 | `38_notification_dispatcher_contracts.md` (the generated ledger, a lane gate after CB-3) | every chunk that adds or moves an `A11yEvent` construction, CB-9a among them (it moves up to four construction sites); same-wave pairs rebase and rerun `--write`, never hand-merging |
-| `TestWaitCensus.cs` | CB-4, CB-6, CB-7, CB-40 (merged: its gate journey's two counts, for the journey's second deletion), CB-38c (merged), then #2179 (not a chunk, merged: the parks and waits of #2150) |
+| `TestWaitCensus.cs` | CB-4, CB-6, CB-7, CB-40 (merged: its gate journey's two counts, for the journey's second deletion), CB-38c (merged), then #2179 (not a chunk, merged: the parks and waits of #2150), then CB-18 (merged: two rows for its gate journey) |
 | `Censuses/SaveChainAdmissionCensus.cs` | CB-9a creates it; CB-9b deletes its rows. From CB-9a's merge, any chunk that adds a first Windows call to a `VaultSession` method classifies it there, as CB-40 (merged) did for `GetFileSummary`; CB-38c (merged) also edited it |
-| `docs/plans/40_nvda_matrix_remediation_contracts.md` (contract 40's R rows) | CB-10 (an addendum after R-5) and CB-9a (an addendum after R-9), same wave, different rows; the second to merge rebases and keeps both. Then CB-11 (its R-8 addendum, #1997), CB-17b (both PRs, merged), CB-34 (merged), CB-38 (merged: two notes under AR-48), CB-39 (merged: a section of its own, with the dated correction of 2026-11-29 that this plan's record of waves C14 and C15 adds), CB-38b (merged: a section of its own and an addendum after R-9), CB-45b (merged: one AR row, AR-84, for CB-45's Calls 2 and 10, and one addendum after R-9, for its Call 9), CB-40 (merged: a section of its own, with the dated correction of 2026-12-05 that this plan's record of waves C15 and C16 adds), and CB-38c (merged: an addendum after R-9, after CB-45b's, appended and never rewritten, by the lead's ruling of 2026-11-30, and a dated correction under CB-38b's section). Wave C17 also added CB-41 (merged: a section of its own at the end, "Plan 47 CB-41, #1668 (2026-12-09)"), CB-45c (merged: AR-85, after AR-84) and #2181 (not a chunk, merged: a dated #2096 note under AR-49). Contract 40 is also in the palette row below, for CB-34, CB-38 and CB-38b |
+| `docs/plans/40_nvda_matrix_remediation_contracts.md` (contract 40's R rows) | CB-10 (an addendum after R-5) and CB-9a (an addendum after R-9), same wave, different rows; the second to merge rebases and keeps both. Then CB-11 (its R-8 addendum, #1997), CB-17b (both PRs, merged), CB-34 (merged), CB-38 (merged: two notes under AR-48), CB-39 (merged: a section of its own, with the dated correction of 2026-11-29 that this plan's record of waves C14 and C15 adds), CB-38b (merged: a section of its own and an addendum after R-9), CB-45b (merged: one AR row, AR-84, for CB-45's Calls 2 and 10, and one addendum after R-9, for its Call 9), CB-40 (merged: a section of its own, with the dated correction of 2026-12-05 that this plan's record of waves C15 and C16 adds), and CB-38c (merged: an addendum after R-9, after CB-45b's, appended and never rewritten, by the lead's ruling of 2026-11-30, and a dated correction under CB-38b's section). Wave C17 also added CB-41 (merged: a section of its own at the end, "Plan 47 CB-41, #1668 (2026-12-09)"), CB-45c (merged: AR-85, after AR-84) and #2181 (not a chunk, merged: a dated #2096 note under AR-49). Wave C18 added CB-45d (merged: AR-86, after AR-85) and then CB-18 (merged: a section of its own at the end, "Plan 47 CB-18, #1671 (2026-12-20)"). Contract 40 is also in the palette row below, for CB-34, CB-38 and CB-38b |
 | `WorkspaceSaveCoordinator.cs` | CB-9a (`AdmittedForTests` and `INoteSaveChain`), then CB-9b |
 | `Panels/PanelWorkScheduler.cs` | CB-9a (`StartTrackedWork`), then any chunk that adds panel work; no later chunk is named for it yet |
 | `Support/StaThread.cs` | CB-1 (merged), then CB-44 (#2128: a comment in `DumpOnTimeout`'s remarks) and #2141 (the step at the end of a fact's thread, in `Run`'s finally, with `StaThreadTests.cs` and `TextScaleTests.OnOwnThread`); both merged, #2141's fix as #2161 first, and CB-44 after it with `main` merged in (corrected on 2026-12-19). CB-2's stall dump goes through the runtime's own dump path |
-| `ShellAccessibilityTests*.cs` (the gate) | CB-7, CB-19, CB-24, CB-17b (merged: its first PR's Import box journey, in a partial file of its own, `ShellAccessibilityTests.ImportBox.cs`), CB-20 (merged: the main partial's named census, `ShellAccessibilityTests.ReadingCaretMouse.cs` and `ShellAccessibilityTests.ReadingDiagramLines.cs`), CB-34 (merged: `ShellAccessibilityTests.Palette.cs`), CB-21 (merged: `ShellAccessibilityTests.ReadingList.cs`, with no new journey), CB-36 (merged, both PRs: `ShellAccessibilityTests.CanvasBoard.cs`), CB-39 (merged: `ShellAccessibilityTests.FilesTree.cs`), CB-38b (merged: the popover journey, in a new `ShellAccessibilityTests.EditorPopoverModal.cs`, and the journey's route out in `ShellAccessibilityTests.ShellRegions.cs`), CB-26 (merged: one row of the main partial, `ShellAccessibilityTests.cs`, by the lead's ruling of 2026-11-28), CB-40 (merged: one new journey and one extended, in `ShellAccessibilityTests.Rescan.cs`), #2153 (not a chunk, merged: #2091's diagram line journey, in `ShellAccessibilityTests.ReadingDiagramLines.cs`), #2163 (not a chunk, merged: `ShellAccessibilityTests.NoteHeader.cs` and a new `RestingPointerDiagnosisTests.cs`), #2179 (not a chunk, merged: the main partial, `ShellAccessibilityTests.Announcements.cs` and `RestingPointerDiagnosisTests.cs`), #2182 (not a chunk, merged: `ShellAccessibilityTests.ReadingDiagramLines.cs`, a week after #2153, which it followed; neither is a chunk), CB-44 (merged: a new `PinnedRuntimeTests.cs` in the gate project), CB-18; never two in a wave that edit the same partial file. CB-20b and CB-38 added no journey, by their specs as the lead ruled them (2026-11-26 and 2026-11-27); CB-38c and CB-35b add none, by the lead's rulings of 2026-11-30 |
-| `crates/slate-core/src/session.rs` | CB-8, CB-12, CB-9b (branched from CB-12's merge, 6b098c1e), CB-31 (merged; `index_file` now returns `Result<bool, VaultError>`, `true` when it wrote the path's first row, and CB-32 meets that signature), CB-32 (merged: the batch move's preflight and the rename's candidate scan use the fold; the one-time rebuild is migration 042, in `db.rs`, and did not start here), CB-33 (merged), then CB-45b (merged, with a new `session/read_seat.rs`), CB-45c (merged: with `session/read_seat.rs`, `db/anchored.rs`, and `bases/dql.rs`, `bases/engine.rs` and `bases/mod.rs` for Call D's refusal) and CB-45d, each after the one before it |
+| `ShellAccessibilityTests*.cs` (the gate) | CB-7, CB-19, CB-24, CB-17b (merged: its first PR's Import box journey, in a partial file of its own, `ShellAccessibilityTests.ImportBox.cs`), CB-20 (merged: the main partial's named census, `ShellAccessibilityTests.ReadingCaretMouse.cs` and `ShellAccessibilityTests.ReadingDiagramLines.cs`), CB-34 (merged: `ShellAccessibilityTests.Palette.cs`), CB-21 (merged: `ShellAccessibilityTests.ReadingList.cs`, with no new journey), CB-36 (merged, both PRs: `ShellAccessibilityTests.CanvasBoard.cs`), CB-39 (merged: `ShellAccessibilityTests.FilesTree.cs`), CB-38b (merged: the popover journey, in a new `ShellAccessibilityTests.EditorPopoverModal.cs`, and the journey's route out in `ShellAccessibilityTests.ShellRegions.cs`), CB-26 (merged: one row of the main partial, `ShellAccessibilityTests.cs`, by the lead's ruling of 2026-11-28), CB-40 (merged: one new journey and one extended, in `ShellAccessibilityTests.Rescan.cs`), #2153 (not a chunk, merged: #2091's diagram line journey, in `ShellAccessibilityTests.ReadingDiagramLines.cs`), #2163 (not a chunk, merged: `ShellAccessibilityTests.NoteHeader.cs` and a new `RestingPointerDiagnosisTests.cs`), #2179 (not a chunk, merged: the main partial, `ShellAccessibilityTests.Announcements.cs` and `RestingPointerDiagnosisTests.cs`), #2182 (not a chunk, merged: `ShellAccessibilityTests.ReadingDiagramLines.cs`, a week after #2153, which it followed; neither is a chunk), CB-44 (merged: a new `PinnedRuntimeTests.cs` in the gate project), CB-18 (merged: `ShellAccessibilityTests.FilesTree.cs`, after CB-39); never two in a wave that edit the same partial file. CB-20b and CB-38 added no journey, by their specs as the lead ruled them (2026-11-26 and 2026-11-27); CB-38c and CB-35b add none, by the lead's rulings of 2026-11-30 |
+| `crates/slate-core/src/session.rs` | CB-8, CB-12, CB-9b (branched from CB-12's merge, 6b098c1e), CB-31 (merged; `index_file` now returns `Result<bool, VaultError>`, `true` when it wrote the path's first row, and CB-32 meets that signature), CB-32 (merged: the batch move's preflight and the rename's candidate scan use the fold; the one-time rebuild is migration 042, in `db.rs`, and did not start here), CB-33 (merged), then CB-45b (merged, with a new `session/read_seat.rs`), CB-45c (merged: with `session/read_seat.rs`, `db/anchored.rs`, and `bases/dql.rs`, `bases/engine.rs` and `bases/mod.rs` for Call D's refusal) and CB-45d (merged: with `session/read_seat.rs`), each after the one before it |
 | `crates/slate-core/src/session/directory_page.rs` | CB-45b (merged: a test seam for the progress handler's interval), then CB-45c (merged; CB-45's design, #2042) |
 | `crates/slate-core/src/db.rs` | CB-32 (merged: `tree_sort_key`'s fold and migration 042), then CB-33 (merged: every open goes through one function, `configure_connection`, and a census holds that nothing opens a connection another way), then CB-45b (merged: the reader connection, which opens through that function and joins the connections fact, with `db/anchored.rs`, `db/anchored_windows.rs`, and `tasks_db.rs`'s two calls of `open_connection`, which now name an access mode), then CB-45c (merged) |
 | `a11y.rs`, the corpus and the variant count | CB-14, then #2028 (merged: the constant `SEARCH_QUERY_UNREADABLE` and its test; no event or variant), then CB-17b (merged, its first PR: `WorkStillRunning`, with the corpus count at 240), then CB-16 (merged: the import events), then CB-20b (merged: one event, `DiagramSourceSpoken`, with the corpus count at 243), then CB-26 (merged: `ReadingCalloutToggled`, which says "Collapsed." or "Expanded.", by the owner's answer of 2026-11-28, and a `Callout` landing target); plan 44's WB-30 takes the next slot. CB-32 took no slot: its rebuild speaks nothing. CB-23's lines are in a module of their own, `empty_panels.rs`, and took no slot |
-| `crates/slate-uniffi/src/lib.rs` | CB-14 (a new event), CB-28 (one doc comment), CB-32 (one doc comment, on `backlinks`), CB-17b (merged, its first PR: `WorkStillRunning` and `RunningWork`), CB-23 (merged: the nine panel lines, through `empty_panel_line`), CB-34 (merged: two doc comments, on the palette's order), CB-16 (merged: the import events, `ImportPhase` and `import_status_line`), CB-20b (merged: `DiagramSourceSpoken`), CB-26 (merged: the callout), CB-45d (only if `filter_files` gains a token); never two in a wave. CB-45b changes no FFI (CB-45's Call 3), so it is not in this row |
+| `crates/slate-uniffi/src/lib.rs` | CB-14 (a new event), CB-28 (one doc comment), CB-32 (one doc comment, on `backlinks`), CB-17b (merged, its first PR: `WorkStillRunning` and `RunningWork`), CB-23 (merged: the nine panel lines, through `empty_panel_line`), CB-34 (merged: two doc comments, on the palette's order), CB-16 (merged: the import events, `ImportPhase` and `import_status_line`), CB-20b (merged: `DiagramSourceSpoken`), CB-26 (merged: the callout), CB-45d (only if `filter_files` gains a token; it merged without one, and the token is #2185, corrected on 2026-12-21); never two in a wave. CB-45b changes no FFI (CB-45's Call 3), so it is not in this row |
 | `diagram.rs`, `EditorInteractions.cs` | CB-27, CB-28, CB-29, then CB-15c and CB-22 (both merged; each edited `EditorInteractions.cs` only), then CB-38b (merged: `EditorInteractions.cs`, the hover stand-down, with `EditorInteractionPopoverHost.cs` and `EditorLandingSlot.cs`), then CB-38c (merged: `EditorInteractions.cs`'s close routes, with `EditorInteractionPopoverHost.cs` and `EditorEmbedPreview.cs` for option B, admitted by the lead on 2026-11-30, and `HostLog.cs`), then #2182 (not a chunk, merged: `diagram.rs`, the renderer's first start, #2131) |
 | `WorkspaceViewModel*.cs`, `Panels/TasksReviewViewModel.cs` | CB-9a, CB-11, CB-9b, CB-14, CB-15a (one line of `WorkspaceViewModel.Properties.cs`, `EditTagAtItsTurn`, the tag edit's failure detail), CB-15c, CB-22, CB-17b (merged, its first PR: `WorkspaceViewModel.Bases.cs`, `WorkspaceViewModel.Properties.cs` and `Canvas/WorkspaceViewModel.Canvas.cs`), CB-23 (merged: `WorkspaceViewModel.cs`, `WorkspaceViewModel.Layout.cs` and a new `WorkspaceViewModel.EmptyPanels.cs`), CB-39 (merged: `WorkspaceViewModel.GraphCreate.cs`, where a graph's create takes its intent at the gesture, by the lead's ruling of 2026-11-28), CB-26 (merged: the callouts' fold store, in a new `WorkspaceTabViewModel.Callouts.cs` and in `WorkspaceViewModel.cs`, with its clear in `ReplaceItem`; the lead's rulings of 2026-11-28 and 2026-11-29), then CB-38c (merged: `WorkspaceViewModel.cs`'s `ReplaceItem`, the clean tab's reload), then CB-35b (merged: `WorkspaceViewModel.cs` and its `Bases`, `Layout` and `Rescan` partials, for each document's kept reader row and column) |
-| `FilesSidebarViewModel*.cs` (`FilesSidebarViewModel.Trash.cs` among them) | CB-13 (one line in `TryRenameSelected`'s catch, merged), then CB-9b (merged), CB-15a, CB-17b (merged, its first PR: the Files and Trash self-disabling buttons), CB-16 (merged), CB-35 (merged: the filter field, in `FilesSidebarViewModel.Filter.cs`), CB-39 (merged: `FilesSidebarViewModel.cs` and its `CanvasNotes`, `ChildExpansion`, `FileManagement`, `SurfaceNotes` and `TreeOperations` partials), CB-40 (merged: `FilesSidebarViewModel.cs` and its `FileManagement`, `Filter`, `RescanReconcile`, `SurfaceNotes` and `TreeOperations` partials), CB-41 (merged: `FilesSidebarViewModel.cs` and its `ChildExpansion`, `Filter`, `PinPrune`, `RescanReconcile` and `TreeOperations` partials), CB-45c (merged: a new `MoveToLoading` partial), CB-18 |
+| `FilesSidebarViewModel*.cs` (`FilesSidebarViewModel.Trash.cs` among them) | CB-13 (one line in `TryRenameSelected`'s catch, merged), then CB-9b (merged), CB-15a, CB-17b (merged, its first PR: the Files and Trash self-disabling buttons), CB-16 (merged), CB-35 (merged: the filter field, in `FilesSidebarViewModel.Filter.cs`), CB-39 (merged: `FilesSidebarViewModel.cs` and its `CanvasNotes`, `ChildExpansion`, `FileManagement`, `SurfaceNotes` and `TreeOperations` partials), CB-40 (merged: `FilesSidebarViewModel.cs` and its `FileManagement`, `Filter`, `RescanReconcile`, `SurfaceNotes` and `TreeOperations` partials), CB-41 (merged: `FilesSidebarViewModel.cs` and its `ChildExpansion`, `Filter`, `PinPrune`, `RescanReconcile` and `TreeOperations` partials), CB-45c (merged: a new `MoveToLoading` partial), CB-18 (merged without editing them; its fix is in `LandingTree.cs`, corrected on 2026-12-21) |
 | `VaultLifecycleViewModel.cs`, `Panels/BulkRenameViewModel.cs`, `Bases/BaseSurfaceView.cs`, `Graph/ConnectionsLeafView.cs`, `Graph/GraphInspectorView.cs` | CB-10 (`OpenVaultAsync` in `VaultLifecycleViewModel.cs` only), then CB-9b, CB-15a, CB-15b and CB-15c (each only where its spec names one of them), then CB-17b (merged, its first PR: the self-disabling groups, in all five files); no other C10 chunk edited them. CB-9a's spec edits none of them. CB-39 (merged) edited `VaultLifecycleViewModel.cs`: the template create takes its intent through the sidebar, and `Workspace_FileOpened` ends a waiting Reveal (the lead's rulings on its Call 5 and on an open from elsewhere, 2026-11-27 and 2026-11-28). CB-35b's members include the Bases quick filter and the graph inspector's name query, in `Bases/BaseSurfaceView.cs` and `Graph/GraphInspectorView.cs` (#2070); its group query is exempt (corrected on 2026-12-05). CB-35b (merged) edited both, with `Bases/BaseDocumentViewModel.cs` |
-| `MainWindow.xaml`, `MainWindow*.cs`, `WorkspaceTemplates.xaml` | CB-19, CB-24 (`MainWindow.AppMenu.cs`, onto the shared resting-pointer hold; `MainWindow.FilesToolbar.cs` and `MainWindow.RailMore.cs`, the two menus found on the way), CB-17a (merged; it edited none of them, since under CD11 it changes no product code), CB-22 (merged: two access keys in the Editor menu of `MainWindow.xaml`, "Actual Si_ze" and "Zoom Ou_t"), CB-17b (merged, both PRs: the buttons, then the sheets and the launcher, `WorkspaceTemplates.xaml` among them), CB-22b (merged: the sixteen other shared access keys in `MainWindow.xaml`), CB-23 (merged), CB-16 (merged: the status bar's Cancel, in a new `MainWindow.StatusBarCancel.cs`), CB-35 (merged), CB-38 (merged: `MainWindow.xaml` and `MainWindow.Seal.cs`, with `ShellSeal.cs`, for the touch and drag previews the seal takes), CB-39 (merged, in the same wave as CB-38, in methods CB-38 did not edit: `FileSidebar_TreeSelectionRestored`, `ArmSidebarRename` and the open's queued editor landing in `MainWindow.xaml.cs`, and Move To's focus return in `MainWindow.MoveTo.cs`; the lead's ruling on its Call 1, 2026-11-27, widened on 2026-11-28), CB-38b (merged: `MainWindow.xaml`'s menu trigger, `MainWindow.ShellRegions.cs`, `MainWindow.Palette.cs` and `MainWindow.MoveTo.cs`, the last admitted by the lead on 2026-11-29; it left CB-39's `MainWindow.xaml.cs` methods unedited), CB-40 (merged: one wiring line in `MainWindow.xaml.cs`, `ObserveFileSidebar` and its unobserve), CB-35b (`MainWindow.Citations.cs` and `MainWindow.Properties.cs`, where the bibliography's and Bulk Rename's publishing handlers end, admitted by the lead on 2026-11-30; merged), CB-18 |
-| `focus_integrity_manifest.json` | CB-17a, CB-17b (merged, both PRs), CB-23 (merged: the line's row), CB-16 (merged), CB-38b (merged: the menu trigger's witness, admitted by the lead on 2026-11-28), CB-40 (merged: the filter results' key, renamed with `PublishFilterResults`), CB-41 (merged), CB-18, then any chunk that adds a focus site |
+| `MainWindow.xaml`, `MainWindow*.cs`, `WorkspaceTemplates.xaml` | CB-19, CB-24 (`MainWindow.AppMenu.cs`, onto the shared resting-pointer hold; `MainWindow.FilesToolbar.cs` and `MainWindow.RailMore.cs`, the two menus found on the way), CB-17a (merged; it edited none of them, since under CD11 it changes no product code), CB-22 (merged: two access keys in the Editor menu of `MainWindow.xaml`, "Actual Si_ze" and "Zoom Ou_t"), CB-17b (merged, both PRs: the buttons, then the sheets and the launcher, `WorkspaceTemplates.xaml` among them), CB-22b (merged: the sixteen other shared access keys in `MainWindow.xaml`), CB-23 (merged), CB-16 (merged: the status bar's Cancel, in a new `MainWindow.StatusBarCancel.cs`), CB-35 (merged), CB-38 (merged: `MainWindow.xaml` and `MainWindow.Seal.cs`, with `ShellSeal.cs`, for the touch and drag previews the seal takes), CB-39 (merged, in the same wave as CB-38, in methods CB-38 did not edit: `FileSidebar_TreeSelectionRestored`, `ArmSidebarRename` and the open's queued editor landing in `MainWindow.xaml.cs`, and Move To's focus return in `MainWindow.MoveTo.cs`; the lead's ruling on its Call 1, 2026-11-27, widened on 2026-11-28), CB-38b (merged: `MainWindow.xaml`'s menu trigger, `MainWindow.ShellRegions.cs`, `MainWindow.Palette.cs` and `MainWindow.MoveTo.cs`, the last admitted by the lead on 2026-11-29; it left CB-39's `MainWindow.xaml.cs` methods unedited), CB-40 (merged: one wiring line in `MainWindow.xaml.cs`, `ObserveFileSidebar` and its unobserve), CB-35b (`MainWindow.Citations.cs` and `MainWindow.Properties.cs`, where the bibliography's and Bulk Rename's publishing handlers end, admitted by the lead on 2026-11-30; merged), CB-18 (merged without editing them, corrected on 2026-12-21) |
+| `focus_integrity_manifest.json` | CB-17a, CB-17b (merged, both PRs), CB-23 (merged: the line's row), CB-16 (merged), CB-38b (merged: the menu trigger's witness, admitted by the lead on 2026-11-28), CB-40 (merged: the filter results' key, renamed with `PublishFilterResults`), CB-41 (merged), CB-18 (merged without editing it, corrected on 2026-12-21), then any chunk that adds a focus site |
 | `Reading/` (`ReadingDocumentBuilder`, `ReadingSurface`, `ReadingContentViewModel`) | CB-28, CB-29 (`ReadingDocumentBuilder`, `ReadingContentViewModel` and `ReadingEmbedArtifact`, merged), CB-15c, CB-20 (merged), CB-21 (merged: `ReadingSurface` and `HeadingStyleText`), CB-20b (merged: `ReadingDiagramElement`, `ReadingDocumentBuilder`, `ReadingNavigator`, `ReadingSemantics` and `ReadingSurface`), CB-26 (merged: `ReadingContentViewModel`, `ReadingDocumentBuilder`, `ReadingLandmark`, `ReadingNavigator`, `ReadingSemantics`, `ReadingSurface` and `ReadingTextIndex`; `ReadingSurface` also keeps the caret through a rescan reload, a defect on `main` it fixed), then #2182 (not a chunk, merged: `ReadingDiagramStage` and `ReadingDocumentBuilder`) |
 | `links_db.rs` | CB-31 (merged: `heal_rows_naming_first_indexed` replaces `heal_after_create`), then CB-32 (merged: a link row's context is trimmed when it is read). CB-33 did not edit it: its remedy is on the connection, not in the statements |
 | `CommandPaletteViewModel.cs`, `28_palette_contracts.md`, contract 40 | CB-34 (merged: `CommandPaletteViewModel.cs`, its results presenter, and contracts 28 and 40), CB-35 (merged: a record in contract 28), then CB-38 (merged: the two contracts only, with the route table appended under contract 28's I3 and three contract premises its probe disproved corrected; it edited neither `CommandPaletteViewModel.cs` nor `ModalSurfaces.cs`, and its `MainWindow` files are in the row above), then CB-38b (merged: `ModalSurfaces.cs` and its tests, and the two contracts; `CommandPaletteViewModel.cs` holds no popover read, so it edited none), then #2126 (not a chunk, merged: a dated correction in contract 28), #2181 (not a chunk, merged: a contract 28 addendum), then CB-35b (merged: contract 28, with contract 25, `25_bases_grid_contracts.md`, admitted by the lead on 2026-11-30; contract 25's C9 note for renames is appended by this plan's record of wave C17). Contract 40's R rows are in a row of their own above, for CB-10 and CB-9a |
 | `QuickSwitcherViewModel.cs`, `Search/SearchOverlayViewModel.cs`, `FileManagement/MoveToPickerViewModel.cs`, `Canvas/CanvasPromptViewModel.cs`, `Canvas/CanvasVaultFilePickerViewModel.cs` (added 2026-11-26) | CB-17b (merged, its first PR: `QuickSwitcherViewModel.cs`), CB-35 (merged: each lays out its list in the operation that publishes it, through a new `PublishedList.cs`, and `SearchFieldCensus` holds them), then CB-45b (merged: `QuickSwitcherViewModel.cs`, for CB-45's Call 9) |
-| `SearchFieldCensus.cs`, `SearchFieldPublicationTests*.cs`, `AccessibleDataGrid.cs`, `Graph/GraphTableView.cs`, `Graph/GraphSurfaceView.cs`, `Canvas/CanvasSurfaceView.cs`, `BibliographyViewModel.cs` (added 2026-12-05) | CB-35 (merged: the census and the publication facts), CB-40 (merged: `SearchFieldPublicationTests.cs`, the filter's publication fact), then CB-35b (the census's seven held rows and its exempt one, a new `SearchFieldPublicationTests.Grids.cs`, `CanvasNavigatorTests`, and the settle at each member's own handler in the five product files named here and in `Bases/BaseSurfaceView.cs`, admitted by the lead on 2026-11-30; merged, with a new `SearchFieldPublicationTests.GridsKeys.cs`, and without editing `Graph/GraphTableView.cs`, since its settles went into `Graph/GraphInspectorView.cs` and the `MainWindow` files instead, corrected on 2026-12-19) |
+| `SearchFieldCensus.cs`, `SearchFieldPublicationTests*.cs`, `AccessibleDataGrid.cs`, `Graph/GraphTableView.cs`, `Graph/GraphSurfaceView.cs`, `Canvas/CanvasSurfaceView.cs`, `BibliographyViewModel.cs` (added 2026-12-05) | CB-35 (merged: the census and the publication facts), CB-40 (merged: `SearchFieldPublicationTests.cs`, the filter's publication fact), then CB-35b (the census's seven held rows and its exempt one, a new `SearchFieldPublicationTests.Grids.cs`, `CanvasNavigatorTests`, and the settle at each member's own handler in the five product files named here and in `Bases/BaseSurfaceView.cs`, admitted by the lead on 2026-11-30; merged, with a new `SearchFieldPublicationTests.GridsKeys.cs`, and without editing `Graph/GraphTableView.cs`, since its settles went into `Graph/GraphInspectorView.cs` and the `MainWindow` files instead, corrected on 2026-12-19), then #2188 (not a chunk, merged: `SearchFieldPublicationTests.Grids.cs`, the two click facts' scroll into view) |
 | `Canvas/CanvasRendererView.cs`, `CanvasRendererPeers.cs`, `CanvasRendererPeerTests.cs` | CB-36 (merged, both PRs; the second also edited `Canvas/CanvasPeerTopology.cs`), then CB-37 (merged: `CanvasRendererPeerTests.cs` and a new partial of it, `CanvasRendererPeerTests.Selection.cs`; its product files are in the next row) |
 | `Canvas/CanvasDocumentViewModel.cs`, `Canvas/CanvasNoteCreation.cs`, `FileManagement/SurfaceNoteCreation.cs`, and CB-37's canvas files (added 2026-11-29) | CB-39 (merged: `CanvasDocumentViewModel.cs`, where Convert to Note takes its intent after its own checks, `CanvasNoteCreation.cs` and `SurfaceNoteCreation.cs`; the lead's ruling of 2026-11-28 on its second merge judge's minor 3), then CB-37 (merged: `CanvasDocumentViewModel.cs`, `CanvasOutlineView.cs`, `CanvasTableView.cs`, `CanvasLoadPipeline.cs`, `CanvasLeaseTransfer.cs`, `CanvasMutationFunnel.cs` and `CanvasPublication.cs`, each admitted by the lead, the last during Codex's rounds), with `34_canvas_contracts.md` (CD25's amendment under A12, TE-5b's correction and the regenerated reconciliation tables) |
 | `VaultLifecycleViewModel.Rescan.cs`, `VaultLifecycleViewModel.FileChanges.cs` (added 2026-11-29) | CB-38c (the watcher's routes and its sentence); it merged without editing either: the watcher's and the feed's routes are answered in `EditorInteractions.cs` and the clean tab's reload in `WorkspaceViewModel.cs`, and the watcher's sentence was already held by `AdmitWatcherSentence`'s modal check, which reads the popover since CB-38b (corrected on 2026-12-19) |
@@ -1142,7 +1157,9 @@ Sequenced on purpose, because they share files:
 | the golden image (`provision-guest.ps1`, `build-golden.ps1`, `versions.json`, `Golden.Tests.ps1`), `ci/windows-runner/SlateCiHost.psm1` and `scripts/windows/wer-dumps.ps1` (the last two added 2026-12-05, from CB-43's spec) | CB-43 (merged: with a new `make-wer-probe.ps1`, the probe's generator, `scripts/tests/test_wer_dumps.py`, `TestHostCrashDumpCensus.cs` and the runbook, `docs/runbooks/self-hosted-windows-runner.md`), then CB-44 (merged: the image installs no .NET by the owner's answer of 2026-12-09, in `provision-guest.ps1`, `build-golden.ps1`, `versions.json`, `make-wer-probe.ps1`, `Golden.Tests.ps1`, `SlateCiHost.psm1` and the runbook) |
 | `Censuses/ShellSealAdmissionCensus.cs`, `RestingPointerHold.cs` (added 2026-12-19) | #2181 (not a chunk, merged: `RestingPointerHold.cs`'s press-time read, with the owner's allowance of 2026-12-16), then CB-35b (merged) |
 | `WelcomeShell.cs`, `Support/LeakedDispatcherGuard.cs` (test support, added 2026-12-19) | CB-38c (merged: `WelcomeShell.cs`, with a new `WelcomeShellTests.cs`), then #2161 (not a chunk, merged: both, for #2141) |
-| `ClosingSurfaceKeysTests.cs`, `CommandPaletteRealInputTests.cs`, `EditorPopoverPresenceAndSwapTests.cs`, `EditorPopoverOutsideChangeTests.cs`, `W2EditorInteractionTests.cs`, `FilesSidebarReadConnectionTests.cs` (test files, added 2026-12-19) | #2126, #2130, #2147 and #2151 (merged), then #2179 (not a chunk, merged: the parks and waits of #2150 in each) |
+| `ClosingSurfaceKeysTests.cs`, `CommandPaletteRealInputTests.cs`, `EditorPopoverPresenceAndSwapTests.cs`, `EditorPopoverOutsideChangeTests.cs`, `W2EditorInteractionTests.cs`, `FilesSidebarReadConnectionTests.cs` (test files, added 2026-12-19) | #2126, #2130, #2147 and #2151 (merged), then #2179 (not a chunk, merged: the parks and waits of #2150 in each), then CB-45d (merged: `FilesSidebarReadConnectionTests.cs`, the filter's facts) |
+| `crates/slate-core/src/session/tests/statement_class.rs`, `session/tests/read_connection.rs`, `session/tests/tree_read_connection.rs`, `FileTreeReadConnectionTests.swift` (test files, added 2026-12-21) | CB-33 (`statement_class.rs`), CB-45b (`read_connection.rs`) and CB-45c (`tree_read_connection.rs` and the Swift file), all merged, then CB-45d (merged: each of them, with a new `session/tests/search_read_connection.rs` and `SearchOverlayReadConnectionTests.cs`) |
+| `LandingTree.cs`, `FilesRegionLandingTests*.cs`, `docs/plans/18_windows_port/w_c_matrix.md` (added 2026-12-21) | CB-45d (merged: `FilesRegionLandingTests.ReadConnection.cs`), then CB-18 (merged, with `main` merged in: `LandingTree.cs`, a new `FilesRegionLandingTests.LeavingRows.cs`, one line of `FilesRegionLandingTests.Rescan.cs` and one row of `w_c_matrix.md`) |
 | `crates/slate-core/Cargo.toml`, `Cargo.lock`, `math.rs`, `vault/watch.rs`, `vault/trash_handoff.rs` (added 2026-12-19) | #2157 (not a chunk, from outside plan 47, merged: `slate-core` compiles for wasm32, with `serde_json` 1.0.157 (released 2026-12-07) taken under the cooldown's security-fix exception for RUSTSEC-2026-0649, -0650 and -0659, and `url` 2.5.9 and `form_urlencoded` 1.2.3 (2026-11-20) for RUSTSEC-2026-0592) |
 
 ## 7. Verification lanes and the local loop
@@ -1176,7 +1193,7 @@ Plan 44 §7 applies. Per kind of chunk, what its PR body quotes:
 | `/design-sync`, so #1756 can close | Any time | (audit) |
 | The four Studio steps for #1564 | Any time | (audit) |
 | Two Slate sessions on one vault for the field pass, if the launcher cannot start two | Not needed: CB-12's pass started the second window by hand (#1996) | CB-12 |
-| One golden rebuild, then a `home-only` run and #1903's probe | After CB-43 merges (and after CB-44, if it changes what the image needs). CB-43 merged on 2026-11-30, so the owner can start: the steps are the runbook's "Refreshing the golden image", steps 1 to 9 (§12, Waves C15 and C16). CB-44 changed what the image needs (it installs no .NET) and merged on 2026-12-18. In progress: the owner rebuilt the image on 2026-12-19 for CB-43 and CB-44 together, kept the old disk as `win11-runner.prev.vhdx`, and set `WINDOWS_RUNNER_MODE` to `home-only` for step 8. Step 8's `home-only` run, the first print of what a home VM loads, and #1903's probe are still to run; #1903 and #2118 close on their results (§12, Wave C17) | CB-43 CB-44 |
+| One golden rebuild, then a `home-only` run and #1903's probe | After CB-43 merges (and after CB-44, if it changes what the image needs). CB-43 merged on 2026-11-30, so the owner can start: the steps are the runbook's "Refreshing the golden image", steps 1 to 9 (§12, Waves C15 and C16). CB-44 changed what the image needs (it installs no .NET) and merged on 2026-12-18. In progress: the owner rebuilt the image on 2026-12-19 for CB-43 and CB-44 together, kept the old disk as `win11-runner.prev.vhdx`, and set `WINDOWS_RUNNER_MODE` to `home-only` for step 8. Step 8's `home-only` run, the first print of what a home VM loads, and #1903's probe are still to run; #1903 and #2118 close on their results (§12, Wave C17). On 2026-12-21, at wave C18's end, step 8 had not been dispatched; its two branches, `claude/golden-refresh-lanes` (at d1335cb7) and `claude/golden-refresh-wer-probe`, are pushed and ready | CB-43 CB-44 |
 | The VoiceOver passes and Mac adoptions on the ledger | Plan 43's queue | (ledger) |
 
 **"Mac work owed by plan 47"** is one issue, #1954, opened by CB-0. Lines known
@@ -1244,7 +1261,10 @@ CB-41 two lines: a Mac test's comment that names a Windows fact no
 longer there, and how the two hosts break ties in the Files tree
 (comments 7568667052 and 7568667466). Wave C18's CB-45d posted what the
 Mac owes once search and the sidebar filter read through core's read
-connection (comment 7880852601, 2026-12-20).
+connection (comment 7880852601, 2026-12-20), and a correction from
+its Codex review: the Mac speaks an opened search result's snippet only
+where the editor does not take the keys (comment 7893596306,
+2026-12-20). CB-18 owes the Mac nothing.
 
 **"Plan 47 deferred finds"** (#1955) is the second issue CB-0 opens (§4 rule 10).
 It starts with the finds §9 gives to CB-46.
@@ -1389,6 +1409,8 @@ started:
 | CB-44 | `specs/cb44_every_job_runs_the_runtime_the_pinned_sdk_bundles.md` |
 | CB-45c | `specs/cb45c_the_files_tree_and_tag_tree_do_not_wait_behind_a_scan.md` |
 | CB-35b | `specs/cb35b_grid_and_tree_search_fields_lay_out_their_rows_as_they_publish.md` |
+| CB-45d | `specs/cb45d_search_and_the_sidebar_filter_do_not_wait_behind_a_scan.md` |
+| CB-18 | `specs/cb18_a_row_that_leaves_with_its_parent_answers_not_available.md` |
 
 CB-13's and CB-27's specs were written on 2026-11-16 at 7c2d45e0 and
 each ends with the corrections its delivery made. Wave C5's specs were
@@ -1470,6 +1492,19 @@ the copy here says "the principal's working notes", "the lead's working
 notes", the worktree's folder, `<main checkout>` or `<plugin cache>`
 instead; nothing else changed.
 
+Wave C18's specs: CB-45d's was written from 2026-12-19 against
+dada884f and merged with its PR, #2191, with its "What delivery
+changed", red team and Codex records. CB-18's was written from
+2026-12-19 against dada884f and ends with its section 14, "What
+delivery changed", which records the merge on 2026-12-21; this record
+adds it, from Principal A's newest copy. Where that copy named a local
+folder, a worktree's full path or another principal's notes, the copy
+here says the worktree's folder, `<main checkout>` or "Principal W's
+working notes" instead, five substitutions; nothing else changed. Its
+relative evidence paths (`mutations\`, `nvda\`, `codoki\`,
+`redteam-diff\`) are folders in Principal A's working notes, and its
+status lines are kept as the record of each state.
+
 The reading notes behind every chunk are in
 `47_windows_core_closeout/reading/`: nine reports, one per code area,
 with the sweep tables and the audit's drafted comments. A later wave's
@@ -1526,6 +1561,8 @@ against that day's `main`.
   and the sidebar filter, which ends #1718). CB-45b merged as #2116 on
   2026-11-30 (corrected on 2026-12-05). CB-45c merged as #2147 on
   2026-12-10, and CB-45d runs in wave C18 (corrected on 2026-12-19).
+  CB-45d merged as #2191 on 2026-12-20 and closed #1718, with no FFI
+  change; its cancellation token is #2185 (corrected on 2026-12-21).
 - **Seven chunks now change the FFI,** one a wave (§6). A slip in one
   holds the next, and each needs both bindings regenerated and the
   Mac's consumers kept compiling with no Mac to run them. Corrected on
@@ -1533,7 +1570,8 @@ against that day's `main`.
   event, so the chunks with an FFI change, doc comments aside, are six:
   CB-14, CB-17b, CB-23 and CB-16 (merged), then CB-20b and CB-26.
   CB-45d makes seven if `filter_files` gains a token (§6's `lib.rs`
-  row).
+  row). Corrected on 2026-12-21: CB-45d merged with no token (#2185),
+  so the count stays six.
 - **CB-32 rebuilds every vault's index once on upgrade (CD22).** On a
   large vault that is a visible wait at first open. Its spec has to say
   what the user sees and hears while it runs.
@@ -1687,6 +1725,9 @@ owner's call, a second answer, a rebuild or a ledger line.
 | #2128's pilot limit (not a chunk: CB-44's first pilot run was cancelled at the build job's 120-minute limit) | #2135 | 2026-12-17 (02d7f890) | none (Refs #2128 #2133 #2134 #2141) | 1 / 1 / 0 / 0 | The owner's call on #2134 (the home host's clock): a home run keeps 100 minutes, and every other candidate has 180. Found and fixed here: the pilot's App tests filter lacked the lane's `kind!=benchmark` (left out by #1674), so the two benchmark facts ran only in the pilot. Its pilot runs are #2141's evidence. Before #2161 (c6554094), a canvas fact's STA stall hit 4 of the 8 app-test runs: f3505b09 a1, d8a21d7f a1 (a hang), 599f00a7 a1 (822 isolation-guard failures after it) and b98bb332. With main's #2161 merged in, the app tests passed whole twice, with no STA timeout: 9ee2bdd1 a2 (9,922 of 9,922) and e13215a6 (10,376 of 10,376). #2131's diagram timing failed d8a21d7f a2 and 9ee2bdd1 a1 before the app phase. Not delivered: actionlint (not installed), and Namespace's own job-duration cap for the two dispatch-only Namespace candidates |
 | #2131 (not a chunk: the diagram timing that turned CB-44's pilot red on 7e6672e6, taken on the owner's "Fix it" of 2026-12-17) | #2182 | 2026-12-18 (ae29dab5) | #2131 | 0 / 0 / 0 / 0 | Nothing deferred. The owner approved the new sentence on 2026-12-17: "Diagram not drawn: the diagram renderer took longer than 30 seconds to start. The source follows." NVDA phrases are in the PR body. A slow first warm-up can now hold a vault's close for up to about 50 s, against 20 s before, through the existing unbounded close wait. Not delivered: a VoiceOver pass (no Mac); the Mac shows core's sentence unchanged and keeps no failure memory |
 | CB-44 | #2128 | 2026-12-18 (dada884f) | #1614 (CD33) | 4 / 0 / 0 / 3 (filed #2131, #2132, #2183; F3 is tracked by #2118) | The owner's golden rebuild for CB-43 and CB-44 together (the runbook's nine steps; the next image installs no .NET). The first home-only run, which is the first print of what a home VM loads. #2118's close (its body: on step 5's output; corrected on 2026-12-19 by the lead's word: #2118 and #1903 close on step 8's results, §8). Main is green at dada884f (runs 50324862200, 50324862022 and 50324862089): the app job passed 10,224 with 154 skipped, the gate passed 256 of 256, and both jobs ran SDK 10.0.404 with runtime 10.0.15. On the way to the merge: #2131's case failed 7e6672e6's pilot (run 50137260591) and passed at a8a3abbd after #2182. The lane's shell gate failed once at a8a3abbd on #2183's flake (job 154992986450). The owner chose one rerun, and attempt 2's gate (job 155214971004) passed 256 of 256. The merge judge at 582216db said "merge" (0 / 0 / 2 / 3); the fold-in 7e6672e6 takes Minor 1 (dependabot's `dotnet-sdk` ecosystem removed). Codoki 5/5 on a8a3abbd. Not delivered: a home VM's load and its download times; the image's side on a real sealed disk; the Windows PowerShell 5.1 parse of `SlateCiHost.psm1` and `build-golden.ps1` (the permission system refused it); the merge judge's comment rewording at `windows-ci-pilot.yml:86`, left for the next pilot change; the pilot's Namespace candidates and the nightly stress job |
+| `main`'s red on 21332644 (not a chunk: two CB-35b click facts failed on the home VMs' first run of them, where the clicked row is past the grid's viewport) | #2188 | 2026-12-20 (d1335cb7) | none | 0 / 0 / 0 / 0 | Nothing. A test defect no reader meets: at the home VMs' 1920 by 1080 and scale 1 the shell gets its full 1200 by 800 window, and topic-47's row, below the viewport, has no container. A new helper, `CellInView`, scrolls the row into view before the click, and what the facts prove is unchanged. Red and green at scale 1 locally; `SearchFieldPublicationTests` passed 164 of 164 at scale 1 and at scale 2. `main`'s run on d1335cb7 (50670098256) passed. Not delivered: the whole unit project locally (the desktop hosts the home VMs); no red team or Codex rounds on the diff, by the lead's call for a tests-only fix |
+| CB-45d | #2191 | 2026-12-20 (ab7fb947) | #1718 (CD34) | 17 / 4 / 4 / 6 (filed #2184, #2185, #2186, #2189, #2190: six finds in five issues; deferred one line to #1955 and three to #1954; three recorded with no change) | The owner's answers of 2026-12-19: part 1 "Accept two counts (Recommended)", part 2 "Accept, file re-run (Recommended)", part 3 "Accept (Recommended)", which are AR-86 in contract 40 (the principal's row said 2026-12-20; corrected on 2026-12-21 to the date §3.1 and AR-86 give). Owed: the VoiceOver pass and the Mac's missing-note speech (#1954); the re-run of an open search after a rescan (#2184); a cancel token for `filter_files` and `untagged_files`, an FFI change (#2185); a fair hand-over of the read seat (#2186); what Reveal, Pin, Add to Shortcuts and Rename say on a row whose note is gone (#2189); folder rename and batch move off the window's thread (#2190). Not run: a whitespace tag activated in the editor (both builds say "Nothing to activate at cursor."); a Windows fact parked inside a real trash (W7 stands in with a held scan) |
+| CB-18 | #2193 | 2026-12-21 (10196534) | #1671 | 3 / 1 / 0 / 0 (F-3 recorded, not filed) | Nothing owed to the owner or to #1954 (no core, FFI or spoken-sentence change). Recorded in contract 40's section "Plan 47 CB-18, #1671 (2026-12-20)"; the NVDA phrases are in the PR body (NVDA 2026.3.1: main says "unavailable" 164 ms after "Moved p.md to the Recycle Bin.", the head does not; the 164 ms is in the spec's section 13, not the body, noted on 2026-12-21). Whole unit run at 208e01c7: 10,464 run, 10,459 passed, 4 skipped, 1 failed (the journey lacked the item-name census call; one line in a09a6c8a), then every Censuses class 2,024 passed and 1 skipped of 2,025; not run whole again. F-3 (a row under a scrolled-out parent reads "enabled: false"): measured on stock WPF in process, not reproduced on the app by an out-of-process client, not filed by the lead's ruling. Not delivered: JAWS. Not verified: Narrator's speech between the report and the landing (one Narrator spot, the same on base and head) |
 
 CB-0, beyond its docs PR: it opened #1954 ("Mac work owed by plan 47"),
 #1955 ("Plan 47 deferred finds") and #1956 (CD38's catalogue, in
@@ -4566,3 +4607,121 @@ were kept.
 Wave C17 is done. Open now: wave C18, CB-18 with Principal A and CB-45d
 with Principal B, started on 2026-12-19 (§6); the golden refresh's step
 8 (§8); and C19's CB-46.
+
+Wave C18, 2026-12-19 to 2026-12-21. Three PRs merged after #2187
+(21332644), in this order: #2188 as d1335cb7 and CB-45d (#2191) as
+ab7fb947 on 2026-12-20, and CB-18 (#2193) as 10196534 on 2026-12-21.
+The dates are Eastern, as in the rows above. Principal A ran CB-18 and
+Principal B ran CB-45d; #2188, which ended `main`'s red on #2187's
+merge, ran under the lead.
+
+Each chunk spec had a step 0 and a red team before code, and each
+product diff a red team. CB-45d's spec red team found 0 blockers, 4
+majors, 9 minors and 3 nits, each folded into the spec, and its diff red
+team no blocker and no major. CB-18's spec and diff each had an Opus red
+team, whose findings were folded in but for one suggestion not taken:
+reasserting the foreground in the journey calls `window.Focus()`, which
+can move the keys off the row. Codex approved CB-45d in rounds 1 and 3
+of three (round 2's one point, AR-86 promising Mac search-result speech
+that only Windows has, was fixed in cc301cc0, with a correcting comment
+on #1954), and CB-18 in round 1 at 353a8534. Codoki gave both 5/5:
+CB-45d on its head and CB-18 on a09a6c8a. CB-45d's Swift twins were
+shown red on `main`'s core by draft probe PR #2192 (Mac run
+50685585917: red on exactly the three new twins of 3,518), which was
+closed with its branch deleted; #2191's own Mac lane ran them green.
+
+`main`'s runs. #2187's push run on 21332644 (`windows`, 50649801516)
+failed in its app job on two CB-35b `TabLanding` click facts, with
+10,376 passed: the clicked row has no container at the home VMs'
+screen size, and this was the first run of either on a home VM. #2188 fixed the facts, and its push
+run on d1335cb7 (50670098256) passed with License headers
+(50670098257). On ab7fb947 (CB-45d) the `windows` run (50704176024)
+failed its shell gate on #2183's themed-menu fact in attempts 1 and 2
+(jobs 156503618035 and 156514486090) and passed in attempt 3; its Rust,
+Swift Tests, Accessibility Check and License headers runs passed on
+their first attempts. A worker checked whether CB-45d caused the gate's
+failures before the third attempt: its changed core functions
+(`filter_files`, `untagged_files`, `full_text_search`) never run in
+that fact (a probe build logged no call, against 5 in a search control
+fact); a local A/B of the gate with d1335cb7's and ab7fb947's
+`slate_uniffi.dll`, the one file that differs for the gate, passed 20
+of 20 with each; and the UI thread answered 64 UI Automation reads
+during each failed wait. So nothing was reverted. #2183 carries the
+sightings and the diagnosis (comments 7896645141, 7900610599 and
+7901992791): when the diagnosis was posted, 3 of 8 home gate attempts
+since the image was rebuilt had failed on it, while every local run on
+the desktop passed. The next two home gate runs, #2193's (50731227904)
+and `main`'s on 10196534, passed, so 3 of 10 by the wave's end. `main`'s
+runs on 10196534 are green: its `windows` (50742073186) and License headers (50742073113) push runs
+passed, and so did the scheduled Security audit (50748330963).
+
+CB-45d took the owner's three answers of 2026-12-19 (§3.1), AR-86 in
+contract 40. Search, the sidebar filter and the untagged list answer
+during a rescan from the index as it stood before it, through core's
+read connection; nothing else was built for the three parts. It closed
+#1718, the last of CB-45's three phases. Its whole unit run on
+ea74f39e passed 10,387 of 10,391, with 4 skipped. Its shell gate's first
+attempt in the `windows` lane failed on #2183 alone (job 156419360885), the first sighting on
+a home VM, and the rerun passed. Its #1955 line is comment 7895372352,
+and its #1954 lines are comments 7880852601 and 7893596306, the second
+correcting the first after Codex's round 2.
+
+CB-18 ended #1671 in `LandingTree.cs`: a row that leaves a landing tree
+with its parent answers "not available" and is never seen disabled, so
+NVDA no longer says "unavailable" after a delete empties a date group.
+The same fix covers the other landing trees, its one find fixed on the
+way. Contract 40 gains a section of its own, "Plan 47 CB-18, #1671
+(2026-12-20)". It changes no core, FFI or spoken sentence, so nothing
+is owed to the owner or to #1954.
+
+Issues filed in the wave: #2184, #2185, #2186, #2189 and #2190, all from
+CB-45d. They go to CB-46, and none is placed in a chunk here:
+
+- #2184: an open search keeps its rows and its count after a rescan
+  (the owner's part 2).
+- #2185: `filter_files` and `untagged_files` take no cancellation token
+  across the FFI.
+- #2186: the read seat starves a waiting read when another thread reads
+  back to back.
+- #2189: Reveal, Pin, Add to Shortcuts and Rename on a row whose note is
+  missing from disk confirm, say nothing or give a wrong reason.
+- #2190: a folder rename and a batch move hold the window's thread until
+  they finish (11 s for a folder of 2,000 notes).
+
+Closed in the wave: #1718 (by #2191) and #1671 (by #2193).
+
+Corrections this record makes to the plan, each at its line:
+
+- The header: waves C0 to C18 delivered.
+- §3.1: CD34's CB-45d row says what merged, and the paragraph on the
+  owner's answers names wave C18.
+- §5: the CB-18 and CB-45d rows, and the closure matrix's #1718 row,
+  say what merged.
+- §2.2: #1671's line says what CB-18's diagnosis found.
+- §6: the wave C18 paragraph, the slotting note on the `MainWindow`
+  files, and the shared-file rows for the files these PRs edited, with
+  two new rows: `LandingTree.cs` and the `FilesRegionLandingTests`
+  partials, and the core and Swift read-connection test files. CB-18 edited none of the
+  `FilesSidebarViewModel`, `MainWindow` or focus manifest files its rows
+  named, and CB-45d did not edit `lib.rs`.
+- §8 and §10 follow: the golden refresh's step 8, the wave's #1954
+  comments, and CB-45d's and CB-18's specs in the spec table.
+- §11: the risk of CB-45b and the phases after it says all three
+  merged, and the FFI count stays six.
+- CB-18's spec joins `specs/`, with its local paths replaced.
+
+Process notes. Two home CI jobs started during Principal A's whole unit
+run and stopped it twice, by the desktop rule that no whole run goes
+beside a home job; the lead had Principal B hold its Windows-lane
+pushes until A's run finished. Each principal shut down its brokers and
+removed its worktree, branches and build target after its merge (about
+9.8 GB for CB-45d and 3.6 GB for CB-18), keeping its text evidence;
+the notes the wave's NVDA, Narrator and gate runs deleted on this
+desktop are still in its Recycle Bin, not emptied: CB-45d's ten and
+CB-18's thirteen `p` notes. The #2183 worker's worktrees, branch and build folders were
+removed too.
+
+Wave C18 is done. Open now: the golden refresh's step 8, which the
+owner has not yet dispatched (§8); C19's CB-46, where #2183 goes first
+by the lead's call, since it failed 3 of 10 home gate attempts since
+the rebuild; and #2134, the owner's.
