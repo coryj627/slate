@@ -1231,17 +1231,89 @@ fn right_edge(text: &str, link_end: usize) -> usize {
         .unwrap_or(link_end)
 }
 
-/// Whether a space-delimited token holds link markup.
-fn holds_link_markup(token: &str) -> bool {
-    token.contains(['[', ']'])
+/// Where a link's markup sits in a stretch of a stored snippet, as byte
+/// ranges: whole wikilinks and embeds (`[[…]]`, `![[…]]`) and whole
+/// Markdown links and images (`[…](…)`, `![…](…)`), each on one line, as
+/// the snippet is. A bracket in prose that is not one of these (`[sic]`,
+/// `a[0]`, `[^1]`, `- [ ]`) is not a link. `open_head` also takes the
+/// tail of a link the cut went through at the stretch's start (`sic]]`,
+/// `page](https://…)`), and `open_tail` the head of one at its end
+/// (`[[note-na`, `[the te`, after a `](`).
+fn link_ranges(text: &str, open_head: bool, open_tail: bool) -> Vec<(usize, usize)> {
+    let bytes = text.as_bytes();
+    let with_bang = |at: usize| {
+        if at > 0 && bytes[at - 1] == b'!' {
+            at - 1
+        } else {
+            at
+        }
+    };
+    let mut ranges = Vec::new();
+    let mut at = 0;
+    if open_head {
+        let wiki_close = text.find("]]");
+        if let Some(close) = wiki_close.filter(|&close| !text[..close].contains("[[")) {
+            ranges.push((0, close + 2));
+            at = close + 2;
+        } else if let Some(mid) = text.find("](") {
+            let closes = text[mid..].find(')').map(|end| mid + end + 1);
+            if let Some(end) = closes.filter(|_| !text[..mid].contains('[')) {
+                ranges.push((0, end));
+                at = end;
+            }
+        }
+    }
+    while let Some(found) = text[at..].find('[') {
+        let open = at + found;
+        if text[open..].starts_with("[[") {
+            let close = text[open + 2..]
+                .find("]]")
+                .map(|end| open + 2 + end + 2)
+                .filter(|&end| !text[open + 2..end - 2].contains('['));
+            match close {
+                Some(end) => {
+                    ranges.push((with_bang(open), end));
+                    at = end;
+                }
+                None if open_tail && !text[open + 2..].contains("]]") => {
+                    ranges.push((with_bang(open), text.len()));
+                    break;
+                }
+                None => at = open + 2,
+            }
+            continue;
+        }
+        let label_end = text[open + 1..]
+            .find([']', '['])
+            .map(|end| open + 1 + end)
+            .filter(|&end| bytes[end] == b']');
+        match label_end {
+            Some(label_end) if text[label_end..].starts_with("](") => {
+                match text[label_end..].find(')') {
+                    Some(end) => {
+                        let end = label_end + end + 1;
+                        ranges.push((with_bang(open), end));
+                        at = end;
+                    }
+                    None if open_tail => {
+                        ranges.push((with_bang(open), text.len()));
+                        break;
+                    }
+                    None => at = label_end + 1,
+                }
+            }
+            _ => at = open + 1,
+        }
+    }
+    ranges
 }
 
-/// [`left_edge`]'s start, moved out of a neighbouring link's markup: when
-/// it falls inside a space-delimited token that holds a bracket ("basic"
-/// inside `![[basic]]`), the side starts on that token, or after it when it
-/// is the first token, which the cut can have gone through. A token
-/// without a bracket keeps the word rule, so prose, punctuation and
-/// scripts without spaces read as CD22 has them. Never past the link at
+/// [`left_edge`]'s start, moved out of a neighbouring link: when it falls
+/// inside one ("basic" inside `![[basic]]`, "Notes" inside a cut
+/// `[[Meeting Notes 2024]]`), the side starts on that link when it is
+/// whole, or on the first word after it when the cut went through it. A
+/// bracket that is not a link keeps the word rule, so prose and scripts
+/// without spaces read as CD22 has them. Never past the link at
 /// `link_start`, and never off a grapheme boundary that stands whatever
 /// the cut dropped (#1955 comment 7065704776).
 fn out_of_markup_left(text: &str, edge: usize, link_start: usize) -> usize {
@@ -1249,23 +1321,18 @@ fn out_of_markup_left(text: &str, edge: usize, link_start: usize) -> usize {
         return edge;
     }
     let context = &text[..link_start];
-    let token_start = context[..edge]
-        .char_indices()
-        .rev()
-        .find(|(_, c)| c.is_whitespace())
-        .map_or(0, |(at, c)| at + c.len_utf8());
-    let token_end = context[edge..]
-        .find(char::is_whitespace)
-        .map_or(link_start, |at| edge + at);
-    if !holds_link_markup(&context[token_start..token_end]) {
+    let Some(&(from, to)) = link_ranges(context, true, false)
+        .iter()
+        .find(|&&(from, to)| from < edge && edge < to)
+    else {
         return edge;
-    }
-    let start = if token_start > 0 {
-        token_start
+    };
+    let start = if from > 0 {
+        from
     } else {
-        context[token_end..]
+        context[to..]
             .find(|c: char| !c.is_whitespace())
-            .map_or(link_start, |at| token_end + at)
+            .map_or(link_start, |at| to + at)
     };
     if start == link_start || is_known_grapheme_boundary(text, start) {
         start
@@ -1274,30 +1341,26 @@ fn out_of_markup_left(text: &str, edge: usize, link_start: usize) -> usize {
     }
 }
 
-/// [`right_edge`]'s end, moved out of a neighbouring link's markup, as
-/// [`out_of_markup_left`] does on the left: to the end of a whole token
-/// that holds a bracket (`[[other]]`), or back before the last token, which
-/// the cut can have gone through (`[[note-na`). Never before the link's
-/// end at `link_end`.
+/// [`right_edge`]'s end, moved out of a neighbouring link as
+/// [`out_of_markup_left`] does on the left: to the end of a whole link
+/// (`[[other]]`), or back before one the cut went through (`[[note-na`,
+/// `[[Other|the alias t`). Never before the link's end at `link_end`.
 fn out_of_markup_right(text: &str, edge: usize, link_end: usize) -> usize {
     if edge <= link_end {
         return edge;
     }
-    let token_start = text[link_end..edge]
-        .char_indices()
-        .rev()
-        .find(|(_, c)| c.is_whitespace())
-        .map_or(link_end, |(at, c)| link_end + at + c.len_utf8());
-    let token_end = text[edge..]
-        .find(char::is_whitespace)
-        .map_or(text.len(), |at| edge + at);
-    if !holds_link_markup(&text[token_start..token_end]) {
+    let context = &text[link_end..];
+    let edge_in = edge - link_end;
+    let Some(&(from, to)) = link_ranges(context, false, true)
+        .iter()
+        .find(|&&(from, to)| from < edge_in && edge_in < to)
+    else {
         return edge;
-    }
-    let end = if token_end < text.len() {
-        token_end
+    };
+    let end = if to < context.len() {
+        link_end + to
     } else {
-        link_end + text[link_end..token_start].trim_end().len()
+        link_end + context[..from].trim_end().len()
     };
     if end == link_end || is_known_grapheme_boundary(text, end) {
         end
@@ -1928,28 +1991,88 @@ mod tests {
         // "![[basic]]", so a reader heard "basic right bracket right
         // bracket", and the right edge after "note" inside a cut
         // "[[note-na", or after "other" inside a whole "[[other]]". A side
-        // whose edge falls inside a space-delimited token that holds a
-        // bracket moves to that token's edge when the token is whole, and
-        // past it when the cut went through it (#1955 comment 7065704776).
+        // whose edge falls inside a neighbouring link moves to that link's
+        // edge when the link is whole, and past it when the cut went
+        // through it; link names and aliases may hold spaces (#1955
+        // comment 7065704776, and 46-06's red team and Codex round 1).
         let left = "My [[basic]] ![[basic]] word word word word word word word word an \
                     [[Target]] tail.";
-        assert_eq!(left.find("[[Target]]").unwrap() - 60, "My [[ba".len());
-        let cut_link = "Lead. [[Target]] word word word word word word word word word word \
-                        [[note-name]] end.";
-        let whole_link = format!("Lead. [[Target]] word [[other]] {}", "-".repeat(60));
+        let left_spaced = "Go [[Meeting Notes 2024]] word word word word word word word word a \
+                           [[Target]] tail.";
+        let left_markdown = "Go [the page](https://ex.com/a) word word word word word word and \
+                             [[Target]] tail.";
+        for (source, cut_at) in [
+            (left, "My [[ba"),
+            (left_spaced, "Go [[Mee"),
+            (left_markdown, "Go [th"),
+        ] {
+            assert_eq!(
+                source.find("[[Target]]").unwrap() - 60,
+                cut_at.len(),
+                "{source:?}"
+            );
+        }
+        let words = |n: usize| vec!["word"; n].join(" ");
         let cases = [
             (
                 left.to_string(),
-                "…![[basic]] word word word word word word word word an [[Target]] tail.",
+                "…![[basic]] word word word word word word word word an [[Target]] tail."
+                    .to_string(),
             ),
             (
-                cut_link.to_string(),
-                "Lead. [[Target]] word word word word word word word word word word…",
+                left_spaced.to_string(),
+                format!("…{} a [[Target]] tail.", words(8)),
             ),
-            (whole_link, "Lead. [[Target]] word [[other]]…"),
+            (
+                left_markdown.to_string(),
+                format!("…{} and [[Target]] tail.", words(6)),
+            ),
+            (
+                format!("Lead. [[Target]] {} [[note-name]] end.", words(10)),
+                format!("Lead. [[Target]] {}…", words(10)),
+            ),
+            (
+                format!("Lead. [[Target]] word [[other]] {}", "-".repeat(60)),
+                "Lead. [[Target]] word [[other]]…".to_string(),
+            ),
+            (
+                format!("Lead. [[Target]] {} [[Meeting Notes 2024]] end.", words(9)),
+                format!("Lead. [[Target]] {}…", words(9)),
+            ),
+            (
+                format!(
+                    "Lead. [[Target]] {} [[Other|the alias text]] end.",
+                    words(8)
+                ),
+                format!("Lead. [[Target]] {}…", words(8)),
+            ),
         ];
         for (source, shown) in cases {
             let read = snippets_read_back(&source);
+            assert_eq!(
+                read.backlinks,
+                [shown.as_str()],
+                "the backlink row of {source:?}"
+            );
+        }
+    }
+
+    /// A bracket that is not a link (an annotation, an index, a footnote)
+    /// keeps the word rule: scripts without spaces keep their context.
+    #[test]
+    fn a_bracket_that_is_not_a_link_keeps_the_word_rule() {
+        let cases = [
+            (
+                "我们今天在图书馆里读了很多关于[历史]和文化的书籍然后回家 [[Target]] tail.",
+                "…读了很多关于[历史]和文化的书籍然后回家 [[Target]] tail.",
+            ),
+            (
+                "Lead [[Target]] 之后我们一起吃晚饭并且[讨论]了明天的计划和安排还有很多事情",
+                "Lead [[Target]] 之后我们一起吃晚饭并且[讨论]了明天的计…",
+            ),
+        ];
+        for (source, shown) in cases {
+            let read = snippets_read_back(source);
             assert_eq!(read.backlinks, [shown], "the backlink row of {source:?}");
         }
     }
