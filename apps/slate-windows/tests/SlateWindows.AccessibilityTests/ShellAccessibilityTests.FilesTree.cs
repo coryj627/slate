@@ -525,6 +525,7 @@ public sealed partial class ShellAccessibilityTests
                 "the keys landed on a new Today element: the publication replaced the tree.");
             Assert.False(landed.Patterns.SelectionItem.Pattern.IsSelected.Value, "the landing selected the Today header.");
             Assert.Empty(tree.Patterns.Selection.Pattern.Selection.Value);
+            AssertItemNamesAreSpeakable(process, "files-last-of-group");
         }
         finally
         {
