@@ -580,13 +580,15 @@ pub fn structured_description(source: &str, dialect: DiagramDialect) -> String {
 }
 
 /// How many messages, the interactions its name counts, a sequence
-/// diagram's body holds: the lines the renderer draws as messages. Each
-/// line loses its trailing `%%` comment the way the renderer's does
-/// (outside quotes), and no line is split on `;`, which the renderer never
-/// does. Participants, actors, notes, blocks and activations are not
-/// interactions, and neither are the lines of an `accDescr { … }`
-/// description that closes; one that never closes hides nothing (#1955
-/// comment 6932916826).
+/// diagram's body holds, read as Mermaid reads the source the author
+/// wrote: a `%%` comment runs to the end of its line (outside quotes), and
+/// `;` separates statements as a line break does. Participants, actors,
+/// notes, blocks and activations are not interactions, and neither are
+/// the lines of an `accDescr { … }` description that closes; one that
+/// never closes hides nothing (#1955 comment 6932916826). The pinned
+/// renderer draws a little differently (it has no cross or async arrows
+/// and draws a description's arrows), which is the renderer's own gap: the
+/// name says what the diagram holds.
 fn sequence_message_count<'a>(lines: impl Iterator<Item = &'a str>) -> usize {
     let lines: Vec<String> = lines.map(strip_trailing_mermaid_comment).collect();
     let mut count = 0;
@@ -607,14 +609,22 @@ fn sequence_message_count<'a>(lines: impl Iterator<Item = &'a str>) -> usize {
             };
             if let Some((close_index, closing)) = close {
                 let after = closing.split_once('}').map_or("", |(_, after)| after);
-                count += usize::from(is_sequence_message(after.trim()));
+                count += statement_message_count(after);
                 index = close_index + 1;
             }
             continue;
         }
-        count += usize::from(is_sequence_message(line));
+        count += statement_message_count(line);
     }
     count
+}
+
+/// How many of a line's `;`-separated statements are messages.
+fn statement_message_count(line: &str) -> usize {
+    line.split(';')
+        .map(str::trim)
+        .filter(|statement| is_sequence_message(statement))
+        .count()
 }
 
 /// The text after `{` when a line opens an `accDescr { … }` block: the
@@ -1514,9 +1524,10 @@ mod tests {
                  accDescr {\nA->B is how\nit reads\n}\nB->>A: ok\n",
                 2,
             ),
-            // The renderer splits no line on `;`: one message drawn.
-            ("sequenceDiagram\nAlice->>Bob: hi; Bob->>Alice: ok\n", 1),
-            ("sequenceDiagram\nA->>B: login; curl -X POST /auth\n", 1),
+            // Mermaid separates statements with `;` as with line breaks
+            // (its docs: "semicolons can be used instead of line breaks").
+            ("sequenceDiagram\nAlice->>Bob: hi; Bob->>Alice: ok\n", 2),
+            ("sequenceDiagram\nA->>B: I #9829; you!\n", 1),
             // An inline comment is not a message (Codex round 2).
             (
                 "sequenceDiagram\nAlice->>Bob: hi %% example; Bob->>Alice: ignored\n",
