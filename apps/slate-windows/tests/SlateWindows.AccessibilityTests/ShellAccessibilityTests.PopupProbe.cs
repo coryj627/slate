@@ -4,13 +4,16 @@
 // #2183 (plan 47 CB-46, step 0c): a probe, never merged. The File menu's
 // popup is open by UI Automation while the screen in its row's rectangle
 // still shows the main window under it, about 3 runs in 10 on the home VMs
-// and 1 in 76 on hosted runners. Each capture of a popup's wait writes one
-// line of what the desktop held at that moment, the foreground window first
-// (H6), then the expander's state, the row, and every top-level window of
-// the app's process with its z-order (H1 to H5). A wait that times out saves
-// the screen in the row's part and a PrintWindow of the popup's own window,
-// and the File menu is then closed and opened once more for a second wait.
-// The fact still fails when the first wait timed out. Every read here is best
+// and 1 in 76 on hosted runners. The foreground window is logged once just
+// before the popup opens (H6). Each capture of a popup's wait then writes one
+// line of what the desktop held at that moment, the foreground window first,
+// then the expander's state, the rectangle captured, and every top-level
+// window of the app's process with its z-order (H1 to H5). Every wait ends
+// with a PrintWindow of the popup's own window and a line on what it holds,
+// so a popup that painted gives the baseline a failed one is set against. A
+// wait that times out saves the screen in the row's part and that print, and
+// the File menu is then closed and opened once more for a second wait. The
+// fact still fails when the first wait timed out. Every read here is best
 // effort: one that throws writes "unreadable" and never ends the fact.
 
 using System.Diagnostics;
@@ -28,6 +31,10 @@ public sealed partial class ShellAccessibilityTests
     /// <summary>The most app windows one capture's line lists, so a line
     /// stays bounded whatever the app has open.</summary>
     private const int PopupProbeWindowLimit = 12;
+
+    /// <summary>The waits whose popup print has been saved once as a
+    /// settled baseline, by name, in this test process.</summary>
+    private static readonly HashSet<string> PopupProbeBaselinesSaved = new(StringComparer.Ordinal);
 
     /// <summary>Waits until a popup's <paramref name="surface"/> is on the
     /// screen: the screen in its rectangle differs from the main window's
@@ -85,9 +92,23 @@ public sealed partial class ShellAccessibilityTests
         Assert.Fail($"{what} never showed on the screen: {first.Why} The #2183 probe: first wait timed out; second wait: {second}.");
     }
 
+    /// <summary>#2183 (H6): the foreground window just before a journey
+    /// opens <paramref name="what"/>'s popup, as its own line. Best effort,
+    /// and nothing at all without an evidence folder.</summary>
+    private static void NoteForegroundBeforeOpen(string what)
+    {
+        if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("SLATE_ACCESSIBILITY_EVIDENCE_DIR")))
+        {
+            return;
+        }
+
+        NoteProbeLine($"{ProbeRead(ForegroundColumn)} | before open: {what}, at "
+            + $"{DateTimeOffset.UtcNow.ToString("HH:mm:ss.fff", CultureInfo.InvariantCulture)} UTC");
+    }
+
     /// <summary>One wait of <see cref="WaitForPopupOnScreen"/>, with a probe
-    /// line for every capture and, when it times out, the two images of its
-    /// last capture.</summary>
+    /// line for every capture, a line on the popup's own print at its end,
+    /// and, when it times out, the images of its last capture.</summary>
     private static SettledPixels.Outcome WaitOncePopupOnScreen(
         AutomationElement surface, string what, string label, AutomationElement? expander)
     {
@@ -97,6 +118,7 @@ public sealed partial class ShellAccessibilityTests
         var clock = Stopwatch.StartNew();
         int[]? lastScreen = null;
         Rectangle lastPart = Rectangle.Empty;
+        Rectangle? lastBounds = null;
         SettledPixels.Outcome outcome = SettledPixels.WaitUntilCovered(() =>
         {
             captures++;
@@ -109,38 +131,44 @@ public sealed partial class ShellAccessibilityTests
             // screen be set against that window's own pixels. A row with no such part
             // cannot be witnessed, and the wait says so at its bound.
             (int[]? OnScreen, int[]? Under) frames = (null, null);
-            if (window != IntPtr.Zero
-                && PhysicalBoundsOf(surface) is { } bounds
-                && PartOver(window, bounds) is { } part)
+            Rectangle? bounds = window == IntPtr.Zero ? null : PhysicalBoundsOf(surface);
+            Rectangle? part = bounds is { } read ? PartOver(window, read) : null;
+            if (part is { } over)
             {
-                frames = (ScreenPixelsOf(part), OwnPixelsOf(window, part, whole: true));
+                frames = (ScreenPixelsOf(over), OwnPixelsOf(window, over, whole: true));
                 if (frames.OnScreen is not null)
                 {
                     lastScreen = frames.OnScreen;
-                    lastPart = part;
+                    lastPart = over;
                 }
+            }
+
+            if (bounds is not null)
+            {
+                lastBounds = bounds;
             }
 
             if (probe)
             {
-                NoteProbeCapture(what + label, captures, clock.Elapsed, surface, expander, window, frames);
+                NoteProbeCapture(what + label, captures, clock.Elapsed, surface, expander, window, bounds, part, frames);
             }
 
             return frames;
         });
         NoteSettle(what + label, "the screen against own pixels", outcome);
-        if (!outcome.Settled && probe)
+        if (probe)
         {
-            SavePopupProbeImages(what + label, surface, window, lastScreen, lastPart);
+            NotePopupPrint(what + label, outcome.Settled, surface, window, lastBounds, lastScreen, lastPart);
         }
 
         return outcome;
     }
 
     /// <summary>One capture's line in <c>settled-pixels.log</c>: the
-    /// foreground window, then the capture, the expander's state, the row,
-    /// what the two frames said, and the app's top-level windows. Each read
-    /// is apart, so one that throws leaves the rest.</summary>
+    /// foreground window, then the capture, the expander's state, the row's
+    /// IsOffscreen and the rectangles the capture used, what the two frames
+    /// said, the app's top-level windows, and how long the line took to
+    /// gather. Each read is apart, so one that throws leaves the rest.</summary>
     private static void NoteProbeCapture(
         string what,
         int capture,
@@ -148,8 +176,11 @@ public sealed partial class ShellAccessibilityTests
         AutomationElement surface,
         AutomationElement? expander,
         IntPtr main,
+        Rectangle? bounds,
+        Rectangle? part,
         (int[]? OnScreen, int[]? Under) frames)
     {
+        var cost = Stopwatch.StartNew();
         IntPtr previous = SetThreadDpiAwarenessContext(DpiAwarenessContextPerMonitorAwareV2);
         try
         {
@@ -160,16 +191,12 @@ public sealed partial class ShellAccessibilityTests
                 .Append(DateTimeOffset.UtcNow.ToString("HH:mm:ss.fff", CultureInfo.InvariantCulture)).Append(" UTC");
             line.Append(" | expander ").Append(
                 expander is null ? "n/a" : ProbeRead(() => expander.Patterns.ExpandCollapse.Pattern.ExpandCollapseState.Value.ToString()));
-            Rectangle? row = null;
             line.Append(" | row offscreen ").Append(ProbeRead(() => surface.Properties.IsOffscreen.Value.ToString()))
-                .Append(", bounds ").Append(ProbeRead(() =>
-                {
-                    Rectangle bounds = surface.BoundingRectangle;
-                    row = bounds;
-                    return RectText(bounds);
-                }));
+                .Append(", bounds read ").Append(bounds is { } at ? RectText(at) : "none")
+                .Append(", captured ").Append(part is { } captured ? RectText(captured) : "none");
             line.Append(" | ").Append(FramesText(frames));
-            line.Append(" | ").Append(ProbeRead(() => AppWindowsText(main, surface, row)));
+            line.Append(" | ").Append(ProbeRead(() => AppWindowsText(main, surface, part ?? bounds)));
+            line.Append(" | probe line took ").Append(cost.ElapsedMilliseconds.ToString(CultureInfo.InvariantCulture)).Append(" ms");
             NoteProbeLine(line.ToString());
         }
         catch (Exception exception)
@@ -221,21 +248,11 @@ public sealed partial class ShellAccessibilityTests
 
     /// <summary>Every top-level window of the app's process, top-down in the
     /// desktop's z-order (EnumWindows walks it from the top), each with its
-    /// class, rectangle, visibility, extended styles, layered alpha, cloak
-    /// and place against the main window.</summary>
+    /// class, rectangle, visibility, extended styles, layered attributes,
+    /// cloak and place against the main window.</summary>
     private static string AppWindowsText(IntPtr main, AutomationElement surface, Rectangle? row)
     {
-        uint app = 0;
-        if (main != IntPtr.Zero)
-        {
-            _ = NativeWindowFacts.GetWindowThreadProcessId(main, out app);
-        }
-
-        if (app == 0)
-        {
-            app = (uint)surface.Properties.ProcessId.Value;
-        }
-
+        uint app = AppProcessOf(main, surface);
         List<IntPtr> desktop = TopLevelWindows();
         int mainAt = main == IntPtr.Zero ? -1 : desktop.IndexOf(main);
         var windows = new List<string>();
@@ -263,6 +280,17 @@ public sealed partial class ShellAccessibilityTests
             + (more > 0 ? $"; and {more} more" : string.Empty);
     }
 
+    private static uint AppProcessOf(IntPtr main, AutomationElement surface)
+    {
+        uint app = 0;
+        if (main != IntPtr.Zero)
+        {
+            _ = NativeWindowFacts.GetWindowThreadProcessId(main, out app);
+        }
+
+        return app != 0 ? app : (uint)surface.Properties.ProcessId.Value;
+    }
+
     private static string WindowText(IntPtr handle, int z, IntPtr main, int mainAt, Rectangle? row)
     {
         var text = new StringBuilder(256);
@@ -287,9 +315,12 @@ public sealed partial class ShellAccessibilityTests
             .Append(" ex=0x").Append(ex.ToString("X", CultureInfo.InvariantCulture));
         if ((ex & PopupProbeNative.Layered) != 0)
         {
-            text.Append(PopupProbeNative.GetLayeredWindowAttributes(handle, out uint key, out byte alpha, out uint flags)
-                ? $" layered-attributes alpha {alpha} key 0x{key:X} flags 0x{flags:X}"
-                : " layered-attributes none (UpdateLayeredWindow)");
+            // The raw answer: false says only that the call failed, with its error code.
+            bool answered = PopupProbeNative.GetLayeredWindowAttributes(handle, out uint key, out byte alpha, out uint flags);
+            int error = Marshal.GetLastPInvokeError();
+            text.Append(answered
+                ? $" GetLayeredWindowAttributes=1 alpha {alpha} key 0x{key:X} flags 0x{flags:X}"
+                : $" GetLayeredWindowAttributes=0 error {error}");
         }
 
         int hr = PopupProbeNative.DwmGetWindowAttribute(handle, PopupProbeNative.Cloaked, out int cloaked, sizeof(int));
@@ -303,11 +334,17 @@ public sealed partial class ShellAccessibilityTests
         return text.ToString();
     }
 
-    /// <summary>On a timed-out wait, the screen in the row's part at the
-    /// last capture that read it, and a PrintWindow of the popup's own window
-    /// (the app's top-level window, not the main one, that holds the row), as
-    /// PNGs beside the log, and a line naming them. Best effort.</summary>
-    private static void SavePopupProbeImages(string what, AutomationElement surface, IntPtr main, int[]? lastScreen, Rectangle lastPart)
+    /// <summary>At the end of every wait, settled or not: a PrintWindow of
+    /// the popup's own window (the visible top-level window of the app, not
+    /// the main one, that overlaps the row the most) and a line on what it
+    /// holds: its size, how much of it is not its most common colour, how
+    /// much differs from the main window's own pixels under it, and whether
+    /// it is all black or all one colour. A wait that timed out also saves
+    /// the screen in the row's part at its last capture and the print as
+    /// PNGs beside the log; a settled wait saves the print once a name in a
+    /// test process, as the baseline. Best effort.</summary>
+    private static void NotePopupPrint(
+        string what, bool settled, AutomationElement surface, IntPtr main, Rectangle? lastBounds, int[]? lastScreen, Rectangle lastPart)
     {
         string? directory = Environment.GetEnvironmentVariable("SLATE_ACCESSIBILITY_EVIDENCE_DIR");
         if (string.IsNullOrWhiteSpace(directory))
@@ -316,68 +353,183 @@ public sealed partial class ShellAccessibilityTests
         }
 
         string stem = "popup-probe-" + DateTime.UtcNow.ToString("HHmmssfff", CultureInfo.InvariantCulture) + "-" + Slug(what);
-        string screen = ProbeRead(() =>
-        {
-            if (lastScreen is null || lastPart.Width <= 0 || lastPart.Height <= 0)
+        bool saveBaseline = settled && PopupProbeBaselinesSaved.Add(what);
+        string screen = settled
+            ? "no screen image (settled)"
+            : ProbeRead(() =>
             {
-                return "no screen capture of the row was read";
-            }
+                if (lastScreen is null || lastPart.Width <= 0 || lastPart.Height <= 0)
+                {
+                    return "no screen capture of the row was read";
+                }
 
-            string file = stem + "-screen.png";
-            Directory.CreateDirectory(directory);
-            SaveProbePng(Path.Combine(directory, file), lastScreen, lastPart.Size);
-            return $"{file} (the screen at {RectText(lastPart)}, the last capture)";
-        });
+                string file = stem + "-screen.png";
+                Directory.CreateDirectory(directory);
+                SaveProbePng(Path.Combine(directory, file), lastScreen, lastPart.Size);
+                return $"{file} (the screen at {RectText(lastPart)}, the last capture)";
+            });
+        var cost = Stopwatch.StartNew();
         string popup = ProbeRead(() =>
         {
-            Rectangle target = PhysicalBoundsOf(surface) ?? lastPart;
             IntPtr previous = SetThreadDpiAwarenessContext(DpiAwarenessContextPerMonitorAwareV2);
             try
             {
-                IntPtr holder = PopupWindowHolding(main, target);
-                if (holder == IntPtr.Zero)
+                // The row's rectangle now, after the wait: the menu's rows slide inside a
+                // popup window that already sits where they end, so the bounds of an early
+                // capture can lie partly outside it.
+                Rectangle? row = PhysicalBoundsOf(surface) ?? lastBounds;
+                if (row is not { } target)
                 {
-                    return $"no top-level window of the app but the main one holds the row at {RectText(target)}";
+                    return "no print: the row's rectangle was never read";
                 }
 
+                (IntPtr holder, int visible, int hidden) = PopupWindowHolding(main, target);
+                if (holder == IntPtr.Zero)
+                {
+                    return $"no print: no visible top-level window of the app but the main one holds the row at {RectText(target)} "
+                        + $"({hidden} hidden ones do)";
+                }
+
+                Rectangle frame = WindowRectangle(holder) ?? Rectangle.Empty;
                 (int[] pixels, Size size) = OwnPixels(holder);
-                string file = stem + "-popup-print.png";
-                Directory.CreateDirectory(directory);
-                SaveProbePng(Path.Combine(directory, file), pixels, size);
-                return $"{file} (PrintWindow of 0x{holder.ToInt64():X}, {size.Width}x{size.Height}, after the wait)";
+                string facts = PrintFacts(pixels, size, frame, main);
+                string file = string.Empty;
+                if (!settled || saveBaseline)
+                {
+                    file = stem + (settled ? "-popup-print-baseline.png" : "-popup-print.png");
+                    Directory.CreateDirectory(directory);
+                    SaveProbePng(Path.Combine(directory, file), pixels, size);
+                    file = $", saved as {file}";
+                }
+
+                return $"PrintWindow of 0x{holder.ToInt64():X} at {RectText(frame)} ({visible} visible candidates, {hidden} hidden "
+                    + $"ones skipped): {facts}{file}";
             }
             finally
             {
                 SetThreadDpiAwarenessContext(previous);
             }
         });
-        NoteProbeLine($"{what}: images: {screen}; {popup}");
+        NoteProbeLine($"{what}: {(settled ? "settled" : "timed out")}; popup print: {popup}; screen: {screen}; "
+            + $"took {cost.ElapsedMilliseconds.ToString(CultureInfo.InvariantCulture)} ms");
     }
 
-    /// <summary>The topmost top-level window of the main window's process,
-    /// not the main window, whose rectangle holds the middle of
-    /// <paramref name="row"/>; zero when none does.</summary>
-    private static IntPtr PopupWindowHolding(IntPtr main, Rectangle row)
+    /// <summary>What a popup's print holds: its size, the share of pixels
+    /// that are not its most common colour, the share that differ from the
+    /// main window's own pixels at the same place on the screen, and whether
+    /// it is all black or all one colour.</summary>
+    private static string PrintFacts(int[] pixels, Size size, Rectangle frame, IntPtr main)
+    {
+        int total = Math.Min(pixels.Length, size.Width * size.Height);
+        if (total == 0)
+        {
+            return $"{size.Width}x{size.Height}, empty";
+        }
+
+        var counts = new Dictionary<int, int>();
+        bool black = true;
+        for (var index = 0; index < total; index++)
+        {
+            int rgb = pixels[index] & 0xFFFFFF;
+            counts[rgb] = counts.GetValueOrDefault(rgb) + 1;
+            black &= rgb == 0;
+        }
+
+        KeyValuePair<int, int> common = counts.MaxBy(pair => pair.Value);
+        string under = ProbeRead(() =>
+        {
+            if (main == IntPtr.Zero || WindowRectangle(main) is not { } mainFrame)
+            {
+                return "no main window to set it against";
+            }
+
+            (int[] own, Size ownSize) = OwnPixels(main);
+            Rectangle overlap = Rectangle.Intersect(frame, mainFrame);
+            if (overlap.Width <= 0 || overlap.Height <= 0)
+            {
+                return "it lies outside the main window";
+            }
+
+            long differ = 0;
+            long compared = 0;
+            for (int y = overlap.Top; y < overlap.Bottom; y++)
+            {
+                for (int x = overlap.Left; x < overlap.Right; x++)
+                {
+                    int px = x - frame.Left;
+                    int py = y - frame.Top;
+                    int ox = x - mainFrame.Left;
+                    int oy = y - mainFrame.Top;
+                    if (px >= size.Width || py >= size.Height || ox >= ownSize.Width || oy >= ownSize.Height)
+                    {
+                        continue;
+                    }
+
+                    compared++;
+                    if ((pixels[(py * size.Width) + px] & 0xFFFFFF) != (own[(oy * ownSize.Width) + ox] & 0xFFFFFF))
+                    {
+                        differ++;
+                    }
+                }
+            }
+
+            return compared == 0
+                ? "nothing to set against the main window's own pixels"
+                : $"{differ * 100.0 / compared:0.0}% of {compared} differ from the main window's own pixels under it";
+        });
+        return $"{size.Width}x{size.Height}, {(total - common.Value) * 100.0 / total:0.0}% not its most common colour "
+            + $"#{common.Key:X6}, {counts.Count} colours, all black {(black ? "yes" : "no")}, all one colour "
+            + $"{(counts.Count == 1 ? "yes" : "no")}, {under}";
+    }
+
+    /// <summary>The visible top-level window of the main window's process,
+    /// not the main window, that overlaps <paramref name="row"/> the most,
+    /// the topmost on a tie (zero when none overlaps it), with how many
+    /// visible windows overlapped it and how many hidden ones were passed
+    /// over.</summary>
+    private static (IntPtr Holder, int Visible, int Hidden) PopupWindowHolding(IntPtr main, Rectangle row)
     {
         if (main == IntPtr.Zero || NativeWindowFacts.GetWindowThreadProcessId(main, out uint app) == 0)
         {
-            return IntPtr.Zero;
+            return (IntPtr.Zero, 0, 0);
         }
 
-        var middle = new Point(row.X + (row.Width / 2), row.Y + (row.Height / 2));
+        IntPtr holder = IntPtr.Zero;
+        long most = 0;
+        int visible = 0;
+        int hidden = 0;
         foreach (IntPtr handle in TopLevelWindows())
         {
-            if (handle != main
-                && NativeWindowFacts.GetWindowThreadProcessId(handle, out uint owner) != 0
-                && owner == app
-                && WindowRectangle(handle) is { } frame
-                && frame.Contains(middle))
+            if (handle == main
+                || NativeWindowFacts.GetWindowThreadProcessId(handle, out uint owner) == 0
+                || owner != app
+                || WindowRectangle(handle) is not { } frame)
             {
-                return handle;
+                continue;
+            }
+
+            Rectangle overlap = Rectangle.Intersect(frame, row);
+            if (overlap.Width <= 0 || overlap.Height <= 0)
+            {
+                continue;
+            }
+
+            if (!NativePrint.IsWindowVisible(handle))
+            {
+                hidden++;
+                continue;
+            }
+
+            visible++;
+            long area = (long)overlap.Width * overlap.Height;
+            if (area > most)
+            {
+                most = area;
+                holder = handle;
             }
         }
 
-        return IntPtr.Zero;
+        return (holder, visible, hidden);
     }
 
     private static List<IntPtr> TopLevelWindows()
@@ -520,7 +672,7 @@ public sealed partial class ShellAccessibilityTests
         [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
         internal static extern IntPtr GetWindowLongPtr(IntPtr window, int index);
 
-        [DllImport("user32.dll")]
+        [DllImport("user32.dll", SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]
         internal static extern bool GetLayeredWindowAttributes(IntPtr window, out uint key, out byte alpha, out uint flags);
 

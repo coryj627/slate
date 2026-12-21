@@ -96,7 +96,8 @@ Describe 'windows.yml routing through the router' {
     It 'every routed lane depends on changes and route, runs when route was skipped or failed, and uses the router only in its own attempt with today''s vendor string as the fallback, verbatim' {
         # The app job runs in both scopes; the Rust tests and the model shards only in the full lane (#1945).
         $lanePredicate = "if: `${{ !cancelled() && needs.changes.outputs.run != 'false' }}"
-        $fullPredicate = "if: `${{ !cancelled() && needs.changes.outputs.run != 'false' && needs.changes.outputs.scope != 'census' }}"
+        # #2183: a dispatch with probe_2183 skips the Rust tests and the model shards too.
+        $fullPredicate = "if: `${{ !cancelled() && needs.changes.outputs.run != 'false' && needs.changes.outputs.scope != 'census' && !inputs.probe_2183 }}"
         foreach ($pair in @(@('rust-tests', 'rust', 'rust', $fullPredicate), @('windows', 'app', 'app', $lanePredicate))) {
             $block = Get-JobBlock $windows $pair[0]
             $block | Should -Match (Get-JobLine 'needs: [changes, route]')
@@ -133,7 +134,8 @@ Describe 'windows.yml routing through the router' {
         # Dependabot started or re-ran (plan 42 §3.7).
         $flaui | Should -Match (Get-JobLine "runs-on: `${{ (vars.WINDOWS_RUNNER_MODE == 'home-only' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.actor != 'dependabot[bot]' && github.triggering_actor != 'dependabot[bot]' && github.event.pull_request.user.login != 'dependabot[bot]' && !startsWith(github.head_ref || github.ref_name, 'dependabot/')) && 'slate-win-shell' || 'windows-latest' }}")
         $flaui | Should -Match (Get-JobLine 'needs: [changes, windows]')
-        $flaui | Should -Match (Get-JobLine "if: `${{ !cancelled() && needs.changes.outputs.run != 'false' && needs.changes.outputs.scope != 'census' && needs.windows.result == 'success' }}")
+        # #2183: a dispatch with probe_2183 runs the probe job instead of the full gate.
+        $flaui | Should -Match (Get-JobLine "if: `${{ !cancelled() && needs.changes.outputs.run != 'false' && needs.changes.outputs.scope != 'census' && needs.windows.result == 'success' && !inputs.probe_2183 }}")
     }
     It 'the gate waits on route too, runs whatever route did, and names the pools, the routing job''s result and the router''s attempt, quoted, when it fails' {
         $gate = Get-JobBlock $windows 'gate'
@@ -154,7 +156,8 @@ Describe 'windows.yml routing through the router' {
         $job = Get-JobBlock $windows 'rust-real-trash'
         $job | Should -Not -BeNullOrEmpty
         $job | Should -Match (Get-JobLine 'needs: [changes]') -Because 'it is never routed: the home pool cannot be assumed to attach a VHD'
-        $job | Should -Match (Get-JobLine "if: `${{ !cancelled() && needs.changes.outputs.run != 'false' && needs.changes.outputs.scope != 'census' }}")
+        # #2183: a dispatch with probe_2183 skips this job.
+        $job | Should -Match (Get-JobLine "if: `${{ !cancelled() && needs.changes.outputs.run != 'false' && needs.changes.outputs.scope != 'census' && !inputs.probe_2183 }}")
         $job | Should -Match (Get-JobLine "runs-on: `${{ format('namespace-profile-winx64-fast{0};overrides.cache-tag=slate-windows-real-trash', github.ref != 'refs/heads/main' && '-pr' || '') }}") -Because 'a cache of its own, never rust-tests'' volume'
         $job | Should -Not -Match 'needs\.route' -Because 'WD14 as amended runs it on the serving pool in every mode'
         foreach ($text in 'create vdisk file=', 'attach vdisk', 'format fs=ntfs quick label=SlateTrashProbe', 'SLATE_TRASH_PROBE_VOLUME=',
@@ -175,7 +178,8 @@ Describe 'windows.yml routing through the router' {
         $job = Get-JobBlock $windows 'rust-weak-volumes'
         $job | Should -Not -BeNullOrEmpty
         $job | Should -Match (Get-JobLine 'needs: [changes]') -Because 'it is never routed: the home pool cannot be assumed to attach a VHD'
-        $job | Should -Match (Get-JobLine "if: `${{ !cancelled() && needs.changes.outputs.run != 'false' && needs.changes.outputs.scope != 'census' }}")
+        # #2183: a dispatch with probe_2183 skips this job.
+        $job | Should -Match (Get-JobLine "if: `${{ !cancelled() && needs.changes.outputs.run != 'false' && needs.changes.outputs.scope != 'census' && !inputs.probe_2183 }}")
         $job | Should -Match (Get-JobLine "runs-on: `${{ format('namespace-profile-winx64-fast{0};overrides.cache-tag=slate-windows-weak-volumes', github.ref != 'refs/heads/main' && '-pr' || '') }}") -Because 'a cache of its own'
         $job | Should -Not -Match 'needs\.route'
         foreach ($text in 'format fs=fat32 quick', 'format fs=exfat quick', 'format fs=ntfs quick label=SlateNoLetter', 'remove all noerr',
@@ -1898,7 +1902,8 @@ Describe 'windows.yml census tier' {
                 '            [ "$result" = success ] || ok=false',
                 '          done',
                 '          for result in ${{ needs.rust-tests.result }} ${{ needs.rust-real-trash.result }} ${{ needs.rust-weak-volumes.result }} ${{ needs.windows-model.result }} ${{ needs.flaui.result }}; do',
-                '            if [ "$SCOPE" = census ]; then',
+                # #2183: a probe dispatch skips the same lanes the census tier does.
+                '            if [ "$SCOPE" = census ] || [ "$PROBE_2183" = true ]; then',
                 '              [ "$result" = skipped ] || [ "$result" = success ] || ok=false',
                 '            else',
                 '              [ "$result" = success ] || ok=false',

@@ -39,10 +39,12 @@
 # census-only path without the tag.
 #
 # The #2183 probe (plan 47 CB-46): a dispatch with the probe_2183 input set
-# also runs the probe-2183 job, the File menu's paint fact alone 20 times on
-# the home pool (only in home-only, as the shell gate) and 20 times on
-# windows-latest. It never runs on a pull request or a push, and the gate
-# does not wait on it.
+# runs the probe-2183 job, the File menu's and the dropdown's paint facts
+# alone, 20 times on windows-latest and 20 times on the home pool (only in
+# home-only, as the shell gate). That dispatch runs the app job for the
+# probe's binaries and skips the Rust jobs, the model shards and the full
+# shell gate; the gate then accepts them skipped, as in the census tier. It
+# never runs on a pull request or a push, and the gate does not wait on it.
 #
 # The historical check name "build + test (windows x64)" belongs to the
 # `gate` aggregate job, which fails unless ALL FOUR lanes succeed — a
@@ -186,11 +188,13 @@ on:
       - 'tests/fixtures/**'
   workflow_dispatch:
     inputs:
-      # #2183 (plan 47 CB-46, step 0c): also run the File menu's paint fact
-      # alone, 20 times on the home pool and 20 times on windows-latest
-      # (the probe-2183 job). The full lane runs as on any dispatch.
+      # #2183 (plan 47 CB-46, step 0c): run the File menu's paint fact and
+      # the dropdown's, alone, 20 times on windows-latest and, only while
+      # WINDOWS_RUNNER_MODE is home-only, 20 times on the home pool (the
+      # probe-2183 job). Such a dispatch runs only the app job beside it:
+      # the Rust jobs, the model shards and the full shell gate are skipped.
       probe_2183:
-        description: 'Also run the #2183 probe: ThemedShell_TheMenuBarAndTheOpenTabAreReadable alone, 20 times on home VMs and 20 times on windows-latest'
+        description: 'Run only the #2183 probe: the File menu and dropdown paint facts alone, 20 times on windows-latest, and 20 times on home VMs only while WINDOWS_RUNNER_MODE is home-only (otherwise the home half is left out). Skips the Rust jobs, the model shards and the full shell gate.'
         type: boolean
         default: false
 
@@ -301,7 +305,7 @@ jobs:
   rust-tests:
     name: rust tests (windows x64)
     needs: [changes, route]
-    if: ${{ !cancelled() && needs.changes.outputs.run != 'false' && needs.changes.outputs.scope != 'census' }}
+    if: ${{ !cancelled() && needs.changes.outputs.run != 'false' && needs.changes.outputs.scope != 'census' && !inputs.probe_2183 }}
     runs-on: ${{ (needs.route.outputs.attempt == github.run_attempt && needs.route.outputs.rust-pool == 'home') && 'slate-win-rust' || format('namespace-profile-winx64-fast{0};overrides.cache-tag=slate-windows-rust', github.ref != 'refs/heads/main' && '-pr' || '') }}
     timeout-minutes: 60
     steps:
@@ -485,7 +489,7 @@ jobs:
   rust-real-trash:
     name: real recycle bin facts (windows x64)
     needs: [changes]
-    if: ${{ !cancelled() && needs.changes.outputs.run != 'false' && needs.changes.outputs.scope != 'census' }}
+    if: ${{ !cancelled() && needs.changes.outputs.run != 'false' && needs.changes.outputs.scope != 'census' && !inputs.probe_2183 }}
     runs-on: ${{ format('namespace-profile-winx64-fast{0};overrides.cache-tag=slate-windows-real-trash', github.ref != 'refs/heads/main' && '-pr' || '') }}
     timeout-minutes: 45
     steps:
@@ -598,7 +602,7 @@ jobs:
   rust-weak-volumes:
     name: weak volume facts (windows x64)
     needs: [changes]
-    if: ${{ !cancelled() && needs.changes.outputs.run != 'false' && needs.changes.outputs.scope != 'census' }}
+    if: ${{ !cancelled() && needs.changes.outputs.run != 'false' && needs.changes.outputs.scope != 'census' && !inputs.probe_2183 }}
     runs-on: ${{ format('namespace-profile-winx64-fast{0};overrides.cache-tag=slate-windows-weak-volumes', github.ref != 'refs/heads/main' && '-pr' || '') }}
     timeout-minutes: 45
     steps:
@@ -1148,7 +1152,7 @@ jobs:
   windows-model-shard:
     name: app model (windows x64, shard ${{ matrix.shard }})
     needs: [changes, route]
-    if: ${{ !cancelled() && needs.changes.outputs.run != 'false' && needs.changes.outputs.scope != 'census' }}
+    if: ${{ !cancelled() && needs.changes.outputs.run != 'false' && needs.changes.outputs.scope != 'census' && !inputs.probe_2183 }}
     runs-on: ${{ (needs.route.outputs.attempt == github.run_attempt && ((matrix.shard == 0 && needs.route.outputs.model-0-pool == 'home') || (matrix.shard == 1 && needs.route.outputs.model-1-pool == 'home'))) && 'slate-win-model' || format('namespace-profile-winx64-fast{0};overrides.cache-tag=slate-windows-model', github.ref != 'refs/heads/main' && '-pr' || '') }}
     strategy:
       fail-fast: false
@@ -1435,7 +1439,7 @@ jobs:
   windows-model:
     name: app model (windows x64)
     needs: [changes, windows-model-shard]
-    if: ${{ always() && needs.changes.outputs.run != 'false' && needs.changes.outputs.scope != 'census' }}
+    if: ${{ always() && needs.changes.outputs.run != 'false' && needs.changes.outputs.scope != 'census' && !inputs.probe_2183 }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -1472,7 +1476,7 @@ jobs:
   flaui:
     name: shell accessibility gate (windows x64)
     needs: [changes, windows]
-    if: ${{ !cancelled() && needs.changes.outputs.run != 'false' && needs.changes.outputs.scope != 'census' && needs.windows.result == 'success' }}
+    if: ${{ !cancelled() && needs.changes.outputs.run != 'false' && needs.changes.outputs.scope != 'census' && needs.windows.result == 'success' && !inputs.probe_2183 }}
     runs-on: ${{ (vars.WINDOWS_RUNNER_MODE == 'home-only' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.actor != 'dependabot[bot]' && github.triggering_actor != 'dependabot[bot]' && github.event.pull_request.user.login != 'dependabot[bot]' && !startsWith(github.head_ref || github.ref_name, 'dependabot/')) && 'slate-win-shell' || 'windows-latest' }}
     # Outside home-only mode the gate runs on windows-latest, where the
     # journeys took 12-18 minutes by October 2026 (WB-22's two find journeys
@@ -1573,16 +1577,25 @@ jobs:
           retention-days: 30
 
   # #2183 (plan 47 CB-46, step 0c): a probe, on a dispatch with probe_2183
-  # set and never on a pull request or a push. It runs only the File menu's
-  # paint fact, ThemedShell_TheMenuBarAndTheOpenTabAreReadable, 20 times on
-  # the home pool and 20 times on windows-latest, each run its own job and
-  # so one fresh VM and one fresh app instance, with the gate binaries the
-  # app job uploaded and the foreground sampler beside it. The home half
-  # follows the shell gate's rule: it runs on slate-win-shell only while
-  # WINDOWS_RUNNER_MODE is home-only, and is left out of the matrix
-  # otherwise. A dispatch is never a fork's or Dependabot's run. The gate
-  # does not wait on it, and nothing reads its result: its evidence is each
-  # run's artifact, named by pool and index.
+  # set and never on a pull request or a push. It runs only two facts, the
+  # File menu's paint, ThemedShell_TheMenuBarAndTheOpenTabAreReadable, and
+  # its control, the dropdown's, ThemedShell_TheSelectedDropdownRowIsNotBlue,
+  # 20 times on the home pool and 20 times on windows-latest. Each run is its
+  # own job, so one fresh VM, each fact launching its own app instance, with
+  # the gate binaries the app job uploaded and the foreground sampler beside
+  # it. The home half follows the shell gate's rule: it runs on
+  # slate-win-shell only while WINDOWS_RUNNER_MODE is home-only, and is left
+  # out of the matrix otherwise (the first hosted run then writes a notice).
+  # A dispatch is never a fork's or Dependabot's run. The gate does not wait
+  # on it, and nothing reads its result: its evidence is each run's
+  # artifact, named by pool and index.
+  # Reading the results: the two journeys differ before their popups open.
+  # The dropdown fact brings the main window to the front
+  # (ReassertForegroundForAChord) and opens the Settings sheet by a chord
+  # before it expands the combo box; the File fact expands the logo through
+  # UI Automation with no such step. Neither journey is changed for the
+  # probe, so a difference in the foreground column between them may come
+  # from that step alone.
   probe-2183:
     name: '#2183 probe (${{ matrix.pool }} ${{ matrix.index }})'
     needs: [changes, windows]
@@ -1606,6 +1619,11 @@ jobs:
       - name: Record the .NET SDK
         run: pwsh -NoProfile -File scripts/windows/install-dotnet-sdk.ps1 -Action Check -Dir '${{ runner.temp }}\dotnet'
 
+      - name: Say when the home half is left out (#2183)
+        if: ${{ matrix.pool == 'hosted' && matrix.index == 1 && strategy.job-total == 20 }}
+        run: |
+          Write-Host '::notice::#2183 probe: WINDOWS_RUNNER_MODE is not home-only, so the 20 home runs are left out; only the 20 hosted runs run.'
+
       - name: 'Start the foreground sampler (#1680, #2183)'
         run: |
           $evidence = '${{ runner.temp }}\slate-accessibility-evidence'
@@ -1615,13 +1633,13 @@ jobs:
             '-Out', "$evidence\foreground.log",
             '-StopFile', '${{ runner.temp }}\foreground.stop')
 
-      - name: 'Run the File menu''s paint fact alone (#2183)'
+      - name: 'Run the File menu''s and the dropdown''s paint facts alone (#2183)'
         run: >-
           pwsh -NoProfile -File
           apps/slate-windows/tests/SlateWindows.AccessibilityTests/bin/Release/net10.0-windows/tools/guard-device-state.ps1 --
           dotnet test
           apps/slate-windows/tests/SlateWindows.AccessibilityTests/bin/Release/net10.0-windows/SlateWindows.AccessibilityTests.dll
-          --filter "FullyQualifiedName~ThemedShell_TheMenuBarAndTheOpenTabAreReadable"
+          --filter "FullyQualifiedName~ThemedShell_TheMenuBarAndTheOpenTabAreReadable|FullyQualifiedName~ThemedShell_TheSelectedDropdownRowIsNotBlue"
           --logger "trx;LogFileName=slate-windows-probe-2183.trx"
           --results-directory "${{ runner.temp }}\slate-accessibility-results"
           --blame-hang-timeout 5m --blame-hang-dump-type mini
@@ -1640,6 +1658,23 @@ jobs:
           } else {
             Write-Host '::warning::the foreground sampler wrote no log'
           }
+
+      # A filter that matches nothing passes dotnet test: the run must show
+      # both facts in its results, each passed or failed, never missing.
+      - name: Check that both facts ran (#2183)
+        if: ${{ always() }}
+        run: |
+          $trx = Get-ChildItem '${{ runner.temp }}\slate-accessibility-results' -Recurse -Filter 'slate-windows-probe-2183.trx' -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $trx) { Write-Host '::error::#2183 probe: no TRX was written'; exit 1 }
+          [xml]$report = Get-Content -Raw $trx.FullName
+          $results = @($report.TestRun.Results.UnitTestResult)
+          $missing = @()
+          foreach ($fact in 'ThemedShell_TheMenuBarAndTheOpenTabAreReadable', 'ThemedShell_TheSelectedDropdownRowIsNotBlue') {
+            $ran = @($results | Where-Object { $_.testName -like "*$fact*" -and $_.outcome -in 'Passed', 'Failed' })
+            if ($ran.Count -ne 1) { $missing += $fact }
+            Write-Host "$fact : $(@($results | Where-Object { $_.testName -like "*$fact*" } | ForEach-Object { $_.outcome }) -join ', ')"
+          }
+          if ($missing.Count -gt 0) { Write-Host "::error::#2183 probe: these facts did not run: $($missing -join ', ')"; exit 1 }
 
       - name: Upload the probe's evidence
         if: ${{ always() }}
@@ -1710,9 +1745,12 @@ jobs:
         # #1945: in the census tier the app job and the docs census must
         # succeed and every other lane reports skipped; in the full lane (an
         # empty scope, from a failed decision, is the full lane) every lane
-        # must succeed.
+        # must succeed. #2183: a dispatch with probe_2183 runs only the app job
+        # (and the probe beside it), so there the other lanes may report
+        # skipped, as in the census tier.
         env:
           SCOPE: ${{ needs.changes.outputs.scope }}
+          PROBE_2183: ${{ github.event_name == 'workflow_dispatch' && inputs.probe_2183 && 'true' || 'false' }}
           ROUTE_RESULT: ${{ needs.route.result }}
           ROUTER_ATTEMPT: ${{ needs.route.outputs.attempt }}
           RUST_POOL: ${{ needs.route.outputs.rust-pool }}
@@ -1725,7 +1763,7 @@ jobs:
             [ "$result" = success ] || ok=false
           done
           for result in ${{ needs.rust-tests.result }} ${{ needs.rust-real-trash.result }} ${{ needs.rust-weak-volumes.result }} ${{ needs.windows-model.result }} ${{ needs.flaui.result }}; do
-            if [ "$SCOPE" = census ]; then
+            if [ "$SCOPE" = census ] || [ "$PROBE_2183" = true ]; then
               [ "$result" = skipped ] || [ "$result" = success ] || ok=false
             else
               [ "$result" = success ] || ok=false
@@ -1735,4 +1773,8 @@ jobs:
             echo "::error::scope=$SCOPE rust-tests=${{ needs.rust-tests.result }} real-trash=${{ needs.rust-real-trash.result }} weak-volumes=${{ needs.rust-weak-volumes.result }} app=${{ needs.windows.result }} model=${{ needs.windows-model.result }} flaui=${{ needs.flaui.result }} docs=${{ needs.docs-trigger.result }} route=$ROUTE_RESULT router-attempt='$ROUTER_ATTEMPT' attempt=${{ github.run_attempt }} pools: rust=$RUST_POOL app=$APP_POOL model-0=$MODEL_0_POOL model-1=$MODEL_1_POOL"
             exit 1
           fi
-          echo "scope=${SCOPE:-full}: every lane this scope runs succeeded."
+          if [ "$PROBE_2183" = true ]; then
+            echo "probe_2183: the app job and the docs census succeeded; every lane a probe dispatch skips reported skipped or succeeded."
+          else
+            echo "scope=${SCOPE:-full}: every lane this scope runs succeeded."
+          fi
