@@ -1085,7 +1085,9 @@ fn present_snippet(snippet: String, span_start: u32, span_end: u32) -> String {
         // where that would cut the row's own link, keep the word rule's
         // start, as before the move (46-06's Codex round 5).
         let budget = MAX_LINK_SNIPPET_BYTES - MARK.len_utf8();
-        let own_end = largest + span_len;
+        // To the end of the cluster that holds the link's last byte: a mark
+        // joined to it goes with it under the ceiling (Codex round 6).
+        let own_end = grapheme_ceil(&snippet, (largest + span_len).min(snippet.len()));
         let moved = if moved < word && own_end - moved > budget && own_end - word <= budget {
             word
         } else {
@@ -2195,17 +2197,25 @@ mod tests {
     /// before the move (46-06's Codex round 5).
     #[test]
     fn moving_out_of_a_neighbour_never_cuts_the_rows_own_link() {
-        let link = format!("[[Target|{}]]", "a".repeat(4025));
-        let source = format!("padding  [[left]] {}{link} tail.", "word ".repeat(10));
-        let read = snippets_read_back(&source);
-        let [shown] = read.backlinks.as_slice() else {
-            panic!("one backlink row: {:?}", read.backlinks.len());
-        };
-        assert!(
-            shown.contains(&link),
-            "the row's own link stays whole: {}",
-            &shown[..40]
-        );
+        // The second puts a combining mark on the link's last bracket, so
+        // the link ends at the end of that cluster (Codex round 6).
+        for (run, after) in [(4025, ""), (4023, "\u{301}")] {
+            let link = format!("[[Target|{}]]", "a".repeat(run));
+            let source = format!(
+                "padding  [[left]] {}{link}{after} tail.",
+                "word ".repeat(10)
+            );
+            let read = snippets_read_back(&source);
+            let [shown] = read.backlinks.as_slice() else {
+                panic!("one backlink row: {:?}", read.backlinks.len());
+            };
+            let whole = format!("{link}{after}");
+            assert!(
+                shown.contains(&whole),
+                "the row's own link stays whole: {}",
+                &shown[..40]
+            );
+        }
     }
 
     /// A bracket that is not a link (an annotation, an index, a footnote)
