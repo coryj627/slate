@@ -19,10 +19,11 @@
 # runner's name does not start slate-win- (Namespace), the seed steps write the
 # keys as the image would and refuse the runner's writes, so the arm takes the
 # read-back a home VM takes, and the undo step removes them. <a folder> also
-# gets a/.github/workflows/windows.yml (the committed one) and
+# gets a/.github/workflows/windows.yml (the committed one, byte for byte) and
 # b/.github/workflows/windows.yml (the probe), and wer-probe.patch, the change
-# between them, written by git's own diff whatever diff settings are
-# configured (no external diff, no textconv, the a/ and b/ headers).
+# between them. git writes the patch with a/ and b/ headers, and runs none of
+# the developer's tools for it: no external diff, and no textconv, filter or
+# diff driver from an attributes file.
 
 [CmdletBinding(PositionalBinding = $false)]
 param(
@@ -33,6 +34,8 @@ param(
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+# git's output is read as UTF-8, so the committed file's bytes reach the a/ copy whatever code page this console has.
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 
 $text = (git -C $Repo show "${Ref}:.github/workflows/windows.yml") -join "`n"
 if ($LASTEXITCODE -ne 0) { throw "git could not read .github/workflows/windows.yml at $Ref in $Repo (exit $LASTEXITCODE)" }
@@ -232,12 +235,24 @@ New-Item -ItemType Directory -Force $before, $after | Out-Null
 [IO.File]::WriteAllText((Join-Path $before 'windows.yml'), $text + "`n")
 [IO.File]::WriteAllText((Join-Path $after 'windows.yml'), $probe)
 [IO.File]::WriteAllText((Join-Path $OutDir 'windows.yml'), $probe)
+# An empty attributes file, and no system one: an attribute is the only way to name a textconv, a clean filter or a
+# diff driver for these files, or to mark them binary. (A repository's own attributes do not reach a --no-index diff.)
+$attributes = [IO.Path]::GetTempFileName()
+$noSystemAttributes = $env:GIT_ATTR_NOSYSTEM
 Push-Location $OutDir
 try {
-    # Exits 1 when the files differ, which they do. The paths already start a/ and b/, so the prefixes are empty;
-    # set here, they hold against diff.noprefix and diff.mnemonicPrefix.
-    $patch = git diff --no-index --no-color --no-ext-diff --no-textconv --src-prefix= --dst-prefix= a/.github/workflows/windows.yml b/.github/workflows/windows.yml
-} finally { Pop-Location }
+    $env:GIT_ATTR_NOSYSTEM = '1'
+    # The paths already start a/ and b/, so the prefixes are empty; set here, they hold against diff.noprefix,
+    # diff.mnemonicPrefix, diff.srcPrefix and diff.dstPrefix.
+    $patch = git -c "core.attributesFile=$attributes" diff --no-index --no-color --no-ext-diff --src-prefix= --dst-prefix= a/.github/workflows/windows.yml b/.github/workflows/windows.yml
+    $diffExit = $LASTEXITCODE
+} finally {
+    Pop-Location
+    $env:GIT_ATTR_NOSYSTEM = $noSystemAttributes
+    Remove-Item -LiteralPath $attributes -Force
+}
+# 1 is the files differing, which they do; anything else is git failing, and the patch is not what it says.
+if ($diffExit -ne 1) { throw "git diff exited $diffExit, not 1 (the files differ), so wer-probe.patch was not written" }
 $patch = $patch -join "`n"
 [IO.File]::WriteAllText((Join-Path $OutDir 'wer-probe.patch'), $patch + "`n")
 "probe lines: $(($probe -split "`n").Count); patch lines: $(($patch -split "`n").Count)"
