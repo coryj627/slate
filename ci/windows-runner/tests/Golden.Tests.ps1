@@ -10,14 +10,15 @@ BeforeAll {
         [void][System.Management.Automation.Language.Parser]::ParseFile($Path, [ref]$null, [ref]$errors)
         return (@($errors).Count -eq 0)
     }
-    # Runs a script with git settings in the environment (GIT_CONFIG_COUNT, and GIT_EXTERNAL_DIFF when given), as a
-    # developer's own config would set them, and restores the environment after, pass or fail.
-    function Invoke-WithGitSettings([System.Collections.Specialized.OrderedDictionary]$Config, [string]$ExternalDiff, [scriptblock]$Script) {
-        $names = @('GIT_EXTERNAL_DIFF', 'GIT_CONFIG_COUNT') + @(0..($Config.Count - 1) | ForEach-Object { "GIT_CONFIG_KEY_$_"; "GIT_CONFIG_VALUE_$_" })
+    # Runs a script with git settings in the environment (GIT_CONFIG_COUNT, and GIT_EXTERNAL_DIFF and GIT_DIFF_OPTS when
+    # given), as a developer's own config would set them, and restores the environment after, pass or fail.
+    function Invoke-WithGitSettings([System.Collections.Specialized.OrderedDictionary]$Config, [string]$ExternalDiff, [string]$DiffOptions, [scriptblock]$Script) {
+        $names = @('GIT_EXTERNAL_DIFF', 'GIT_DIFF_OPTS', 'GIT_CONFIG_COUNT') + @(0..($Config.Count - 1) | ForEach-Object { "GIT_CONFIG_KEY_$_"; "GIT_CONFIG_VALUE_$_" })
         $saved = @{}
         foreach ($name in $names) { $saved[$name] = [Environment]::GetEnvironmentVariable($name) }
         try {
             if ($ExternalDiff) { $env:GIT_EXTERNAL_DIFF = $ExternalDiff }
+            if ($DiffOptions) { $env:GIT_DIFF_OPTS = $DiffOptions }
             $env:GIT_CONFIG_COUNT = "$($Config.Count)"
             $i = 0
             foreach ($key in $Config.Keys) {
@@ -715,8 +716,8 @@ Describe 'golden scripts' {
     It 'the WER probe generator writes its patch with git''s own diff, whatever diff settings the developer has' {
         # #1955 (CB-43's judge, D3): diff.external, GIT_EXTERNAL_DIFF, a textconv (an attribute's driver or the default
         # driver) or a clean filter would run a developer's tool for the patch; a binary attribute, diff.default.binary or
-        # core.bigFileThreshold would empty it; and diff.mnemonicPrefix or diff.srcPrefix and diff.dstPrefix would change
-        # its headers. (diff.noprefix is left out: it prints these a/ and b/ paths bare, so it
+        # core.bigFileThreshold would empty it; diff.mnemonicPrefix or diff.srcPrefix and diff.dstPrefix would change its
+        # headers; and diff.context or GIT_DIFF_OPTS would leave it no context, so it would not apply. (diff.noprefix is left out: it prints these a/ and b/ paths bare, so it
         # would hide the others.)
         $generator = Join-Path $goldenDir 'make-wer-probe.ps1'
         $out = Join-Path $TestDrive 'probe-config'
@@ -733,12 +734,13 @@ Describe 'golden scripts' {
             'core.attributesFile' = $attributes; 'diff.probe.textconv' = $run; 'diff.probe.command' = $run
             'diff.probe.binary' = 'true'; 'filter.probe.clean' = $run
             'diff.default.textconv' = $run; 'diff.default.binary' = 'true'; 'core.bigFileThreshold' = '1'
+            'diff.context' = '0'; 'diff.suppressBlankEmpty' = 'true'
         }
         $control = Join-Path $TestDrive 'control'
         New-Item -ItemType Directory -Force (Join-Path $control 'a'), (Join-Path $control 'b') | Out-Null
         [IO.File]::WriteAllText((Join-Path $control 'a' 'w.yml'), "x`n")
         [IO.File]::WriteAllText((Join-Path $control 'b' 'w.yml'), "y`n")
-        Invoke-WithGitSettings -Config $config -ExternalDiff $run -Script {
+        Invoke-WithGitSettings -Config $config -ExternalDiff $run -DiffOptions '--unified=0' -Script {
             # The positive controls: on this platform each route runs the tool, while the flags that stop it are absent.
             Push-Location $control
             try {
@@ -763,6 +765,13 @@ Describe 'golden scripts' {
         $patch | Should -Contain '--- a/.github/workflows/windows.yml'
         $patch | Should -Contain '+++ b/.github/workflows/windows.yml'
         @($patch | Where-Object { $_ -match '^@@ -\d+(,\d+)? \+\d+(,\d+)? @@' }).Count | Should -BeGreaterThan 0
+        # The patch applies to the committed file, with git's own settings.
+        $apply = Join-Path $TestDrive 'apply'
+        New-Item -ItemType Directory -Force (Join-Path $apply '.github' 'workflows') | Out-Null
+        Copy-Item -LiteralPath (Join-Path $out 'a' '.github' 'workflows' 'windows.yml') -Destination (Join-Path $apply '.github' 'workflows' 'windows.yml')
+        Push-Location $apply
+        try { $applied = git apply --check (Join-Path $out 'wer-probe.patch') 2>&1 } finally { Pop-Location }
+        $LASTEXITCODE | Should -Be 0 -Because "the patch applies to the a/ copy: $($applied -join "`n")"
         # The a/ copy is the committed file byte for byte, whatever code page the generator's console has.
         $committed = git -C $repoRoot rev-parse 'HEAD:.github/workflows/windows.yml'
         $copy = git hash-object --no-filters (Join-Path $out 'a' '.github' 'workflows' 'windows.yml')

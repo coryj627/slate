@@ -21,9 +21,9 @@
 # read-back a home VM takes, and the undo step removes them. <a folder> also
 # gets a/.github/workflows/windows.yml (the committed one, byte for byte) and
 # b/.github/workflows/windows.yml (the probe), and wer-probe.patch, the change
-# between them. git writes the patch with a/ and b/ headers, and runs none of
-# the developer's tools for it: no external diff, and no textconv, filter or
-# diff driver from an attributes file.
+# between them. git writes the patch with a/ and b/ headers and three lines
+# of context, so it applies to the a/ copy, and runs none of the developer's
+# tools for it: no external diff, and no textconv, filter or diff driver.
 
 [CmdletBinding(PositionalBinding = $false)]
 param(
@@ -241,16 +241,21 @@ New-Item -ItemType Directory -Force $before, $after | Out-Null
 # core.bigFileThreshold from turning the patch into "Binary files differ".
 $attributes = [IO.Path]::GetTempFileName()
 $noSystemAttributes = $env:GIT_ATTR_NOSYSTEM
+# GIT_DIFF_OPTS overrides even --unified on the command line, and diff.context would set the context: a patch with no
+# context does not apply.
+$diffOptions = $env:GIT_DIFF_OPTS
 Push-Location $OutDir
 try {
     $env:GIT_ATTR_NOSYSTEM = '1'
+    $env:GIT_DIFF_OPTS = $null
     # The paths already start a/ and b/, so the prefixes are empty; set here, they hold against diff.noprefix,
     # diff.mnemonicPrefix, diff.srcPrefix and diff.dstPrefix.
-    $patch = git -c "core.attributesFile=$attributes" diff --no-index --no-color --no-ext-diff --no-textconv --text --src-prefix= --dst-prefix= a/.github/workflows/windows.yml b/.github/workflows/windows.yml
+    $patch = git -c "core.attributesFile=$attributes" diff --no-index --no-color --no-ext-diff --no-textconv --text --unified=3 --src-prefix= --dst-prefix= a/.github/workflows/windows.yml b/.github/workflows/windows.yml
     $diffExit = $LASTEXITCODE
 } finally {
     Pop-Location
     $env:GIT_ATTR_NOSYSTEM = $noSystemAttributes
+    $env:GIT_DIFF_OPTS = $diffOptions
     Remove-Item -LiteralPath $attributes -Force
 }
 # 1 is the files differing, which they do; anything else is git failing, and the patch is not what it says.
