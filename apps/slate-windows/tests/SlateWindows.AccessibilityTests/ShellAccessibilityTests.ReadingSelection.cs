@@ -161,39 +161,6 @@ public sealed partial class ShellAccessibilityTests
         Assert.True(outcome.Settled, $"{what} never settled: {outcome.Why}");
     }
 
-    /// <summary>Waits until a popup's <paramref name="surface"/> is on the
-    /// screen: the screen in its rectangle differs from the main window's
-    /// own pixels there (<see cref="SettledPixels.WaitUntilCovered"/>). UI
-    /// Automation hands out a popup's row before the popup has painted and
-    /// while it is still moving into place, and the screen in the row's
-    /// rectangle is then the main window, at rest. A journey waits here
-    /// first, then for a settled frame, then measures.</summary>
-    private static void WaitForPopupOnScreen(AutomationElement surface, string what)
-    {
-        IntPtr window = IntPtr.Zero;
-        SettledPixels.Outcome outcome = SettledPixels.WaitUntilCovered(() =>
-        {
-            if (window == IntPtr.Zero)
-            {
-                window = OwnWindowOf(surface);
-            }
-
-            // The part of the row that lies over the main window: only there can the
-            // screen be set against that window's own pixels. A row with no such part
-            // cannot be witnessed, and the wait says so at its bound.
-            if (window == IntPtr.Zero
-                || PhysicalBoundsOf(surface) is not { } bounds
-                || PartOver(window, bounds) is not { } part)
-            {
-                return (null, null);
-            }
-
-            return (ScreenPixelsOf(part), OwnPixelsOf(window, part, whole: true));
-        });
-        NoteSettle(what + " (the popup's paint)", "the screen against own pixels", outcome);
-        Assert.True(outcome.Settled, $"{what} never showed on the screen: {outcome.Why}");
-    }
-
     /// <summary>A line for the run's evidence: how a wait on pixels ended,
     /// in how many captures and how long. Best effort.</summary>
     private static void NoteSettle(string what, string frames, SettledPixels.Outcome outcome)
