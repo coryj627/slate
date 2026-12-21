@@ -1232,14 +1232,16 @@ fn right_edge(text: &str, link_end: usize) -> usize {
 }
 
 /// Where a link's markup sits in a stretch of a stored snippet, as byte
-/// ranges: whole wikilinks and embeds (`[[…]]`, `![[…]]`) and whole
-/// Markdown links and images (`[…](…)`, `![…](…)`), each on one line, as
-/// the snippet is. A bracket in prose that is not one of these (`[sic]`,
-/// `a[0]`, `[^1]`, `- [ ]`) is not a link. `open_head` also takes the
-/// tail of a link the cut went through at the stretch's start (`sic]]`,
-/// `page](https://…)`), and `open_tail` the head of one at its end
-/// (`[[note-na`, `[the te`, after a `](`).
-fn link_ranges(text: &str, open_head: bool, open_tail: bool) -> Vec<(usize, usize)> {
+/// ranges with whether the stretch ends inside them: whole wikilinks and
+/// embeds (`[[…]]`, `![[…]]`, single brackets allowed inside, as the
+/// parser takes them) and whole Markdown links and images (`[…](…)`,
+/// `![…](…)`, the destination's parentheses balanced). A bracket in prose
+/// that is not one of these (`[sic]`, `a[0]`, `[^1]`, `- [ ]`) is not a
+/// link. `open_head` also takes the tail of a link the cut went through at
+/// the stretch's start (`sic]]`, `page](https://…)`), when no `[` comes
+/// before it (`arr[idx[0]]` is not one), and `open_tail` the head of one
+/// at its end (`[[note-na`, `[the pa`, `[the page](https://ex`).
+fn link_ranges(text: &str, open_head: bool, open_tail: bool) -> Vec<(usize, usize, bool)> {
     let bytes = text.as_bytes();
     let with_bang = |at: usize| {
         if at > 0 && bytes[at - 1] == b'!' {
@@ -1248,19 +1250,40 @@ fn link_ranges(text: &str, open_head: bool, open_tail: bool) -> Vec<(usize, usiz
             at
         }
     };
+    // The end of a destination that opens at `open` (a `(`): after its
+    // balancing `)`, skipping escaped ones.
+    let destination_end = |open: usize| {
+        let mut depth = 0usize;
+        let mut escaped = false;
+        for (at, &byte) in bytes.iter().enumerate().skip(open) {
+            match byte {
+                _ if escaped => escaped = false,
+                b'\\' => escaped = true,
+                b'(' => depth += 1,
+                b')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some(at + 1);
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    };
     let mut ranges = Vec::new();
     let mut at = 0;
     if open_head {
-        let wiki_close = text.find("]]");
-        if let Some(close) = wiki_close.filter(|&close| !text[..close].contains("[[")) {
-            ranges.push((0, close + 2));
-            at = close + 2;
-        } else if let Some(mid) = text.find("](") {
-            let closes = text[mid..].find(')').map(|end| mid + end + 1);
-            if let Some(end) = closes.filter(|_| !text[..mid].contains('[')) {
-                ranges.push((0, end));
-                at = end;
-            }
+        let wiki_close = text
+            .find("]]")
+            .filter(|&close| !text[..close].contains('['));
+        let markdown_close = text
+            .find("](")
+            .filter(|&mid| !text[..mid].contains('['))
+            .and_then(|mid| destination_end(mid + 1));
+        if let Some(end) = wiki_close.map(|close| close + 2).or(markdown_close) {
+            ranges.push((0, end, false));
+            at = end;
         }
     }
     while let Some(found) = text[at..].find('[') {
@@ -1269,38 +1292,38 @@ fn link_ranges(text: &str, open_head: bool, open_tail: bool) -> Vec<(usize, usiz
             let close = text[open + 2..]
                 .find("]]")
                 .map(|end| open + 2 + end + 2)
-                .filter(|&end| !text[open + 2..end - 2].contains('['));
+                .filter(|&end| !text[open + 2..end - 2].contains("[["));
             match close {
                 Some(end) => {
-                    ranges.push((with_bang(open), end));
+                    ranges.push((with_bang(open), end, false));
                     at = end;
                 }
                 None if open_tail && !text[open + 2..].contains("]]") => {
-                    ranges.push((with_bang(open), text.len()));
+                    ranges.push((with_bang(open), text.len(), true));
                     break;
                 }
                 None => at = open + 2,
             }
             continue;
         }
-        let label_end = text[open + 1..]
-            .find([']', '['])
-            .map(|end| open + 1 + end)
-            .filter(|&end| bytes[end] == b']');
+        let label_end = text[open + 1..].find([']', '[']).map(|end| open + 1 + end);
         match label_end {
             Some(label_end) if text[label_end..].starts_with("](") => {
-                match text[label_end..].find(')') {
+                match destination_end(label_end + 1) {
                     Some(end) => {
-                        let end = label_end + end + 1;
-                        ranges.push((with_bang(open), end));
+                        ranges.push((with_bang(open), end, false));
                         at = end;
                     }
                     None if open_tail => {
-                        ranges.push((with_bang(open), text.len()));
+                        ranges.push((with_bang(open), text.len(), true));
                         break;
                     }
                     None => at = label_end + 1,
                 }
+            }
+            None if open_tail => {
+                ranges.push((with_bang(open), text.len(), true));
+                break;
             }
             _ => at = open + 1,
         }
@@ -1321,9 +1344,9 @@ fn out_of_markup_left(text: &str, edge: usize, link_start: usize) -> usize {
         return edge;
     }
     let context = &text[..link_start];
-    let Some(&(from, to)) = link_ranges(context, true, false)
+    let Some(&(from, to, _)) = link_ranges(context, true, false)
         .iter()
-        .find(|&&(from, to)| from < edge && edge < to)
+        .find(|&&(from, to, _)| from < edge && edge < to)
     else {
         return edge;
     };
@@ -1351,19 +1374,22 @@ fn out_of_markup_right(text: &str, edge: usize, link_end: usize) -> usize {
     }
     let context = &text[link_end..];
     let edge_in = edge - link_end;
-    let Some(&(from, to)) = link_ranges(context, false, true)
+    let Some(&(from, to, open)) = link_ranges(context, false, true)
         .iter()
-        .find(|&&(from, to)| from < edge_in && edge_in < to)
+        .find(|&&(from, to, _)| from < edge_in && edge_in < to)
     else {
         return edge;
     };
-    let end = if to < context.len() {
-        link_end + to
-    } else {
-        link_end + context[..from].trim_end().len()
-    };
-    if end == link_end || is_known_grapheme_boundary(text, end) {
-        end
+    let stands = |end: usize| end == link_end || is_known_grapheme_boundary(text, end);
+    // A whole link that ends where the stored text ends may have lost a
+    // combining mark to the cut, so its end is not known to stand: the side
+    // ends before it, as before a link the cut went through.
+    let after = link_end + to;
+    let before = link_end + context[..from].trim_end().len();
+    if !open && stands(after) {
+        after
+    } else if stands(before) {
+        before
     } else {
         edge
     }
@@ -2045,6 +2071,59 @@ mod tests {
                     words(8)
                 ),
                 format!("Lead. [[Target]] {}…", words(8)),
+            ),
+        ];
+        for (source, shown) in cases {
+            let read = snippets_read_back(&source);
+            assert_eq!(
+                read.backlinks,
+                [shown.as_str()],
+                "the backlink row of {source:?}"
+            );
+        }
+    }
+
+    /// The edges of 46-06's red team and Codex round 2: a Markdown label
+    /// or image cut before its `](`, a destination with parentheses in
+    /// it, brackets inside a wikilink, a whole link that ends where the
+    /// stored text ends (a mark after it may have been cut, so the side
+    /// ends before it rather than inside it), and an index expression that
+    /// is not a link tail.
+    #[test]
+    fn a_trimmed_side_knows_where_each_kind_of_link_ends() {
+        let words = |n: usize| vec!["word"; n].join(" ");
+        let dashes = "-".repeat(60);
+        let index_prose = "The value of arr[idx[0]] is word word word word word word word an \
+                           [[Target]] tail.";
+        assert_eq!(index_prose.find("[[Target]]").unwrap() - 60, "The va".len());
+        let cases = [
+            (
+                format!(
+                    "Lead. [[Target]] {} [the page](https://ex.com/a) end.",
+                    words(10)
+                ),
+                format!("Lead. [[Target]] {}…", words(10)),
+            ),
+            (
+                format!("Lead. [[Target]] {} ![the page](img.png) end.", words(9)),
+                format!("Lead. [[Target]] {}…", words(9)),
+            ),
+            (
+                format!("Lead. [[Target]] word [Foo](https://en.wiki/Foo_(bar)) {dashes}"),
+                "Lead. [[Target]] word [Foo](https://en.wiki/Foo_(bar))…".to_string(),
+            ),
+            (
+                format!("Lead. [[Target]] word [[a [b] cee]] {dashes}"),
+                "Lead. [[Target]] word [[a [b] cee]]…".to_string(),
+            ),
+            (
+                format!("Lead. [[Target]] {} [[other]] tail", words(10)),
+                format!("Lead. [[Target]] {}…", words(10)),
+            ),
+            (
+                index_prose.to_string(),
+                "…of arr[idx[0]] is word word word word word word word an [[Target]] tail."
+                    .to_string(),
             ),
         ];
         for (source, shown) in cases {
