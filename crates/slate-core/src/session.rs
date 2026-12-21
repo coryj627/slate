@@ -7224,6 +7224,13 @@ impl VaultSession {
     /// vault-contained `scope_dir` (the FL7 dual-pane listing contract);
     /// date terms execute against host-validated exact windows; results
     /// order by the effective-name casefold key then path — a total order.
+    ///
+    /// The page is read through the session's read connection (plan 47
+    /// CB-45d, #1718), so it does not wait behind a scan that holds the
+    /// session's connection. A query that does not parse, or that has
+    /// nothing to filter by, is answered before the read. The cursor names
+    /// no snapshot: a walk reads each page from the index as it stands when
+    /// that page is asked for.
     pub fn filter_files(
         &self,
         query: &str,
@@ -7241,17 +7248,23 @@ impl VaultSession {
         }
         let windows = crate::sidebar_filter::validate_date_windows(&terms, date_windows)?;
         let plan = crate::sidebar_filter::plan(&terms, scope_dir, scope_tag, &windows)?;
-        let conn = self.conn.lock().expect("session connection mutex");
-        sidebar_filter_impl(&conn, plan, scope_dir, scope_tag, paging)
+        // The read may run once on each connection, so it borrows the plan
+        // and takes its own copy of the paging.
+        self.read_indexed(&CancelToken::new(), |conn| {
+            sidebar_filter_impl(conn, &plan, scope_dir, scope_tag, paging.clone())
+        })
     }
 
     /// FL5-2 (#665): the reserved Untagged scope — markdown files with
     /// zero tag rows — through the one shared filter execution pipeline
-    /// (identical ordering, pagination, and summary semantics).
+    /// (identical ordering, pagination, and summary semantics). Read
+    /// through the session's read connection, as `filter_files` is (plan 47
+    /// CB-45d, #1718).
     pub fn untagged_files(&self, paging: Paging) -> Result<SidebarFilterPage, VaultError> {
         let plan = crate::sidebar_filter::untagged_plan();
-        let conn = self.conn.lock().expect("session connection mutex");
-        sidebar_filter_impl(&conn, plan, None, None, paging)
+        self.read_indexed(&CancelToken::new(), |conn| {
+            sidebar_filter_impl(conn, &plan, None, None, paging.clone())
+        })
     }
 
     /// FL5-3b (#666): the distinct tags carried by the given files, with
@@ -10682,19 +10695,26 @@ impl VaultSession {
     }
 
     /// Run a full-text search across the vault. `scope` lets callers
-    /// narrow to a folder or tag; `cancel` cooperates the same way it
-    /// does for `scan_initial` — the result-collection loop checks the
-    /// token between rows. The reserved `File` scope returns
+    /// narrow to a folder or tag. The reserved `File` scope returns
     /// `VaultError::Unsupported`; `Tag` is live (see
     /// `search_db::SearchScope::Tag`).
+    ///
+    /// The search is read through the session's read connection (plan 47
+    /// CB-45d, #1718), so it does not wait behind a scan that holds the
+    /// session's connection. `cancel` is watched in three places: the
+    /// result-collection loop checks it between rows, SQLite polls it
+    /// inside the statement, and both of the read's waits (for the read
+    /// connection, and for the session's connection when the read falls
+    /// back to it) end when it is cancelled.
     pub fn full_text_search(
         &self,
         query: &str,
         scope: &crate::SearchScope,
         cancel: &CancelToken,
     ) -> Result<crate::QueryResultSet, VaultError> {
-        let conn = self.conn.lock().expect("session connection mutex");
-        crate::search_db::full_text_search(&conn, query, scope, cancel)
+        self.read_indexed(cancel, |conn| {
+            crate::search_db::full_text_search(conn, query, scope, cancel)
+        })
     }
 
     /// Enumerate templates under [`SessionConfig::templates_dir`].
@@ -13045,7 +13065,7 @@ fn decode_sidebar_filter_cursor(cursor: &str) -> Result<(String, String), VaultE
 
 fn sidebar_filter_impl(
     conn: &Connection,
-    plan: crate::sidebar_filter::SidebarFilterPlan,
+    plan: &crate::sidebar_filter::SidebarFilterPlan,
     scope_dir: Option<&str>,
     scope_tag: Option<&str>,
     paging: Paging,
@@ -13125,8 +13145,8 @@ fn sidebar_filter_impl(
          {summary_projection}"
     );
     let mut params: Vec<rusqlite::types::Value> = Vec::new();
-    params.extend(plan.files_params);
-    params.extend(plan.name_params);
+    params.extend(plan.files_params.iter().cloned());
+    params.extend(plan.name_params.iter().cloned());
     let key_value: rusqlite::types::Value = match &cursor_key {
         Some(key) => key.clone().into(),
         None => rusqlite::types::Value::Null,
@@ -23757,6 +23777,9 @@ mod tests {
     // Plan 47 CB-45c (#1718): the Files tree and the tag tree on the read
     // connection.
     mod tree_read_connection;
+    // Plan 47 CB-45d (#1718): search, the sidebar filter and the untagged
+    // list on the read connection.
+    mod search_read_connection;
     #[cfg(windows)]
     #[path = "windows_long_paths.rs"]
     mod windows_long_paths;

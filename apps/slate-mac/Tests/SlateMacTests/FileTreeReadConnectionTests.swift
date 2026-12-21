@@ -16,6 +16,12 @@ import XCTest
 /// the Tags section and the tag editor's Add (`tagTree`), Bases' tag choices
 /// (`listTags`) and the tag editor's Remove (`tagsForFiles`). Core's facts
 /// are in `crates/slate-core/src/session/tests/tree_read_connection.rs`.
+///
+/// Plan 47 CB-45d (#1718, phase 3) adds the three reads it moved: search
+/// (`AppState.swift`, `fullTextSearch`), the sidebar filter and the
+/// dual-pane list (`filterFiles`) and the Untagged list (`untaggedFiles`).
+/// Core's facts are in
+/// `crates/slate-core/src/session/tests/search_read_connection.rs`.
 final class FileTreeReadConnectionTests: XCTestCase {
     private var tempDir: URL!
 
@@ -92,18 +98,30 @@ final class FileTreeReadConnectionTests: XCTestCase {
         return session
     }
 
-    /// Holds a rescan of `changedVault()` at its first file, issues `read`
-    /// through the session on another thread, and asserts it answered within
-    /// 15 s while the scan was held (the listener holds it up to 60 s, so a
-    /// read that waits for the scan never answers in the window; the window
-    /// is wide so a loaded runner does not fail a read that did not wait).
-    /// Returns the answer, whenever it came.
+    /// `changedVault()` and, also outside Slate, one note with no tag.
+    private func untaggedVault() throws -> VaultSession {
+        let session = try changedVault()
+        try Data("# Plain\n\nNo tag here.\n".utf8)
+            .write(
+                to: tempDir.appendingPathComponent("vault").appendingPathComponent("f")
+                    .appendingPathComponent("plain.md"))
+        return session
+    }
+
+    /// Holds a rescan of `vault` (`changedVault()` when none is given) at its
+    /// first file, issues `read` through the session on another thread, and
+    /// asserts it answered within 15 s while the scan was held (the listener
+    /// holds it up to 60 s, so a read that waits for the scan never answers
+    /// in the window; the window is wide so a loaded runner does not fail a
+    /// read that did not wait). Returns the answer, whenever it came, once
+    /// the scan has finished.
     private func answerWhileAScanHoldsTheWriter<Value>(
+        in vault: VaultSession? = nil,
         _ read: @escaping (VaultSession) throws -> Value,
         file: StaticString = #filePath,
         line: UInt = #line
     ) throws -> Value {
-        let session = try changedVault()
+        let session = try vault ?? changedVault()
         let hold = HoldingListener()
         let scanned = DispatchSemaphore(value: 0)
         DispatchQueue.global().async {
@@ -186,5 +204,37 @@ final class FileTreeReadConnectionTests: XCTestCase {
         }
         XCTAssertEqual(
             counts.map(\.tag), ["keep"], "the note's tags as they stood before the scan")
+    }
+
+    func testFullTextSearchAnswersWhileAScanHoldsTheWriter() throws {
+        let session = try changedVault()
+        let search: (VaultSession) throws -> QueryResultSet = {
+            try $0.fullTextSearch(query: "fresh", scope: .vault, cancel: CancelToken())
+        }
+        let held = try answerWhileAScanHoldsTheWriter(in: session, search)
+        XCTAssertEqual(held.rows.count, 0, "no note held the word before the scan")
+        XCTAssertEqual(try search(session).rows.count, 6, "the scan's notes once it finished")
+    }
+
+    func testFilterFilesAnswersWhileAScanHoldsTheWriter() throws {
+        let session = try changedVault()
+        let filter: (VaultSession) throws -> SidebarFilterPage = {
+            try $0.filterFiles(
+                query: "", scopeDir: "f", scopeTag: nil, dateWindows: [],
+                paging: Paging(cursor: nil, limit: 100))
+        }
+        let held = try answerWhileAScanHoldsTheWriter(in: session, filter)
+        XCTAssertEqual(held.total, 20, "the folder as it stood before the scan")
+        XCTAssertEqual(try filter(session).total, 25, "the scan's notes once it finished")
+    }
+
+    func testUntaggedFilesAnswersWhileAScanHoldsTheWriter() throws {
+        let session = try untaggedVault()
+        let untagged: (VaultSession) throws -> SidebarFilterPage = {
+            try $0.untaggedFiles(paging: Paging(cursor: nil, limit: 100))
+        }
+        let held = try answerWhileAScanHoldsTheWriter(in: session, untagged)
+        XCTAssertEqual(held.total, 0, "every note had a tag before the scan")
+        XCTAssertEqual(try untagged(session).total, 1, "the scan's untagged note once it finished")
     }
 }

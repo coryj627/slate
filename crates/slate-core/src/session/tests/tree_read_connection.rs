@@ -24,27 +24,27 @@ use std::time::{Duration, Instant};
 /// How long a read may take while a scan holds the session's connection. An
 /// idle read of these vaults takes a few milliseconds (CB-45c's step 0: 2 to
 /// 18 ms on 1,000 notes, the read connection's first open included).
-const ANSWER_DEADLINE: Duration = Duration::from_millis(1_000);
+pub(super) const ANSWER_DEADLINE: Duration = Duration::from_millis(1_000);
 
 /// One step past the read seat's one-second spacing.
-const PAST_THE_SPACING: Duration = Duration::from_millis(1_001);
+pub(super) const PAST_THE_SPACING: Duration = Duration::from_millis(1_001);
 
 /// How long a fact holds the read seat: past the seat's 250 ms bound.
 const SEAT_HOLD: Duration = Duration::from_millis(400);
 
-fn note(index: usize, tags: &str) -> String {
+pub(super) fn note(index: usize, tags: &str) -> String {
     format!("# Note {index}\n\nBody of note {index} {tags}\n")
 }
 
 /// Writes `text` at `relative` under `root`, making its folder.
-fn write(root: &Path, relative: &str, text: &str) {
+pub(super) fn write(root: &Path, relative: &str, text: &str) {
     let path = root.join(relative);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, text).unwrap();
 }
 
 /// A vault of the files `fill` writes, scanned once.
-fn scanned(fill: impl FnOnce(&Path)) -> (tempfile::TempDir, VaultSession) {
+pub(super) fn scanned(fill: impl FnOnce(&Path)) -> (tempfile::TempDir, VaultSession) {
     let (tmp, session) = make_vault(|_| {});
     fill(tmp.path());
     session.scan_initial(&CancelToken::new()).unwrap();
@@ -53,7 +53,7 @@ fn scanned(fill: impl FnOnce(&Path)) -> (tempfile::TempDir, VaultSession) {
 
 /// Fifty notes: `f/n00.md` to `f/n39.md` tagged `#keep`, `gone/g0.md` to
 /// `gone/g4.md` tagged `#gonetag`, and five root notes; scanned.
-fn tree_vault() -> (tempfile::TempDir, VaultSession) {
+pub(super) fn tree_vault() -> (tempfile::TempDir, VaultSession) {
     scanned(|root| {
         for index in 0..40 {
             write(root, &format!("f/n{index:02}.md"), &note(index, "#keep"));
@@ -69,7 +69,7 @@ fn tree_vault() -> (tempfile::TempDir, VaultSession) {
 
 /// Outside Slate: `f/n00.md` removed, `f/n01.md` renamed `f/renamed01.md`,
 /// `gone/` and its tag removed, `new/x.md` added with `#fresh`.
-fn change_outside(root: &Path) {
+pub(super) fn change_outside(root: &Path) {
     std::fs::remove_file(root.join("f/n00.md")).unwrap();
     std::fs::rename(root.join("f/n01.md"), root.join("f/renamed01.md")).unwrap();
     std::fs::remove_dir_all(root.join("gone")).unwrap();
@@ -78,20 +78,20 @@ fn change_outside(root: &Path) {
 }
 
 /// What a read issued while a rescan was parked answered.
-struct Behind<T> {
+pub(super) struct Behind<T> {
     /// Whether the read answered before the deadline, with the park held.
-    answered_while_parked: bool,
+    pub(super) answered_while_parked: bool,
     /// The read's answer, whenever it came.
-    answer: T,
+    pub(super) answer: T,
     /// What the read seat logged from the read's start to the scan's end.
-    log: Vec<ReadEvent>,
+    pub(super) log: Vec<ReadEvent>,
 }
 
 /// Parks a rescan of `session` at its first `point` (the scan's thread holds
 /// the session's connection there), issues `read` on another thread, waits
 /// for it up to [`ANSWER_DEADLINE`] with the park held, then releases the
 /// park on every way out and collects the answer.
-fn read_behind_a_park<T: Send>(
+pub(super) fn read_behind_a_park<T: Send>(
     session: &VaultSession,
     point: &'static str,
     read: impl Fn(&VaultSession) -> T + Send + Sync,
@@ -140,7 +140,7 @@ fn read_behind_a_park<T: Send>(
     })
 }
 
-fn served_by_the_read_connection(log: &[ReadEvent]) -> bool {
+pub(super) fn served_by_the_read_connection(log: &[ReadEvent]) -> bool {
     log.iter()
         .any(|event| matches!(event, ReadEvent::ServedByReader { .. }))
         && !log
@@ -149,7 +149,7 @@ fn served_by_the_read_connection(log: &[ReadEvent]) -> bool {
 }
 
 /// Asserts what facts 1 to 10 assert of one read behind a park at `point`.
-fn assert_answered_behind_the_park<T: std::fmt::Debug>(
+pub(super) fn assert_answered_behind_the_park<T: std::fmt::Debug>(
     name: &str,
     point: &str,
     behind: &Behind<T>,
@@ -643,7 +643,7 @@ fn walk_list_files(session: &VaultSession, between: impl FnOnce()) -> Vec<String
     paths
 }
 
-fn root_notes(names: &[&str]) -> (tempfile::TempDir, VaultSession) {
+pub(super) fn root_notes(names: &[&str]) -> (tempfile::TempDir, VaultSession) {
     scanned(|root| {
         for name in names {
             write(root, &format!("{name}.md"), "# Root\n");

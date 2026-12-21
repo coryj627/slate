@@ -199,8 +199,11 @@ enum SeatOutcome<T> {
 /// design §3: the classifier sees only the errors a read returns as SQLite
 /// errors; a read that maps one to an answer of its own keeps it). Under
 /// rusqlite's `bundled` feature a prepare error with an offset arrives as
-/// `SqlInputError` and passes through as the read's own answer; Quick
-/// Open's statement is fixed, so it meets none.
+/// `SqlInputError` and passes through as the read's own answer; the
+/// statements of the reads on the seat (Quick Open's rank, the tree's and
+/// the tag tree's pages, and since CB-45d the four search statements and
+/// the filter's one) are fixed or assembled from fixed fragments with
+/// their values bound, so they meet none.
 fn sqlite_failure(error: &VaultError) -> Option<&rusqlite::ffi::Error> {
     match error {
         VaultError::Db(db::DbError::Sqlite(rusqlite::Error::SqliteFailure(failure, _))) => {
