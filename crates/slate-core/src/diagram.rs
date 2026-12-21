@@ -580,121 +580,110 @@ pub fn structured_description(source: &str, dialect: DiagramDialect) -> String {
 }
 
 /// How many messages, the interactions its name counts, a sequence
-/// diagram's body holds, read as Mermaid reads the source the author
-/// wrote: a `%%` comment runs to the end of its line (outside quotes), and
-/// `;` separates statements as a line break does. Participants, actors,
-/// notes, blocks and activations are not interactions, and neither are
-/// the lines of an `accDescr { … }` description that closes; one that
-/// never closes hides nothing (#1955 comment 6932916826). The pinned
-/// renderer draws a little differently (it has no cross or async arrows
-/// and draws a description's arrows), which is the renderer's own gap: the
-/// name says what the diagram holds.
-fn sequence_message_count<'a>(lines: impl Iterator<Item = &'a str>) -> usize {
-    let statements: Vec<String> = lines
-        .map(strip_trailing_mermaid_comment)
-        .flat_map(|line| {
-            mermaid_statements(&line)
-                .into_iter()
-                .map(str::to_string)
-                .collect::<Vec<_>>()
-        })
-        .collect();
+/// diagram's body holds, read as Mermaid's lexer reads the source the
+/// author wrote, in one pass so its state carries across lines:
+///
+/// - `;` separates statements as a line break does, except the `;` that
+///   ends an entity code (`#9829;`), which its docs offer for text;
+/// - a `%%` comment, outside quotes, runs to the end of its line;
+/// - an `accTitle:` or `accDescr:` value runs to the end of its line, and
+///   an `accDescr { … }` block's text to its `}`, comments and all; a
+///   block that never closes hides nothing.
+///
+/// Participants, actors, notes, blocks and activations are not
+/// interactions (#1955 comment 6932916826). The pinned renderer draws a
+/// little differently (no cross or async arrows; a description's arrows
+/// drawn), which is its own gap: the name says what the diagram holds.
+fn sequence_message_count(body: &str) -> usize {
     let mut count = 0;
-    let mut index = 0;
-    while index < statements.len() {
-        let statement = statements[index].as_str();
-        index += 1;
-        if let Some(rest) = description_block_opening(statement) {
-            // The block's text runs to its first `}`, in this statement or
-            // a later one; what follows the `}` is read as usual.
-            let close = if rest.contains('}') {
-                Some((index - 1, rest))
-            } else {
-                statements[index..]
-                    .iter()
-                    .position(|later| later.contains('}'))
-                    .map(|offset| (index + offset, statements[index + offset].as_str()))
+    let mut at = 0;
+    while at < body.len() {
+        let rest = &body[at..];
+        let lead = rest.len()
+            - rest
+                .trim_start_matches(|c: char| c.is_whitespace() || c == ';')
+                .len();
+        at += lead;
+        let rest = &body[at..];
+        if rest.is_empty() {
+            break;
+        }
+        let line_end = rest.find('\n').map_or(body.len(), |end| at + end);
+        if let Some(open) = accessibility_field(rest, '{') {
+            // The block's text runs to its `}`, on any later line.
+            at = match rest[open..].find('}') {
+                Some(close) => at + open + close + 1,
+                None => line_end,
             };
-            if let Some((close_index, closing)) = close {
-                let after = closing.split_once('}').map_or("", |(_, after)| after);
-                count += usize::from(is_sequence_message(after.trim()));
-                index = close_index + 1;
-            }
             continue;
         }
-        count += usize::from(is_sequence_message(statement));
+        if accessibility_field(rest, ':').is_some() {
+            at = line_end;
+            continue;
+        }
+        let (end, next) = statement_end(body, at, line_end);
+        count += usize::from(is_sequence_message(body[at..end].trim()));
+        at = next;
     }
     count
 }
 
-/// A line's statements: Mermaid separates them with `;` as with line
-/// breaks, except the `;` that ends an entity code (`#9829;`, `#infin;`),
-/// which its docs offer for text.
-fn mermaid_statements(line: &str) -> Vec<&str> {
-    // A single-line `accTitle:` or `accDescr:` value runs to the line's
-    // end, `;` and all, as Mermaid's lexer reads it.
-    for field in ["acctitle", "accdescr"] {
-        if line
-            .get(..field.len())
-            .is_some_and(|head| head.eq_ignore_ascii_case(field))
-            && line[field.len()..].trim_start().starts_with(':')
-        {
-            return vec![line.trim()];
+/// Where an `accTitle` or `accDescr` field's value starts, when `rest`
+/// opens one with `mark` (`:` for a one-line value, `{` for a block; only
+/// `accDescr` has blocks): the keyword, any spaces, then the mark.
+fn accessibility_field(rest: &str, mark: char) -> Option<usize> {
+    let fields: &[&str] = if mark == '{' {
+        &["accdescr"]
+    } else {
+        &["acctitle", "accdescr"]
+    };
+    fields.iter().find_map(|field| {
+        let head = rest.get(..field.len())?;
+        if !head.eq_ignore_ascii_case(field) {
+            return None;
         }
-    }
-    let mut statements = Vec::new();
-    let mut start = 0;
-    // Where the entity a `#` opened has its name so far.
+        let after = &rest[field.len()..];
+        let spaces = after.len() - after.trim_start_matches([' ', '\t']).len();
+        after[spaces..]
+            .starts_with(mark)
+            .then_some(field.len() + spaces + mark.len_utf8())
+    })
+}
+
+/// The end of the statement starting at `at`, and where reading goes on:
+/// a `;` that ends no entity code, a `%%` outside quotes (the rest of the
+/// line is a comment), or the line's end.
+fn statement_end(body: &str, at: usize, line_end: usize) -> (usize, usize) {
+    let line = &body[at..line_end];
+    let mut quote: Option<char> = None;
+    // Where the name of the entity a `#` opened starts.
     let mut entity: Option<usize> = None;
-    for (at, ch) in line.char_indices() {
+    let mut chars = line.char_indices().peekable();
+    while let Some((offset, ch)) = chars.next() {
+        if let Some(open) = quote {
+            if ch == open {
+                quote = None;
+            }
+            continue;
+        }
         match ch {
-            '#' => entity = Some(at + 1),
+            '"' | '\'' => quote = Some(ch),
+            '%' if chars.peek().is_some_and(|&(_, next)| next == '%') => {
+                return (at + offset, line_end);
+            }
+            '#' => entity = Some(offset + 1),
             ';' => {
-                let ends_entity = entity.is_some_and(|name| name < at);
+                let ends_entity = entity.is_some_and(|name| name < offset);
                 entity = None;
                 if !ends_entity {
-                    statements.push(line[start..at].trim());
-                    start = at + 1;
+                    return (at + offset, at + offset + 1);
                 }
             }
             ch if ch.is_ascii_alphanumeric() => {}
             _ => entity = None,
         }
     }
-    statements.push(line[start..].trim());
-    statements.retain(|statement| !statement.is_empty());
-    statements
-}
-
-/// The text after `{` when a line opens an `accDescr { … }` block: the
-/// keyword, then nothing but spaces before the brace.
-fn description_block_opening(line: &str) -> Option<&str> {
-    let keyword = line.get(..8)?;
-    if !keyword.eq_ignore_ascii_case("accdescr") {
-        return None;
-    }
-    line[8..].trim_start().strip_prefix('{')
-}
-
-/// A line without its trailing `%%` comment, as the renderer reads it: a
-/// `%%` inside single or double quotes is text.
-fn strip_trailing_mermaid_comment(line: &str) -> String {
-    let mut quote: Option<char> = None;
-    let mut chars = line.chars().peekable();
-    let mut out = String::new();
-    while let Some(ch) = chars.next() {
-        if let Some(open) = quote {
-            if ch == open {
-                quote = None;
-            }
-        } else if ch == '"' || ch == '\'' {
-            quote = Some(ch);
-        } else if ch == '%' && chars.peek() == Some(&'%') {
-            break;
-        }
-        out.push(ch);
-    }
-    out.trim().to_string()
+    (line_end, line_end)
 }
 
 /// Whether a sequence diagram's statement is a message: an arrow before
@@ -778,15 +767,20 @@ fn mermaid_structured_description(source: &str) -> String {
         ),
         None => MermaidKind::Unknown,
     };
-    let body = trimmed
-        .lines()
-        .skip(kind_line_index.map_or(0, |index| index + 1))
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with("%%"));
+    let body_lines = || {
+        trimmed
+            .lines()
+            .skip(kind_line_index.map_or(0, |index| index + 1))
+    };
     let count = if matches!(kind, MermaidKind::SequenceDiagram) {
-        sequence_message_count(body)
+        // Whole, comments and all: a description block's text runs across
+        // lines and comment marks to its `}`.
+        sequence_message_count(&body_lines().collect::<Vec<_>>().join("\n"))
     } else {
-        body.count()
+        body_lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with("%%"))
+            .count()
     };
     match kind {
         MermaidKind::Flowchart => format!(
@@ -1584,6 +1578,17 @@ mod tests {
             (
                 "sequenceDiagram\nparticipant link\nparticipant B\nlink ->> B: hi\nlink->>B: hi\n",
                 2,
+            ),
+            // Codex round 6: a field after a `;`, and a comment mark inside a
+            // description block, which runs to its `}` whatever it holds.
+            (
+                "sequenceDiagram\nparticipant A; accDescr: Round trip; A->>B sends\n\
+                 participant B; accTitle: T; A->>B\nA->>B: real\n",
+                1,
+            ),
+            (
+                "sequenceDiagram\naccDescr {\nA->>B is a request.\nUse %% for comments. }\nA->>B: real\n",
+                1,
             ),
             // Codex round 5: an accessibility field's value runs to the end
             // of its line, semicolons and arrows included.
