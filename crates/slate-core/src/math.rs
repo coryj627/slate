@@ -910,9 +910,11 @@ const STATE_CHANGES: &[&str] = &[
     "scriptscriptstyle",
 ];
 
-/// Control words whose last argument pulldown-latex 0.8 reads in text mode
-/// (`parser/primitives.rs:156`, `:500`, `:526`, `:1505-1512`), each with
-/// how many arguments it takes (the colour boxes take their colours first).
+/// Control words whose last argument pulldown-latex 0.8 reads as text, not
+/// as a formula (`parser/primitives.rs:156`, `:500`, `:526`, `:1505-1512`,
+/// and `\mathop`'s braced group, which `atom_group` writes out whole as an
+/// operator's name, `:2047-2051`), each with how many arguments it takes
+/// (the colour boxes take their colours first).
 const TEXT_ARGUMENT_COMMANDS: &[(&str, usize)] = &[
     ("text", 1),
     ("textrm", 1),
@@ -921,6 +923,7 @@ const TEXT_ARGUMENT_COMMANDS: &[(&str, usize)] = &[
     ("textsf", 1),
     ("texttt", 1),
     ("operatorname", 1),
+    ("mathop", 1),
     ("colorbox", 2),
     ("fcolorbox", 3),
 ];
@@ -2983,6 +2986,9 @@ mod tests {
             // round 2), and macros, whose parameters can take a script mark
             // as a plain argument (Codex round 1).
             "\\text x^\\rm a",
+            // `\mathop`'s group is an operator's name, as written (Codex
+            // round 2).
+            "\\mathop{x^\\rm a}",
             "\\def\\drop#1#2{f}\\drop^\\rm a",
             "\\newcommand{\\T}[1]{\\text{#1}}\\T{x^\\rm a}",
             "x^\\rm a \\let\\a\\b",
