@@ -493,11 +493,19 @@ struct MathCatWorker {
 static MATHCAT_WORKER: std::sync::OnceLock<std::sync::Mutex<MathCatWorker>> =
     std::sync::OnceLock::new();
 
+/// The MathCAT worker's stack. MathCAT recurses once or more per level of
+/// a formula's nesting, up to its limit of 512 levels; at the default 2 MiB
+/// a debug build overflowed at 225 nested groups or 125 nested roots, and an
+/// overflow ends the app (46-07's red team, with #2006). The stack is
+/// reserved, not committed, so the size costs address space only.
+const MATHCAT_WORKER_STACK_BYTES: usize = 64 * 1024 * 1024;
+
 fn worker_handle() -> &'static std::sync::Mutex<MathCatWorker> {
     MATHCAT_WORKER.get_or_init(|| {
         let (tx, rx) = std::sync::mpsc::channel::<RenderRequest>();
         std::thread::Builder::new()
             .name("slate-mathcat".to_string())
+            .stack_size(MATHCAT_WORKER_STACK_BYTES)
             .spawn(move || mathcat_worker_loop(rx))
             .expect("MathCAT worker thread must spawn");
         std::sync::Mutex::new(MathCatWorker { tx })
@@ -902,6 +910,20 @@ const STATE_CHANGES: &[&str] = &[
     "scriptscriptstyle",
 ];
 
+/// Control words whose last arguments pulldown-latex 0.8 reads in text mode
+/// (`parser/primitives.rs:156`, `:500`, `:526`, `:1505-1512`).
+const TEXT_ARGUMENT_COMMANDS: &[&str] = &[
+    "text",
+    "textrm",
+    "textbf",
+    "textit",
+    "textsf",
+    "texttt",
+    "operatorname",
+    "colorbox",
+    "fcolorbox",
+];
+
 /// `latex` with each state change written straight after a script mark
 /// grouped with the argument after it, and the change written again after
 /// the group (`x^\rm a b` becomes `x^{\rm a}\rm  b`); `None` when there is
@@ -981,7 +1003,27 @@ fn state_change_scripts_grouped(latex: &str) -> Option<String> {
     let mut i = 0;
     while i < bytes.len() {
         match bytes[i] {
-            b'\\' => i = control_end(i),
+            b'\\' => {
+                let end = control_end(i);
+                // A text-mode argument is text, not a formula: its groups
+                // are passed over whole.
+                if TEXT_ARGUMENT_COMMANDS.contains(&&latex[i + 1..end]) {
+                    let mut at = end;
+                    if bytes.get(at) == Some(&b'*') {
+                        at += 1;
+                    }
+                    loop {
+                        let next = skip_blank(at);
+                        match (bytes.get(next), argument_end(next)) {
+                            (Some(b'{'), Some(group_end)) => at = group_end,
+                            _ => break,
+                        }
+                    }
+                    i = at;
+                } else {
+                    i = end;
+                }
+            }
             b'%' => i = comment_end(i),
             b'^' | b'_' => {
                 i += 1;
@@ -994,9 +1036,21 @@ fn state_change_scripts_grouped(latex: &str) -> Option<String> {
                 if !STATE_CHANGES.contains(&word) {
                     continue;
                 }
-                let Some(argument) = argument_end(skip_blank(end)) else {
+                // Only a braced group or one character is an argument
+                // whose end is known here: a control sequence may take
+                // arguments of its own, or be another state change.
+                let argument_start = skip_blank(end);
+                if bytes.get(argument_start) == Some(&b'\\') {
+                    continue;
+                }
+                let Some(argument) = argument_end(argument_start) else {
                     continue;
                 };
+                // A script or prime after the argument would take the group
+                // as its base.
+                if matches!(bytes.get(skip_blank(argument)), Some(b'^' | b'_' | b'\'')) {
+                    continue;
+                }
                 out.push_str(&latex[copied..start]);
                 out.push('{');
                 out.push_str(&latex[start..argument]);
@@ -2877,6 +2931,42 @@ mod tests {
         assert!(!block.braille.is_empty(), "the formula has braille");
     }
 
+    /// What the `s9.rm` grouping leaves alone (46-07's red team): text-mode
+    /// arguments, a script or prime after the argument (its base would be
+    /// the group), a state change or a command as the argument (its own
+    /// arguments would be left outside), and `\color`, which takes one.
+    #[test]
+    fn the_state_change_grouping_leaves_text_and_unclear_arguments_alone() {
+        for source in [
+            "\\text{x^\\rm a}",
+            "\\textrm{x^\\rm a}",
+            "\\operatorname{f^\\rm a}",
+            "\\operatorname*{f^\\rm a}",
+            "\\colorbox{red}{a_\\bf b}",
+            "\\sum_\\rm i^n a_i",
+            "x^\\rm a^b",
+            "x^\\rm a_b",
+            "x^\\rm a'",
+            "x^\\it\\rm a",
+            "x^\\rm\\sqrt 2",
+            "x^\\color{red} a",
+        ] {
+            assert_eq!(state_change_scripts_grouped(source), None, "{source}");
+        }
+        for (source, grouped) in [
+            ("x^\\rm a", "x^{\\rm a}\\rm "),
+            ("x^\\rm{ab} c", "x^{\\rm{ab}}\\rm  c"),
+            ("x_\\max^\\rm a", "x_\\max^{\\rm a}\\rm "),
+            ("\\text{b} x^\\rm a", "\\text{b} x^{\\rm a}\\rm "),
+        ] {
+            assert_eq!(
+                state_change_scripts_grouped(source).as_deref(),
+                Some(grouped),
+                "{source}"
+            );
+        }
+    }
+
     /// #2006: content nested past MathCAT's depth limit (512) inside an
     /// element MathCAT rejects for its number of children made MathCAT's
     /// error printer recurse once per level and overflow the worker's
@@ -2885,11 +2975,16 @@ mod tests {
     #[test]
     fn a_formula_nested_past_mathcats_limit_falls_back_without_overflowing() {
         let deep = |n: usize| format!("{}x{}", "{".repeat(n), "}".repeat(n));
+        // Shapes that still reach MathCAT's printer: a script with nothing
+        // in its slot (46-07's red team: `\\frac{deep}\\sin` and
+        // `{deep}^\\rm a` are whole elements now and passed without the
+        // guard).
         for source in [
-            format!("\\frac{{{}}}\\sin", deep(8_000)),
-            format!("{}^\\rm a", deep(8_000)),
+            format!("{}^\\rm", deep(8_000)),
+            format!("{}^\\color{{red}} a", deep(7_990)),
         ] {
             assert!(source.len() <= MAX_FORMULA_SOURCE_BYTES, "{}", source.len());
+            let started = std::time::Instant::now();
             let block = render_math(
                 &RawMathBlock {
                     source: source.clone(),
@@ -2901,6 +2996,44 @@ mod tests {
             );
             assert_eq!(block.speech, format!("Math expression: {source}"));
             assert!(block.braille.is_empty());
+            // With the worker's stack sized for MathCAT's limit, the printer
+            // no longer overflows, but without the refusal it took 322 s on
+            // these two formulas (a debug build), holding every other
+            // formula's render behind it. Refused, it takes about a second.
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(60),
+                "{:?}",
+                started.elapsed()
+            );
+        }
+    }
+
+    /// 46-07's red team: formulas MathCAT takes, nested under its 512
+    /// limit, overflowed the worker's 2 MiB stack in MathCAT's own
+    /// recursion (a debug build; 225 braces or 125 roots were enough). The
+    /// worker's stack is sized for MathCAT's limit.
+    #[test]
+    fn a_formula_nested_under_mathcats_limit_renders_without_overflowing() {
+        let nest = |open: &str, middle: &str, close: &str, n: usize| {
+            format!("{}{middle}{}", open.repeat(n), close.repeat(n))
+        };
+        for source in [
+            nest("{", "x", "}", 510),
+            nest("\\sqrt{", "x", "}", 250),
+            nest("x^{", "y", "}", 250),
+            nest("\\frac{", "x}{y", "}", 250),
+            nest("\\left(", "x", "\\right)", 500),
+        ] {
+            let block = render_math(
+                &RawMathBlock {
+                    source: source.clone(),
+                    display_style: MathDisplayStyle::Block,
+                    line: 1,
+                    byte_offset: 0,
+                },
+                MathPrefs::default(),
+            );
+            assert!(!block.speech.is_empty(), "{}", &source[..20]);
         }
     }
 
