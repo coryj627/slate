@@ -21,7 +21,11 @@ namespace SlateWindows.Tests;
 /// itself after <see cref="HoldLimit"/>, four times the deadline, so on a
 /// build where the surface waits for the scan the fact fails on its
 /// deadline instead of hanging, and a loaded machine does not fail a
-/// surface that did not wait.
+/// surface that did not wait. Plan 47 CB-45d (#1718) moves the sidebar
+/// filter onto the same read connection: a filter typed, or a tag chosen,
+/// during a rescan speaks its count from before the scan at once, and the
+/// rescan's re-sync speaks the corrected count when the total changed (the
+/// owner's answers of 2026-12-19 to CB-45d's question, parts 1 and 3).
 /// </summary>
 public sealed class FilesSidebarReadConnectionTests
 {
@@ -258,6 +262,189 @@ public sealed class FilesSidebarReadConnectionTests
         }
     }
 
+    /// <summary>CB-45d W1 (<c>filter_files</c>): a filter typed during a
+    /// rescan lists its rows and speaks its count before the scan ends, from
+    /// the index as it stood before the scan: the five notes of
+    /// <c>gone</c>, which the scan removes.</summary>
+    [Fact]
+    public void AFilterTypedDuringARescanAnswersWhileTheScanHoldsTheWriter()
+    {
+        using var rig = new Rig();
+        rig.ChangeOutside();
+        using var held = new HeldScan(rig.Session);
+
+        var clock = Stopwatch.StartNew();
+        rig.Sidebar.FilterText = "#gonetag";
+        _ = rig.DrainUntil(() => rig.Counts().Length > 0 && rig.Sidebar.FilterCompletion.IsCompleted, Deadline);
+        clock.Stop();
+
+        held.AssertAnsweredWhileHeld(clock.Elapsed, "the typed filter's rows and count");
+        Assert.Equal([new A11yEvent.FileListCount(5, null)], rig.Counts());
+        Assert.Equal(
+            ["gone/g0.md", "gone/g1.md", "gone/g2.md", "gone/g3.md", "gone/g4.md"],
+            Paths(rig.Sidebar.FilterResults).Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>CB-45d W2 (the owner's answer to part 1, "Accept two
+    /// counts"): a filter typed during a rescan speaks the count from before
+    /// the scan at once; when the scan's changes publish the tree, the
+    /// filter's automatic re-run lists the scan's rows and speaks the
+    /// corrected count, two counts where one was spoken.</summary>
+    [Fact]
+    public void AFilterTypedDuringARescanSpeaksTheCorrectedCountWhenTheScanChangedIt()
+    {
+        using var rig = new Rig();
+        rig.ChangeOutside();
+        rig.Write("new/t0.md", "# T0\n\n#test\n");
+        rig.Write("new/t1.md", "# T1\n\n#test\n");
+        using (var held = new HeldScan(rig.Session))
+        {
+            var clock = Stopwatch.StartNew();
+            rig.Sidebar.FilterText = "#test";
+            _ = rig.DrainUntil(() => rig.Counts().Length > 0 && rig.Sidebar.FilterCompletion.IsCompleted, Deadline);
+            clock.Stop();
+
+            held.AssertAnsweredWhileHeld(clock.Elapsed, "the typed filter's rows and count");
+            Assert.Equal([new A11yEvent.FileListCount(50, null)], rig.Counts());
+            Assert.DoesNotContain("new/t0.md", Paths(rig.Sidebar.FilterResults));
+            held.Release();
+        }
+
+        rig.RescanRefresh();
+        Assert.True(
+            rig.DrainUntil(() => rig.Sidebar.FilterCompletion.IsCompleted, TimeSpan.FromSeconds(20)),
+            "the filter's re-run after the re-sync never settled");
+
+        Assert.Equal(
+            [new A11yEvent.FileListCount(50, null), new A11yEvent.FileListCount(52, null)],
+            rig.Counts());
+        Assert.Equal(52, rig.Sidebar.FilterResults.Count);
+        Assert.Contains("new/t0.md", Paths(rig.Sidebar.FilterResults));
+        Assert.Contains("new/t1.md", Paths(rig.Sidebar.FilterResults));
+    }
+
+    /// <summary>CB-45d W2's twin: a scan that renames a matching note and
+    /// leaves the total as it was changes the rows the re-run lists and says
+    /// nothing more (the count is de-duplicated on query, scope and
+    /// total).</summary>
+    [Fact]
+    public void AFilterTypedDuringARescanSaysNothingMoreWhenTheTotalHolds()
+    {
+        using var rig = new Rig();
+        File.Move(Path.Combine(rig.Root, "note7.md"), Path.Combine(rig.Root, "renamed7.md"));
+        using (var held = new HeldScan(rig.Session))
+        {
+            var clock = Stopwatch.StartNew();
+            rig.Sidebar.FilterText = "#test";
+            _ = rig.DrainUntil(() => rig.Counts().Length > 0 && rig.Sidebar.FilterCompletion.IsCompleted, Deadline);
+            clock.Stop();
+
+            held.AssertAnsweredWhileHeld(clock.Elapsed, "the typed filter's rows and count");
+            Assert.Equal([new A11yEvent.FileListCount(50, null)], rig.Counts());
+            Assert.Contains("note7.md", Paths(rig.Sidebar.FilterResults));
+            held.Release();
+        }
+
+        rig.RescanRefresh();
+        Assert.True(
+            rig.DrainUntil(
+                () => rig.Sidebar.FilterCompletion.IsCompleted
+                    && Paths(rig.Sidebar.FilterResults).Contains("renamed7.md"),
+                TimeSpan.FromSeconds(20)),
+            "the filter's re-run after the re-sync never listed the renamed note");
+
+        Assert.Equal([new A11yEvent.FileListCount(50, null)], rig.Counts());
+        Assert.Equal(50, rig.Sidebar.FilterResults.Count);
+        Assert.DoesNotContain("note7.md", Paths(rig.Sidebar.FilterResults));
+    }
+
+    /// <summary>CB-45d W6 (<c>ApplyTagActivation</c>): a tag chosen in the
+    /// editor during a rescan lists its files and speaks "File list, 2
+    /// items. Filtered by tag gone words." before the scan ends. The tag
+    /// holds a space, so it is the out-of-band tag scope, the
+    /// <c>scope_tag</c> of <c>filter_files</c>.</summary>
+    [Fact]
+    public void ATagChosenInTheEditorDuringARescanListsItsFilesWhileTheScanHoldsTheWriter()
+    {
+        const string Spaced = "---\ntags: [\"gone words\"]\n---\n\n# Spaced\n";
+        using var rig = new Rig(("gone/s0.md", Spaced), ("gone/s1.md", Spaced));
+        rig.ChangeOutside();
+        using var held = new HeldScan(rig.Session);
+
+        var clock = Stopwatch.StartNew();
+        rig.Sidebar.ActivateTag("gone words");
+        _ = rig.DrainUntil(() => rig.Counts().Length > 0 && rig.Sidebar.FilterCompletion.IsCompleted, Deadline);
+        clock.Stop();
+
+        held.AssertAnsweredWhileHeld(clock.Elapsed, "the editor tag's list and count");
+        Assert.Equal("gone words", rig.Sidebar.ScopeTag);
+        Assert.Equal([new A11yEvent.FileListCount(2, "gone words")], rig.Counts());
+        Assert.Equal(["gone/s0.md", "gone/s1.md"], Paths(rig.Sidebar.FilterResults).Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>CB-45d W7 (the owner's answer to part 3, "Accept"): a filter
+    /// typed while one of Slate's own changes runs speaks the count from
+    /// before the change at once. The change is a note sent to the Recycle
+    /// Bin from the Files pane, and the session's connection is held while
+    /// it runs. When the change ends, its own sentence is the status line
+    /// again after the tree's publication, the filter's automatic re-run
+    /// lists the change's rows, and no second count is spoken (W7-7's
+    /// etiquette: no count after a change's own sentence).</summary>
+    /// <remarks>Core offers no seam that parks inside the trash's own call
+    /// while it holds the session's connection, so a held rescan holds that
+    /// connection for it, and the trash, started first, waits behind the
+    /// same connection: the filter meets a change that is running and a
+    /// session whose connection is taken, as it meets the trash's own
+    /// hold.</remarks>
+    [Fact]
+    public void AFilterTypedDuringASlateOwnedChangeSpeaksTheCountFromBeforeIt()
+    {
+        using var rig = new Rig();
+        rig.Sidebar.SelectedNode = rig.Top("note5.md");
+        using (var held = new HeldScan(rig.Session))
+        {
+            SynchronizationContext? previous = SynchronizationContext.Current;
+            SynchronizationContext.SetSynchronizationContext(rig.Context);
+            try
+            {
+                rig.Sidebar.DeleteCommand.Execute(null);
+            }
+            finally
+            {
+                SynchronizationContext.SetSynchronizationContext(previous);
+            }
+
+            Assert.True(rig.Sidebar.IsTrashing, "premise: the trash did not start");
+
+            var clock = Stopwatch.StartNew();
+            rig.Sidebar.FilterText = "#test";
+            _ = rig.DrainUntil(() => rig.Counts().Length > 0 && rig.Sidebar.FilterCompletion.IsCompleted, Deadline);
+            clock.Stop();
+
+            held.AssertAnsweredWhileHeld(clock.Elapsed, "the filter typed during the trash");
+            Assert.True(rig.Sidebar.IsTrashing, "the trash ended before the filter answered, so the filter never met it");
+            Assert.Equal([new A11yEvent.FileListCount(50, null)], rig.Counts());
+            Assert.Contains("note5.md", Paths(rig.Sidebar.FilterResults));
+            held.Release();
+        }
+
+        Assert.True(
+            rig.DrainUntil(
+                () => rig.Sidebar.TrashCompletion.IsCompleted
+                    && rig.Sidebar.TreeRefreshCompletion.IsCompleted
+                    && rig.Sidebar.FilterCompletion.IsCompleted
+                    && !Paths(rig.Sidebar.FilterResults).Contains("note5.md"),
+                TimeSpan.FromSeconds(20)),
+            "the trash, its publication and the filter's re-run never settled");
+
+        string moved = Assert.Single(
+            rig.Announced.OfType<A11yEvent.HostComposed>(),
+            sentence => sentence.Text.StartsWith("Moved ", StringComparison.Ordinal)).Text;
+        Assert.StartsWith(moved, rig.Sidebar.Status, StringComparison.Ordinal);
+        Assert.Equal(49, rig.Sidebar.FilterResults.Count);
+        Assert.Equal([new A11yEvent.FileListCount(50, null)], rig.Counts());
+    }
+
     private static List<string> TagNames(IEnumerable<SidebarTagViewModel> tags) =>
         [.. tags.SelectMany(tag => TagNames(tag.Children).Prepend(tag.Full))];
 
@@ -285,13 +472,17 @@ public sealed class FilesSidebarReadConnectionTests
     /// <summary>A vault of 50 notes, the folders <c>f1</c> (two notes) and
     /// <c>gone</c> (five notes tagged <c>#gonetag</c> and a picture), a
     /// picture in <c>media</c> and a canvas with a note card, scanned; and a
-    /// sidebar whose tree work runs on the pool and publishes through a
-    /// pumped context, as the shell's dispatcher would.</summary>
+    /// sidebar whose tree work and filter runs go to the pool and publish
+    /// through a pumped context, as the shell's dispatcher would, with no
+    /// filter debounce. What the sidebar announces is kept
+    /// (<see cref="Announced"/>).</summary>
     private sealed class Rig : IDisposable
     {
         private readonly FixtureVault _fixture = FixtureVault.Create(50, "cb45c-read-connection");
 
-        public Rig()
+        /// <param name="extra">Plan 47 CB-45d: more files, written before the
+        /// first scan.</param>
+        public Rig(params (string Path, string Text)[] extra)
         {
             Write("f1/a.md", "# A\n");
             Write("f1/b.md", "# B\n");
@@ -314,6 +505,11 @@ public sealed class FilesSidebarReadConnectionTests
                   "edges": []
                 }
                 """);
+            foreach ((string path, string text) in extra)
+            {
+                Write(path, text);
+            }
+
             Session = VaultSession.OpenFilesystem(Root);
             using (var cancel = new CancelToken())
             {
@@ -322,12 +518,15 @@ public sealed class FilesSidebarReadConnectionTests
 
             Sidebar = new FilesSidebarViewModel(
                 Session,
-                _ => { },
+                Announced.Enqueue,
                 vaultRoot: Root,
                 localAppDataRoot: DeviceStateForTests.FreshFileRecentsRoot(),
+                filterUiContext: Context,
                 treeUiContext: Context,
                 treeWorker: (work, token) => Task.Run(work, token),
-                moveToWorker: (work, token) => Task.Run(work, token));
+                filterWorker: (work, token) => Task.Run(work, token),
+                moveToWorker: (work, token) => Task.Run(work, token),
+                filterDelay: _ => Task.CompletedTask);
             Assert.True(
                 DrainUntil(() => Sidebar.TreeRefreshCompletion.IsCompleted, TimeSpan.FromSeconds(20)),
                 "premise: the first tree never landed");
@@ -342,6 +541,14 @@ public sealed class FilesSidebarReadConnectionTests
         public PumpSynchronizationContext Context { get; } = new();
 
         public FilesSidebarViewModel Sidebar { get; }
+
+        /// <summary>Plan 47 CB-45d: everything the sidebar announced, in
+        /// order.</summary>
+        public ConcurrentQueue<A11yEvent> Announced { get; } = new();
+
+        /// <summary>Plan 47 CB-45d: the filter's spoken counts, in
+        /// order.</summary>
+        public A11yEvent.FileListCount[] Counts() => [.. Announced.OfType<A11yEvent.FileListCount>()];
 
         public FileTreeNodeViewModel Top(string path) => Sidebar.RootNodes.Single(node => node.Path == path);
 
@@ -370,7 +577,8 @@ public sealed class FilesSidebarReadConnectionTests
             Assert.Equal(0UL, refresh.Result);
         }
 
-        private void Write(string relative, string text)
+        /// <summary>A file written in the vault, outside Slate.</summary>
+        public void Write(string relative, string text)
         {
             string path = Path.Combine(Root, relative);
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);

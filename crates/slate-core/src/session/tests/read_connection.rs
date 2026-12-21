@@ -30,7 +30,7 @@ const PAST_THE_SPACING: Duration = Duration::from_millis(1_001);
 /// poll their token every 20 ms; the bound leaves room for a loaded runner
 /// to schedule the rank's thread, and a wait that does not watch its token
 /// still never answers within it (the merge judge's minor 1).
-const CANCELLED_ANSWER_BOUND: Duration = Duration::from_millis(1_000);
+pub(super) const CANCELLED_ANSWER_BOUND: Duration = Duration::from_millis(1_000);
 
 fn note(index: usize) -> String {
     format!(
@@ -65,7 +65,7 @@ fn rank(session: &VaultSession) -> Result<crate::switcher::SwitcherRankPage, Vau
 
 /// A TRUNCATE checkpoint from the session's connection: `(busy, log
 /// frames, checkpointed frames)`. Busy means a reader pins the log.
-fn truncate_checkpoint(session: &VaultSession) -> (i64, i64, i64) {
+pub(super) fn truncate_checkpoint(session: &VaultSession) -> (i64, i64, i64) {
     session
         .conn
         .lock()
@@ -78,7 +78,7 @@ fn truncate_checkpoint(session: &VaultSession) -> (i64, i64, i64) {
 
 /// Whether the read connection is open and outside any transaction with
 /// nothing stepping, read without opening one.
-fn read_connection_is_idle(session: &VaultSession) -> Option<bool> {
+pub(super) fn read_connection_is_idle(session: &VaultSession) -> Option<bool> {
     let seat = session.hold_read_seat_for_tests();
     seat.connection().map(idle)
 }
