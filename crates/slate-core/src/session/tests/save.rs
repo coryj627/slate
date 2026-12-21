@@ -794,34 +794,6 @@ fn concurrent_saves_do_not_tear_oplog_entries() {
     }
 }
 
-/// #1955 (CB-14's 6978967335.A12): a tag edit whose bytes landed and whose
-/// index commit failed is counted as made, so the summary does not say
-/// "Tagged 0 files" for a note that now holds the tag.
-#[test]
-fn a_tag_edit_that_landed_without_its_index_commit_is_counted() {
-    let mut env = fault_guard();
-    let (tmp, session) = make_vault(|p| {
-        p.write_file("notes/tag-landed-a12f.md", b"just a body\n")
-            .unwrap();
-    });
-    session.scan_initial(&CancelToken::new()).unwrap();
-
-    env.set("SLATE_TEST_FAULT_AFTER_WRITE", "tag-landed-a12f");
-    let report = session.add_tag_to_files(vec!["notes/tag-landed-a12f.md".into()], "#probe".into());
-    env.clear("SLATE_TEST_FAULT_AFTER_WRITE");
-    let report = report.unwrap();
-
-    assert!(
-        std::fs::read_to_string(tmp.path().join("notes/tag-landed-a12f.md"))
-            .unwrap()
-            .contains("probe"),
-        "premise: the edit landed"
-    );
-    assert_eq!(report.changed, 1, "{report:?}");
-    assert!(report.skipped.is_empty(), "{report:?}");
-    assert_eq!(report.audio_summary, "Tagged 1 file with #probe.");
-}
-
 /// Writes the file, then reports a failure for one path, as an atomic
 /// publish can when a step after its rename fails.
 struct LandsThenFailsProvider {

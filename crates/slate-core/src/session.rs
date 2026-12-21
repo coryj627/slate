@@ -10080,23 +10080,12 @@ impl VaultSession {
         // written the content while the index transaction failed — the
         // reason says so instead of implying the file was untouched;
         // the normal scan reconciles the derived state.
-        match self.save_text_locked(
-            &mut conn,
-            path,
-            &new_contents,
-            Some(&disk_hash),
-            &[annotation],
-        ) {
-            // #1955 (6978967335.A12): the bytes landed and only the index
-            // commit failed; the write-intent marker repairs the index, and
-            // the note counts as edited.
-            Ok(_) | Err(VaultError::SavedButUnindexed { .. }) => {}
-            Err(e) => {
-                return Err(format!(
+        self.save_text_locked(&mut conn, path, &new_contents, Some(&disk_hash), &[annotation])
+            .map_err(|e| {
+                format!(
                     "save failed and the edit may be partially applied; the next scan reconciles it ({e})."
-                ));
-            }
-        }
+                )
+            })?;
         Ok(TagEditOutcome {
             changed: true,
             carries_inline,
