@@ -620,8 +620,10 @@ fn sequence_message_count(body: &str) -> usize {
             continue;
         }
         if let Some(value) = accessibility_field(rest, ':') {
-            // The value runs to the end of the line its `:` is on.
-            at = line_end_from(at + value);
+            // White space after the `:`, line breaks included, is taken
+            // (`\s*`); the value is the rest of the line it reaches.
+            let after = &rest[value..];
+            at = line_end_from(at + value + after.len() - after.trim_start().len());
             continue;
         }
         let (end, next) = statement_end(body, at, line_end);
@@ -696,7 +698,13 @@ fn statement_end(body: &str, at: usize, line_end: usize) -> (usize, usize) {
 }
 
 /// Whether a sequence diagram's statement is a message: an arrow before
-/// its text, on a statement no declaration keyword starts. The arrows are
+/// its text, on a statement no declaration keyword starts. Mermaid's lexer
+/// tries its keywords before its actor rule, each ending at a word
+/// boundary (jison adds `\b` to a literal that ends in a letter), so a
+/// keyword starts a declaration whatever follows it (`link ->> B` does not
+/// parse), and `endpoint` or `Andrew` is an actor. Only `title` needs
+/// white space or a `:` after it to be one (`title\s`, `title:\s`);
+/// `title->>B: hi` is a message from an actor named `title`. The arrows are
 /// Mermaid's (`->`, `-x`, `-)`, the half arrows `-|`, `-/`, `-\` and their
 /// mirrors, with any `>`, `-` or `<` around them) and the renderer's
 /// left-pointing `<-`.
@@ -721,30 +729,31 @@ fn is_sequence_message(statement: &str) -> bool {
         "deactivate",
         "autonumber",
         "box",
-        "title",
         "create",
         "destroy",
         "link",
         "links",
         "properties",
         "details",
+        "over",
         "accTitle",
         "accDescr",
     ];
     const ARROWS: &[&str] = &[
         "->", "<-", "-x", "-X", "-)", "-|", "|-", "-/", "/-", "-\\", "\\-",
     ];
-    let first = statement
-        .split(|c: char| c.is_whitespace() || c == ':')
-        .next()
-        .unwrap_or("");
-    // A keyword is one only when no arrow follows it: `link ->> B: hi` is
-    // a message from an actor named `link`, as Mermaid's grammar allows.
-    let after_first = statement[first.len()..].trim_start();
-    if NOT_MESSAGES
+    let word_end = statement
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .unwrap_or(statement.len());
+    let first = &statement[..word_end];
+    let after = statement[word_end..].chars().next();
+    if first.eq_ignore_ascii_case("title") {
+        if after.is_none_or(|c| c.is_whitespace() || c == ':') {
+            return false;
+        }
+    } else if NOT_MESSAGES
         .iter()
         .any(|keyword| first.eq_ignore_ascii_case(keyword))
-        && !after_first.starts_with(['-', '<'])
     {
         return false;
     }
@@ -1584,9 +1593,30 @@ mod tests {
                 "sequenceDiagram\nparticipant A; accDescr {\nA->>B: description only\n}\nA->>B: real\n",
                 1,
             ),
+            // Codex round 4 read `link ->> B` as a message; Mermaid's lexer
+            // takes `link` as its keyword there, so neither line is one
+            // (round 8: keywords end at a word boundary, `title` needs a
+            // space or `:`).
             (
                 "sequenceDiagram\nparticipant link\nparticipant B\nlink ->> B: hi\nlink->>B: hi\n",
-                2,
+                0,
+            ),
+            (
+                "sequenceDiagram\ntitle ->> versus -->>\nloop -> retry\nA->>B: ping\nend\n",
+                1,
+            ),
+            (
+                "sequenceDiagram\ntitle->>B: hi\nendpoint->>B: hi\nAndrew->>B: hi\n",
+                3,
+            ),
+            // Round 8: white space after a field's `:`, line breaks included.
+            (
+                "sequenceDiagram\naccDescr:\n  A->>B: describes the request\nB->>A: actual reply\n",
+                1,
+            ),
+            (
+                "sequenceDiagram\naccTitle:\nA->>B: the title\nB->>A: actual reply\n",
+                1,
             ),
             // Codex round 7: an apostrophe is text, and a block's `{` may
             // follow a line break.
