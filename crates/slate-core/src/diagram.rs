@@ -579,12 +579,41 @@ pub fn structured_description(source: &str, dialect: DiagramDialect) -> String {
     }
 }
 
-/// Whether a sequence diagram's line is a message, the interaction its
-/// name counts: an arrow (`->`, `-x`, `-)`, with any `>`, `-` or `<` around
-/// it) before the message text, on a line no declaration keyword starts.
-/// Participants, actors, notes, blocks and activations are not
-/// interactions (#1955 comment 6932916826).
-fn is_sequence_message(line: &str) -> bool {
+/// How many messages, the interactions its name counts, a sequence
+/// diagram's body holds. A statement is a line, or a part of one a `;`
+/// separates (Mermaid ends a statement at either), and a message is one
+/// with an arrow before its text, on a line no declaration keyword starts.
+/// Participants, actors, notes, blocks, activations and the lines of an
+/// `accDescr { … }` description are not interactions (#1955 comment
+/// 6932916826).
+fn sequence_message_count<'a>(lines: impl Iterator<Item = &'a str>) -> usize {
+    let mut in_description = false;
+    let mut count = 0;
+    for line in lines {
+        if in_description {
+            in_description = !line.contains('}');
+            continue;
+        }
+        let lower = line.to_ascii_lowercase();
+        if lower.starts_with("accdescr") && line.contains('{') && !line.contains('}') {
+            in_description = true;
+            continue;
+        }
+        count += line
+            .split(';')
+            .map(str::trim)
+            .filter(|statement| is_sequence_message(statement))
+            .count();
+    }
+    count
+}
+
+/// Whether a sequence diagram's statement is a message: an arrow before
+/// its text, on a statement no declaration keyword starts. The arrows are
+/// Mermaid's (`->`, `-x`, `-)`, the half arrows `-|`, `-/`, `-\` and their
+/// mirrors, with any `>`, `-` or `<` around them) and the renderer's
+/// left-pointing `<-`.
+fn is_sequence_message(statement: &str) -> bool {
     const NOT_MESSAGES: &[&str] = &[
         "participant",
         "actor",
@@ -594,6 +623,7 @@ fn is_sequence_message(line: &str) -> bool {
         "else",
         "opt",
         "par",
+        "par_over",
         "and",
         "critical",
         "option",
@@ -609,10 +639,15 @@ fn is_sequence_message(line: &str) -> bool {
         "destroy",
         "link",
         "links",
+        "properties",
+        "details",
         "accTitle",
         "accDescr",
     ];
-    let first = line
+    const ARROWS: &[&str] = &[
+        "->", "<-", "-x", "-X", "-)", "-|", "|-", "-/", "/-", "-\\", "\\-",
+    ];
+    let first = statement
         .split(|c: char| c.is_whitespace() || c == ':')
         .next()
         .unwrap_or("");
@@ -622,8 +657,8 @@ fn is_sequence_message(line: &str) -> bool {
     {
         return false;
     }
-    let head = line.split(':').next().unwrap_or(line);
-    ["->", "-x", "-)"].iter().any(|arrow| head.contains(arrow))
+    let head = statement.split(':').next().unwrap_or(statement);
+    ARROWS.iter().any(|arrow| head.contains(arrow))
 }
 
 fn mermaid_structured_description(source: &str) -> String {
@@ -650,13 +685,16 @@ fn mermaid_structured_description(source: &str) -> String {
         ),
         None => MermaidKind::Unknown,
     };
-    let count = trimmed
+    let body = trimmed
         .lines()
         .skip(kind_line_index.map_or(0, |index| index + 1))
         .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with("%%"))
-        .filter(|l| !matches!(kind, MermaidKind::SequenceDiagram) || is_sequence_message(l))
-        .count();
+        .filter(|l| !l.is_empty() && !l.starts_with("%%"));
+    let count = if matches!(kind, MermaidKind::SequenceDiagram) {
+        sequence_message_count(body)
+    } else {
+        body.count()
+    };
     match kind {
         MermaidKind::Flowchart => format!(
             "Flowchart with {count} {}.",
@@ -1418,6 +1456,26 @@ mod tests {
                  A-)B: async\nactivate B\n",
                 4,
             ),
+            // Codex round 1: the renderer parses left-pointing messages.
+            ("sequenceDiagram\nAlice<--Bob: reply\n", 1),
+            (
+                "sequenceDiagram\nAlice->>Bob: hi\nAlice<-Bob: back\nAlice<--+Bob: on\n",
+                3,
+            ),
+            // The red team's arrows: an upper-case cross, and half arrows.
+            (
+                "sequenceDiagram\nA-XB: lost\nA-|\\B: half\nA-//B: half\nA/|-B: half\nA\\\\-B: half\n",
+                5,
+            ),
+            // Lines that are not messages though they hold an arrow: a
+            // parallel block's head and a multi-line description.
+            (
+                "sequenceDiagram\npar_over A->B together\nA->>B: hi\nend\n\
+                 accDescr {\nA->B is how\nit reads\n}\nB->>A: ok\n",
+                2,
+            ),
+            // Statements a `;` separates are two messages.
+            ("sequenceDiagram\nAlice->>Bob: hi; Bob->>Alice: ok\n", 2),
         ];
         for (src, interactions) in cases {
             let desc = structured_description(src, DiagramDialect::Mermaid);
@@ -1659,6 +1717,7 @@ mod tests {
     /// unsupported dialect (#1955 comment 6930470821).
     #[test]
     fn a_parse_failure_that_quotes_unsupported_is_a_failed_render() {
+        let _guard = renderer_test_guard();
         let raw = RawDiagramBlock {
             source: "sequenceDiagram\nparticipant Alice\nAlice->>Unsupported: hi\n".to_string(),
             dialect: DiagramDialect::Mermaid,
@@ -1666,10 +1725,12 @@ mod tests {
             byte_offset: 0,
         };
         let block = render_diagram(&raw);
+        // The renderer's own diagnosis, quoting the participant, not the
+        // poisoned-renderer sentence a concurrent fact could leave.
         assert!(
             matches!(
-                block.render_status,
-                DiagramRenderStatus::RenderFailed { .. }
+                &block.render_status,
+                DiagramRenderStatus::RenderFailed { message } if message.contains("'Unsupported'")
             ),
             "{:?}",
             block.render_status
