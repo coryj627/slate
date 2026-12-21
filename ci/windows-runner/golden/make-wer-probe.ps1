@@ -36,10 +36,16 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 # git's output is read as UTF-8, so the committed file's bytes reach the a/ copy whatever code page this console has.
-[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-
-$text = (git -C $Repo show "${Ref}:.github/workflows/windows.yml") -join "`n"
-if ($LASTEXITCODE -ne 0) { throw "git could not read .github/workflows/windows.yml at $Ref in $Repo (exit $LASTEXITCODE)" }
+# The console's own encoding comes back after each read, so a caller that runs this with & decodes as it did.
+$consoleEncoding = [Console]::OutputEncoding
+try {
+    [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+    $text = (git -C $Repo show "${Ref}:.github/workflows/windows.yml") -join "`n"
+    $showExit = $LASTEXITCODE
+} finally {
+    [Console]::OutputEncoding = $consoleEncoding
+}
+if ($showExit -ne 0) { throw "git could not read .github/workflows/windows.yml at $Ref in $Repo (exit $showExit)" }
 $lines = $text -split "`n"
 
 function Get-JobRange([string]$Job) {
@@ -261,12 +267,14 @@ try {
     foreach ($name in $cleared) { Remove-Item -LiteralPath "env:$name" -ErrorAction Ignore }
     $env:GIT_CEILING_DIRECTORIES = $OutDir
     $env:GIT_ATTR_NOSYSTEM = '1'
+    [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
     # The paths already start a/ and b/, so the prefixes are empty; set here, they hold against diff.noprefix,
     # diff.mnemonicPrefix, diff.srcPrefix and diff.dstPrefix.
     $patch = git -c "core.attributesFile=$attributes" diff --no-index --no-color --no-ext-diff --no-textconv --text --unified=3 --src-prefix= --dst-prefix= a/.github/workflows/windows.yml b/.github/workflows/windows.yml
     $diffExit = $LASTEXITCODE
 } finally {
     Pop-Location
+    [Console]::OutputEncoding = $consoleEncoding
     foreach ($name in $saved.Keys) {
         if ($null -eq $saved[$name]) { Remove-Item -LiteralPath "env:$name" -ErrorAction Ignore } else { Set-Item -LiteralPath "env:$name" -Value $saved[$name] }
     }

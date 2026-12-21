@@ -870,6 +870,32 @@ Describe 'golden scripts' {
         @(Get-ChildItem -Force -LiteralPath $out -Filter '.diff-*').Count | Should -Be 0 -Because 'the diff''s own folder is removed'
         Test-WerProbePatchApplies $out
     }
+    It 'the WER probe generator leaves its caller''s console encoding as it found it, when it runs and when git fails' {
+        # It reads git's output as UTF-8; run with & in a caller's session, it must not leave that session decoding as UTF-8
+        # (Codex on 46-40). Each case runs in the same process as the generator, under code page 437.
+        $generator = Join-Path $goldenDir 'make-wer-probe.ps1'
+        $cases = [ordered]@{
+            'a run' = @{ Ref = 'HEAD'; Config = [ordered]@{} }
+            'a failing git show' = @{ Ref = 'refs/heads/no-such-ref-for-the-probe'; Config = [ordered]@{} }
+            'a failing git diff' = @{ Ref = 'HEAD'; Config = [ordered]@{ 'diff.orderFile' = (Join-Path $TestDrive 'no-such-order-file') -replace '\\', '/' } }
+        }
+        $i = 0
+        foreach ($case in $cases.Keys) {
+            $out = Join-Path $TestDrive "probe-encoding-$i"
+            $i++
+            $run = {
+                $said = & pwsh -NoProfile -Command {
+                    param($Generator, $Repo, $Ref, $OutDir)
+                    [Console]::OutputEncoding = [Text.Encoding]::GetEncoding(437)
+                    try { $null = & $Generator -Repo $Repo -Ref $Ref -OutDir $OutDir } catch { }
+                    "console code page after: $([Console]::OutputEncoding.CodePage)"
+                } -args $generator, $repoRoot, $cases[$case].Ref, $out 2>&1
+                $said
+            }
+            $said = if ($cases[$case].Config.Count) { Invoke-WithGitSettings -Config $cases[$case].Config -Script $run } else { & $run }
+            ($said -join "`n") | Should -Match 'console code page after: 437' -Because "after $case the caller's console decodes as it did"
+        }
+    }
     It 'the WER probe generator stops when git''s diff fails, and writes no patch' {
         # A diff that fails writes nothing to read; the patch would be empty and the run would still say it was written.
         # A missing order file fails git diff and leaves git show alone.
