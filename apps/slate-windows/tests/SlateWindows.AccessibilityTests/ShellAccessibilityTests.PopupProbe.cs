@@ -336,7 +336,8 @@ public sealed partial class ShellAccessibilityTests
 
     /// <summary>At the end of every wait, settled or not: a PrintWindow of
     /// the popup's own window (the visible top-level window of the app, not
-    /// the main one, that overlaps the row the most) and a line on what it
+    /// the main one, that overlaps the row the most, or, when none overlaps
+    /// it, every visible one but the main one) and a line on what each
     /// holds: its size, how much of it is not its most common colour, how
     /// much differs from the main window's own pixels under it, and whether
     /// it is all black or all one colour. A wait that timed out also saves
@@ -369,7 +370,8 @@ public sealed partial class ShellAccessibilityTests
                 return $"{file} (the screen at {RectText(lastPart)}, the last capture)";
             });
         var cost = Stopwatch.StartNew();
-        string popup = ProbeRead(() =>
+        var prints = new List<string>();
+        string choice = ProbeRead(() =>
         {
             IntPtr previous = SetThreadDpiAwarenessContext(DpiAwarenessContextPerMonitorAwareV2);
             try
@@ -378,40 +380,89 @@ public sealed partial class ShellAccessibilityTests
                 // popup window that already sits where they end, so the bounds of an early
                 // capture can lie partly outside it.
                 Rectangle? row = PhysicalBoundsOf(surface) ?? lastBounds;
-                if (row is not { } target)
+                (IntPtr holder, int visible, int hidden) = row is { } target ? PopupWindowHolding(main, target) : (IntPtr.Zero, 0, 0);
+                List<IntPtr> windows;
+                string chosen;
+                if (holder != IntPtr.Zero)
                 {
-                    return "no print: the row's rectangle was never read";
+                    windows = [holder];
+                    chosen = $"the window that overlaps the row at {RectText(row!.Value)} the most ({visible} visible candidates, "
+                        + $"{hidden} hidden ones skipped)";
+                }
+                else
+                {
+                    // A slide stopped in its first frames leaves the row's rectangle above
+                    // the popup's window, overlapping nothing: then every visible window of
+                    // the app but the main one is printed.
+                    windows = VisibleAppWindows(main);
+                    chosen = $"no visible window of the app but the main one overlaps the row at "
+                        + $"{(row is { } at ? RectText(at) : "(never read)")} ({hidden} hidden ones do), so every visible one "
+                        + $"is printed: {windows.Count}";
                 }
 
-                (IntPtr holder, int visible, int hidden) = PopupWindowHolding(main, target);
-                if (holder == IntPtr.Zero)
+                for (var index = 0; index < windows.Count; index++)
                 {
-                    return $"no print: no visible top-level window of the app but the main one holds the row at {RectText(target)} "
-                        + $"({hidden} hidden ones do)";
+                    IntPtr window = windows[index];
+                    string suffix = windows.Count == 1 ? string.Empty : $"-{index + 1}";
+                    prints.Add(ProbeRead(() => PrintOne(window, main, directory, stem + suffix, settled, saveBaseline)));
                 }
 
-                Rectangle frame = WindowRectangle(holder) ?? Rectangle.Empty;
-                (int[] pixels, Size size) = OwnPixels(holder);
-                string facts = PrintFacts(pixels, size, frame, main);
-                string file = string.Empty;
-                if (!settled || saveBaseline)
-                {
-                    file = stem + (settled ? "-popup-print-baseline.png" : "-popup-print.png");
-                    Directory.CreateDirectory(directory);
-                    SaveProbePng(Path.Combine(directory, file), pixels, size);
-                    file = $", saved as {file}";
-                }
-
-                return $"PrintWindow of 0x{holder.ToInt64():X} at {RectText(frame)} ({visible} visible candidates, {hidden} hidden "
-                    + $"ones skipped): {facts}{file}";
+                return chosen;
             }
             finally
             {
                 SetThreadDpiAwarenessContext(previous);
             }
         });
-        NoteProbeLine($"{what}: {(settled ? "settled" : "timed out")}; popup print: {popup}; screen: {screen}; "
+        NoteProbeLine($"{what}: {(settled ? "settled" : "timed out")}; popup print: {choice}; screen: {screen}; "
             + $"took {cost.ElapsedMilliseconds.ToString(CultureInfo.InvariantCulture)} ms");
+        foreach (string print in prints)
+        {
+            NoteProbeLine($"{what}: {print}");
+        }
+    }
+
+    /// <summary>One window's print and its summary; its PNG on a timeout,
+    /// or as the settled baseline.</summary>
+    private static string PrintOne(IntPtr window, IntPtr main, string directory, string stem, bool settled, bool saveBaseline)
+    {
+        Rectangle frame = WindowRectangle(window) ?? Rectangle.Empty;
+        (int[] pixels, Size size) = OwnPixels(window);
+        string facts = PrintFacts(pixels, size, frame, main);
+        string file = string.Empty;
+        if (!settled || saveBaseline)
+        {
+            file = stem + (settled ? "-popup-print-baseline.png" : "-popup-print.png");
+            Directory.CreateDirectory(directory);
+            SaveProbePng(Path.Combine(directory, file), pixels, size);
+            file = $", saved as {file}";
+        }
+
+        return $"PrintWindow of 0x{window.ToInt64():X} '{ProbeClassOf(window)}' at {RectText(frame)}: {facts}{file}";
+    }
+
+    /// <summary>Every visible top-level window of the main window's
+    /// process but the main one, top-down.</summary>
+    private static List<IntPtr> VisibleAppWindows(IntPtr main)
+    {
+        var windows = new List<IntPtr>();
+        if (main == IntPtr.Zero || NativeWindowFacts.GetWindowThreadProcessId(main, out uint app) == 0)
+        {
+            return windows;
+        }
+
+        foreach (IntPtr handle in TopLevelWindows())
+        {
+            if (handle != main
+                && NativeWindowFacts.GetWindowThreadProcessId(handle, out uint owner) != 0
+                && owner == app
+                && NativePrint.IsWindowVisible(handle))
+            {
+                windows.Add(handle);
+            }
+        }
+
+        return windows;
     }
 
     /// <summary>What a popup's print holds: its size, the share of pixels

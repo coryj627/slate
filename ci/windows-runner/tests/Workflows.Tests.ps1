@@ -223,11 +223,12 @@ Describe 'windows.yml routing through the router' {
     }
     It 'keeps no bare vendor runs-on, never compares the variable with namespace, and reads it only where the spec says' {
         ([regex]::Matches($windows, 'runs-on: namespace-profile')).Count | Should -Be 0
-        ([regex]::Matches($windows, 'runs-on: windows-latest')).Count | Should -Be 0
+        # #2183: the probe's hosted half runs on windows-latest by design; no routed lane does.
+        ([regex]::Matches($windows, 'runs-on: windows-latest')).Count | Should -Be 1 -Because 'only probe-2183-hosted names windows-latest bare'
         foreach ($text in $windows, $nightly, $pilot) { ([regex]::Matches($text, "WINDOWS_RUNNER_MODE == 'namespace'")).Count | Should -Be 0 }
         # Every comparison in the three workflows is with home or home-only.
         $reads = @([regex]::Matches($windows + "`n" + $nightly + "`n" + $pilot, "vars\.WINDOWS_RUNNER_MODE (==|!=) '([^']*)'"))
-        $reads.Count | Should -Be 8 -Because 'windows.yml: the route if (2), the shell gate (1) and the #2183 probe''s matrix (1); nightly.yml: runs-on (2) and cache (2)'
+        $reads.Count | Should -Be 9 -Because 'windows.yml: the route if (2), the shell gate (1), the #2183 probe''s home job if (1) and its hosted notice (1); nightly.yml: runs-on (2) and cache (2)'
         foreach ($read in $reads) { @('home', 'home-only') | Should -Contain $read.Groups[2].Value }
     }
     It 'runs the workflow when the router changes' {
@@ -720,8 +721,8 @@ Describe 'the .NET SDK pin' {
                 $dotnet | Should -Be $expected -Because "$name's $job runs dotnet only after it installs the pinned SDK"
             }
         }
-        $installs + @(Get-StepsAt $action 4 | Where-Object { (Get-StepName $_) -eq 'Set up .NET 10' }).Count | Should -Be 7 -Because 'four in windows.yml (the #2183 probe''s among them), two in the pilot, one in the composite build action'
-        $checks + @(Get-StepsAt $action 4 | Where-Object { (Get-StepName $_) -eq 'Record the .NET SDK' }).Count | Should -Be 7
+        $installs + @(Get-StepsAt $action 4 | Where-Object { (Get-StepName $_) -eq 'Set up .NET 10' }).Count | Should -Be 8 -Because 'five in windows.yml (the #2183 probe''s two jobs among them), two in the pilot, one in the composite build action'
+        $checks + @(Get-StepsAt $action 4 | Where-Object { (Get-StepName $_) -eq 'Record the .NET SDK' }).Count | Should -Be 8
     }
     It 'checks the runtime its test apphost loads in <Where>, as its exact step, at its place' -ForEach @(
         @{ Where = 'windows.yml''s model shards'; File = 'windows.yml'; Job = 'windows-model-shard'; After = 'Build'; Exe = 'apps/slate-windows/tests/SlateWindows.Tests/bin/Release/net10.0-windows/SlateWindows.Tests.exe'; Indent = 6 }
