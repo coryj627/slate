@@ -449,10 +449,90 @@ fn a_stale_graph_meets_each_replay_arm_without_a_panic() {
             }
         };
 
+        assert!(!a.graph_is_built(), "{step}: the stale graph was dropped");
         a.with_graph(|graph| graph.node_count()).unwrap();
         assert_eq!(live_graph_paths(&a, step), expected, "{step}");
         assert_graph_matches_rebuild(&a, step);
     }
+}
+
+/// One stale-graph step: a vault of `files`, this session's graph built,
+/// then `other` on another session and `own` on this one. The graph meets
+/// a replay that does not fit it and is dropped, never a debug build's
+/// panic, and the graph read after equals a rebuild.
+fn after_a_stale_graph_step(
+    step: &str,
+    files: &[(&str, &str)],
+    other: impl FnOnce(&VaultSession),
+    own: impl FnOnce(&VaultSession),
+) {
+    let (tmp, a) = make_vault(|provider| {
+        for (path, text) in files {
+            provider.write_file(path, text.as_bytes()).unwrap();
+        }
+    });
+    a.scan_initial(&CancelToken::new()).unwrap();
+    a.with_graph(|graph| graph.node_count()).unwrap();
+    other(&another_session(&tmp));
+    own(&a);
+    assert!(!a.graph_is_built(), "{step}: the stale graph was dropped");
+    a.with_graph(|graph| graph.node_count()).unwrap();
+    assert_graph_matches_rebuild(&a, step);
+}
+
+/// The red team's sequences on 46-10, each reaching a replay arm whose
+/// assert a stale graph used to trip: a rename onto a name another session
+/// freed, and a creation whose inbound rows name a source, or a ghost
+/// edge, the stale graph does not have.
+#[test]
+fn a_stale_graph_meets_the_rename_target_and_inbound_arms_without_a_panic() {
+    after_a_stale_graph_step(
+        "rename onto a freed name",
+        &[
+            ("first1683.md", "- [ ] one\n"),
+            ("second1683.md", "- [ ] two\n"),
+        ],
+        |b| b.delete_file("second1683.md").unwrap(),
+        |a| {
+            a.rename_file("first1683.md", "second1683.md").unwrap();
+        },
+    );
+    after_a_stale_graph_step(
+        "inbound row from a source the graph lacks",
+        &[("other1683.md", "- [ ] other\n")],
+        |b| {
+            b.create_exclusive("x1683.md", "x\n").unwrap();
+            b.create_exclusive("s1683.md", "see [[x1683]]\n").unwrap();
+            b.delete_file("x1683.md").unwrap();
+        },
+        |a| {
+            a.create_exclusive("x1683.md", "x\n").unwrap();
+        },
+    );
+    after_a_stale_graph_step(
+        "inbound row with no ghost the graph knows",
+        &[("s1683.md", "no links\n")],
+        |b| {
+            b.create_exclusive("x1683.md", "x\n").unwrap();
+            b.save_text("s1683.md", "see [[x1683]]\n", None).unwrap();
+            b.delete_file("x1683.md").unwrap();
+        },
+        |a| {
+            a.create_exclusive("x1683.md", "x\n").unwrap();
+        },
+    );
+    after_a_stale_graph_step(
+        "inbound row with no ghost edge from its source",
+        &[("a1683.md", "no links\n"), ("g1683.md", "see [[x1683]]\n")],
+        |b| {
+            b.create_exclusive("x1683.md", "x\n").unwrap();
+            b.save_text("a1683.md", "see [[x1683]]\n", None).unwrap();
+            b.delete_file("x1683.md").unwrap();
+        },
+        |a| {
+            a.create_exclusive("x1683.md", "x\n").unwrap();
+        },
+    );
 }
 
 /// Fact 8: a host learns of another session's rename from its next

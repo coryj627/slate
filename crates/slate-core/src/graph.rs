@@ -963,7 +963,8 @@ impl GraphIndex {
             let source = match self.by_key.get(&NodeKey::Path(row.source_path.clone())) {
                 Some(&idx) => idx,
                 None => {
-                    debug_assert!(false, "inbound row from unknown source");
+                    // Not asserted: a graph older than another session's change
+                    // reaches this in any build (see `apply_linkset_change`).
                     return Err(ReplayMismatch);
                 }
             };
@@ -974,7 +975,8 @@ impl GraphIndex {
             };
             let gkey = NodeKey::Ghost(ghost_key(&row.target_raw));
             let Some(&ghost) = self.by_key.get(&gkey) else {
-                debug_assert!(false, "dangling inbound row had no ghost edge");
+                // Not asserted: a graph older than another session's change
+                // reaches this in any build (see `apply_linkset_change`).
                 return Err(ReplayMismatch);
             };
             let ghost_edge = self
@@ -983,7 +985,8 @@ impl GraphIndex {
                 .find(|e| e.weight().kind == kind)
                 .map(|e| e.id());
             let Some(ghost_edge) = ghost_edge else {
-                debug_assert!(false, "dangling inbound row had no ghost edge");
+                // Not asserted: a graph older than another session's change
+                // reaches this in any build (see `apply_linkset_change`).
                 return Err(ReplayMismatch);
             };
             // Move ONE reference (this row) from the ghost edge to the
@@ -1110,7 +1113,8 @@ impl GraphIndex {
             return Err(ReplayMismatch);
         };
         if self.by_key.contains_key(&new_key) {
-            debug_assert!(false, "rename target node already exists");
+            // Not asserted: a graph older than another session's change
+            // reaches this in any build (see `apply_linkset_change`).
             return Err(ReplayMismatch);
         }
         let node = &mut self.graph[idx];
