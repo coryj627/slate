@@ -631,6 +631,17 @@ fn sequence_message_count<'a>(lines: impl Iterator<Item = &'a str>) -> usize {
 /// breaks, except the `;` that ends an entity code (`#9829;`, `#infin;`),
 /// which its docs offer for text.
 fn mermaid_statements(line: &str) -> Vec<&str> {
+    // A single-line `accTitle:` or `accDescr:` value runs to the line's
+    // end, `;` and all, as Mermaid's lexer reads it.
+    for field in ["acctitle", "accdescr"] {
+        if line
+            .get(..field.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(field))
+            && line[field.len()..].trim_start().starts_with(':')
+        {
+            return vec![line.trim()];
+        }
+    }
     let mut statements = Vec::new();
     let mut start = 0;
     // Where the entity a `#` opened has its name so far.
@@ -1572,6 +1583,13 @@ mod tests {
             ),
             (
                 "sequenceDiagram\nparticipant link\nparticipant B\nlink ->> B: hi\nlink->>B: hi\n",
+                2,
+            ),
+            // Codex round 5: an accessibility field's value runs to the end
+            // of its line, semicolons and arrows included.
+            (
+                "sequenceDiagram\naccDescr: Round trip; A->>B sends; B->>A returns\n\
+                 accTitle: Ping; A->>B\nA->>B: ping\nB->>A: pong\n",
                 2,
             ),
             // An inline comment is not a message (Codex round 2).
