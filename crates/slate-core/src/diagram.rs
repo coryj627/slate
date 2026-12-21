@@ -580,32 +580,72 @@ pub fn structured_description(source: &str, dialect: DiagramDialect) -> String {
 }
 
 /// How many messages, the interactions its name counts, a sequence
-/// diagram's body holds. A statement is a line, or a part of one a `;`
-/// separates (Mermaid ends a statement at either), and a message is one
-/// with an arrow before its text, on a line no declaration keyword starts.
-/// Participants, actors, notes, blocks, activations and the lines of an
-/// `accDescr { … }` description are not interactions (#1955 comment
-/// 6932916826).
+/// diagram's body holds: the lines the renderer draws as messages. Each
+/// line loses its trailing `%%` comment the way the renderer's does
+/// (outside quotes), and no line is split on `;`, which the renderer never
+/// does. Participants, actors, notes, blocks and activations are not
+/// interactions, and neither are the lines of an `accDescr { … }`
+/// description that closes; one that never closes hides nothing (#1955
+/// comment 6932916826).
 fn sequence_message_count<'a>(lines: impl Iterator<Item = &'a str>) -> usize {
-    let mut in_description = false;
+    let lines: Vec<String> = lines.map(strip_trailing_mermaid_comment).collect();
     let mut count = 0;
-    for line in lines {
-        if in_description {
-            in_description = !line.contains('}');
+    let mut index = 0;
+    while index < lines.len() {
+        let line = lines[index].as_str();
+        index += 1;
+        if let Some(rest) = description_block_opening(line) {
+            // The block's text runs to its first `}`, on this line or a
+            // later one; what follows the `}` on its line is read as usual.
+            let close = if rest.contains('}') {
+                Some((index - 1, rest))
+            } else {
+                lines[index..]
+                    .iter()
+                    .position(|later| later.contains('}'))
+                    .map(|offset| (index + offset, lines[index + offset].as_str()))
+            };
+            if let Some((close_index, closing)) = close {
+                let after = closing.split_once('}').map_or("", |(_, after)| after);
+                count += usize::from(is_sequence_message(after.trim()));
+                index = close_index + 1;
+            }
             continue;
         }
-        let lower = line.to_ascii_lowercase();
-        if lower.starts_with("accdescr") && line.contains('{') && !line.contains('}') {
-            in_description = true;
-            continue;
-        }
-        count += line
-            .split(';')
-            .map(str::trim)
-            .filter(|statement| is_sequence_message(statement))
-            .count();
+        count += usize::from(is_sequence_message(line));
     }
     count
+}
+
+/// The text after `{` when a line opens an `accDescr { … }` block: the
+/// keyword, then nothing but spaces before the brace.
+fn description_block_opening(line: &str) -> Option<&str> {
+    let keyword = line.get(..8)?;
+    if !keyword.eq_ignore_ascii_case("accdescr") {
+        return None;
+    }
+    line[8..].trim_start().strip_prefix('{')
+}
+
+/// A line without its trailing `%%` comment, as the renderer reads it: a
+/// `%%` inside single or double quotes is text.
+fn strip_trailing_mermaid_comment(line: &str) -> String {
+    let mut quote: Option<char> = None;
+    let mut chars = line.chars().peekable();
+    let mut out = String::new();
+    while let Some(ch) = chars.next() {
+        if let Some(open) = quote {
+            if ch == open {
+                quote = None;
+            }
+        } else if ch == '"' || ch == '\'' {
+            quote = Some(ch);
+        } else if ch == '%' && chars.peek() == Some(&'%') {
+            break;
+        }
+        out.push(ch);
+    }
+    out.trim().to_string()
 }
 
 /// Whether a sequence diagram's statement is a message: an arrow before
@@ -1474,8 +1514,32 @@ mod tests {
                  accDescr {\nA->B is how\nit reads\n}\nB->>A: ok\n",
                 2,
             ),
-            // Statements a `;` separates are two messages.
-            ("sequenceDiagram\nAlice->>Bob: hi; Bob->>Alice: ok\n", 2),
+            // The renderer splits no line on `;`: one message drawn.
+            ("sequenceDiagram\nAlice->>Bob: hi; Bob->>Alice: ok\n", 1),
+            ("sequenceDiagram\nA->>B: login; curl -X POST /auth\n", 1),
+            // An inline comment is not a message (Codex round 2).
+            (
+                "sequenceDiagram\nAlice->>Bob: hi %% example; Bob->>Alice: ignored\n",
+                1,
+            ),
+            // A description block opens only on `accDescr {`, and one that
+            // never closes hides nothing (Codex round 2, the red team).
+            (
+                "sequenceDiagram\naccDescr: Sends an opening { delimiter\nAlice->>Bob: hi\nBob->>Alice: ok\n",
+                2,
+            ),
+            (
+                "sequenceDiagram\naccDescr {\nThe flow\nA->>B: hi\nB->>A: ok\n",
+                2,
+            ),
+            (
+                "sequenceDiagram\naccDescr { A->B in one line }\nA->>B: hi\n",
+                1,
+            ),
+            (
+                "sequenceDiagram\naccDescr {\nA->B is how\n}; A->>B: hi\n",
+                1,
+            ),
         ];
         for (src, interactions) in cases {
             let desc = structured_description(src, DiagramDialect::Mermaid);
