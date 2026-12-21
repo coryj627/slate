@@ -608,7 +608,9 @@ fn sequence_message_count(body: &str) -> usize {
         if rest.is_empty() {
             break;
         }
-        let line_end = rest.find('\n').map_or(body.len(), |end| at + end);
+        let line_end_from =
+            |from: usize| body[from..].find('\n').map_or(body.len(), |end| from + end);
+        let line_end = line_end_from(at);
         if let Some(open) = accessibility_field(rest, '{') {
             // The block's text runs to its `}`, on any later line.
             at = match rest[open..].find('}') {
@@ -617,8 +619,9 @@ fn sequence_message_count(body: &str) -> usize {
             };
             continue;
         }
-        if accessibility_field(rest, ':').is_some() {
-            at = line_end;
+        if let Some(value) = accessibility_field(rest, ':') {
+            // The value runs to the end of the line its `:` is on.
+            at = line_end_from(at + value);
             continue;
         }
         let (end, next) = statement_end(body, at, line_end);
@@ -630,7 +633,8 @@ fn sequence_message_count(body: &str) -> usize {
 
 /// Where an `accTitle` or `accDescr` field's value starts, when `rest`
 /// opens one with `mark` (`:` for a one-line value, `{` for a block; only
-/// `accDescr` has blocks): the keyword, any spaces, then the mark.
+/// `accDescr` has blocks): the keyword, any white space, line breaks
+/// included as Mermaid's `\s*` takes them, then the mark.
 fn accessibility_field(rest: &str, mark: char) -> Option<usize> {
     let fields: &[&str] = if mark == '{' {
         &["accdescr"]
@@ -643,45 +647,50 @@ fn accessibility_field(rest: &str, mark: char) -> Option<usize> {
             return None;
         }
         let after = &rest[field.len()..];
-        let spaces = after.len() - after.trim_start_matches([' ', '\t']).len();
+        let spaces = after.len() - after.trim_start().len();
         after[spaces..]
             .starts_with(mark)
             .then_some(field.len() + spaces + mark.len_utf8())
     })
 }
 
-/// The end of the statement starting at `at`, and where reading goes on:
-/// a `;` that ends no entity code, a `%%` outside quotes (the rest of the
-/// line is a comment), or the line's end.
+/// The end of the statement starting at `at`, and where reading goes on,
+/// by the rules of Mermaid's sequence lexer (`sequenceDiagram.jison`):
+///
+/// - a `;` ends a statement, except the `;` closing an entity code
+///   (`#\w+;`, which Mermaid encodes before it lexes);
+/// - any other `#` starts a comment that runs to the line's end, in a
+///   message's text too, whose rule (`TXT`) stops at `#`;
+/// - a `%%` starts a comment to the line's end only before the
+///   statement's first `:`; after it, `TXT` takes it as text;
+/// - otherwise the statement ends with its line.
 fn statement_end(body: &str, at: usize, line_end: usize) -> (usize, usize) {
     let line = &body[at..line_end];
-    let mut quote: Option<char> = None;
-    // Where the name of the entity a `#` opened starts.
-    let mut entity: Option<usize> = None;
-    let mut chars = line.char_indices().peekable();
-    while let Some((offset, ch)) = chars.next() {
-        if let Some(open) = quote {
-            if ch == open {
-                quote = None;
-            }
-            continue;
-        }
-        match ch {
-            '"' | '\'' => quote = Some(ch),
-            '%' if chars.peek().is_some_and(|&(_, next)| next == '%') => {
+    let bytes = line.as_bytes();
+    let mut in_text = false;
+    let mut offset = 0;
+    while offset < bytes.len() {
+        match bytes[offset] {
+            b':' => in_text = true,
+            b'%' if !in_text && bytes.get(offset + 1) == Some(&b'%') => {
                 return (at + offset, line_end);
             }
-            '#' => entity = Some(offset + 1),
-            ';' => {
-                let ends_entity = entity.is_some_and(|name| name < offset);
-                entity = None;
-                if !ends_entity {
-                    return (at + offset, at + offset + 1);
+            b'#' => {
+                let name = bytes[offset + 1..]
+                    .iter()
+                    .take_while(|b| b.is_ascii_alphanumeric() || **b == b'_')
+                    .count();
+                if name > 0 && bytes.get(offset + 1 + name) == Some(&b';') {
+                    // An entity code: its `;` is part of it.
+                    offset += name + 2;
+                    continue;
                 }
+                return (at + offset, line_end);
             }
-            ch if ch.is_ascii_alphanumeric() => {}
-            _ => entity = None,
+            b';' => return (at + offset, at + offset + 1),
+            _ => {}
         }
+        offset += 1;
     }
     (line_end, line_end)
 }
@@ -1579,6 +1588,20 @@ mod tests {
                 "sequenceDiagram\nparticipant link\nparticipant B\nlink ->> B: hi\nlink->>B: hi\n",
                 2,
             ),
+            // Codex round 7: an apostrophe is text, and a block's `{` may
+            // follow a line break.
+            (
+                "sequenceDiagram\nA->>B: It's ready; B->>A: acknowledged\n",
+                2,
+            ),
+            ("sequenceDiagram\nparticipant A as Bob's; A->>B: one\n", 1),
+            (
+                "sequenceDiagram\naccDescr\n{\nA->>B describes the request\n\
+                 B->>A describes the response\n}\nA->>B: real\n",
+                1,
+            ),
+            // A `%%` in a message's text is text; its `;` still separates.
+            ("sequenceDiagram\nA->>B: 50%% done; B->>A: ok\n", 2),
             // Codex round 6: a field after a `;`, and a comment mark inside a
             // description block, which runs to its `}` whatever it holds.
             (
@@ -1597,10 +1620,20 @@ mod tests {
                  accTitle: Ping; A->>B\nA->>B: ping\nB->>A: pong\n",
                 2,
             ),
-            // An inline comment is not a message (Codex round 2).
+            // A `%%` after a message's `:` is its text, which still stops at
+            // a `;` (Mermaid's TXT rule; Codex round 2 read it as a comment).
             (
-                "sequenceDiagram\nAlice->>Bob: hi %% example; Bob->>Alice: ignored\n",
-                1,
+                "sequenceDiagram\nAlice->>Bob: hi %% example; Bob->>Alice: counted\n",
+                2,
+            ),
+            // A `#` that opens no entity code starts a comment, in text too.
+            (
+                "sequenceDiagram\nA->>B: issue #5; B->>A: hidden\nA->>B: next\n",
+                2,
+            ),
+            (
+                "sequenceDiagram\nA->>B: I #9829; you; B->>A: #my_code; back\n",
+                2,
             ),
             // A description block opens only on `accDescr {`, and one that
             // never closes hides nothing (Codex round 2, the red team).
