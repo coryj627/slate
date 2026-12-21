@@ -949,7 +949,8 @@ impl GraphIndex {
     ) -> Result<(), ReplayMismatch> {
         let key = NodeKey::Path(path.to_string());
         if self.by_key.contains_key(&key) {
-            debug_assert!(false, "file added twice");
+            // Not asserted: a graph older than another session's change
+            // reaches this in any build (see `apply_linkset_change`).
             return Err(ReplayMismatch);
         }
         let target = self.insert_path_node(path.to_string(), is_markdown);
@@ -1031,7 +1032,8 @@ impl GraphIndex {
     ) -> Result<(), ReplayMismatch> {
         let key = NodeKey::Path(path.to_string());
         let Some(victim) = self.by_key.remove(&key) else {
-            debug_assert!(false, "removed file had no node");
+            // Not asserted: a graph older than another session's change
+            // reaches this in any build (see `apply_linkset_change`).
             return Err(ReplayMismatch);
         };
         // Ghost out-neighbors may lose their last in-edge with the
@@ -1103,7 +1105,8 @@ impl GraphIndex {
         let old_key = NodeKey::Path(old_path.to_string());
         let new_key = NodeKey::Path(new_path.to_string());
         let Some(idx) = self.by_key.remove(&old_key) else {
-            debug_assert!(false, "renamed file had no node");
+            // Not asserted: a graph older than another session's change
+            // reaches this in any build (see `apply_linkset_change`).
             return Err(ReplayMismatch);
         };
         if self.by_key.contains_key(&new_key) {

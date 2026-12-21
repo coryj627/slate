@@ -409,6 +409,52 @@ fn another_sessions_rename_under_a_built_graph_rebuilds_it_without_a_panic() {
     assert_graph_matches_rebuild(&a, "after another session's rename");
 }
 
+/// A session whose graph was built before another session's change, then
+/// one more step on this session: the graph meets a node it never had or
+/// one it still has, is dropped and rebuilt, never a debug build's panic,
+/// and equals a rebuild. Each step reaches a different replay arm (Codex
+/// round 1 on 46-10): a removal of the renamed note's destination, a
+/// rename of it, and the creation of a note the other session deleted.
+#[test]
+fn a_stale_graph_meets_each_replay_arm_without_a_panic() {
+    for step in [
+        "destination removed",
+        "destination renamed",
+        "deleted note created",
+    ] {
+        let (tmp, a) = make_vault(|provider| {
+            provider.write_file("first1683.md", b"- [ ] one\n").unwrap();
+            provider
+                .write_file("linker1683.md", b"see [[first1683]]\n")
+                .unwrap();
+        });
+        a.scan_initial(&CancelToken::new()).unwrap();
+        a.with_graph(|graph| graph.node_count()).unwrap();
+        let expected = match step {
+            "destination removed" => {
+                another_session_renames_first(&tmp);
+                std::fs::remove_file(tmp.path().join("second1683.md")).unwrap();
+                vault_tasks(&a);
+                strings(&["linker1683.md"])
+            }
+            "destination renamed" => {
+                another_session_renames_first(&tmp);
+                a.rename_file("second1683.md", "third1683.md").unwrap();
+                strings(&["linker1683.md", "third1683.md"])
+            }
+            _ => {
+                another_session(&tmp).delete_file("first1683.md").unwrap();
+                a.create_exclusive("first1683.md", "- [ ] again\n").unwrap();
+                strings(&["first1683.md", "linker1683.md"])
+            }
+        };
+
+        a.with_graph(|graph| graph.node_count()).unwrap();
+        assert_eq!(live_graph_paths(&a, step), expected, "{step}");
+        assert_graph_matches_rebuild(&a, step);
+    }
+}
+
 /// Fact 8: a host learns of another session's rename from its next
 /// change-feed window, which names it as a rename, whether or not a sweep
 /// repaired the old path first.
