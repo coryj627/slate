@@ -842,9 +842,12 @@ impl GraphIndex {
             Some(&idx) => idx,
             None => {
                 // The files row exists (it was just written to) but the
-                // node is missing — replay drift. Fail the batch; the
-                // session rebuilds lazily.
-                debug_assert!(false, "linkset change for unknown source node");
+                // node is missing: this graph is older than the index.
+                // Another session's rename reaches it in any build: the
+                // sweep re-reads the destination, a node this session's
+                // graph never had (#1955 comment 6960095863 item 4). So
+                // it is no internal fault to assert on. Fail the batch;
+                // the session drops the graph and rebuilds it lazily.
                 return Err(ReplayMismatch);
             }
         };

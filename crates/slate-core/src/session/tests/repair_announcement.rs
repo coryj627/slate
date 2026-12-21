@@ -381,6 +381,34 @@ fn a_rename_then_a_task_query_keeps_the_graph_index() {
     assert_graph_matches_rebuild(&a, "after the vault-wide query");
 }
 
+/// Fact 7b: a session's graph built before another session renames a
+/// linked note. Its vault-wide query re-reads the destination, a node its
+/// graph has never had: the stale graph is dropped and rebuilt, never a
+/// debug build's panic, and what the session then reads equals a rebuild
+/// (#1955 comment 6960095863 item 4).
+#[test]
+fn another_sessions_rename_under_a_built_graph_rebuilds_it_without_a_panic() {
+    let (tmp, a) = make_vault(|provider| {
+        provider.write_file("first1683.md", b"- [ ] one\n").unwrap();
+        provider
+            .write_file("linker1683.md", b"see [[first1683]]\n")
+            .unwrap();
+    });
+    a.scan_initial(&CancelToken::new()).unwrap();
+    a.with_graph(|graph| graph.node_count()).unwrap();
+    another_session_renames_first(&tmp);
+
+    vault_tasks(&a);
+
+    // Reading the graph builds it again if the query dropped it.
+    a.with_graph(|graph| graph.node_count()).unwrap();
+    assert_eq!(
+        live_graph_paths(&a, "after another session's rename"),
+        strings(&["linker1683.md", "second1683.md"])
+    );
+    assert_graph_matches_rebuild(&a, "after another session's rename");
+}
+
 /// Fact 8: a host learns of another session's rename from its next
 /// change-feed window, which names it as a rename, whether or not a sweep
 /// repaired the old path first.
