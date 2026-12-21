@@ -57,6 +57,12 @@ internal class LandingTreeView : TreeView
 
     protected override DependencyObject GetContainerForItemOverride() => new LandingTreeViewItem();
 
+    protected override void ClearContainerForItemOverride(DependencyObject element, object item)
+    {
+        base.ClearContainerForItemOverride(element, item);
+        LeavingRowPeers.Record(element);
+    }
+
     protected override AutomationPeer OnCreateAutomationPeer() => new LandingTreeViewAutomationPeer(this);
 
     protected override void OnPreviewGotKeyboardFocus(KeyboardFocusChangedEventArgs e)
@@ -81,6 +87,7 @@ internal class LandingTreeView : TreeView
     protected override void OnItemsChanged(NotifyCollectionChangedEventArgs e)
     {
         base.OnItemsChanged(e);
+        LeavingRowPeers.Forget();
         RealizedRowHold.HoldThroughTheNextLayout(this, e);
         if (!IsKeyboardFocused || !HasItems || _landingAfterPublication)
         {
@@ -195,9 +202,25 @@ internal class LandingTreeViewItem : TreeViewItem
 
     protected override DependencyObject GetContainerForItemOverride() => new LandingTreeViewItem();
 
+    protected override void ClearContainerForItemOverride(DependencyObject element, object item)
+    {
+        base.ClearContainerForItemOverride(element, item);
+        LeavingRowPeers.Record(element);
+    }
+
     protected override void OnItemsChanged(NotifyCollectionChangedEventArgs e)
     {
         base.OnItemsChanged(e);
+
+        // On a Remove only. A row's Reset is its own teardown, inside its
+        // owner's generator, or its container being prepared, inside layout.
+        // A Replace clears no container (WPF reuses it), and no landing
+        // tree moves or replaces a row in place.
+        if (e.Action == NotifyCollectionChangedAction.Remove)
+        {
+            LeavingRowPeers.Forget();
+        }
+
         RealizedRowHold.HoldThroughTheNextLayout(this, e);
     }
 
@@ -361,6 +384,136 @@ internal static class RealizedRowHold
             e.Cancel = true;
         }
     }
+}
+
+/// <summary>
+/// Plan 47 CB-18 (#1671): a container that leaves a landing tree in a change
+/// to the tree's rows has its peer forget the rows under it, so a row that
+/// left WITH its parent answers UI Automation "element not available", as a
+/// row that left alone does, and never "enabled: false".
+/// </summary>
+/// <remarks>
+/// <para>
+/// A row's element is its item peer, and WPF's item peer answers for a row
+/// with no container only by asking whether its parent's peer still lists it
+/// (<c>ItemAutomationPeer.IsEnabledCore</c>: it throws "not available" when
+/// not listed, and answers false when listed). When only the row leaves, its
+/// parent stays in the tree and the next layout lists the parent's rows
+/// again, without it. When the parent leaves too (a date group emptied by a
+/// delete, a folder a rescan removed, a replaced tree), nothing reads the
+/// parent's peer again: its list keeps the row, and the row's element
+/// answered "enabled: false" for as long as a client held it. WPF raises
+/// <c>ElementRemovedFromSelection</c> from a selected row as it is deselected
+/// on its way out, NVDA reads the row's states on that event, and said
+/// "unavailable" before the landing row. Measured on stock WPF 10.0.16:
+/// plan 47's CB-18 spec, step 0.
+/// </para>
+/// <para>
+/// Every container WPF clears is recorded with its own peer, when it has
+/// one; a container with no peer has no row's peer under it. The tree, on
+/// any change to its rows, and a row, when a row is removed from it, then
+/// reset the peer of each recorded container its owner's generator no
+/// longer knows. That is in the turn of the change and after
+/// the generator has finished unlinking, so no client's read is served
+/// between the removal and the reset. The reset is on the container's own
+/// peer: WPF passes it to the row's item peer when there is one, and it is
+/// the only one that works when there is none.
+/// </para>
+/// <para>
+/// Never inside layout, a generator's unlink or a peer's own read: WPF
+/// rejects a reset there as a recursive peer call (see
+/// <c>LayoutItemAutomationPeer.ReadAgainIfRewrapped</c>). A row's Reset is
+/// both, so it resets nothing. A container cleared with no change to any
+/// rows (a scrolled-out row) is recorded, and a callback queued at
+/// <see cref="DispatcherPriority.Send"/> drops it unreset: nothing is kept
+/// past its turn. If a landing tree's rows change later in that same turn,
+/// the change resets it too, unless it serves another row by then (a
+/// reused container): its peer is that row's now.
+/// </para>
+/// </remarks>
+internal static class LeavingRowPeers
+{
+    [ThreadStatic]
+    private static List<(UIElement Container, AutomationPeer Peer)>? _left;
+
+    [ThreadStatic]
+    private static bool _dropQueued;
+
+    [ThreadStatic]
+    private static int _resets;
+
+    [ThreadStatic]
+    private static int _recorded;
+
+    /// <summary>The containers recorded and not yet reset or dropped (the
+    /// facts' witness).</summary>
+    internal static int Held => _left?.Count ?? 0;
+
+    /// <summary>How many peers this thread has reset (the facts'
+    /// witness).</summary>
+    internal static int Resets => _resets;
+
+    /// <summary>How many containers this thread has recorded (the facts'
+    /// witness).</summary>
+    internal static int Recorded => _recorded;
+
+    /// <summary>WPF cleared <paramref name="element"/>, a landing tree's
+    /// container.</summary>
+    internal static void Record(DependencyObject element)
+    {
+        if (element is not UIElement container
+            || UIElementAutomationPeer.FromElement(container) is not { } peer)
+        {
+            return;
+        }
+
+        (_left ??= []).Add((container, peer));
+        _recorded++;
+        if (_dropQueued)
+        {
+            return;
+        }
+
+        _dropQueued = true;
+        _ = container.Dispatcher.BeginInvoke(
+            DispatcherPriority.Send,
+            () =>
+            {
+                _dropQueued = false;
+                _left?.Clear();
+            });
+    }
+
+    /// <summary>A landing tree's rows changed: the containers that left
+    /// forget their rows.</summary>
+    internal static void Forget()
+    {
+        if (_left is not { Count: > 0 } left)
+        {
+            return;
+        }
+
+        // Taken first: a reset reads the peer's rows, and nothing it does
+        // may find this list half read.
+        (UIElement Container, AutomationPeer Peer)[] taken = [.. left];
+        left.Clear();
+        foreach ((UIElement container, AutomationPeer peer) in taken)
+        {
+            if (!IsLinked(container))
+            {
+                peer.ResetChildrenCache();
+                _resets++;
+            }
+        }
+    }
+
+    /// <summary>Whether its owner's generator still knows
+    /// <paramref name="container"/>: false for a container that left, true
+    /// for one WPF has given to another row since it was
+    /// recorded.</summary>
+    private static bool IsLinked(UIElement container) =>
+        ItemsControl.ItemsControlFromItemContainer(container) is { } owner
+        && owner.ItemContainerGenerator.ItemFromContainer(container) != DependencyProperty.UnsetValue;
 }
 
 /// <summary>#1767: the tree row's chevron, pointing right when collapsed and

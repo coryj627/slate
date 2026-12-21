@@ -219,7 +219,7 @@ public sealed partial class FilesRegionLandingTests
 
     /// <summary><see cref="LandOnSelected"/> for a row at any level the tree
     /// shows (#1515: the reader inside an open folder).</summary>
-    private static FileTreeNodeViewModel LandOnRow(Host host, FileTreeNodeViewModel reader, List<string> opened)
+    internal static FileTreeNodeViewModel LandOnRow(Host host, FileTreeNodeViewModel reader, List<string> opened)
     {
         host.Sidebar.SelectedNode = reader;
         host.Pane.UpdateLayout();
