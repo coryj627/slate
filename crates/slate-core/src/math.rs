@@ -931,13 +931,17 @@ const TEXT_ARGUMENT_COMMANDS: &[(&str, usize)] = &[
 /// Control words that define macros. A macro's parameters can take a
 /// script mark and what follows it as plain arguments (`\def\drop#1#2{f}
 /// \drop^\rm a`), which no source scan can tell from a script, so a
-/// formula that defines one is left as it was written.
+/// formula that defines one is left as it was written. pulldown-latex 0.8
+/// defines with `\def`, `\let`, `\futurelet` and the three `\…command`s
+/// (`parser/primitives.rs:1937-1960`); the rest are TeX's and kept for a
+/// later parser.
 const MACRO_DEFINERS: &[&str] = &[
     "def",
     "gdef",
     "edef",
     "xdef",
     "let",
+    "futurelet",
     "newcommand",
     "renewcommand",
     "providecommand",
@@ -2992,6 +2996,8 @@ mod tests {
             "\\def\\drop#1#2{f}\\drop^\\rm a",
             "\\newcommand{\\T}[1]{\\text{#1}}\\T{x^\\rm a}",
             "x^\\rm a \\let\\a\\b",
+            // An alias of `\text` made by `\futurelet` (Codex round 3).
+            "\\futurelet\\T\\relax\\text{b}\\T{x^\\rm a}",
         ] {
             assert_eq!(state_change_scripts_grouped(source), None, "{source}");
         }
@@ -3017,6 +3023,23 @@ mod tests {
                 "{source}"
             );
         }
+    }
+
+    /// Codex round 3: `\futurelet` makes `\T` an alias of `\text`, so
+    /// `\T{x^\rm a}` is text and renders as written, not regrouped.
+    #[test]
+    fn a_futurelet_alias_of_text_keeps_its_argument_as_written() {
+        let block = render_math(
+            &RawMathBlock {
+                source: "\\futurelet\\T\\relax\\text{b}\\T{x^\\rm a}".to_string(),
+                display_style: MathDisplayStyle::Inline,
+                line: 1,
+                byte_offset: 0,
+            },
+            MathPrefs::default(),
+        );
+        assert!(block.mathml.contains("x^\\rm a"), "{}", block.mathml);
+        assert!(!block.mathml.contains("x^{\\rm a}"), "{}", block.mathml);
     }
 
     /// #2006: content nested past MathCAT's depth limit (512) inside an
