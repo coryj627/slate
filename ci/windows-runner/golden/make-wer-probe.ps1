@@ -19,7 +19,10 @@
 # runner's name does not start slate-win- (Namespace), the seed steps write the
 # keys as the image would and refuse the runner's writes, so the arm takes the
 # read-back a home VM takes, and the undo step removes them. <a folder> also
-# gets wer-probe.patch, the change from the committed windows.yml.
+# gets a/.github/workflows/windows.yml (the committed one) and
+# b/.github/workflows/windows.yml (the probe), and wer-probe.patch, the change
+# between them, written by git's own diff whatever diff settings are
+# configured (no external diff, no textconv, the a/ and b/ headers).
 
 [CmdletBinding(PositionalBinding = $false)]
 param(
@@ -231,9 +234,10 @@ New-Item -ItemType Directory -Force $before, $after | Out-Null
 [IO.File]::WriteAllText((Join-Path $OutDir 'windows.yml'), $probe)
 Push-Location $OutDir
 try {
-    # Exits 1 when the files differ, which they do.
-    $patch = git diff --no-index --no-color a/.github/workflows/windows.yml b/.github/workflows/windows.yml
+    # Exits 1 when the files differ, which they do. The paths already start a/ and b/, so the prefixes are empty;
+    # set here, they hold against diff.noprefix and diff.mnemonicPrefix.
+    $patch = git diff --no-index --no-color --no-ext-diff --no-textconv --src-prefix= --dst-prefix= a/.github/workflows/windows.yml b/.github/workflows/windows.yml
 } finally { Pop-Location }
-$patch = ($patch -join "`n") -replace 'a/a/\.github', 'a/.github' -replace 'b/b/\.github', 'b/.github'
+$patch = $patch -join "`n"
 [IO.File]::WriteAllText((Join-Path $OutDir 'wer-probe.patch'), $patch + "`n")
 "probe lines: $(($probe -split "`n").Count); patch lines: $(($patch -split "`n").Count)"

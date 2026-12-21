@@ -692,6 +692,51 @@ Describe 'golden scripts' {
         $runbook = Get-Content -Raw (Join-Path $repoRoot 'docs' 'runbooks' 'self-hosted-windows-runner.md')
         $runbook | Should -Match ([regex]::Escape('pwsh -NoProfile -File ci/windows-runner/golden/make-wer-probe.ps1 -Repo . -Ref origin/main -OutDir <a folder>'))
     }
+    It 'the WER probe generator writes its patch with git''s own diff, whatever diff settings the developer has' {
+        # #1955 (CB-43's judge, D3): diff.external, GIT_EXTERNAL_DIFF or a textconv driver would run a developer's tool
+        # in place of git's diff, and diff.mnemonicPrefix or diff.srcPrefix and diff.dstPrefix would change the headers the
+        # patch carries. (diff.noprefix is left out: it prints these a/ and b/ paths bare, so it would hide the others.)
+        $generator = Join-Path $goldenDir 'make-wer-probe.ps1'
+        $out = Join-Path $TestDrive 'probe-config'
+        $sentinel = (Join-Path $TestDrive 'a-tool-ran') -replace '\\', '/'
+        $tool = (Join-Path $TestDrive 'tool.sh') -replace '\\', '/'
+        $attributes = (Join-Path $TestDrive 'attributes') -replace '\\', '/'
+        [IO.File]::WriteAllText($tool, "#!/bin/sh`necho ran >> '$sentinel'`ncat `"`$1`"`n")
+        if (-not $IsWindows) { & chmod +x $tool }
+        [IO.File]::WriteAllText($attributes, "*.yml diff=probe`n")
+        $config = [ordered]@{
+            'diff.external' = $tool; 'diff.mnemonicPrefix' = 'true'; 'diff.srcPrefix' = 'SRC/'; 'diff.dstPrefix' = 'DST/'
+            'core.attributesFile' = $attributes; 'diff.probe.textconv' = $tool; 'diff.probe.command' = $tool
+        }
+        $names = @('GIT_EXTERNAL_DIFF', 'GIT_CONFIG_COUNT') + @(0..($config.Count - 1) | ForEach-Object { "GIT_CONFIG_KEY_$_"; "GIT_CONFIG_VALUE_$_" })
+        $saved = @{}
+        foreach ($name in $names) { $saved[$name] = [Environment]::GetEnvironmentVariable($name) }
+        try {
+            $env:GIT_EXTERNAL_DIFF = $tool
+            $env:GIT_CONFIG_COUNT = "$($config.Count)"
+            $i = 0
+            foreach ($key in $config.Keys) {
+                [Environment]::SetEnvironmentVariable("GIT_CONFIG_KEY_$i", $key)
+                [Environment]::SetEnvironmentVariable("GIT_CONFIG_VALUE_$i", $config[$key])
+                $i++
+            }
+            $said = & pwsh -NoProfile -File $generator -Repo $repoRoot -Ref HEAD -OutDir $out 2>&1
+            $LASTEXITCODE | Should -Be 0 -Because ($said -join "`n")
+        } finally {
+            foreach ($name in $names) { [Environment]::SetEnvironmentVariable($name, $saved[$name]) }
+        }
+        Test-Path -LiteralPath $sentinel | Should -BeFalse -Because 'the patch comes from git''s own diff, not a developer''s tool'
+        $patch = @(Get-Content -LiteralPath (Join-Path $out 'wer-probe.patch'))
+        $patch[0] | Should -BeExactly 'diff --git a/.github/workflows/windows.yml b/.github/workflows/windows.yml'
+        $patch | Should -Contain '--- a/.github/workflows/windows.yml'
+        $patch | Should -Contain '+++ b/.github/workflows/windows.yml'
+        @($patch | Where-Object { $_ -match '^@@ -\d+(,\d+)? \+\d+(,\d+)? @@' }).Count | Should -BeGreaterThan 0
+        # The header names every file the generator writes under -OutDir, the a/ and b/ copies with the patch.
+        $header = ((Get-Content -LiteralPath $generator) | Where-Object { $_ -match '^#' }) -join "`n"
+        foreach ($file in 'a/.github/workflows/windows.yml', 'b/.github/workflows/windows.yml', 'wer-probe.patch') {
+            $header | Should -Match ([regex]::Escape($file)) -Because "the header names $file"
+        }
+    }
     It 'the build re-verifies a disk with -VerifyOnly, without the ISO, the key prompt or the boot, and seals only after the checks' {
         # A check that refuses a correct image costs a fix and a re-verify of minutes, not a second rebuild.
         $build = Get-Content -Raw (Join-Path $goldenDir 'build-golden.ps1')
