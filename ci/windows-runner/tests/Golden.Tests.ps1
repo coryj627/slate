@@ -713,9 +713,10 @@ Describe 'golden scripts' {
         $runbook | Should -Match ([regex]::Escape('pwsh -NoProfile -File ci/windows-runner/golden/make-wer-probe.ps1 -Repo . -Ref origin/main -OutDir <a folder>'))
     }
     It 'the WER probe generator writes its patch with git''s own diff, whatever diff settings the developer has' {
-        # #1955 (CB-43's judge, D3): diff.external, GIT_EXTERNAL_DIFF, a textconv driver or a clean filter would run a
-        # developer's tool for the patch, a binary attribute would empty it, and diff.mnemonicPrefix or diff.srcPrefix and
-        # diff.dstPrefix would change its headers. (diff.noprefix is left out: it prints these a/ and b/ paths bare, so it
+        # #1955 (CB-43's judge, D3): diff.external, GIT_EXTERNAL_DIFF, a textconv (an attribute's driver or the default
+        # driver) or a clean filter would run a developer's tool for the patch; a binary attribute, diff.default.binary or
+        # core.bigFileThreshold would empty it; and diff.mnemonicPrefix or diff.srcPrefix and diff.dstPrefix would change
+        # its headers. (diff.noprefix is left out: it prints these a/ and b/ paths bare, so it
         # would hide the others.)
         $generator = Join-Path $goldenDir 'make-wer-probe.ps1'
         $out = Join-Path $TestDrive 'probe-config'
@@ -731,6 +732,7 @@ Describe 'golden scripts' {
             'diff.external' = $run; 'diff.mnemonicPrefix' = 'true'; 'diff.srcPrefix' = 'SRC/'; 'diff.dstPrefix' = 'DST/'
             'core.attributesFile' = $attributes; 'diff.probe.textconv' = $run; 'diff.probe.command' = $run
             'diff.probe.binary' = 'true'; 'filter.probe.clean' = $run
+            'diff.default.textconv' = $run; 'diff.default.binary' = 'true'; 'core.bigFileThreshold' = '1'
         }
         $control = Join-Path $TestDrive 'control'
         New-Item -ItemType Directory -Force (Join-Path $control 'a'), (Join-Path $control 'b') | Out-Null

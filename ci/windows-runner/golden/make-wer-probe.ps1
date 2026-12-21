@@ -235,8 +235,10 @@ New-Item -ItemType Directory -Force $before, $after | Out-Null
 [IO.File]::WriteAllText((Join-Path $before 'windows.yml'), $text + "`n")
 [IO.File]::WriteAllText((Join-Path $after 'windows.yml'), $probe)
 [IO.File]::WriteAllText((Join-Path $OutDir 'windows.yml'), $probe)
-# An empty attributes file, and no system one: an attribute is the only way to name a textconv, a clean filter or a
-# diff driver for these files, or to mark them binary. (A repository's own attributes do not reach a --no-index diff.)
+# An empty attributes file, and no system one: an attribute could name a clean filter or a diff driver to run, or mark
+# the files binary. (A repository's own attributes do not reach a --no-index diff.) The default driver needs no
+# attribute, so --no-textconv stops its diff.default.textconv, and --text keeps diff.default.binary and
+# core.bigFileThreshold from turning the patch into "Binary files differ".
 $attributes = [IO.Path]::GetTempFileName()
 $noSystemAttributes = $env:GIT_ATTR_NOSYSTEM
 Push-Location $OutDir
@@ -244,7 +246,7 @@ try {
     $env:GIT_ATTR_NOSYSTEM = '1'
     # The paths already start a/ and b/, so the prefixes are empty; set here, they hold against diff.noprefix,
     # diff.mnemonicPrefix, diff.srcPrefix and diff.dstPrefix.
-    $patch = git -c "core.attributesFile=$attributes" diff --no-index --no-color --no-ext-diff --src-prefix= --dst-prefix= a/.github/workflows/windows.yml b/.github/workflows/windows.yml
+    $patch = git -c "core.attributesFile=$attributes" diff --no-index --no-color --no-ext-diff --no-textconv --text --src-prefix= --dst-prefix= a/.github/workflows/windows.yml b/.github/workflows/windows.yml
     $diffExit = $LASTEXITCODE
 } finally {
     Pop-Location
