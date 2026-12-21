@@ -2621,6 +2621,7 @@ fn file_matches_on_a_damaged_index_fails_the_execute_on_every_path() {
         ("top-level, pushed down", top_level.clone(), true),
         ("top-level, interpreted", top_level, false),
         ("under or:", nested, true),
+        ("under not:", FilterNode::Not(vec![stmt(filter)]), true),
     ] {
         let mut query = query();
         query.filters = Some(filters);

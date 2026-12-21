@@ -689,7 +689,10 @@ pub fn execute(
                 let passed = eval_filter_after_pushdown(filters, &eval_ctx, ctx.pushdown);
                 // The full-text index's own failure is the vault's, as on the
                 // pushed-down path (`fts_pushdown_predicate`), whatever
-                // evaluation made of it.
+                // evaluation made of it. Evaluation is lazy, so a filter
+                // that never reaches `file.matches` (an `or:` whose first
+                // branch passes every row, or no rows at all) meets no
+                // failure, where the pushed-down conjunct meets it at once.
                 if let Some(error) = fts.take_failure() {
                     return Err(error);
                 }
