@@ -1242,7 +1242,8 @@ fn right_edge(text: &str, link_end: usize) -> usize {
 /// `[` before it closes (`sic]]`, `a [b] cee]]`, `page](https://…)`, but not
 /// `arr[idx[0]]`). `open_tail` takes the head of one at the stretch's end:
 /// from a `[` nothing after it closes (`[[note-na`, `[the pa`), or from a
-/// label whose destination does not close (`[the page](https://ex`).
+/// label whose destination does not close (`[the page](https://ex`). A
+/// bracket in a code span, or escaped, is text in both scans.
 fn link_ranges(text: &str, open_head: bool, open_tail: bool) -> Vec<(usize, usize, bool)> {
     let bytes = text.as_bytes();
     let with_bang = |at: usize| {
@@ -1277,6 +1278,11 @@ fn link_ranges(text: &str, open_head: bool, open_tail: bool) -> Vec<(usize, usiz
         }
         None
     };
+    // A bracket in a code span or escaped (`\\[`) is no link's.
+    let code = crate::citations::collect_code_ranges(text);
+    let literal = |at: usize| {
+        (at > 0 && bytes[at - 1] == b'\\') || code.iter().any(|&(from, to)| from <= at && at < to)
+    };
     let mut ranges: Vec<(usize, usize, bool)> = Vec::new();
     if text.contains(['[', '<']) {
         ranges.extend(
@@ -1290,6 +1296,9 @@ fn link_ranges(text: &str, open_head: bool, open_tail: bool) -> Vec<(usize, usiz
         let first_whole = ranges.first().map_or(text.len(), |range| range.0);
         let mut depth = 0usize;
         for at in 0..first_whole {
+            if literal(at) {
+                continue;
+            }
             match bytes[at] {
                 b'[' => depth += 1,
                 b']' if depth > 0 => depth -= 1,
@@ -1317,6 +1326,9 @@ fn link_ranges(text: &str, open_head: bool, open_tail: bool) -> Vec<(usize, usiz
         let mut unclosed: Vec<usize> = Vec::new();
         let mut open_label = None;
         for at in from..bytes.len() {
+            if literal(at) {
+                continue;
+            }
             match bytes[at] {
                 b'[' => unclosed.push(at),
                 b']' => {
@@ -2139,6 +2151,17 @@ mod tests {
             (
                 format!("Lead. [[Target]] word [Foo](Other \"a ) title\") {dashes}"),
                 "Lead. [[Target]] word [Foo](Other \"a ) title\")…".to_string(),
+            ),
+            (
+                "Lead. [[Target]] Type `[` to open an optional argument and then continue typing text."
+                    .to_string(),
+                "Lead. [[Target]] Type `[` to open an optional argument and then continue…"
+                    .to_string(),
+            ),
+            (
+                "Write `]]` to close a link, then word word word word word word [[Target]] tail."
+                    .to_string(),
+                "…to close a link, then word word word word word word [[Target]] tail.".to_string(),
             ),
             (
                 index_prose.to_string(),
