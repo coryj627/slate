@@ -2279,20 +2279,25 @@ fn begins_reference(text: &str) -> bool {
     length > 0 && body[length..].starts_with(';')
 }
 
-/// MathCAT's nesting limit (`libmathcat::interface::MAX_DEPTH`, 512 in
-/// 0.7.7): `<math>` at depth 0, and a tree with an element deeper than this
-/// refused.
-const MATHCAT_MAX_DEPTH: usize = 512;
+/// How deep a formula's MathML may nest before MathCAT sees it (#2006):
+/// `<math>` at depth 0, and a tree with an element deeper than this falls
+/// back to its source. MathCAT takes up to 512 levels
+/// (`libmathcat::interface::MAX_DEPTH` in 0.7.7) but recurses once or more
+/// per level, and the WebAssembly build renders in place on its Web
+/// Worker's stack (1 MiB by default), where no worker thread's stack can be
+/// sized. No formula a person writes nests near this (the golden corpus
+/// nests 7 levels at most); a debug build on a 1 MiB stack renders past it.
+const MATH_NESTING_LIMIT: usize = 64;
 
-/// Whether `mathml` nests an element deeper than MathCAT takes (#2006).
-/// MathCAT refuses such a tree anyway, either at that element or at an
-/// error it meets first; but an element it rejects for its number of
-/// children prints the whole element into its error, recursing once per
-/// level with no limit, and deep content there overflowed the worker's
-/// stack and ended the app. Refusing here first gives the same source
-/// fallback without the recursion. One pass over the tags: an opening tag
-/// goes one level down, a closing tag one up, a self-closing one neither.
-fn nested_past_mathcats_depth_limit(mathml: &str) -> bool {
+/// Whether `mathml` nests an element deeper than [`MATH_NESTING_LIMIT`]
+/// (#2006). Past MathCAT's own limit, an element it rejects for its number
+/// of children printed the whole element into its error, recursing once
+/// per level with no limit, and deep content there overflowed the worker's
+/// stack and ended the app; under it, MathCAT's own recursion overflowed a
+/// small stack. Refusing here first gives the source fallback without the
+/// recursion. One pass over the tags: an opening tag goes one level down,
+/// a closing tag one up, a self-closing one neither.
+fn nested_past_the_nesting_limit(mathml: &str) -> bool {
     let mut depth = 0usize;
     let mut rest = mathml;
     while let Some(open) = rest.find('<') {
@@ -2309,7 +2314,7 @@ fn nested_past_mathcats_depth_limit(mathml: &str) -> bool {
         } else {
             // `<math>` is depth 0: the element opened here sits at the
             // current depth, one below its parent's.
-            if depth > MATHCAT_MAX_DEPTH {
+            if depth > MATH_NESTING_LIMIT {
                 return true;
             }
             if !tag.ends_with('/') {
@@ -2331,7 +2336,7 @@ fn mathml_to_speech_and_braille(
     if mathml.len() > MATHCAT_MATHML_MAX_BYTES {
         return Err(MathCatError::MathmlTooLarge);
     }
-    if nested_past_mathcats_depth_limit(mathml) {
+    if nested_past_the_nesting_limit(mathml) {
         return Err(MathCatError::TooDeep);
     }
     ensure_mathcat_initialized_on_this_thread()?;
@@ -2361,8 +2366,7 @@ fn speech_and_braille_from_two_trees(
     braille_tree: &str,
     prefs: MathPrefs,
 ) -> Result<(String, Vec<u8>), MathCatError> {
-    if speech_tree.len() > MATHCAT_MATHML_MAX_BYTES || nested_past_mathcats_depth_limit(speech_tree)
-    {
+    if speech_tree.len() > MATHCAT_MATHML_MAX_BYTES || nested_past_the_nesting_limit(speech_tree) {
         return mathml_to_speech_and_braille(braille_tree, prefs);
     }
     ensure_mathcat_initialized_on_this_thread()?;
@@ -2372,8 +2376,7 @@ fn speech_and_braille_from_two_trees(
     else {
         return mathml_to_speech_and_braille(braille_tree, prefs);
     };
-    if braille_tree.len() > MATHCAT_MATHML_MAX_BYTES
-        || nested_past_mathcats_depth_limit(braille_tree)
+    if braille_tree.len() > MATHCAT_MATHML_MAX_BYTES || nested_past_the_nesting_limit(braille_tree)
     {
         return Ok((speech, Vec::new()));
     }
@@ -3083,44 +3086,92 @@ mod tests {
         }
     }
 
-    /// 46-07's red team: formulas MathCAT takes, nested under its 512
-    /// limit, overflowed the worker's 2 MiB stack in MathCAT's own
-    /// recursion (a debug build; 225 braces or 125 roots were enough). The
-    /// worker's stack is sized for MathCAT's limit.
+    /// #2006 on every host: the WebAssembly build renders in place on its
+    /// Web Worker's stack (1 MiB by default), with no worker thread to size.
+    /// Formulas nested deeper than any real one, which MathCAT would take
+    /// (under its 512 limit) but recurse through past such a stack, fall
+    /// back to their source before MathCAT sees them, on a stack that size;
+    /// a formula nested as deep as a real one still renders there.
     #[test]
-    fn a_formula_nested_under_mathcats_limit_renders_without_overflowing() {
+    fn a_deeply_nested_formula_falls_back_on_a_one_mebibyte_stack() {
         let nest = |open: &str, middle: &str, close: &str, n: usize| {
             format!("{}{middle}{}", open.repeat(n), close.repeat(n))
         };
-        for source in [
+        let deep = [
             nest("{", "x", "}", 510),
             nest("\\sqrt{", "x", "}", 250),
             nest("x^{", "y", "}", 250),
             nest("\\frac{", "x", "}{y}", 250),
             nest("\\left(", "x", "\\right)", 500),
-        ] {
-            let block = render_math(
-                &RawMathBlock {
-                    source: source.clone(),
-                    display_style: MathDisplayStyle::Block,
-                    line: 1,
-                    byte_offset: 0,
-                },
-                MathPrefs::default(),
+            format!("{}^\\rm", nest("{", "x", "}", 8_000)),
+        ];
+        let shallow = [
+            nest("\\sqrt{", "x", "}", 12),
+            nest("\\frac{", "x", "}{y}", 12),
+            nest("\\left(", "x", "\\right)", 12),
+        ];
+        let rendered = std::thread::Builder::new()
+            .stack_size(1024 * 1024)
+            .spawn(move || {
+                let render = |source: &String| {
+                    render_math_on_worker(
+                        &RawMathBlock {
+                            source: source.clone(),
+                            display_style: MathDisplayStyle::Block,
+                            line: 1,
+                            byte_offset: 0,
+                        },
+                        MathPrefs::default(),
+                    )
+                };
+                // A tree nested to the limit itself still reaches MathCAT and
+                // is spoken on this stack.
+                let at_the_limit = format!(
+                    "<math>{}<msqrt><mi>x</mi></msqrt>{}</math>",
+                    "<mrow>".repeat(MATH_NESTING_LIMIT - 2),
+                    "</mrow>".repeat(MATH_NESTING_LIMIT - 2),
+                );
+                assert!(!nested_past_the_nesting_limit(&at_the_limit));
+                (
+                    deep.iter()
+                        .map(|s| (s.clone(), render(s)))
+                        .collect::<Vec<_>>(),
+                    shallow
+                        .iter()
+                        .map(|s| (s.clone(), render(s)))
+                        .collect::<Vec<_>>(),
+                    mathml_to_speech_and_braille(&at_the_limit, MathPrefs::default()),
+                )
+            })
+            .expect("spawn")
+            .join()
+            .expect("renders without a panic");
+        for (source, block) in rendered.0 {
+            assert_eq!(
+                block.speech,
+                format!("Math expression: {source}"),
+                "{}",
+                &source[..20]
             );
+            assert!(block.braille.is_empty());
+        }
+        let (speech, braille) = rendered.2.expect("a tree at the limit is spoken");
+        assert!(!speech.is_empty() && !braille.is_empty(), "{speech}");
+        for (source, block) in rendered.1 {
             assert!(
-                !block.speech.is_empty() && !block.speech.starts_with("Math expression"),
+                !block.speech.starts_with("Math expression"),
                 "{}: {}",
                 &source[..20],
-                block.speech.chars().take(80).collect::<String>()
+                block.speech
             );
+            assert!(!block.braille.is_empty(), "{source}");
         }
     }
 
-    /// The limit is MathCAT's: `<math>` at depth 0, and an element deeper
-    /// than 512 refused, so a tree MathCAT would take is never refused.
+    /// The limit counts as MathCAT's does: `<math>` at depth 0, and an
+    /// element deeper than [`MATH_NESTING_LIMIT`] refused.
     #[test]
-    fn the_depth_refusal_is_mathcats_limit() {
+    fn the_depth_refusal_is_the_nesting_limit() {
         let nested = |elements_below_math: usize| {
             format!(
                 "<math>{}<mi>x</mi>{}<mspace width=\"1em\"/></math>",
@@ -3128,9 +3179,11 @@ mod tests {
                 "</mrow>".repeat(elements_below_math - 1),
             )
         };
-        assert!(!nested_past_mathcats_depth_limit(&nested(512)));
-        assert!(nested_past_mathcats_depth_limit(&nested(513)));
-        assert!(!nested_past_mathcats_depth_limit("<math><mi>x</mi></math>"));
+        assert!(!nested_past_the_nesting_limit(&nested(MATH_NESTING_LIMIT)));
+        assert!(nested_past_the_nesting_limit(&nested(
+            MATH_NESTING_LIMIT + 1
+        )));
+        assert!(!nested_past_the_nesting_limit("<math><mi>x</mi></math>"));
     }
 
     /// An oversized formula degrades BEFORE LaTeX → MathML burns
@@ -4328,7 +4381,7 @@ mod tests {
 
     /// A script element under 8,000 nested groups, about as deep as a
     /// formula under [`MAX_FORMULA_SOURCE_BYTES`] can nest, is repaired and
-    /// then refused by MathCAT's depth limit (512 levels), and the formula
+    /// then refused by [`MATH_NESTING_LIMIT`], and the formula
     /// falls back to its source with the process alive. (A walk that
     /// recursed once per element fits this depth in the worker's stack;
     /// [`the_repair_walk_keeps_its_depth_off_the_stack`] is the fact that a
