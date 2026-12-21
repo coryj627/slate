@@ -1663,7 +1663,7 @@ enum OpenBaseSource {
 
 struct OpenBaseState {
     path: Option<String>,
-    /// Whole-file hash observed at open/after the last edit that landed.
+    /// Whole-file hash observed at open/after the last successful edit.
     /// File-backed handles use it as the CAS expectation for the next save;
     /// inline/query handles have no persistence identity and keep `None`.
     content_hash: Option<String>,
@@ -20301,8 +20301,8 @@ impl VaultSession {
     }
 
     /// The content hash of the definition a base handle shows now: the
-    /// bytes its open parsed, or the bytes its last edit landed, its index
-    /// commit failing or not (W7-7 PR 7, round 2 finding 2 — never a separate index read, which
+    /// bytes its open parsed, or the bytes its last successful edit wrote
+    /// (W7-7 PR 7, round 2 finding 2 — never a separate index read, which
     /// could see other bytes). `None` for an inline or query handle.
     pub fn base_definition_hash(&self, handle: u64) -> Result<Option<String>, VaultError> {
         let bases = self.bases.lock().expect("base registry mutex");
@@ -20886,34 +20886,17 @@ impl VaultSession {
                 .ok_or_else(|| VaultError::InvalidArgument {
                     message: "file-backed .base handle is missing its content hash".to_string(),
                 })?;
-        // #1955 (6978967335.B1): `SavedButUnindexed` is a commit whose index
-        // lags (W6-1 TE-0). The handle moves to the landed bytes before the
-        // typed error returns, or its next edit is refused as a conflict with
-        // its own write.
-        let (landed_hash, outcome) = match self.save_text(&path, &new_text, Some(expected_hash)) {
-            Ok(report) => (report.new_content_hash, Ok(())),
-            Err(VaultError::SavedButUnindexed {
-                new_content_hash,
-                detail,
-            }) => (
-                new_content_hash.clone(),
-                Err(VaultError::SavedButUnindexed {
-                    new_content_hash,
-                    detail,
-                }),
-            ),
-            Err(error) => return Err(error),
-        };
+        let report = self.save_text(&path, &new_text, Some(expected_hash))?;
         let (base, warnings) = crate::bases::parse_base(&new_text);
         state.queries = compiled_base_queries(&base);
         state.source = OpenBaseSource::Base(base);
-        state.content_hash = Some(landed_hash);
+        state.content_hash = Some(report.new_content_hash);
         state.warnings = warnings.into_iter().map(|w| w.message).collect();
         state.cache = crate::bases::engine::BasesQueryCache::default();
         if clear_transient_sort {
             state.transient_sort = None;
         }
-        outcome
+        Ok(())
     }
 }
 
