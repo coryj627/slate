@@ -10,6 +10,18 @@ BeforeAll {
         [void][System.Management.Automation.Language.Parser]::ParseFile($Path, [ref]$null, [ref]$errors)
         return (@($errors).Count -eq 0)
     }
+    # Applies a probe's patch to its a/ copy with git's own settings, and checks the result is the b/ copy, byte for byte.
+    function Test-WerProbePatchApplies([string]$Out) {
+        $apply = Join-Path $TestDrive "apply-$([guid]::NewGuid().ToString('N'))"
+        New-Item -ItemType Directory -Force (Join-Path $apply '.github' 'workflows') | Out-Null
+        $target = Join-Path $apply '.github' 'workflows' 'windows.yml'
+        Copy-Item -LiteralPath (Join-Path $Out 'a' '.github' 'workflows' 'windows.yml') -Destination $target
+        Push-Location $apply
+        try { $applied = git -c core.autocrlf=false apply (Join-Path $Out 'wer-probe.patch') 2>&1 } finally { Pop-Location }
+        $LASTEXITCODE | Should -Be 0 -Because "the patch applies to the a/ copy: $($applied -join "`n")"
+        $want = (Get-FileHash -LiteralPath (Join-Path $Out 'b' '.github' 'workflows' 'windows.yml')).Hash
+        (Get-FileHash -LiteralPath $target).Hash | Should -Be $want -Because 'the patched a/ copy is the b/ copy'
+    }
     # Runs a script with git settings in the environment (GIT_CONFIG_COUNT, and GIT_EXTERNAL_DIFF and GIT_DIFF_OPTS when
     # given), as a developer's own config would set them, and restores the environment after, pass or fail.
     function Invoke-WithGitSettings([System.Collections.Specialized.OrderedDictionary]$Config, [string]$ExternalDiff, [string]$DiffOptions, [scriptblock]$Script) {
@@ -765,13 +777,7 @@ Describe 'golden scripts' {
         $patch | Should -Contain '--- a/.github/workflows/windows.yml'
         $patch | Should -Contain '+++ b/.github/workflows/windows.yml'
         @($patch | Where-Object { $_ -match '^@@ -\d+(,\d+)? \+\d+(,\d+)? @@' }).Count | Should -BeGreaterThan 0
-        # The patch applies to the committed file, with git's own settings.
-        $apply = Join-Path $TestDrive 'apply'
-        New-Item -ItemType Directory -Force (Join-Path $apply '.github' 'workflows') | Out-Null
-        Copy-Item -LiteralPath (Join-Path $out 'a' '.github' 'workflows' 'windows.yml') -Destination (Join-Path $apply '.github' 'workflows' 'windows.yml')
-        Push-Location $apply
-        try { $applied = git apply --check (Join-Path $out 'wer-probe.patch') 2>&1 } finally { Pop-Location }
-        $LASTEXITCODE | Should -Be 0 -Because "the patch applies to the a/ copy: $($applied -join "`n")"
+        Test-WerProbePatchApplies $out
         # The a/ copy is the committed file byte for byte, whatever code page the generator's console has.
         $committed = git -C $repoRoot rev-parse 'HEAD:.github/workflows/windows.yml'
         $copy = git hash-object --no-filters (Join-Path $out 'a' '.github' 'workflows' 'windows.yml')
@@ -782,6 +788,68 @@ Describe 'golden scripts' {
         foreach ($file in 'a/.github/workflows/windows.yml', 'b/.github/workflows/windows.yml', 'wer-probe.patch') {
             ($header -join "`n") | Should -Match ([regex]::Escape($file)) -Because "the header names $file"
         }
+    }
+    It 'the WER probe generator reads no repository''s attributes or config, wherever its folder is and whatever GIT_DIR names' {
+        # #1955 (Codex on 46-40): in a repository's top folder, or under a GIT_DIR (a git hook sets it), a --no-index
+        # diff reads the repository's attributes, which can name a clean filter; and a repository around the folder
+        # lends the diff its config. Here -OutDir is the top of a repository with both, and GIT_DIR names another
+        # repository, holding the commit the generator reads, whose attributes name the filter too.
+        $generator = Join-Path $goldenDir 'make-wer-probe.ps1'
+        $sentinel = (Join-Path $TestDrive 'a-repository-tool-ran') -replace '\\', '/'
+        $tool = (Join-Path $TestDrive 'repository-tool.sh') -replace '\\', '/'
+        [IO.File]::WriteAllText($tool, "#!/bin/sh`necho ran >> '$sentinel'`ncat`n")
+        if (-not $IsWindows) { & chmod +x $tool }
+        $run = "'$tool'"
+        $out = Join-Path $TestDrive 'probe-repository'
+        $other = Join-Path $TestDrive 'other-repository'
+        foreach ($repository in $out, $other) {
+            $null = git init -q $repository 2>&1
+            $LASTEXITCODE | Should -Be 0
+            git -C $repository config filter.probe.clean $run
+        }
+        $null = New-Item -ItemType Directory -Force (Join-Path $other '.github' 'workflows')
+        Copy-Item -LiteralPath (Join-Path $repoRoot '.github' 'workflows' 'windows.yml') -Destination (Join-Path $other '.github' 'workflows' 'windows.yml')
+        $null = git -C $other -c core.autocrlf=false add .github/workflows/windows.yml 2>&1
+        $null = git -C $other -c user.name=probe -c user.email=probe@invalid -c commit.gpgsign=false commit -q -m probe 2>&1
+        $LASTEXITCODE | Should -Be 0
+        foreach ($repository in $out, $other) {
+            [IO.File]::WriteAllText((Join-Path $repository '.git' 'info' 'attributes'), "*.yml filter=probe`n")
+        }
+        [IO.File]::WriteAllText((Join-Path $out '.gitattributes'), "*.yml filter=probe`n")
+        # A repository's config that reaches the diff fails it.
+        git -C $out config diff.orderFile ((Join-Path $TestDrive 'no-such-order-file') -replace '\\', '/')
+        # The positive controls: each route runs the tool, or fails the diff, while the generator's guards are absent.
+        $control = Join-Path $out 'control'
+        New-Item -ItemType Directory -Force (Join-Path $control 'a'), (Join-Path $control 'b') | Out-Null
+        [IO.File]::WriteAllText((Join-Path $control 'a' 'w.yml'), "x`n")
+        [IO.File]::WriteAllText((Join-Path $control 'b' 'w.yml'), "y`n")
+        Push-Location $out
+        try { $null = git diff --no-index control/a/w.yml control/b/w.yml 2>&1 } finally { Pop-Location }
+        Test-Path -LiteralPath $sentinel | Should -BeTrue -Because 'a diff in a repository''s top folder runs its filter on this platform'
+        Remove-Item -LiteralPath $sentinel
+        Push-Location $control
+        try { $null = git diff --no-index a/w.yml b/w.yml 2>&1 } finally { Pop-Location }
+        $LASTEXITCODE | Should -Be 128 -Because 'a diff below a repository''s top folder reads its config on this platform'
+        Remove-Item -LiteralPath $control -Recurse
+        $gitDir = $env:GIT_DIR
+        try {
+            $env:GIT_DIR = Join-Path $other '.git'
+            Push-Location $TestDrive
+            try {
+                New-Item -ItemType Directory -Force 'gd/a', 'gd/b' | Out-Null
+                [IO.File]::WriteAllText((Join-Path $TestDrive 'gd' 'a' 'w.yml'), "x`n")
+                [IO.File]::WriteAllText((Join-Path $TestDrive 'gd' 'b' 'w.yml'), "y`n")
+                Set-Location 'gd'
+                $null = git diff --no-index a/w.yml b/w.yml 2>&1
+            } finally { Pop-Location }
+            Test-Path -LiteralPath $sentinel | Should -BeTrue -Because 'a diff under GIT_DIR runs that repository''s filter on this platform'
+            Remove-Item -LiteralPath $sentinel
+            $said = & pwsh -NoProfile -File $generator -Repo $other -Ref HEAD -OutDir $out 2>&1
+            $LASTEXITCODE | Should -Be 0 -Because ($said -join "`n")
+        } finally { $env:GIT_DIR = $gitDir }
+        Test-Path -LiteralPath $sentinel | Should -BeFalse -Because 'no repository''s filter runs for the patch'
+        @(Get-ChildItem -Force -LiteralPath $out -Filter '.diff-*').Count | Should -Be 0 -Because 'the diff''s own folder is removed'
+        Test-WerProbePatchApplies $out
     }
     It 'the WER probe generator stops when git''s diff fails, and writes no patch' {
         # A diff that fails writes nothing to read; the patch would be empty and the run would still say it was written.

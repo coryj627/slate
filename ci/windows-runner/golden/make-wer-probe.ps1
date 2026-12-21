@@ -23,7 +23,8 @@
 # b/.github/workflows/windows.yml (the probe), and wer-probe.patch, the change
 # between them. git writes the patch with a/ and b/ headers and three lines
 # of context, so it applies to the a/ copy, and runs none of the developer's
-# tools for it: no external diff, and no textconv, filter or diff driver.
+# tools for it: no external diff, and no textconv, filter or diff driver,
+# whether the developer's settings or a repository around <a folder> name them.
 
 [CmdletBinding(PositionalBinding = $false)]
 param(
@@ -235,28 +236,41 @@ New-Item -ItemType Directory -Force $before, $after | Out-Null
 [IO.File]::WriteAllText((Join-Path $before 'windows.yml'), $text + "`n")
 [IO.File]::WriteAllText((Join-Path $after 'windows.yml'), $probe)
 [IO.File]::WriteAllText((Join-Path $OutDir 'windows.yml'), $probe)
-# An empty attributes file, and no system one: an attribute could name a clean filter or a diff driver to run, or mark
-# the files binary. (A repository's own attributes do not reach a --no-index diff.) The default driver needs no
-# attribute, so --no-textconv stops its diff.default.textconv, and --text keeps diff.default.binary and
-# core.bigFileThreshold from turning the patch into "Binary files differ".
-$attributes = [IO.Path]::GetTempFileName()
-$noSystemAttributes = $env:GIT_ATTR_NOSYSTEM
-# GIT_DIFF_OPTS overrides even --unified on the command line, and diff.context would set the context: a patch with no
-# context does not apply.
-$diffOptions = $env:GIT_DIFF_OPTS
-Push-Location $OutDir
+# The diff runs in a folder of its own, where git finds no repository: a repository's .gitattributes or
+# .git/info/attributes could name a clean filter to run, and its config could set the diff. GIT_CEILING_DIRECTORIES
+# stops git's search at the folder, so a repository around -OutDir is not found, and GIT_DIR, GIT_WORK_TREE,
+# GIT_COMMON_DIR and GIT_ATTR_SOURCE, which name one whatever the folder (a git hook sets GIT_DIR), are cleared.
+# An empty attributes file stands for the developer's own, and GIT_ATTR_NOSYSTEM drops the system one. The default
+# driver needs no attribute, so --no-textconv stops its diff.default.textconv, and --text keeps diff.default.binary and
+# core.bigFileThreshold from turning the patch into "Binary files differ". GIT_DIFF_OPTS overrides even --unified on
+# the command line, and diff.context would set the context: a patch with no context does not apply.
+$stage = Join-Path $OutDir ".diff-$([guid]::NewGuid().ToString('N'))"
+New-Item -ItemType Directory $stage | Out-Null
+Copy-Item -Recurse -LiteralPath (Join-Path $OutDir 'a'), (Join-Path $OutDir 'b') -Destination $stage
+$attributes = Join-Path $stage 'attributes'
+[IO.File]::WriteAllText($attributes, '')
+$cleared = 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_ATTR_SOURCE', 'GIT_DIFF_OPTS'
+$saved = @{}
+# PowerShell passes $null to a .NET call as an empty string, which leaves a variable set, so Remove-Item and Set-Item
+# change the environment here.
+foreach ($name in $cleared + 'GIT_CEILING_DIRECTORIES', 'GIT_ATTR_NOSYSTEM') {
+    $saved[$name] = [Environment]::GetEnvironmentVariable($name)
+}
+Push-Location $stage
 try {
+    foreach ($name in $cleared) { Remove-Item -LiteralPath "env:$name" -ErrorAction Ignore }
+    $env:GIT_CEILING_DIRECTORIES = $OutDir
     $env:GIT_ATTR_NOSYSTEM = '1'
-    $env:GIT_DIFF_OPTS = $null
     # The paths already start a/ and b/, so the prefixes are empty; set here, they hold against diff.noprefix,
     # diff.mnemonicPrefix, diff.srcPrefix and diff.dstPrefix.
     $patch = git -c "core.attributesFile=$attributes" diff --no-index --no-color --no-ext-diff --no-textconv --text --unified=3 --src-prefix= --dst-prefix= a/.github/workflows/windows.yml b/.github/workflows/windows.yml
     $diffExit = $LASTEXITCODE
 } finally {
     Pop-Location
-    $env:GIT_ATTR_NOSYSTEM = $noSystemAttributes
-    $env:GIT_DIFF_OPTS = $diffOptions
-    Remove-Item -LiteralPath $attributes -Force
+    foreach ($name in $saved.Keys) {
+        if ($null -eq $saved[$name]) { Remove-Item -LiteralPath "env:$name" -ErrorAction Ignore } else { Set-Item -LiteralPath "env:$name" -Value $saved[$name] }
+    }
+    Remove-Item -LiteralPath $stage -Recurse -Force
 }
 # 1 is the files differing, which they do; anything else is git failing, and the patch is not what it says.
 if ($diffExit -ne 1) { throw "git diff exited $diffExit, not 1 (the files differ), so wer-probe.patch was not written" }
