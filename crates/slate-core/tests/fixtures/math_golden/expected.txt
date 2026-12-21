@@ -2486,15 +2486,15 @@ Nemeth: ⠼⠆⠐⠎⠊⠝⠣⠸⠣⠻⠘⠆⠀⠭
 UEB: ⠼⠃⠣⠎⠊⠝⠐⠱⠜⠔⠼⠃⠭
 === extra-expressions.txt:98
 source: x^\rm a
-MathML: <math display="inline"><msup><mi>x</mi></msup><mi mathvariant="normal">a</mi></math>
-ClearSpeak Terse: Math expression: x^\rm a
-ClearSpeak Medium: Math expression: x^\rm a
-ClearSpeak Verbose: Math expression: x^\rm a
-SimpleSpeak Terse: Math expression: x^\rm a
-SimpleSpeak Medium: Math expression: x^\rm a
-SimpleSpeak Verbose: Math expression: x^\rm a
-Nemeth:
-UEB:
+MathML: <math display="inline"><msup><mi>x</mi><mrow><mi mathvariant="normal">a</mi></mrow></msup></math>
+ClearSpeak Terse: x to the eigh-th power
+ClearSpeak Medium: x to the eigh-th power
+ClearSpeak Verbose: x to the eigh-th power
+SimpleSpeak Terse: x to the eigh-th
+SimpleSpeak Medium: x to the eigh-th
+SimpleSpeak Verbose: x to the eigh-th
+Nemeth: ⠭⠘⠁
+UEB: ⠭⠰⠔⠁
 === extra-expressions.txt:99
 source: x^\, 2
 MathML: <math display="inline"><msup><mi>x</mi><mspace width="0.16666667em" /></msup><mn>2</mn></math>

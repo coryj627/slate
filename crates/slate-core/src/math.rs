@@ -846,6 +846,8 @@ fn latex_to_mathml_trees(latex: &str) -> MathTrees {
     if uses_unrenderable_command(latex) {
         return none();
     }
+    let grouped = state_change_scripts_grouped(latex);
+    let latex = grouped.as_deref().unwrap_or(latex);
     let storage = Storage::new();
     let Ok(events) =
         pulldown_latex::Parser::new(latex, &storage).collect::<Result<Vec<Event<'_>>, _>>()
@@ -882,6 +884,135 @@ fn latex_to_mathml_trees(latex: &str) -> MathTrees {
         speech,
         braille,
     }
+}
+
+/// Control words whose primitive in pulldown-latex 0.8 is a state change
+/// (`parser/primitives.rs:413-418`, `:448-451`, `font_change` and
+/// `style_change`): it fills a script's slot with no element.
+const STATE_CHANGES: &[&str] = &[
+    "bf",
+    "cal",
+    "it",
+    "rm",
+    "sf",
+    "tt",
+    "displaystyle",
+    "textstyle",
+    "scriptstyle",
+    "scriptscriptstyle",
+];
+
+/// `latex` with each state change written straight after a script mark
+/// grouped with the argument after it, and the change written again after
+/// the group (`x^\rm a b` becomes `x^{\rm a}\rm  b`); `None` when there is
+/// none (`s9.rm`, #1955 comment 6978940191). pulldown-latex takes the state
+/// change itself as the script's argument, which writes no element, so the
+/// script element had one child and MathCAT refused the formula. Grouped,
+/// the script holds the styled argument, and the change still holds after
+/// it, so the rest reads as before. Read as [`brace_position_setting_arguments`]
+/// reads: control words whole, and whitespace and `%` comments skipped
+/// between a mark, the change and its argument. An argument is a braced
+/// group, a control word or symbol, or one character; with none (the end,
+/// a `}`, `&`, or another script mark) the source is left as it is.
+fn state_change_scripts_grouped(latex: &str) -> Option<String> {
+    let bytes = latex.as_bytes();
+    let word_end = |start: usize| {
+        let mut end = start;
+        while end < bytes.len() && bytes[end].is_ascii_alphabetic() {
+            end += 1;
+        }
+        end
+    };
+    let comment_end = |at: usize| latex[at..].find('\n').map_or(latex.len(), |n| at + n + 1);
+    let skip_blank = |mut at: usize| loop {
+        let rest = &latex[at..];
+        at += rest.len() - rest.trim_start().len();
+        if bytes.get(at) == Some(&b'%') {
+            at = comment_end(at);
+        } else {
+            break at;
+        }
+    };
+    // The end of the control sequence at `at` (a `\`): a word, or one
+    // character after the backslash.
+    let control_end = |at: usize| {
+        let end = word_end(at + 1);
+        if end > at + 1 {
+            end
+        } else {
+            at + 1 + latex[at + 1..].chars().next().map_or(0, char::len_utf8)
+        }
+    };
+    let argument_end = |at: usize| -> Option<usize> {
+        match *bytes.get(at)? {
+            b'}' | b'&' | b'^' | b'_' => None,
+            b'{' => {
+                let mut depth = 0usize;
+                let mut i = at;
+                while i < bytes.len() {
+                    match bytes[i] {
+                        b'\\' => {
+                            i = control_end(i);
+                            continue;
+                        }
+                        b'%' => {
+                            i = comment_end(i);
+                            continue;
+                        }
+                        b'{' => depth += 1,
+                        b'}' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                return Some(i + 1);
+                            }
+                        }
+                        _ => {}
+                    }
+                    i += 1;
+                }
+                None
+            }
+            b'\\' => Some(control_end(at)),
+            _ => Some(at + latex[at..].chars().next().map_or(0, char::len_utf8)),
+        }
+    };
+    let mut out = String::new();
+    let mut copied = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => i = control_end(i),
+            b'%' => i = comment_end(i),
+            b'^' | b'_' => {
+                i += 1;
+                let start = skip_blank(i);
+                if bytes.get(start) != Some(&b'\\') {
+                    continue;
+                }
+                let end = word_end(start + 1);
+                let word = &latex[start + 1..end];
+                if !STATE_CHANGES.contains(&word) {
+                    continue;
+                }
+                let Some(argument) = argument_end(skip_blank(end)) else {
+                    continue;
+                };
+                out.push_str(&latex[copied..start]);
+                out.push('{');
+                out.push_str(&latex[start..argument]);
+                out.push_str("}\\");
+                out.push_str(word);
+                out.push(' ');
+                copied = argument;
+                i = argument;
+            }
+            _ => i += 1,
+        }
+    }
+    (copied > 0).then(|| {
+        out.push_str(&latex[copied..]);
+        out
+    })
 }
 
 /// Control words whose primitive in pulldown-latex 0.8 sets the parser's
@@ -2701,6 +2832,49 @@ mod tests {
         // The production cap aligns with the reading projection
         // ceiling — formulas past it can never all be displayed.
         assert_eq!(MAX_RENDERED_FORMULAS_PER_NOTE, 2_000);
+    }
+
+    /// `s9.rm` (#1955 comment 6978940191): a state change straight after a
+    /// script mark (`x^\rm a`) filled the script's slot with nothing, so the
+    /// writer's `msup` had one child and the formula fell back to its source
+    /// with no braille. The script now takes the state change with the
+    /// argument after it (`x^{\rm a}`), and the change still holds after the
+    /// script, as it did, so nothing after it changes.
+    #[test]
+    fn a_state_change_after_a_script_mark_scripts_the_argument_after_it() {
+        let cases = [
+            (
+                "x^\\rm a",
+                "<msup><mi>x</mi><mrow><mi mathvariant=\"normal\">a</mi></mrow></msup>",
+            ),
+            (
+                "x^\\rm a b",
+                "<msup><mi>x</mi><mrow><mi mathvariant=\"normal\">a</mi></mrow></msup><mi mathvariant=\"normal\">b</mi>",
+            ),
+            (
+                "x_\\bf{ab} c",
+                "<msub><mi>x</mi><mrow><mrow><mi>𝐚</mi><mi>𝐛</mi></mrow></mrow></msub><mi>𝐜</mi>",
+            ),
+        ];
+        for (source, expected) in cases {
+            let mathml = latex_to_mathml(source);
+            assert!(mathml.contains(expected), "{source}: {mathml}");
+        }
+        let block = render_math(
+            &RawMathBlock {
+                source: "x^\\rm a".to_string(),
+                display_style: MathDisplayStyle::Inline,
+                line: 1,
+                byte_offset: 0,
+            },
+            MathPrefs::default(),
+        );
+        assert!(
+            !block.speech.starts_with("Math expression"),
+            "{}",
+            block.speech
+        );
+        assert!(!block.braille.is_empty(), "the formula has braille");
     }
 
     /// #2006: content nested past MathCAT's depth limit (512) inside an
