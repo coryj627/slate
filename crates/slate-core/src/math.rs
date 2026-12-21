@@ -910,18 +910,35 @@ const STATE_CHANGES: &[&str] = &[
     "scriptscriptstyle",
 ];
 
-/// Control words whose last arguments pulldown-latex 0.8 reads in text mode
-/// (`parser/primitives.rs:156`, `:500`, `:526`, `:1505-1512`).
-const TEXT_ARGUMENT_COMMANDS: &[&str] = &[
-    "text",
-    "textrm",
-    "textbf",
-    "textit",
-    "textsf",
-    "texttt",
-    "operatorname",
-    "colorbox",
-    "fcolorbox",
+/// Control words whose last argument pulldown-latex 0.8 reads in text mode
+/// (`parser/primitives.rs:156`, `:500`, `:526`, `:1505-1512`), each with
+/// how many arguments it takes (the colour boxes take their colours first).
+const TEXT_ARGUMENT_COMMANDS: &[(&str, usize)] = &[
+    ("text", 1),
+    ("textrm", 1),
+    ("textbf", 1),
+    ("textit", 1),
+    ("textsf", 1),
+    ("texttt", 1),
+    ("operatorname", 1),
+    ("colorbox", 2),
+    ("fcolorbox", 3),
+];
+
+/// Control words that define macros. A macro's parameters can take a
+/// script mark and what follows it as plain arguments (`\def\drop#1#2{f}
+/// \drop^\rm a`), which no source scan can tell from a script, so a
+/// formula that defines one is left as it was written.
+const MACRO_DEFINERS: &[&str] = &[
+    "def",
+    "gdef",
+    "edef",
+    "xdef",
+    "let",
+    "newcommand",
+    "renewcommand",
+    "providecommand",
+    "DeclareMathOperator",
 ];
 
 /// `latex` with each state change written straight after a script mark
@@ -1005,18 +1022,30 @@ fn state_change_scripts_grouped(latex: &str) -> Option<String> {
         match bytes[i] {
             b'\\' => {
                 let end = control_end(i);
-                // A text-mode argument is text, not a formula: its groups
-                // are passed over whole.
-                if TEXT_ARGUMENT_COMMANDS.contains(&&latex[i + 1..end]) {
+                let name = &latex[i + 1..end];
+                if MACRO_DEFINERS.contains(&name) {
+                    return None;
+                }
+                // A text-mode argument is text, not a formula: the
+                // command's braced arguments are passed over whole. An
+                // argument without braces (`\text x^\rm a`) is read in a way
+                // this scan does not follow, so the rest is left as written.
+                if let Some(&(_, arguments)) = TEXT_ARGUMENT_COMMANDS
+                    .iter()
+                    .find(|(command, _)| *command == name)
+                {
                     let mut at = end;
                     if bytes.get(at) == Some(&b'*') {
                         at += 1;
                     }
-                    loop {
+                    for _ in 0..arguments {
                         let next = skip_blank(at);
                         match (bytes.get(next), argument_end(next)) {
                             (Some(b'{'), Some(group_end)) => at = group_end,
-                            _ => break,
+                            _ => {
+                                at = latex.len();
+                                break;
+                            }
                         }
                     }
                     i = at;
@@ -2950,6 +2979,13 @@ mod tests {
             "x^\\it\\rm a",
             "x^\\rm\\sqrt 2",
             "x^\\color{red} a",
+            // A text command's argument without braces (46-07's red team,
+            // round 2), and macros, whose parameters can take a script mark
+            // as a plain argument (Codex round 1).
+            "\\text x^\\rm a",
+            "\\def\\drop#1#2{f}\\drop^\\rm a",
+            "\\newcommand{\\T}[1]{\\text{#1}}\\T{x^\\rm a}",
+            "x^\\rm a \\let\\a\\b",
         ] {
             assert_eq!(state_change_scripts_grouped(source), None, "{source}");
         }
@@ -2958,6 +2994,16 @@ mod tests {
             ("x^\\rm{ab} c", "x^{\\rm{ab}}\\rm  c"),
             ("x_\\max^\\rm a", "x_\\max^{\\rm a}\\rm "),
             ("\\text{b} x^\\rm a", "\\text{b} x^{\\rm a}\\rm "),
+            // A text command passes over its own arguments only.
+            ("\\text{a}{x^\\rm b}", "\\text{a}{x^{\\rm b}\\rm }"),
+            (
+                "\\operatorname{f}{x^\\rm a}",
+                "\\operatorname{f}{x^{\\rm a}\\rm }",
+            ),
+            (
+                "\\colorbox{red}{a}{x^\\rm b}",
+                "\\colorbox{red}{a}{x^{\\rm b}\\rm }",
+            ),
         ] {
             assert_eq!(
                 state_change_scripts_grouped(source).as_deref(),
@@ -3021,7 +3067,7 @@ mod tests {
             nest("{", "x", "}", 510),
             nest("\\sqrt{", "x", "}", 250),
             nest("x^{", "y", "}", 250),
-            nest("\\frac{", "x}{y", "}", 250),
+            nest("\\frac{", "x", "}{y}", 250),
             nest("\\left(", "x", "\\right)", 500),
         ] {
             let block = render_math(
@@ -3033,7 +3079,12 @@ mod tests {
                 },
                 MathPrefs::default(),
             );
-            assert!(!block.speech.is_empty(), "{}", &source[..20]);
+            assert!(
+                !block.speech.is_empty() && !block.speech.starts_with("Math expression"),
+                "{}: {}",
+                &source[..20],
+                block.speech.chars().take(80).collect::<String>()
+            );
         }
     }
 
