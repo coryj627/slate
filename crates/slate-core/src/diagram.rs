@@ -590,41 +590,69 @@ pub fn structured_description(source: &str, dialect: DiagramDialect) -> String {
 /// and draws a description's arrows), which is the renderer's own gap: the
 /// name says what the diagram holds.
 fn sequence_message_count<'a>(lines: impl Iterator<Item = &'a str>) -> usize {
-    let lines: Vec<String> = lines.map(strip_trailing_mermaid_comment).collect();
+    let statements: Vec<String> = lines
+        .map(strip_trailing_mermaid_comment)
+        .flat_map(|line| {
+            mermaid_statements(&line)
+                .into_iter()
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        })
+        .collect();
     let mut count = 0;
     let mut index = 0;
-    while index < lines.len() {
-        let line = lines[index].as_str();
+    while index < statements.len() {
+        let statement = statements[index].as_str();
         index += 1;
-        if let Some(rest) = description_block_opening(line) {
-            // The block's text runs to its first `}`, on this line or a
-            // later one; what follows the `}` on its line is read as usual.
+        if let Some(rest) = description_block_opening(statement) {
+            // The block's text runs to its first `}`, in this statement or
+            // a later one; what follows the `}` is read as usual.
             let close = if rest.contains('}') {
                 Some((index - 1, rest))
             } else {
-                lines[index..]
+                statements[index..]
                     .iter()
                     .position(|later| later.contains('}'))
-                    .map(|offset| (index + offset, lines[index + offset].as_str()))
+                    .map(|offset| (index + offset, statements[index + offset].as_str()))
             };
             if let Some((close_index, closing)) = close {
                 let after = closing.split_once('}').map_or("", |(_, after)| after);
-                count += statement_message_count(after);
+                count += usize::from(is_sequence_message(after.trim()));
                 index = close_index + 1;
             }
             continue;
         }
-        count += statement_message_count(line);
+        count += usize::from(is_sequence_message(statement));
     }
     count
 }
 
-/// How many of a line's `;`-separated statements are messages.
-fn statement_message_count(line: &str) -> usize {
-    line.split(';')
-        .map(str::trim)
-        .filter(|statement| is_sequence_message(statement))
-        .count()
+/// A line's statements: Mermaid separates them with `;` as with line
+/// breaks, except the `;` that ends an entity code (`#9829;`, `#infin;`),
+/// which its docs offer for text.
+fn mermaid_statements(line: &str) -> Vec<&str> {
+    let mut statements = Vec::new();
+    let mut start = 0;
+    // Where the entity a `#` opened has its name so far.
+    let mut entity: Option<usize> = None;
+    for (at, ch) in line.char_indices() {
+        match ch {
+            '#' => entity = Some(at + 1),
+            ';' => {
+                let ends_entity = entity.is_some_and(|name| name < at);
+                entity = None;
+                if !ends_entity {
+                    statements.push(line[start..at].trim());
+                    start = at + 1;
+                }
+            }
+            ch if ch.is_ascii_alphanumeric() => {}
+            _ => entity = None,
+        }
+    }
+    statements.push(line[start..].trim());
+    statements.retain(|statement| !statement.is_empty());
+    statements
 }
 
 /// The text after `{` when a line opens an `accDescr { … }` block: the
@@ -701,9 +729,13 @@ fn is_sequence_message(statement: &str) -> bool {
         .split(|c: char| c.is_whitespace() || c == ':')
         .next()
         .unwrap_or("");
+    // A keyword is one only when no arrow follows it: `link ->> B: hi` is
+    // a message from an actor named `link`, as Mermaid's grammar allows.
+    let after_first = statement[first.len()..].trim_start();
     if NOT_MESSAGES
         .iter()
         .any(|keyword| first.eq_ignore_ascii_case(keyword))
+        && !after_first.starts_with(['-', '<'])
     {
         return false;
     }
@@ -1528,6 +1560,20 @@ mod tests {
             // (its docs: "semicolons can be used instead of line breaks").
             ("sequenceDiagram\nAlice->>Bob: hi; Bob->>Alice: ok\n", 2),
             ("sequenceDiagram\nA->>B: I #9829; you!\n", 1),
+            // Codex round 4: an entity's `;` in text, a block opened after a
+            // `;`, and a keyword used as an actor's name.
+            (
+                "sequenceDiagram\nA->>B: I #9829; A->B\nA->>B: #infin; A->B\n",
+                2,
+            ),
+            (
+                "sequenceDiagram\nparticipant A; accDescr {\nA->>B: description only\n}\nA->>B: real\n",
+                1,
+            ),
+            (
+                "sequenceDiagram\nparticipant link\nparticipant B\nlink ->> B: hi\nlink->>B: hi\n",
+                2,
+            ),
             // An inline comment is not a message (Codex round 2).
             (
                 "sequenceDiagram\nAlice->>Bob: hi %% example; Bob->>Alice: ignored\n",
