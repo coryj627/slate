@@ -892,3 +892,134 @@ fn census_structural_undo_round_trip() {
         }
     }
 }
+
+/// #1955 (CB-14's 6978967335.B2): an undo's link restore whose bytes landed
+/// and whose index commit failed is reported as restored, as the other
+/// structural paths classify one, and the graph that missed it is dropped.
+#[test]
+fn undo_reports_a_link_restore_that_landed_without_its_index_commit_as_rewritten() {
+    let mut env = super::common::fault_guard();
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(dir.path().join("target-b2e7.md"), "# target\n").unwrap();
+    std::fs::write(dir.path().join("linker-b2e7.md"), "See [[target-b2e7]].\n").unwrap();
+    let session = crate::VaultSession::from_filesystem(dir.path().to_path_buf()).expect("open");
+    session
+        .scan_initial(&crate::CancelToken::new())
+        .expect("scan");
+    let report = session
+        .rename_file("target-b2e7.md", "moved-b2e7.md")
+        .expect("rename");
+    assert!(
+        report.rewritten.iter().any(|r| r.path == "linker-b2e7.md"),
+        "premise: the rename rewrote the linker: {report:?}"
+    );
+    session.with_graph(|_| ()).expect("build the graph");
+
+    env.set("SLATE_TEST_FAULT_AFTER_WRITE", "linker-b2e7");
+    let undo = session.undo_structural(report.op_id);
+    env.clear("SLATE_TEST_FAULT_AFTER_WRITE");
+    let undo = undo.expect("undo");
+
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("linker-b2e7.md")).unwrap(),
+        "See [[target-b2e7]].\n",
+        "premise: the restore landed"
+    );
+    assert!(
+        undo.rewritten.iter().any(|r| r.path == "linker-b2e7.md"),
+        "the landed restore is reported as restored: {undo:?}"
+    );
+    assert!(
+        undo.failed.iter().any(|f| f.path == "linker-b2e7.md"
+            && matches!(&f.kind, crate::structural::RewriteFailureKind::Other(detail)
+                if detail.starts_with("rewrite reached disk but bookkeeping failed"))),
+        "its failure says the bytes landed and the bookkeeping did not: {undo:?}"
+    );
+    assert!(
+        session.graph.lock().unwrap().is_none(),
+        "the graph that missed the restore is dropped"
+    );
+}
+
+/// Refuses the rename of one path, as a volume can refuse a folder note's hop.
+struct RefusingRenameProvider {
+    inner: crate::FsVaultProvider,
+    refused_from: &'static str,
+}
+
+impl crate::VaultProvider for RefusingRenameProvider {
+    fn list_dir(&self, relative: &str) -> Result<Vec<crate::DirEntry>, VaultError> {
+        self.inner.list_dir(relative)
+    }
+
+    fn read_file(&self, relative: &str) -> Result<Vec<u8>, VaultError> {
+        self.inner.read_file(relative)
+    }
+
+    fn write_file(&self, relative: &str, contents: &[u8]) -> Result<(), VaultError> {
+        self.inner.write_file(relative, contents)
+    }
+
+    fn delete(&self, relative: &str) -> Result<(), VaultError> {
+        self.inner.delete(relative)
+    }
+
+    fn rename(&self, from: &str, to: &str) -> Result<(), VaultError> {
+        if from == self.refused_from {
+            return Err(VaultError::InvalidArgument {
+                message: "The probe volume refused the note's rename.".to_string(),
+            });
+        }
+        self.inner.rename(from, to)
+    }
+
+    fn create_dir(&self, relative: &str) -> Result<(), VaultError> {
+        self.inner.create_dir(relative)
+    }
+
+    fn stat(&self, relative: &str) -> Result<crate::FileStat, VaultError> {
+        self.inner.stat(relative)
+    }
+
+    fn watch(
+        &self,
+        sink: std::sync::Arc<dyn crate::FileEventSink>,
+    ) -> Result<Option<crate::WatchHandle>, VaultError> {
+        self.inner.watch(sink)
+    }
+}
+
+/// #1955 (CB-13's 6936382810.1): when a folder-with-note rename rolls back,
+/// its sentence carries the inner error's detail, as the hosts speak it,
+/// without `VaultError`'s Display prefix ("invalid argument: ").
+#[test]
+fn a_rolled_back_folder_note_rename_says_the_inner_error_without_its_type_prefix() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::create_dir_all(dir.path().join("Folder")).unwrap();
+    std::fs::write(dir.path().join("Folder/Folder.md"), "# folder\n").unwrap();
+    std::fs::write(dir.path().join("Folder/child.md"), "# child\n").unwrap();
+    let root = dir.path().to_path_buf();
+    let session = crate::VaultSession::open(
+        std::sync::Arc::new(RefusingRenameProvider {
+            inner: crate::FsVaultProvider::new(root.clone()),
+            refused_from: "Renamed/Folder.md",
+        }),
+        crate::SessionConfig::new(root.join(".slate")),
+    )
+    .expect("open");
+    session
+        .scan_initial(&crate::CancelToken::new())
+        .expect("scan");
+
+    let error = session
+        .rename_folder_with_note("Folder", "Renamed")
+        .expect_err("the note hop is refused");
+    assert!(
+        matches!(&error, VaultError::InvalidArgument { message }
+            if message == "renaming the folder note failed and the folder rename was rolled back: \
+                           The probe volume refused the note's rename."),
+        "{error:?}"
+    );
+    assert!(dir.path().join("Folder/Folder.md").is_file(), "rolled back");
+    assert!(!dir.path().join("Renamed").exists(), "rolled back");
+}

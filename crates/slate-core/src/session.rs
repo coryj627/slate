@@ -1663,7 +1663,7 @@ enum OpenBaseSource {
 
 struct OpenBaseState {
     path: Option<String>,
-    /// Whole-file hash observed at open/after the last successful edit.
+    /// Whole-file hash observed at open/after the last edit that landed.
     /// File-backed handles use it as the CAS expectation for the next save;
     /// inline/query handles have no persistence identity and keep `None`.
     content_hash: Option<String>,
@@ -5352,6 +5352,22 @@ impl VaultSession {
                 if matches!(write_error, VaultError::InvalidPath { .. }) {
                     drop(tx);
                     self.clear_own_intent_registration(conn, path, intent_token);
+                    return Err(write_error);
+                }
+                // #1955 (CB-46): a publish that failed after its bytes
+                // landed is the commit `SavedButUnindexed` names. When the
+                // file now holds exactly these bytes the save reports them
+                // as landed; the intent marker stays and repairs the index.
+                let landed_hash = crate::vault::content_hash(contents.as_bytes());
+                let landed = self
+                    .provider
+                    .read_file_with_cap(path, self.config.large_file_refuse_bytes)
+                    .is_ok_and(|bytes| crate::vault::content_hash(&bytes) == landed_hash);
+                if landed {
+                    return Err(VaultError::SavedButUnindexed {
+                        new_content_hash: landed_hash,
+                        detail: write_error.to_string(),
+                    });
                 }
                 return Err(write_error);
             }
@@ -10064,12 +10080,23 @@ impl VaultSession {
         // written the content while the index transaction failed — the
         // reason says so instead of implying the file was untouched;
         // the normal scan reconciles the derived state.
-        self.save_text_locked(&mut conn, path, &new_contents, Some(&disk_hash), &[annotation])
-            .map_err(|e| {
-                format!(
+        match self.save_text_locked(
+            &mut conn,
+            path,
+            &new_contents,
+            Some(&disk_hash),
+            &[annotation],
+        ) {
+            // #1955 (6978967335.A12): the bytes landed and only the index
+            // commit failed; the write-intent marker repairs the index, and
+            // the note counts as edited.
+            Ok(_) | Err(VaultError::SavedButUnindexed { .. }) => {}
+            Err(e) => {
+                return Err(format!(
                     "save failed and the edit may be partially applied; the next scan reconciles it ({e})."
-                )
-            })?;
+                ));
+            }
+        }
         Ok(TagEditOutcome {
             changed: true,
             carries_inline,
@@ -17278,6 +17305,9 @@ impl VaultSession {
         ) {
             Ok(second) => second,
             Err(step_error) => {
+                // #1955 (6936382810.1): the sentences below are spoken; they
+                // carry the inner error's detail, not its Display prefix.
+                let step_error = crate::a11y::vault_error_detail(&step_error);
                 if let Some(expected) = expected {
                     let unchanged_note = self
                         .identity_matches_location(&interim_note, expected.folder_note.as_deref());
@@ -17332,6 +17362,7 @@ impl VaultSession {
                         Err(VaultError::InvalidArgument { message })
                     }
                     Err(rollback_error) => {
+                        let rollback_error = crate::a11y::vault_error_detail(&rollback_error);
                         if expected.is_some() {
                             self.notify_moved(&first);
                             return Err(self.structural_mutation_incomplete(&new_path, format!(
@@ -17963,30 +17994,46 @@ impl VaultSession {
             .iter()
             .map(|(old, new)| (new.as_str(), old.as_str()))
             .collect();
-        for rewrite in &payload.rewrites {
-            let restore_path = reverse
-                .get(rewrite.path.as_str())
-                .copied()
-                .unwrap_or(rewrite.path.as_str());
-            match self.restore_file_to_hash(restore_path, &rewrite.hash_before, &rewrite.hash_after)
-            {
-                Ok(()) => report.rewritten.push(rewrite.clone()),
-                Err(VaultError::WriteConflict { .. }) => {
+        //
+        // #1955 (6978967335.B2): a restore whose bytes landed and whose
+        // bookkeeping failed is classified as the other structural paths
+        // classify one: it is restored, its failure says the bookkeeping
+        // failed, and the graph that missed it is dropped.
+        let mut restore_health = LinkRewriteHealth::default();
+        {
+            let mut conn = self.conn.lock().expect("session connection mutex");
+            for rewrite in &payload.rewrites {
+                let restore_path = reverse
+                    .get(rewrite.path.as_str())
+                    .copied()
+                    .unwrap_or(rewrite.path.as_str());
+                let (restored, failure, health) = self.restore_file_to_hash_observed_locked(
+                    &mut conn,
+                    restore_path,
+                    &rewrite.hash_before,
+                    &rewrite.hash_after,
+                );
+                if restored.is_some() {
+                    report.rewritten.push(rewrite.clone());
+                }
+                if let Some(failure) = failure {
                     report.failed.push(crate::structural::RewriteFailure {
                         path: rewrite.path.clone(),
-                        kind: crate::structural::RewriteFailureKind::WriteConflict,
-                    })
+                        kind: failure.kind,
+                    });
                 }
-                Err(other) => report.failed.push(crate::structural::RewriteFailure {
-                    path: rewrite.path.clone(),
-                    kind: crate::structural::RewriteFailureKind::Other(other.to_string()),
-                }),
+                restore_health.absorb(health);
+            }
+            if restore_health.requires_rescan {
+                let mut graph = self.graph.lock().expect("graph index mutex");
+                self.graph_drop_locked(&mut graph);
             }
         }
         // #802: the inverse moves above bypass the public wrappers —
         // emit their per-file Renamed events here. (Rewrite restores
         // ride `save_text_locked`, the shared seam, and emit
-        // themselves.)
+        // themselves, except one whose index commit failed: it emits
+        // nothing, and the dropped graph and the intent marker stand in.)
         drop(structural_operation);
         drop(vault_structural_lock);
         self.notify_moved(&report);
@@ -18473,8 +18520,9 @@ impl VaultSession {
             }
             if expected_identity.is_some() && rollback.is_err() {
                 drop(conn);
+                let detail = crate::a11y::vault_error_detail(&e);
                 return Err(self.structural_mutation_incomplete(to, format!(
-                    "Files changed at \"{to}\", but the operation could not restore them after an index failure ({e}). Review the files and reopen the vault before trying again."
+                    "Files changed at \"{to}\", but the operation could not restore them after an index failure ({detail}). Review the files and reopen the vault before trying again."
                 )));
             }
             return Err(e);
@@ -18539,8 +18587,9 @@ impl VaultSession {
             Err(error) => {
                 if expected_identity.is_some() {
                     drop(conn);
+                    let detail = crate::a11y::vault_error_detail(&error);
                     return Err(self.structural_mutation_incomplete(to, format!(
-                        "Files changed at \"{to}\", but their history could not be recorded ({error}). Review the files and reopen the vault before trying again."
+                        "Files changed at \"{to}\", but their history could not be recorded ({detail}). Review the files and reopen the vault before trying again."
                     )));
                 }
                 if rewrite_health.physical_unknown {
@@ -19195,16 +19244,6 @@ impl VaultSession {
 
     /// Restore `path` to the exact bytes whose hash is `hash_before`, via
     /// the per-file op-log, conflict-guarded on `expected_current`.
-    fn restore_file_to_hash(
-        &self,
-        path: &str,
-        hash_before: &str,
-        expected_current: &str,
-    ) -> Result<(), VaultError> {
-        let mut conn = self.conn.lock().expect("session connection mutex");
-        self.restore_file_to_hash_locked(&mut conn, path, hash_before, expected_current)
-    }
-
     fn restore_file_to_hash_locked(
         &self,
         conn: &mut Connection,
@@ -20273,8 +20312,8 @@ impl VaultSession {
     }
 
     /// The content hash of the definition a base handle shows now: the
-    /// bytes its open parsed, or the bytes its last successful edit wrote
-    /// (W7-7 PR 7, round 2 finding 2 — never a separate index read, which
+    /// bytes its open parsed, or the bytes its last edit landed, its index
+    /// commit failing or not (W7-7 PR 7, round 2 finding 2 — never a separate index read, which
     /// could see other bytes). `None` for an inline or query handle.
     pub fn base_definition_hash(&self, handle: u64) -> Result<Option<String>, VaultError> {
         let bases = self.bases.lock().expect("base registry mutex");
@@ -20858,17 +20897,34 @@ impl VaultSession {
                 .ok_or_else(|| VaultError::InvalidArgument {
                     message: "file-backed .base handle is missing its content hash".to_string(),
                 })?;
-        let report = self.save_text(&path, &new_text, Some(expected_hash))?;
+        // #1955 (6978967335.B1): `SavedButUnindexed` is a commit whose index
+        // lags (W6-1 TE-0). The handle moves to the landed bytes before the
+        // typed error returns, or its next edit is refused as a conflict with
+        // its own write.
+        let (landed_hash, outcome) = match self.save_text(&path, &new_text, Some(expected_hash)) {
+            Ok(report) => (report.new_content_hash, Ok(())),
+            Err(VaultError::SavedButUnindexed {
+                new_content_hash,
+                detail,
+            }) => (
+                new_content_hash.clone(),
+                Err(VaultError::SavedButUnindexed {
+                    new_content_hash,
+                    detail,
+                }),
+            ),
+            Err(error) => return Err(error),
+        };
         let (base, warnings) = crate::bases::parse_base(&new_text);
         state.queries = compiled_base_queries(&base);
         state.source = OpenBaseSource::Base(base);
-        state.content_hash = Some(report.new_content_hash);
+        state.content_hash = Some(landed_hash);
         state.warnings = warnings.into_iter().map(|w| w.message).collect();
         state.cache = crate::bases::engine::BasesQueryCache::default();
         if clear_transient_sort {
             state.transient_sort = None;
         }
-        Ok(())
+        outcome
     }
 }
 

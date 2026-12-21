@@ -5534,3 +5534,57 @@ fn a_bases_view_re_prepares_nothing_per_row() {
         );
     }
 }
+
+/// #1955 (CB-14's 6978967335.B1): a base edit whose bytes landed and whose
+/// index commit failed is a commit. The handle moves to the landed bytes, so
+/// the handle's next edit is not refused as a conflict with its own write.
+#[test]
+fn a_base_edit_that_landed_without_its_index_commit_moves_the_handle_to_the_landed_bytes() {
+    let mut env = fault_guard();
+    let (tmp, session) = make_vault(|p| {
+        p.write_file(
+            "Queries/LandedEdit-b1c4.base",
+            b"views:\n  - type: table\n    name: Original\n",
+        )
+        .unwrap();
+    });
+    session.scan_initial(&CancelToken::new()).unwrap();
+    let handle = session.open_base("Queries/LandedEdit-b1c4.base").unwrap();
+
+    env.set("SLATE_TEST_FAULT_AFTER_WRITE", "LandedEdit-b1c4");
+    let first = session.base_apply_edit(
+        handle,
+        crate::bases::BaseEdit::RenameView {
+            view: 0,
+            name: "First".to_string(),
+        },
+    );
+    env.clear("SLATE_TEST_FAULT_AFTER_WRITE");
+    assert!(
+        matches!(first, Err(VaultError::SavedButUnindexed { .. })),
+        "the landed edit is typed as a commit whose index lags: {first:?}"
+    );
+    let disk = tmp.path().join("Queries/LandedEdit-b1c4.base");
+    assert!(
+        std::fs::read_to_string(&disk)
+            .unwrap()
+            .contains("name: First")
+    );
+    assert_eq!(session.base_views(handle).unwrap()[0].name, "First");
+
+    session
+        .base_apply_edit(
+            handle,
+            crate::bases::BaseEdit::RenameView {
+                view: 0,
+                name: "Second".to_string(),
+            },
+        )
+        .expect("the next edit builds on the landed bytes, not the pre-edit hash");
+    assert!(
+        std::fs::read_to_string(&disk)
+            .unwrap()
+            .contains("name: Second")
+    );
+    assert_eq!(session.base_views(handle).unwrap()[0].name, "Second");
+}
