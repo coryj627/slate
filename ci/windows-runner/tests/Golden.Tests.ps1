@@ -34,13 +34,16 @@ BeforeAll {
             $env:GIT_CONFIG_COUNT = "$($Config.Count)"
             $i = 0
             foreach ($key in $Config.Keys) {
-                [Environment]::SetEnvironmentVariable("GIT_CONFIG_KEY_$i", $key)
-                [Environment]::SetEnvironmentVariable("GIT_CONFIG_VALUE_$i", $Config[$key])
+                Set-Item -LiteralPath "env:GIT_CONFIG_KEY_$i" -Value $key
+                Set-Item -LiteralPath "env:GIT_CONFIG_VALUE_$i" -Value $Config[$key]
                 $i++
             }
             & $Script
         } finally {
-            foreach ($name in $names) { [Environment]::SetEnvironmentVariable($name, $saved[$name]) }
+            # PowerShell passes $null to a .NET call as an empty string, so an unset variable is removed, not emptied.
+            foreach ($name in $names) {
+                if ($null -eq $saved[$name]) { Remove-Item -LiteralPath "env:$name" -ErrorAction Ignore } else { Set-Item -LiteralPath "env:$name" -Value $saved[$name] }
+            }
         }
     }
 }
@@ -724,6 +727,22 @@ Describe 'golden scripts' {
         Test-Path -LiteralPath (Join-Path $out 'wer-probe.patch') -PathType Leaf | Should -BeTrue
         $runbook = Get-Content -Raw (Join-Path $repoRoot 'docs' 'runbooks' 'self-hosted-windows-runner.md')
         $runbook | Should -Match ([regex]::Escape('pwsh -NoProfile -File ci/windows-runner/golden/make-wer-probe.ps1 -Repo . -Ref origin/main -OutDir <a folder>'))
+    }
+    It 'the git settings helper leaves each variable it sets as it found it, unset ones unset' {
+        # An empty GIT_EXTERNAL_DIFF names an external command that git cannot run, so a variable left set to empty breaks
+        # every later diff (Codex on 46-40). PowerShell passes $null to a .NET call as an empty string.
+        $names = 'GIT_EXTERNAL_DIFF', 'GIT_DIFF_OPTS', 'GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_VALUE_0'
+        $before = @{}
+        foreach ($name in $names) { $before[$name] = [Environment]::GetEnvironmentVariable($name) }
+        try {
+            foreach ($name in $names) { Remove-Item -LiteralPath "env:$name" -ErrorAction Ignore }
+            Invoke-WithGitSettings -Config ([ordered]@{ 'diff.context' = '1' }) -ExternalDiff 'true' -DiffOptions '-u1' -Script { }
+            foreach ($name in $names) { Test-Path -LiteralPath "env:$name" | Should -BeFalse -Because "$name was unset before" }
+        } finally {
+            foreach ($name in $names) {
+                if ($null -eq $before[$name]) { Remove-Item -LiteralPath "env:$name" -ErrorAction Ignore } else { Set-Item -LiteralPath "env:$name" -Value $before[$name] }
+            }
+        }
     }
     It 'the WER probe generator writes its patch with git''s own diff, whatever diff settings the developer has' {
         # #1955 (CB-43's judge, D3): diff.external, GIT_EXTERNAL_DIFF, a textconv (an attribute's driver or the default
