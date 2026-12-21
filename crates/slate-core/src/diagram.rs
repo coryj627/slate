@@ -579,6 +579,53 @@ pub fn structured_description(source: &str, dialect: DiagramDialect) -> String {
     }
 }
 
+/// Whether a sequence diagram's line is a message, the interaction its
+/// name counts: an arrow (`->`, `-x`, `-)`, with any `>`, `-` or `<` around
+/// it) before the message text, on a line no declaration keyword starts.
+/// Participants, actors, notes, blocks and activations are not
+/// interactions (#1955 comment 6932916826).
+fn is_sequence_message(line: &str) -> bool {
+    const NOT_MESSAGES: &[&str] = &[
+        "participant",
+        "actor",
+        "note",
+        "loop",
+        "alt",
+        "else",
+        "opt",
+        "par",
+        "and",
+        "critical",
+        "option",
+        "break",
+        "rect",
+        "end",
+        "activate",
+        "deactivate",
+        "autonumber",
+        "box",
+        "title",
+        "create",
+        "destroy",
+        "link",
+        "links",
+        "accTitle",
+        "accDescr",
+    ];
+    let first = line
+        .split(|c: char| c.is_whitespace() || c == ':')
+        .next()
+        .unwrap_or("");
+    if NOT_MESSAGES
+        .iter()
+        .any(|keyword| first.eq_ignore_ascii_case(keyword))
+    {
+        return false;
+    }
+    let head = line.split(':').next().unwrap_or(line);
+    ["->", "-x", "-)"].iter().any(|arrow| head.contains(arrow))
+}
+
 fn mermaid_structured_description(source: &str) -> String {
     let trimmed = source.trim();
     if trimmed.is_empty() {
@@ -608,6 +655,7 @@ fn mermaid_structured_description(source: &str) -> String {
         .skip(kind_line_index.map_or(0, |index| index + 1))
         .map(str::trim)
         .filter(|l| !l.is_empty() && !l.starts_with("%%"))
+        .filter(|l| !matches!(kind, MermaidKind::SequenceDiagram) || is_sequence_message(l))
         .count();
     match kind {
         MermaidKind::Flowchart => format!(
@@ -864,8 +912,13 @@ fn classify_upstream_error(error: UpstreamError) -> RenderError {
                 .into(),
         );
     }
+    // A parse diagnosis is about this diagram's source, which its text may
+    // quote ("unknown participant 'Unsupported'"): it is a failed render,
+    // whatever words it holds (#1955 comment 6930470821).
     let lower = error.text.to_ascii_lowercase();
-    if lower.contains("unsupported") || lower.contains("not implemented") {
+    if !error.parse_diagnosis
+        && (lower.contains("unsupported") || lower.contains("not implemented"))
+    {
         RenderError::Unsupported(error.text)
     } else {
         RenderError::Failed(error.text)
@@ -1350,6 +1403,37 @@ mod tests {
         assert!(desc.starts_with("Sequence diagram"), "got {desc:?}");
     }
 
+    /// A sequence diagram's interactions are its messages: `participant`,
+    /// `actor`, notes and blocks are not (#1955 comment 6932916826).
+    #[test]
+    fn a_sequence_diagram_counts_its_messages_as_interactions() {
+        let cases = [
+            (
+                "sequenceDiagram\nparticipant Alice\nparticipant Bob\nAlice->>Bob: hi\n",
+                1,
+            ),
+            (
+                "sequenceDiagram\nactor A as Ann\nparticipant B\nautonumber\nA->>B: hi\n\
+                 loop Every minute\nB-->>A: ok\nend\nNote right of B: a->b\nA-xB: lost\n\
+                 A-)B: async\nactivate B\n",
+                4,
+            ),
+        ];
+        for (src, interactions) in cases {
+            let desc = structured_description(src, DiagramDialect::Mermaid);
+            let noun = if interactions == 1 {
+                "interaction"
+            } else {
+                "interactions"
+            };
+            assert_eq!(
+                desc,
+                format!("Sequence diagram with {interactions} {noun}."),
+                "{src:?}"
+            );
+        }
+    }
+
     #[test]
     fn structured_description_for_class_diagram() {
         let src = "classDiagram\nclass Animal\nclass Dog\n";
@@ -1568,6 +1652,28 @@ mod tests {
         // Whichever way the renderer reacted, the structured
         // description has to be non-empty so AT users have content.
         assert!(!block.structured_description.is_empty());
+    }
+
+    /// A parse failure whose text quotes the diagram's own words
+    /// ("Unsupported" as a participant) is a failed render, not an
+    /// unsupported dialect (#1955 comment 6930470821).
+    #[test]
+    fn a_parse_failure_that_quotes_unsupported_is_a_failed_render() {
+        let raw = RawDiagramBlock {
+            source: "sequenceDiagram\nparticipant Alice\nAlice->>Unsupported: hi\n".to_string(),
+            dialect: DiagramDialect::Mermaid,
+            line: 1,
+            byte_offset: 0,
+        };
+        let block = render_diagram(&raw);
+        assert!(
+            matches!(
+                block.render_status,
+                DiagramRenderStatus::RenderFailed { .. }
+            ),
+            "{:?}",
+            block.render_status
+        );
     }
 
     /// Audit #245 M1: mermaid-rs-renderer 0.2 accepts ANY input
