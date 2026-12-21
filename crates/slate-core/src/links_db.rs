@@ -1088,7 +1088,7 @@ fn present_snippet(snippet: String, span_start: u32, span_end: u32) -> String {
         // To the end of the cluster that holds the link's last byte: a mark
         // joined to it goes with it under the ceiling (Codex round 6).
         let own_end = grapheme_ceil(&snippet, (largest + span_len).min(snippet.len()));
-        let moved = if moved < word && own_end - moved > budget && own_end - word <= budget {
+        let moved = if moved < word && own_end - moved > budget {
             word
         } else {
             moved
@@ -2199,7 +2199,13 @@ mod tests {
     fn moving_out_of_a_neighbour_never_cuts_the_rows_own_link() {
         // The second puts a combining mark on the link's last bracket, so
         // the link ends at the end of that cluster (Codex round 6).
-        for (run, after) in [(4025, ""), (4023, "\u{301}")] {
+        // The third has a stray `]` after the link, a false place for its
+        // end (Codex round 7).
+        for (run, after, joins) in [
+            (4025, "", false),
+            (4023, "\u{301}", true),
+            (4025, "]", false),
+        ] {
             let link = format!("[[Target|{}]]", "a".repeat(run));
             let source = format!(
                 "padding  [[left]] {}{link}{after} tail.",
@@ -2209,7 +2215,11 @@ mod tests {
             let [shown] = read.backlinks.as_slice() else {
                 panic!("one backlink row: {:?}", read.backlinks.len());
             };
-            let whole = format!("{link}{after}");
+            let whole = if joins {
+                format!("{link}{after}")
+            } else {
+                link
+            };
             assert!(
                 shown.contains(&whole),
                 "the row's own link stays whole: {}",
