@@ -95,12 +95,21 @@ struct ProductLine<'a> {
     function: Option<String>,
 }
 
+/// Whether `line` closes a top-level item: a brace in the first column,
+/// alone or followed by a line comment (`} // mod tests`).
+fn closes_a_top_level_item(line: &str) -> bool {
+    line.strip_prefix('}').is_some_and(|rest| {
+        let rest = rest.trim();
+        rest.is_empty() || rest.starts_with("//")
+    })
+}
+
 /// The lines of `source` that are product code. Comment lines are dropped,
 /// so prose about a name is not a use of it. Each top-level inline test
 /// module (`#[cfg(test)]` then `mod … {`, down to its closing brace in the
-/// first column, or that one line when the module closes on it) is skipped.
-/// An out-of-line `#[cfg(test)] mod tests;` skips nothing: product code may
-/// follow it.
+/// first column, alone or with a line comment after it, or that one line
+/// when the module closes on it) is skipped. An out-of-line
+/// `#[cfg(test)] mod tests;` skips nothing: product code may follow it.
 fn product_lines(source: &str) -> Vec<ProductLine<'_>> {
     let function = regex::Regex::new(
         r"^\s*(?:pub(?:\([a-z]+\))?\s+)?(?:(?:const|async|unsafe)\s+)*fn\s+(\w+)",
@@ -126,7 +135,7 @@ fn product_lines(source: &str) -> Vec<ProductLine<'_>> {
                 let closes_on_its_line =
                     lines[item].matches('{').count() == lines[item].matches('}').count();
                 if !closes_on_its_line {
-                    while index < lines.len() && lines[index] != "}" {
+                    while index < lines.len() && !closes_a_top_level_item(lines[index]) {
                         index += 1;
                     }
                     index += 1;
