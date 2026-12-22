@@ -12249,7 +12249,15 @@ fn prune_unseen_files(
             Ok(Some(stored)) if stored != path && seen_files.contains(&stored)
         );
         if under_an_alias {
-            unbound_sources.extend(unbind_links_naming_alias(tx, &path)?);
+            // A source the walk did not see is pruned by this loop too, and
+            // its removal is the graph's whole account of it: a linkset
+            // change staged for it would replay against no node.
+            let sources = unbind_links_naming_alias(tx, &path)?;
+            unbound_sources.extend(
+                sources
+                    .into_iter()
+                    .filter(|source| seen_files.contains(source)),
+            );
         }
         // W7-7 PR 7 (R-9): the scan's "removed" count.
         *removed += 1;
