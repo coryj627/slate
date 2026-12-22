@@ -17,8 +17,8 @@
 //!   open a database whose `schema_version` is higher than its known
 //!   migrations (i.e. a database from a newer Slate version), per the
 //!   policy locked in issue #7's acceptance criteria.
-//! - Per-connection PRAGMAs (WAL, NORMAL sync, in-memory temp, cache_size)
-//!   are applied on every `open_database` call.
+//! - Per-connection PRAGMAs (WAL, NORMAL sync, in-memory temp, cache_size,
+//!   the `-wal` size limit) are applied on every `open_database` call.
 
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -806,6 +806,12 @@ pub(crate) fn tree_sort_key(name: &str) -> String {
     crate::name_fold::fold_case(&name.nfc().collect::<String>())
 }
 
+/// The size the `-wal` file is cut back to at the first commit after a
+/// checkpoint has emptied it ([`apply_pragmas`]). It sits above the 1,000
+/// pages (about 4 MB) at which SQLite checkpoints on its own, so a log of
+/// ordinary size is never cut and grown again.
+const WAL_SIZE_LIMIT_BYTES: i64 = 8 * 1024 * 1024;
+
 fn apply_pragmas(conn: &Connection, cache_size_pages: u32) -> Result<(), DbError> {
     // WAL mode lets us read concurrently with one writer.
     //
@@ -838,6 +844,13 @@ fn apply_pragmas(conn: &Connection, cache_size_pages: u32) -> Result<(), DbError
     // SQLite expects negative values to mean KiB, positive to mean pages.
     // We pass pages directly.
     conn.pragma_update(None, "cache_size", cache_size_pages as i64)?;
+    // Without a limit the `-wal` file keeps the size of the largest
+    // transaction since it was last emptied, until the last connection
+    // closes: 150.8 MB beside a 149.7 MB cache after a first scan of 10,000
+    // notes, through every later scan, save and read (#1955, CB-45's step
+    // 0). With one, the first commit after a checkpoint has emptied the log
+    // cuts the file back to the limit.
+    conn.pragma_update(None, "journal_size_limit", WAL_SIZE_LIMIT_BYTES)?;
     Ok(())
 }
 
