@@ -438,6 +438,17 @@ fn after_a_one_line_test_module() {
 fn passes_the_open_as_a_value() {
     let opener = Connection::open;
 }
+
+#[cfg(test)]
+mod commented_tests {
+    fn a_test() {
+        let raw = Connection::open_in_memory().unwrap();
+    }
+} // mod commented_tests
+
+fn after_a_commented_close() {
+    let file = Connection::open(path);
+}
 ";
     let opens = connection_opens(planted);
     assert_eq!(
@@ -449,6 +460,7 @@ fn passes_the_open_as_a_value() {
             (25, Some("after_an_inline_test_module".to_string())),
             (32, Some("after_a_one_line_test_module".to_string())),
             (36, Some("passes_the_open_as_a_value".to_string())),
+            (47, Some("after_a_commented_close".to_string())),
         ]
     );
     // The allowed function's name is not enough: the file has to be db.rs.

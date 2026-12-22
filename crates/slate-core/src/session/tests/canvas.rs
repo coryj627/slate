@@ -1555,13 +1555,13 @@ fn a_canvas_pass_prepares_its_title_lookup_once() {
     // every scan (the canvas pass asks every card again, whether or not a
     // board changed). It is now in the statement cache and runs from it.
     //
-    // The count is read after each step, so nothing here depends on the
-    // statement surviving anything between them. The rescan below must
-    // stay on the fast path (nothing changed): a slow-path rescan takes
-    // enough other statements from the cache to drop this one.
+    // The count is read after each step. #1955: that holds only while a
+    // scan takes fewer statements from the cache than it keeps, and the
+    // last step, a rescan that takes the slow path for one note, takes
+    // more.
     const CARDS: usize = 40;
     const TITLE_LOOKUP: &str = "p.key = 'title' AND p.value_kind = 'text'";
-    let (_tmp, session) = make_vault(|p| {
+    let (tmp, session) = make_vault(|p| {
         let mut nodes = Vec::new();
         for card in 0..CARDS {
             p.write_file(
@@ -1636,5 +1636,29 @@ fn a_canvas_pass_prepares_its_title_lookup_once() {
         after_rescan - after_open >= CARDS as i32,
         "the rescan's canvas pass ran the cached lookup {} times for {CARDS} cards",
         after_rescan - after_open
+    );
+
+    // Title 0 still, with every kind of content the scan caches a statement
+    // for: tags, headings, links, an embed, a task, an inline field, two
+    // citations, two block ids and a base fence.
+    let changed = "---\ntitle: Title 0\nstatus: open\ntags: [alpha, t0]\n---\n# Body\n\n\
+                   ## Part A\n\nBody #inline links [[n01]] and embeds ![[n02]].\n\n\
+                   - [ ] task 0\n\nextra:: 1\n\n\
+                   A cited claim [@smith2020, p. 4] here. ^ra\n\n\
+                   Another paragraph [@doe2019]. ^rb\n\n\
+                   ```base\nviews:\n  - type: table\n    name: X\n```\n";
+    std::fs::write(tmp.path().join("n00.md"), changed).unwrap();
+    let rescan = session
+        .rescan_with_progress(&CancelToken::new(), None)
+        .unwrap();
+    assert_eq!(
+        rescan.files_indexed, 1,
+        "the rescan takes the slow path for one note"
+    );
+    let after_slow_rescan = runs_of_the_lookup("a rescan with one note changed");
+    assert!(
+        after_slow_rescan - after_rescan >= CARDS as i32,
+        "the slow-path rescan's canvas pass ran the cached lookup {} times for {CARDS} cards",
+        after_slow_rescan - after_rescan
     );
 }

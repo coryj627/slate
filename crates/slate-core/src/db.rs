@@ -2539,6 +2539,56 @@ mod tests {
         assert_eq!(count, 1, "inserted row should persist across opens");
     }
 
+    /// #1955 (CB-45's step 0): the `-wal` file kept the size of the largest
+    /// transaction since it was last emptied, until the last connection
+    /// closed: 150.8 MB beside a 149.7 MB cache after a first scan of 10,000
+    /// notes, through every later scan, save and read. After a large
+    /// transaction and one more commit it is no larger than the limit the
+    /// connection sets.
+    #[test]
+    fn the_wal_is_cut_back_to_its_limit_after_a_large_transaction() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("cache.sqlite");
+        let wal = tmp.path().join("cache.sqlite-wal");
+        let mut conn = open_database(&path, 512).unwrap();
+        conn.execute_batch("CREATE TABLE ballast (bytes BLOB NOT NULL)")
+            .unwrap();
+
+        // A first scan's transaction: 4,096 rows of 4,000 bytes, a page
+        // each, about 17 MB of log.
+        let tx = conn.transaction().unwrap();
+        {
+            let mut insert = tx
+                .prepare("INSERT INTO ballast (bytes) VALUES (zeroblob(?1))")
+                .unwrap();
+            for _ in 0..4096 {
+                insert.execute([4000]).unwrap();
+            }
+        }
+        tx.commit().unwrap();
+        let after_the_large = std::fs::metadata(&wal).unwrap().len();
+
+        // One more commit, after the checkpoint SQLite ran at the large one.
+        conn.execute("INSERT INTO ballast (bytes) VALUES (zeroblob(16))", [])
+            .unwrap();
+        let after_one_more = std::fs::metadata(&wal).unwrap().len();
+
+        let limit: i64 = conn
+            .pragma_query_value(None, "journal_size_limit", |row| row.get(0))
+            .unwrap();
+        assert!(
+            limit >= 0 && i64::try_from(after_one_more).unwrap() <= limit,
+            "the -wal file is {after_one_more} bytes after one more commit (it was \
+             {after_the_large} after the large transaction), and the connection's \
+             journal_size_limit is {limit}"
+        );
+        assert!(
+            i64::try_from(after_the_large).unwrap() > limit,
+            "premise: the large transaction took the log past the limit ({after_the_large} \
+             bytes, limit {limit})"
+        );
+    }
+
     /// #1426: migration 041 adds the two partial indexes over the folded
     /// targets of dangling links — an exact target by its path, a bare
     /// name by its name. Migration 042 (#1705) rebuilds both from the same
