@@ -19744,7 +19744,10 @@ fn rename_prefix_in_index(
     };
     for stray in strays {
         let swept_to = format!("{to}{}", &stray[from.len()..]);
-        match (probe(&stray, Some(swept_to.as_str())), probe(&swept_to, None)) {
+        match (
+            probe(&stray, Some(swept_to.as_str())),
+            probe(&swept_to, None),
+        ) {
             (0, 1) => {} // source live, destination absent: row matches disk
             (1, 0) => {
                 // Swept along: the row follows its bytes, marked on
