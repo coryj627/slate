@@ -27,6 +27,16 @@ use std::time::{Duration, Instant};
 /// connection (the design §4 step 2): the read connection's busy timeout.
 const SEAT_WAIT_BOUND: Duration = Duration::from_millis(250);
 
+/// The seat's wait bound: [`SEAT_WAIT_BOUND`], or a fact's on its thread
+/// (plan 47 CB-46, 1955/7273898338.3).
+fn seat_wait_bound() -> Duration {
+    #[cfg(test)]
+    if let Some(bound) = read_seat_timing_test_hook::seat_wait_bound() {
+        return bound;
+    }
+    SEAT_WAIT_BOUND
+}
+
 /// How long after a failed open, or a retirement, the next open waits.
 const REOPEN_SPACING: Duration = Duration::from_secs(1);
 
@@ -374,7 +384,7 @@ impl VaultSession {
                 return self.read_on_main(cancel, &read, Fallback::IssuedByMain);
             }
             Some((ReadSource::Reader { .. }, _)) => None,
-            None => Some(SEAT_WAIT_BOUND),
+            None => Some(seat_wait_bound()),
         };
         let fallback = match self.take_read_seat(cancel, bound)? {
             Some(mut seat) => match self.read_on_seat(&mut seat, cancel, pinned, &read) {
@@ -528,7 +538,12 @@ impl VaultSession {
             }
             SeatState::Retired { .. } | SeatState::Unopened => {}
         }
-        match self.open_read_connection() {
+        #[cfg(test)]
+        let opening = Instant::now();
+        let opened = self.open_read_connection();
+        #[cfg(test)]
+        read_seat_timing_test_hook::record_open(opening.elapsed());
+        match opened {
             Ok(db::ReaderOpen::Opened(conn)) => {
                 seat.generation += 1;
                 seat.state = SeatState::Open {
@@ -782,5 +797,39 @@ pub(super) mod read_seat_test_hook {
     /// A SQLite error with `code` as its extended code.
     pub(crate) fn sqlite_error(code: std::os::raw::c_int) -> rusqlite::Error {
         rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(code), None)
+    }
+}
+
+/// Test seam (plan 47 CB-46, 1955/7273898338.3): the read seat's timings on
+/// the calling thread. A fact may lengthen the seat's wait bound, so that
+/// only a missing cancellation sends a rank waiting for the seat to the
+/// session's connection, not a test thread descheduled past 250 ms. It may
+/// read how long the thread's last open of the read connection took,
+/// measured on the thread that opened it, so a descheduled test thread
+/// cannot stretch it.
+#[cfg(test)]
+pub(super) mod read_seat_timing_test_hook {
+    use std::cell::Cell;
+    use std::time::Duration;
+
+    thread_local! {
+        static WAIT_BOUND: Cell<Option<Duration>> = const { Cell::new(None) };
+        static LAST_OPEN: Cell<Option<Duration>> = const { Cell::new(None) };
+    }
+
+    pub(crate) fn set_seat_wait_bound(bound: Option<Duration>) {
+        WAIT_BOUND.with(|slot| slot.set(bound));
+    }
+
+    pub(super) fn seat_wait_bound() -> Option<Duration> {
+        WAIT_BOUND.with(Cell::get)
+    }
+
+    pub(super) fn record_open(took: Duration) {
+        LAST_OPEN.with(|slot| slot.set(Some(took)));
+    }
+
+    pub(crate) fn take_last_open() -> Option<Duration> {
+        LAST_OPEN.with(Cell::take)
     }
 }

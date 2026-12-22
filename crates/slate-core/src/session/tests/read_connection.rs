@@ -13,7 +13,7 @@
 use super::common::make_vault;
 use super::oplog_logging::{TEST_LOCK, capture_buffer, clear_this_thread, drain_this_thread};
 use super::*;
-use crate::session::read_seat::{Fallback, idle, read_seat_test_hook};
+use crate::session::read_seat::{Fallback, idle, read_seat_test_hook, read_seat_timing_test_hook};
 use std::cell::Cell;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -816,7 +816,10 @@ fn a_held_open_sends_a_second_rank_to_the_session_connection() {
 /// rank has logged its wait for the seat, and the log holds that wait alone:
 /// the rank was cancelled in the seat's wait, before either connection
 /// served it (a rank sent to the session's connection logs that first; the
-/// diff red team's m2).
+/// diff red team's m2). This thread sleeps past the seat's 250 ms bound
+/// before it cancels, as a descheduled test thread would, and the rank's
+/// thread lengthens the bound through the timing seam, so only a missing
+/// cancellation can send the rank on (1955/7273898338.3).
 #[test]
 fn a_rank_waiting_for_the_seat_is_cancelled_within_its_bound() {
     let (_tmp, session) = scanned_vault(5);
@@ -830,6 +833,7 @@ fn a_rank_waiting_for_the_seat_is_cancelled_within_its_bound() {
         let token = cancel.clone();
         let session = &session;
         scope.spawn(move || {
+            read_seat_timing_test_hook::set_seat_wait_bound(Some(Duration::from_secs(30)));
             let _ = answer_tx.send(session.switcher_rank_top_indexed("", &[], 50, &token));
         });
         let mut log = Vec::new();
@@ -859,10 +863,11 @@ fn a_rank_waiting_for_the_seat_is_cancelled_within_its_bound() {
 }
 
 /// Runs a rank on another thread while this thread holds the session's
-/// connection; once the rank has logged `reached` (or after `wait_for`),
-/// cancels its token and answers what came within [`CANCELLED_ANSWER_BOUND`]
-/// of the cancel,
-/// what the log held, and how long the rank took to log `reached`.
+/// connection. Once the rank has logged `reached`, or after `wait_for`, this
+/// thread sleeps `descheduled` and cancels the rank's token. Answers what
+/// the rank answered within [`CANCELLED_ANSWER_BOUND`] of the cancel, what
+/// the log held, and how long the rank's open of the read connection took,
+/// measured on the rank's thread, if it opened one (1955/7273898338.3).
 fn rank_cancelled_once_it_logs(
     session: &VaultSession,
     reached: ReadEvent,
@@ -873,17 +878,20 @@ fn rank_cancelled_once_it_logs(
 ) -> (
     Result<Result<crate::switcher::SwitcherRankPage, VaultError>, mpsc::RecvTimeoutError>,
     Vec<ReadEvent>,
-    Duration,
+    Option<Duration>,
 ) {
     let cancel = CancelToken::new();
     let (answer_tx, answer_rx) = mpsc::channel();
+    let (open_tx, open_rx) = mpsc::channel();
     std::thread::scope(|scope| {
         let held = session.conn.lock().unwrap();
         hold(&held);
         let token = cancel.clone();
         let started = Instant::now();
         scope.spawn(move || {
-            let _ = answer_tx.send(session.switcher_rank_top_indexed("", &[], 50, &token));
+            let answer = session.switcher_rank_top_indexed("", &[], 50, &token);
+            let _ = open_tx.send(read_seat_timing_test_hook::take_last_open());
+            let _ = answer_tx.send(answer);
         });
         let mut log = Vec::new();
         while !log.contains(&reached) && started.elapsed() < wait_for {
@@ -891,12 +899,12 @@ fn rank_cancelled_once_it_logs(
             std::thread::sleep(Duration::from_millis(2));
         }
         std::thread::sleep(descheduled);
-        let took = started.elapsed();
         cancel.cancel();
         let answered = answer_rx.recv_timeout(CANCELLED_ANSWER_BOUND);
+        let open_took = open_rx.try_recv().ok().flatten();
         release(&held);
         drop(held);
-        (answered, log, took)
+        (answered, log, open_took)
     })
 }
 
@@ -936,7 +944,10 @@ fn a_rank_waiting_for_the_writer_is_cancelled_within_its_bound() {
 /// while the session's connection holds it locked, gives up within the read
 /// connection's 250 ms busy timeout, not rusqlite's five-second default:
 /// the open sets its timeout before any pragma that reads the schema. The
-/// rank then waits for the session's connection, cancellable.
+/// rank then waits for the session's connection, cancellable. The open is
+/// timed on the rank's thread, so this thread, which sleeps past the
+/// deadline before it cancels as a descheduled one would, cannot stretch it
+/// (1955/7273898338.3).
 #[test]
 fn a_first_open_on_a_locked_cache_gives_up_within_the_read_connections_busy_timeout() {
     let (_tmp, session) = scanned_vault(5);
@@ -953,7 +964,7 @@ fn a_first_open_on_a_locked_cache_gives_up_within_the_read_connections_busy_time
     session.take_read_log_for_tests();
 
     let fell_back = ReadEvent::ServedByMain(Fallback::OpenFailed);
-    let (answered, log, took) = rank_cancelled_once_it_logs(
+    let (answered, log, open_took) = rank_cancelled_once_it_logs(
         &session,
         fell_back,
         Duration::from_secs(10),
@@ -962,9 +973,10 @@ fn a_first_open_on_a_locked_cache_gives_up_within_the_read_connections_busy_time
         |held| held.execute_batch("ROLLBACK").unwrap(),
     );
     assert_eq!(log, [ReadEvent::OpenFailed, fell_back]);
+    let open_took = open_took.expect("the rank opened the read connection");
     assert!(
-        took < ANSWER_DEADLINE,
-        "the open gave up and the rank fell back after {took:?}"
+        open_took < ANSWER_DEADLINE,
+        "the open gave up after {open_took:?}"
     );
     assert!(
         matches!(answered, Ok(Err(VaultError::Cancelled))),
