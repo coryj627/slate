@@ -20050,23 +20050,68 @@ fn unbind_links_naming_alias(
 /// Move the `dirs` rows of the folders a bound path's alias passed through
 /// onto the spellings the volume stores (#1955, comment 6934246381, item 5).
 ///
-/// The volume answered `stored` for `alias`. Where a folder of `alias`
-/// differs from the folder of `stored` at the same depth, the volume is
-/// asked for that folder's stored spelling, and only where it answers with
-/// the stored folder (an alias, as after a case-only rename) do that
-/// folder's row and every row beneath it move to the stored spelling,
-/// keeping their ids. A folder the volume answers otherwise, as it answers
-/// an in-vault junction with the junction's own name while a path beneath
-/// it binds to the target's spelling, is no alias, and its rows stay (46-03
-/// red team round 1, finding 2). The stored folders get any row they lack.
-/// No fold rule is used. A failed folder lookup leaves that folder's rows
-/// for the next scan, and the binding goes on: the bound path's own lookup
-/// has already answered, and its marker still settles (46-03 red team
-/// round 2, nit 5). The stored folders still get their rows, so the Files
-/// tree reaches the bound note; the old folder's row stays until that scan
-/// (round 3, finding 1). A folder below one whose rows stayed moves from the
-/// spelling its rows stand under, the alias's spelling of the folder above
-/// (round 3, finding 2).
+/// The volume answered `stored` for `alias`, and the caller has removed
+/// the alias's own `files` row. The walk pairs the two paths' folders by
+/// depth, over the folders both paths have, down to the first stored folder
+/// the scan does not list (see below). An in-vault junction among the
+/// alias's folders can lead to a target at another depth: the folders above
+/// it still pair with the stored folders at their own depth, and the
+/// junction, which the volume answers as itself, stops the alias chain at
+/// itself (46-03 Codex round 4). Each folder of the alias whose row stands
+/// under a spelling other than the stored folder's is decided on its own,
+/// from the top down:
+///
+/// - It must be an alias of the stored folder. Where the spellings differ,
+///   the volume is asked, and only an answer naming the stored folder
+///   counts; no fold rule is used. A folder the volume answers otherwise,
+///   as it answers an in-vault junction with the junction's own name while
+///   a path beneath it binds to the target's spelling, is no alias, and its
+///   rows stay (46-03 red team round 1, finding 2). A failed folder lookup
+///   leaves that folder's rows to the next scan, and the binding goes on:
+///   the bound path's own lookup has already answered, and its marker still
+///   settles (round 2, nit 5). A folder whose name matches the stored one
+///   but which stands under an alias folder above is that same folder.
+/// - While any `files` row stands at or below it under the old spelling,
+///   its row stays, so every note there is still reached by the Files
+///   tree after this transaction commits (46-03 Codex round 1). A scoped
+///   repair binds one note, and a sibling whose own lookup fails is not
+///   bound at all; both keep their folder.
+/// - Once none does, its row and every row beneath it move to the stored
+///   spelling. A row whose new path already has one, as the stored
+///   folders' rows that an earlier sibling's bind wrote, takes that path
+///   and keeps its own id (see `rename_dir_rows`). So the last sibling's
+///   bind leaves no row under the old spelling, nested folders included,
+///   and a subfolder of the chain left with no file moves at once. A folder
+///   below one whose rows stayed moves from the spelling its rows stand
+///   under (round 3, finding 2), and the folders beneath it then stand
+///   under the whole stored path, so the walk goes on from there.
+///
+/// After the walk the stored folders get their rows, down to the first one
+/// the scan does not list. So after a bind every stored folder a scan would
+/// index has a row, and the Files tree reaches the bound note once its
+/// repair writes its row (round 3, finding 1; Codex round 4). The bound
+/// path's own lookup proves those folders are there, and a stored path is
+/// the volume's resolved spelling, made of real folders, so the scan's
+/// other skip, a link, does not arise in it.
+///
+/// The scan lists no dot folder: `scan_vault` and `count_files` skip every
+/// entry whose name starts with '.'. So the walk and the stored rows stop at
+/// the first stored folder that does (46-03 Codex rounds 2 and 3): no
+/// lookup, probe, move or stored row at or below it. A folder there can
+/// answer through a junction above it with a path inside the dot folder,
+/// so without the bound its rows would move under a folder the tree never
+/// lists, and a junction to a dot folder would give it a row. Rows below
+/// that point move only inside a folder above them that moves, keeping
+/// their own names; otherwise they stay for the next scan, as a failed
+/// lookup's do, and their parents stay with them.
+///
+/// The work is bounded by the bound path's own folders: for each one that
+/// stands under another spelling, at most one folder lookup and one
+/// indexed range probe of `files` that stops at the first row, plus, once,
+/// the move of the folder's rows when its last note leaves; then one
+/// insert, kept if the row stands, for each stored folder. Folders off
+/// that chain are not visited: an empty folder beside the chain moves with
+/// its parent when the parent's last note leaves.
 fn rebind_alias_folders(
     tx: &rusqlite::Transaction,
     provider: &dyn VaultProvider,
@@ -20075,58 +20120,88 @@ fn rebind_alias_folders(
 ) -> Result<(), VaultError> {
     let alias_parts: Vec<&str> = alias.split('/').collect();
     let stored_parts: Vec<&str> = stored.split('/').collect();
-    if alias_parts.len() != stored_parts.len() {
+    let stored_folders = stored_parts.len() - 1;
+    // The scan's rule, inline as the scan has it (`scan_vault`,
+    // `count_files`): it lists no entry whose name starts with '.'. So
+    // nothing here reaches the first such stored folder (46-03 Codex
+    // rounds 2 and 3).
+    let listed = stored_parts[..stored_folders]
+        .iter()
+        .take_while(|part| !part.starts_with('.'))
+        .count();
+    if listed == 0 {
         return Ok(());
     }
-    let folders = alias_parts.len() - 1;
-    let mut upsert_stored = false;
-    // The spelling each folder's rows stand under as the walk goes down: the
-    // stored one where the rows moved or the spellings match, the alias's
-    // where they stayed (46-03 red team round 3, finding 2).
-    let mut standing: Vec<&str> = Vec::with_capacity(folders);
+    // The folders both paths have, by depth (46-03 Codex round 4).
+    let walked = listed.min(alias_parts.len() - 1);
+    // The spelling each folder's rows stand under as the walk goes down:
+    // the stored one where the rows moved or the spellings match, the
+    // alias's where they stayed.
+    let mut standing: Vec<&str> = Vec::with_capacity(walked);
+    // Whether every folder above that stays under the alias's spelling is
+    // one the volume answered as an alias of the stored folder.
+    let mut aliased_above = true;
     for (at, (alias_part, stored_part)) in alias_parts
         .iter()
         .zip(&stored_parts)
-        .take(folders)
+        .take(walked)
         .enumerate()
     {
-        if alias_part == stored_part {
-            standing.push(*stored_part);
-            continue;
-        }
         let stored_folder = stored_parts[..=at].join("/");
-        let alias_folder = alias_parts[..=at].join("/");
-        let answer = provider.canonical_path(&alias_folder);
-        // A failed folder lookup moves none of that folder's rows, but the
-        // stored folders still get theirs: the bound path's own lookup
-        // answered with them, and without a row the Files tree would not
-        // reach the bound note until a scan (46-03 red team round 3,
-        // finding 1).
-        upsert_stored |= answer.is_err();
-        let is_alias = matches!(
-            answer,
-            Ok(Some(folder)) if folder == stored_folder
-        );
-        if !is_alias {
-            standing.push(*alias_part);
-            continue;
-        }
         let mut from_parts = standing.clone();
         from_parts.push(*alias_part);
         let from = from_parts.join("/");
+        if from == stored_folder {
+            standing.push(*stored_part);
+            continue;
+        }
+        let is_alias = if alias_part == stored_part {
+            aliased_above
+        } else {
+            let alias_folder = alias_parts[..=at].join("/");
+            let answer = provider.canonical_path(&alias_folder);
+            matches!(
+                answer,
+                Ok(Some(folder)) if folder == stored_folder
+            )
+        };
+        if !is_alias {
+            aliased_above = false;
+            standing.push(*alias_part);
+            continue;
+        }
+        if files_stand_under(tx, &from)? {
+            standing.push(*alias_part);
+            continue;
+        }
         rename_dir_rows(tx, &from, &stored_folder)?;
-        standing.push(*stored_part);
-        upsert_stored = true;
+        // The move put this folder's rows, and every row beneath it, under
+        // the whole stored path, whatever stayed above.
+        standing = stored_parts[..=at].to_vec();
+        aliased_above = true;
     }
-    if upsert_stored {
-        upsert_dir_row(tx, &stored_parts[..folders].join("/"))?;
-    }
+    upsert_dir_row(tx, &stored_parts[..listed].join("/"))?;
     Ok(())
 }
 
+/// Whether any `files` row stands below the folder `folder`.
+fn files_stand_under(tx: &rusqlite::Transaction, folder: &str) -> Result<bool, VaultError> {
+    let Some((lo, hi)) = subtree_bounds(folder) else {
+        return Ok(true);
+    };
+    let stands: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM files WHERE path >= ?1 AND path < ?2)",
+        rusqlite::params![lo, hi],
+        |row| row.get(0),
+    )?;
+    Ok(stands)
+}
+
 /// Move the `dirs` row of the folder `from`, and every row beneath it, to
-/// `to`, keeping their ids. A row whose new path already has one (an earlier
-/// binding in the same sweep wrote it) is removed instead.
+/// `to`, keeping their ids. Where a row's new path already has one (an
+/// earlier sibling's bind wrote the stored folders' rows), that row is
+/// removed and the moving row takes its path, so the id that stood longest
+/// under the folder's old spelling is the one kept.
 fn rename_dir_rows(tx: &rusqlite::Transaction, from: &str, to: &str) -> Result<(), VaultError> {
     let Some((lo, hi)) = subtree_bounds(from) else {
         return Ok(());
@@ -20143,15 +20218,10 @@ fn rename_dir_rows(tx: &rusqlite::Transaction, from: &str, to: &str) -> Result<(
     };
     for (id, old_path) in rows {
         let new_path = format!("{to}{}", &old_path[from.len()..]);
-        let taken: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM dirs WHERE path = ?1)",
+        tx.execute(
+            "DELETE FROM dirs WHERE path = ?1",
             rusqlite::params![new_path],
-            |row| row.get(0),
         )?;
-        if taken {
-            tx.execute("DELETE FROM dirs WHERE id = ?1", rusqlite::params![id])?;
-            continue;
-        }
         let name = leaf_name(&new_path).to_string();
         let parent = match new_path.rfind('/') {
             Some(idx) => new_path[..idx].to_string(),
