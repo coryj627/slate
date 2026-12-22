@@ -2959,6 +2959,80 @@ fn a_bind_through_a_junction_to_a_dot_folder_below_a_renamed_folder_gives_it_no_
     );
 }
 
+/// 46-03 Codex round 3: below a junction to a dot folder, a folder the
+/// volume answers through the junction moves nowhere. The bind step walks
+/// the stored folders only down to the first dot folder, so it neither
+/// looks up, probes nor moves a folder at or below it; those rows stay for
+/// the next scan, and their parents stay with them. Run once with the
+/// case-renamed folder's rows moving and once with a sibling note keeping
+/// them. Before, the folder below the junction answered as an alias of
+/// the dot folder's subfolder, and its row moved under the dot folder,
+/// beneath a parent with no row.
+#[cfg(windows)]
+#[test]
+fn a_bind_below_a_junction_to_a_dot_folder_moves_no_row_under_the_dot_folder() {
+    for with_sibling in [false, true] {
+        let (tmp, session) = make_vault(|provider| {
+            provider
+                .write_file("Deck1955/Hall1955/Sub1955/x.md", b"# x\n")
+                .unwrap();
+            if with_sibling {
+                provider
+                    .write_file("Deck1955/Side.md", b"# side\n")
+                    .unwrap();
+            }
+        });
+        session.scan_initial(&CancelToken::new()).unwrap();
+        // `Deck1955` became `deck1955` outside Slate, and a junction to a
+        // dot folder beside it, which the scan skips, took `Hall1955`'s
+        // name. The dot folder holds `sub1955/x.md`.
+        let root = tmp.path();
+        std::fs::rename(root.join("Deck1955"), root.join("deck1955")).unwrap();
+        let deck = root.join("deck1955");
+        std::fs::rename(deck.join("Hall1955"), deck.join("gone1955")).unwrap();
+        std::fs::create_dir_all(deck.join(".hid1955").join("sub1955")).unwrap();
+        let hidden_note = deck.join(".hid1955").join("sub1955").join("x.md");
+        std::fs::write(hidden_note, b"# x\n").unwrap();
+        std::fs::create_dir(deck.join("Hall1955")).unwrap();
+        crate::vault::test_support::junction(&deck.join("Hall1955"), &deck.join(".hid1955"));
+        let stored = |path: &str| session.canonical_path(path).unwrap();
+        assert_eq!(
+            stored("Deck1955/Hall1955/Sub1955/x.md").as_deref(),
+            Some("deck1955/.hid1955/sub1955/x.md")
+        );
+        assert_eq!(
+            stored("Deck1955/Hall1955/Sub1955").as_deref(),
+            Some("deck1955/.hid1955/sub1955")
+        );
+        plant_marker(&session, "Deck1955/Hall1955/Sub1955/x.md", false);
+
+        let _ = session.tasks_in_vault(crate::TaskFilter::default(), Paging::first(50));
+
+        // The bind ran: the row under the alias is gone.
+        let files = index_paths(&session, "files");
+        assert!(
+            !files.contains(&"Deck1955/Hall1955/Sub1955/x.md".to_string()),
+            "with sibling {with_sibling}: {files:?}"
+        );
+        let dirs = index_paths(&session, "dirs");
+        assert!(
+            dirs.contains(&"deck1955".to_string()),
+            "with sibling {with_sibling}: {dirs:?}"
+        );
+        assert!(
+            !dirs.iter().any(|dir| dir.starts_with("deck1955/.hid1955")),
+            "with sibling {with_sibling}: {dirs:?}"
+        );
+        // Every row outside a dot folder is reached. The repair's row
+        // under the dot folder is older than 46-03 and left to the scan.
+        let listed: Vec<String> = files
+            .into_iter()
+            .filter(|path| !path.split('/').any(|part| part.starts_with('.')))
+            .collect();
+        assert_eq!(tree_files(&session), listed, "with sibling {with_sibling}");
+    }
+}
+
 /// 46-03 red team round 1, fix 5: a scan's prune asks the volume for a
 /// pruned row's stored spelling only when a link names the row. A row no
 /// link names costs no lookup; a row under an alias that a link names
