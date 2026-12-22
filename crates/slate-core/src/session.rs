@@ -2845,8 +2845,20 @@ impl VaultSession {
         // existing log to it by content coincidence (two notes from
         // one template!) would be exactly the cross-attach O-1 exists
         // to prevent. Only a rebuild legitimately orphans bindings.
-        let cache_created_this_open = db::current_version(&conn)? == 0;
+        let version_before_open = db::current_version(&conn)?;
+        let cache_created_this_open = version_before_open == 0;
         db::migrate(&mut conn)?;
+        // CB-32's merge judge (#1955, comment 7065704776, item 2): the open
+        // that runs migration 042 resolves again the links it set dangling,
+        // before any read, under the structural lock this open holds. Until
+        // the first scan's tail, Backlinks, the graph and the unresolved list
+        // read them as dangling. A failure leaves them to that scan.
+        if version_before_open > 0
+            && version_before_open < FINAL_SIGMA_FOLD_MIGRATION
+            && let Err(error) = re_resolve_links_after_the_fold_migration(&conn)
+        {
+            log::warn!("fold migration: links stay dangling until the next scan: {error}");
+        }
         // Plan 43 PR 21a (design §4.1, §7): the ONE place a session's
         // change-feed functions are registered — its writer id and origin
         // cell override the defaults `open_database` and `migrate`
@@ -8270,7 +8282,7 @@ impl VaultSession {
         // writer's durable marker. Any lingering abandoned intent is
         // token-safely cleared by a later query's sweep; the extra
         // single-file reindex it costs is negligible.
-        self.reindex_path_locked(&mut conn, path, &[])
+        self.reindex_path_locked(&mut conn, path, &[], None)
     }
 
     /// Host-facing repair-or-contain (adversarial round 31): the
@@ -8332,7 +8344,7 @@ impl VaultSession {
             .optional()?;
         let repair = match lookup_failure {
             Some(lookup_err) => Err(lookup_err),
-            None => self.reindex_path_locked(&mut conn, path, &[]),
+            None => self.reindex_path_locked(&mut conn, path, &[], None),
         };
         match repair {
             Ok(()) => Ok(TaskIndexRepairOutcome::Repaired),
@@ -9031,7 +9043,9 @@ impl VaultSession {
             // supersession from that epoch UNDER its own writer
             // lock: markers registered before the current epoch are
             // provably obsolete, deleted without containment.
-            if let Err(repair_err) = self.reindex_path_locked(conn, &path, &tokens) {
+            if let Err(repair_err) =
+                self.reindex_path_locked(conn, &path, &tokens, Some(&mut orphan_guard))
+            {
                 self.contain_repair_failure_locked(conn, &path, &tokens, repair_err)?;
             }
         }
@@ -9184,6 +9198,45 @@ impl VaultSession {
             })?;
             tx.execute("DELETE FROM files WHERE path = ?1", rusqlite::params![path])?;
         }
+        // The links that name the alias (#1955, comment 6934246381, item 2).
+        // A note's link resolved to the row under the alias while it stood;
+        // with the row gone it named a spelling the volume stores nothing
+        // under, and no scan resolved it again, because a scan resolves only
+        // dangling links. Each is set dangling and, where the stored row
+        // stands, resolved again now, as a scan would resolve it. Where no
+        // row stands under the stored spelling yet, the repair that follows
+        // writes its first row and heals them then (#1704).
+        let unbound_sources = unbind_links_naming_alias(&tx, path)?;
+        let mut relinked_sources = unbound_sources.clone();
+        if !unbound_sources.is_empty() {
+            let stored_row_stands: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM files WHERE path = ?1)",
+                rusqlite::params![stored],
+                |row| row.get(0),
+            )?;
+            if stored_row_stands {
+                let healed = crate::links_db::re_resolve_unresolved_links_naming(&tx, &stored)?;
+                relinked_sources.extend(healed);
+                relinked_sources.sort();
+                relinked_sources.dedup();
+            }
+            if graph_sink.live() {
+                for source in &relinked_sources {
+                    graph_sink.stage_with(|| {
+                        Ok(crate::graph::GraphOp::LinksetChanged {
+                            source_path: source.clone(),
+                            rows: crate::links_db::graph_linkset_for(&tx, source)?,
+                        })
+                    })?;
+                }
+            }
+        }
+        // The folders the alias passed through (#1955, comment 6934246381,
+        // item 5): after a case-only rename of a folder that the volume
+        // applied and the index never recorded, the folder's row stood under
+        // its old spelling and none under the stored one, so the Files tree
+        // listed the old folder, empty, until a scan.
+        rebind_alias_folders(&tx, path, &stored)?;
         for token in tokens {
             tx.execute(
                 "INSERT INTO text_write_intents(path, created_ms, token, registered_epoch)
@@ -9202,27 +9255,27 @@ impl VaultSession {
             )?;
         }
         tx.commit()?;
-        if row_under_alias {
+        if row_under_alias || !unbound_sources.is_empty() {
             self.graph_apply(graph_sink);
             self.bump_bases_generation();
-            // NOTHING is sent for the alias path, with a row under it or
-            // without. The repair that follows sends the stored spelling's
-            // `Modified`, or `Created` when no row stood under the stored
-            // spelling (#1704), and that is all a host hears.
-            //
-            // Not `Deleted`: the Windows host marks a tab held under that
-            // path missing and gives it the line "... no longer exists on
-            // disk" (`WorkspaceViewModel.cs`, `InvalidatePath`, reached
-            // from `VaultLifecycleViewModel.FileChanges.cs`), while the
-            // file is on disk under the stored spelling.
-            //
-            // Not `Renamed` to the stored spelling: where the index held
-            // both rows a host can hold a tab under each, and the retarget
-            // would put two buffers on one path, which the Windows host
-            // then mirrors into each other on the next edit
-            // (`WorkspaceViewModel.cs`, `MirrorSamePathDocumentState`):
-            // unsaved text in one of them could be overwritten.
         }
+        // NOTHING is sent for the alias path, with a row under it or
+        // without. The repair that follows sends the stored spelling's
+        // `Modified`, or `Created` when no row stood under the stored
+        // spelling (#1704), and that is all a host hears.
+        //
+        // Not `Deleted`: the Windows host marks a tab held under that
+        // path missing and gives it the line "... no longer exists on
+        // disk" (`WorkspaceViewModel.cs`, `InvalidatePath`, reached
+        // from `VaultLifecycleViewModel.FileChanges.cs`), while the
+        // file is on disk under the stored spelling.
+        //
+        // Not `Renamed` to the stored spelling: where the index held
+        // both rows a host can hold a tab under each, and the retarget
+        // would put two buffers on one path, which the Windows host
+        // then mirrors into each other on the next edit
+        // (`WorkspaceViewModel.cs`, `MirrorSamePathDocumentState`):
+        // unsaved text in one of them could be overwritten.
         Ok(MarkerBinding::Moved(stored))
     }
 
@@ -9394,11 +9447,14 @@ impl VaultSession {
         Ok(())
     }
 
+    /// `orphan_guard` is the sweep's structural-lock claim, `None` on a
+    /// host's repair route: with it, a path a move owns waits (see below).
     fn reindex_path_locked(
         &self,
         conn: &mut Connection,
         path: &str,
         clear_intent_tokens: &[i64],
+        orphan_guard: Option<&mut Option<Option<VaultStructuralLock>>>,
     ) -> Result<(), VaultError> {
         // Test-only fault seam (adversarial round 14): a repair can
         // itself fail, and the hosts must not treat "repair
@@ -9430,6 +9486,34 @@ impl VaultSession {
         // clears intent state - taking the writer lock up front
         // serializes it against every save's own intent lifecycle.
         let tx = db::begin_fenced(conn)?;
+        // The sweep's per-path deferral, read again under this writer lock
+        // (#1955, comment 6934246381, item 3). The sweep selected and bound
+        // its markers in earlier steps, so a move in another process could
+        // take the structural lock, plant its held markers and rename the
+        // file after them. Its markers stand by now, or it cannot plant them
+        // until this transaction ends, and the move's rename comes after its
+        // plant. While a held marker stands under this path and the sweep
+        // cannot claim the structural lock, the path is the move's: nothing
+        // is read, the selected tokens stay, and a later sweep repairs it.
+        // Before, the read found the source gone and removed its row, and
+        // the move's index commit then failed and rolled the rename back.
+        if let Some(orphan_guard) = orphan_guard
+            && !matches!(orphan_guard, Some(Some(_)))
+        {
+            let held: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM text_write_intents
+                               WHERE path = ?1 AND created_ms = ?2)",
+                rusqlite::params![path, Self::HELD_MOVE_MARKER_MS],
+                |row| row.get(0),
+            )?;
+            if held
+                && orphan_guard
+                    .get_or_insert_with(|| Self::try_acquire_structural_guard(&self.interior))
+                    .is_none()
+            {
+                return Ok(());
+            }
+        }
         // Poison the cached stat tuple FIRST (adversarial round 13):
         // `index_file`'s fast path trusts a matching (mtime, size,
         // ctime) and skips the read entirely — but a checkbox toggle
@@ -11909,12 +11993,15 @@ fn scan_vault(
     // DELETE trigger. Skipped on a partial scan (`prunable`): a partial
     // view must not evict live rows.
     cancel_point!("prune files");
+    let mut unbound_sources: Vec<String> = Vec::new();
     if prunable {
         let pruned = prune_unseen_files(
             &tx,
+            provider,
             &seen_files,
             graph_sink,
             &mut report.files_removed,
+            &mut unbound_sources,
             cancel,
         );
         cancelled_in_phase!(pruned);
@@ -11934,7 +12021,12 @@ fn scan_vault(
     let re_resolved = crate::links_db::re_resolve_unresolved_links_under(&tx, cancel);
     cancelled_in_phase!(re_resolved);
     match re_resolved {
-        Ok(resolved_sources) => {
+        Ok(mut resolved_sources) => {
+            // A source whose link the prune set dangling changed even where
+            // the link resolved nowhere (#1955, comment 6934246381, item 2).
+            resolved_sources.extend(unbound_sources);
+            resolved_sources.sort();
+            resolved_sources.dedup();
             if graph_sink.live() {
                 for source in &resolved_sources {
                     let staged = graph_sink.stage_with(|| {
@@ -12051,6 +12143,21 @@ fn count_files(provider: &dyn VaultProvider, cancel: &CancelToken) -> Result<u64
     Ok(total)
 }
 
+/// The migration that set dangling every resolved link whose authored target
+/// holds a sigma (#1705, CB-32): `042_tree_key_folds_final_sigma.sql`.
+const FINAL_SIGMA_FOLD_MIGRATION: u32 = 42;
+
+/// Resolve again every dangling link the index can now resolve, once, after
+/// the open that ran [`FINAL_SIGMA_FOLD_MIGRATION`] (#1955, comment
+/// 7065704776, item 2). The same pass a scan's tail runs. No graph exists
+/// yet, so nothing is staged for one.
+fn re_resolve_links_after_the_fold_migration(conn: &Connection) -> Result<(), VaultError> {
+    let tx = db::begin_fenced(conn)?;
+    crate::links_db::re_resolve_unresolved_links(&tx)?;
+    tx.commit()?;
+    Ok(())
+}
+
 /// Upsert one directory row keyed by its vault-relative `path`.
 ///
 /// `parent` is the directory the walk was listing (`""` for a root-
@@ -12091,11 +12198,20 @@ fn upsert_dir(
 /// as [`prune_unseen_dirs`]; the per-row `DELETE FROM files` matches
 /// `delete_file`'s discipline (child tables cascade, FTS trigger
 /// fires). Only called after a complete walk (#641).
+///
+/// A row whose path the volume stores under another spelling the walk saw
+/// is a row under an alias (#1955, comment 6934246381, item 2). The links
+/// that name it are set dangling, and their sources added to
+/// `unbound_sources`, so the scan's tail resolves them again: by #550's
+/// rule a removed row keeps the links that name it, and no scan resolved
+/// those links again. A row whose path names nothing keeps its links.
 fn prune_unseen_files(
     tx: &rusqlite::Transaction,
+    provider: &dyn VaultProvider,
     seen_files: &std::collections::HashSet<String>,
     graph_sink: &mut crate::graph::GraphOpSink,
     removed: &mut u64,
+    unbound_sources: &mut Vec<String>,
     cancel: &CancelToken,
 ) -> Result<(), VaultError> {
     // ORDER BY path: deterministic prune (and graph-replay) order —
@@ -12128,6 +12244,13 @@ fn prune_unseen_files(
             })
         })?;
         tx.execute("DELETE FROM files WHERE id = ?1", rusqlite::params![id])?;
+        let under_an_alias = matches!(
+            provider.canonical_path(&path),
+            Ok(Some(stored)) if stored != path && seen_files.contains(&stored)
+        );
+        if under_an_alias {
+            unbound_sources.extend(unbind_links_naming_alias(tx, &path)?);
+        }
         // W7-7 PR 7 (R-9): the scan's "removed" count.
         *removed += 1;
     }
@@ -19590,10 +19713,17 @@ fn rename_prefix_in_index(
     //  - anything Unknown        -> mark both, mutate nothing.
     //  - both ProvenAbsent       -> mark the source for NotFound
     //    convergence.
+    //
+    // Live means stored under its OWN spelling (#1955, comment 6934246381,
+    // item 6), as for the folder rows below: after a case-only rename of
+    // the folder (`Docs` to `docs`) a stray's old path still answers, as an
+    // alias of its new one. A plain existence check called both sides live
+    // and kept the row under the alias until a sweep removed it. A path the
+    // volume stores under another spelling holds nothing under its own.
     let probe = |p: &str| -> u8 {
-        match provider.stat(p) {
-            Ok(_) => 0,
-            Err(VaultError::Io(ref io_err)) if io_err.kind() == std::io::ErrorKind::NotFound => 1,
+        match provider.canonical_path(p) {
+            Ok(Some(stored)) if stored == p => 0,
+            Ok(_) => 1,
             Err(_) => 2,
         }
     };
@@ -19696,6 +19826,120 @@ fn rename_prefix_in_index(
                 reason: "directory move row disappeared during update".into(),
             });
         }
+    }
+    Ok(())
+}
+
+/// Set dangling every resolved link that names `alias`, a spelling the volume
+/// stores nothing under, and return the distinct source paths of those
+/// links in path order (#1955, comment 6934246381, item 2). The caller has
+/// had the volume prove `alias` an alias of a stored spelling: a path that
+/// merely names no file keeps its links, as a deleted note's do (#550).
+fn unbind_links_naming_alias(
+    tx: &rusqlite::Transaction,
+    alias: &str,
+) -> Result<Vec<String>, VaultError> {
+    let sources: Vec<String> = {
+        let mut stmt = tx.prepare_cached(
+            "SELECT DISTINCT files.path
+             FROM links
+             JOIN files ON files.id = links.source_file_id
+             WHERE links.target_path = ?1 AND links.is_external = 0
+             ORDER BY files.path",
+        )?;
+        let rows = stmt.query_map(rusqlite::params![alias], |row| row.get::<_, String>(0))?;
+        rows.collect::<Result<_, _>>()?
+    };
+    if !sources.is_empty() {
+        tx.execute(
+            "UPDATE links SET target_path = NULL WHERE target_path = ?1 AND is_external = 0",
+            rusqlite::params![alias],
+        )?;
+    }
+    Ok(sources)
+}
+
+/// Move the `dirs` rows of the folders a bound path's alias passed through
+/// onto the spellings the volume stores (#1955, comment 6934246381, item 5).
+///
+/// The volume answered `stored` for `alias`, so each folder of `alias` names
+/// the folder of `stored` at the same depth. Where the two spellings
+/// differ, that folder's row and every row beneath it move to the stored
+/// spelling, keeping their ids, and the stored folders get any row they
+/// lack. No volume lookup is made and no fold rule is used: only the
+/// volume's answer for the bound path says which folders are aliases.
+fn rebind_alias_folders(
+    tx: &rusqlite::Transaction,
+    alias: &str,
+    stored: &str,
+) -> Result<(), VaultError> {
+    let alias_parts: Vec<&str> = alias.split('/').collect();
+    let stored_parts: Vec<&str> = stored.split('/').collect();
+    if alias_parts.len() != stored_parts.len() {
+        return Ok(());
+    }
+    let folders = alias_parts.len() - 1;
+    let mut rebound = false;
+    for (at, (alias_part, stored_part)) in alias_parts
+        .iter()
+        .zip(&stored_parts)
+        .take(folders)
+        .enumerate()
+    {
+        if alias_part == stored_part {
+            continue;
+        }
+        // The folders above `at` carry their stored spellings by now.
+        let mut from_parts: Vec<&str> = stored_parts[..at].to_vec();
+        from_parts.push(*alias_part);
+        let from = from_parts.join("/");
+        let to = stored_parts[..=at].join("/");
+        rename_dir_rows(tx, &from, &to)?;
+        rebound = true;
+    }
+    if rebound {
+        upsert_dir_row(tx, &stored_parts[..folders].join("/"))?;
+    }
+    Ok(())
+}
+
+/// Move the `dirs` row of the folder `from`, and every row beneath it, to
+/// `to`, keeping their ids. A row whose new path already has one (an earlier
+/// binding in the same sweep wrote it) is removed instead.
+fn rename_dir_rows(tx: &rusqlite::Transaction, from: &str, to: &str) -> Result<(), VaultError> {
+    let Some((lo, hi)) = subtree_bounds(from) else {
+        return Ok(());
+    };
+    let rows: Vec<(i64, String)> = {
+        let mut stmt = tx.prepare(
+            "SELECT id, path FROM dirs WHERE path = ?1 OR (path >= ?2 AND path < ?3)
+             ORDER BY path",
+        )?;
+        let rows = stmt.query_map(rusqlite::params![from, lo, hi], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+        })?;
+        rows.collect::<Result<_, _>>()?
+    };
+    for (id, old_path) in rows {
+        let new_path = format!("{to}{}", &old_path[from.len()..]);
+        let taken: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM dirs WHERE path = ?1)",
+            rusqlite::params![new_path],
+            |row| row.get(0),
+        )?;
+        if taken {
+            tx.execute("DELETE FROM dirs WHERE id = ?1", rusqlite::params![id])?;
+            continue;
+        }
+        let name = leaf_name(&new_path).to_string();
+        let parent = match new_path.rfind('/') {
+            Some(idx) => new_path[..idx].to_string(),
+            None => String::new(),
+        };
+        tx.execute(
+            "UPDATE dirs SET path = ?1, parent_path = ?2, name = ?3 WHERE id = ?4",
+            rusqlite::params![new_path, parent, name, id],
+        )?;
     }
     Ok(())
 }
@@ -20231,21 +20475,33 @@ impl VaultSession {
     /// pays the targeted read and Bases-index update below — and only that:
     /// any link it indexes resolves through the save path's lookup, never a
     /// snapshot of every `files` row (#1295).
-    fn ensure_open_base_indexed(&self, path: &str) -> Result<(), VaultError> {
+    ///
+    /// Returns the spelling the index holds the base under, which is the
+    /// handle's `this`. A path the index does not hold binds to the stored
+    /// spelling first, as a save's does (#1955, comment 6934246381, item 1):
+    /// through an alias the check and the read used the caller's spelling,
+    /// and the read wrote a second `files` row for the file.
+    fn ensure_open_base_indexed(&self, path: &str) -> Result<String, VaultError> {
         let conn = self.conn.lock().expect("session connection mutex");
-        let indexed_with_meta = conn
-            .query_row(
-                "SELECT 1
-                 FROM files f
-                 JOIN file_meta fm ON fm.file_id = f.id
-                 WHERE f.path = ?1",
-                rusqlite::params![path],
-                |_| Ok(()),
-            )
-            .optional()?
-            .is_some();
-        if indexed_with_meta {
-            return Ok(());
+        let indexed_with_meta = |spelling: &str| -> Result<bool, VaultError> {
+            Ok(conn
+                .query_row(
+                    "SELECT 1
+                     FROM files f
+                     JOIN file_meta fm ON fm.file_id = f.id
+                     WHERE f.path = ?1",
+                    rusqlite::params![spelling],
+                    |_| Ok(()),
+                )
+                .optional()?
+                .is_some())
+        };
+        if indexed_with_meta(path)? {
+            return Ok(path.to_string());
+        }
+        let bound = self.bind_source_path(path)?.into_owned();
+        if bound != path && indexed_with_meta(&bound)? {
+            return Ok(bound);
         }
 
         let tx = db::begin_fenced(&conn)?;
@@ -20253,12 +20509,12 @@ impl VaultSession {
         // of it, so the lookup sees the row in this transaction.
         let links = crate::links_db::FoldedNameLookup;
         let mut report = ScanReport::default();
-        let (name, _, _) = classify_path(path);
+        let (name, _, _) = classify_path(&bound);
         let mut graph_sink = self.graph_sink();
         let first_row = index_file(
             &tx,
             self.provider.as_ref(),
-            path,
+            &bound,
             &name,
             self.config.parser_version,
             now_ms(),
@@ -20271,12 +20527,12 @@ impl VaultSession {
         // #1704: a base the index never held heals the links that name it;
         // a row re-indexed for its missing `file_meta` heals nothing.
         if first_row {
-            crate::links_db::heal_rows_naming_first_indexed(&tx, path, &mut graph_sink)?;
+            crate::links_db::heal_rows_naming_first_indexed(&tx, &bound, &mut graph_sink)?;
         }
         tx.commit()?;
         self.graph_apply(graph_sink);
         self.bump_bases_generation();
-        Ok(())
+        Ok(bound)
     }
 
     pub fn open_base(&self, path: &str) -> Result<u64, VaultError> {
@@ -20299,7 +20555,7 @@ impl VaultSession {
         cancel.check()?;
         let source = self.read_text(path)?;
         cancel.check()?;
-        self.ensure_open_base_indexed(path)?;
+        let indexed_path = self.ensure_open_base_indexed(path)?;
         let (base, warnings) = crate::bases::parse_base(&source);
         let queries = compiled_base_queries(&base);
         let opened_hash = content_hash(source.as_bytes());
@@ -20315,7 +20571,10 @@ impl VaultSession {
                 source: OpenBaseSource::Base(base),
                 queries,
                 warnings: warnings.into_iter().map(|w| w.message).collect(),
-                default_this_path: Some(path.to_string()),
+                // `this` names the row the index holds (#1955, comment
+                // 6934246381, item 1); edits still save through `path`,
+                // which a save binds as it binds any path.
+                default_this_path: Some(indexed_path),
                 cache: crate::bases::engine::BasesQueryCache::default(),
                 transient_sort: None,
             },
