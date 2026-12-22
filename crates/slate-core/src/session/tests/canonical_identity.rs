@@ -2905,6 +2905,60 @@ fn a_bind_through_a_junction_to_a_skipped_folder_gives_it_no_folder_row() {
     assert_eq!(index_paths(&session, "dirs"), strings(&["hall1955"]));
 }
 
+/// 46-03 Codex round 2: a junction to a dot folder below a folder whose
+/// case-only rename the index never recorded. The case-renamed folder's
+/// rows move to its stored spelling, and the stored folders get rows only
+/// down to the first dot folder, which the scan never lists. Before, the
+/// move set the bind step to write the whole stored folder chain, dot
+/// folder included, and the Files tree listed it until a scan.
+#[cfg(windows)]
+#[test]
+fn a_bind_through_a_junction_to_a_dot_folder_below_a_renamed_folder_gives_it_no_row() {
+    let (tmp, session) = make_vault(|provider| {
+        provider
+            .write_file("Top1955/Hall1955/x.md", b"# x\n")
+            .unwrap();
+    });
+    session.scan_initial(&CancelToken::new()).unwrap();
+    // `Top1955` became `top1955` outside Slate, and a junction to a dot
+    // folder beside it, which the scan skips, took `Hall1955`'s name.
+    let root = tmp.path();
+    std::fs::rename(root.join("Top1955"), root.join("top1955")).unwrap();
+    let top = root.join("top1955");
+    std::fs::rename(top.join("Hall1955"), top.join("gone1955")).unwrap();
+    std::fs::create_dir(top.join(".hid1955")).unwrap();
+    std::fs::write(top.join(".hid1955").join("x.md"), b"# x\n").unwrap();
+    std::fs::create_dir(top.join("Hall1955")).unwrap();
+    crate::vault::test_support::junction(&top.join("Hall1955"), &top.join(".hid1955"));
+    assert_eq!(
+        session
+            .canonical_path("Top1955/Hall1955/x.md")
+            .unwrap()
+            .as_deref(),
+        Some("top1955/.hid1955/x.md")
+    );
+    assert_eq!(
+        index_paths(&session, "dirs"),
+        strings(&["Top1955", "Top1955/Hall1955"])
+    );
+    plant_marker(&session, "Top1955/Hall1955/x.md", false);
+
+    let _ = session.tasks_in_vault(crate::TaskFilter::default(), Paging::first(50));
+
+    // The bind ran: the row under the alias is gone.
+    let files = index_paths(&session, "files");
+    assert!(
+        !files.contains(&"Top1955/Hall1955/x.md".to_string()),
+        "{files:?}"
+    );
+    let dirs = index_paths(&session, "dirs");
+    assert!(dirs.contains(&"top1955".to_string()), "{dirs:?}");
+    assert!(
+        !dirs.iter().any(|dir| dir.starts_with("top1955/.hid1955")),
+        "{dirs:?}"
+    );
+}
+
 /// 46-03 red team round 1, fix 5: a scan's prune asks the volume for a
 /// pruned row's stored spelling only when a link names the row. A row no
 /// link names costs no lookup; a row under an alias that a link names
