@@ -162,6 +162,32 @@ Six classes, all resolved in code plus one register entry:
   row and marks both paths; any Unknown mutates nothing and marks both.
   Directory rows apply the same source-Live rule so file and directory trees
   cannot split.
+  *Amended by #1955 (plan 47 CB-46, PR 46-03, 2026-12-22):* that sentence
+  stopped holding with #1975, and the two rules now differ on purpose.
+  #1975 made the directory rule ask the volume for the stored
+  spelling: a folder row under the moved prefix, other than the prefix's
+  own row, stays only when the volume answers its old path with that same
+  spelling, and any other answer, a failed lookup included, moves it
+  (`session.rs:19900-19907`; the prefix's own row always moves). The stray
+  probe kept asking for existence (the named exception under "Rules for
+  future changes"). 46-03 makes it ask the volume too, with a narrower
+  rule (`session.rs:19793-19800`): a stray's old path is absent only when
+  the volume answers it with the path this move gives the row, any other
+  answer is Live, no answer is ProvenAbsent and a failed lookup is
+  Unknown. A stray whose destination already has a row keeps its row, and
+  both paths are marked (`session.rs:19820-19832`). The folder rows do not
+  take the narrower rule: a stray kept live is marked and the sweep builds
+  its destination's row, but a folder row has no marker, so a folder row
+  kept at its old path would leave the moved folder with none until a scan
+  (`session.rs:19891-19899`). The two trees can therefore split, each case
+  until the next sweep or scan: a stray kept Live under an in-vault
+  junction ancestor while the prefix's folder row moved (the next sweep's
+  bind step binds that path to the junction target's spelling and removes
+  the row; a scan skips links and prunes it); a stray kept under a source
+  folder a racing save recreated, whose folder row moved with the prefix
+  (the next scan lists the folder); and a stray left at an Unknown probe or
+  at a taken destination (the next sweep reads both marked paths, and its
+  bind step removes a row under an alias).
 - **Per-path deferral**: a path whose HELD marker's structural claim fails
   defers every token — aged save markers included — and the host repair route
   returns Declined, so no repair can commit a mid-move snapshot.
@@ -417,6 +443,10 @@ in `session/tests/canonical_identity.rs`).
   as both present, keeps the row under the old one and marks both sides, and
   the next sweep's bind step removes that row and reads the stored spelling.
   It converges one sweep later and is left as it is.
+  *Amended by #1955 (plan 47 CB-46, PR 46-03, 2026-12-22):* the exception
+  is closed. The stray probe asks for the stored spelling, and after a
+  case-only folder rename the stray's row moves with the folder; its rule
+  is under "Four-state stray classification" above.
 - Epoch stamps may only be written by code that read the file's bytes inside
   the same transaction (or zeroed by moves). Never stamp as bookkeeping.
 - Test seams follow the `SLATE_TEST_*` env pattern, path-substring-triggered,
