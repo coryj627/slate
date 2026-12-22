@@ -579,6 +579,222 @@ pub fn structured_description(source: &str, dialect: DiagramDialect) -> String {
     }
 }
 
+/// How many messages, the interactions its name counts, a sequence
+/// diagram's body holds, read as Mermaid's lexer reads the source the
+/// author wrote, in one pass so its state carries across lines:
+///
+/// - `;` separates statements as a line break does, except the `;` that
+///   ends an entity code (`#9829;`), which its docs offer for text;
+/// - a `%%` comment, outside quotes, runs to the end of its line;
+/// - an `accTitle:` or `accDescr:` value runs to the end of its line, and
+///   an `accDescr { … }` block's text to its `}`, comments and all; a
+///   block that never closes hides nothing.
+///
+/// Participants, actors, notes, blocks and activations are not
+/// interactions (#1955 comment 6932916826). The pinned renderer draws a
+/// little differently (no cross or async arrows; a description's arrows
+/// drawn), which is its own gap: the name says what the diagram holds.
+fn sequence_message_count(body: &str) -> usize {
+    let mut count = 0;
+    let mut at = 0;
+    while at < body.len() {
+        let rest = &body[at..];
+        let lead = rest.len()
+            - rest
+                .trim_start_matches(|c: char| c.is_whitespace() || c == ';')
+                .len();
+        at += lead;
+        let rest = &body[at..];
+        if rest.is_empty() {
+            break;
+        }
+        let line_end_from =
+            |from: usize| body[from..].find('\n').map_or(body.len(), |end| from + end);
+        let line_end = line_end_from(at);
+        if let Some(open) = accessibility_field(rest, '{') {
+            // The block's text runs to its `}`, on any later line.
+            at = match rest[open..].find('}') {
+                Some(close) => at + open + close + 1,
+                None => line_end,
+            };
+            continue;
+        }
+        if let Some(value) = accessibility_field(rest, ':') {
+            // White space after the `:`, line breaks included, is taken
+            // (`\s*`); the value is the rest of the line it reaches.
+            let after = &rest[value..];
+            at = line_end_from(at + value + after.len() - after.trim_start().len());
+            continue;
+        }
+        // After a keyword that opens Mermaid's ID or LINE state (a
+        // participant, an activation, a block's heading), `%%` is text.
+        let keyword = leading_word(rest).to_ascii_lowercase();
+        if ID_KEYWORDS.contains(&keyword.as_str()) {
+            // A participant's `@{ … }` configuration runs to its `}`,
+            // across lines and `;`, and its alias follows it.
+            let (end, _) = statement_end(body, at, line_end, true);
+            if let Some(open) = body[at..end].find("@{") {
+                let after = match body[at + open..].find('}') {
+                    Some(close) => at + open + close + 1,
+                    None => body.len(),
+                };
+                at = statement_end(body, after, line_end_from(after), true).1;
+                continue;
+            }
+        }
+        let percent_is_text =
+            ID_KEYWORDS.contains(&keyword.as_str()) || LINE_KEYWORDS.contains(&keyword.as_str());
+        let (end, next) = statement_end(body, at, line_end, percent_is_text);
+        count += usize::from(is_sequence_message(body[at..end].trim()));
+        at = next;
+    }
+    count
+}
+
+/// The keywords after which Mermaid's lexer reads an actor (its ID state).
+const ID_KEYWORDS: &[&str] = &["participant", "actor", "destroy", "activate", "deactivate"];
+
+/// The keywords whose heading Mermaid's lexer reads to the line's end, a
+/// `;` or a `#` (its LINE state).
+const LINE_KEYWORDS: &[&str] = &[
+    "box", "loop", "rect", "opt", "alt", "else", "par", "par_over", "and", "critical", "option",
+    "break",
+];
+
+/// The word a statement starts with, as Mermaid's keywords end: at the
+/// first character that is not a letter, a digit or `_`.
+fn leading_word(statement: &str) -> &str {
+    let end = statement
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .unwrap_or(statement.len());
+    &statement[..end]
+}
+
+/// Where an `accTitle` or `accDescr` field's value starts, when `rest`
+/// opens one with `mark` (`:` for a one-line value, `{` for a block; only
+/// `accDescr` has blocks): the keyword, any white space, line breaks
+/// included as Mermaid's `\s*` takes them, then the mark.
+fn accessibility_field(rest: &str, mark: char) -> Option<usize> {
+    let fields: &[&str] = if mark == '{' {
+        &["accdescr"]
+    } else {
+        &["acctitle", "accdescr"]
+    };
+    fields.iter().find_map(|field| {
+        let head = rest.get(..field.len())?;
+        if !head.eq_ignore_ascii_case(field) {
+            return None;
+        }
+        let after = &rest[field.len()..];
+        let spaces = after.len() - after.trim_start().len();
+        after[spaces..]
+            .starts_with(mark)
+            .then_some(field.len() + spaces + mark.len_utf8())
+    })
+}
+
+/// The end of the statement starting at `at`, and where reading goes on,
+/// by the rules of Mermaid's sequence lexer (`sequenceDiagram.jison`):
+///
+/// - a `;` ends a statement, except the `;` closing an entity code
+///   (`#\w+;`, which Mermaid encodes before it lexes);
+/// - any other `#` starts a comment that runs to the line's end, in a
+///   message's text too, whose rule (`TXT`) stops at `#`;
+/// - a `%%` starts a comment to the line's end only before the
+///   statement's first `:`, and not at all after a keyword that opens the
+///   lexer's ID or LINE state (`percent_is_text`); after a `:`, `TXT`
+///   takes it as text;
+/// - otherwise the statement ends with its line.
+fn statement_end(body: &str, at: usize, line_end: usize, percent_is_text: bool) -> (usize, usize) {
+    let line = &body[at..line_end];
+    let bytes = line.as_bytes();
+    let mut in_text = percent_is_text;
+    let mut offset = 0;
+    while offset < bytes.len() {
+        match bytes[offset] {
+            b':' => in_text = true,
+            b'%' if !in_text && bytes.get(offset + 1) == Some(&b'%') => {
+                return (at + offset, line_end);
+            }
+            b'#' => {
+                let name = bytes[offset + 1..]
+                    .iter()
+                    .take_while(|b| b.is_ascii_alphanumeric() || **b == b'_')
+                    .count();
+                if name > 0 && bytes.get(offset + 1 + name) == Some(&b';') {
+                    // An entity code: its `;` is part of it.
+                    offset += name + 2;
+                    continue;
+                }
+                return (at + offset, line_end);
+            }
+            b';' => return (at + offset, at + offset + 1),
+            _ => {}
+        }
+        offset += 1;
+    }
+    (line_end, line_end)
+}
+
+/// Whether a sequence diagram's statement is a message: an arrow before
+/// its text, on a statement no declaration keyword starts. Mermaid's lexer
+/// tries its keywords before its actor rule, each ending at a word
+/// boundary (jison adds `\b` to a literal that ends in a letter), so a
+/// keyword starts a declaration whatever follows it (`link ->> B` does not
+/// parse), and `endpoint` or `Andrew` is an actor. Only `title` needs
+/// white space or a `:` after it to be one (`title\s`, `title:\s`);
+/// `title->>B: hi` is a message from an actor named `title`. The arrows are
+/// Mermaid's (`->`, `-x`, `-)`, the half arrows `-|`, `-/`, `-\` and their
+/// mirrors, with any `>`, `-` or `<` around them) and the renderer's
+/// left-pointing `<-`.
+fn is_sequence_message(statement: &str) -> bool {
+    const NOT_MESSAGES: &[&str] = &[
+        "participant",
+        "actor",
+        "note",
+        "loop",
+        "alt",
+        "else",
+        "opt",
+        "par",
+        "par_over",
+        "and",
+        "critical",
+        "option",
+        "break",
+        "rect",
+        "end",
+        "activate",
+        "deactivate",
+        "autonumber",
+        "box",
+        "create",
+        "destroy",
+        "link",
+        "links",
+        "properties",
+        "details",
+        "over",
+    ];
+    const ARROWS: &[&str] = &[
+        "->", "<-", "-x", "-X", "-)", "-|", "|-", "-/", "/-", "-\\", "\\-",
+    ];
+    let first = leading_word(statement);
+    let after = statement[first.len()..].chars().next();
+    if first.eq_ignore_ascii_case("title") {
+        if after.is_none_or(|c| c.is_whitespace() || c == ':') {
+            return false;
+        }
+    } else if NOT_MESSAGES
+        .iter()
+        .any(|keyword| first.eq_ignore_ascii_case(keyword))
+    {
+        return false;
+    }
+    let head = statement.split(':').next().unwrap_or(statement);
+    ARROWS.iter().any(|arrow| head.contains(arrow))
+}
+
 fn mermaid_structured_description(source: &str) -> String {
     let trimmed = source.trim();
     if trimmed.is_empty() {
@@ -603,12 +819,21 @@ fn mermaid_structured_description(source: &str) -> String {
         ),
         None => MermaidKind::Unknown,
     };
-    let count = trimmed
-        .lines()
-        .skip(kind_line_index.map_or(0, |index| index + 1))
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with("%%"))
-        .count();
+    let body_lines = || {
+        trimmed
+            .lines()
+            .skip(kind_line_index.map_or(0, |index| index + 1))
+    };
+    let count = if matches!(kind, MermaidKind::SequenceDiagram) {
+        // Whole, comments and all: a description block's text runs across
+        // lines and comment marks to its `}`.
+        sequence_message_count(&body_lines().collect::<Vec<_>>().join("\n"))
+    } else {
+        body_lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with("%%"))
+            .count()
+    };
     match kind {
         MermaidKind::Flowchart => format!(
             "Flowchart with {count} {}.",
@@ -864,8 +1089,13 @@ fn classify_upstream_error(error: UpstreamError) -> RenderError {
                 .into(),
         );
     }
+    // A parse diagnosis is about this diagram's source, which its text may
+    // quote ("unknown participant 'Unsupported'"): it is a failed render,
+    // whatever words it holds (#1955 comment 6930470821).
     let lower = error.text.to_ascii_lowercase();
-    if lower.contains("unsupported") || lower.contains("not implemented") {
+    if !error.parse_diagnosis
+        && (lower.contains("unsupported") || lower.contains("not implemented"))
+    {
         RenderError::Unsupported(error.text)
     } else {
         RenderError::Failed(error.text)
@@ -1350,6 +1580,175 @@ mod tests {
         assert!(desc.starts_with("Sequence diagram"), "got {desc:?}");
     }
 
+    /// A sequence diagram's interactions are its messages: `participant`,
+    /// `actor`, notes and blocks are not (#1955 comment 6932916826).
+    #[test]
+    fn a_sequence_diagram_counts_its_messages_as_interactions() {
+        let cases = [
+            (
+                "sequenceDiagram\nparticipant Alice\nparticipant Bob\nAlice->>Bob: hi\n",
+                1,
+            ),
+            (
+                "sequenceDiagram\nactor A as Ann\nparticipant B\nautonumber\nA->>B: hi\n\
+                 loop Every minute\nB-->>A: ok\nend\nNote right of B: a->b\nA-xB: lost\n\
+                 A-)B: async\nactivate B\n",
+                4,
+            ),
+            // Codex round 1: the renderer parses left-pointing messages.
+            ("sequenceDiagram\nAlice<--Bob: reply\n", 1),
+            (
+                "sequenceDiagram\nAlice->>Bob: hi\nAlice<-Bob: back\nAlice<--+Bob: on\n",
+                3,
+            ),
+            // The red team's arrows: an upper-case cross, and half arrows.
+            (
+                "sequenceDiagram\nA-XB: lost\nA-|\\B: half\nA-//B: half\nA/|-B: half\nA\\\\-B: half\n",
+                5,
+            ),
+            // Lines that are not messages though they hold an arrow: a
+            // parallel block's head and a multi-line description.
+            (
+                "sequenceDiagram\npar_over A->B together\nA->>B: hi\nend\n\
+                 accDescr {\nA->B is how\nit reads\n}\nB->>A: ok\n",
+                2,
+            ),
+            // Mermaid separates statements with `;` as with line breaks
+            // (its docs: "semicolons can be used instead of line breaks").
+            ("sequenceDiagram\nAlice->>Bob: hi; Bob->>Alice: ok\n", 2),
+            ("sequenceDiagram\nA->>B: I #9829; you!\n", 1),
+            // Codex round 4: an entity's `;` in text, a block opened after a
+            // `;`, and a keyword used as an actor's name.
+            (
+                "sequenceDiagram\nA->>B: I #9829; A->B\nA->>B: #infin; A->B\n",
+                2,
+            ),
+            (
+                "sequenceDiagram\nparticipant A; accDescr {\nA->>B: description only\n}\nA->>B: real\n",
+                1,
+            ),
+            // Codex round 4 read `link ->> B` as a message; Mermaid's lexer
+            // takes `link` as its keyword there, so neither line is one
+            // (round 8: keywords end at a word boundary, `title` needs a
+            // space or `:`).
+            (
+                "sequenceDiagram\nparticipant link\nparticipant B\nlink ->> B: hi\nlink->>B: hi\n",
+                0,
+            ),
+            (
+                "sequenceDiagram\ntitle ->> versus -->>\nloop -> retry\nA->>B: ping\nend\n",
+                1,
+            ),
+            (
+                "sequenceDiagram\ntitle->>B: hi\nendpoint->>B: hi\nAndrew->>B: hi\n",
+                3,
+            ),
+            // Round 9: a field's name alone is an actor's; `%%` after a
+            // participant or a block's heading is text; a participant's
+            // `@{ … }` configuration is no statement of its own.
+            ("sequenceDiagram\naccTitle->>B: hi\naccDescr->>B: hi\n", 2),
+            (
+                "sequenceDiagram\nparticipant A as 100%%; A->>B: hi\nloop 50%% done; A->>B: again\nend\n",
+                2,
+            ),
+            (
+                "sequenceDiagram\nparticipant A@{\n \"alias\": \"worker; A->B\"\n}\nA->>B: hi\n",
+                1,
+            ),
+            (
+                "sequenceDiagram\nparticipant A@{ \"type\": \"actor\" } as Worker; A->>B: hi\n",
+                1,
+            ),
+            // Round 8: white space after a field's `:`, line breaks included.
+            (
+                "sequenceDiagram\naccDescr:\n  A->>B: describes the request\nB->>A: actual reply\n",
+                1,
+            ),
+            (
+                "sequenceDiagram\naccTitle:\nA->>B: the title\nB->>A: actual reply\n",
+                1,
+            ),
+            // Codex round 7: an apostrophe is text, and a block's `{` may
+            // follow a line break.
+            (
+                "sequenceDiagram\nA->>B: It's ready; B->>A: acknowledged\n",
+                2,
+            ),
+            ("sequenceDiagram\nparticipant A as Bob's; A->>B: one\n", 1),
+            (
+                "sequenceDiagram\naccDescr\n{\nA->>B describes the request\n\
+                 B->>A describes the response\n}\nA->>B: real\n",
+                1,
+            ),
+            // A `%%` in a message's text is text; its `;` still separates.
+            ("sequenceDiagram\nA->>B: 50%% done; B->>A: ok\n", 2),
+            // Codex round 6: a field after a `;`, and a comment mark inside a
+            // description block, which runs to its `}` whatever it holds.
+            (
+                "sequenceDiagram\nparticipant A; accDescr: Round trip; A->>B sends\n\
+                 participant B; accTitle: T; A->>B\nA->>B: real\n",
+                1,
+            ),
+            (
+                "sequenceDiagram\naccDescr {\nA->>B is a request.\nUse %% for comments. }\nA->>B: real\n",
+                1,
+            ),
+            // Codex round 5: an accessibility field's value runs to the end
+            // of its line, semicolons and arrows included.
+            (
+                "sequenceDiagram\naccDescr: Round trip; A->>B sends; B->>A returns\n\
+                 accTitle: Ping; A->>B\nA->>B: ping\nB->>A: pong\n",
+                2,
+            ),
+            // A `%%` after a message's `:` is its text, which still stops at
+            // a `;` (Mermaid's TXT rule; Codex round 2 read it as a comment).
+            (
+                "sequenceDiagram\nAlice->>Bob: hi %% example; Bob->>Alice: counted\n",
+                2,
+            ),
+            // A `#` that opens no entity code starts a comment, in text too.
+            (
+                "sequenceDiagram\nA->>B: issue #5; B->>A: hidden\nA->>B: next\n",
+                2,
+            ),
+            (
+                "sequenceDiagram\nA->>B: I #9829; you; B->>A: #my_code; back\n",
+                2,
+            ),
+            // A description block opens only on `accDescr {`, and one that
+            // never closes hides nothing (Codex round 2, the red team).
+            (
+                "sequenceDiagram\naccDescr: Sends an opening { delimiter\nAlice->>Bob: hi\nBob->>Alice: ok\n",
+                2,
+            ),
+            (
+                "sequenceDiagram\naccDescr {\nThe flow\nA->>B: hi\nB->>A: ok\n",
+                2,
+            ),
+            (
+                "sequenceDiagram\naccDescr { A->B in one line }\nA->>B: hi\n",
+                1,
+            ),
+            (
+                "sequenceDiagram\naccDescr {\nA->B is how\n}; A->>B: hi\n",
+                1,
+            ),
+        ];
+        for (src, interactions) in cases {
+            let desc = structured_description(src, DiagramDialect::Mermaid);
+            let noun = if interactions == 1 {
+                "interaction"
+            } else {
+                "interactions"
+            };
+            assert_eq!(
+                desc,
+                format!("Sequence diagram with {interactions} {noun}."),
+                "{src:?}"
+            );
+        }
+    }
+
     #[test]
     fn structured_description_for_class_diagram() {
         let src = "classDiagram\nclass Animal\nclass Dog\n";
@@ -1568,6 +1967,31 @@ mod tests {
         // Whichever way the renderer reacted, the structured
         // description has to be non-empty so AT users have content.
         assert!(!block.structured_description.is_empty());
+    }
+
+    /// A parse failure whose text quotes the diagram's own words
+    /// ("Unsupported" as a participant) is a failed render, not an
+    /// unsupported dialect (#1955 comment 6930470821).
+    #[test]
+    fn a_parse_failure_that_quotes_unsupported_is_a_failed_render() {
+        let _guard = renderer_test_guard();
+        let raw = RawDiagramBlock {
+            source: "sequenceDiagram\nparticipant Alice\nAlice->>Unsupported: hi\n".to_string(),
+            dialect: DiagramDialect::Mermaid,
+            line: 1,
+            byte_offset: 0,
+        };
+        let block = render_diagram(&raw);
+        // The renderer's own diagnosis, quoting the participant, not the
+        // poisoned-renderer sentence a concurrent fact could leave.
+        assert!(
+            matches!(
+                &block.render_status,
+                DiagramRenderStatus::RenderFailed { message } if message.contains("'Unsupported'")
+            ),
+            "{:?}",
+            block.render_status
+        );
     }
 
     /// Audit #245 M1: mermaid-rs-renderer 0.2 accepts ANY input
