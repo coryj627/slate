@@ -23188,6 +23188,25 @@ impl VaultSession {
     pub fn open_canvas(&self, path: &str) -> Result<CanvasOpenInfo, VaultError> {
         let text = self.read_text(path)?;
         let conn = self.conn.lock().expect("session connection mutex");
+        // A path the index does not hold binds to the stored spelling first,
+        // as a `.base`'s open does (#1955, comment 6934246381, item 1; 46-03
+        // red team round 2, finding 1). Through an alias the check and the
+        // insert below used the caller's spelling, and the index and the
+        // graph held the canvas twice until a scan. The handle keeps the
+        // stored spelling, which its saves bind to anyway. A spelling the
+        // index holds makes no lookup; a failed lookup fails the open
+        // (contract 32 I7).
+        let indexed: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM files WHERE path = ?1)",
+            rusqlite::params![path],
+            |row| row.get(0),
+        )?;
+        let bound = if indexed {
+            path.to_string()
+        } else {
+            self.bind_source_path(path)?.into_owned()
+        };
+        let path = bound.as_str();
         let tx = db::begin_fenced(&conn)?;
 
         // Ensure a files row and its required empty non-Markdown metadata row
