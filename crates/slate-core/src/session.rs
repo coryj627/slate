@@ -12166,9 +12166,8 @@ fn relink_after_the_fold_migration(
 ) -> Result<(), VaultError> {
     let tx = db::begin_fenced(conn)?;
     let dangling: std::collections::HashSet<i64> = {
-        let mut stmt = tx.prepare(
-            "SELECT rowid FROM links WHERE target_path IS NULL AND is_external = 0",
-        )?;
+        let mut stmt =
+            tx.prepare("SELECT rowid FROM links WHERE target_path IS NULL AND is_external = 0")?;
         let rows = stmt.query_map([], |row| row.get::<_, i64>(0))?;
         rows.collect::<Result<_, _>>()?
     };

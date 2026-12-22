@@ -2248,11 +2248,7 @@ fn a_stray_row_whose_new_path_has_a_row_already_is_left_to_the_sweep() {
     }
     assert_eq!(
         index_paths(&session, "files"),
-        strings(&[
-            "Heap1955/Stray.md",
-            "heap1955/Note.md",
-            "heap1955/Stray.md",
-        ])
+        strings(&["Heap1955/Stray.md", "heap1955/Note.md", "heap1955/Stray.md",])
     );
     assert_eq!(
         index_paths(&session, "text_write_intents"),
