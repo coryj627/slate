@@ -1659,10 +1659,9 @@ fn a_rescan_of_changed_and_unchanged_notes_keeps_its_statements() {
     // with an equality on `files.path` and two of them #1918's own. Core's
     // connections hold 32.
     //
-    // The rescan is counted while it runs, and nothing reads the cache after
-    // it (#1955): the scan's work after its last file takes statements from
-    // the cache too, so a read afterwards held only while the scan as a
-    // whole took no more than the cache keeps.
+    // #1955: inside the count, after the rescan, 32 more statements are
+    // taken from the cache, as a later change to the scan's tail could take
+    // them. Then the cache is read.
     const NOTES: usize = 40;
     let (tmp, session) = make_vault(|p| {
         for note in 0..NOTES {
@@ -1690,9 +1689,14 @@ fn a_rescan_of_changed_and_unchanged_notes_keeps_its_statements() {
         .unwrap()
         .flush_prepared_statement_cache();
     let (rescan, counts) = counting_statements(&session, || {
-        session
+        let rescan = session
             .rescan_with_progress(&CancelToken::new(), None)
-            .unwrap()
+            .unwrap();
+        let conn = session.conn.lock().unwrap();
+        for taken in 1..=32 {
+            conn.prepare_cached(&format!("SELECT {taken}")).unwrap();
+        }
+        rescan
     });
     assert_eq!(rescan.files_indexed, (NOTES / 2) as u64);
     assert_eq!(rescan.files_skipped, (NOTES / 2) as u64);
@@ -1732,6 +1736,22 @@ fn a_rescan_of_changed_and_unchanged_notes_keeps_its_statements() {
         rebuilt.is_empty(),
         "the statement cache dropped these and the rescan built them again:\n  {}",
         rebuilt.join("\n  ")
+    );
+
+    let conn = session.conn.lock().unwrap();
+    let cached = cached_statements(&conn);
+    let missing: Vec<&str> = THE_SCANS_CACHED_STATEMENTS
+        .iter()
+        .copied()
+        .filter(|start| {
+            !cached
+                .iter()
+                .any(|statement| statement.sql.starts_with(start))
+        })
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "after the rescan the statement cache no longer holds: {missing:#?}"
     );
 }
 

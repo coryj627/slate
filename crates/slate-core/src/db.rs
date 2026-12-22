@@ -810,7 +810,7 @@ pub(crate) fn tree_sort_key(name: &str) -> String {
 /// checkpoint has emptied it ([`apply_pragmas`]). It sits above the 1,000
 /// pages (about 4 MB) at which SQLite checkpoints on its own, so a log of
 /// ordinary size is never cut and grown again.
-const WAL_SIZE_LIMIT_BYTES: i64 = 8 * 1024 * 1024;
+pub(crate) const WAL_SIZE_LIMIT_BYTES: i64 = 8 * 1024 * 1024;
 
 fn apply_pragmas(conn: &Connection, cache_size_pages: u32) -> Result<(), DbError> {
     // WAL mode lets us read concurrently with one writer.
