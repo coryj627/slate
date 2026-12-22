@@ -2099,7 +2099,10 @@ impl VaultSession {
 
     /// Cheap session-local discriminator for UI caches backed by indexed
     /// file content. It advances after scans and core writes, including
-    /// prose-only edits that do not change graph topology.
+    /// prose-only edits that do not change graph topology, and at a
+    /// change-feed window that carries another session's row or is a gap
+    /// (plan 47 CB-46): another session's commit moves it only once this
+    /// session's next window reads it.
     pub fn interaction_generation(&self) -> u64 {
         self.bases_generation()
     }
@@ -3647,6 +3650,11 @@ impl VaultSession {
                 // it, so a window of those alone leaves it be.
                 if another_writer {
                     self.graph_invalidate_locked_conn();
+                    // Plan 47 CB-46 (#2176, 1955/6960095863.3): the Bases
+                    // query cache and the hosts' caches key on the session's
+                    // generation, which only this session's own writes
+                    // moved, so another session's row moves it too.
+                    self.bump_bases_generation();
                 }
                 Ok(window)
             }
@@ -3655,6 +3663,9 @@ impl VaultSession {
                 // graph what another session indexed behind the gap. Dropped
                 // first, so a failed fenced write below cannot skip it.
                 self.graph_invalidate_locked_conn();
+                // Plan 47 CB-46: nor what the Bases cache and the hosts'
+                // caches hold, so the generation moves with it.
+                self.bump_bases_generation();
                 // The gap re-creates this session's cursor at the head in a
                 // fenced write (design §4.3), so the triggers stay on during
                 // the host's full re-sync.
