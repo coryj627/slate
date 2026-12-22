@@ -1353,7 +1353,7 @@ fn case_only_refusal(stored: &str, requested: &str) -> String {
 /// ignores a file's. The compound rename then moves the folder, is refused
 /// at the note, and rolls the folder back, so everything holds the old
 /// spelling and the error is "renaming the folder note failed and the folder
-/// rename was rolled back: invalid argument: This drive keeps the
+/// rename was rolled back: This drive keeps the
 /// capitalization a file was created with, so Docs.md was not renamed to
 /// docs.md." The fact accepts that sentence with the old spellings.
 ///
@@ -1462,8 +1462,7 @@ fn a_case_only_rename_on_a_fat32_or_exfat_vault_leaves_the_index_and_the_volume_
                 (note.clone(), note == to, note == from)
             };
             let rolled_back = format!(
-                "renaming the folder note failed and the folder rename was rolled back: \
-                 invalid argument: {}",
+                "renaming the folder note failed and the folder rename was rolled back: {}",
                 case_only_refusal("Docs.md", "docs.md")
             );
             match &outcome {
