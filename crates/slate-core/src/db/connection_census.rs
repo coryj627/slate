@@ -28,9 +28,12 @@
 //! `Connection::open…` (called, or passed as a value) and the word `GLOB`
 //! in either case, as the operator or as the function `glob(pattern, text)`.
 //! A connection reached through an alias of the type, or a pattern operator
-//! assembled from pieces of a word, is not seen. Because it reads lines, a
-//! `GLOB` in a literal, in a `format!` template or in one clause of SQL
-//! assembled at run time is seen alike.
+//! assembled from pieces of a word, is not seen. A top-level test module is
+//! skipped down to a brace in the first column, alone or followed by a line
+//! comment; one closed any other way (`} /* tests */`) runs the skip on to
+//! the next such brace. Because it reads lines, a `GLOB` in a literal, in a
+//! `format!` template or in one clause of SQL assembled at run time is seen
+//! alike.
 
 use std::path::{Path, PathBuf};
 
