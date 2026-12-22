@@ -932,6 +932,29 @@ impl OneAliasProvider {
             relative
         }
     }
+
+    /// `relative` spelled under the stored folders, for a path other than
+    /// the alias that lies under one or more of the alias's folders: the
+    /// longest run of the alias's folders it starts with takes the stored
+    /// path's spelling of those folders.
+    fn under_alias_folders(&self, relative: &str) -> Option<String> {
+        if relative == self.alias {
+            return None;
+        }
+        let alias_parts: Vec<&str> = self.alias.split('/').collect();
+        let parts: Vec<&str> = relative.split('/').collect();
+        let shared = alias_parts[..alias_parts.len() - 1]
+            .iter()
+            .zip(&parts[..parts.len() - 1])
+            .take_while(|(alias_part, part)| alias_part == part)
+            .count();
+        if shared == 0 {
+            return None;
+        }
+        let mut spelled: Vec<&str> = self.stored.split('/').take(shared).collect();
+        spelled.extend(&parts[shared..]);
+        Some(spelled.join("/"))
+    }
 }
 
 impl VaultProvider for OneAliasProvider {
@@ -1001,6 +1024,12 @@ impl VaultProvider for OneAliasProvider {
                 )));
             }
             return Ok(Some(answer.to_string()));
+        }
+        // A path beneath those folders answers under the stored folders too,
+        // as a sibling of the alias does on a volume that folds case,
+        // whatever the volume the test runs on does.
+        if let Some(spelled) = self.under_alias_folders(path) {
+            return self.inner.canonical_path(&spelled);
         }
         self.inner.canonical_path(self.through(path))
     }
@@ -2580,6 +2609,168 @@ fn a_folder_below_a_failed_folder_lookup_moves_from_the_spelling_it_stands_under
     assert_eq!(
         index_paths(&session, "dirs"),
         strings(&["case1955", "case1955/deep1955"])
+    );
+}
+
+/// The index as a mover left it that stopped after the volume applied its
+/// case-only rename of the root folder `old` to `stored`: every row under
+/// the folder, and the folder's own, under the old spelling.
+fn index_under_old_folder_spelling(session: &VaultSession, stored: &str, old: &str) {
+    let conn = session.conn.lock().unwrap();
+    let under = "substr(path, 1, length(?1) + 1) = ?1 || '/'";
+    conn.execute(
+        &format!("UPDATE files SET path = ?2 || substr(path, length(?1) + 1) WHERE {under}"),
+        rusqlite::params![stored, old],
+    )
+    .unwrap();
+    conn.execute(
+        &format!(
+            "UPDATE dirs SET path = ?2 || substr(path, length(?1) + 1),
+                             parent_path = ?2 || substr(parent_path, length(?1) + 1)
+             WHERE {under}"
+        ),
+        rusqlite::params![stored, old],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE dirs SET path = ?2, name = ?2 WHERE path = ?1",
+        rusqlite::params![stored, old],
+    )
+    .unwrap();
+}
+
+/// The id of the `dirs` row at `path`.
+fn dir_id(session: &VaultSession, path: &str) -> i64 {
+    session
+        .conn
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT id FROM dirs WHERE path = ?1",
+            rusqlite::params![path],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
+/// 46-03 Codex round 1: a scoped repair binds one note of a folder whose
+/// case-only rename stopped, and its sibling stays in the Files tree: the
+/// old folder's row stays while a file stands under it. When the sibling
+/// binds too, the old row goes, and one folder row stands, under the
+/// stored spelling, with the old row's id. Before, the first note's bind
+/// moved the whole folder's rows, and the sibling, still under the old
+/// spelling, had no folder row to list it until a sweep or a scan.
+#[test]
+fn a_scoped_repair_in_a_case_renamed_folder_keeps_the_sibling_in_the_files_tree() {
+    let (_tmp, _provider, session) = one_alias_vault_holding(
+        "pair1955/A.md",
+        "Pair1955/A.md",
+        &[
+            ("pair1955/A.md", "- [ ] a\n".as_bytes()),
+            ("pair1955/B.md", "- [ ] b\n".as_bytes()),
+        ],
+    );
+    index_under_old_folder_spelling(&session, "pair1955", "Pair1955");
+    let folder_id = dir_id(&session, "Pair1955");
+    plant_marker(&session, "Pair1955/A.md", false);
+    plant_marker(&session, "Pair1955/B.md", false);
+
+    session.note_tasks("Pair1955/A.md", 50).unwrap();
+
+    let after_one = strings(&["Pair1955/B.md", "pair1955/A.md"]);
+    assert_eq!(index_paths(&session, "files"), after_one);
+    assert_eq!(tree_files(&session), after_one);
+
+    session.note_tasks("Pair1955/B.md", 50).unwrap();
+
+    let after_both = strings(&["pair1955/A.md", "pair1955/B.md"]);
+    assert_eq!(index_paths(&session, "files"), after_both);
+    assert_eq!(tree_files(&session), after_both);
+    assert_eq!(index_paths(&session, "dirs"), strings(&["pair1955"]));
+    assert_eq!(dir_id(&session, "pair1955"), folder_id);
+}
+
+/// 46-03 Codex round 1, with the sibling in a subfolder and both orders of
+/// binding: every note stays in the Files tree after each bind, a subfolder
+/// with no file left under its old spelling moves at once, and after both
+/// binds only the stored folders' rows stand, with the old rows' ids.
+#[test]
+fn a_scoped_repair_in_a_case_renamed_folder_keeps_a_nested_sibling_in_the_files_tree() {
+    let orders = [
+        ["Nest1955/A.md", "Nest1955/Sub/B.md"],
+        ["Nest1955/Sub/B.md", "Nest1955/A.md"],
+    ];
+    for order in orders {
+        let (_tmp, _provider, session) = one_alias_vault_holding(
+            "nest1955/A.md",
+            "Nest1955/A.md",
+            &[
+                ("nest1955/A.md", "- [ ] a\n".as_bytes()),
+                ("nest1955/Sub/B.md", "- [ ] b\n".as_bytes()),
+            ],
+        );
+        index_under_old_folder_spelling(&session, "nest1955", "Nest1955");
+        let folder_id = dir_id(&session, "Nest1955");
+        let subfolder_id = dir_id(&session, "Nest1955/Sub");
+        for path in order {
+            plant_marker(&session, path, false);
+        }
+
+        session.note_tasks(order[0], 50).unwrap();
+
+        let after_one = if order[0] == "Nest1955/A.md" {
+            strings(&["Nest1955/Sub/B.md", "nest1955/A.md"])
+        } else {
+            strings(&["Nest1955/A.md", "nest1955/Sub/B.md"])
+        };
+        assert_eq!(tree_files(&session), after_one, "{order:?}");
+
+        session.note_tasks(order[1], 50).unwrap();
+
+        assert_eq!(
+            tree_files(&session),
+            strings(&["nest1955/A.md", "nest1955/Sub/B.md"]),
+            "{order:?}"
+        );
+        assert_eq!(
+            index_paths(&session, "dirs"),
+            strings(&["nest1955", "nest1955/Sub"]),
+            "{order:?}"
+        );
+        assert_eq!(dir_id(&session, "nest1955"), folder_id, "{order:?}");
+        assert_eq!(dir_id(&session, "nest1955/Sub"), subfolder_id, "{order:?}");
+    }
+}
+
+/// 46-03 Codex round 1: in a vault-wide sweep, a note whose own lookup
+/// fails keeps its row under the old folder spelling and its marker, and
+/// the Files tree still reaches it, because the old folder's row stays
+/// while a file stands under it. Its sibling binds to the stored folder.
+/// Before, the sibling's bind moved the whole folder's rows, and the note
+/// whose lookup failed had no folder row to list it until a scan.
+#[test]
+fn a_note_whose_lookup_fails_in_a_sweep_stays_in_the_files_tree_beside_its_bound_sibling() {
+    let (_tmp, provider, session) = one_alias_vault_holding(
+        "sib1955/A.md",
+        "Sib1955/A.md",
+        &[
+            ("sib1955/A.md", "- [ ] a\n".as_bytes()),
+            ("sib1955/B.md", "- [ ] b\n".as_bytes()),
+        ],
+    );
+    index_under_old_folder_spelling(&session, "sib1955", "Sib1955");
+    plant_marker(&session, "Sib1955/A.md", false);
+    plant_marker(&session, "Sib1955/B.md", false);
+    *provider.lookup_fails_for.lock().unwrap() = Some("Sib1955/B.md");
+
+    let _ = vault_tasks(&session);
+
+    let reached = strings(&["Sib1955/B.md", "sib1955/A.md"]);
+    assert_eq!(index_paths(&session, "files"), reached);
+    assert_eq!(tree_files(&session), reached);
+    assert_eq!(
+        index_paths(&session, "text_write_intents"),
+        strings(&["Sib1955/B.md"])
     );
 }
 
