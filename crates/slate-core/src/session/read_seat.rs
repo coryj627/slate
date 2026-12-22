@@ -44,6 +44,11 @@ pub(super) struct ReadSeat {
     /// What the seat last logged: working or not. Each change of state logs
     /// once (the design §3, the #507 rule: no path).
     logged_working: Option<bool>,
+    /// Whether a retirement has logged at warn since a read on the read
+    /// connection last answered rows. The retirements after it log at debug
+    /// (plan 47 CB-46, 1955/7273898338.1), so a volume where the open
+    /// succeeds and every read fails warns once, not once a second.
+    warned_retirement: bool,
 }
 
 enum SeatState {
@@ -120,6 +125,7 @@ impl ReadSeat {
             // A session starts as working, so its first open logs nothing;
             // the first failure does.
             logged_working: Some(true),
+            warned_retirement: false,
         }
     }
 
@@ -149,11 +155,23 @@ impl ReadSeat {
         }
         self.logged_working = Some(working);
         if working {
-            log::warn!("the session's read connection is open; reads use it");
+            // A recovery, not a warning (plan 47 CB-46, 1955/7273898338.1).
+            log::info!("the session's read connection is open; reads use it");
         } else {
             log::warn!(
                 "the session's read connection is not open; reads use the session's connection"
             );
+        }
+    }
+
+    /// Logs a retirement of open `generation`: at warn the first time since
+    /// a read on the read connection last answered rows, at debug after it.
+    fn log_retirement(&mut self, generation: u64) {
+        if self.warned_retirement {
+            log::debug!("the session's read connection (open {generation}) failed and was closed");
+        } else {
+            self.warned_retirement = true;
+            log::warn!("the session's read connection (open {generation}) failed and was closed");
         }
     }
 }
@@ -483,9 +501,12 @@ impl VaultSession {
                 }
             },
         };
+        if matches!(outcome, SeatOutcome::Answered(Ok(_))) {
+            seat.warned_retirement = false;
+        }
         if retire {
             seat.retire(self.read_now());
-            log::warn!("the session's read connection (open {generation}) failed and was closed");
+            seat.log_retirement(generation);
             #[cfg(test)]
             self.log_read(ReadEvent::Retired { generation });
         }
