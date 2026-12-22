@@ -20000,7 +20000,8 @@ fn unbind_links_naming_alias(
 ///   bind leaves no row under the old spelling, nested folders included,
 ///   and a subfolder of the chain left with no file moves at once. A folder
 ///   below one whose rows stayed moves from the spelling its rows stand
-///   under (round 3, finding 2).
+///   under (round 3, finding 2), and the folders beneath it then stand
+///   under the whole stored path, so the walk goes on from there.
 ///
 /// The stored folders always get their rows, which the bound path's own
 /// lookup proves are there, so the Files tree reaches the bound note once
@@ -20067,7 +20068,10 @@ fn rebind_alias_folders(
             continue;
         }
         rename_dir_rows(tx, &from, &stored_folder)?;
-        standing.push(*stored_part);
+        // The move put this folder's rows, and every row beneath it, under
+        // the whole stored path, whatever stayed above.
+        standing = stored_parts[..=at].to_vec();
+        aliased_above = true;
     }
     upsert_dir_row(tx, &stored_parts[..folders].join("/"))?;
     Ok(())
