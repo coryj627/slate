@@ -2486,15 +2486,15 @@ Nemeth: ⠼⠆⠐⠎⠊⠝⠣⠸⠣⠻⠘⠆⠀⠭
 UEB: ⠼⠃⠣⠎⠊⠝⠐⠱⠜⠔⠼⠃⠭
 === extra-expressions.txt:98
 source: x^\rm a
-MathML: <math display="inline"><msup><mi>x</mi></msup><mi mathvariant="normal">a</mi></math>
-ClearSpeak Terse: Math expression: x^\rm a
-ClearSpeak Medium: Math expression: x^\rm a
-ClearSpeak Verbose: Math expression: x^\rm a
-SimpleSpeak Terse: Math expression: x^\rm a
-SimpleSpeak Medium: Math expression: x^\rm a
-SimpleSpeak Verbose: Math expression: x^\rm a
-Nemeth:
-UEB:
+MathML: <math display="inline"><msup><mi>x</mi><mrow><mi mathvariant="normal">a</mi></mrow></msup></math>
+ClearSpeak Terse: x to the eigh-th power
+ClearSpeak Medium: x to the eigh-th power
+ClearSpeak Verbose: x to the eigh-th power
+SimpleSpeak Terse: x to the eigh-th
+SimpleSpeak Medium: x to the eigh-th
+SimpleSpeak Verbose: x to the eigh-th
+Nemeth: ⠭⠘⠁
+UEB: ⠭⠰⠔⠁
 === extra-expressions.txt:99
 source: x^\, 2
 MathML: <math display="inline"><msup><mi>x</mi><mspace width="0.16666667em" /></msup><mn>2</mn></math>
@@ -2715,3 +2715,36 @@ SimpleSpeak Medium: the integral from 0, to max of f
 SimpleSpeak Verbose: the integral from 0, to max of f
 Nemeth: ⠮⠰⠴⠘⠍⠁⠭⠐⠋
 UEB: ⠰⠰⠮⠢⠼⠚⠔⠍⠁⠭⠋
+=== extra-expressions.txt:131
+source: x_\max^\rm a
+MathML: <math display="inline"><msubsup><mi>x</mi><mi>max</mi><mrow><mi mathvariant="normal">a</mi></mrow></msubsup></math>
+ClearSpeak Terse: x sub max end sub, to the eigh-th power
+ClearSpeak Medium: x sub max end sub, to the eigh-th power
+ClearSpeak Verbose: x sub max end subscript, to the eigh-th power
+SimpleSpeak Terse: x sub max end sub, to the eigh-th
+SimpleSpeak Medium: x sub max end sub, to the eigh-th
+SimpleSpeak Verbose: x sub max end subscript, to the eigh-th
+Nemeth: ⠭⠰⠍⠁⠭⠘⠁
+UEB: ⠰⠰⠭⠢⠍⠁⠭⠔⠁
+=== extra-expressions.txt:132
+source: \text{x^\rm a}
+MathML: <math display="inline"><mtext>x^\rm a</mtext></math>
+ClearSpeak Terse: x^\rm a
+ClearSpeak Medium: x^\rm a
+ClearSpeak Verbose: x^\rm a
+SimpleSpeak Terse: x^\rm a
+SimpleSpeak Medium: x^\rm a
+SimpleSpeak Verbose: x^\rm a
+Nemeth: ⠭⠸⠣⠸⠡⠗⠍⠀⠰⠁
+UEB: ⠭⠈⠢⠸⠡⠗⠍⠀⠁
+=== extra-expressions.txt:133
+source: \sum_\rm i^n a_i
+MathML: <math display="inline"><msub><mo movablelimits="false">∑</mo></msub><msup><mi mathvariant="normal">i</mi><mi mathvariant="normal">n</mi></msup><msub><mi mathvariant="normal">a</mi><mi mathvariant="normal">i</mi></msub></math>
+ClearSpeak Terse: Math expression: \sum_\rm i^n a_i
+ClearSpeak Medium: Math expression: \sum_\rm i^n a_i
+ClearSpeak Verbose: Math expression: \sum_\rm i^n a_i
+SimpleSpeak Terse: Math expression: \sum_\rm i^n a_i
+SimpleSpeak Medium: Math expression: \sum_\rm i^n a_i
+SimpleSpeak Verbose: Math expression: \sum_\rm i^n a_i
+Nemeth:
+UEB:
