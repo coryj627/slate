@@ -3117,6 +3117,18 @@ fn hall_through_a_junction(
     renamed: bool,
     target: &[&str],
 ) -> (tempfile::TempDir, VaultSession) {
+    through_a_junction(notes, renamed, &["deck1955", "Hall1955"], target)
+}
+
+/// As `hall_through_a_junction`, for the folder `folder` names, spelled
+/// as it stands after the rename.
+#[cfg(windows)]
+fn through_a_junction(
+    notes: &[&str],
+    renamed: bool,
+    folder: &[&str],
+    target: &[&str],
+) -> (tempfile::TempDir, VaultSession) {
     let (tmp, session) = make_vault(|provider| {
         for note in notes {
             provider.write_file(note, b"# n\n").unwrap();
@@ -3127,7 +3139,9 @@ fn hall_through_a_junction(
     if renamed {
         std::fs::rename(root.join("Deck1955"), root.join("deck1955")).unwrap();
     }
-    let hall = root.join("deck1955").join("Hall1955");
+    let hall = folder
+        .iter()
+        .fold(root.to_path_buf(), |path, part| path.join(part));
     let to = target
         .iter()
         .fold(root.to_path_buf(), |path, part| path.join(part));
@@ -3159,6 +3173,26 @@ fn bind_one(session: &VaultSession, path: &str) {
 fn dirs_a_scan_gives(session: &VaultSession) -> Vec<String> {
     session.scan_initial(&CancelToken::new()).unwrap();
     index_paths(session, "dirs")
+}
+
+/// The folders the Files tree reaches from the root, walking each folder's
+/// listing as the tree does.
+#[cfg(windows)]
+fn tree_dirs(session: &VaultSession) -> Vec<String> {
+    let cancel = CancelToken::new();
+    let mut folders = vec![String::new()];
+    let mut reached = Vec::new();
+    while let Some(folder) = folders.pop() {
+        let page = session
+            .list_dir_children_page(&folder, Paging::first(50), &cancel)
+            .unwrap();
+        for dir in page.dirs {
+            reached.push(dir.path.clone());
+            folders.push(dir.path);
+        }
+    }
+    reached.sort();
+    reached
 }
 
 /// The id of the `dirs` row at `path`, if one stands.
@@ -3347,6 +3381,84 @@ fn a_renamed_folder_a_junction_leads_out_of_keeps_its_id_through_the_move() {
     bind_one(&session, "Deck1955/Hall1955/x.md");
 
     assert_eq!(dir_id_if_any(&session, "deck1955"), Some(deck_id));
+}
+
+/// 46-03 Codex round 5, the lead's ruling: a link settles every folder
+/// below it. Each alias folder below the junction stands under a link by
+/// its own spelling, so it is decided with no lookup, one at a time: a
+/// folder a note still stands under keeps its row, and one emptied below
+/// it goes. Here `Inner1955` keeps `w.md`, unbound, and `Deep1955` goes;
+/// once `w.md` binds, the `dirs` rows are the ones a scan gives. (A folder
+/// the target lacks cannot lie on a bound path: the path's own lookup
+/// answered, so every folder on it is there.)
+#[cfg(windows)]
+#[test]
+fn each_folder_below_a_junction_goes_once_no_note_stands_under_it() {
+    let (_tmp, session) = hall_through_a_junction(
+        &[
+            "Deck1955/Hall1955/Inner1955/Deep1955/x.md",
+            "Deck1955/Hall1955/Inner1955/w.md",
+        ],
+        true,
+        &["Other1955", "Target1955"],
+    );
+
+    bind_one(&session, "Deck1955/Hall1955/Inner1955/Deep1955/x.md");
+
+    let mut dirs = strings(&["Deck1955", "Deck1955/Hall1955"]);
+    dirs.push("Deck1955/Hall1955/Inner1955".to_string());
+    dirs.push("Other1955".to_string());
+    dirs.push("Other1955/Target1955".to_string());
+    dirs.push("Other1955/Target1955/Inner1955".to_string());
+    dirs.push("Other1955/Target1955/Inner1955/Deep1955".to_string());
+    assert_eq!(index_paths(&session, "dirs"), dirs);
+    assert_eq!(tree_dirs(&session), dirs);
+
+    bind_one(&session, "Deck1955/Hall1955/Inner1955/w.md");
+
+    let bound = index_paths(&session, "dirs");
+    assert_eq!(tree_dirs(&session), bound);
+    let mut reached = strings(&["Other1955/Target1955/Inner1955/Deep1955/x.md"]);
+    reached.push("Other1955/Target1955/Inner1955/w.md".to_string());
+    assert_eq!(tree_files(&session), reached);
+    assert_eq!(dirs_a_scan_gives(&session), bound);
+}
+
+/// 46-03 Codex round 5, the lead's ruling: a folder that moves off the
+/// stored path gets its parent's row too. `Deck1955` keeps `y.md`, unbound,
+/// and `Mid1955`, emptied, moves to `deck1955/Mid1955`; `deck1955` gets a
+/// row, so the Files tree reaches every folder row. Once `y.md` binds,
+/// `Deck1955`'s row takes `deck1955`'s path, and the `dirs` rows are the
+/// ones a scan gives.
+#[cfg(windows)]
+#[test]
+fn a_folder_that_moves_off_the_stored_path_gets_its_parents_row() {
+    let (_tmp, session) = through_a_junction(
+        &["Deck1955/Mid1955/Hall1955/x.md", "Deck1955/y.md"],
+        true,
+        &["deck1955", "Mid1955", "Hall1955"],
+        &["Other1955", "Target1955"],
+    );
+    let deck_id = dir_id(&session, "Deck1955");
+
+    bind_one(&session, "Deck1955/Mid1955/Hall1955/x.md");
+
+    let mut dirs = strings(&["Deck1955", "Other1955", "Other1955/Target1955"]);
+    dirs.push("deck1955".to_string());
+    dirs.push("deck1955/Mid1955".to_string());
+    assert_eq!(index_paths(&session, "dirs"), dirs);
+    assert_eq!(tree_dirs(&session), dirs);
+    assert_eq!(
+        tree_files(&session),
+        strings(&["Deck1955/y.md", "Other1955/Target1955/x.md"])
+    );
+
+    bind_one(&session, "Deck1955/y.md");
+
+    let bound = index_paths(&session, "dirs");
+    assert_eq!(tree_dirs(&session), bound);
+    assert_eq!(dir_id_if_any(&session, "deck1955"), Some(deck_id));
+    assert_eq!(dirs_a_scan_gives(&session), bound);
 }
 
 /// 46-03 red team round 1, fix 5: a scan's prune asks the volume for a
