@@ -19714,16 +19714,20 @@ fn rename_prefix_in_index(
     //  - both ProvenAbsent       -> mark the source for NotFound
     //    convergence.
     //
-    // Live means stored under its OWN spelling (#1955, comment 6934246381,
-    // item 6), as for the folder rows below: after a case-only rename of
-    // the folder (`Docs` to `docs`) a stray's old path still answers, as an
-    // alias of its new one. A plain existence check called both sides live
-    // and kept the row under the alias until a sweep removed it. A path the
-    // volume stores under another spelling holds nothing under its own.
-    let probe = |p: &str| -> u8 {
+    // The volume's answer decides, and no case rule does (contract 32 I1;
+    // #1955, comment 6934246381, item 6). After a case-only rename of the
+    // folder (`Docs` to `docs`) a stray's old path still answers, as an
+    // alias of the very path this move gives the row: that answer proves
+    // the source absent. A plain existence check called both sides live
+    // and kept the row under the alias until a sweep removed it. Any other
+    // answer names an entry that is there (through an in-vault junction
+    // ancestor the volume answers with the target's spelling) and stays
+    // live, so `moved_to` is the only answer that counts as absent.
+    let probe = |p: &str, moved_to: Option<&str>| -> u8 {
         match provider.canonical_path(p) {
-            Ok(Some(stored)) if stored == p => 0,
-            Ok(_) => 1,
+            Ok(Some(stored)) if Some(stored.as_str()) == moved_to => 1,
+            Ok(Some(_)) => 0,
+            Ok(None) => 1,
             Err(_) => 2,
         }
     };
@@ -19740,7 +19744,7 @@ fn rename_prefix_in_index(
     };
     for stray in strays {
         let swept_to = format!("{to}{}", &stray[from.len()..]);
-        match (probe(&stray), probe(&swept_to)) {
+        match (probe(&stray, Some(swept_to.as_str())), probe(&swept_to, None)) {
             (0, 1) => {} // source live, destination absent: row matches disk
             (1, 0) => {
                 // Swept along: the row follows its bytes, marked on
@@ -19798,6 +19802,16 @@ fn rename_prefix_in_index(
         // answers, as an alias of the new one. A plain existence check
         // kept that row under the old spelling, and the Files tree
         // showed no folder inside `docs` until the next scan.
+        //
+        // The stray files' narrower rule above does not carry over. A
+        // stray kept live is marked on both sides, and the sweep builds
+        // its destination's row; a folder row has no marker, so a row
+        // kept at its old path leaves the moved folder with none until a
+        // scan, which is the symptom above. A folder the volume answers
+        // under another spelling (through a junction) is one no scan
+        // indexes, since a scan skips links, so moving its row gives the
+        // scan's own answer. A failed lookup moves the row as it did
+        // before #1975: nothing would re-read a row it kept.
         if old_path != from
             && matches!(
                 provider.canonical_path(&old_path),
