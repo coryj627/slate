@@ -933,7 +933,7 @@ fn rank_cancelled_once_it_logs(
     let cancel = CancelToken::new();
     let (answer_tx, answer_rx) = mpsc::channel();
     let (open_tx, open_rx) = mpsc::channel();
-    std::thread::scope(|scope| {
+    let (answered, log) = std::thread::scope(|scope| {
         let held = session.conn.lock().unwrap();
         hold(&held);
         let token = cancel.clone();
@@ -951,11 +951,14 @@ fn rank_cancelled_once_it_logs(
         std::thread::sleep(descheduled);
         cancel.cancel();
         let answered = answer_rx.recv_timeout(CANCELLED_ANSWER_BOUND);
-        let open_took = open_rx.try_recv().ok().flatten();
         release(&held);
         drop(held);
-        (answered, log, open_took)
-    })
+        (answered, log)
+    });
+    // The scope joined the rank's thread, so its open's timing has been
+    // sent even when the cancellation failed and the rank answered late.
+    let open_took = open_rx.try_recv().ok().flatten();
+    (answered, log, open_took)
 }
 
 /// CB-45b fact 9, its second part: a rank that waits for the session's
@@ -1023,15 +1026,15 @@ fn a_first_open_on_a_locked_cache_gives_up_within_the_read_connections_busy_time
         |held| held.execute_batch("ROLLBACK").unwrap(),
     );
     assert_eq!(log, [ReadEvent::OpenFailed, fell_back]);
-    let open_took = open_took.expect("the rank opened the read connection");
-    assert!(
-        open_took < ANSWER_DEADLINE,
-        "the open gave up after {open_took:?}"
-    );
     assert!(
         matches!(answered, Ok(Err(VaultError::Cancelled))),
         "{:?}",
         answered.map(|answer| answer.map(|page| page.total))
+    );
+    let open_took = open_took.expect("the rank opened the read connection");
+    assert!(
+        open_took < ANSWER_DEADLINE,
+        "the open gave up after {open_took:?}"
     );
 }
 
