@@ -493,11 +493,21 @@ struct MathCatWorker {
 static MATHCAT_WORKER: std::sync::OnceLock<std::sync::Mutex<MathCatWorker>> =
     std::sync::OnceLock::new();
 
+/// The MathCAT worker's stack. MathCAT recurses once or more per level of
+/// a formula's nesting; at the default 2 MiB a debug build overflowed at
+/// 225 nested groups or 125 nested roots, and an overflow ends the app
+/// (46-07's red team, with #2006). [`MATH_NESTING_LIMIT`] now keeps such
+/// formulas from MathCAT on every host, so this is headroom for the parser
+/// that runs before that check. The stack is reserved, not committed, so
+/// the size costs address space only.
+const MATHCAT_WORKER_STACK_BYTES: usize = 64 * 1024 * 1024;
+
 fn worker_handle() -> &'static std::sync::Mutex<MathCatWorker> {
     MATHCAT_WORKER.get_or_init(|| {
         let (tx, rx) = std::sync::mpsc::channel::<RenderRequest>();
         std::thread::Builder::new()
             .name("slate-mathcat".to_string())
+            .stack_size(MATHCAT_WORKER_STACK_BYTES)
             .spawn(move || mathcat_worker_loop(rx))
             .expect("MathCAT worker thread must spawn");
         std::sync::Mutex::new(MathCatWorker { tx })
@@ -846,6 +856,8 @@ fn latex_to_mathml_trees(latex: &str) -> MathTrees {
     if uses_unrenderable_command(latex) {
         return none();
     }
+    let grouped = state_change_scripts_grouped(latex);
+    let latex = grouped.as_deref().unwrap_or(latex);
     let storage = Storage::new();
     let Ok(events) =
         pulldown_latex::Parser::new(latex, &storage).collect::<Result<Vec<Event<'_>>, _>>()
@@ -882,6 +894,217 @@ fn latex_to_mathml_trees(latex: &str) -> MathTrees {
         speech,
         braille,
     }
+}
+
+/// Control words whose primitive in pulldown-latex 0.8 is a state change
+/// (`parser/primitives.rs:413-418`, `:448-451`, `font_change` and
+/// `style_change`): it fills a script's slot with no element.
+const STATE_CHANGES: &[&str] = &[
+    "bf",
+    "cal",
+    "it",
+    "rm",
+    "sf",
+    "tt",
+    "displaystyle",
+    "textstyle",
+    "scriptstyle",
+    "scriptscriptstyle",
+];
+
+/// Control words whose last argument pulldown-latex 0.8 reads as text, not
+/// as a formula (`parser/primitives.rs:156`, `:500`, `:526`, `:1505-1512`,
+/// and `\mathop`'s braced group, which `atom_group` writes out whole as an
+/// operator's name, `:2047-2051`), each with how many arguments it takes
+/// (the colour boxes take their colours first).
+const TEXT_ARGUMENT_COMMANDS: &[(&str, usize)] = &[
+    ("text", 1),
+    ("textrm", 1),
+    ("textbf", 1),
+    ("textit", 1),
+    ("textsf", 1),
+    ("texttt", 1),
+    ("operatorname", 1),
+    ("mathop", 1),
+    ("colorbox", 2),
+    ("fcolorbox", 3),
+];
+
+/// Control words that define macros. A macro's parameters can take a
+/// script mark and what follows it as plain arguments (`\def\drop#1#2{f}
+/// \drop^\rm a`), which no source scan can tell from a script, so a
+/// formula that defines one is left as it was written. pulldown-latex 0.8
+/// defines with `\def`, `\let`, `\futurelet` and the three `\…command`s
+/// (`parser/primitives.rs:1937-1960`); the rest are TeX's and kept for a
+/// later parser.
+const MACRO_DEFINERS: &[&str] = &[
+    "def",
+    "gdef",
+    "edef",
+    "xdef",
+    "let",
+    "futurelet",
+    "newcommand",
+    "renewcommand",
+    "providecommand",
+    "DeclareMathOperator",
+];
+
+/// `latex` with each state change written straight after a script mark
+/// grouped with the argument after it, and the change written again after
+/// the group (`x^\rm a b` becomes `x^{\rm a}\rm  b`); `None` when there is
+/// none (`s9.rm`, #1955 comment 6978940191). pulldown-latex takes the state
+/// change itself as the script's argument, which writes no element, so the
+/// script element had one child and MathCAT refused the formula. Grouped,
+/// the script holds the styled argument, and the change still holds after
+/// it, so the rest reads as before. Read as [`brace_position_setting_arguments`]
+/// reads: control words whole, and whitespace and `%` comments skipped
+/// between a mark, the change and its argument. An argument is a braced
+/// group, a control word or symbol, or one character; with none (the end,
+/// a `}`, `&`, or another script mark) the source is left as it is.
+fn state_change_scripts_grouped(latex: &str) -> Option<String> {
+    let bytes = latex.as_bytes();
+    let word_end = |start: usize| {
+        let mut end = start;
+        while end < bytes.len() && bytes[end].is_ascii_alphabetic() {
+            end += 1;
+        }
+        end
+    };
+    let comment_end = |at: usize| latex[at..].find('\n').map_or(latex.len(), |n| at + n + 1);
+    let skip_blank = |mut at: usize| loop {
+        let rest = &latex[at..];
+        at += rest.len() - rest.trim_start().len();
+        if bytes.get(at) == Some(&b'%') {
+            at = comment_end(at);
+        } else {
+            break at;
+        }
+    };
+    // The end of the control sequence at `at` (a `\`): a word, or one
+    // character after the backslash.
+    let control_end = |at: usize| {
+        let end = word_end(at + 1);
+        if end > at + 1 {
+            end
+        } else {
+            at + 1 + latex[at + 1..].chars().next().map_or(0, char::len_utf8)
+        }
+    };
+    let argument_end = |at: usize| -> Option<usize> {
+        match *bytes.get(at)? {
+            b'}' | b'&' | b'^' | b'_' => None,
+            b'{' => {
+                let mut depth = 0usize;
+                let mut i = at;
+                while i < bytes.len() {
+                    match bytes[i] {
+                        b'\\' => {
+                            i = control_end(i);
+                            continue;
+                        }
+                        b'%' => {
+                            i = comment_end(i);
+                            continue;
+                        }
+                        b'{' => depth += 1,
+                        b'}' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                return Some(i + 1);
+                            }
+                        }
+                        _ => {}
+                    }
+                    i += 1;
+                }
+                None
+            }
+            b'\\' => Some(control_end(at)),
+            _ => Some(at + latex[at..].chars().next().map_or(0, char::len_utf8)),
+        }
+    };
+    let mut out = String::new();
+    let mut copied = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => {
+                let end = control_end(i);
+                let name = &latex[i + 1..end];
+                if MACRO_DEFINERS.contains(&name) {
+                    return None;
+                }
+                // A text-mode argument is text, not a formula: the
+                // command's braced arguments are passed over whole. An
+                // argument without braces (`\text x^\rm a`) is read in a way
+                // this scan does not follow, so the rest is left as written.
+                if let Some(&(_, arguments)) = TEXT_ARGUMENT_COMMANDS
+                    .iter()
+                    .find(|(command, _)| *command == name)
+                {
+                    let mut at = end;
+                    if bytes.get(at) == Some(&b'*') {
+                        at += 1;
+                    }
+                    for _ in 0..arguments {
+                        let next = skip_blank(at);
+                        match (bytes.get(next), argument_end(next)) {
+                            (Some(b'{'), Some(group_end)) => at = group_end,
+                            _ => {
+                                at = latex.len();
+                                break;
+                            }
+                        }
+                    }
+                    i = at;
+                } else {
+                    i = end;
+                }
+            }
+            b'%' => i = comment_end(i),
+            b'^' | b'_' => {
+                i += 1;
+                let start = skip_blank(i);
+                if bytes.get(start) != Some(&b'\\') {
+                    continue;
+                }
+                let end = word_end(start + 1);
+                let word = &latex[start + 1..end];
+                if !STATE_CHANGES.contains(&word) {
+                    continue;
+                }
+                // Only a braced group or one character is an argument
+                // whose end is known here: a control sequence may take
+                // arguments of its own, or be another state change.
+                let argument_start = skip_blank(end);
+                if bytes.get(argument_start) == Some(&b'\\') {
+                    continue;
+                }
+                let Some(argument) = argument_end(argument_start) else {
+                    continue;
+                };
+                // A script or prime after the argument would take the group
+                // as its base.
+                if matches!(bytes.get(skip_blank(argument)), Some(b'^' | b'_' | b'\'')) {
+                    continue;
+                }
+                out.push_str(&latex[copied..start]);
+                out.push('{');
+                out.push_str(&latex[start..argument]);
+                out.push_str("}\\");
+                out.push_str(word);
+                out.push(' ');
+                copied = argument;
+                i = argument;
+            }
+            _ => i += 1,
+        }
+    }
+    (copied > 0).then(|| {
+        out.push_str(&latex[copied..]);
+        out
+    })
 }
 
 /// Control words whose primitive in pulldown-latex 0.8 sets the parser's
@@ -2058,6 +2281,52 @@ fn begins_reference(text: &str) -> bool {
     length > 0 && body[length..].starts_with(';')
 }
 
+/// How deep a formula's MathML may nest before MathCAT sees it (#2006):
+/// `<math>` at depth 0, and a tree with an element deeper than this falls
+/// back to its source. MathCAT takes up to 512 levels
+/// (`libmathcat::interface::MAX_DEPTH` in 0.7.7) but recurses once or more
+/// per level, and the WebAssembly build renders in place on its Web
+/// Worker's stack (1 MiB by default), where no worker thread's stack can be
+/// sized. No formula a person writes nests near this (the golden corpus
+/// nests 7 levels at most); a debug build on a 1 MiB stack renders past it.
+const MATH_NESTING_LIMIT: usize = 64;
+
+/// Whether `mathml` nests an element deeper than [`MATH_NESTING_LIMIT`]
+/// (#2006). Past MathCAT's own limit, an element it rejects for its number
+/// of children printed the whole element into its error, recursing once
+/// per level with no limit, and deep content there overflowed the worker's
+/// stack and ended the app; under it, MathCAT's own recursion overflowed a
+/// small stack. Refusing here first gives the source fallback without the
+/// recursion. One pass over the tags: an opening tag goes one level down,
+/// a closing tag one up, a self-closing one neither.
+fn nested_past_the_nesting_limit(mathml: &str) -> bool {
+    let mut depth = 0usize;
+    let mut rest = mathml;
+    while let Some(open) = rest.find('<') {
+        rest = &rest[open + 1..];
+        let Some(close) = rest.find('>') else {
+            break;
+        };
+        let tag = &rest[..close];
+        rest = &rest[close + 1..];
+        if tag.starts_with('/') {
+            depth = depth.saturating_sub(1);
+        } else if tag.starts_with('!') || tag.starts_with('?') {
+            continue;
+        } else {
+            // `<math>` is depth 0: the element opened here sits at the
+            // current depth, one below its parent's.
+            if depth > MATH_NESTING_LIMIT {
+                return true;
+            }
+            if !tag.ends_with('/') {
+                depth += 1;
+            }
+        }
+    }
+    false
+}
+
 /// MathML → speech + braille via MathCAT.
 fn mathml_to_speech_and_braille(
     mathml: &str,
@@ -2068,6 +2337,9 @@ fn mathml_to_speech_and_braille(
     }
     if mathml.len() > MATHCAT_MATHML_MAX_BYTES {
         return Err(MathCatError::MathmlTooLarge);
+    }
+    if nested_past_the_nesting_limit(mathml) {
+        return Err(MathCatError::TooDeep);
     }
     ensure_mathcat_initialized_on_this_thread()?;
     apply_prefs(prefs)?;
@@ -2096,7 +2368,7 @@ fn speech_and_braille_from_two_trees(
     braille_tree: &str,
     prefs: MathPrefs,
 ) -> Result<(String, Vec<u8>), MathCatError> {
-    if speech_tree.len() > MATHCAT_MATHML_MAX_BYTES {
+    if speech_tree.len() > MATHCAT_MATHML_MAX_BYTES || nested_past_the_nesting_limit(speech_tree) {
         return mathml_to_speech_and_braille(braille_tree, prefs);
     }
     ensure_mathcat_initialized_on_this_thread()?;
@@ -2106,7 +2378,8 @@ fn speech_and_braille_from_two_trees(
     else {
         return mathml_to_speech_and_braille(braille_tree, prefs);
     };
-    if braille_tree.len() > MATHCAT_MATHML_MAX_BYTES {
+    if braille_tree.len() > MATHCAT_MATHML_MAX_BYTES || nested_past_the_nesting_limit(braille_tree)
+    {
         return Ok((speech, Vec::new()));
     }
     let braille = libmathcat::set_mathml(braille_tree)
@@ -2154,6 +2427,10 @@ enum MathCatError {
     /// MathML payload exceeds MathCAT's 1 MiB internal cap. Audit
     /// #245 M4 — surface as a typed speech rather than empty.
     MathmlTooLarge,
+    /// MathML nested deeper than MathCAT takes (#2006): refused before
+    /// MathCAT sees it, with the source fallback MathCAT's own refusal
+    /// gives.
+    TooDeep,
     SetMathml(libmathcat::errors::Error),
     Speech(libmathcat::errors::Error),
     Preference(libmathcat::errors::Error),
@@ -2650,6 +2927,266 @@ mod tests {
         // The production cap aligns with the reading projection
         // ceiling — formulas past it can never all be displayed.
         assert_eq!(MAX_RENDERED_FORMULAS_PER_NOTE, 2_000);
+    }
+
+    /// `s9.rm` (#1955 comment 6978940191): a state change straight after a
+    /// script mark (`x^\rm a`) filled the script's slot with nothing, so the
+    /// writer's `msup` had one child and the formula fell back to its source
+    /// with no braille. The script now takes the state change with the
+    /// argument after it (`x^{\rm a}`), and the change still holds after the
+    /// script, as it did, so nothing after it changes.
+    #[test]
+    fn a_state_change_after_a_script_mark_scripts_the_argument_after_it() {
+        let cases = [
+            (
+                "x^\\rm a",
+                "<msup><mi>x</mi><mrow><mi mathvariant=\"normal\">a</mi></mrow></msup>",
+            ),
+            (
+                "x^\\rm a b",
+                "<msup><mi>x</mi><mrow><mi mathvariant=\"normal\">a</mi></mrow></msup><mi mathvariant=\"normal\">b</mi>",
+            ),
+            (
+                "x_\\bf{ab} c",
+                "<msub><mi>x</mi><mrow><mrow><mi>𝐚</mi><mi>𝐛</mi></mrow></mrow></msub><mi>𝐜</mi>",
+            ),
+        ];
+        for (source, expected) in cases {
+            let mathml = latex_to_mathml(source);
+            assert!(mathml.contains(expected), "{source}: {mathml}");
+        }
+        let block = render_math(
+            &RawMathBlock {
+                source: "x^\\rm a".to_string(),
+                display_style: MathDisplayStyle::Inline,
+                line: 1,
+                byte_offset: 0,
+            },
+            MathPrefs::default(),
+        );
+        assert!(
+            !block.speech.starts_with("Math expression"),
+            "{}",
+            block.speech
+        );
+        assert!(!block.braille.is_empty(), "the formula has braille");
+    }
+
+    /// What the `s9.rm` grouping leaves alone (46-07's red team): text-mode
+    /// arguments, a script or prime after the argument (its base would be
+    /// the group), a state change or a command as the argument (its own
+    /// arguments would be left outside), and `\color`, which takes one.
+    #[test]
+    fn the_state_change_grouping_leaves_text_and_unclear_arguments_alone() {
+        for source in [
+            "\\text{x^\\rm a}",
+            "\\textrm{x^\\rm a}",
+            "\\operatorname{f^\\rm a}",
+            "\\operatorname*{f^\\rm a}",
+            "\\colorbox{red}{a_\\bf b}",
+            "\\sum_\\rm i^n a_i",
+            "x^\\rm a^b",
+            "x^\\rm a_b",
+            "x^\\rm a'",
+            "x^\\it\\rm a",
+            "x^\\rm\\sqrt 2",
+            "x^\\color{red} a",
+            // A text command's argument without braces (46-07's red team,
+            // round 2), and macros, whose parameters can take a script mark
+            // as a plain argument (Codex round 1).
+            "\\text x^\\rm a",
+            // `\mathop`'s group is an operator's name, as written (Codex
+            // round 2).
+            "\\mathop{x^\\rm a}",
+            "\\def\\drop#1#2{f}\\drop^\\rm a",
+            "\\newcommand{\\T}[1]{\\text{#1}}\\T{x^\\rm a}",
+            "x^\\rm a \\let\\a\\b",
+            // An alias of `\text` made by `\futurelet` (Codex round 3).
+            "\\futurelet\\T\\relax\\text{b}\\T{x^\\rm a}",
+        ] {
+            assert_eq!(state_change_scripts_grouped(source), None, "{source}");
+        }
+        for (source, grouped) in [
+            ("x^\\rm a", "x^{\\rm a}\\rm "),
+            ("x^\\rm{ab} c", "x^{\\rm{ab}}\\rm  c"),
+            ("x_\\max^\\rm a", "x_\\max^{\\rm a}\\rm "),
+            ("\\text{b} x^\\rm a", "\\text{b} x^{\\rm a}\\rm "),
+            // A text command passes over its own arguments only.
+            ("\\text{a}{x^\\rm b}", "\\text{a}{x^{\\rm b}\\rm }"),
+            (
+                "\\operatorname{f}{x^\\rm a}",
+                "\\operatorname{f}{x^{\\rm a}\\rm }",
+            ),
+            (
+                "\\colorbox{red}{a}{x^\\rm b}",
+                "\\colorbox{red}{a}{x^{\\rm b}\\rm }",
+            ),
+        ] {
+            assert_eq!(
+                state_change_scripts_grouped(source).as_deref(),
+                Some(grouped),
+                "{source}"
+            );
+        }
+    }
+
+    /// Codex round 3: `\futurelet` makes `\T` an alias of `\text`, so
+    /// `\T{x^\rm a}` is text and renders as written, not regrouped.
+    #[test]
+    fn a_futurelet_alias_of_text_keeps_its_argument_as_written() {
+        let block = render_math(
+            &RawMathBlock {
+                source: "\\futurelet\\T\\relax\\text{b}\\T{x^\\rm a}".to_string(),
+                display_style: MathDisplayStyle::Inline,
+                line: 1,
+                byte_offset: 0,
+            },
+            MathPrefs::default(),
+        );
+        assert!(block.mathml.contains("x^\\rm a"), "{}", block.mathml);
+        assert!(!block.mathml.contains("x^{\\rm a}"), "{}", block.mathml);
+    }
+
+    /// #2006: content nested past MathCAT's depth limit (512) inside an
+    /// element MathCAT rejects for its number of children made MathCAT's
+    /// error printer recurse once per level and overflow the worker's
+    /// stack, ending the app. Such a formula now falls back to its source
+    /// before MathCAT sees it, as MathCAT's own depth check would have.
+    #[test]
+    fn a_formula_nested_past_mathcats_limit_falls_back_without_overflowing() {
+        let deep = |n: usize| format!("{}x{}", "{".repeat(n), "}".repeat(n));
+        // Shapes that still reach MathCAT's printer: a script with nothing
+        // in its slot (46-07's red team: `\\frac{deep}\\sin` and
+        // `{deep}^\\rm a` are whole elements now and passed without the
+        // guard).
+        for source in [
+            format!("{}^\\rm", deep(8_000)),
+            format!("{}^\\color{{red}} a", deep(7_990)),
+        ] {
+            assert!(source.len() <= MAX_FORMULA_SOURCE_BYTES, "{}", source.len());
+            let started = std::time::Instant::now();
+            let block = render_math(
+                &RawMathBlock {
+                    source: source.clone(),
+                    display_style: MathDisplayStyle::Block,
+                    line: 1,
+                    byte_offset: 0,
+                },
+                MathPrefs::default(),
+            );
+            assert_eq!(block.speech, format!("Math expression: {source}"));
+            assert!(block.braille.is_empty());
+            // With the worker's stack sized for MathCAT's limit, the printer
+            // no longer overflows, but without the refusal it took 322 s on
+            // these two formulas (a debug build), holding every other
+            // formula's render behind it. Refused, it takes about a second.
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(60),
+                "{:?}",
+                started.elapsed()
+            );
+        }
+    }
+
+    /// #2006 on every host: the WebAssembly build renders in place on its
+    /// Web Worker's stack (1 MiB by default), with no worker thread to size.
+    /// Formulas nested deeper than any real one, which MathCAT would take
+    /// (under its 512 limit) but recurse through past such a stack, fall
+    /// back to their source before MathCAT sees them, on a stack that size;
+    /// a formula nested as deep as a real one still renders there.
+    #[test]
+    fn a_deeply_nested_formula_falls_back_on_a_one_mebibyte_stack() {
+        let nest = |open: &str, middle: &str, close: &str, n: usize| {
+            format!("{}{middle}{}", open.repeat(n), close.repeat(n))
+        };
+        let deep = [
+            nest("{", "x", "}", 510),
+            nest("\\sqrt{", "x", "}", 250),
+            nest("x^{", "y", "}", 250),
+            nest("\\frac{", "x", "}{y}", 250),
+            nest("\\left(", "x", "\\right)", 500),
+            format!("{}^\\rm", nest("{", "x", "}", 8_000)),
+        ];
+        let shallow = [
+            nest("\\sqrt{", "x", "}", 12),
+            nest("\\frac{", "x", "}{y}", 12),
+            nest("\\left(", "x", "\\right)", 12),
+        ];
+        let rendered = std::thread::Builder::new()
+            .stack_size(1024 * 1024)
+            .spawn(move || {
+                let render = |source: &String| {
+                    render_math_on_worker(
+                        &RawMathBlock {
+                            source: source.clone(),
+                            display_style: MathDisplayStyle::Block,
+                            line: 1,
+                            byte_offset: 0,
+                        },
+                        MathPrefs::default(),
+                    )
+                };
+                // A tree nested to the limit itself still reaches MathCAT and
+                // is spoken on this stack.
+                // Roots, which MathCAT keeps (it would collapse empty rows).
+                let at_the_limit = format!(
+                    "<math>{}<mi>x</mi>{}</math>",
+                    "<msqrt>".repeat(MATH_NESTING_LIMIT - 1),
+                    "</msqrt>".repeat(MATH_NESTING_LIMIT - 1),
+                );
+                assert!(!nested_past_the_nesting_limit(&at_the_limit));
+                (
+                    deep.iter()
+                        .map(|s| (s.clone(), render(s)))
+                        .collect::<Vec<_>>(),
+                    shallow
+                        .iter()
+                        .map(|s| (s.clone(), render(s)))
+                        .collect::<Vec<_>>(),
+                    mathml_to_speech_and_braille(&at_the_limit, MathPrefs::default()),
+                )
+            })
+            .expect("spawn")
+            .join()
+            .expect("renders without a panic");
+        for (source, block) in rendered.0 {
+            assert_eq!(
+                block.speech,
+                format!("Math expression: {source}"),
+                "{}",
+                &source[..20]
+            );
+            assert!(block.braille.is_empty());
+        }
+        let (speech, braille) = rendered.2.expect("a tree at the limit is spoken");
+        assert!(!speech.is_empty() && !braille.is_empty(), "{speech}");
+        for (source, block) in rendered.1 {
+            assert!(
+                !block.speech.starts_with("Math expression"),
+                "{}: {}",
+                &source[..20],
+                block.speech
+            );
+            assert!(!block.braille.is_empty(), "{source}");
+        }
+    }
+
+    /// The limit counts as MathCAT's does: `<math>` at depth 0, and an
+    /// element deeper than [`MATH_NESTING_LIMIT`] refused.
+    #[test]
+    fn the_depth_refusal_is_the_nesting_limit() {
+        let nested = |elements_below_math: usize| {
+            format!(
+                "<math>{}<mi>x</mi>{}<mspace width=\"1em\"/></math>",
+                "<mrow>".repeat(elements_below_math - 1),
+                "</mrow>".repeat(elements_below_math - 1),
+            )
+        };
+        assert!(!nested_past_the_nesting_limit(&nested(MATH_NESTING_LIMIT)));
+        assert!(nested_past_the_nesting_limit(&nested(
+            MATH_NESTING_LIMIT + 1
+        )));
+        assert!(!nested_past_the_nesting_limit("<math><mi>x</mi></math>"));
     }
 
     /// An oversized formula degrades BEFORE LaTeX → MathML burns
@@ -3847,7 +4384,7 @@ mod tests {
 
     /// A script element under 8,000 nested groups, about as deep as a
     /// formula under [`MAX_FORMULA_SOURCE_BYTES`] can nest, is repaired and
-    /// then refused by MathCAT's depth limit (512 levels), and the formula
+    /// then refused by [`MATH_NESTING_LIMIT`], and the formula
     /// falls back to its source with the process alive. (A walk that
     /// recursed once per element fits this depth in the worker's stack;
     /// [`the_repair_walk_keeps_its_depth_off_the_stack`] is the fact that a
