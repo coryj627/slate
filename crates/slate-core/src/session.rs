@@ -2145,6 +2145,54 @@ impl VaultSession {
         crate::graph::GraphOpSink::new(live)
     }
 
+    /// Whether this session's graph holds a node for `path`; true with no
+    /// graph built, whose sink stages nothing (plan 47 CB-46,
+    /// 1955/6960095863.6). The graph can lack a file the shared index holds:
+    /// another session created it after this graph was built, and this
+    /// session reads it only at its next change-feed window. A removal or a
+    /// rename of a node the graph lacks fails the replay. Takes the graph
+    /// lock briefly; the caller holds the connection lock and no graph lock
+    /// (LOCK ORDER: conn → graph).
+    fn graph_holds_path(&self, path: &str) -> bool {
+        self.graph
+            .lock()
+            .expect("graph index mutex")
+            .as_ref()
+            .is_none_or(|graph| {
+                graph
+                    .id_of(&crate::graph::NodeKey::Path(path.to_string()))
+                    .is_some()
+            })
+    }
+
+    /// Stages a rename for each `(old, new)` move (#550). When this
+    /// session's graph lacks a moved file's node ([`Self::graph_holds_path`]),
+    /// it poisons the sink instead, so the graph is dropped and the next
+    /// query rebuilds it from the index (plan 47 CB-46, 1955/6960095863.6).
+    /// A rename cannot move a node the graph lacks, and adding the file at
+    /// its new path would need its links in and out, which a move stages
+    /// none of. Same locks as [`Self::graph_holds_path`].
+    fn stage_graph_renames(
+        &self,
+        graph_sink: &mut crate::graph::GraphOpSink,
+        moved: &[(String, String)],
+    ) {
+        if !graph_sink.live() {
+            return;
+        }
+        if moved.iter().any(|(old, _)| !self.graph_holds_path(old)) {
+            graph_sink.poison();
+            return;
+        }
+        for (old, new) in moved {
+            graph_sink.stage(|| crate::graph::GraphOp::FileRenamed {
+                old_path: old.clone(),
+                new_path: new.clone(),
+                is_markdown: classify_path(new).2,
+            });
+        }
+    }
+
     /// Drop the graph index defensively: bump the generation floor so
     /// probes read "changed" (a dropped index means the graph's state
     /// is unknown — review round 1 finding 2), and drop the metrics
@@ -15146,13 +15194,7 @@ impl VaultSession {
             // Round 36: sweep-eligible atomically with this commit —
             // see age_move_markers_in_tx.
             Self::age_move_markers_in_tx(&tx, &planted_markers)?;
-            for (old, new) in &moved {
-                graph_sink.stage(|| crate::graph::GraphOp::FileRenamed {
-                    old_path: old.clone(),
-                    new_path: new.clone(),
-                    is_markdown: classify_path(new).2,
-                });
-            }
+            self.stage_graph_renames(&mut graph_sink, &moved);
             // Plan 43 PR 21a (design §4.1): the batch move and its undo are
             // announced, so their renamed rows are this session's own writes.
             let feed = self.change_feed.write_scope(&tx);
@@ -16107,13 +16149,7 @@ impl VaultSession {
             // Round 36: sweep-eligible atomically with this commit —
             // see age_move_markers_in_tx.
             Self::age_move_markers_in_tx(&tx, &planted_markers)?;
-            for (old, new) in &moved {
-                graph_sink.stage(|| crate::graph::GraphOp::FileRenamed {
-                    old_path: old.clone(),
-                    new_path: new.clone(),
-                    is_markdown: classify_path(new).2,
-                });
-            }
+            self.stage_graph_renames(&mut graph_sink, &moved);
             // Plan 43 PR 21a (design §4.1): the batch move and its undo are
             // announced, so their renamed rows are this session's own writes.
             let feed = self.change_feed.write_scope(&tx);
@@ -17148,6 +17184,11 @@ impl VaultSession {
             let feed = self.change_feed.write_scope(&tx);
             for plan in plans {
                 for file in &plan.deleted_files {
+                    // Plan 47 CB-46 (1955/6960095863.6): no removal of a
+                    // node this session's graph lacks.
+                    if !self.graph_holds_path(file) {
+                        continue;
+                    }
                     graph_sink.stage_with(|| {
                         Ok(crate::graph::GraphOp::FileRemoved {
                             path: file.clone(),
@@ -17883,21 +17924,8 @@ impl VaultSession {
                 // a graph removal only for a node this session's graph
                 // holds. A file the index never held (written outside Slate
                 // since the last scan) has no node, and neither has a file
-                // another session created after this graph was built: the
-                // shared index holds its row, but this session reads it only
-                // at its next change-feed window. With no graph built the
-                // sink stages nothing anyway.
-                let graph_holds_node = self
-                    .graph
-                    .lock()
-                    .expect("graph index mutex")
-                    .as_ref()
-                    .is_none_or(|graph| {
-                        graph
-                            .id_of(&crate::graph::NodeKey::Path(path.to_string()))
-                            .is_some()
-                    });
-                if graph_holds_node {
+                // another session created after this graph was built.
+                if self.graph_holds_path(path) {
                     // Inbound snapshot BEFORE the delete: the FK cascade
                     // emits no per-row signal, and rows pointing here stay
                     // resolved-but-dangling (#550, p0_spec rule 1a).
@@ -18055,12 +18083,18 @@ impl VaultSession {
                 if recreated.contains(file.as_str()) {
                     continue;
                 }
-                graph_sink.stage_with(|| {
-                    Ok(crate::graph::GraphOp::FileRemoved {
-                        path: file.clone(),
-                        inbound: crate::links_db::graph_inbound_rows(tx, file)?,
-                    })
-                })?;
+                // Plan 47 CB-46 (1955/6960095863.6): the members come from
+                // the shared index, so one can be a file another session
+                // created that this session's graph lacks; it stages no
+                // removal.
+                if self.graph_holds_path(file) {
+                    graph_sink.stage_with(|| {
+                        Ok(crate::graph::GraphOp::FileRemoved {
+                            path: file.clone(),
+                            inbound: crate::links_db::graph_inbound_rows(tx, file)?,
+                        })
+                    })?;
+                }
                 tx.execute("DELETE FROM files WHERE path = ?1", rusqlite::params![file])?;
             }
             let (lo, hi) = subtree_bounds(path).expect("non-root folder path");
@@ -18732,13 +18766,7 @@ impl VaultSession {
             // `update_index`) lands on the already-renamed node. The
             // node's kind follows `classify_path` — the same rule the
             // SQL rename applies.
-            for (old, new) in &moved {
-                graph_sink.stage(|| crate::graph::GraphOp::FileRenamed {
-                    old_path: old.clone(),
-                    new_path: new.clone(),
-                    is_markdown: classify_path(new).2,
-                });
-            }
+            self.stage_graph_renames(&mut graph_sink, &moved);
             {
                 // Plan 43 PR 21a (design §4.1): the move is announced (its
                 // callers notify each moved file), so its renamed rows are
