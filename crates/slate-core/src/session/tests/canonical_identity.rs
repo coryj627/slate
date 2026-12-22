@@ -2873,11 +2873,11 @@ fn a_folder_that_moves_below_one_that_stayed_takes_the_folders_beneath_it_along(
 
 /// 46-03, the lead's review of Codex round 1's fix: a path that binds
 /// through an in-vault junction to a folder the scan skips (a dot folder)
-/// gives that folder no `dirs` row. The bind step writes the stored
-/// folders' rows only where a folder of the alias moved, stayed for a note
-/// under it or could not be looked up; a junction's own name answers as
-/// itself, which is none of these. Before, every bind wrote them, and the
-/// Files tree showed the skipped folder until a scan.
+/// gives that folder no `dirs` row: the stored folders get rows only down
+/// to the first dot folder. Before, every bind wrote them, and the Files
+/// tree showed the skipped folder until a scan. Since Codex round 5 the
+/// junction's own row goes too, once no note stands under it, as a scan,
+/// which gives a link no row, leaves it; before, it stayed until a scan.
 #[cfg(windows)]
 #[test]
 fn a_bind_through_a_junction_to_a_skipped_folder_gives_it_no_folder_row() {
@@ -2902,7 +2902,7 @@ fn a_bind_through_a_junction_to_a_skipped_folder_gives_it_no_folder_row() {
 
     let _ = session.tasks_in_vault(crate::TaskFilter::default(), Paging::first(50));
 
-    assert_eq!(index_paths(&session, "dirs"), strings(&["hall1955"]));
+    assert!(index_paths(&session, "dirs").is_empty());
 }
 
 /// 46-03 Codex round 2: a junction to a dot folder below a folder whose
@@ -2960,10 +2960,10 @@ fn a_bind_through_a_junction_to_a_dot_folder_below_a_renamed_folder_gives_it_no_
 }
 
 /// 46-03 Codex round 3: below a junction to a dot folder, a folder the
-/// volume answers through the junction moves nowhere. The bind step walks
-/// the stored folders only down to the first dot folder, so it neither
-/// looks up, probes nor moves a folder at or below it; those rows stay for
-/// the next scan, and their parents stay with them. Run once with the
+/// volume answers through the junction moves nowhere, and no row is written
+/// at or under the dot folder. Since Codex round 5 the junction and every
+/// folder below it are decided with no lookup, and their rows go once no
+/// note stands under them, as a scan leaves them. Run once with the
 /// case-renamed folder's rows moving and once with a sibling note keeping
 /// them. Before, the folder below the junction answered as an alias of
 /// the dot folder's subfolder, and its row moved under the dot folder,
