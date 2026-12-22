@@ -12295,10 +12295,19 @@ fn prune_unseen_files(
             })
         })?;
         tx.execute("DELETE FROM files WHERE id = ?1", rusqlite::params![id])?;
-        let under_an_alias = matches!(
-            provider.canonical_path(&path),
-            Ok(Some(stored)) if stored != path && seen_files.contains(&stored)
-        );
+        // Only a row some link names needs the volume's answer: the
+        // lookup is skipped for the rest (46-03 red team round 1,
+        // finding 5).
+        let named: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM links WHERE target_path = ?1 AND is_external = 0)",
+            rusqlite::params![path],
+            |row| row.get(0),
+        )?;
+        let under_an_alias = named
+            && matches!(
+                provider.canonical_path(&path),
+                Ok(Some(stored)) if stored != path && seen_files.contains(&stored)
+            );
         if under_an_alias {
             // A source the walk did not see is pruned by this loop too, and
             // its removal is the graph's whole account of it: a linkset
