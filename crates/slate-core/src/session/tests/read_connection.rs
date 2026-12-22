@@ -862,6 +862,14 @@ fn a_rank_waiting_for_the_seat_is_cancelled_within_its_bound() {
     );
 }
 
+/// What a cancelled rank answered, what the log held, and how long its open
+/// of the read connection took (see [`rank_cancelled_once_it_logs`]).
+type CancelledRank = (
+    Result<Result<crate::switcher::SwitcherRankPage, VaultError>, mpsc::RecvTimeoutError>,
+    Vec<ReadEvent>,
+    Option<Duration>,
+);
+
 /// Runs a rank on another thread while this thread holds the session's
 /// connection. Once the rank has logged `reached`, or after `wait_for`, this
 /// thread sleeps `descheduled` and cancels the rank's token. Answers what
@@ -875,11 +883,7 @@ fn rank_cancelled_once_it_logs(
     descheduled: Duration,
     hold: impl FnOnce(&rusqlite::Connection),
     release: impl FnOnce(&rusqlite::Connection),
-) -> (
-    Result<Result<crate::switcher::SwitcherRankPage, VaultError>, mpsc::RecvTimeoutError>,
-    Vec<ReadEvent>,
-    Option<Duration>,
-) {
+) -> CancelledRank {
     let cancel = CancelToken::new();
     let (answer_tx, answer_rx) = mpsc::channel();
     let (open_tx, open_rx) = mpsc::channel();
