@@ -619,10 +619,7 @@ fn every_connection_core_opens_to_the_cache_bounds_its_wal() {
     let reader = session
         .with_read_connection_for_tests(wal_limit)
         .expect("the session opens its read connection");
-    read.push((
-        "the session's read connection, which never commits",
-        reader,
-    ));
+    read.push(("the session's read connection, which never commits", reader));
 
     let wrong: Vec<_> = read
         .iter()
