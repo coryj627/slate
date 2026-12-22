@@ -17795,15 +17795,25 @@ impl VaultSession {
                 Err(_) => true, // unknown outcome: keep row + marker
             };
             if !recreated {
-                // Inbound snapshot BEFORE the delete: the FK cascade emits
-                // no per-row signal, and rows pointing here stay
-                // resolved-but-dangling (#550, p0_spec rule 1a).
-                graph_sink.stage_with(|| {
-                    Ok(crate::graph::GraphOp::FileRemoved {
-                        path: path.to_string(),
-                        inbound: crate::links_db::graph_inbound_rows(tx, path)?,
-                    })
-                })?;
+                // Plan 47 CB-46 (1955/6960095863.6): a graph removal only
+                // for a row that stood. A file the index never held (written
+                // outside Slate since the last scan) has no node to remove.
+                let row_stood: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM files WHERE path = ?1)",
+                    rusqlite::params![path],
+                    |row| row.get(0),
+                )?;
+                if row_stood {
+                    // Inbound snapshot BEFORE the delete: the FK cascade
+                    // emits no per-row signal, and rows pointing here stay
+                    // resolved-but-dangling (#550, p0_spec rule 1a).
+                    graph_sink.stage_with(|| {
+                        Ok(crate::graph::GraphOp::FileRemoved {
+                            path: path.to_string(),
+                            inbound: crate::links_db::graph_inbound_rows(tx, path)?,
+                        })
+                    })?;
+                }
                 tx.execute("DELETE FROM files WHERE path = ?1", rusqlite::params![path])?;
                 for (marker_path, token) in &planted_markers {
                     tx.execute(
