@@ -126,3 +126,8 @@ f^{\trprime}(x)
 \max\limits_\min x
 \displaystyle x_\max y
 \int_0^\max f
+# A state change straight after a script mark (s9.rm, 46-07), and what
+# its grouping leaves alone.
+x_\max^\rm a
+\text{x^\rm a}
+\sum_\rm i^n a_i

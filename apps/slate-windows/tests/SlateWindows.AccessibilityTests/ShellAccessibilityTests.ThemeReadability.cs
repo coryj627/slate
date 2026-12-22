@@ -39,13 +39,28 @@ public sealed partial class ShellAccessibilityTests
             // and measures once. It is watched on the screen: a popup is a window of its
             // own, and UI Automation gives its rows no handle but the main window's, whose
             // own pixels show what lies under the popup.
+            // The logo is held as an element: a logo that cannot be found is "not yet",
+            // never "collapsed". #2183's probe looks it up before the menu opens, so
+            // nothing new stands between the open and the first capture.
+            AutomationElement logo = WaitForElement(window, "AppMenu", TimeSpan.FromSeconds(10));
+            NoteForegroundBeforeOpen("the File row");
             AutomationElement file = WaitForAppMenu(window, "FileMenu", TimeSpan.FromSeconds(10));
-            WaitForPopupOnScreen(file, "the File row");
+            // #2183's probe: each capture logs the logo's state, and a wait that times out
+            // closes the menu and opens it once more for a second wait. The fact still
+            // fails when the first wait timed out.
+            WaitForPopupOnScreen(file, "the File row", logo, reopen: () =>
+            {
+                logo.Patterns.ExpandCollapse.Pattern.Collapse();
+                Assert.True(
+                    EventuallyByUia(
+                        () => logo.Patterns.ExpandCollapse.Pattern.ExpandCollapseState.Value == ExpandCollapseState.Collapsed,
+                        TimeSpan.FromSeconds(10)),
+                    "the app menu did not close before it was opened again.");
+                NoteForegroundBeforeOpen("the File row, opened again");
+                return WaitForAppMenu(window, "FileMenu", TimeSpan.FromSeconds(10));
+            });
             WaitForSettledPixels(file, "the File row", onScreen: true);
             AssertReadable(file, "the File row");
-            // The logo is held as an element: a logo that cannot be found is "not yet",
-            // never "collapsed".
-            AutomationElement logo = WaitForElement(window, "AppMenu", TimeSpan.FromSeconds(10));
             logo.Patterns.ExpandCollapse.Pattern.Collapse();
             Assert.True(
                 EventuallyByUia(
@@ -423,6 +438,7 @@ public sealed partial class ShellAccessibilityTests
             ReassertForegroundForAChord(window);
             PressChord(VirtualKeyShort.CONTROL, VirtualKeyShort.OEM_COMMA);
             AutomationElement combo = WaitForElement(window, "SettingsAccent", TimeSpan.FromSeconds(10));
+            NoteForegroundBeforeOpen("the selected dropdown row");
             combo.Patterns.ExpandCollapse.Pattern.Expand();
             AutomationElement? selected = null;
             Assert.True(
@@ -446,7 +462,8 @@ public sealed partial class ShellAccessibilityTests
             // The list is a popup, a window of its own: watched on the screen, as the
             // app menu's row is. First on the screen at all (UI Automation gave this row
             // while the screen in its rectangle was still the sheet under it), then at rest.
-            WaitForPopupOnScreen(row, "the selected dropdown row");
+            // #2183's probe: the same lines for this popup, the control (it has no slide).
+            WaitForPopupOnScreen(row, "the selected dropdown row", combo);
             WaitForSettledPixels(row, "the selected dropdown row", onScreen: true);
 
             Color fill = MostCommonColor(row);

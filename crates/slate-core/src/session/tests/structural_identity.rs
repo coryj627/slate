@@ -323,6 +323,16 @@ fn conditional_inverse_first_folder_journal_failure_reports_moved_topology() {
     assert!(
         matches!(error, VaultError::StructuralMutationIncomplete { ref path, .. } if path == "Folder")
     );
+    // #1955 (CB-46's red team on 46-02): the spoken sentence carries the
+    // journal error's detail, not `VaultError`'s Display prefix.
+    let message = crate::a11y::vault_error_detail(&error);
+    assert!(
+        message
+            .starts_with("Files changed at \"Folder\", but their history could not be recorded (")
+            && message.contains("injected folder journal failure")
+            && !message.contains("database error: "),
+        "{message}"
+    );
     assert!(dir.path().join("Folder/Renamed.md").exists());
     assert!(!dir.path().join("Renamed").exists());
     assert!(session.capture_structural_identity("Folder", true).is_err());
