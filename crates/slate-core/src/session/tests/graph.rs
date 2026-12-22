@@ -347,6 +347,123 @@ fn deleting_another_sessions_new_file_keeps_the_graph_live() {
     assert_matches_rebuild(&a, "delete_file of another session's new file");
 }
 
+/// Another session, on the vault in `tmp`, creates `path`. The session that
+/// calls this built its graph earlier and reads no change-feed window, so
+/// its graph has no node for `path` while the shared index holds its row.
+fn another_session_creates(tmp: &tempfile::TempDir, path: &str) {
+    let other = VaultSession::from_filesystem(tmp.path().to_path_buf()).unwrap();
+    other.create_exclusive(path, "# New\n").unwrap();
+}
+
+/// After a move of a file the graph had no node for, the graph was
+/// dropped, and the one the next query builds equals a rebuild and holds
+/// the file at its new path.
+fn assert_dropped_then_rebuilt_with(session: &VaultSession, path: &str, context: &str) {
+    assert!(
+        !session.graph_is_built(),
+        "the graph was not dropped after: {context}"
+    );
+    let fresh = session.graph_rebuild_reference().unwrap();
+    let (equal, holds) = session
+        .with_graph(|g| (g.deep_equals(&fresh), g.id_of(&path_key(path)).is_some()))
+        .unwrap();
+    assert!(
+        equal,
+        "the rebuilt graph differs from a rebuild after: {context}"
+    );
+    assert!(
+        holds,
+        "the rebuilt graph has no node for {path} after: {context}"
+    );
+}
+
+/// 1955/6960095863.6 (red team round 2, finding 1): another session creates
+/// `F/x.md` after this session built its graph, and this session deletes
+/// `F`. The folder's members come from the shared index, but the delete
+/// stages no removal for the node this graph lacks: the graph stays live
+/// and equal to a rebuild.
+#[test]
+fn deleting_a_folder_with_another_sessions_new_file_keeps_the_graph_live() {
+    let (tmp, a) = make_vault(|p| {
+        p.write_file("a.md", b"[[F/keep]]").unwrap();
+        p.write_file("F/keep.md", b"# Keep\n").unwrap();
+    });
+    a.scan_initial(&CancelToken::new()).unwrap();
+    let _ = built_nodes(&a);
+    another_session_creates(&tmp, "F/x.md");
+
+    a.delete_folder("F").unwrap();
+
+    assert_matches_rebuild(&a, "delete_folder holding another session's new file");
+}
+
+/// 1955/6960095863.6 (red team round 2, finding 1): the batch Trash of a
+/// file another session created after this session built its graph stages
+/// no removal for the node this graph lacks.
+#[test]
+fn trashing_another_sessions_new_file_in_a_batch_keeps_the_graph_live() {
+    let (tmp, a) = make_vault(|p| {
+        p.write_file("a.md", b"[[b]]").unwrap();
+    });
+    a.scan_initial(&CancelToken::new()).unwrap();
+    let _ = built_nodes(&a);
+    another_session_creates(&tmp, "x.md");
+
+    a.batch_trash(crate::structural_batch::BatchTrashRequest {
+        items: vec![crate::structural_batch::StructuralBatchItem {
+            path: "x.md".into(),
+            is_directory: false,
+        }],
+    })
+    .unwrap();
+
+    assert_matches_rebuild(&a, "batch Trash of another session's new file");
+}
+
+/// 1955/6960095863.6 (red team round 2, finding 1): this session renames a
+/// file another session created after this session built its graph. The
+/// graph cannot rename a node it lacks, and the rename stages none of the
+/// file's links, so the graph is dropped rather than left without the file
+/// at its new path; the next query rebuilds it from the index.
+#[test]
+fn renaming_another_sessions_new_file_drops_the_graph_for_a_rebuild() {
+    let (tmp, a) = make_vault(|p| {
+        p.write_file("a.md", b"[[b]]").unwrap();
+    });
+    a.scan_initial(&CancelToken::new()).unwrap();
+    let _ = built_nodes(&a);
+    another_session_creates(&tmp, "x.md");
+
+    a.rename_file("x.md", "y.md").unwrap();
+
+    assert_dropped_then_rebuilt_with(&a, "y.md", "rename of another session's new file");
+}
+
+/// 1955/6960095863.6 (red team round 2, finding 1): the batch move of a
+/// file another session created after this session built its graph drops
+/// the graph for a rebuild, as the rename does.
+#[test]
+fn moving_another_sessions_new_file_in_a_batch_drops_the_graph_for_a_rebuild() {
+    let (tmp, a) = make_vault(|p| {
+        p.write_file("a.md", b"[[b]]").unwrap();
+        p.write_file("Dest/keep.md", b"# Keep\n").unwrap();
+    });
+    a.scan_initial(&CancelToken::new()).unwrap();
+    let _ = built_nodes(&a);
+    another_session_creates(&tmp, "x.md");
+
+    a.batch_move(crate::structural_batch::BatchMoveRequest {
+        items: vec![crate::structural_batch::StructuralBatchItem {
+            path: "x.md".into(),
+            is_directory: false,
+        }],
+        new_parent: "Dest".into(),
+    })
+    .unwrap();
+
+    assert_dropped_then_rebuilt_with(&a, "Dest/x.md", "batch move of another session's new file");
+}
+
 #[test]
 fn delete_folder_with_interlinked_files_matches_rebuild() {
     let (_tmp, session) = make_vault(|p| {
