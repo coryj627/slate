@@ -19809,16 +19809,31 @@ fn rename_prefix_in_index(
         ) {
             (0, 1) => {} // source live, destination absent: row matches disk
             (1, 0) => {
-                // Swept along: the row follows its bytes, marked on
-                // both sides for re-verification.
-                let (name, extension, is_markdown) = classify_path(&swept_to);
-                tx.execute(
-                    "UPDATE files SET path = ?1, name = ?2, extension = ?3, is_markdown = ?4
-                     WHERE path = ?5",
-                    rusqlite::params![swept_to, name, extension, is_markdown as i64, stray],
+                let destination_row: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM files WHERE path = ?1)",
+                    rusqlite::params![swept_to],
+                    |row| row.get(0),
                 )?;
-                clear_index_epoch_for_moved_path(tx, &swept_to)?;
-                mark(&[stray.as_str(), swept_to.as_str()])?;
+                if destination_row {
+                    // A row stands at the destination already (a save
+                    // through the alias wrote it; 46-03 red team round 1,
+                    // finding 4): it is the file's, and the stray's row is
+                    // left for the sweep, which removes a row under an
+                    // alias or one whose file is gone. Both paths are
+                    // marked; nothing is rewritten.
+                    mark(&[stray.as_str(), swept_to.as_str()])?;
+                } else {
+                    // Swept along: the row follows its bytes, marked on
+                    // both sides for re-verification.
+                    let (name, extension, is_markdown) = classify_path(&swept_to);
+                    tx.execute(
+                        "UPDATE files SET path = ?1, name = ?2, extension = ?3, is_markdown = ?4
+                         WHERE path = ?5",
+                        rusqlite::params![swept_to, name, extension, is_markdown as i64, stray],
+                    )?;
+                    clear_index_epoch_for_moved_path(tx, &swept_to)?;
+                    mark(&[stray.as_str(), swept_to.as_str()])?;
+                }
             }
             (0, 0) => {
                 // Both present: keep the source incarnation's row and
