@@ -20003,9 +20003,13 @@ fn unbind_links_naming_alias(
 ///   under (round 3, finding 2), and the folders beneath it then stand
 ///   under the whole stored path, so the walk goes on from there.
 ///
-/// The stored folders always get their rows, which the bound path's own
-/// lookup proves are there, so the Files tree reaches the bound note once
-/// its repair writes its row (round 3, finding 1).
+/// The stored folders get their rows, which the bound path's own lookup
+/// proves are there, wherever a folder of the alias moved, stayed for a
+/// note under it or could not be looked up, so the Files tree reaches the
+/// bound note once its repair writes its row (round 3, finding 1). A path
+/// whose differing folders all answer as themselves, as an in-vault
+/// junction's name does, adds none: the junction's target can be a folder
+/// the scan skips, such as a dot folder, which the tree must not list.
 ///
 /// The work is bounded by the bound path's own folders: for each one that
 /// stands under another spelling, at most one folder lookup and one
@@ -20035,6 +20039,7 @@ fn rebind_alias_folders(
     // Whether every folder above that stays under the alias's spelling is
     // one the volume answered as an alias of the stored folder.
     let mut aliased_above = true;
+    let mut upsert_stored = false;
     for (at, (alias_part, stored_part)) in alias_parts
         .iter()
         .zip(&stored_parts)
@@ -20053,8 +20058,10 @@ fn rebind_alias_folders(
             aliased_above
         } else {
             let alias_folder = alias_parts[..=at].join("/");
+            let answer = provider.canonical_path(&alias_folder);
+            upsert_stored |= answer.is_err();
             matches!(
-                provider.canonical_path(&alias_folder),
+                answer,
                 Ok(Some(folder)) if folder == stored_folder
             )
         };
@@ -20063,6 +20070,7 @@ fn rebind_alias_folders(
             standing.push(*alias_part);
             continue;
         }
+        upsert_stored = true;
         if files_stand_under(tx, &from)? {
             standing.push(*alias_part);
             continue;
@@ -20073,7 +20081,9 @@ fn rebind_alias_folders(
         standing = stored_parts[..=at].to_vec();
         aliased_above = true;
     }
-    upsert_dir_row(tx, &stored_parts[..folders].join("/"))?;
+    if upsert_stored {
+        upsert_dir_row(tx, &stored_parts[..folders].join("/"))?;
+    }
     Ok(())
 }
 
