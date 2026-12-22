@@ -413,6 +413,12 @@ public sealed partial class CommandPaletteTests
         Assert.True(
             PumpedDispatcher.PumpUntil(() => diagram.Entries.Count > 0, TimeSpan.FromSeconds(10)),
             "the diagram never rendered in the shell");
+        // Entries publish before the layout's first non-empty frame, and that
+        // frame fits the view once (Term G5). Wait for the fit, so a frame
+        // landing in the drain under the seal cannot move the viewport.
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => diagram.FitsForTests > 0, TimeSpan.FromSeconds(10)),
+            "the diagram never fitted its first frame");
         Assert.IsType<GraphViewportOutcome.Zoomed>(surface.ViewportCommand(GraphViewportVerb.ActualSize));
         CanvasViewportState before = diagram.Viewport;
 

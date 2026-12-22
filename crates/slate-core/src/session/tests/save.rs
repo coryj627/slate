@@ -793,3 +793,89 @@ fn concurrent_saves_do_not_tear_oplog_entries() {
         );
     }
 }
+
+/// Writes the file, then reports a failure for one path, as an atomic
+/// publish can when a step after its rename fails.
+struct LandsThenFailsProvider {
+    inner: FsVaultProvider,
+    failing: &'static str,
+}
+
+impl crate::VaultProvider for LandsThenFailsProvider {
+    fn list_dir(&self, relative: &str) -> Result<Vec<crate::DirEntry>, VaultError> {
+        self.inner.list_dir(relative)
+    }
+
+    fn read_file(&self, relative: &str) -> Result<Vec<u8>, VaultError> {
+        self.inner.read_file(relative)
+    }
+
+    fn write_file(&self, relative: &str, contents: &[u8]) -> Result<(), VaultError> {
+        self.inner.write_file(relative, contents)?;
+        if relative == self.failing {
+            return Err(VaultError::Io(std::io::Error::other(
+                "probe: the publish landed and its last step failed",
+            )));
+        }
+        Ok(())
+    }
+
+    fn delete(&self, relative: &str) -> Result<(), VaultError> {
+        self.inner.delete(relative)
+    }
+
+    fn rename(&self, from: &str, to: &str) -> Result<(), VaultError> {
+        self.inner.rename(from, to)
+    }
+
+    fn create_dir(&self, relative: &str) -> Result<(), VaultError> {
+        self.inner.create_dir(relative)
+    }
+
+    fn stat(&self, relative: &str) -> Result<crate::FileStat, VaultError> {
+        self.inner.stat(relative)
+    }
+
+    fn watch(
+        &self,
+        sink: Arc<dyn crate::FileEventSink>,
+    ) -> Result<Option<crate::WatchHandle>, VaultError> {
+        self.inner.watch(sink)
+    }
+}
+
+/// #1955 (CB-46's red team on 46-02): a provider write that fails after its
+/// bytes landed is the commit `SavedButUnindexed` names, carrying the landed
+/// hash, so every caller that treats that error as landed (tag edits, base
+/// edits, link rewrites, the hosts) sees the write that happened.
+#[test]
+fn a_write_that_fails_after_its_bytes_landed_is_saved_but_unindexed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().to_path_buf();
+    std::fs::write(root.join("landed.md"), "before\n").unwrap();
+    let session = VaultSession::open(
+        Arc::new(LandsThenFailsProvider {
+            inner: FsVaultProvider::new(root.clone()),
+            failing: "landed.md",
+        }),
+        SessionConfig::new(root.join(".slate")),
+    )
+    .unwrap();
+    session.scan_initial(&CancelToken::new()).unwrap();
+    let before = crate::vault::content_hash(b"before\n");
+
+    let error = session
+        .save_text("landed.md", "after\n", Some(&before))
+        .expect_err("the provider reported a failure");
+
+    assert_eq!(
+        std::fs::read_to_string(root.join("landed.md")).unwrap(),
+        "after\n"
+    );
+    match error {
+        VaultError::SavedButUnindexed {
+            new_content_hash, ..
+        } => assert_eq!(new_content_hash, crate::vault::content_hash(b"after\n")),
+        other => panic!("a landed write is typed as landed: {other:?}"),
+    }
+}
