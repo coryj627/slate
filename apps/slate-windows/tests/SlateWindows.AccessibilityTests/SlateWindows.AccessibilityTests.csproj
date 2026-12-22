@@ -59,6 +59,9 @@
          output directory with the binaries, as the fixtures above do
          (windows.yml runs it from tools\). -->
     <Content Include="..\..\..\..\scripts\windows\guard-device-state.ps1" Link="tools\guard-device-state.ps1" CopyToOutputDirectory="PreserveNewest" />
+    <!-- #2183: the gate job and its probe run the app job's foreground
+         sampler, from tools\, for the same reason. -->
+    <Content Include="..\..\..\..\scripts\windows\foreground-sampler.ps1" Link="tools\foreground-sampler.ps1" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>
