@@ -2855,7 +2855,7 @@ impl VaultSession {
         // read them as dangling. A failure leaves them to that scan.
         if version_before_open > 0
             && version_before_open < FINAL_SIGMA_FOLD_MIGRATION
-            && let Err(error) = re_resolve_links_after_the_fold_migration(&conn)
+            && let Err(error) = relink_after_the_fold_migration(&conn, provider.as_ref())
         {
             log::warn!("fold migration: links stay dangling until the next scan: {error}");
         }
@@ -12151,9 +12151,60 @@ const FINAL_SIGMA_FOLD_MIGRATION: u32 = 42;
 /// the open that ran [`FINAL_SIGMA_FOLD_MIGRATION`] (#1955, comment
 /// 7065704776, item 2). The same pass a scan's tail runs. No graph exists
 /// yet, so nothing is staged for one.
-fn re_resolve_links_after_the_fold_migration(conn: &Connection) -> Result<(), VaultError> {
+///
+/// The index here is the one the last session left, before any walk, so a
+/// link is kept resolved only to a row whose path the volume still holds
+/// under that spelling (46-03 red team round 1, finding 3). A row for a
+/// note moved or deleted outside Slate stands until the first scan prunes
+/// it, and a link resolved to it would stay on it after the prune, since a
+/// scan resolves only dangling links. Such a link is left dangling, and the
+/// first scan's tail resolves it against the walked index, as it did before
+/// this pass. A failed lookup leaves its links to that scan too.
+fn relink_after_the_fold_migration(
+    conn: &Connection,
+    provider: &dyn VaultProvider,
+) -> Result<(), VaultError> {
     let tx = db::begin_fenced(conn)?;
+    let dangling: std::collections::HashSet<i64> = {
+        let mut stmt = tx.prepare(
+            "SELECT rowid FROM links WHERE target_path IS NULL AND is_external = 0",
+        )?;
+        let rows = stmt.query_map([], |row| row.get::<_, i64>(0))?;
+        rows.collect::<Result<_, _>>()?
+    };
     crate::links_db::re_resolve_unresolved_links(&tx)?;
+    let mut resolved: std::collections::BTreeMap<String, Vec<i64>> =
+        std::collections::BTreeMap::new();
+    {
+        let mut stmt = tx.prepare(
+            "SELECT rowid, target_path FROM links
+             WHERE target_path IS NOT NULL AND is_external = 0",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+        })?;
+        for row in rows {
+            let (rowid, target) = row?;
+            if dangling.contains(&rowid) {
+                resolved.entry(target).or_default().push(rowid);
+            }
+        }
+    }
+    for (target, rowids) in resolved {
+        let held = matches!(
+            provider.canonical_path(&target),
+            Ok(Some(stored)) if stored == target
+        );
+        if held {
+            continue;
+        }
+        for rowid in rowids {
+            tx.execute(
+                "UPDATE links SET target_path = NULL WHERE rowid = ?1",
+                rusqlite::params![rowid],
+            )?;
+        }
+    }
     tx.commit()?;
     Ok(())
 }
