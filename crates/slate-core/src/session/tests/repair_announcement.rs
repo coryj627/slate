@@ -535,6 +535,39 @@ fn a_stale_graph_meets_the_rename_target_and_inbound_arms_without_a_panic() {
     );
 }
 
+/// The scan's prune under a stale graph (46-04 defers its prune site to
+/// this branch): another session indexes a note this session's graph never
+/// had, the note's file is then removed outside any session, and this
+/// session's rescan prunes its row. The prune's removal meets a node the
+/// graph lacks: the graph is dropped, never a debug build's panic, and the
+/// graph read after equals a rebuild.
+#[test]
+fn a_stale_graph_meets_the_scans_prune_without_a_panic() {
+    let (tmp, a) = make_vault(|provider| {
+        provider.write_file("first1683.md", b"- [ ] one\n").unwrap();
+    });
+    a.scan_initial(&CancelToken::new()).unwrap();
+    a.with_graph(|graph| graph.node_count()).unwrap();
+    another_session(&tmp)
+        .create_exclusive("new1683.md", "see [[first1683]]\n")
+        .unwrap();
+    std::fs::remove_file(tmp.path().join("new1683.md")).unwrap();
+
+    let report = a.rescan_with_progress(&CancelToken::new(), None).unwrap();
+
+    assert_eq!(
+        report.files_removed, 1,
+        "the scan pruned the other session's row"
+    );
+    assert!(!a.graph_is_built(), "the stale graph was dropped");
+    a.with_graph(|graph| graph.node_count()).unwrap();
+    assert_eq!(
+        live_graph_paths(&a, "after the scan's prune"),
+        strings(&["first1683.md"])
+    );
+    assert_graph_matches_rebuild(&a, "after the scan's prune");
+}
+
 /// Fact 8: a host learns of another session's rename from its next
 /// change-feed window, which names it as a rename, whether or not a sweep
 /// repaired the old path first.
