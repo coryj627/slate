@@ -9236,7 +9236,7 @@ impl VaultSession {
         // applied and the index never recorded, the folder's row stood under
         // its old spelling and none under the stored one, so the Files tree
         // listed the old folder, empty, until a scan.
-        rebind_alias_folders(&tx, path, &stored)?;
+        rebind_alias_folders(&tx, self.provider.as_ref(), path, &stored)?;
         for token in tokens {
             tx.execute(
                 "INSERT INTO text_write_intents(path, created_ms, token, registered_epoch)
@@ -19887,14 +19887,20 @@ fn unbind_links_naming_alias(
 /// Move the `dirs` rows of the folders a bound path's alias passed through
 /// onto the spellings the volume stores (#1955, comment 6934246381, item 5).
 ///
-/// The volume answered `stored` for `alias`, so each folder of `alias` names
-/// the folder of `stored` at the same depth. Where the two spellings
-/// differ, that folder's row and every row beneath it move to the stored
-/// spelling, keeping their ids, and the stored folders get any row they
-/// lack. No volume lookup is made and no fold rule is used: only the
-/// volume's answer for the bound path says which folders are aliases.
+/// The volume answered `stored` for `alias`. Where a folder of `alias`
+/// differs from the folder of `stored` at the same depth, the volume is
+/// asked for that folder's stored spelling, and only where it answers with
+/// the stored folder (an alias, as after a case-only rename) do that
+/// folder's row and every row beneath it move to the stored spelling,
+/// keeping their ids. A folder the volume answers otherwise, as it answers
+/// an in-vault junction with the junction's own name while a path beneath
+/// it binds to the target's spelling, is no alias, and its rows stay (46-03
+/// red team round 1, finding 2). The stored folders get any row they lack.
+/// No fold rule is used. A failed lookup is the caller's error (contract 32
+/// I7), and the caller's transaction then commits nothing.
 fn rebind_alias_folders(
     tx: &rusqlite::Transaction,
+    provider: &dyn VaultProvider,
     alias: &str,
     stored: &str,
 ) -> Result<(), VaultError> {
@@ -19914,12 +19920,16 @@ fn rebind_alias_folders(
         if alias_part == stored_part {
             continue;
         }
+        let stored_folder = stored_parts[..=at].join("/");
+        let alias_folder = alias_parts[..=at].join("/");
+        if provider.canonical_path(&alias_folder)?.as_deref() != Some(stored_folder.as_str()) {
+            continue;
+        }
         // The folders above `at` carry their stored spellings by now.
         let mut from_parts: Vec<&str> = stored_parts[..at].to_vec();
         from_parts.push(*alias_part);
         let from = from_parts.join("/");
-        let to = stored_parts[..=at].join("/");
-        rename_dir_rows(tx, &from, &to)?;
+        rename_dir_rows(tx, &from, &stored_folder)?;
         rebound = true;
     }
     if rebound {
