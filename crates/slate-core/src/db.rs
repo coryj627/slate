@@ -18,7 +18,8 @@
 //!   migrations (i.e. a database from a newer Slate version), per the
 //!   policy locked in issue #7's acceptance criteria.
 //! - Per-connection PRAGMAs (WAL, NORMAL sync, in-memory temp, cache_size)
-//!   are applied on every `open_database` call.
+//!   are applied on every `open_database` call. The `-wal` size limit is
+//!   part of the configuration every connection core opens runs under.
 
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -617,6 +618,14 @@ mod configured {
     ///    guarded. It weighs one estimate against another; the same runs
     ///    showed no plan move.
     ///
+    /// The `-wal` size limit ([`super::WAL_SIZE_LIMIT_BYTES`], #1955) is set
+    /// here too. A commit cuts the file back only by the limit of the
+    /// connection that makes it, and the session's connection is not the
+    /// only one that commits: the compactor's does, and so do the test
+    /// seams' second connections. The read connection carries the limit and
+    /// never commits, so it never uses it; setting it reads nothing from the
+    /// file, so it costs the reader's open nothing.
+    ///
     /// No `cfg` in here: whichever branch opened the connection, it is
     /// configured the same way.
     pub(super) fn configure_connection(conn: Unconfigured) -> rusqlite::Result<Connection> {
@@ -626,6 +635,7 @@ mod configured {
             true,
         )?;
         conn.set_prepared_statement_cache_capacity(STATEMENT_CACHE_CAPACITY);
+        conn.pragma_update(None, "journal_size_limit", super::WAL_SIZE_LIMIT_BYTES)?;
         Ok(conn)
     }
 }
@@ -806,6 +816,15 @@ pub(crate) fn tree_sort_key(name: &str) -> String {
     crate::name_fold::fold_case(&name.nfc().collect::<String>())
 }
 
+/// The size the `-wal` file is cut back to (`configure_connection`). SQLite
+/// cuts it at a commit that starts writing the log from its beginning
+/// again, which follows a checkpoint that copied every frame back; while a
+/// reader holds an older snapshot no checkpoint does, and the file keeps
+/// its size until a later one can. The limit sits above the 1,000 pages
+/// (about 4 MB) at which SQLite checkpoints on its own, so a log that stays
+/// near that size is not cut back each time it restarts.
+pub(crate) const WAL_SIZE_LIMIT_BYTES: i64 = 8 * 1024 * 1024;
+
 fn apply_pragmas(conn: &Connection, cache_size_pages: u32) -> Result<(), DbError> {
     // WAL mode lets us read concurrently with one writer.
     //
@@ -838,6 +857,11 @@ fn apply_pragmas(conn: &Connection, cache_size_pages: u32) -> Result<(), DbError
     // SQLite expects negative values to mean KiB, positive to mean pages.
     // We pass pages directly.
     conn.pragma_update(None, "cache_size", cache_size_pages as i64)?;
+    // The `-wal` limit is not here: `configure_connection` sets it on every
+    // connection core opens, since without one the file keeps the size of
+    // the largest transaction since it was last emptied, until the last
+    // connection closes (150.8 MB beside a 149.7 MB cache after a first scan
+    // of 10,000 notes, #1955, CB-45's step 0).
     Ok(())
 }
 
@@ -2537,6 +2561,56 @@ mod tests {
             )
             .unwrap();
         assert_eq!(count, 1, "inserted row should persist across opens");
+    }
+
+    /// #1955 (CB-45's step 0): the `-wal` file kept the size of the largest
+    /// transaction since it was last emptied, until the last connection
+    /// closed: 150.8 MB beside a 149.7 MB cache after a first scan of 10,000
+    /// notes, through every later scan, save and read. After a large
+    /// transaction and one more commit it is no larger than the limit the
+    /// connection sets.
+    #[test]
+    fn the_wal_is_cut_back_to_its_limit_after_a_large_transaction() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("cache.sqlite");
+        let wal = tmp.path().join("cache.sqlite-wal");
+        let mut conn = open_database(&path, 512).unwrap();
+        conn.execute_batch("CREATE TABLE ballast (bytes BLOB NOT NULL)")
+            .unwrap();
+
+        // A first scan's transaction: 4,096 rows of 4,000 bytes, a page
+        // each, about 17 MB of log.
+        let tx = conn.transaction().unwrap();
+        {
+            let mut insert = tx
+                .prepare("INSERT INTO ballast (bytes) VALUES (zeroblob(?1))")
+                .unwrap();
+            for _ in 0..4096 {
+                insert.execute([4000]).unwrap();
+            }
+        }
+        tx.commit().unwrap();
+        let after_the_large = std::fs::metadata(&wal).unwrap().len();
+
+        // One more commit, after the checkpoint SQLite ran at the large one.
+        conn.execute("INSERT INTO ballast (bytes) VALUES (zeroblob(16))", [])
+            .unwrap();
+        let after_one_more = std::fs::metadata(&wal).unwrap().len();
+
+        let limit: i64 = conn
+            .pragma_query_value(None, "journal_size_limit", |row| row.get(0))
+            .unwrap();
+        assert!(
+            limit >= 0 && i64::try_from(after_one_more).unwrap() <= limit,
+            "the -wal file is {after_one_more} bytes after one more commit (it was \
+             {after_the_large} after the large transaction), and the connection's \
+             journal_size_limit is {limit}"
+        );
+        assert!(
+            i64::try_from(after_the_large).unwrap() > limit,
+            "premise: the large transaction took the log past the limit ({after_the_large} \
+             bytes, limit {limit})"
+        );
     }
 
     /// #1426: migration 041 adds the two partial indexes over the folded

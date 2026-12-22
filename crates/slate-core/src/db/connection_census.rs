@@ -28,9 +28,12 @@
 //! `Connection::open…` (called, or passed as a value) and the word `GLOB`
 //! in either case, as the operator or as the function `glob(pattern, text)`.
 //! A connection reached through an alias of the type, or a pattern operator
-//! assembled from pieces of a word, is not seen. Because it reads lines, a
-//! `GLOB` in a literal, in a `format!` template or in one clause of SQL
-//! assembled at run time is seen alike.
+//! assembled from pieces of a word, is not seen. A top-level test module is
+//! skipped down to a brace in the first column, alone or followed by a line
+//! comment; one closed any other way (`} /* tests */`) runs the skip on to
+//! the next such brace. Because it reads lines, a `GLOB` in a literal, in a
+//! `format!` template or in one clause of SQL assembled at run time is seen
+//! alike.
 
 use std::path::{Path, PathBuf};
 
@@ -95,12 +98,21 @@ struct ProductLine<'a> {
     function: Option<String>,
 }
 
+/// Whether `line` closes a top-level item: a brace in the first column,
+/// alone or followed by a line comment (`} // mod tests`).
+fn closes_a_top_level_item(line: &str) -> bool {
+    line.strip_prefix('}').is_some_and(|rest| {
+        let rest = rest.trim();
+        rest.is_empty() || rest.starts_with("//")
+    })
+}
+
 /// The lines of `source` that are product code. Comment lines are dropped,
 /// so prose about a name is not a use of it. Each top-level inline test
 /// module (`#[cfg(test)]` then `mod … {`, down to its closing brace in the
-/// first column, or that one line when the module closes on it) is skipped.
-/// An out-of-line `#[cfg(test)] mod tests;` skips nothing: product code may
-/// follow it.
+/// first column, alone or with a line comment after it, or that one line
+/// when the module closes on it) is skipped. An out-of-line
+/// `#[cfg(test)] mod tests;` skips nothing: product code may follow it.
 fn product_lines(source: &str) -> Vec<ProductLine<'_>> {
     let function = regex::Regex::new(
         r"^\s*(?:pub(?:\([a-z]+\))?\s+)?(?:(?:const|async|unsafe)\s+)*fn\s+(\w+)",
@@ -126,7 +138,7 @@ fn product_lines(source: &str) -> Vec<ProductLine<'_>> {
                 let closes_on_its_line =
                     lines[item].matches('{').count() == lines[item].matches('}').count();
                 if !closes_on_its_line {
-                    while index < lines.len() && lines[index] != "}" {
+                    while index < lines.len() && !closes_a_top_level_item(lines[index]) {
                         index += 1;
                     }
                     index += 1;
@@ -438,6 +450,17 @@ fn after_a_one_line_test_module() {
 fn passes_the_open_as_a_value() {
     let opener = Connection::open;
 }
+
+#[cfg(test)]
+mod commented_tests {
+    fn a_test() {
+        let raw = Connection::open_in_memory().unwrap();
+    }
+} // mod commented_tests
+
+fn after_a_commented_close() {
+    let file = Connection::open(path);
+}
 ";
     let opens = connection_opens(planted);
     assert_eq!(
@@ -449,6 +472,7 @@ fn passes_the_open_as_a_value() {
             (25, Some("after_an_inline_test_module".to_string())),
             (32, Some("after_a_one_line_test_module".to_string())),
             (36, Some("passes_the_open_as_a_value".to_string())),
+            (47, Some("after_a_commented_close".to_string())),
         ]
     );
     // The allowed function's name is not enough: the file has to be db.rs.
