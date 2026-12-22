@@ -3106,6 +3106,249 @@ fn a_bind_through_a_junction_that_changes_the_depth_keeps_the_note_in_the_files_
     }
 }
 
+/// A scanned vault holding `notes`, each `# n`, whose `deck1955/Hall1955`
+/// then moved outside Slate to the folder `target` names (the vault root
+/// when it names none), and a junction to that folder took `Hall1955`'s
+/// name. With `renamed`, `Deck1955` first became `deck1955`, a case-only
+/// rename the index never recorded.
+#[cfg(windows)]
+fn hall_through_a_junction(
+    notes: &[&str],
+    renamed: bool,
+    target: &[&str],
+) -> (tempfile::TempDir, VaultSession) {
+    let (tmp, session) = make_vault(|provider| {
+        for note in notes {
+            provider.write_file(note, b"# n\n").unwrap();
+        }
+    });
+    session.scan_initial(&CancelToken::new()).unwrap();
+    let root = tmp.path();
+    if renamed {
+        std::fs::rename(root.join("Deck1955"), root.join("deck1955")).unwrap();
+    }
+    let hall = root.join("deck1955").join("Hall1955");
+    let to = target
+        .iter()
+        .fold(root.to_path_buf(), |path, part| path.join(part));
+    if target.is_empty() {
+        for entry in std::fs::read_dir(&hall).unwrap() {
+            let entry = entry.unwrap();
+            std::fs::rename(entry.path(), root.join(entry.file_name())).unwrap();
+        }
+        std::fs::remove_dir(&hall).unwrap();
+    } else {
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::rename(&hall, &to).unwrap();
+    }
+    std::fs::create_dir(&hall).unwrap();
+    crate::vault::test_support::junction(&hall, &to);
+    (tmp, session)
+}
+
+/// Bind the note at `path` in a scoped repair: a marker under it, then the
+/// note's own task query.
+#[cfg(windows)]
+fn bind_one(session: &VaultSession, path: &str) {
+    plant_marker(session, path, false);
+    session.note_tasks(path, 50).unwrap();
+}
+
+/// The `dirs` rows a full scan of the vault gives, scanning now.
+#[cfg(windows)]
+fn dirs_a_scan_gives(session: &VaultSession) -> Vec<String> {
+    session.scan_initial(&CancelToken::new()).unwrap();
+    index_paths(session, "dirs")
+}
+
+/// The id of the `dirs` row at `path`, if one stands.
+#[cfg(windows)]
+fn dir_id_if_any(session: &VaultSession, path: &str) -> Option<i64> {
+    use rusqlite::OptionalExtension as _;
+    session
+        .conn
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT id FROM dirs WHERE path = ?1",
+            rusqlite::params![path],
+            |row| row.get(0),
+        )
+        .optional()
+        .unwrap()
+}
+
+/// 46-03 Codex round 5: a junction can take the bound path out of the
+/// subtree of a folder whose case-only rename the index never recorded.
+/// `Deck1955` became `deck1955`, `Hall1955` moved to `Other1955/Target1955`
+/// and a junction to it took `Hall1955`'s name. Binding the folder's only
+/// note leaves the `dirs` rows a scan gives: `Deck1955`'s row moves to
+/// `deck1955`, the junction keeps none, and the target's folders have
+/// theirs. Before, `Deck1955` was judged by the stored path's first folder,
+/// `Other1955`, so its rows stayed under the old spelling until a scan.
+#[cfg(windows)]
+#[test]
+fn a_bind_through_a_junction_out_of_a_renamed_folder_leaves_the_rows_a_scan_gives() {
+    let (_tmp, session) = hall_through_a_junction(
+        &["Deck1955/Hall1955/x.md"],
+        true,
+        &["Other1955", "Target1955"],
+    );
+    let stored = |path: &str| session.canonical_path(path).unwrap();
+    assert_eq!(
+        stored("Deck1955/Hall1955/x.md").as_deref(),
+        Some("Other1955/Target1955/x.md")
+    );
+
+    bind_one(&session, "Deck1955/Hall1955/x.md");
+
+    let bound = index_paths(&session, "dirs");
+    assert_eq!(
+        tree_files(&session),
+        strings(&["Other1955/Target1955/x.md"])
+    );
+    assert_eq!(dirs_a_scan_gives(&session), bound);
+}
+
+/// 46-03 Codex round 5, with the junction leading to the vault root: the
+/// bound path has no folder, and the bind still leaves the `dirs` rows a
+/// scan gives. Before, a stored path with no folder returned before the
+/// walk, so every row under `Deck1955` stayed until a scan.
+#[cfg(windows)]
+#[test]
+fn a_bind_through_a_junction_to_the_vault_root_leaves_the_rows_a_scan_gives() {
+    let (_tmp, session) = hall_through_a_junction(&["Deck1955/Hall1955/x.md"], true, &[]);
+    let stored = |path: &str| session.canonical_path(path).unwrap();
+    assert_eq!(stored("Deck1955/Hall1955/x.md").as_deref(), Some("x.md"));
+
+    bind_one(&session, "Deck1955/Hall1955/x.md");
+
+    let bound = index_paths(&session, "dirs");
+    assert_eq!(tree_files(&session), strings(&["x.md"]));
+    assert_eq!(dirs_a_scan_gives(&session), bound);
+}
+
+/// 46-03 Codex round 5, with a second note left unbound in the renamed
+/// folder: `Deck1955` keeps its row while `y.md` stands under it, so the
+/// Files tree reaches both notes, and the junction's row goes. Once `y.md`
+/// binds too, nothing is left under `Deck1955`, and the `dirs` rows are
+/// the ones a scan gives. Between the binds they cannot be: the scan lists
+/// `deck1955`, and `y.md`'s row still stands under `Deck1955`.
+#[cfg(windows)]
+#[test]
+fn a_note_left_in_the_renamed_folder_keeps_it_until_that_note_binds_too() {
+    let (_tmp, session) = hall_through_a_junction(
+        &["Deck1955/Hall1955/x.md", "Deck1955/y.md"],
+        true,
+        &["Other1955", "Target1955"],
+    );
+
+    bind_one(&session, "Deck1955/Hall1955/x.md");
+
+    assert_eq!(
+        index_paths(&session, "dirs"),
+        strings(&["Deck1955", "Other1955", "Other1955/Target1955"])
+    );
+    assert_eq!(
+        tree_files(&session),
+        strings(&["Deck1955/y.md", "Other1955/Target1955/x.md"])
+    );
+
+    bind_one(&session, "Deck1955/y.md");
+
+    let bound = index_paths(&session, "dirs");
+    assert_eq!(
+        tree_files(&session),
+        strings(&["Other1955/Target1955/x.md", "deck1955/y.md"])
+    );
+    assert_eq!(dirs_a_scan_gives(&session), bound);
+}
+
+/// 46-03 Codex round 5, with a second note left unbound under the
+/// junction's name: `Deck1955/Hall1955` keeps its row while `z.md` stands
+/// under it, and `Inner1955`, emptied below it, goes at once; each folder
+/// at or below a link is decided on its own. Once `z.md` binds, the `dirs`
+/// rows are the ones a scan gives.
+#[cfg(windows)]
+#[test]
+fn an_emptied_folder_below_the_junction_goes_while_a_sibling_keeps_its_parent() {
+    let (_tmp, session) = hall_through_a_junction(
+        &[
+            "Deck1955/Hall1955/Inner1955/x.md",
+            "Deck1955/Hall1955/z.md",
+        ],
+        true,
+        &["Other1955", "Target1955"],
+    );
+
+    bind_one(&session, "Deck1955/Hall1955/Inner1955/x.md");
+
+    let mut dirs = strings(&["Deck1955", "Deck1955/Hall1955", "Other1955"]);
+    dirs.push("Other1955/Target1955".to_string());
+    dirs.push("Other1955/Target1955/Inner1955".to_string());
+    assert_eq!(index_paths(&session, "dirs"), dirs);
+    let mut reached = strings(&["Deck1955/Hall1955/z.md"]);
+    reached.push("Other1955/Target1955/Inner1955/x.md".to_string());
+    assert_eq!(tree_files(&session), reached);
+
+    bind_one(&session, "Deck1955/Hall1955/z.md");
+
+    let bound = index_paths(&session, "dirs");
+    let mut reached = strings(&["Other1955/Target1955/Inner1955/x.md"]);
+    reached.push("Other1955/Target1955/z.md".to_string());
+    assert_eq!(tree_files(&session), reached);
+    assert_eq!(dirs_a_scan_gives(&session), bound);
+}
+
+/// 46-03 Codex round 5, with no case-only rename: `deck1955/Hall1955`
+/// moved to `Other1955/Target1955`, and a junction to it took its name.
+/// The junction's row goes once no note stands under it, since a scan
+/// gives a link no row, and `deck1955` keeps its row and its id. Before,
+/// the junction's row stayed until a scan.
+#[cfg(windows)]
+#[test]
+fn a_junction_that_took_a_folders_name_loses_its_row_once_nothing_stands_under_it() {
+    let (_tmp, session) = hall_through_a_junction(
+        &["deck1955/Hall1955/x.md"],
+        false,
+        &["Other1955", "Target1955"],
+    );
+    let stored = |path: &str| session.canonical_path(path).unwrap();
+    assert_eq!(
+        stored("deck1955/Hall1955/x.md").as_deref(),
+        Some("Other1955/Target1955/x.md")
+    );
+    let deck_id = dir_id(&session, "deck1955");
+
+    bind_one(&session, "deck1955/Hall1955/x.md");
+
+    let bound = index_paths(&session, "dirs");
+    assert_eq!(dir_id_if_any(&session, "deck1955"), Some(deck_id));
+    assert_eq!(
+        tree_files(&session),
+        strings(&["Other1955/Target1955/x.md"])
+    );
+    assert_eq!(dirs_a_scan_gives(&session), bound);
+}
+
+/// 46-03 Codex round 5: the case-renamed folder's row keeps its id when a
+/// bind through the junction moves it to the stored spelling, as the Mac's
+/// file tree keys its folder nodes on the id. Before, it did not move.
+#[cfg(windows)]
+#[test]
+fn a_renamed_folder_a_junction_leads_out_of_keeps_its_id_through_the_move() {
+    let (_tmp, session) = hall_through_a_junction(
+        &["Deck1955/Hall1955/x.md"],
+        true,
+        &["Other1955", "Target1955"],
+    );
+    let deck_id = dir_id(&session, "Deck1955");
+
+    bind_one(&session, "Deck1955/Hall1955/x.md");
+
+    assert_eq!(dir_id_if_any(&session, "deck1955"), Some(deck_id));
+}
+
 /// 46-03 red team round 1, fix 5: a scan's prune asks the volume for a
 /// pruned row's stored spelling only when a link names the row. A row no
 /// link names costs no lookup; a row under an alias that a link names
