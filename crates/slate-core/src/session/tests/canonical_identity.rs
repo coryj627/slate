@@ -1805,6 +1805,42 @@ fn a_base_opened_through_an_alias_adds_no_row() {
     assert_eq!(index_paths(&session, "files"), strings(&["view1955.base"]));
 }
 
+/// A `.base` whose formulas read `this.file.name` and `this.file.path`.
+const BASE_THIS_1955: &str = r#"formulas:
+  selfName: "this.file.name"
+  selfPath: "this.file.path"
+views:
+  - type: table
+    name: View
+    order:
+      - file.name
+      - formula.selfName
+      - formula.selfPath
+"#;
+
+/// #1955, comment 6934246381, item 1, as contract 32 I3 rules it: a
+/// `.base` opened through an alias spelling names the stored spelling as
+/// `this`, so `this.file.name` and `this.file.path` read the one row the
+/// index holds and never the spelling the caller typed.
+#[test]
+fn a_base_opened_through_an_alias_names_the_stored_spelling_as_this() {
+    let (_tmp, _provider, session) = one_alias_vault_holding(
+        "this1955.base",
+        "THIS1955.base",
+        &[("this1955.base", BASE_THIS_1955.as_bytes())],
+    );
+
+    let handle = session.open_base("THIS1955.base").unwrap();
+    let result = session
+        .base_execute(handle, 0, None, None, &CancelToken::new())
+        .unwrap();
+
+    assert_eq!(result.view_error, None);
+    assert_eq!(result.rows.len(), 1);
+    assert_eq!(result.rows[0].values[1].display, "this1955.base");
+    assert_eq!(result.rows[0].values[2].display, "this1955.base");
+}
+
 /// The targets of `source`'s links, in document order.
 fn link_targets(session: &VaultSession, source: &str) -> Vec<Option<String>> {
     session
