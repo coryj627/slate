@@ -3033,6 +3033,79 @@ fn a_bind_below_a_junction_to_a_dot_folder_moves_no_row_under_the_dot_folder() {
     }
 }
 
+/// 46-03 Codex round 4: a junction whose target lies deeper than the
+/// junction's own name changes the bound path's depth. The bind step walks
+/// the folders the two paths share in depth, so a case-renamed folder above
+/// the junction still moves, or stays for a note under it, and the stored
+/// folders get their rows down to the bound note's folder. Run once with
+/// the renamed folder's rows moving and once with a sibling note keeping
+/// them. Before, a path whose depth changed skipped the walk: the old
+/// folder's rows stayed after its only note bound, and the stored folders
+/// had no row, so the Files tree did not reach the bound note until a scan.
+#[cfg(windows)]
+#[test]
+fn a_bind_through_a_junction_that_changes_the_depth_keeps_the_note_in_the_files_tree() {
+    for with_sibling in [false, true] {
+        let (tmp, session) = make_vault(|provider| {
+            provider
+                .write_file("Deck1955/Hall1955/x.md", b"# x\n")
+                .unwrap();
+            if with_sibling {
+                provider
+                    .write_file("Deck1955/Side.md", b"# side\n")
+                    .unwrap();
+            }
+        });
+        session.scan_initial(&CancelToken::new()).unwrap();
+        // `Deck1955` became `deck1955` outside Slate, `Hall1955` moved with
+        // its note to `deck1955/Target1955/Deep1955`, and a junction to that
+        // folder took `Hall1955`'s name.
+        let root = tmp.path();
+        std::fs::rename(root.join("Deck1955"), root.join("deck1955")).unwrap();
+        let deck = root.join("deck1955");
+        let deep = deck.join("Target1955").join("Deep1955");
+        std::fs::create_dir(deck.join("Target1955")).unwrap();
+        std::fs::rename(deck.join("Hall1955"), &deep).unwrap();
+        std::fs::create_dir(deck.join("Hall1955")).unwrap();
+        crate::vault::test_support::junction(&deck.join("Hall1955"), &deep);
+        let stored = |path: &str| session.canonical_path(path).unwrap();
+        assert_eq!(stored("Deck1955").as_deref(), Some("deck1955"));
+        assert_eq!(
+            stored("Deck1955/Hall1955/x.md").as_deref(),
+            Some("deck1955/Target1955/Deep1955/x.md")
+        );
+        plant_marker(&session, "Deck1955/Hall1955/x.md", false);
+
+        session.note_tasks("Deck1955/Hall1955/x.md", 50).unwrap();
+
+        // The bind ran: the note's row stands under the stored spelling
+        // only, and its marker is settled.
+        let mut files = strings(&["deck1955/Target1955/Deep1955/x.md"]);
+        if with_sibling {
+            files.insert(0, "Deck1955/Side.md".to_string());
+        }
+        assert_eq!(
+            index_paths(&session, "files"),
+            files,
+            "with sibling {with_sibling}"
+        );
+        assert_eq!(
+            index_paths(&session, "text_write_intents"),
+            no_markers(),
+            "with sibling {with_sibling}"
+        );
+        // Every note is reached by walking the Files tree, and a row under
+        // the old spelling stays only while a note stands under it.
+        assert_eq!(tree_files(&session), files, "with sibling {with_sibling}");
+        let dirs = index_paths(&session, "dirs");
+        assert_eq!(
+            dirs.iter().any(|dir| dir.starts_with("Deck1955")),
+            with_sibling,
+            "{dirs:?}"
+        );
+    }
+}
+
 /// 46-03 red team round 1, fix 5: a scan's prune asks the volume for a
 /// pruned row's stored spelling only when a link names the row. A row no
 /// link names costs no lookup; a row under an alias that a link names
