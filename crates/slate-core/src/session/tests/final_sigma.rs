@@ -711,3 +711,43 @@ fn the_open_that_migrates_resolves_a_sigma_link_again_before_any_scan() {
 
     assert_eq!(targets(&session, "A.md"), resolved);
 }
+
+/// 46-03 red team round 1, finding 3: the open that migrates resolves a
+/// link again only to a note the volume still holds under the row's
+/// spelling. A note moved outside Slate before the upgrade keeps its old
+/// row until the first scan prunes it, and a link the open resolved to
+/// that row would stay on it after the prune, since a scan resolves only
+/// dangling links. The open leaves that link dangling, and the first
+/// scan's tail resolves it to where the note is now, as before the open
+/// resolved anything.
+#[test]
+fn the_open_that_migrates_leaves_a_link_to_a_moved_note_for_the_first_scan() {
+    let (tmp, session) = scanned(|provider| {
+        provider
+            .write_file("A.md", "[[κοσμος]]\n".as_bytes())
+            .unwrap();
+        provider
+            .write_file("old/κοσμος.md", "# k\n".as_bytes())
+            .unwrap();
+    });
+    assert_eq!(
+        targets(&session, "A.md"),
+        vec![("κοσμος".to_string(), Some("old/κοσμος.md".to_string()))]
+    );
+    drop(session);
+    stand_back_at_41(tmp.path(), |_| {});
+    std::fs::create_dir(tmp.path().join("new")).unwrap();
+    std::fs::rename(
+        tmp.path().join("old").join("κοσμος.md"),
+        tmp.path().join("new").join("κοσμος.md"),
+    )
+    .unwrap();
+
+    let session = VaultSession::from_filesystem(tmp.path().to_path_buf()).unwrap();
+    session.scan_initial(&CancelToken::new()).unwrap();
+
+    assert_eq!(
+        targets(&session, "A.md"),
+        vec![("κοσμος".to_string(), Some("new/κοσμος.md".to_string()))]
+    );
+}

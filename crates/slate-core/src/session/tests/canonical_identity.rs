@@ -982,6 +982,16 @@ impl VaultProvider for OneAliasProvider {
                 "test: the stored spelling cannot be read",
             )));
         }
+        // A volume that aliases a path aliases its folders too: a folder of
+        // the alias answers with the stored path's folder at its depth.
+        if self.alias.len() > path.len()
+            && self.alias.starts_with(path)
+            && self.alias.as_bytes()[path.len()] == b'/'
+        {
+            let depth = path.split('/').count();
+            let folder: Vec<&str> = self.stored.split('/').take(depth).collect();
+            return Ok(Some(folder.join("/")));
+        }
         if path == self.alias
             && let Some(answer) = self.alias_answers.lock().unwrap().pop_front()
         {
@@ -2154,4 +2164,141 @@ fn a_stray_row_under_an_in_vault_junction_ancestor_stays_live() {
         index_paths(&session, "dirs"),
         strings(&["dst1955", "dst1955/sub1955"])
     );
+}
+
+/// 46-03 red team round 1, finding 1: a scan's prune that sets dangling a
+/// link to a row under an alias names the link's source for the graph only
+/// while that source's row stands. Here the source sorts after the alias
+/// row and was deleted too, so the same prune removes it. Before, the
+/// scan's tail replayed a linkset change for the removed source: a debug
+/// build stopped on the replay's assertion, and a release build dropped
+/// the graph.
+#[test]
+fn a_scan_that_prunes_the_source_of_a_link_to_an_alias_row_keeps_the_graph_live() {
+    let (tmp, _provider, session) = one_alias_vault_holding(
+        "a1955.md",
+        "A1955.md",
+        &[
+            ("a1955.md", "# a\n".as_bytes()),
+            ("gone1955.md", "[[A1955]]\n".as_bytes()),
+        ],
+    );
+    plant_alias_row(&session, "a1955.md", "A1955.md");
+    point_link_at(&session, "A1955", "A1955.md");
+    std::fs::remove_file(tmp.path().join("gone1955.md")).unwrap();
+    let _ = session.with_graph(|g| g.node_count()).unwrap(); // the graph is live
+
+    session.scan_initial(&CancelToken::new()).unwrap();
+
+    assert_eq!(index_paths(&session, "files"), strings(&["a1955.md"]));
+    assert!(session.graph_is_built(), "the scan dropped the graph");
+    let fresh = session.graph_rebuild_reference().unwrap();
+    assert!(
+        session.with_graph(|g| g.deep_equals(&fresh)).unwrap(),
+        "the graph after the scan differs from a rebuild"
+    );
+}
+
+/// 46-03 red team round 1, finding 4: a folder's case-only rename whose
+/// stray row (under the old spelling) has a row standing at its new path
+/// already, as a save through the alias writes one, keeps both rows and
+/// marks both paths, and the sweep removes the row under the alias. Before,
+/// the stray's update hit the table's unique path and the rename's index
+/// step failed.
+#[test]
+fn a_stray_row_whose_new_path_has_a_row_already_is_left_to_the_sweep() {
+    let (_tmp, _provider, session) = one_alias_vault_holding(
+        "heap1955/Stray.md",
+        "Heap1955/Stray.md",
+        &[
+            ("heap1955/Note.md", "# note\n".as_bytes()),
+            ("heap1955/Stray.md", "# stray\n".as_bytes()),
+        ],
+    );
+    // The index as it stood before the rename, plus the save's row.
+    plant_alias_row(&session, "heap1955/Stray.md", "Heap1955/Stray.md");
+    {
+        let conn = session.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE files SET path = 'Heap1955/Note.md' WHERE path = 'heap1955/Note.md'",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE dirs SET path = 'Heap1955', name = 'Heap1955' WHERE path = 'heap1955'",
+            [],
+        )
+        .unwrap();
+    }
+    {
+        let mut conn = session.conn.lock().unwrap();
+        let tx = conn.transaction().unwrap();
+        rename_prefix_in_index(
+            &tx,
+            session.provider.as_ref(),
+            "Heap1955",
+            "heap1955",
+            &[(
+                "Heap1955/Note.md".to_string(),
+                "heap1955/Note.md".to_string(),
+            )],
+        )
+        .unwrap();
+        tx.commit().unwrap();
+    }
+    assert_eq!(
+        index_paths(&session, "files"),
+        strings(&["Heap1955/Stray.md", "heap1955/Note.md", "heap1955/Stray.md",])
+    );
+    assert_eq!(
+        index_paths(&session, "text_write_intents"),
+        strings(&["Heap1955/Stray.md", "heap1955/Stray.md"])
+    );
+
+    let _ = vault_tasks(&session);
+
+    assert_eq!(
+        index_paths(&session, "files"),
+        strings(&["heap1955/Note.md", "heap1955/Stray.md"])
+    );
+    assert_eq!(index_paths(&session, "dirs"), strings(&["heap1955"]));
+}
+
+/// 46-03 red team round 1, finding 2: the sweep's bind step moves the rows
+/// of a folder only where the volume answers that folder's spelling with
+/// the stored folder's. A path under an in-vault junction binds to the
+/// junction target's spelling, which is no alias of the junction: the
+/// folder rows under the junction's name stay where they are. Before, the
+/// bind step took every same-depth folder that differed for an alias, and
+/// moved `proj1955`'s rows onto `arch1955`.
+#[cfg(windows)]
+#[test]
+fn a_bind_through_an_in_vault_junction_moves_no_folder_rows() {
+    let (tmp, session) = make_vault(|provider| {
+        provider
+            .write_file("proj1955/sub1955/Note.md", b"# note\n")
+            .unwrap();
+        provider
+            .write_file("arch1955/Stray.md", b"# stray\n")
+            .unwrap();
+    });
+    session.scan_initial(&CancelToken::new()).unwrap();
+    // `proj1955` went elsewhere outside Slate, and a junction to
+    // `arch1955` took its name.
+    let root = tmp.path();
+    std::fs::rename(root.join("proj1955"), root.join("gone1955")).unwrap();
+    std::fs::create_dir(root.join("proj1955")).unwrap();
+    crate::vault::test_support::junction(&root.join("proj1955"), &root.join("arch1955"));
+    let stored = |path: &str| session.canonical_path(path).unwrap();
+    assert_eq!(
+        stored("proj1955/Stray.md").as_deref(),
+        Some("arch1955/Stray.md")
+    );
+    let dirs = strings(&["arch1955", "proj1955", "proj1955/sub1955"]);
+    assert_eq!(index_paths(&session, "dirs"), dirs);
+    plant_marker(&session, "proj1955/Stray.md", false);
+
+    let _ = vault_tasks(&session);
+
+    assert_eq!(index_paths(&session, "dirs"), dirs);
 }

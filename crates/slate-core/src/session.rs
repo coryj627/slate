@@ -2858,7 +2858,7 @@ impl VaultSession {
         // read them as dangling. A failure leaves them to that scan.
         if version_before_open > 0
             && version_before_open < FINAL_SIGMA_FOLD_MIGRATION
-            && let Err(error) = re_resolve_links_after_the_fold_migration(&conn)
+            && let Err(error) = relink_after_the_fold_migration(&conn, provider.as_ref())
         {
             log::warn!("fold migration: links stay dangling until the next scan: {error}");
         }
@@ -9259,7 +9259,7 @@ impl VaultSession {
         // applied and the index never recorded, the folder's row stood under
         // its old spelling and none under the stored one, so the Files tree
         // listed the old folder, empty, until a scan.
-        rebind_alias_folders(&tx, path, &stored)?;
+        rebind_alias_folders(&tx, self.provider.as_ref(), path, &stored)?;
         for token in tokens {
             tx.execute(
                 "INSERT INTO text_write_intents(path, created_ms, token, registered_epoch)
@@ -12174,9 +12174,59 @@ const FINAL_SIGMA_FOLD_MIGRATION: u32 = 42;
 /// the open that ran [`FINAL_SIGMA_FOLD_MIGRATION`] (#1955, comment
 /// 7065704776, item 2). The same pass a scan's tail runs. No graph exists
 /// yet, so nothing is staged for one.
-fn re_resolve_links_after_the_fold_migration(conn: &Connection) -> Result<(), VaultError> {
+///
+/// The index here is the one the last session left, before any walk, so a
+/// link is kept resolved only to a row whose path the volume still holds
+/// under that spelling (46-03 red team round 1, finding 3). A row for a
+/// note moved or deleted outside Slate stands until the first scan prunes
+/// it, and a link resolved to it would stay on it after the prune, since a
+/// scan resolves only dangling links. Such a link is left dangling, and the
+/// first scan's tail resolves it against the walked index, as it did before
+/// this pass. A failed lookup leaves its links to that scan too.
+fn relink_after_the_fold_migration(
+    conn: &Connection,
+    provider: &dyn VaultProvider,
+) -> Result<(), VaultError> {
     let tx = db::begin_fenced(conn)?;
+    let dangling: std::collections::HashSet<i64> = {
+        let mut stmt =
+            tx.prepare("SELECT rowid FROM links WHERE target_path IS NULL AND is_external = 0")?;
+        let rows = stmt.query_map([], |row| row.get::<_, i64>(0))?;
+        rows.collect::<Result<_, _>>()?
+    };
     crate::links_db::re_resolve_unresolved_links(&tx)?;
+    let mut resolved: std::collections::BTreeMap<String, Vec<i64>> =
+        std::collections::BTreeMap::new();
+    {
+        let mut stmt = tx.prepare(
+            "SELECT rowid, target_path FROM links
+             WHERE target_path IS NOT NULL AND is_external = 0",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+        })?;
+        for row in rows {
+            let (rowid, target) = row?;
+            if dangling.contains(&rowid) {
+                resolved.entry(target).or_default().push(rowid);
+            }
+        }
+    }
+    for (target, rowids) in resolved {
+        let held = matches!(
+            provider.canonical_path(&target),
+            Ok(Some(stored)) if stored == target
+        );
+        if held {
+            continue;
+        }
+        for rowid in rowids {
+            tx.execute(
+                "UPDATE links SET target_path = NULL WHERE rowid = ?1",
+                rusqlite::params![rowid],
+            )?;
+        }
+    }
     tx.commit()?;
     Ok(())
 }
@@ -12267,12 +12317,29 @@ fn prune_unseen_files(
             })
         })?;
         tx.execute("DELETE FROM files WHERE id = ?1", rusqlite::params![id])?;
-        let under_an_alias = matches!(
-            provider.canonical_path(&path),
-            Ok(Some(stored)) if stored != path && seen_files.contains(&stored)
-        );
+        // Only a row some link names needs the volume's answer: the
+        // lookup is skipped for the rest (46-03 red team round 1,
+        // finding 5).
+        let named: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM links WHERE target_path = ?1 AND is_external = 0)",
+            rusqlite::params![path],
+            |row| row.get(0),
+        )?;
+        let under_an_alias = named
+            && matches!(
+                provider.canonical_path(&path),
+                Ok(Some(stored)) if stored != path && seen_files.contains(&stored)
+            );
         if under_an_alias {
-            unbound_sources.extend(unbind_links_naming_alias(tx, &path)?);
+            // A source the walk did not see is pruned by this loop too, and
+            // its removal is the graph's whole account of it: a linkset
+            // change staged for it would replay against no node.
+            let sources = unbind_links_naming_alias(tx, &path)?;
+            unbound_sources.extend(
+                sources
+                    .into_iter()
+                    .filter(|source| seen_files.contains(source)),
+            );
         }
         // W7-7 PR 7 (R-9): the scan's "removed" count.
         *removed += 1;
@@ -19783,16 +19850,31 @@ fn rename_prefix_in_index(
         ) {
             (0, 1) => {} // source live, destination absent: row matches disk
             (1, 0) => {
-                // Swept along: the row follows its bytes, marked on
-                // both sides for re-verification.
-                let (name, extension, is_markdown) = classify_path(&swept_to);
-                tx.execute(
-                    "UPDATE files SET path = ?1, name = ?2, extension = ?3, is_markdown = ?4
-                     WHERE path = ?5",
-                    rusqlite::params![swept_to, name, extension, is_markdown as i64, stray],
+                let destination_row: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM files WHERE path = ?1)",
+                    rusqlite::params![swept_to],
+                    |row| row.get(0),
                 )?;
-                clear_index_epoch_for_moved_path(tx, &swept_to)?;
-                mark(&[stray.as_str(), swept_to.as_str()])?;
+                if destination_row {
+                    // A row stands at the destination already (a save
+                    // through the alias wrote it; 46-03 red team round 1,
+                    // finding 4): it is the file's, and the stray's row is
+                    // left for the sweep, which removes a row under an
+                    // alias or one whose file is gone. Both paths are
+                    // marked; nothing is rewritten.
+                    mark(&[stray.as_str(), swept_to.as_str()])?;
+                } else {
+                    // Swept along: the row follows its bytes, marked on
+                    // both sides for re-verification.
+                    let (name, extension, is_markdown) = classify_path(&swept_to);
+                    tx.execute(
+                        "UPDATE files SET path = ?1, name = ?2, extension = ?3, is_markdown = ?4
+                         WHERE path = ?5",
+                        rusqlite::params![swept_to, name, extension, is_markdown as i64, stray],
+                    )?;
+                    clear_index_epoch_for_moved_path(tx, &swept_to)?;
+                    mark(&[stray.as_str(), swept_to.as_str()])?;
+                }
             }
             (0, 0) => {
                 // Both present: keep the source incarnation's row and
@@ -19912,14 +19994,20 @@ fn unbind_links_naming_alias(
 /// Move the `dirs` rows of the folders a bound path's alias passed through
 /// onto the spellings the volume stores (#1955, comment 6934246381, item 5).
 ///
-/// The volume answered `stored` for `alias`, so each folder of `alias` names
-/// the folder of `stored` at the same depth. Where the two spellings
-/// differ, that folder's row and every row beneath it move to the stored
-/// spelling, keeping their ids, and the stored folders get any row they
-/// lack. No volume lookup is made and no fold rule is used: only the
-/// volume's answer for the bound path says which folders are aliases.
+/// The volume answered `stored` for `alias`. Where a folder of `alias`
+/// differs from the folder of `stored` at the same depth, the volume is
+/// asked for that folder's stored spelling, and only where it answers with
+/// the stored folder (an alias, as after a case-only rename) do that
+/// folder's row and every row beneath it move to the stored spelling,
+/// keeping their ids. A folder the volume answers otherwise, as it answers
+/// an in-vault junction with the junction's own name while a path beneath
+/// it binds to the target's spelling, is no alias, and its rows stay (46-03
+/// red team round 1, finding 2). The stored folders get any row they lack.
+/// No fold rule is used. A failed lookup is the caller's error (contract 32
+/// I7), and the caller's transaction then commits nothing.
 fn rebind_alias_folders(
     tx: &rusqlite::Transaction,
+    provider: &dyn VaultProvider,
     alias: &str,
     stored: &str,
 ) -> Result<(), VaultError> {
@@ -19939,12 +20027,16 @@ fn rebind_alias_folders(
         if alias_part == stored_part {
             continue;
         }
+        let stored_folder = stored_parts[..=at].join("/");
+        let alias_folder = alias_parts[..=at].join("/");
+        if provider.canonical_path(&alias_folder)?.as_deref() != Some(stored_folder.as_str()) {
+            continue;
+        }
         // The folders above `at` carry their stored spellings by now.
         let mut from_parts: Vec<&str> = stored_parts[..at].to_vec();
         from_parts.push(*alias_part);
         let from = from_parts.join("/");
-        let to = stored_parts[..=at].join("/");
-        rename_dir_rows(tx, &from, &to)?;
+        rename_dir_rows(tx, &from, &stored_folder)?;
         rebound = true;
     }
     if rebound {
