@@ -2065,7 +2065,10 @@ fn a_stray_row_under_a_case_renamed_folder_moves_with_it() {
             session.provider.as_ref(),
             "Pile1955",
             "pile1955",
-            &[("Pile1955/Note.md".to_string(), "pile1955/Note.md".to_string())],
+            &[(
+                "Pile1955/Note.md".to_string(),
+                "pile1955/Note.md".to_string(),
+            )],
         )
         .unwrap();
         tx.commit().unwrap();
@@ -2076,4 +2079,79 @@ fn a_stray_row_under_a_case_renamed_folder_moves_with_it() {
         strings(&["pile1955/Note.md", "pile1955/Stray.md"])
     );
     assert_eq!(index_paths(&session, "dirs"), strings(&["pile1955"]));
+}
+
+/// #1955 (comment 6934246381, item 6, as narrowed in review): a
+/// stray's old path counts as absent only when the volume answers it with
+/// the path this move gives the row. Under an in-vault junction ancestor
+/// the old path answers with the junction target's spelling, which names
+/// another entry that is there, so the stray's row stays live and both
+/// paths are marked for the sweep to read. The folder rows keep their
+/// rule: a folder reached only through a junction is one no scan indexes
+/// (a scan skips links), so its row follows the move, as a scan's would.
+///
+/// No walk puts a row under a junction: a scan skips links, and a save,
+/// a create or a move refuses a junction among its folders (#1451). The
+/// volume below is what a writer racing the move could leave, so the fact
+/// calls the index step directly.
+#[cfg(windows)]
+#[test]
+fn a_stray_row_under_an_in_vault_junction_ancestor_stays_live() {
+    let (tmp, session) = make_vault(|provider| {
+        provider
+            .write_file("src1955/Stray.md", b"# stray\n")
+            .unwrap();
+        provider
+            .write_file("src1955/sub1955/Note.md", b"# note\n")
+            .unwrap();
+    });
+    session.scan_initial(&CancelToken::new()).unwrap();
+    // The move took `src1955` to `dst1955` with the stray in it; then a
+    // junction at `src1955` leads to `inside1955`, which holds a
+    // `Stray.md` and a `sub1955` of its own.
+    let root = tmp.path();
+    std::fs::rename(root.join("src1955"), root.join("dst1955")).unwrap();
+    std::fs::create_dir_all(root.join("inside1955").join("sub1955")).unwrap();
+    std::fs::write(root.join("inside1955").join("Stray.md"), "# inside\n").unwrap();
+    std::fs::create_dir(root.join("src1955")).unwrap();
+    crate::vault::test_support::junction(&root.join("src1955"), &root.join("inside1955"));
+    let stored = |path: &str| session.canonical_path(path).unwrap();
+    assert_eq!(
+        stored("src1955/Stray.md").as_deref(),
+        Some("inside1955/Stray.md")
+    );
+    assert_eq!(
+        stored("src1955/sub1955").as_deref(),
+        Some("inside1955/sub1955")
+    );
+
+    {
+        let mut conn = session.conn.lock().unwrap();
+        let tx = conn.transaction().unwrap();
+        rename_prefix_in_index(
+            &tx,
+            session.provider.as_ref(),
+            "src1955",
+            "dst1955",
+            &[(
+                "src1955/sub1955/Note.md".to_string(),
+                "dst1955/sub1955/Note.md".to_string(),
+            )],
+        )
+        .unwrap();
+        tx.commit().unwrap();
+    }
+
+    assert_eq!(
+        index_paths(&session, "files"),
+        strings(&["dst1955/sub1955/Note.md", "src1955/Stray.md"])
+    );
+    assert_eq!(
+        index_paths(&session, "text_write_intents"),
+        strings(&["dst1955/Stray.md", "src1955/Stray.md"])
+    );
+    assert_eq!(
+        index_paths(&session, "dirs"),
+        strings(&["dst1955", "dst1955/sub1955"])
+    );
 }
