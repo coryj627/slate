@@ -8329,14 +8329,19 @@ impl VaultSession {
             rusqlite::params![path, Self::HELD_MOVE_MARKER_MS],
             |row| row.get(0),
         )?;
-        let _move_guard = if path_has_held_marker {
+        // The repair reads the deferral again under its own writer lock, as
+        // the sweep's does (46-03 red team round 2, finding 2): a move in
+        // another process can plant its held markers after this check. A
+        // claim this check made is passed on, so the repair does not ask
+        // again; one the repair could not make leaves `Some(None)`, and
+        // the attempt is declined with nothing read.
+        let mut move_guard: Option<Option<VaultStructuralLock>> = None;
+        if path_has_held_marker {
             match Self::try_acquire_structural_guard(&self.interior) {
-                Some(guard) => Some(guard),
+                Some(guard) => move_guard = Some(Some(guard)),
                 None => return Ok(TaskIndexRepairOutcome::Declined),
             }
-        } else {
-            None
-        };
+        }
         #[cfg(test)]
         orphan_repair_seam::fire();
         let epoch_before_attempt: Option<i64> = conn
@@ -8348,9 +8353,10 @@ impl VaultSession {
             .optional()?;
         let repair = match lookup_failure {
             Some(lookup_err) => Err(lookup_err),
-            None => self.reindex_path_locked(&mut conn, path, &[], None),
+            None => self.reindex_path_locked(&mut conn, path, &[], Some(&mut move_guard)),
         };
         match repair {
+            Ok(()) if matches!(move_guard, Some(None)) => Ok(TaskIndexRepairOutcome::Declined),
             Ok(()) => Ok(TaskIndexRepairOutcome::Repaired),
             Err(repair_err) => match &repair_err {
                 VaultError::Io(_)
@@ -9451,8 +9457,10 @@ impl VaultSession {
         Ok(())
     }
 
-    /// `orphan_guard` is the sweep's structural-lock claim, `None` on a
-    /// host's repair route: with it, a path a move owns waits (see below).
+    /// `orphan_guard` is the caller's structural-lock claim: the sweep's, or
+    /// `repair_or_contain_path`'s, and `None` on `reindex_path`. With it, a
+    /// path a move owns waits (see below), and a claim this repair could not
+    /// make is left as `Some(None)` for the caller to read.
     fn reindex_path_locked(
         &self,
         conn: &mut Connection,
