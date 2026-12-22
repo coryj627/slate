@@ -1659,9 +1659,15 @@ fn a_rescan_of_changed_and_unchanged_notes_keeps_its_statements() {
     // with an equality on `files.path` and two of them #1918's own. Core's
     // connections hold 32.
     //
-    // #1955: inside the count, after the rescan, 32 more statements are
-    // taken from the cache, as a later change to the scan's tail could take
-    // them. Then the cache is read.
+    // #1955: the rescan is counted while it runs, and nothing reads the
+    // cache after it. A read afterwards held only while the scan's work
+    // after its last file took fewer statements from the cache than it
+    // keeps. At today's count it does, and no product behaviour was wrong;
+    // inside the count, after the rescan, 32 more statements are taken from
+    // the cache, as a later change to the scan's tail could take them, so
+    // the fact holds whatever that change adds. A statement prepared afresh
+    // for each file builds an object every time it runs, so each of the
+    // seventeen also has to run at least once for every changed note.
     const NOTES: usize = 40;
     let (tmp, session) = make_vault(|p| {
         for note in 0..NOTES {
@@ -1722,6 +1728,18 @@ fn a_rescan_of_changed_and_unchanged_notes_keeps_its_statements() {
         })
         .collect();
 
+    let ran_too_few: Vec<String> = ran
+        .iter()
+        .filter(|(_, count)| count.runs < (NOTES / 2) as u64)
+        .map(|(sql, count)| format!("{} runs: {sql}", count.runs))
+        .collect();
+    assert!(
+        ran_too_few.is_empty(),
+        "each statement runs at least once for each of the {} changed notes:\n  {}",
+        NOTES / 2,
+        ran_too_few.join("\n  ")
+    );
+
     let rebuilt: Vec<String> = ran
         .iter()
         .filter(|(_, count)| count.objects != 1)
@@ -1736,22 +1754,6 @@ fn a_rescan_of_changed_and_unchanged_notes_keeps_its_statements() {
         rebuilt.is_empty(),
         "the statement cache dropped these and the rescan built them again:\n  {}",
         rebuilt.join("\n  ")
-    );
-
-    let conn = session.conn.lock().unwrap();
-    let cached = cached_statements(&conn);
-    let missing: Vec<&str> = THE_SCANS_CACHED_STATEMENTS
-        .iter()
-        .copied()
-        .filter(|start| {
-            !cached
-                .iter()
-                .any(|statement| statement.sql.starts_with(start))
-        })
-        .collect();
-    assert!(
-        missing.is_empty(),
-        "after the rescan the statement cache no longer holds: {missing:#?}"
     );
 }
 

@@ -1555,13 +1555,18 @@ fn a_canvas_pass_prepares_its_title_lookup_once() {
     // every scan (the canvas pass asks every card again, whether or not a
     // board changed). It is now in the statement cache and runs from it.
     //
-    // The count is read from the statement cache after each step. #1955:
-    // the session's cache keeps two statements here, as a cache would that
-    // a scan takes more statements from than it keeps, so whatever runs
-    // after a step's last lookup drops it.
+    // #1955: each step is counted while it runs (the lookup's runs, and the
+    // statement objects built for it), not read from the statement cache
+    // after it. A read afterwards holds only while nothing that runs after
+    // the step's last lookup drops the lookup from the cache. At today's
+    // count of statements nothing does, and no product behaviour was wrong;
+    // the session's cache keeps two statements here, so the fact holds
+    // whatever a later change adds around the canvas pass. A pass that runs
+    // from the cache builds the lookup at most once for all its cards; a
+    // lookup prepared afresh builds an object for every card.
     const CARDS: usize = 40;
     const TITLE_LOOKUP: &str = "p.key = 'title' AND p.value_kind = 'text'";
-    let (tmp, session) = make_vault(|p| {
+    let (_tmp, session) = make_vault(|p| {
         let mut nodes = Vec::new();
         for card in 0..CARDS {
             p.write_file(
@@ -1590,33 +1595,34 @@ fn a_canvas_pass_prepares_its_title_lookup_once() {
         .lock()
         .unwrap()
         .set_prepared_statement_cache_capacity(2);
-    let runs_of_the_lookup = |step: &str| -> i32 {
-        let conn = session.conn.lock().unwrap();
-        let cached = cached_statement(&conn, TITLE_LOOKUP).unwrap_or_else(|| {
-            panic!("after {step}, the title lookup is not in the statement cache")
-        });
+    let the_lookup_ran_from_the_cache = |step: &str, counts: &StatementCounts| {
+        let (_, count) = counts.only(TITLE_LOOKUP);
         assert!(
-            cached.reprepares <= 2,
-            "after {step}, the title lookup was re-prepared {} times",
-            cached.reprepares
+            count.runs >= CARDS as u64,
+            "{step} ran the title lookup {} times for {CARDS} cards",
+            count.runs
         );
-        cached.runs
+        assert!(
+            count.objects <= 1,
+            "{step} built the title lookup {} times for {} runs",
+            count.objects,
+            count.runs
+        );
+        assert!(
+            count.reprepares <= 2,
+            "{step} re-prepared the title lookup {} times",
+            count.reprepares
+        );
     };
 
-    session.scan_initial(&CancelToken::new()).unwrap();
-    let after_scan = runs_of_the_lookup("the first scan");
-    assert!(
-        after_scan >= CARDS as i32,
-        "{after_scan} runs for {CARDS} cards"
-    );
+    let ((), counts) = counting_statements(&session, || {
+        session.scan_initial(&CancelToken::new()).unwrap();
+    });
+    the_lookup_ran_from_the_cache("the first scan", &counts);
 
-    let info = session.open_canvas("board.canvas").unwrap();
-    let after_open = runs_of_the_lookup("open_canvas");
-    assert!(
-        after_open - after_scan >= CARDS as i32,
-        "open_canvas ran the cached lookup {} times for {CARDS} cards",
-        after_open - after_scan
-    );
+    let (info, counts) =
+        counting_statements(&session, || session.open_canvas("board.canvas").unwrap());
+    the_lookup_ran_from_the_cache("open_canvas", &counts);
     let outline = session.canvas_outline(info.handle).unwrap();
     let title_of = |node: &str| {
         outline
@@ -1632,38 +1638,28 @@ fn a_canvas_pass_prepares_its_title_lookup_once() {
     );
     session.close_canvas(info.handle);
 
-    let rescan = session
-        .rescan_with_progress(&CancelToken::new(), None)
-        .unwrap();
+    let (rescan, counts) = counting_statements(&session, || {
+        session
+            .rescan_with_progress(&CancelToken::new(), None)
+            .unwrap()
+    });
     assert_eq!(rescan.files_indexed, 0, "the rescan stays on the fast path");
-    let after_rescan = runs_of_the_lookup("a rescan with nothing changed");
-    assert!(
-        after_rescan - after_open >= CARDS as i32,
-        "the rescan's canvas pass ran the cached lookup {} times for {CARDS} cards",
-        after_rescan - after_open
-    );
+    the_lookup_ran_from_the_cache("a rescan", &counts);
 
-    // Title 0 still, with every kind of content the scan caches a statement
-    // for: tags, headings, links, an embed, a task, an inline field, two
-    // citations, two block ids and a base fence.
-    let changed = "---\ntitle: Title 0\nstatus: open\ntags: [alpha, t0]\n---\n# Body\n\n\
-                   ## Part A\n\nBody #inline links [[n01]] and embeds ![[n02]].\n\n\
-                   - [ ] task 0\n\nextra:: 1\n\n\
-                   A cited claim [@smith2020, p. 4] here. ^ra\n\n\
-                   Another paragraph [@doe2019]. ^rb\n\n\
-                   ```base\nviews:\n  - type: table\n    name: X\n```\n";
-    std::fs::write(tmp.path().join("n00.md"), changed).unwrap();
-    let rescan = session
-        .rescan_with_progress(&CancelToken::new(), None)
-        .unwrap();
-    assert_eq!(
-        rescan.files_indexed, 1,
-        "the rescan takes the slow path for one note"
-    );
-    let after_slow_rescan = runs_of_the_lookup("a rescan with one note changed");
+    // The lookup is the cache's: two titles asked in a row run one statement
+    // object, which stays prepared on the connection after them. A lookup
+    // prepared afresh is finalized when its call returns.
+    let conn = session.conn.lock().unwrap();
+    let titles = super::super::DbTitleSource { conn: &conn };
+    for (path, title) in [("n03.md", "Title 3"), ("n04.md", "Title 4")] {
+        let found = crate::canvas::model::FileTitleSource::title_for(&titles, path);
+        assert_eq!(found.as_deref(), Some(title));
+    }
+    let cached = cached_statement(&conn, TITLE_LOOKUP)
+        .expect("the title lookup stays prepared on the connection after the two calls");
     assert!(
-        after_slow_rescan - after_rescan >= CARDS as i32,
-        "the slow-path rescan's canvas pass ran the cached lookup {} times for {CARDS} cards",
-        after_slow_rescan - after_rescan
+        cached.runs >= 2,
+        "the two calls ran one statement object, which has run {} times",
+        cached.runs
     );
 }
