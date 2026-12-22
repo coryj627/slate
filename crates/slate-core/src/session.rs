@@ -1223,6 +1223,28 @@ pub(crate) mod export_write_seam {
     }
 }
 
+/// Test seam (#1955, comment 6934246381, item 3): runs once on this thread in
+/// the abandoned-intent sweep, after its markers are selected and bound and
+/// before its first repair, so a fact can start a move in between.
+#[cfg(test)]
+pub(crate) mod orphan_repair_seam {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static BEFORE_REPAIR: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+    }
+
+    pub(crate) fn install(before_repair: impl FnOnce() + 'static) {
+        BEFORE_REPAIR.with(|slot| *slot.borrow_mut() = Some(Box::new(before_repair)));
+    }
+
+    pub(super) fn fire() {
+        if let Some(before_repair) = BEFORE_REPAIR.with(|slot| slot.borrow_mut().take()) {
+            before_repair();
+        }
+    }
+}
+
 /// Plan 47 CB-45c (Codex round 2): a check a text save runs inside its own
 /// transaction, under the cache's writer lock, before it writes
 /// (`save_text_locked_checked`'s `gate`).
@@ -8962,6 +8984,10 @@ impl VaultSession {
             }
         }
         for (path, tokens) in bound {
+            // Test-only seam (#1955, comment 6934246381, item 3): a move
+            // that starts after this sweep selected and bound its markers.
+            #[cfg(test)]
+            orphan_repair_seam::fire();
             // Test-only seam (adversarial round 41): stalls a
             // sweep's repair so a test can observe that the orphan
             // guard is HELD across it — a mover attempting to start

@@ -1753,3 +1753,291 @@ fn a_folder_recreated_at_its_old_path_keeps_its_row_through_a_folder_move() {
         strings(&["f1975/sub", "g1975"])
     );
 }
+
+/// A scanned vault holding `files` (each a path and its bytes, with its
+/// folders), on a provider that also reaches `stored` as `alias`.
+fn one_alias_vault_holding(
+    stored: &'static str,
+    alias: &'static str,
+    files: &[(&str, &[u8])],
+) -> (tempfile::TempDir, Arc<OneAliasProvider>, VaultSession) {
+    let tmp = tempfile::tempdir().unwrap();
+    for &(path, bytes) in files {
+        let on_disk = tmp.path().join(path);
+        std::fs::create_dir_all(on_disk.parent().unwrap()).unwrap();
+        std::fs::write(&on_disk, bytes).unwrap();
+    }
+    let provider = Arc::new(OneAliasProvider {
+        inner: FsVaultProvider::new(tmp.path().to_path_buf()),
+        alias,
+        stored,
+        lookup_fails_for: std::sync::Mutex::new(None),
+        alias_answers: std::sync::Mutex::new(std::collections::VecDeque::new()),
+        lookups: std::sync::atomic::AtomicUsize::new(0),
+    });
+    let session = VaultSession::open(
+        Arc::clone(&provider) as Arc<dyn VaultProvider>,
+        SessionConfig::new(tmp.path().join(".slate")),
+    )
+    .unwrap();
+    session.scan_initial(&CancelToken::new()).unwrap();
+    (tmp, provider, session)
+}
+
+/// A `.base` with one view.
+const BASE_1955: &[u8] = b"views:\n  - type: table\n    name: View\n";
+
+/// #1955 (comment 6934246381, item 1): a `.base` opened through an alias of
+/// its stored spelling adds no `files` row. Before, the open's index check
+/// and its read used the spelling the caller gave, so a base the index held
+/// under its stored spelling got a second row under the alias.
+#[test]
+fn a_base_opened_through_an_alias_adds_no_row() {
+    let (_tmp, _provider, session) = one_alias_vault_holding(
+        "view1955.base",
+        "VIEW1955.base",
+        &[("view1955.base", BASE_1955)],
+    );
+    assert_eq!(index_paths(&session, "files"), strings(&["view1955.base"]));
+
+    session.open_base("VIEW1955.base").unwrap();
+
+    assert_eq!(index_paths(&session, "files"), strings(&["view1955.base"]));
+}
+
+/// The targets of `source`'s links, in document order.
+fn link_targets(session: &VaultSession, source: &str) -> Vec<Option<String>> {
+    session
+        .outgoing_links(source)
+        .unwrap()
+        .into_iter()
+        .map(|link| link.target_path)
+        .collect()
+}
+
+/// Resolve the one link whose authored target is `target_raw` to
+/// `target_path`, as the index resolved it while a row stood there.
+fn point_link_at(session: &VaultSession, target_raw: &str, target_path: &str) {
+    let conn = session.conn.lock().unwrap();
+    let changed = conn
+        .execute(
+            "UPDATE links SET target_path = ?1 WHERE target_raw = ?2",
+            rusqlite::params![target_path, target_raw],
+        )
+        .unwrap();
+    assert_eq!(changed, 1, "premise: one link names {target_raw}");
+}
+
+/// #1955 (comment 6934246381, item 2), the scan's half: a link another note
+/// resolved to a row under an alias resolves to the stored note once a scan
+/// removes that row. Before, the scan removed the row and left the link on
+/// the alias spelling, where no row stands, and later scans did not change
+/// it, so Backlinks and the graph read it as dangling.
+#[test]
+fn a_link_resolved_to_a_removed_alias_row_resolves_to_the_stored_note_after_a_scan() {
+    let (_tmp, _provider, session) = one_alias_vault_holding(
+        "linked1955.md",
+        "LINKED1955.md",
+        &[
+            ("linked1955.md", "- [ ] one\n".as_bytes()),
+            ("New.md", "[[LINKED1955]]\n".as_bytes()),
+        ],
+    );
+    plant_alias_row(&session, "linked1955.md", "LINKED1955.md");
+    point_link_at(&session, "LINKED1955", "LINKED1955.md");
+
+    session.scan_initial(&CancelToken::new()).unwrap();
+
+    assert_eq!(
+        index_paths(&session, "files"),
+        strings(&["New.md", "linked1955.md"])
+    );
+    assert_eq!(
+        link_targets(&session, "New.md"),
+        vec![Some("linked1955.md".to_string())]
+    );
+}
+
+/// Item 2, the sweep's half: the bind step removes the row under the alias,
+/// and the link that named it resolves to the stored note in the same sweep.
+#[test]
+fn a_link_resolved_to_an_alias_row_the_sweep_removes_resolves_to_the_stored_note() {
+    let (_tmp, _provider, session) = one_alias_vault_holding(
+        "swept1955.md",
+        "SWEPT1955.md",
+        &[
+            ("swept1955.md", "- [ ] one\n".as_bytes()),
+            ("New.md", "[[SWEPT1955]]\n".as_bytes()),
+        ],
+    );
+    plant_alias_row(&session, "swept1955.md", "SWEPT1955.md");
+    point_link_at(&session, "SWEPT1955", "SWEPT1955.md");
+    plant_marker(&session, "SWEPT1955.md", false);
+
+    assert_eq!(vault_tasks(&session), strings(&["swept1955.md: one"]));
+    assert_eq!(
+        index_paths(&session, "files"),
+        strings(&["New.md", "swept1955.md"])
+    );
+    assert_eq!(
+        link_targets(&session, "New.md"),
+        vec![Some("swept1955.md".to_string())]
+    );
+}
+
+/// #1955 (comment 6934246381, item 3): a move that starts after the sweep
+/// selected its markers keeps its source row. The mover takes the
+/// structural lock, plants a held marker under each spelling and renames
+/// the file, all between the sweep's selection and its repair. The repair
+/// sees the held marker under its own writer lock and leaves the path to
+/// the sweep after the move. Before, the repair found the source gone and
+/// removed its row, so the mover's index commit failed on the missing
+/// source and rolled the rename back.
+#[test]
+fn a_move_that_starts_after_the_sweeps_selection_keeps_its_source_row() {
+    let (tmp, session) = make_vault(|provider| {
+        provider.write_file("mover1955.md", b"- [ ] one\n").unwrap();
+    });
+    session.scan_initial(&CancelToken::new()).unwrap();
+    // A save's marker, aged: the sweep selects it.
+    plant_marker(&session, "mover1955.md", false);
+    let db_path = session.conn.lock().unwrap().path().unwrap().to_string();
+    let root = tmp.path().to_path_buf();
+    // A move holds the structural lock from before it plants its markers
+    // until its index commit.
+    let active_move = VaultStructuralLock::acquire(&session.interior).unwrap();
+    crate::session::orphan_repair_seam::install(move || {
+        let conn = crate::db::open_connection(
+            std::path::Path::new(&db_path),
+            crate::db::Access::ReadWrite,
+        )
+        .unwrap();
+        for path in ["mover1955.md", "moved1955.md"] {
+            conn.execute(
+                "INSERT INTO text_write_intents(path, created_ms, token, registered_epoch)
+                 VALUES (?1, ?2, ?3, 0)",
+                rusqlite::params![
+                    path,
+                    VaultSession::HELD_MOVE_MARKER_MS,
+                    fresh_intent_token()
+                ],
+            )
+            .unwrap();
+        }
+        std::fs::rename(root.join("mover1955.md"), root.join("moved1955.md")).unwrap();
+    });
+
+    vault_tasks(&session);
+
+    assert_eq!(index_paths(&session, "files"), strings(&["mover1955.md"]));
+    assert_eq!(
+        index_paths(&session, "text_write_intents"),
+        strings(&["moved1955.md", "mover1955.md", "mover1955.md"])
+    );
+
+    // The move stopped after its rename. Once its lock is free, the next
+    // sweep settles both spellings.
+    drop(active_move);
+    assert_eq!(vault_tasks(&session), strings(&["moved1955.md: one"]));
+    assert_eq!(index_paths(&session, "files"), strings(&["moved1955.md"]));
+    assert_eq!(index_paths(&session, "text_write_intents"), no_markers());
+}
+
+/// #1955 (comment 6934246381, item 5): a mover that stopped after the volume
+/// applied its case-only rename of a folder, and before its index commit,
+/// leaves the folder's row and the note's row under the old spelling and a
+/// held marker under each spelling of the note. After the next task query
+/// the folder is listed once, under the spelling the volume holds. Before,
+/// the sweep moved the note's row and left the folder's row under the old
+/// spelling, so the Files tree showed the old folder, empty, and no new
+/// one until a scan.
+#[test]
+fn a_stopped_case_only_folder_rename_leaves_the_folder_listed_under_the_stored_spelling() {
+    let (_tmp, _provider, session) = one_alias_vault_holding(
+        "docs1955/Note.md",
+        "Docs1955/Note.md",
+        &[("docs1955/Note.md", "- [ ] one\n".as_bytes())],
+    );
+    // The index as the mover left it: every row under the old spelling.
+    {
+        let conn = session.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE files SET path = 'Docs1955/Note.md' WHERE path = 'docs1955/Note.md'",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE dirs SET path = 'Docs1955', name = 'Docs1955' WHERE path = 'docs1955'",
+            [],
+        )
+        .unwrap();
+    }
+    assert_eq!(index_paths(&session, "dirs"), strings(&["Docs1955"]));
+    plant_marker(&session, "Docs1955/Note.md", true);
+    plant_marker(&session, "docs1955/Note.md", true);
+
+    assert_eq!(vault_tasks(&session), strings(&["docs1955/Note.md: one"]));
+    assert_eq!(
+        index_paths(&session, "files"),
+        strings(&["docs1955/Note.md"])
+    );
+    assert_eq!(index_paths(&session, "dirs"), strings(&["docs1955"]));
+    assert_eq!(index_paths(&session, "text_write_intents"), no_markers());
+}
+
+/// #1955 (comment 6934246381, item 6): a folder's case-only rename moves a
+/// stray row with the folder. A stray is a row under the folder that the
+/// rename's frozen list did not hold. Its old path still answers on an
+/// aliasing volume, as an alias of the new one, so the index update asks
+/// the volume for the stored spelling, as it does for the folders inside.
+/// Before, it asked only whether the old path answered, kept the row under
+/// the alias and left both spellings to a sweep.
+#[test]
+fn a_stray_row_under_a_case_renamed_folder_moves_with_it() {
+    let (_tmp, _provider, session) = one_alias_vault_holding(
+        "pile1955/Stray.md",
+        "Pile1955/Stray.md",
+        &[
+            ("pile1955/Note.md", "# note\n".as_bytes()),
+            ("pile1955/Stray.md", "# stray\n".as_bytes()),
+        ],
+    );
+    // The index as it stood before the rename, which the volume applied.
+    {
+        let conn = session.conn.lock().unwrap();
+        for (from, to) in [
+            ("pile1955/Note.md", "Pile1955/Note.md"),
+            ("pile1955/Stray.md", "Pile1955/Stray.md"),
+        ] {
+            conn.execute(
+                "UPDATE files SET path = ?1 WHERE path = ?2",
+                rusqlite::params![to, from],
+            )
+            .unwrap();
+        }
+        conn.execute(
+            "UPDATE dirs SET path = 'Pile1955', name = 'Pile1955' WHERE path = 'pile1955'",
+            [],
+        )
+        .unwrap();
+    }
+    {
+        let mut conn = session.conn.lock().unwrap();
+        let tx = conn.transaction().unwrap();
+        rename_prefix_in_index(
+            &tx,
+            session.provider.as_ref(),
+            "Pile1955",
+            "pile1955",
+            &[("Pile1955/Note.md".to_string(), "pile1955/Note.md".to_string())],
+        )
+        .unwrap();
+        tx.commit().unwrap();
+    }
+
+    assert_eq!(
+        index_paths(&session, "files"),
+        strings(&["pile1955/Note.md", "pile1955/Stray.md"])
+    );
+    assert_eq!(index_paths(&session, "dirs"), strings(&["pile1955"]));
+}
