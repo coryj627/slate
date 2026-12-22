@@ -306,6 +306,25 @@ fn delete_leaves_dangling_inbound_as_per_row_ghosts() {
     );
 }
 
+/// 1955/6960095863.6: a file written outside Slate after the scan has no
+/// `files` row. Deleting it through the session stages no graph removal for
+/// a node the graph never had, so the index stays live and equal to a
+/// rebuild, and a debug build never meets the replay's "removed file had no
+/// node" assertion.
+#[test]
+fn deleting_a_file_with_no_row_keeps_the_graph_live() {
+    let (tmp, session) = make_vault(|p| {
+        p.write_file("a.md", b"[[b]]").unwrap();
+    });
+    session.scan_initial(&CancelToken::new()).unwrap();
+    let _ = built_nodes(&session);
+    std::fs::write(tmp.path().join("outside.md"), b"# Outside\n").unwrap();
+
+    session.delete_file("outside.md").unwrap();
+
+    assert_matches_rebuild(&session, "delete_file of a file with no row");
+}
+
 #[test]
 fn delete_folder_with_interlinked_files_matches_rebuild() {
     let (_tmp, session) = make_vault(|p| {

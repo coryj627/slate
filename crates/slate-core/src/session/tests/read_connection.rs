@@ -11,6 +11,7 @@
 //! held connection fails at its deadline instead of hanging the run.
 
 use super::common::make_vault;
+use super::oplog_logging::{TEST_LOCK, capture_buffer, clear_this_thread, drain_this_thread};
 use super::*;
 use crate::session::read_seat::{Fallback, idle, read_seat_test_hook};
 use std::cell::Cell;
@@ -31,6 +32,12 @@ const PAST_THE_SPACING: Duration = Duration::from_millis(1_001);
 /// to schedule the rank's thread, and a wait that does not watch its token
 /// still never answers within it (the merge judge's minor 1).
 pub(super) const CANCELLED_ANSWER_BOUND: Duration = Duration::from_millis(1_000);
+
+/// How long a cancellation fact sleeps between seeing the rank reach its
+/// wait and cancelling it: a test thread descheduled past the seat's 250 ms
+/// bound (1955/7273898338.3). Only a missing cancellation may fail a fact
+/// that sleeps it.
+const DESCHEDULED: Duration = Duration::from_millis(300);
 
 fn note(index: usize) -> String {
     format!(
@@ -592,6 +599,60 @@ fn a_failed_open_or_read_falls_back_and_the_read_connection_comes_back() {
     );
 }
 
+/// 1955/7273898338.1: the read connection's recovery is not a warning. The
+/// first failed open warns that reads use the session's connection; the
+/// open that follows it logs at info. Of retirements in a row with no read
+/// served between them, the first logs at warn and the rest at debug, so a
+/// volume where the open succeeds and every read fails warns once, not once
+/// a second while the reader types.
+#[test]
+fn the_read_connections_recovery_logs_at_info_and_retirements_in_a_row_warn_once() {
+    let _guard = TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let buf = capture_buffer();
+    log::set_max_level(log::LevelFilter::Debug);
+    clear_this_thread(buf);
+    let (_tmp, session) = scanned_vault(5);
+
+    with_hook(
+        |point| {
+            (point == read_seat_test_hook::Point::Open)
+                .then(|| read_seat_test_hook::sqlite_error(rusqlite::ffi::SQLITE_CANTOPEN))
+        },
+        || rank(&session),
+    )
+    .unwrap();
+    session.step_read_clock_for_tests(PAST_THE_SPACING);
+    rank(&session).unwrap();
+    for _ in 0..3 {
+        with_hook(
+            |point| {
+                (point == read_seat_test_hook::Point::Read)
+                    .then(|| read_seat_test_hook::sqlite_error(rusqlite::ffi::SQLITE_IOERR))
+            },
+            || rank(&session),
+        )
+        .unwrap();
+        session.step_read_clock_for_tests(PAST_THE_SPACING);
+    }
+
+    let records = drain_this_thread(buf);
+    let levels = |needle: &str| -> Vec<log::Level> {
+        records
+            .iter()
+            .filter(|record| record.message.contains(needle))
+            .map(|record| record.level)
+            .collect()
+    };
+    assert_eq!(levels("read connection is not open"), [log::Level::Warn]);
+    assert_eq!(levels("read connection is open"), [log::Level::Info]);
+    assert_eq!(
+        levels("failed and was closed"),
+        [log::Level::Warn, log::Level::Debug, log::Level::Debug]
+    );
+}
+
 /// CB-45b fact 8: a busy answer costs one fallback, keeps the read
 /// connection and does not hold the seat: while that rank waits for the
 /// held session's connection, a second rank answers from the read
@@ -777,6 +838,7 @@ fn a_rank_waiting_for_the_seat_is_cancelled_within_its_bound() {
             log.extend(session.take_read_log_for_tests());
             std::thread::sleep(Duration::from_millis(2));
         }
+        std::thread::sleep(DESCHEDULED);
         cancel.cancel();
         let answered = answer_rx.recv_timeout(CANCELLED_ANSWER_BOUND);
         drop(conn);
@@ -805,6 +867,7 @@ fn rank_cancelled_once_it_logs(
     session: &VaultSession,
     reached: ReadEvent,
     wait_for: Duration,
+    descheduled: Duration,
     hold: impl FnOnce(&rusqlite::Connection),
     release: impl FnOnce(&rusqlite::Connection),
 ) -> (
@@ -827,6 +890,7 @@ fn rank_cancelled_once_it_logs(
             log.extend(session.take_read_log_for_tests());
             std::thread::sleep(Duration::from_millis(2));
         }
+        std::thread::sleep(descheduled);
         let took = started.elapsed();
         cancel.cancel();
         let answered = answer_rx.recv_timeout(CANCELLED_ANSWER_BOUND);
@@ -848,8 +912,14 @@ fn a_rank_waiting_for_the_writer_is_cancelled_within_its_bound() {
     session.take_read_log_for_tests();
 
     let waiting = ReadEvent::ServedByMain(Fallback::NoReadConnection);
-    let (answered, log, _) =
-        rank_cancelled_once_it_logs(&session, waiting, ANSWER_DEADLINE, |_| {}, |_| {});
+    let (answered, log, _) = rank_cancelled_once_it_logs(
+        &session,
+        waiting,
+        ANSWER_DEADLINE,
+        Duration::ZERO,
+        |_| {},
+        |_| {},
+    );
     assert_eq!(
         log,
         [waiting],
@@ -887,6 +957,7 @@ fn a_first_open_on_a_locked_cache_gives_up_within_the_read_connections_busy_time
         &session,
         fell_back,
         Duration::from_secs(10),
+        ANSWER_DEADLINE,
         |held| held.execute_batch("BEGIN EXCLUSIVE").unwrap(),
         |held| held.execute_batch("ROLLBACK").unwrap(),
     );

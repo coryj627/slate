@@ -1124,6 +1124,61 @@ fn a_cancel_after_the_commit_keeps_the_scan_and_skips_its_maintenance() {
     assert!(phases.contains(&IndexPhase::ScanFinished), "{phases:?}");
 }
 
+/// 1955/7075132994.1: a scan that ends before its commit still ends the
+/// phase pair it began, whether it was cancelled before it started,
+/// cancelled at its first file, or failed (here a schema skew: another
+/// process migrated the cache). A listener hears `ScanStarted` and then one
+/// `ScanFinished`, so a host that keeps a scanning state on the pair clears
+/// it.
+#[test]
+fn a_scan_that_ends_before_its_commit_still_finishes_its_phase_events() {
+    let (tmp, session) = tail_vault();
+    let recorder = Arc::new(ChangeRecorder::default());
+    session.register_event_listener(recorder.clone());
+    let phases = || std::mem::take(&mut *recorder.phases.lock().unwrap());
+    let bracket = [IndexPhase::ScanStarted, IndexPhase::ScanFinished];
+
+    let cancelled = CancelToken::new();
+    cancelled.cancel();
+    let before_it_started = session.rescan_with_progress(&cancelled, None);
+    assert!(
+        matches!(before_it_started, Err(VaultError::Cancelled)),
+        "{before_it_started:?}"
+    );
+    assert_eq!(phases(), bracket, "cancelled before it started");
+
+    let CancelledAt { result, fired, .. } = rescan_cancelled_at(&session, "file", 1);
+    assert!(fired);
+    assert!(matches!(result, Err(VaultError::Cancelled)), "{result:?}");
+    assert_eq!(phases(), bracket, "cancelled at its first file");
+
+    let skew = |insert: bool| {
+        let conn = rusqlite::Connection::open(tmp.path().join(".slate/cache.sqlite")).unwrap();
+        if insert {
+            conn.execute(
+                "INSERT INTO schema_version (version, applied_at_ms, description)
+                 VALUES (9999, 0, 'a later build')",
+                [],
+            )
+            .unwrap();
+        } else {
+            conn.execute("DELETE FROM schema_version WHERE version = 9999", [])
+                .unwrap();
+        }
+    };
+    skew(true);
+    let failed = session.rescan_with_progress(&CancelToken::new(), None);
+    skew(false);
+    assert!(
+        matches!(
+            failed,
+            Err(VaultError::Db(crate::db::DbError::SchemaVersionSkew { .. }))
+        ),
+        "{failed:?}"
+    );
+    assert_eq!(phases(), bracket, "failed before its commit");
+}
+
 /// Codex PR 7 round 4, finding 4: a board the walk saw that the post-walk
 /// canvas pass cannot read (unreadable between the walk and its tail) is a
 /// counted error — the scan is incomplete, never "complete" over stale
