@@ -948,8 +948,11 @@ pub trait VaultEventListener: Send + Sync {
     fn on_file_change(&self, _event: FileChangeEvent) {}
 
     /// #802: coarse index lifecycle. `files_seen` is nonzero only for
-    /// [`IndexPhase::ScanFinished`]. Default no-op; same
-    /// no-synchronous-reentry rule as [`Self::on_file_change`].
+    /// [`IndexPhase::ScanFinished`]. Every [`IndexPhase::ScanStarted`] is
+    /// followed by one `ScanFinished`: a scan that fails or is cancelled
+    /// before its commit sends it with `files_seen` 0 (plan 47 CB-46).
+    /// Default no-op; same no-synchronous-reentry rule as
+    /// [`Self::on_file_change`].
     fn on_index_phase(&self, _phase: IndexPhase, _files_seen: u64) {}
 
     /// Plan 43 PR 20a (#1267): files changed outside this session. One
@@ -2112,8 +2115,10 @@ impl VaultSession {
     /// Cross-process-aware revision for PAGED index snapshots
     /// (adversarial round 14). [`Self::interaction_generation`] is
     /// session-local: another PROCESS committing to the shared cache
-    /// database never advances it, so a paging cursor could read a
-    /// mutated index with both before/after checks still equal.
+    /// database advances it only at this session's next change-feed
+    /// window (plan 47 CB-46), so between the commit and that window a
+    /// paging cursor could read a mutated index with both before/after
+    /// checks still equal.
     /// SQLite's `data_version` pragma increments exactly when a
     /// DIFFERENT connection commits; summing both axes (each
     /// non-decreasing) makes "unchanged between reads" honest across
