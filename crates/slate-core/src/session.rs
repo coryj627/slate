@@ -19801,7 +19801,7 @@ fn rename_prefix_in_index(
     // and kept the row under the alias until a sweep removed it. Any other
     // answer names an entry that is there (through an in-vault junction
     // ancestor the volume answers with the target's spelling) and stays
-    // live, so `moved_to` is the only answer that counts as absent.
+    // live. No answer counts as absent too, and a failed lookup as unknown.
     let probe = |p: &str, moved_to: Option<&str>| -> u8 {
         match provider.canonical_path(p) {
             Ok(Some(stored)) if Some(stored.as_str()) == moved_to => 1,
