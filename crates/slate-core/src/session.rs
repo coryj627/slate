@@ -19982,8 +19982,10 @@ fn unbind_links_naming_alias(
 /// an in-vault junction with the junction's own name while a path beneath
 /// it binds to the target's spelling, is no alias, and its rows stay (46-03
 /// red team round 1, finding 2). The stored folders get any row they lack.
-/// No fold rule is used. A failed lookup is the caller's error (contract 32
-/// I7), and the caller's transaction then commits nothing.
+/// No fold rule is used. A failed folder lookup leaves that folder's rows
+/// for the next scan, which lists the folder under the spelling the volume
+/// stores, and the binding goes on: the bound path's own lookup has already
+/// answered, and its marker still settles (46-03 red team round 2, nit 5).
 fn rebind_alias_folders(
     tx: &rusqlite::Transaction,
     provider: &dyn VaultProvider,
@@ -20008,7 +20010,11 @@ fn rebind_alias_folders(
         }
         let stored_folder = stored_parts[..=at].join("/");
         let alias_folder = alias_parts[..=at].join("/");
-        if provider.canonical_path(&alias_folder)?.as_deref() != Some(stored_folder.as_str()) {
+        let is_alias = matches!(
+            provider.canonical_path(&alias_folder),
+            Ok(Some(folder)) if folder == stored_folder
+        );
+        if !is_alias {
             continue;
         }
         // The folders above `at` carry their stored spellings by now.
