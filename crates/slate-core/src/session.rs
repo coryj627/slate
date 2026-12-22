@@ -1225,7 +1225,9 @@ pub(crate) mod export_write_seam {
 
 /// Test seam (#1955, comment 6934246381, item 3): runs once on this thread in
 /// the abandoned-intent sweep, after its markers are selected and bound and
-/// before its first repair, so a fact can start a move in between.
+/// before its first repair, so a fact can start a move in between. The
+/// host's `repair_or_contain_path` fires it too, after its held-marker check
+/// and before its repair (46-03 red team round 2, finding 2).
 #[cfg(test)]
 pub(crate) mod orphan_repair_seam {
     use std::cell::RefCell;
@@ -8335,6 +8337,8 @@ impl VaultSession {
         } else {
             None
         };
+        #[cfg(test)]
+        orphan_repair_seam::fire();
         let epoch_before_attempt: Option<i64> = conn
             .query_row(
                 "SELECT index_epoch FROM files WHERE path = ?1",
