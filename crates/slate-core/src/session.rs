@@ -2115,10 +2115,11 @@ impl VaultSession {
     /// Cross-process-aware revision for PAGED index snapshots
     /// (adversarial round 14). [`Self::interaction_generation`] is
     /// session-local: another PROCESS committing to the shared cache
-    /// database advances it only at this session's next change-feed
-    /// window (plan 47 CB-46), so between the commit and that window a
-    /// paging cursor could read a mutated index with both before/after
-    /// checks still equal.
+    /// database advances it only at a change-feed window of this session
+    /// that carries another session's row, or at a gap (plan 47 CB-46),
+    /// and never in a session that never reads the feed (the CLI). Until
+    /// then a paging cursor could read a mutated index with both
+    /// before/after checks still equal.
     /// SQLite's `data_version` pragma increments exactly when a
     /// DIFFERENT connection commits; summing both axes (each
     /// non-decreasing) makes "unchanged between reads" honest across
