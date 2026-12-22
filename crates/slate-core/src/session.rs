@@ -3809,7 +3809,7 @@ impl VaultSession {
             force_rebuild = true;
         }
         let mut graph_sink = self.graph_sink();
-        let report = scan_vault(
+        let report = match scan_vault(
             self.provider.as_ref(),
             &mut conn,
             self.config.parser_version,
@@ -3817,7 +3817,19 @@ impl VaultSession {
             cancel,
             listener.as_deref(),
             &mut graph_sink,
-        )?;
+        ) {
+            Ok(report) => report,
+            Err(error) => {
+                // Plan 47 CB-46 (1955/7075132994.1): a scan that failed or
+                // was cancelled before its commit still ends the phase pair
+                // it began, so a listener that heard `ScanStarted` hears its
+                // end. It kept no file, so the count is 0.
+                drop(conn);
+                drop(watch_scan);
+                self.notify_index_phase(IndexPhase::ScanFinished, 0);
+                return Err(error);
+            }
+        };
         watch_scan.committed(report.complete);
         // W7-7 PR 7 (rounds 25-27): each error was logged in full as it
         // happened (ScanReport::record_error); the report holds a count.
