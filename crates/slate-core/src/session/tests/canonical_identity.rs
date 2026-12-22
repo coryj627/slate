@@ -2302,3 +2302,209 @@ fn a_bind_through_an_in_vault_junction_moves_no_folder_rows() {
 
     assert_eq!(index_paths(&session, "dirs"), dirs);
 }
+
+/// The paths of the graph's file nodes, in the graph's canonical order.
+fn graph_file_nodes(session: &VaultSession) -> Vec<String> {
+    session
+        .with_graph(|g| g.canonical_nodes())
+        .unwrap()
+        .into_iter()
+        .filter_map(|(key, _, _)| match key {
+            crate::graph::NodeKey::Path(path) => Some(path),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A canvas the stand-in aliasing provider stores as `board1955.canvas`.
+const CANVAS_1955: &str = include_str!("../../../tests/fixtures/canvas/sample.canvas");
+
+/// 46-03 red team round 2, finding 1 (item 1's class): a canvas opened
+/// through an alias of its stored spelling adds no `files` row and no
+/// graph node, and the handle's save and close work under the stored
+/// spelling. Before, the open checked and wrote the row under the
+/// caller's spelling, so the index and the graph held the canvas twice
+/// until a scan.
+#[test]
+fn a_canvas_opened_through_an_alias_adds_no_row_and_no_graph_node() {
+    let (_tmp, _provider, session) = one_alias_vault_holding(
+        "board1955.canvas",
+        "BOARD1955.canvas",
+        &[("board1955.canvas", CANVAS_1955.as_bytes())],
+    );
+    let _ = session.with_graph(|g| g.node_count()).unwrap(); // the graph is live
+    assert_eq!(graph_file_nodes(&session), strings(&["board1955.canvas"]));
+
+    let info = session.open_canvas("BOARD1955.canvas").unwrap();
+
+    assert_eq!(
+        index_paths(&session, "files"),
+        strings(&["board1955.canvas"])
+    );
+    assert_eq!(graph_file_nodes(&session), strings(&["board1955.canvas"]));
+
+    let applied = session
+        .canvas_apply(
+            info.handle,
+            crate::canvas::apply::CanvasAction {
+                name: "create card".into(),
+                ops: vec![crate::canvas::apply::CanvasOp::CreateNode {
+                    id: "alias-1955".into(),
+                    content: crate::canvas::apply::CanvasNodeContent::Text {
+                        text: "Through the alias".into(),
+                    },
+                    x: 0.0,
+                    y: 900.0,
+                    width: 260.0,
+                    height: 140.0,
+                    color: None,
+                }],
+            },
+        )
+        .unwrap();
+    assert!(applied.indexed, "the save's index step committed");
+    session.close_canvas(info.handle);
+
+    assert!(
+        session
+            .read_text("board1955.canvas")
+            .unwrap()
+            .contains("Through the alias")
+    );
+    assert_eq!(
+        index_paths(&session, "files"),
+        strings(&["board1955.canvas"])
+    );
+    assert_eq!(graph_file_nodes(&session), strings(&["board1955.canvas"]));
+    assert!(session.graph_is_built(), "the graph was dropped");
+    let fresh = session.graph_rebuild_reference().unwrap();
+    assert!(
+        session.with_graph(|g| g.deep_equals(&fresh)).unwrap(),
+        "the graph differs from a rebuild"
+    );
+}
+
+/// 46-03 red team round 2, finding 2 (item 3's gap on the host's route):
+/// a move that plants its held markers after the host repair's held-marker
+/// check, and before its repair, keeps its source row, and the host hears
+/// `Declined` and retries. The repair reads the deferral again under its
+/// own writer lock, as the sweep's does. Before, the repair found the
+/// source gone, removed its row and reported `Repaired`, and the move's
+/// index commit then failed on the missing source.
+#[test]
+fn a_move_that_starts_after_the_host_repairs_marker_check_keeps_its_source_row() {
+    let (tmp, session) = make_vault(|provider| {
+        provider.write_file("host1955.md", b"- [ ] one\n").unwrap();
+    });
+    session.scan_initial(&CancelToken::new()).unwrap();
+    let db_path = session.conn.lock().unwrap().path().unwrap().to_string();
+    let root = tmp.path().to_path_buf();
+    let active_move = VaultStructuralLock::acquire(&session.interior).unwrap();
+    crate::session::orphan_repair_seam::install(move || {
+        let conn = crate::db::open_connection(
+            std::path::Path::new(&db_path),
+            crate::db::Access::ReadWrite,
+        )
+        .unwrap();
+        for path in ["host1955.md", "hosted1955.md"] {
+            conn.execute(
+                "INSERT INTO text_write_intents(path, created_ms, token, registered_epoch)
+                 VALUES (?1, ?2, ?3, 0)",
+                rusqlite::params![
+                    path,
+                    VaultSession::HELD_MOVE_MARKER_MS,
+                    fresh_intent_token()
+                ],
+            )
+            .unwrap();
+        }
+        std::fs::rename(root.join("host1955.md"), root.join("hosted1955.md")).unwrap();
+    });
+
+    let outcome = session.repair_or_contain_path("host1955.md").unwrap();
+
+    assert_eq!(outcome, TaskIndexRepairOutcome::Declined);
+    assert_eq!(index_paths(&session, "files"), strings(&["host1955.md"]));
+    drop(active_move);
+}
+
+/// 46-03 red team round 2, nit 5: a folder lookup that fails in the sweep's
+/// bind step skips that folder's rows and nothing else. The note binds to
+/// its stored spelling and its markers clear; the folder row stays under
+/// the old spelling, and the next scan lists the folder under the stored
+/// one. Before, the failed folder lookup failed the whole bind, and the
+/// marker's repair with it.
+#[test]
+fn a_folder_lookup_that_fails_in_the_bind_step_leaves_that_folder_to_a_scan() {
+    let (_tmp, provider, session) = one_alias_vault_holding(
+        "dossier1955/Note.md",
+        "Dossier1955/Note.md",
+        &[("dossier1955/Note.md", "- [ ] one\n".as_bytes())],
+    );
+    {
+        let conn = session.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE files SET path = 'Dossier1955/Note.md' WHERE path = 'dossier1955/Note.md'",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE dirs SET path = 'Dossier1955', name = 'Dossier1955'
+             WHERE path = 'dossier1955'",
+            [],
+        )
+        .unwrap();
+    }
+    plant_marker(&session, "Dossier1955/Note.md", true);
+    plant_marker(&session, "dossier1955/Note.md", true);
+    *provider.lookup_fails_for.lock().unwrap() = Some("Dossier1955");
+
+    assert_eq!(vault_tasks(&session), strings(&["dossier1955/Note.md: one"]));
+    assert_eq!(
+        index_paths(&session, "files"),
+        strings(&["dossier1955/Note.md"])
+    );
+    assert_eq!(index_paths(&session, "text_write_intents"), no_markers());
+    assert_eq!(index_paths(&session, "dirs"), strings(&["Dossier1955"]));
+
+    session.scan_initial(&CancelToken::new()).unwrap();
+
+    assert_eq!(index_paths(&session, "dirs"), strings(&["dossier1955"]));
+}
+
+/// 46-03 red team round 1, fix 5: a scan's prune asks the volume for a
+/// pruned row's stored spelling only when a link names the row. A row no
+/// link names costs no lookup; a row under an alias that a link names
+/// costs one.
+#[test]
+fn a_scans_prune_looks_up_only_the_rows_a_link_names() {
+    let (tmp, provider, session) = one_alias_vault_holding(
+        "named1955.md",
+        "NAMED1955.md",
+        &[
+            ("named1955.md", "# named\n".as_bytes()),
+            ("New.md", "[[NAMED1955]]\n".as_bytes()),
+            ("plain1955.md", "# plain\n".as_bytes()),
+        ],
+    );
+    let lookups = || provider.lookups.load(std::sync::atomic::Ordering::SeqCst);
+
+    std::fs::remove_file(tmp.path().join("plain1955.md")).unwrap();
+    let before = lookups();
+    session.scan_initial(&CancelToken::new()).unwrap();
+    assert_eq!(
+        index_paths(&session, "files"),
+        strings(&["New.md", "named1955.md"])
+    );
+    assert_eq!(lookups(), before, "no link names the pruned row");
+
+    plant_alias_row(&session, "named1955.md", "NAMED1955.md");
+    point_link_at(&session, "NAMED1955", "NAMED1955.md");
+    let before = lookups();
+    session.scan_initial(&CancelToken::new()).unwrap();
+    assert_eq!(
+        index_paths(&session, "files"),
+        strings(&["New.md", "named1955.md"])
+    );
+    assert_eq!(lookups(), before + 1, "a link names the pruned alias row");
+}

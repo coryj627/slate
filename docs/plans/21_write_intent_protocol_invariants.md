@@ -163,34 +163,52 @@ Six classes, all resolved in code plus one register entry:
   Directory rows apply the same source-Live rule so file and directory trees
   cannot split.
   *Amended by #1955 (plan 47 CB-46, PR 46-03, 2026-12-22):* that sentence
-  stopped holding with #1975, and the two rules now differ on purpose.
-  #1975 made the directory rule ask the volume for the stored
-  spelling: a folder row under the moved prefix, other than the prefix's
-  own row, stays only when the volume answers its old path with that same
-  spelling, and any other answer, a failed lookup included, moves it
-  (`session.rs:19900-19907`; the prefix's own row always moves). The stray
-  probe kept asking for existence (the named exception under "Rules for
-  future changes"). 46-03 makes it ask the volume too, with a narrower
-  rule (`session.rs:19793-19800`): a stray's old path is absent only when
-  the volume answers it with the path this move gives the row, any other
+  never held for folder rows. In the rule's first code (W4-3, 79e80eb8,
+  #1076) the stray probe sorted each side into Live (`stat` succeeded),
+  ProvenAbsent (NotFound) or Unknown (any other error), but a folder row
+  under the moved prefix stayed only when `stat` of its old path
+  succeeded: any error moved it, and the prefix's own row always moved.
+  #1975 (c84a08ef, PR #1982) changed only the question the folder-row
+  probe asks, from whether the old path is there to whether the volume
+  stores it under that same spelling, so that a case-only rename moves
+  the folder rows inside it; any other answer, a failed lookup included,
+  still moves the row. 46-03 changes the stray probe
+  (`session.rs:19805-19812`): a stray's old path is ProvenAbsent only when
+  the volume answers it with the path this move gives the row; any other
   answer is Live, no answer is ProvenAbsent and a failed lookup is
   Unknown. A stray whose destination already has a row keeps its row, and
-  both paths are marked (`session.rs:19820-19832`). The folder rows do not
-  take the narrower rule: a stray kept live is marked and the sweep builds
-  its destination's row, but a folder row has no marker, so a folder row
-  kept at its old path would leave the moved folder with none until a scan
-  (`session.rs:19891-19899`). The two trees can therefore split, each case
-  until the next sweep or scan: a stray kept Live under an in-vault
-  junction ancestor while the prefix's folder row moved (the next sweep's
-  bind step binds that path to the junction target's spelling and removes
-  the row; a scan skips links and prunes it); a stray kept under a source
-  folder a racing save recreated, whose folder row moved with the prefix
-  (the next scan lists the folder); and a stray left at an Unknown probe or
-  at a taken destination (the next sweep reads both marked paths, and its
-  bind step removes a row under an alias).
+  both paths are marked (`session.rs:19832-19845`). The folder rows keep
+  their rule (`session.rs:19903-19919`): a stray kept Live is marked and
+  the sweep builds its destination's row, but a folder row has no marker,
+  so a folder row kept at its old path would leave the moved folder with
+  none until a scan. The file and folder trees can split in these cases,
+  each until the next sweep or scan:
+  - A stray kept Live under an in-vault junction ancestor while the
+    prefix's folder row moved. The split is proven by
+    `a_stray_row_under_an_in_vault_junction_ancestor_stays_live`
+    (Windows). That the next sweep's bind step binds the path to the
+    target's spelling and removes the row, and that a scan, which skips
+    links, prunes it, is read from the code.
+  - A stray kept Live under a source folder a racing save recreated, whose
+    folder row moved with the prefix. Read from the code; this split is
+    older than #1975 (79e80eb8). The next scan lists the folder.
+  - A stray left at an Unknown probe. Read from the code. The next sweep
+    reads both marked paths; when it finds the stray at its own spelling
+    the row stays, and only a scan gives its folder a row again.
+  - A stray whose destination already has a row. The split and the next
+    sweep's heal are proven by
+    `a_stray_row_whose_new_path_has_a_row_already_is_left_to_the_sweep`.
 - **Per-path deferral**: a path whose HELD marker's structural claim fails
   defers every token — aged save markers included — and the host repair route
   returns Declined, so no repair can commit a mid-move snapshot.
+  *Amended by #1955 (plan 47 CB-46, PR 46-03, 2026-12-22):* for
+  `repair_or_contain_path` this holds only since 46-03. The route checked
+  the held marker before its repair's transaction, so a move in another
+  process could plant in between and lose its source row to the repair.
+  The repair now reads the marker again under its writer lock, as the
+  sweep's does, and the route declines (`session.rs:8338-8359`; proven by
+  `a_move_that_starts_after_the_host_repairs_marker_check_keeps_its_source_row`).
+  `reindex_path` makes no held-marker check.
 - **Durable publication**: `atomic_write` syncs the destination parent
   directory after the rename on POSIX, so the marker-clearing index commit can
   never out-live the publication it vouches for. Windows relies on NTFS
@@ -444,14 +462,30 @@ in `session/tests/canonical_identity.rs`).
   the next sweep's bind step removes that row and reads the stored spelling.
   It converges one sweep later and is left as it is.
   *Amended by #1955 (plan 47 CB-46, PR 46-03, 2026-12-22):* the exception
-  is closed. The stray probe asks for the stored spelling, and after a
-  case-only folder rename the stray's row moves with the folder; its rule
-  is under "Four-state stray classification" above.
+  is closed but for one case. The stray probe asks for the stored
+  spelling, and after a case-only folder rename the stray's row moves with
+  the folder. Where a row already stands at the stray's destination (a
+  save through the alias wrote it), the stray stays under the old
+  spelling, marked, until the next sweep's bind step removes it
+  (`session.rs:19832-19845`; proven by
+  `a_stray_row_whose_new_path_has_a_row_already_is_left_to_the_sweep`).
+  The rule is under "Four-state stray classification" above.
 - Epoch stamps may only be written by code that read the file's bytes inside
   the same transaction (or zeroed by moves). Never stamp as bookkeeping.
 - Test seams follow the `SLATE_TEST_*` env pattern, path-substring-triggered,
   serialized under `ENV_FAULT_GUARD`/`EnvFaultLock`; regressions must be
   bite-verified (temporarily disable the fix and watch the assert fail).
+  *Amended by #1955 (plan 47 CB-46, PR 46-03, 2026-12-22):* one seam is
+  not an environment seam: `orphan_repair_seam` (`session.rs:1226-1248`),
+  a thread-local closure that runs once at the point a fact needs, after
+  the sweep has selected and bound its markers (`session.rs:9011-9012`)
+  and after `repair_or_contain_path`'s held-marker check
+  (`session.rs:8345-8346`), so the fact can start a move from a second
+  connection there. An environment variable can name a path to fail but
+  cannot carry a move's steps, and a thread-local keeps facts that run in
+  parallel from seeing it. No release or library build can reach it: the
+  module and both call sites are `#[cfg(test)]`, which only the crate's
+  own unit-test build sets.
 - A repair's effects outside the index (an event, a graph operation, a
   generation bump) follow from a row it wrote or removed, never from the arm
   it took (#1683). A repair that finds no row and no file clears its

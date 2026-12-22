@@ -1225,7 +1225,9 @@ pub(crate) mod export_write_seam {
 
 /// Test seam (#1955, comment 6934246381, item 3): runs once on this thread in
 /// the abandoned-intent sweep, after its markers are selected and bound and
-/// before its first repair, so a fact can start a move in between.
+/// before its first repair, so a fact can start a move in between. The
+/// host's `repair_or_contain_path` fires it too, after its held-marker check
+/// and before its repair (46-03 red team round 2, finding 2).
 #[cfg(test)]
 pub(crate) mod orphan_repair_seam {
     use std::cell::RefCell;
@@ -8350,14 +8352,21 @@ impl VaultSession {
             rusqlite::params![path, Self::HELD_MOVE_MARKER_MS],
             |row| row.get(0),
         )?;
-        let _move_guard = if path_has_held_marker {
+        // The repair reads the deferral again under its own writer lock, as
+        // the sweep's does (46-03 red team round 2, finding 2): a move in
+        // another process can plant its held markers after this check. A
+        // claim this check made is passed on, so the repair does not ask
+        // again; one the repair could not make leaves `Some(None)`, and
+        // the attempt is declined with nothing read.
+        let mut move_guard: Option<Option<VaultStructuralLock>> = None;
+        if path_has_held_marker {
             match Self::try_acquire_structural_guard(&self.interior) {
-                Some(guard) => Some(guard),
+                Some(guard) => move_guard = Some(Some(guard)),
                 None => return Ok(TaskIndexRepairOutcome::Declined),
             }
-        } else {
-            None
-        };
+        }
+        #[cfg(test)]
+        orphan_repair_seam::fire();
         let epoch_before_attempt: Option<i64> = conn
             .query_row(
                 "SELECT index_epoch FROM files WHERE path = ?1",
@@ -8367,9 +8376,10 @@ impl VaultSession {
             .optional()?;
         let repair = match lookup_failure {
             Some(lookup_err) => Err(lookup_err),
-            None => self.reindex_path_locked(&mut conn, path, &[], None),
+            None => self.reindex_path_locked(&mut conn, path, &[], Some(&mut move_guard)),
         };
         match repair {
+            Ok(()) if matches!(move_guard, Some(None)) => Ok(TaskIndexRepairOutcome::Declined),
             Ok(()) => Ok(TaskIndexRepairOutcome::Repaired),
             Err(repair_err) => match &repair_err {
                 VaultError::Io(_)
@@ -9470,8 +9480,10 @@ impl VaultSession {
         Ok(())
     }
 
-    /// `orphan_guard` is the sweep's structural-lock claim, `None` on a
-    /// host's repair route: with it, a path a move owns waits (see below).
+    /// `orphan_guard` is the caller's structural-lock claim: the sweep's, or
+    /// `repair_or_contain_path`'s, and `None` on `reindex_path`. With it, a
+    /// path a move owns waits (see below), and a claim this repair could not
+    /// make is left as `Some(None)` for the caller to read.
     fn reindex_path_locked(
         &self,
         conn: &mut Connection,
@@ -20003,8 +20015,10 @@ fn unbind_links_naming_alias(
 /// an in-vault junction with the junction's own name while a path beneath
 /// it binds to the target's spelling, is no alias, and its rows stay (46-03
 /// red team round 1, finding 2). The stored folders get any row they lack.
-/// No fold rule is used. A failed lookup is the caller's error (contract 32
-/// I7), and the caller's transaction then commits nothing.
+/// No fold rule is used. A failed folder lookup leaves that folder's rows
+/// for the next scan, which lists the folder under the spelling the volume
+/// stores, and the binding goes on: the bound path's own lookup has already
+/// answered, and its marker still settles (46-03 red team round 2, nit 5).
 fn rebind_alias_folders(
     tx: &rusqlite::Transaction,
     provider: &dyn VaultProvider,
@@ -20029,7 +20043,11 @@ fn rebind_alias_folders(
         }
         let stored_folder = stored_parts[..=at].join("/");
         let alias_folder = alias_parts[..=at].join("/");
-        if provider.canonical_path(&alias_folder)?.as_deref() != Some(stored_folder.as_str()) {
+        let is_alias = matches!(
+            provider.canonical_path(&alias_folder),
+            Ok(Some(folder)) if folder == stored_folder
+        );
+        if !is_alias {
             continue;
         }
         // The folders above `at` carry their stored spellings by now.
@@ -23217,6 +23235,25 @@ impl VaultSession {
     pub fn open_canvas(&self, path: &str) -> Result<CanvasOpenInfo, VaultError> {
         let text = self.read_text(path)?;
         let conn = self.conn.lock().expect("session connection mutex");
+        // A path the index does not hold binds to the stored spelling first,
+        // as a `.base`'s open does (#1955, comment 6934246381, item 1; 46-03
+        // red team round 2, finding 1). Through an alias the check and the
+        // insert below used the caller's spelling, and the index and the
+        // graph held the canvas twice until a scan. The handle keeps the
+        // stored spelling, which its saves bind to anyway. A spelling the
+        // index holds makes no lookup; a failed lookup fails the open
+        // (contract 32 I7).
+        let indexed: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM files WHERE path = ?1)",
+            rusqlite::params![path],
+            |row| row.get(0),
+        )?;
+        let bound = if indexed {
+            path.to_string()
+        } else {
+            self.bind_source_path(path)?.into_owned()
+        };
+        let path = bound.as_str();
         let tx = db::begin_fenced(&conn)?;
 
         // Ensure a files row and its required empty non-Markdown metadata row
