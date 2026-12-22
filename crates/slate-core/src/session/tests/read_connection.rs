@@ -653,6 +653,52 @@ fn the_read_connections_recovery_logs_at_info_and_retirements_in_a_row_warn_once
     );
 }
 
+/// 1955/7273898338.1 (red team round 1, finding 2): a read the read
+/// connection answers ends a run of retirements, so the next retirement
+/// warns again. Release logs keep `warn` and above, so a run that ended
+/// and a new failure stay visible there.
+#[test]
+fn a_retirement_after_an_answered_read_warns_again() {
+    let _guard = TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let buf = capture_buffer();
+    log::set_max_level(log::LevelFilter::Debug);
+    clear_this_thread(buf);
+    let (_tmp, session) = scanned_vault(5);
+    let retire = |session: &VaultSession| {
+        with_hook(
+            |point| {
+                (point == read_seat_test_hook::Point::Read)
+                    .then(|| read_seat_test_hook::sqlite_error(rusqlite::ffi::SQLITE_IOERR))
+            },
+            || rank(session),
+        )
+        .unwrap();
+        session.step_read_clock_for_tests(PAST_THE_SPACING);
+    };
+
+    retire(&session);
+    session.take_read_log_for_tests();
+    rank(&session).unwrap();
+    let served = session.take_read_log_for_tests();
+    assert!(
+        served
+            .iter()
+            .any(|event| matches!(event, ReadEvent::ServedByReader { .. })),
+        "premise: the read connection answered the rank between: {served:?}"
+    );
+    retire(&session);
+
+    let records = drain_this_thread(buf);
+    let levels: Vec<log::Level> = records
+        .iter()
+        .filter(|record| record.message.contains("failed and was closed"))
+        .map(|record| record.level)
+        .collect();
+    assert_eq!(levels, [log::Level::Warn, log::Level::Warn]);
+}
+
 /// CB-45b fact 8: a busy answer costs one fallback, keeps the read
 /// connection and does not hold the seat: while that rank waits for the
 /// held session's connection, a second rank answers from the read

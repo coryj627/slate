@@ -325,6 +325,28 @@ fn deleting_a_file_with_no_row_keeps_the_graph_live() {
     assert_matches_rebuild(&session, "delete_file of a file with no row");
 }
 
+/// 1955/6960095863.6 (red team round 1, nit 7): another session creates
+/// `x.md` after this session built its graph, and this session, which has
+/// read no change-feed window since, deletes it. The shared index holds a
+/// row for `x.md`, but this session's graph has no node for it, so the
+/// delete stages no removal: the graph stays live and equal to a rebuild,
+/// and a debug build never meets the replay's "removed file had no node"
+/// assertion.
+#[test]
+fn deleting_another_sessions_new_file_keeps_the_graph_live() {
+    let (tmp, a) = make_vault(|p| {
+        p.write_file("a.md", b"[[b]]").unwrap();
+    });
+    a.scan_initial(&CancelToken::new()).unwrap();
+    let _ = built_nodes(&a);
+    let b = VaultSession::from_filesystem(tmp.path().to_path_buf()).unwrap();
+    b.create_exclusive("x.md", "# X\n").unwrap();
+
+    a.delete_file("x.md").unwrap();
+
+    assert_matches_rebuild(&a, "delete_file of another session's new file");
+}
+
 #[test]
 fn delete_folder_with_interlinked_files_matches_rebuild() {
     let (_tmp, session) = make_vault(|p| {
