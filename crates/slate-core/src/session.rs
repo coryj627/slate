@@ -17874,15 +17874,25 @@ impl VaultSession {
                 Err(_) => true, // unknown outcome: keep row + marker
             };
             if !recreated {
-                // Plan 47 CB-46 (1955/6960095863.6): a graph removal only
-                // for a row that stood. A file the index never held (written
-                // outside Slate since the last scan) has no node to remove.
-                let row_stood: bool = tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM files WHERE path = ?1)",
-                    rusqlite::params![path],
-                    |row| row.get(0),
-                )?;
-                if row_stood {
+                // Plan 47 CB-46 (1955/6960095863.6, red team round 1 nit 7):
+                // a graph removal only for a node this session's graph
+                // holds. A file the index never held (written outside Slate
+                // since the last scan) has no node, and neither has a file
+                // another session created after this graph was built: the
+                // shared index holds its row, but this session reads it only
+                // at its next change-feed window. With no graph built the
+                // sink stages nothing anyway.
+                let graph_holds_node = self
+                    .graph
+                    .lock()
+                    .expect("graph index mutex")
+                    .as_ref()
+                    .is_none_or(|graph| {
+                        graph
+                            .id_of(&crate::graph::NodeKey::Path(path.to_string()))
+                            .is_some()
+                    });
+                if graph_holds_node {
                     // Inbound snapshot BEFORE the delete: the FK cascade
                     // emits no per-row signal, and rows pointing here stay
                     // resolved-but-dangling (#550, p0_spec rule 1a).
