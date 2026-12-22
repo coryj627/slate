@@ -173,10 +173,10 @@ Six classes, all resolved in code plus one register entry:
   stores it under that same spelling, so that a case-only rename moves
   the folder rows inside it; any other answer, a failed lookup included,
   still moves the row. 46-03 changes the stray probe
-  (`session.rs:19805-19812`): a stray's old path is ProvenAbsent only when
-  the volume answers it with the path this move gives the row; any other
-  answer is Live, no answer is ProvenAbsent and a failed lookup is
-  Unknown. A stray whose destination already has a row keeps its row, and
+  (`session.rs:19805-19812`): a stray's old path is ProvenAbsent in two
+  cases, when the volume answers it with the path this move gives the row
+  (`session.rs:19807`) and when it gives no answer (`session.rs:19809`).
+  Any other answer is Live, and a failed lookup is Unknown. A stray whose destination already has a row keeps its row, and
   both paths are marked (`session.rs:19832-19845`). The folder rows keep
   their rule (`session.rs:19903-19919`): a stray kept Live is marked and
   the sweep builds its destination's row, but a folder row has no marker,
@@ -195,9 +195,12 @@ Six classes, all resolved in code plus one register entry:
   - A stray left at an Unknown probe. Read from the code. The next sweep
     reads both marked paths; when it finds the stray at its own spelling
     the row stays, and only a scan gives its folder a row again.
-  - A stray whose destination already has a row. The split and the next
-    sweep's heal are proven by
+  - A stray whose destination already has a row. The file half, the
+    stray's row kept under its old spelling and removed by the next
+    sweep's bind step, is proven by
     `a_stray_row_whose_new_path_has_a_row_already_is_left_to_the_sweep`.
+    The folder half is read from the code: that fact's vault holds no
+    folder rows between the move and the sweep.
 - **Per-path deferral**: a path whose HELD marker's structural claim fails
   defers every token — aged save markers included — and the host repair route
   returns Declined, so no repair can commit a mid-move snapshot.
@@ -206,8 +209,14 @@ Six classes, all resolved in code plus one register entry:
   the held marker before its repair's transaction, so a move in another
   process could plant in between and lose its source row to the repair.
   The repair now reads the marker again under its writer lock, as the
-  sweep's does, and the route declines (`session.rs:8338-8359`; proven by
-  `a_move_that_starts_after_the_host_repairs_marker_check_keeps_its_source_row`).
+  sweep's does (`session.rs:9512-9527`, in `reindex_path_locked`), and the
+  route declines. Proven by
+  `a_move_that_starts_after_the_host_repairs_marker_check_keeps_its_source_row`:
+  the source row and the held markers stay, and once the move's lock is
+  free the host's retry and the next sweep settle both spellings. The
+  fact's mover is in the same process, so it holds the in-process claim;
+  that a mover in another process is seen through the structural lock's
+  sidecar file is read from the code.
   `reindex_path` makes no held-marker check.
 - **Durable publication**: `atomic_write` syncs the destination parent
   directory after the rename on POSIX, so the marker-clearing index commit can

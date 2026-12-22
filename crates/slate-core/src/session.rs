@@ -19849,7 +19849,7 @@ fn rename_prefix_in_index(
     // and kept the row under the alias until a sweep removed it. Any other
     // answer names an entry that is there (through an in-vault junction
     // ancestor the volume answers with the target's spelling) and stays
-    // live, so `moved_to` is the only answer that counts as absent.
+    // live. No answer counts as absent too, and a failed lookup as unknown.
     let probe = |p: &str, moved_to: Option<&str>| -> u8 {
         match provider.canonical_path(p) {
             Ok(Some(stored)) if Some(stored.as_str()) == moved_to => 1,
@@ -20031,9 +20031,13 @@ fn unbind_links_naming_alias(
 /// it binds to the target's spelling, is no alias, and its rows stay (46-03
 /// red team round 1, finding 2). The stored folders get any row they lack.
 /// No fold rule is used. A failed folder lookup leaves that folder's rows
-/// for the next scan, which lists the folder under the spelling the volume
-/// stores, and the binding goes on: the bound path's own lookup has already
-/// answered, and its marker still settles (46-03 red team round 2, nit 5).
+/// for the next scan, and the binding goes on: the bound path's own lookup
+/// has already answered, and its marker still settles (46-03 red team
+/// round 2, nit 5). The stored folders still get their rows, so the Files
+/// tree reaches the bound note; the old folder's row stays until that scan
+/// (round 3, finding 1). A folder below one whose rows stayed moves from the
+/// spelling its rows stand under, the alias's spelling of the folder above
+/// (round 3, finding 2).
 fn rebind_alias_folders(
     tx: &rusqlite::Transaction,
     provider: &dyn VaultProvider,
@@ -20046,7 +20050,11 @@ fn rebind_alias_folders(
         return Ok(());
     }
     let folders = alias_parts.len() - 1;
-    let mut rebound = false;
+    let mut upsert_stored = false;
+    // The spelling each folder's rows stand under as the walk goes down: the
+    // stored one where the rows moved or the spellings match, the alias's
+    // where they stayed (46-03 red team round 3, finding 2).
+    let mut standing: Vec<&str> = Vec::with_capacity(folders);
     for (at, (alias_part, stored_part)) in alias_parts
         .iter()
         .zip(&stored_parts)
@@ -20054,25 +20062,34 @@ fn rebind_alias_folders(
         .enumerate()
     {
         if alias_part == stored_part {
+            standing.push(*stored_part);
             continue;
         }
         let stored_folder = stored_parts[..=at].join("/");
         let alias_folder = alias_parts[..=at].join("/");
+        let answer = provider.canonical_path(&alias_folder);
+        // A failed folder lookup moves none of that folder's rows, but the
+        // stored folders still get theirs: the bound path's own lookup
+        // answered with them, and without a row the Files tree would not
+        // reach the bound note until a scan (46-03 red team round 3,
+        // finding 1).
+        upsert_stored |= answer.is_err();
         let is_alias = matches!(
-            provider.canonical_path(&alias_folder),
+            answer,
             Ok(Some(folder)) if folder == stored_folder
         );
         if !is_alias {
+            standing.push(*alias_part);
             continue;
         }
-        // The folders above `at` carry their stored spellings by now.
-        let mut from_parts: Vec<&str> = stored_parts[..at].to_vec();
+        let mut from_parts = standing.clone();
         from_parts.push(*alias_part);
         let from = from_parts.join("/");
         rename_dir_rows(tx, &from, &stored_folder)?;
-        rebound = true;
+        standing.push(*stored_part);
+        upsert_stored = true;
     }
-    if rebound {
+    if upsert_stored {
         upsert_dir_row(tx, &stored_parts[..folders].join("/"))?;
     }
     Ok(())

@@ -2386,11 +2386,15 @@ fn a_canvas_opened_through_an_alias_adds_no_row_and_no_graph_node() {
 
 /// 46-03 red team round 2, finding 2 (item 3's gap on the host's route):
 /// a move that plants its held markers after the host repair's held-marker
-/// check, and before its repair, keeps its source row, and the host hears
-/// `Declined` and retries. The repair reads the deferral again under its
-/// own writer lock, as the sweep's does. Before, the repair found the
-/// source gone, removed its row and reported `Repaired`, and the move's
-/// index commit then failed on the missing source.
+/// check, and before its repair, keeps its source row and its held markers,
+/// and the host hears `Declined`. Once the move's lock is free, the host's
+/// retry repairs the old path and the next sweep settles both spellings.
+/// The repair reads the deferral again under its own writer lock, as the
+/// sweep's does. Before, the repair found the source gone, removed its row
+/// and reported `Repaired`, and the move's index commit then failed on the
+/// missing source. The mover here is in this process, so its claim is the
+/// in-process one. That a mover in another process meets the same check
+/// through the structural lock's sidecar file is read from the code.
 #[test]
 fn a_move_that_starts_after_the_host_repairs_marker_check_keeps_its_source_row() {
     let (tmp, session) = make_vault(|provider| {
@@ -2425,17 +2429,51 @@ fn a_move_that_starts_after_the_host_repairs_marker_check_keeps_its_source_row()
 
     assert_eq!(outcome, TaskIndexRepairOutcome::Declined);
     assert_eq!(index_paths(&session, "files"), strings(&["host1955.md"]));
+    assert_eq!(
+        index_paths(&session, "text_write_intents"),
+        strings(&["host1955.md", "hosted1955.md"])
+    );
+
+    // The move stopped after its rename. Once its lock is free, the host's
+    // retry repairs the old path, and the next sweep settles both spellings.
     drop(active_move);
+    assert_eq!(
+        session.repair_or_contain_path("host1955.md").unwrap(),
+        TaskIndexRepairOutcome::Repaired
+    );
+    assert_eq!(vault_tasks(&session), strings(&["hosted1955.md: one"]));
+    assert_eq!(index_paths(&session, "files"), strings(&["hosted1955.md"]));
+    assert_eq!(index_paths(&session, "text_write_intents"), no_markers());
 }
 
-/// 46-03 red team round 2, nit 5: a folder lookup that fails in the sweep's
-/// bind step skips that folder's rows and nothing else. The note binds to
-/// its stored spelling and its markers clear; the folder row stays under
-/// the old spelling, and the next scan lists the folder under the stored
-/// one. Before, the failed folder lookup failed the whole bind, and the
-/// marker's repair with it.
+/// The files the Files tree reaches from the root, walking each folder's
+/// listing as the tree does.
+fn tree_files(session: &VaultSession) -> Vec<String> {
+    let cancel = CancelToken::new();
+    let mut folders = vec![String::new()];
+    let mut files = Vec::new();
+    while let Some(folder) = folders.pop() {
+        let page = session
+            .list_dir_children_page(&folder, Paging::first(50), &cancel)
+            .unwrap();
+        folders.extend(page.dirs.into_iter().map(|dir| dir.path));
+        files.extend(page.files.into_iter().map(|file| file.path));
+    }
+    files.sort();
+    files
+}
+
+/// 46-03 red team round 2, nit 5, and round 3, finding 1: a folder lookup
+/// that fails in the sweep's bind step moves none of that folder's rows,
+/// and nothing else fails. The note binds to its stored spelling and its
+/// markers clear. The stored folder gets its row, since the note's own
+/// lookup answered with it, so the Files tree reaches the note; the old
+/// folder's row stays, empty, and the next scan removes it. Before round 2
+/// the failed folder lookup failed the whole bind, and the marker's repair
+/// with it; before round 3 the stored folder had no row until a scan, so
+/// the tree did not reach the note.
 #[test]
-fn a_folder_lookup_that_fails_in_the_bind_step_leaves_that_folder_to_a_scan() {
+fn a_folder_lookup_that_fails_in_the_bind_step_leaves_the_note_in_the_files_tree() {
     let (_tmp, provider, session) = one_alias_vault_holding(
         "dossier1955/Note.md",
         "Dossier1955/Note.md",
@@ -2459,17 +2497,90 @@ fn a_folder_lookup_that_fails_in_the_bind_step_leaves_that_folder_to_a_scan() {
     plant_marker(&session, "dossier1955/Note.md", true);
     *provider.lookup_fails_for.lock().unwrap() = Some("Dossier1955");
 
-    assert_eq!(vault_tasks(&session), strings(&["dossier1955/Note.md: one"]));
+    assert_eq!(
+        vault_tasks(&session),
+        strings(&["dossier1955/Note.md: one"])
+    );
     assert_eq!(
         index_paths(&session, "files"),
         strings(&["dossier1955/Note.md"])
     );
     assert_eq!(index_paths(&session, "text_write_intents"), no_markers());
-    assert_eq!(index_paths(&session, "dirs"), strings(&["Dossier1955"]));
+    assert_eq!(
+        index_paths(&session, "dirs"),
+        strings(&["Dossier1955", "dossier1955"])
+    );
+    assert_eq!(tree_files(&session), strings(&["dossier1955/Note.md"]));
 
     session.scan_initial(&CancelToken::new()).unwrap();
 
     assert_eq!(index_paths(&session, "dirs"), strings(&["dossier1955"]));
+    assert_eq!(tree_files(&session), strings(&["dossier1955/Note.md"]));
+}
+
+/// 46-03 red team round 3, finding 2: below a folder whose lookup failed,
+/// a folder the volume answers with the stored folder moves from the
+/// spelling its rows stand under, the failed folder's. The failed folder's
+/// row stays, empty, until a scan, and the moved folder's row goes under
+/// the stored folder. Before, the bind step built the folder's old path
+/// from the stored spelling of the folder above, which no row held, so
+/// nothing moved and the index held two folder trees until a scan.
+#[test]
+fn a_folder_below_a_failed_folder_lookup_moves_from_the_spelling_it_stands_under() {
+    let (_tmp, provider, session) = one_alias_vault_holding(
+        "case1955/deep1955/Note.md",
+        "Case1955/Deep1955/Note.md",
+        &[("case1955/deep1955/Note.md", "- [ ] one\n".as_bytes())],
+    );
+    {
+        let conn = session.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE files SET path = 'Case1955/Deep1955/Note.md'
+             WHERE path = 'case1955/deep1955/Note.md'",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE dirs SET path = 'Case1955', name = 'Case1955' WHERE path = 'case1955'",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE dirs SET path = 'Case1955/Deep1955', parent_path = 'Case1955',
+                             name = 'Deep1955'
+             WHERE path = 'case1955/deep1955'",
+            [],
+        )
+        .unwrap();
+    }
+    plant_marker(&session, "Case1955/Deep1955/Note.md", true);
+    plant_marker(&session, "case1955/deep1955/Note.md", true);
+    *provider.lookup_fails_for.lock().unwrap() = Some("Case1955");
+
+    assert_eq!(
+        vault_tasks(&session),
+        strings(&["case1955/deep1955/Note.md: one"])
+    );
+    assert_eq!(
+        index_paths(&session, "files"),
+        strings(&["case1955/deep1955/Note.md"])
+    );
+    assert_eq!(index_paths(&session, "text_write_intents"), no_markers());
+    assert_eq!(
+        index_paths(&session, "dirs"),
+        strings(&["Case1955", "case1955", "case1955/deep1955"])
+    );
+    assert_eq!(
+        tree_files(&session),
+        strings(&["case1955/deep1955/Note.md"])
+    );
+
+    session.scan_initial(&CancelToken::new()).unwrap();
+
+    assert_eq!(
+        index_paths(&session, "dirs"),
+        strings(&["case1955", "case1955/deep1955"])
+    );
 }
 
 /// 46-03 red team round 1, fix 5: a scan's prune asks the volume for a
