@@ -20010,6 +20010,11 @@ fn unbind_links_naming_alias(
 /// whose differing folders all answer as themselves, as an in-vault
 /// junction's name does, adds none: the junction's target can be a folder
 /// the scan skips, such as a dot folder, which the tree must not list.
+/// Where a folder did move or stay, the stored folders get rows only down
+/// to the first dot folder, since the scan lists none (46-03 Codex round
+/// 2). Nor does a move land on a dot path: rows move only from a folder
+/// the scan listed, which is no dot folder, onto the spelling the volume
+/// gives that same folder.
 ///
 /// The work is bounded by the bound path's own folders: for each one that
 /// stands under another spelling, at most one folder lookup and one
@@ -20082,7 +20087,17 @@ fn rebind_alias_folders(
         aliased_above = true;
     }
     if upsert_stored {
-        upsert_dir_row(tx, &stored_parts[..folders].join("/"))?;
+        // The scan lists no dot folder: it skips every entry whose name
+        // starts with '.'. So the stored folders get rows only down to the
+        // first one, and none when the first folder is one (46-03 Codex
+        // round 2).
+        let listed = stored_parts[..folders]
+            .iter()
+            .take_while(|part| !part.starts_with('.'))
+            .count();
+        if listed > 0 {
+            upsert_dir_row(tx, &stored_parts[..listed].join("/"))?;
+        }
     }
     Ok(())
 }
