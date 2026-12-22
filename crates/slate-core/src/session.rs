@@ -20010,11 +20010,15 @@ fn unbind_links_naming_alias(
 /// whose differing folders all answer as themselves, as an in-vault
 /// junction's name does, adds none: the junction's target can be a folder
 /// the scan skips, such as a dot folder, which the tree must not list.
-/// Where a folder did move or stay, the stored folders get rows only down
-/// to the first dot folder, since the scan lists none (46-03 Codex round
-/// 2). Nor does a move land on a dot path: rows move only from a folder
-/// the scan listed, which is no dot folder, onto the spelling the volume
-/// gives that same folder.
+///
+/// The scan lists no dot folder, so the walk itself stops at the first
+/// stored folder that starts with '.' (46-03 Codex rounds 2 and 3): no
+/// lookup, probe, move or stored row at or below it. A folder there can
+/// answer through a junction above it with a path inside the dot folder,
+/// so without the bound its rows would move under a folder the tree never
+/// lists. Rows below that point move only inside a folder above them that
+/// moves, keeping their own names; otherwise they stay for the next scan,
+/// as a failed lookup's do, and their parents stay with them.
 ///
 /// The work is bounded by the bound path's own folders: for each one that
 /// stands under another spelling, at most one folder lookup and one
@@ -20034,13 +20038,20 @@ fn rebind_alias_folders(
         return Ok(());
     }
     let folders = alias_parts.len() - 1;
-    if folders == 0 {
+    // The scan lists no dot folder: it skips every entry whose name starts
+    // with '.'. So the walk covers the stored folders only down to the
+    // first one (46-03 Codex rounds 2 and 3).
+    let listed = stored_parts[..folders]
+        .iter()
+        .take_while(|part| !part.starts_with('.'))
+        .count();
+    if listed == 0 {
         return Ok(());
     }
     // The spelling each folder's rows stand under as the walk goes down:
     // the stored one where the rows moved or the spellings match, the
     // alias's where they stayed.
-    let mut standing: Vec<&str> = Vec::with_capacity(folders);
+    let mut standing: Vec<&str> = Vec::with_capacity(listed);
     // Whether every folder above that stays under the alias's spelling is
     // one the volume answered as an alias of the stored folder.
     let mut aliased_above = true;
@@ -20048,7 +20059,7 @@ fn rebind_alias_folders(
     for (at, (alias_part, stored_part)) in alias_parts
         .iter()
         .zip(&stored_parts)
-        .take(folders)
+        .take(listed)
         .enumerate()
     {
         let stored_folder = stored_parts[..=at].join("/");
@@ -20087,17 +20098,7 @@ fn rebind_alias_folders(
         aliased_above = true;
     }
     if upsert_stored {
-        // The scan lists no dot folder: it skips every entry whose name
-        // starts with '.'. So the stored folders get rows only down to the
-        // first one, and none when the first folder is one (46-03 Codex
-        // round 2).
-        let listed = stored_parts[..folders]
-            .iter()
-            .take_while(|part| !part.starts_with('.'))
-            .count();
-        if listed > 0 {
-            upsert_dir_row(tx, &stored_parts[..listed].join("/"))?;
-        }
+        upsert_dir_row(tx, &stored_parts[..listed].join("/"))?;
     }
     Ok(())
 }
