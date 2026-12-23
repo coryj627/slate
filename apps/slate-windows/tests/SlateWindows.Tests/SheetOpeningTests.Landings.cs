@@ -618,6 +618,36 @@ public sealed partial class SheetOpeningTests
         Assert.DoesNotContain(heard, line => line.Text == MoveToLoadedLine);
     });
 
+    /// <summary>#2053 (the lead's call (i)), the failure's twin: a listing that fails beneath the
+    /// card editor leaves Move To open with its failure, says nothing while the card editor is
+    /// on top, and says the failure once, at High, when Move To is the topmost surface
+    /// again.</summary>
+    [Fact]
+    public void AListingsFailureHeldBeneathAnotherSheetIsSaidOnceMoveToIsOnTopAgain() => RunSta(() =>
+    {
+        const string failure = "Could not load destination folders. Try again or cancel.";
+        using var bench = new Bench();
+        List<(string Text, A11yPriority Priority, ModalSurface? OnTop)> heard = [];
+        MoveToPickerViewModel picker = ListMoveToBeneathTheCardEditor(bench, heard, failTheListing: true);
+        Assert.True(
+            ReferenceEquals(picker, bench.Sidebar!.MoveToSheet),
+            "Move To closed itself when its listing failed beneath the card editor");
+        Assert.Equal(MoveToLoadState.Failed, picker.State);
+        Assert.DoesNotContain(heard, line => line.Text == failure);
+        Assert.Equal(ModalSurface.CanvasCardEditor, bench.Shell.OpenModalSurface);
+
+        bench.Workspace.CloseCanvasCardEditor();
+        bench.Host.Settle();
+        bench.Host.Settle();
+        bench.Host.Settle();
+
+        (string Text, A11yPriority Priority, ModalSurface? OnTop) said = Assert.Single(heard, line => line.Text == failure);
+        Assert.Equal(A11yPriority.High, said.Priority);
+        Assert.Equal(ModalSurface.MoveTo, said.OnTop);
+        Assert.Same(picker, bench.Sidebar.MoveToSheet);
+        Assert.True(picker.CanRetry, "Move To's failure offers no retry once it is on top again");
+    });
+
     /// <summary>#2053: Move To opened from the Files tree with its destination listing held on
     /// <see cref="FilesSidebarViewModel.BeforeMoveToPageForTesting"/>, a card's editor presented
     /// over it, then the listing let go, so its folders, or its failure when
