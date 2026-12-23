@@ -97,6 +97,11 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
     /// changed it: view indices taken before then name nothing.</summary>
     private int _definitionEpoch;
 
+    /// <summary>Plan 47 CB-46 (#1955), Codex round 16: the <see cref="_definitionEpoch"/> of the
+    /// definition the document last published, the one the reader's edits are made over. UI
+    /// thread.</summary>
+    private int _publishedDefinition;
+
     /// <summary>Plan 47 CB-46 (#1955), Codex round 10: a sort save as the reader asked for it.
     /// Every one is written or said to have failed, so they are written in the order asked:
     /// each save's worker takes the oldest from <see cref="_sortSaves"/> under
@@ -937,6 +942,7 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
         }
         int generation = Interlocked.Increment(ref _generation);
         BaseEdit[] batch = edits.ToArray();
+        int editedDefinition = _publishedDefinition;
         StartWork(() =>
         {
             BaseViewSummary[] views;
@@ -947,12 +953,16 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
             {
                 lock (_ffiLock)
                 {
-                    if (_handle is not { } handle)
+                    // The edits name views by index, so they are written only over
+                    // the definition they were made on (Codex round 16).
+                    if (_handle is not { } handle || _definitionEpoch != editedDefinition)
                     {
+                        string refusal = _handle is null
+                            ? "the base is not open"
+                            : "the base is not ready to accept edits";
                         Post(() =>
                         {
-                            _announce(new A11yEvent.BasesViewSaveFailed(
-                                "the base is not open"));
+                            _announce(new A11yEvent.BasesViewSaveFailed(refusal));
                             completed(false);
                         });
                         return;
@@ -1619,6 +1629,7 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
     private void LoadBody(int generation, CancellationToken cancellation)
     {
         ulong handle;
+        int definition;
         BaseViewSummary[] views;
         try
         {
@@ -1669,6 +1680,7 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                 _ = Interlocked.Increment(ref _handleEpoch);
                 _ = Interlocked.Increment(ref _opensForTests);
                 Volatile.Write(ref _loadedDefinitionHash, definitionHash);
+                definition = _definitionEpoch;
                 AfterOpenForTests?.Invoke();
                 views = _session.BaseViews(handle);
                 _handleViews = views;
@@ -1698,6 +1710,7 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
             }
             PublishDefinitionAvailability(unavailable: false);
             Views = views;
+            _publishedDefinition = definition;
             if (ActiveViewIndex >= views.Length)
             {
                 ActiveViewIndex = 0;
@@ -1903,6 +1916,7 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
             // publication left stale, nor a caller's list read before a save that wrote
             // since (the delta pass's route (b)).
             IReadOnlyList<BaseViewSummary> viewList = _handleViews;
+            int definition = _definitionEpoch;
             if (viewList.Count == 0)
             {
                 // WB-14 (#1397; contract 25 C4 as amended): a definition
@@ -1910,7 +1924,7 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                 // executed (core would refuse view 0 as out of range), and
                 // the handle stays open, since the definition was read
                 // and is what the repair edits.
-                PostNoExecutableViews(generation, cancellation);
+                PostNoExecutableViews(generation, definition, cancellation);
                 return;
             }
             BaseViewSummary? summary = viewList.Count > view ? viewList[(int)view] : null;
@@ -1942,6 +1956,7 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                     {
                         return;
                     }
+                    _publishedDefinition = definition;
                     // Previous rows and handle stay in place — a failed
                     // refresh must never blank the pane (contract C9).
                     string message = BasePhrase.ExecuteFailed(exception);
@@ -1976,6 +1991,7 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                 // superseded the publication that carried them): they are published with the
                 // result they produced.
                 PublishViewsIfChanged(viewList);
+                _publishedDefinition = definition;
                 PublishResult(result, summary, generation);
                 if (announceQuickFilterCount)
                 {
@@ -1986,12 +2002,13 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
         }
     }
 
-    private void PostNoExecutableViews(int generation, CancellationToken cancellation) =>
+    private void PostNoExecutableViews(int generation, int definition, CancellationToken cancellation) =>
         Post(() =>
         {
             if (Volatile.Read(ref _generation) == generation
                 && !cancellation.IsCancellationRequested)
             {
+                _publishedDefinition = definition;
                 PublishFailed(BasePhrase.NoExecutableViews);
                 _failedWithItsHandle = true;
             }
