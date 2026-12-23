@@ -576,8 +576,9 @@ public partial class MainWindow : Window
         // DS-6: what held a surface's flag can go without a word from it, when a vault
         // closes with a surface open, so a replaced source is a change to what's open too.
         ModalSource_PropertyChanged(sender, eventArgs);
-        // #2053: Settings closing over Move To brings it back on top.
-        MoveToMayBeOnTopAgain();
+        // #2053: no word to Move To's held line here. Settings, the one surface this source
+        // holds that ranks above Move To, refuses to open over it, and Move To over Settings
+        // (ModalSurfaceTests.OnlyTheCanvasSheetsAndSettingsRankAboveMoveTo).
     }
 
     private void ObserveFileSidebar(FilesSidebarViewModel? sidebar)
