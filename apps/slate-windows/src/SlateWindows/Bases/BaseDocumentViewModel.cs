@@ -1026,15 +1026,17 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
     /// "no executable views") are the replaced definition's, the save's own run declines as
     /// superseded, and no vault event brings the written one, since the save's echo swallows
     /// it. So when the command that ran before the write (<paramref name="ranBefore"/>, read
-    /// under the lock after it) is still the newest, the base runs again, silently. Its own
-    /// publication is not discarded: a run posts its result under the lock, so it was
-    /// published before the save's. A command newer than that one runs after the write, on
-    /// the written definition, and is left alone (the round-5 delta pass). UI thread.</summary>
+    /// under the lock after it) is still the newest, the active view runs again, silently.
+    /// Its own publication is not discarded: a run posts its result under the lock, so it was
+    /// published before the save's. Nor is anything it still has to say, as "Base refreshed."
+    /// (Codex round 6): the run is that command's, under its generation, not a new command. A
+    /// command newer than that one runs after the write, on the written definition, and is
+    /// left alone (the round-5 delta pass). UI thread.</summary>
     private void RunAgainAfterAnOvertakenSave(int ranBefore)
     {
         if (Volatile.Read(ref _generation) == ranBefore)
         {
-            Refresh();
+            StartWork(() => ExecuteBody(ranBefore, (uint)_activeViewIndex));
         }
     }
 
