@@ -105,6 +105,11 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
     /// <summary>Plan 47 CB-46 (#1955): the generation of the sort the indicator shows, 0 when it
     /// shows none. Written on the UI thread; a sort save reads it on its worker.</summary>
     private int _shownSortGeneration;
+
+    /// <summary>Plan 47 CB-46 (#1955), Codex round 12: the <see cref="_handleEpoch"/> the sort
+    /// the indicator shows ran on: a sort save is asked over that handle's views, whatever
+    /// handle a worker has opened since. UI thread.</summary>
+    private int _shownSortEpoch;
     private CancelToken? _executeCancel;
     private string? _loadedDefinitionHash;
 
@@ -652,14 +657,14 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
         // view switch can land on the UI thread before the worker writes,
         // and a field read there would persist this view's sort into the
         // OTHER view — silent .base corruption no publication guard can
-        // undo. Its name and the handle's epoch go with it, for a load that
-        // opens the base again before the write (HoldsTheViewOfLocked).
+        // undo. Its name and the epoch of the handle its sort ran on go with
+        // it, for an open of the base before the write (HoldsTheViewOfLocked).
         _sortSaves.Enqueue(new SortSave(
             Interlocked.Increment(ref _generation),
             (uint)_activeViewIndex,
             ActiveViewName,
             _views.Count(shown => shown.Name == ActiveViewName) == 1,
-            Volatile.Read(ref _handleEpoch),
+            _shownSortEpoch,
             column,
             sort.Ascending));
         StartWork(() =>
@@ -1137,7 +1142,7 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
     private void PostTheSortIndicatorClearLocked() => Post(() => SortState = null);
 
     /// <summary>Plan 47 CB-46 (#1955), Codex round 11: whether <paramref name="save"/>'s view is
-    /// still at its index. On the handle the save was asked over it is. Another handle may hold
+    /// still at its index. On the handle its sort ran on it is. Another handle may hold
     /// a definition another program changed, and two views may share a name, so there the name
     /// must match and be the only one, in the views the reader saw and in the handle's. The
     /// caller holds <c>_ffiLock</c>.</summary>
@@ -2198,6 +2203,7 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                     return;
                 }
                 _engineSort = (generation, view, column.Id, ascending);
+                int epoch = _handleEpoch;
                 // Posted under the lock, as ExecuteBody's result is.
                 Post(() =>
                 {
@@ -2208,6 +2214,7 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                     Result = result;
                     SortState = (columnIndex, ascending);
                     Volatile.Write(ref _shownSortGeneration, generation);
+                    _shownSortEpoch = epoch;
                     RecordTerminalOutcome(null);
                     RetireTheArrivedMoves(result.Rows.Select(row => row.FilePath), generation);
                     ResultPublished?.Invoke(this, EventArgs.Empty);
