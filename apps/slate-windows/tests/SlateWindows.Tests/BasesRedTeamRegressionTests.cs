@@ -684,6 +684,141 @@ public sealed class BasesRedTeamRegressionTests : IDisposable
         }
     }
 
+    // --- Plan 47 CB-46 (#1955), Codex round 1: a Refresh over a first view's save ---
+
+    private const string FaultAfterWrite = "SLATE_TEST_FAULT_AFTER_WRITE";
+
+    /// <summary>Plan 47 CB-46 (#1955), Codex round 1: a base with no view gains its first
+    /// view from the builder's save, which sends AddView. A Refresh, as a vault event makes,
+    /// starts while the save's body holds the FFI lock: it supersedes the save's publication,
+    /// so the published view list stays empty, and its own run, which takes the lock after the
+    /// save's body, must execute the views of the handle it holds, not that stale list.
+    /// Otherwise it publishes "no executable views" over a definition that has one, and the
+    /// next builder save adds the first view a second time. Whether the write was indexed or
+    /// landed unindexed (core's <c>SavedButUnindexed</c>, the handle reopened from the file),
+    /// the file holds one view and the base is Ready with it.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ARefreshThatSupersedesAFirstViewSaveRunsTheSavedView(bool landed)
+    {
+        string trigger = landed ? "First View Landed" : "First View Indexed";
+        string name = trigger + ".base";
+        File.WriteAllText(Path.Combine(_root, name), string.Empty);
+        var pump = new PumpSynchronizationContext();
+        BaseDocumentViewModel document = NewAsyncDocument(pump, name);
+        document.Load();
+        Settle(document, pump, () => document.State != BaseLoadState.Loading);
+        Assert.Equal(BaseLoadState.Failed, document.State);
+        Assert.Empty(document.Views);
+        BaseQueryBuilderViewModel first = BuilderOver(document, pump);
+        using var bodyHoldsTheLock = new ManualResetEventSlim();
+        using var refreshStarted = new ManualResetEventSlim();
+        int hooked = 0;
+        bool refreshedInTime = false;
+        document.ApplyEditsHookForTests = _ =>
+        {
+            hooked++;
+            bodyHoldsTheLock.Set();
+            refreshedInTime = refreshStarted.Wait(TimeSpan.FromSeconds(10));
+        };
+        bool? saved = null;
+
+        using (EnvFaultLock.Acquire())
+        {
+            Environment.SetEnvironmentVariable(FaultAfterWrite, landed ? trigger : null);
+            try
+            {
+                first.SaveToView(document, result => saved = result);
+                Assert.True(
+                    bodyHoldsTheLock.Wait(TimeSpan.FromSeconds(10)),
+                    "premise: the save's body never reached its edit hook");
+                document.Refresh();
+                refreshStarted.Set();
+                Settle(document, pump, () => saved is not null);
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable(FaultAfterWrite, null);
+            }
+        }
+        document.ApplyEditsHookForTests = null;
+        Assert.Equal(1, hooked);
+        Assert.True(refreshedInTime, "premise: the Refresh did not start while the save's body held the lock");
+        Assert.True(saved == true, $"the first view's save completed {saved?.ToString() ?? "never"}, not true");
+        BaseLoadState afterTheRefresh = document.State;
+        string? messageAfterTheRefresh = document.StateMessage;
+
+        BaseQueryBuilderViewModel second = BuilderOver(document, pump);
+        second.AddCondition().Expression = "file.ext == \"md\"";
+        bool? savedAgain = null;
+        second.SaveToView(document, result => savedAgain = result);
+        Settle(document, pump, () => savedAgain is not null);
+
+        Assert.True(savedAgain == true, $"the next builder save completed {savedAgain?.ToString() ?? "never"}, not true");
+        Assert.Equal(1, ViewsInTheFile(name));
+        Assert.Equal(BaseLoadState.Ready, afterTheRefresh);
+        Assert.Null(messageAfterTheRefresh);
+        Assert.Equal(BaseLoadState.Ready, document.State);
+        Assert.Single(document.Views);
+        first.Shutdown();
+        second.Shutdown();
+        document.Shutdown();
+    }
+
+    /// <summary>Drains the document's worker and the pump until <paramref name="done"/>
+    /// holds, within a bound, on the calling thread.</summary>
+    private static void Settle(BaseDocumentViewModel document, PumpSynchronizationContext pump, Func<bool> done)
+    {
+        var bound = System.Diagnostics.Stopwatch.StartNew();
+        while (true)
+        {
+            Assert.True(document.DrainForTests().Wait(TimeSpan.FromSeconds(30)), "the document's work did not drain within 30 s");
+            pump.Drain();
+            if (done())
+            {
+                return;
+            }
+            Assert.True(bound.Elapsed < TimeSpan.FromSeconds(30), "the document did not settle within 30 s");
+            Thread.Sleep(10);
+        }
+    }
+
+    /// <summary>The builder's command route over an asynchronous <paramref name="document"/>:
+    /// its view's edit JSON through the document, then the edit-context builder.</summary>
+    private BaseQueryBuilderViewModel BuilderOver(BaseDocumentViewModel document, PumpSynchronizationContext pump)
+    {
+        string? json = null;
+        string? failure = null;
+        bool answered = false;
+        document.ViewEditQueryJson(
+            document.ActiveViewIndex,
+            (fetched, error) =>
+            {
+                (json, failure) = (fetched, error);
+                answered = true;
+            });
+        Settle(document, pump, () => answered);
+        Assert.True(json is not null, $"premise: ViewEditQueryJson failed: {failure}");
+        return BaseQueryBuilderViewModel.ForView(
+            _session, json!, document.Path, document.ActiveViewIndex,
+            _announced.Add, synchronousForTests: true);
+    }
+
+    /// <summary>The views the definition on disk holds, read through a handle of its own.</summary>
+    private int ViewsInTheFile(string name)
+    {
+        ulong handle = _session.OpenBase(name);
+        try
+        {
+            return _session.BaseViews(handle).Length;
+        }
+        finally
+        {
+            _session.CloseBase(handle);
+        }
+    }
+
     // --- The shared YAML quoter ---
 
     [Fact]
