@@ -232,11 +232,18 @@ internal sealed partial class WorkspaceViewModel
             bool conflict = false;
             bool unavailable = false;
             VaultException.SavedButUnindexed? landed = null;
+            bool indexed = false;
+            // Plan 47 CB-46 (#1955): the task-index repair lease brackets the
+            // restore's write, as it does a property write's. A restore
+            // rewrites the note and re-indexes it, tasks included, so no task
+            // query takes a clean ticket across it.
+            _taskIndexRepairs.BeginMutation(request.Path);
             try
             {
                 hook?.Invoke();
                 _ = _session.RestoreVersion(
                     request.Path, request.VersionHash, expectedHash);
+                indexed = true;
             }
             catch (VaultException.SavedButUnindexed unindexed)
             {
@@ -265,6 +272,15 @@ internal sealed partial class WorkspaceViewModel
                 // VaultException (a core panic) is a failed restore, never
                 // a ticket left holding the note's chain.
                 failure = FailureDetail.Of(exception);
+            }
+            finally
+            {
+                // The index matches the file only after an indexed restore,
+                // or one core refused before it wrote. Anything else, a
+                // fault the catches leave alone included, leaves the note
+                // waiting for a repair, and the lease never leaks.
+                _taskIndexRepairs.EndMutation(
+                    request.Path, indexConsistent: indexed || conflict || unavailable);
             }
             RunOnSaveDispatcher(() =>
             {
