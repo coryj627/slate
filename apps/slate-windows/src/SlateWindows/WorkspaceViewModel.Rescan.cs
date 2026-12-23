@@ -1053,24 +1053,25 @@ internal sealed partial class WorkspaceViewModel
     /// registry lists are refreshed too when <paramref name="refreshQueries"/>
     /// is set. A base file renamed or deleted outside Slate reaches the
     /// workspace only through a rescan, and the lists kept its old name, so
-    /// Open offered a base that no longer loads. The refresh is the leaf's
-    /// own: its window re-seats each list's selection by identity, it says
-    /// nothing on success, and a failed read keeps the lists and speaks only
-    /// while the leaf is shown, as every other refresh of it does. Red team
-    /// F2: the caller sets it only for a window that can change the registry,
-    /// and the refresh rebuilds only a list whose listing changed, so the
-    /// row under the keys stays the same element otherwise.</remarks>
+    /// Open offered a base that no longer loads. Its window re-seats each
+    /// list's selection by identity and the refresh says nothing on success.
+    /// Red team F2: the caller sets it only for a window that can change the
+    /// registry, and the refresh rebuilds only a list whose listing changed,
+    /// so the row under the keys stays the same element otherwise. Red team
+    /// F3: the refresh is one of this step's counted operations, so a failed
+    /// read keeps the lists and is an error in the run's sentence, never a
+    /// line of its own after it.</remarks>
     private Task<ulong> ReSyncBasesAsync(
         IReadOnlySet<BaseDocumentViewModel> reopened,
         bool refreshQueries,
         CancellationToken cancellation)
     {
+        var publications = new List<Task>();
         if (refreshQueries)
         {
-            RefreshBaseQueries();
+            publications.Add(RefreshBaseQueriesForRescanAsync(cancellation));
         }
 
-        var publications = new List<Task>();
         var seen = new HashSet<BaseDocumentViewModel>(ReferenceEqualityComparer.Instance);
         IEnumerable<BaseDocumentViewModel> documents = BasesDockDocument is { } dock
             ? _baseDocuments.Values.Append(dock)

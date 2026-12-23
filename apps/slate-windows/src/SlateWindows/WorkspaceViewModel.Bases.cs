@@ -1617,6 +1617,63 @@ internal sealed partial class WorkspaceViewModel
     /// an unreadable registry does.</summary>
     internal Action? QueriesRefreshReadForTests { get; set; }
 
+    /// <summary>The Queries leaf's three registry lists as one read gave
+    /// them.</summary>
+    private readonly record struct QueriesRegistry(
+        SavedQuerySummary[] SavedQueries,
+        BaseFileSummary[] BaseFiles,
+        DashboardSummary[] Dashboards);
+
+    /// <summary>Reads the Queries leaf's three registry lists.</summary>
+    private QueriesRegistry ReadQueriesRegistry()
+    {
+        QueriesRefreshReadForTests?.Invoke();
+        return new QueriesRegistry(_session.ListSavedQueries(), _session.BasesList(), _session.ListDashboards());
+    }
+
+    /// <summary>Plan 47 CB-46 (#1955, red team F3): the rescan's refresh of
+    /// the Queries leaf's lists, one of its Bases step's counted operations.
+    /// It reads on a worker (inline with background work off), then
+    /// publishes on the dispatcher as every refresh does, and the returned
+    /// task ends after the publication. A read that fails faults the task,
+    /// so the run counts it as an error in its one sentence and retries the
+    /// step; the lists stay as they were and nothing else is said: the
+    /// leaf's own failure line belongs to a refresh the reader asked
+    /// for.</summary>
+    internal async Task RefreshBaseQueriesForRescanAsync(CancellationToken cancellation)
+    {
+        BaseQueriesRefreshCountForTests++;
+        if (_workspaceDisposed)
+        {
+            return;
+        }
+
+        int generation = Interlocked.Increment(ref _queriesRefreshGeneration);
+        QueriesRegistry registry;
+        if (_startInteractionBackgroundWork)
+        {
+            // Tracked, as the leaf's own read is: the three reads must not
+            // race the session's disposal. The drain tracks the read's end,
+            // which never faults, as every tracked body is; the fault is
+            // this task's, for the run to count.
+            Task<QueriesRegistry> read = Task.Run(() => ReadQueriesRegistry(), cancellation);
+            TrackRetiredBasesWork(read.ContinueWith(
+                static _ => { },
+                CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default));
+            registry = await read;
+        }
+        else
+        {
+            registry = ReadQueriesRegistry();
+        }
+
+        cancellation.ThrowIfCancellationRequested();
+        await RunOnDispatcherAsync(() => PublishQueriesRegistry(
+            generation, registry.SavedQueries, registry.BaseFiles, registry.Dashboards));
+    }
+
     private void RefreshBaseQueriesBody(int generation)
     {
         SavedQuerySummary[] savedQueries;
@@ -1624,10 +1681,7 @@ internal sealed partial class WorkspaceViewModel
         DashboardSummary[] dashboards;
         try
         {
-            QueriesRefreshReadForTests?.Invoke();
-            savedQueries = _session.ListSavedQueries();
-            baseFiles = _session.BasesList();
-            dashboards = _session.ListDashboards();
+            (savedQueries, baseFiles, dashboards) = ReadQueriesRegistry();
         }
         catch (Exception failure) when (failure
             is VaultException or ObjectDisposedException)
@@ -2486,6 +2540,24 @@ internal sealed partial class WorkspaceViewModel
         // A shut-down that races this check aborts the operation; it does
         // not throw.
         _ = dispatcher.InvokeAsync(action);
+    }
+
+    /// <summary><see cref="RunOnDispatcher"/>, with a task that ends when the
+    /// action has run, or at once when it runs inline or is dropped.</summary>
+    private Task RunOnDispatcherAsync(Action action)
+    {
+        System.Windows.Threading.Dispatcher dispatcher =
+            System.Windows.Application.Current?.Dispatcher ?? _saves.Dispatcher;
+        if (dispatcher.CheckAccess())
+        {
+            action();
+            return Task.CompletedTask;
+        }
+        if (dispatcher.HasShutdownStarted || dispatcher.HasShutdownFinished)
+        {
+            return Task.CompletedTask;
+        }
+        return dispatcher.InvokeAsync(action).Task;
     }
 
     private int _basesVaultRefreshTicket;
