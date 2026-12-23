@@ -2303,6 +2303,96 @@ public sealed class SaveChainAdmissionTests
         }
     });
 
+    /// <summary>Plan 47 CB-46 (#1955, 6934738955.4): a Restore As that failed
+    /// answers its row that nothing happened before its "Can't restore"
+    /// alert, so the alert takes focus from a row that has its answer and
+    /// gives it back there. Main raised the alert first.</summary>
+    [Theory]
+    [InlineData("version")]
+    [InlineData("deleted")]
+    public void AFailedRestoreAsAnswersItsRowBeforeItsAlert(string what) => RunSta(() =>
+    {
+        const string Destination = "cb46 restored copy.md";
+        using Vault h = what == "version"
+            ? new Vault("cb46-restore-as-answers-first-version", ("a.md", "v0\n"))
+            : Vault.WithADeletedNote("cb46-restore-as-answers-first-deleted", "gone.md", Gone);
+        var answers = new ConcurrentQueue<(bool Ok, string? Refusal)>();
+        var answeredAtTheAlert = new List<bool>();
+        HistoryVersionRow? version = what == "version" ? AnOlderVersion(h) : null;
+        h.Workspace.HistoryAlert = (_, _) => answeredAtTheAlert.Add(!answers.IsEmpty);
+        h.Workspace.HistoryCreateHookForTests = () =>
+            throw new InvalidOperationException("the create's core call panicked (test seam)");
+        try
+        {
+            CommitRestoreAs(h, version, Destination, answers);
+            h.PumpUntil(() => !answers.IsEmpty && answeredAtTheAlert.Count == 1, "the failed Restore As's answer and alert");
+            Assert.Equal([(false, null)], answers);
+            Assert.Equal([true], answeredAtTheAlert);
+            Assert.False(File.Exists(Path.Combine(h.Root, Destination)));
+        }
+        finally
+        {
+            h.Workspace.HistoryCreateHookForTests = null;
+            h.ReleaseAndDrain();
+        }
+    });
+
+    /// <summary>Plan 47 CB-46 (#1955, 6934738955.4): a Restore As that wrote
+    /// its copy and whose sentence throws still answers its row and opens
+    /// the copy; a deleted file's Restore As also reloads the Deleted list
+    /// in a step of its own. Main skipped every step after the sentence.</summary>
+    [Theory]
+    [InlineData("version")]
+    [InlineData("deleted")]
+    public void ARestoreAsWhoseSentenceThrowsStillAnswersItsRowAndOpensTheCopy(string what) => RunSta(() =>
+    {
+        const string Destination = "cb46 restored copy.md";
+        using Vault h = what == "version"
+            ? new Vault("cb46-restore-as-sentence-throws-version", ("a.md", "v0\n"))
+            : Vault.WithADeletedNote("cb46-restore-as-sentence-throws-deleted", "gone.md", Gone);
+        var answers = new ConcurrentQueue<(bool Ok, string? Refusal)>();
+        HistoryVersionRow? version = what == "version" ? AnOlderVersion(h) : null;
+        h.BeforeAnnounce = spoken =>
+        {
+            if (spoken is A11yEvent.RestoredFileAs)
+            {
+                throw new InvalidOperationException("the announcer failed (test seam)");
+            }
+        };
+        try
+        {
+            CommitRestoreAs(h, version, Destination, answers);
+            h.PumpUntil(() => !answers.IsEmpty, "the Restore As answering its row");
+            Assert.Equal([(true, null)], answers);
+            h.PumpUntil(
+                () => h.Workspace.Groups.SelectMany(group => group.Tabs).Any(tab => tab.Path == Destination),
+                "the restored copy opening");
+            Assert.True(File.Exists(Path.Combine(h.Root, Destination)));
+        }
+        finally
+        {
+            h.BeforeAnnounce = null;
+            h.ReleaseAndDrain();
+        }
+    });
+
+    /// <summary>A Restore As of <paramref name="version"/> to
+    /// <paramref name="destination"/>, or of the deleted gone.md when it is
+    /// null, its row's answers queued.</summary>
+    private static void CommitRestoreAs(
+        Vault h, HistoryVersionRow? version, string destination, ConcurrentQueue<(bool Ok, string? Refusal)> answers)
+    {
+        if (version is not null)
+        {
+            h.Workspace.CommitRestoreAsVersion(
+                version.ContentHashAfter, version.AbsoluteDate, destination, (ok, refusal) => answers.Enqueue((ok, refusal)));
+        }
+        else
+        {
+            h.Workspace.CommitRestoreAsDeleted("gone.md", destination, (ok, refusal) => answers.Enqueue((ok, refusal)));
+        }
+    }
+
     // ---- A Bases cell edit on a note with no tab (plan 47 CB-9a, #1889) -------
 
     /// <summary>A cell edit on a note with no tab takes the note's property
