@@ -1268,6 +1268,59 @@ public sealed class BasesRedTeamRegressionTests : IDisposable
         document.Shutdown();
     }
 
+    /// <summary>Plan 47 CB-46 (#1955), Codex round 10: the reader saves one sort, then applies
+    /// and saves another, and the first save's worker is late. The saves are written in the
+    /// order they were asked for, whichever worker comes first, so the file and the rows hold
+    /// the second sort, and the reader hears each save once, in that order. The late worker
+    /// wrote the first sort over the second.</summary>
+    [Fact]
+    public void TwoSortSavesAreWrittenInTheOrderTheyWereAskedFor()
+    {
+        const string name = "Two Sort Saves.base";
+        string file = Path.Combine(_root, name);
+        File.Copy(Path.Combine(_root, "Status.base"), file);
+        var pump = new PumpSynchronizationContext();
+        BaseDocumentViewModel document = NewAsyncDocument(pump, name);
+        document.Load();
+        Settle(document, pump, () => document.State != BaseLoadState.Loading);
+        Assert.Equal(BaseLoadState.Ready, document.State);
+        Assert.True(document.ApplySortFromGrid(1, ascending: true), "premise: the base refused the first sort");
+        Settle(document, pump, () => document.SortState is not null);
+        var theFirstWorker = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _announced.Clear();
+
+        try
+        {
+            document.GateWorkOn(theFirstWorker.Task);
+            document.SaveSortToView();
+            document.GateWorkOn(Task.CompletedTask);
+            Assert.True(document.ApplySortFromGrid(0, ascending: false), "premise: the base refused the second sort");
+            PumpUntil(pump, () => document.SortState == (0, false), "the second sort never published");
+            document.SaveSortToView();
+            PumpUntil(pump, () => _announced.Any(e => e is A11yEvent.BaseSortSavedToView), "the second save's worker saved nothing");
+        }
+        finally
+        {
+            theFirstWorker.TrySetResult();
+        }
+        Settle(document, pump, () => true);
+        Settle(document, pump, () => true);
+
+        Assert.Collection(
+            _announced,
+            e => Assert.IsType<A11yEvent.BaseSortedByColumn>(e),
+            e => Assert.True(Assert.IsType<A11yEvent.BaseSortSavedToView>(e).Ascending),
+            e => Assert.False(Assert.IsType<A11yEvent.BaseSortSavedToView>(e).Ascending));
+        string content = File.ReadAllText(file);
+        Assert.Contains("direction: DESC", content, StringComparison.Ordinal);
+        Assert.DoesNotContain("direction: ASC", content, StringComparison.Ordinal);
+        Assert.Equal(BaseLoadState.Ready, document.State);
+        Assert.Null(document.SortState);
+        string[] sorted = ["note1.md", "note0.md"];
+        Assert.Equal(sorted, document.Result!.Rows.Select(row => row.FilePath));
+        document.Shutdown();
+    }
+
     /// <summary>Plan 47 CB-46 (#1955), the same call: Save Sort to View is queued, and a load, as
     /// Refresh and a rescan start, opens the base again before the save writes. The save writes
     /// through the new handle when its view is still there. When another program replaced the
@@ -1373,6 +1426,23 @@ public sealed class BasesRedTeamRegressionTests : IDisposable
             !refused,
             File.ReadAllText(Path.Combine(_root, name)).Contains("direction: DESC", StringComparison.Ordinal));
         Assert.Empty(_announced);
+    }
+
+    /// <summary>Drains the pump alone until <paramref name="done"/> holds, within a bound: for
+    /// a fact that holds one of the document's workers back.</summary>
+    private static void PumpUntil(PumpSynchronizationContext pump, Func<bool> done, string failure)
+    {
+        var bound = System.Diagnostics.Stopwatch.StartNew();
+        while (true)
+        {
+            pump.Drain();
+            if (done())
+            {
+                return;
+            }
+            Assert.True(bound.Elapsed < TimeSpan.FromSeconds(30), $"premise: {failure} within 30 s");
+            Thread.Sleep(10);
+        }
     }
 
     /// <summary>Drains the document's worker and the pump until <paramref name="done"/>
