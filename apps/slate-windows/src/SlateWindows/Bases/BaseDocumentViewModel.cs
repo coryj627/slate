@@ -51,6 +51,15 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
     private readonly Action<A11yEvent> _announce;
     private readonly object _ffiLock = new();
     private ulong? _handle;
+
+    /// <summary>Plan 47 CB-46 (#1955), Codex round 1: the views of the definition
+    /// <see cref="_handle"/> holds, guarded by <c>_ffiLock</c>: written wherever a body reads
+    /// them from the handle, emptied when the handle closes. A run executes these, never the
+    /// published <see cref="Views"/>, which a publication superseded by a newer generation
+    /// leaves stale: a Refresh over a first view's save would otherwise report no executable
+    /// view over a definition that has one, and the builder's next save would add that first
+    /// view again.</summary>
+    private IReadOnlyList<BaseViewSummary> _handleViews = [];
     private int _generation;
     private BaseLoadState _state = BaseLoadState.Loading;
     private string? _stateMessage;
@@ -636,6 +645,7 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                     PostTheSortIndicatorClearLocked();
                     Volatile.Write(ref _loadedDefinitionHash, _session.BaseDefinitionHash(handle));
                     views = _session.BaseViews(handle);
+                    _handleViews = views;
                 }
             }
             catch (VaultException failure)
@@ -828,6 +838,7 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                     }
                     Volatile.Write(ref _loadedDefinitionHash, _session.BaseDefinitionHash(handle));
                     views = _session.BaseViews(handle);
+                    _handleViews = views;
                 }
             }
             catch (VaultException failure)
@@ -916,6 +927,9 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
         CloseHandleLocked();
         _handle = opened.Handle;
         _ = Interlocked.Increment(ref _opensForTests);
+        // The reopened handle's views, at once: the caller's own read comes after other calls
+        // that could fail, and a run must never find the empty list the close left.
+        _handleViews = _session.BaseViews(opened.Handle);
         return opened.Handle;
     }
 
@@ -1415,6 +1429,7 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                 Volatile.Write(ref _loadedDefinitionHash, definitionHash);
                 AfterOpenForTests?.Invoke();
                 views = _session.BaseViews(handle);
+                _handleViews = views;
             }
         }
         catch (VaultException exception)
@@ -1628,6 +1643,7 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
         string? quickFilter = NormalizedFilter();
         BasesResultSet result;
         BaseViewSummary? summary;
+        IReadOnlyList<BaseViewSummary> viewList;
         try
         {
             lock (_ffiLock)
@@ -1643,7 +1659,9 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                     PostDeclinedRun(generation, cancellation);
                     return;
                 }
-                IReadOnlyList<BaseViewSummary> viewList = freshViews ?? _views;
+                // Plan 47 CB-46 (#1955), Codex round 1: the views of the handle this run
+                // holds, never the published list a superseded publication left stale.
+                viewList = freshViews ?? _handleViews;
                 if (viewList.Count == 0)
                 {
                     // WB-14 (#1397; contract 25 C4 as amended): a definition
@@ -1711,6 +1729,13 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
             }
             QuickFilterActive = quickFilter is not null;
             _executedQuickFilter = quickFilter;
+            // The run executed views the published list does not hold (a newer generation
+            // superseded the publication that carried them): they are published with the
+            // result they produced.
+            if (!ReferenceEquals(viewList, _views))
+            {
+                Views = viewList;
+            }
             PublishResult(result, summary, generation);
             if (announceQuickFilterCount)
             {
@@ -2065,6 +2090,7 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
     private void CloseHandleLocked()
     {
         _pendingSortClears.Clear();
+        _handleViews = [];
         if (_handle is { } handle)
         {
             _handle = null;
