@@ -1268,6 +1268,77 @@ public sealed class BasesRedTeamRegressionTests : IDisposable
         document.Shutdown();
     }
 
+    /// <summary>Plan 47 CB-46 (#1955), Codex round 14: a sort save finds a newer sort on the
+    /// engine that is still to publish, and keeps it; a refresh asked for while the save writes
+    /// then supersedes that sort before it publishes. The refresh's rows stood in the order of a
+    /// sort never said or shown, under the older sort's indicator. The refresh's run goes back
+    /// to the sort the indicator shows.</summary>
+    [Fact]
+    public void ASortSupersededWhileASaveKeepsItOrdersNoRows()
+    {
+        const string name = "Expired Sort.base";
+        File.Copy(Path.Combine(_root, "Status.base"), Path.Combine(_root, name));
+        var pump = new PumpSynchronizationContext();
+        BaseDocumentViewModel document = NewAsyncDocument(pump, name);
+        document.Load();
+        Settle(document, pump, () => document.State != BaseLoadState.Loading);
+        Assert.Equal(BaseLoadState.Ready, document.State);
+        Assert.True(document.ApplySortFromGrid(1, ascending: true), "premise: the base refused the first sort");
+        Settle(document, pump, () => document.SortState is not null);
+        var theNewerSortRan = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        document.ExecuteFaultForTests = () =>
+        {
+            theNewerSortRan.TrySetResult();
+            return null!;
+        };
+        // The save's reopen comes after it has read the engine's sort.
+        using var saveReopens = new ManualResetEventSlim();
+        using var releaseTheSave = new ManualResetEventSlim();
+        bool released = false;
+        document.ReopenFaultForTests = () =>
+        {
+            saveReopens.Set();
+            released = releaseTheSave.Wait(TimeSpan.FromSeconds(10));
+            return null!;
+        };
+        _announced.Clear();
+
+        using (EnvFaultLock.Acquire())
+        {
+            Environment.SetEnvironmentVariable(FaultAfterWrite, "Expired Sort");
+            try
+            {
+                document.GateWorkOn(theNewerSortRan.Task);
+                document.SaveSortToView();
+                document.GateWorkOn(Task.CompletedTask);
+                Assert.True(document.ApplySortFromGrid(0, ascending: false), "premise: the base refused the newer sort");
+                // Nothing pumps, so the newer sort has run and not published.
+                Assert.True(saveReopens.Wait(TimeSpan.FromSeconds(10)), "premise: the save never reopened the base");
+                document.Refresh();
+                releaseTheSave.Set();
+                Settle(document, pump, () => true);
+                Settle(document, pump, () => true);
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable(FaultAfterWrite, null);
+            }
+        }
+
+        document.ExecuteFaultForTests = null;
+        document.ReopenFaultForTests = null;
+        Assert.True(released, "premise: the save's reopen was not released within 10 s");
+        Type[] expected = [typeof(A11yEvent.BaseSortSavedToView), typeof(A11yEvent.CreatePublishedUnindexed)];
+        Assert.Equal(expected, _announced.Select(e => e.GetType()));
+        Assert.Equal(BaseLoadState.Ready, document.State);
+        Assert.NotEqual((0, false), document.SortState);
+        string[] shown = [.. document.Result!.Rows.Select(row => row.FilePath)];
+        document.Load();
+        Settle(document, pump, () => document.State != BaseLoadState.Loading);
+        Assert.Equal(document.Result!.Rows.Select(row => row.FilePath), shown);
+        document.Shutdown();
+    }
+
     /// <summary>Plan 47 CB-46 (#1955), Codex round 13: the base shows a sort, a builder save is
     /// writing, and the reader asks for another sort, which fails. The save landed unindexed and
     /// opened the base again, which dropped the shown sort and its indicator, so the failed sort
@@ -1537,9 +1608,11 @@ public sealed class BasesRedTeamRegressionTests : IDisposable
     /// view, or the file no longer opens, nothing is written and the reader hears that the sort
     /// could not be saved, once, where the save was dropped unsaid. Two views may share a name:
     /// when the one saved was deleted and its namesake took its place, the save is refused too,
-    /// never written into the namesake (Codex round 11).</summary>
+    /// never written into the namesake (Codex round 11). Nor is it written into a view of the
+    /// same name, the only one of it, that another program put in its place (round 14).</summary>
     [Theory]
     [InlineData("the same view")]
+    [InlineData("a replacement")]
     [InlineData("another view")]
     [InlineData("a namesake")]
     [InlineData("no open")]
@@ -1566,7 +1639,7 @@ public sealed class BasesRedTeamRegressionTests : IDisposable
         Assert.Equal(BaseLoadState.Ready, document.State);
         Assert.True(document.ApplySortFromGrid(0, ascending: false), "premise: the base refused the sort");
         Settle(document, pump, () => document.SortState is not null);
-        if (reopened == "a namesake")
+        if (reopened is "a namesake" or "a replacement")
         {
             File.WriteAllText(file, "views:\n" + namesake);
         }
