@@ -1016,15 +1016,31 @@ internal sealed partial class FilesSidebarViewModel
         }
         catch (Exception exception)
         {
+            // Plan 47 CB-46 (the red team's L-A on ec891975): a read that did
+            // not stop at the run's cancel can still fail afterwards. A
+            // cancelled run's failure is logged only: the reader cancelled it
+            // (Collapse all, a folder opened by hand, a refresh, a refused
+            // close) and it says no failure line. When a newer run owns the
+            // work, that run lists the folders, so a Reveal waiting through the
+            // folder this run was reading is that run's to seat or end.
+            bool newerRunOwns = ANewerBulkRunOwns(cancellation);
+            if (token.IsCancellationRequested || newerRunOwns)
+            {
+                HostLog.Write(HostDiagnosticEvent.SidebarBulkExpansionFailed, exception);
+            }
+
             // Plan 47 CB-39: a Reveal waiting through the folder whose read
             // failed ends, as it does when that folder's own load fails. A
             // Reveal waiting through any other folder keeps its step below.
-            if (reading is not null)
+            if (reading is not null && !newerRunOwns)
             {
                 EndWaitingRevealThrough(reading);
             }
 
-            ReportExpansionFailure(exception);
+            if (!token.IsCancellationRequested && !newerRunOwns)
+            {
+                ReportExpansionFailure(exception);
+            }
         }
         finally
         {
@@ -1083,6 +1099,18 @@ internal sealed partial class FilesSidebarViewModel
             {
                 cancellation.Dispose();
             }
+        }
+    }
+
+    /// <summary>Plan 47 CB-46 (the red team's L-A): whether a run other than
+    /// the one <paramref name="cancellation"/> belongs to owns Expand loaded
+    /// folders now.</summary>
+    private bool ANewerBulkRunOwns(CancellationTokenSource cancellation)
+    {
+        lock (_bulkExpandCancellationGate)
+        {
+            return _bulkExpandCancellation is not null
+                && !ReferenceEquals(_bulkExpandCancellation, cancellation);
         }
     }
 
