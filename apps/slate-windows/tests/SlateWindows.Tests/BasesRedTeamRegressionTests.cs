@@ -1268,6 +1268,143 @@ public sealed class BasesRedTeamRegressionTests : IDisposable
         document.Shutdown();
     }
 
+    /// <summary>Plan 47 CB-46 (#1955), Codex round 15: a sort save lands unindexed and opens the
+    /// base again on a definition another program has just changed. What the reader did since the
+    /// save was asked for no longer fits it: the view they switched to is gone, or the columns
+    /// behind the sort they applied moved. So the base loads again, and its view, rows and
+    /// indicator are all the new definition's.</summary>
+    [Theory]
+    [InlineData("the active view is gone")]
+    [InlineData("the sorted column moved")]
+    public void ALandedSortSaveThatReopensAChangedBaseLoadsItAgain(string change)
+    {
+        string name = $"Changed Reopen {change}.base";
+        string file = Path.Combine(_root, name);
+        const string main = "  - type: table\n    name: Main\n    order:\n      - file.name\n      - note.status\n";
+        const string moved = "  - type: table\n    name: Main\n    order:\n      - note.status\n      - file.name\n";
+        const string other = "  - type: table\n    name: Other\n    order:\n      - file.name\n";
+        bool viewGone = change == "the active view is gone";
+        File.WriteAllText(file, "views:\n" + main + other);
+        var pump = new PumpSynchronizationContext();
+        BaseDocumentViewModel document = NewAsyncDocument(pump, name);
+        document.Load();
+        Settle(document, pump, () => document.State != BaseLoadState.Loading);
+        Assert.Equal(BaseLoadState.Ready, document.State);
+        Assert.True(document.ApplySortFromGrid(1, ascending: true), "premise: the base refused the first sort");
+        Settle(document, pump, () => document.SortState is not null);
+        document.ReopenFaultForTests = () =>
+        {
+            File.WriteAllText(file, "views:\n" + (viewGone ? main : moved + other));
+            return null!;
+        };
+        var theSaveWorker = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _announced.Clear();
+
+        using (EnvFaultLock.Acquire())
+        {
+            Environment.SetEnvironmentVariable(FaultAfterWrite, "Changed Reopen");
+            try
+            {
+                document.GateWorkOn(theSaveWorker.Task);
+                document.SaveSortToView();
+                document.GateWorkOn(Task.CompletedTask);
+                if (viewGone)
+                {
+                    document.SelectView(1);
+                    PumpUntil(pump, () => document.Result!.Columns.Length == 1, "the other view never showed");
+                }
+                else
+                {
+                    Assert.True(document.ApplySortFromGrid(0, ascending: false), "premise: the base refused the newer sort");
+                    PumpUntil(pump, () => document.SortState == (0, false), "the newer sort never showed");
+                }
+                theSaveWorker.SetResult();
+                Settle(document, pump, () => _announced.Any(e => e is A11yEvent.CreatePublishedUnindexed));
+                Settle(document, pump, () => document.State != BaseLoadState.Loading);
+            }
+            finally
+            {
+                theSaveWorker.TrySetResult();
+                Environment.SetEnvironmentVariable(FaultAfterWrite, null);
+            }
+        }
+
+        document.ReopenFaultForTests = null;
+        Assert.Equal(BaseLoadState.Ready, document.State);
+        Assert.Equal(viewGone ? 1 : 2, document.Views.Count);
+        Assert.Equal(0, document.ActiveViewIndex);
+        Assert.Null(document.SortState);
+        Assert.Equal(2, document.Result!.Columns.Length);
+        Assert.True(document.ApplySortFromGrid(0, ascending: true), "the base refused a sort after it loaded again");
+        Settle(document, pump, () => document.SortState == (0, true));
+        document.Shutdown();
+    }
+
+    /// <summary>Plan 47 CB-46 (#1955), Codex round 15: two builder saves each add a view, and the
+    /// first one's worker is held as it posts what it published. The second published both
+    /// views, and the first then put its one view back over them, so the second view could not
+    /// be picked. A save posts under the FFI lock, so the second cannot write meanwhile, and
+    /// the hold ends on its bound.</summary>
+    [Fact]
+    public void AnOlderBuilderSavesViewsNeverReplaceANewerOnes()
+    {
+        const string name = "Two First Views.base";
+        File.WriteAllText(Path.Combine(_root, name), string.Empty);
+        var pump = new PumpSynchronizationContext();
+        BaseDocumentViewModel document = NewAsyncDocument(pump, name);
+        document.Load();
+        Settle(document, pump, () => document.State != BaseLoadState.Loading);
+        BaseQueryBuilderViewModel first = BuilderOver(document, pump);
+        BaseQueryBuilderViewModel second = BuilderOver(document, pump);
+        using var theFirstWrites = new ManualResetEventSlim();
+        using var releaseTheFirst = new ManualResetEventSlim();
+        int writes = 0;
+        int firstWorker = 0;
+        bool released = false;
+        document.ApplyEditsHookForTests = _ =>
+        {
+            if (Interlocked.Increment(ref writes) == 1)
+            {
+                Volatile.Write(ref firstWorker, Environment.CurrentManagedThreadId);
+                theFirstWrites.Set();
+            }
+        };
+        pump.BeforePost = () =>
+        {
+            int here = Environment.CurrentManagedThreadId;
+            if (Interlocked.CompareExchange(ref firstWorker, 0, here) == here)
+            {
+                released = releaseTheFirst.Wait(TimeSpan.FromSeconds(10));
+            }
+        };
+        bool? firstSaved = null;
+        bool? secondSaved = null;
+
+        first.SaveToView(document, result => firstSaved = result);
+        Assert.True(theFirstWrites.Wait(TimeSpan.FromSeconds(10)), "premise: the first save's body never reached its edit hook");
+        second.SaveToView(document, result => secondSaved = result);
+        var bound = System.Diagnostics.Stopwatch.StartNew();
+        while (secondSaved is null && bound.Elapsed < TimeSpan.FromSeconds(2))
+        {
+            pump.Drain();
+            Thread.Sleep(5);
+        }
+        releaseTheFirst.Set();
+        Settle(document, pump, () => firstSaved is not null && secondSaved is not null);
+        Settle(document, pump, () => true);
+
+        pump.BeforePost = null;
+        document.ApplyEditsHookForTests = null;
+        Assert.True(released, "premise: the first save's post was not released within 10 s");
+        Assert.True(firstSaved == true && secondSaved == true, $"the saves completed {firstSaved} and {secondSaved}, not true and true");
+        Assert.Equal(2, ViewsInTheFile(name));
+        Assert.Equal(2, document.Views.Count);
+        Assert.Equal(BaseLoadState.Ready, document.State);
+        first.Shutdown();
+        second.Shutdown();
+        document.Shutdown();
+    }
+
     /// <summary>Plan 47 CB-46 (#1955), Codex round 14: a sort save finds a newer sort on the
     /// engine that is still to publish, and keeps it; a refresh asked for while the save writes
     /// then supersedes that sort before it publishes. The refresh's rows stood in the order of a
