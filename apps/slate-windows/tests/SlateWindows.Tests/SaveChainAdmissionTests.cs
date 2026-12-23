@@ -6561,6 +6561,43 @@ public sealed class SaveChainAdmissionTests
         Assert.Equal(Edit + "Another edit.\n", h.Read(path));
     });
 
+    /// <summary>Plan 47 CB-46 (#1955, red team F4): core reports a save whose bytes landed
+    /// and whose index commit failed without the written file's identity, and the tab kept
+    /// none, so nothing could prove which version of the file it saved (CB-11's same-note
+    /// proof reads the identity). The save reads the identity back on its worker and keeps
+    /// it, since the file holds the bytes the save wrote: the tab's hash and identity are
+    /// the file's, as after any save.</summary>
+    [Fact]
+    public void AnEditorSaveThatLandedUnindexedKeepsTheWrittenFilesIdentity() => RunSta(() =>
+    {
+        using IDisposable envLock = EnvFaultLock.Acquire();
+        const string path = "cb46-identity-landed.md";
+        using var h = new Vault("cb46-identity-landed", (path, V1));
+        WorkspaceTabViewModel tab = h.Open(path);
+        tab.Text = Edit;
+        h.Events.Clear();
+        Task<bool> save;
+        Environment.SetEnvironmentVariable("SLATE_TEST_FAULT_AFTER_WRITE", "cb46-identity-landed");
+        try
+        {
+            save = tab.SaveAsync(announce: true);
+            h.PumpUntil(() => save.IsCompleted && h.Workspace.SavesIdle, "the landed save's publication");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("SLATE_TEST_FAULT_AFTER_WRITE", null);
+        }
+        h.Settle();
+
+        Assert.True(save.Result, "the landed save reported a failure");
+        _ = Assert.Single(h.Events, e => e is A11yEvent.CreatePublishedUnindexed);
+        IdentifiedText onDisk = h.Session.ReadTextIdentified(path);
+        Assert.Equal(Edit, onDisk.Text);
+        Assert.NotNull(onDisk.FileIdentity);
+        Assert.Equal(onDisk.ContentHash, tab.SavedContentHash);
+        Assert.Equal(onDisk.FileIdentity, tab.FileIdentity);
+    });
+
     /// <summary>Plan 47 CB-46 (#1955, 6978967335.A1, the hashless arm): a tab
     /// with no saved hash saves by an exclusive create. A create that landed
     /// unindexed says the same two lines as a save that did, in the same

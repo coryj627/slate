@@ -1371,6 +1371,82 @@ public sealed class CitationAsyncInterleavingTests : IDisposable
         }, TimeSpan.FromSeconds(60), "The deferred citation summary fixture timed out.");
     }
 
+    /// <summary>Plan 47 CB-46 (#1955, red team F4): the note is saved while the
+    /// citations leaf loads, and the save's bytes land while its index commit
+    /// fails. Core reports that save without the file's identity, the tab kept
+    /// none, and the split pane opened on the note took the same state, so
+    /// CB-11's same-note proof failed: the press parked in the split pane was
+    /// not handed to the first pane when the split closed, and the later rename
+    /// dropped it. The landed save keeps the identity of the bytes it wrote, so
+    /// the press passes to the first pane and follows the rename, as after any
+    /// save.</summary>
+    [Fact]
+    public void ADeferredSummaryKeptThroughASplitPaneCloseAfterASaveThatLandedUnindexedFollowsALaterRename()
+    {
+        StaThread.RunPumped(() =>
+        {
+            Assert.True(PanelWorkScheduler.CurrentContextIsUiDispatcher(),
+                "The deferred summary fixture must own a serialized dispatcher context.");
+            using IDisposable envLock = EnvFaultLock.Acquire();
+            var announced = new List<A11yEvent>();
+            using VaultSession session = OpenScanned();
+            using var workspace = MakeAsyncWorkspace(session, announced);
+            using var held = new HeldWork(hook => workspace.Citations.InterleaveForTests = hook);
+
+            try
+            {
+                workspace.OpenPath("cited.md");
+                WorkspaceTabViewModel firstPane = workspace.ActiveGroup.ActiveTab!;
+                held.WaitUntilEntered();
+                Assert.True(workspace.Citations.IsLoading);
+
+                // The save lands and the index rolls back.
+                firstPane.Text += "\nEdited while the citations load.\n";
+                Environment.SetEnvironmentVariable("SLATE_TEST_FAULT_AFTER_WRITE", "cited.md");
+                try
+                {
+                    Assert.True(firstPane.Save(), "the landed save reported a failure");
+                }
+                finally
+                {
+                    Environment.SetEnvironmentVariable("SLATE_TEST_FAULT_AFTER_WRITE", null);
+                }
+                Assert.False(firstPane.IsDirty, "the landed save left the tab dirty");
+
+                workspace.SplitRightCommand.Execute(null);
+                Assert.NotSame(firstPane, workspace.ActiveGroup.ActiveTab);
+                workspace.OpenCitationSummary();
+                Assert.Null(workspace.CitationSummary);
+
+                // The split's own pane closes; the first pane, on the same
+                // note, takes over, and the press is kept.
+                workspace.CloseActiveTabCommand.Execute(null);
+                Assert.Same(firstPane, workspace.ActiveGroup.ActiveTab);
+                Assert.Equal("cited.md", workspace.Citations.Path);
+
+                _ = session.RenameFile("cited.md", "renamed.md");
+                workspace.RetargetPath("cited.md", "renamed.md");
+                Assert.Equal("renamed.md", firstPane.Path);
+                Assert.Equal("renamed.md", workspace.Citations.Path);
+                Assert.Null(workspace.CitationSummary);
+            }
+            finally
+            {
+                held.Release();
+            }
+            PumpedDispatcher.PumpUntilDrained(QuiesceAsync(workspace));
+            held.AssertHeldUntilReleased();
+
+            Assert.Equal("renamed.md", workspace.Citations.Path);
+            Assert.True(
+                workspace.CitationSummary is not null,
+                "the press was dropped: the first pane was not proved to hold the split's note");
+            Assert.Equal(2, workspace.CitationSummary!.Total);
+            Assert.Equal(1, workspace.OpenSummaryWhenPublishedInvokedForTests);
+            _ = Assert.Single(announced, item => item is A11yEvent.CitationSummaryShown);
+        }, TimeSpan.FromSeconds(60), "The deferred citation summary fixture timed out.");
+    }
+
     /// <summary>CB-11 (#1714), from Codex's fifth round: another session
     /// moves the open note away and moves a different note into its path,
     /// and before this window's rescan the reader renames that path here.
