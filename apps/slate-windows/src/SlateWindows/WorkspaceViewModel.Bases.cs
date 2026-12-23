@@ -1715,8 +1715,10 @@ internal sealed partial class WorkspaceViewModel
     /// (Clear and Add) only when its listing changed. The rebuild replaces
     /// every row, the one under the keys too, which the screen reader hears
     /// as a focus change, so a list the read leaves unchanged keeps every
-    /// row the same element. A base file's index time is not part of its
-    /// listing: a rewrite outside Slate moves it, and nothing reads it. The
+    /// row the same element. A base file's listing is its path and its
+    /// name, the two fields the window reads (the row shows the path; open,
+    /// dock and the re-seat read the path and name), so a change to its
+    /// views, warnings, state or index time rebuilds nothing. The
     /// republish events are raised around every publication, so the window's
     /// re-seat runs whichever lists were rebuilt.</remarks>
     private void PublishQueriesRegistry(
@@ -1795,8 +1797,8 @@ internal sealed partial class WorkspaceViewModel
         _pinnedSavedQueryIds.RemoveWhere(id => !savedById.ContainsKey(id));
     }
 
-    /// <summary>A base file's listing in the Queries leaf: every field of
-    /// its summary but the time it was indexed.</summary>
+    /// <summary>A base file's listing in the Queries leaf: the two fields of
+    /// its summary the window reads, its path and its name.</summary>
     private sealed class BaseFileListing : IEqualityComparer<BaseFileSummary>
     {
         internal static BaseFileListing Comparer { get; } = new();
@@ -1804,7 +1806,8 @@ internal sealed partial class WorkspaceViewModel
         public bool Equals(BaseFileSummary? x, BaseFileSummary? y) =>
             x is null || y is null
                 ? ReferenceEquals(x, y)
-                : x with { IndexedAtMs = y.IndexedAtMs } == y;
+                : string.Equals(x.Path, y.Path, StringComparison.Ordinal)
+                    && string.Equals(x.Name, y.Name, StringComparison.Ordinal);
 
         public int GetHashCode(BaseFileSummary obj) => StringComparer.Ordinal.GetHashCode(obj.Path);
     }
