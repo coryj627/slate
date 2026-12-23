@@ -111,6 +111,11 @@ internal sealed class TasksReviewViewModel : PanelWorkScheduler
     private bool _isLoadingMore;
     private string? _loadError;
     private int _loadRequestId;
+
+    /// <summary>#2004: the task a direct toggle changed, with the page-one
+    /// request its reload made. Any other page one replaces it with null,
+    /// and the publication of its request spends it.</summary>
+    private (int RequestId, string Path, TaskItem Task)? _toggledReload;
     private int _loadMoreToken;
     private ulong _snapshotGeneration;
     private TaskFilter? _snapshotFilter;
@@ -177,6 +182,18 @@ internal sealed class TasksReviewViewModel : PanelWorkScheduler
     /// where the keys go when "Load more" disappears under them (W7-7 PR
     /// 4b, the sweep's G4); null when it appended none.</summary>
     internal int? LastAppendStart { get; private set; }
+
+    /// <summary>#2004: the row the window selects when a direct toggle's own
+    /// page one publishes: the toggled task's row, else the nearest row after
+    /// it on the page it replaced that is still shown, else the nearest row
+    /// before it, else null. It is set only while <see
+    /// cref="FirstPagePublished"/> runs, and null for every other
+    /// publication.</summary>
+    internal ReviewTaskRowViewModel? RowToKeep { get; private set; }
+
+    /// <summary>#2004: raised at the end of every page one that publishes
+    /// rows, after its state changes.</summary>
+    internal event EventHandler? FirstPagePublished;
 
     internal int LoadRequestIdForTests => _loadRequestId;
 
@@ -308,9 +325,12 @@ internal sealed class TasksReviewViewModel : PanelWorkScheduler
         LoadFirstPage();
     }
 
-    private void LoadFirstPage()
+    /// <param name="toggled">The task a direct toggle changed, when this is
+    /// that toggle's reload (#2004).</param>
+    private void LoadFirstPage((string Path, TaskItem Task)? toggled = null)
     {
         int requestId = ++_loadRequestId;
+        _toggledReload = toggled is { } changed ? (requestId, changed.Path, changed.Task) : null;
         // Starting a fresh page invalidates any in-flight load-more
         // (adversarial round 1): its stale completion must neither
         // append nor leave the button stuck on "Loading more tasks…".
@@ -495,6 +515,11 @@ internal sealed class TasksReviewViewModel : PanelWorkScheduler
         {
             return;
         }
+        // #2004: this request's publication spends the toggle's record,
+        // whether it lands rows or fails.
+        (int RequestId, string Path, TaskItem Task)? toggled =
+            _toggledReload is { } record && record.RequestId == requestId ? record : null;
+        _toggledReload = null;
         if (failure is not null || page is null)
         {
             // A failed SAME-filter refresh keeps existing rows (mac
@@ -524,6 +549,7 @@ internal sealed class TasksReviewViewModel : PanelWorkScheduler
         // chip state to the population it actually shows (round 4).
         _snapshotFilter = concreteFilter;
         _publishedFilter = requestFilter ?? ActiveFilter;
+        ReviewTaskRowViewModel[] replaced = toggled is null ? [] : [.. Rows];
         Rows.Clear();
         foreach (TaskWithLocation row in page.Items)
         {
@@ -540,7 +566,67 @@ internal sealed class TasksReviewViewModel : PanelWorkScheduler
         _loadError = null;
         _isLoading = false;
         RaiseStateChanges();
+        // #2004: the clear above drops the list's selection, and the keeper
+        // lands removed keys on the selected row, else the first. The window
+        // selects the row kept for a toggle's own page, so the keys land on
+        // it and not on the first row.
+        RowToKeep = toggled is { } kept ? RowAfterToggle(replaced, kept.Path, kept.Task) : null;
+        try
+        {
+            FirstPagePublished?.Invoke(this, EventArgs.Empty);
+        }
+        finally
+        {
+            RowToKeep = null;
+        }
     }
+
+    /// <summary>#2004: the toggled task's row on the published page; else
+    /// the nearest task after it on the replaced page that is still shown;
+    /// else the nearest before it; else null. A task is its file and its
+    /// ordinal there, which a status toggle never changes.</summary>
+    private ReviewTaskRowViewModel? RowAfterToggle(
+        IReadOnlyList<ReviewTaskRowViewModel> replaced, string path, TaskItem task)
+    {
+        ReviewTaskRowViewModel? Shown(string rowPath, TaskItem rowTask) =>
+            Rows.FirstOrDefault(row => IsTask(row, rowPath, rowTask));
+
+        if (Shown(path, task) is { } same)
+        {
+            return same;
+        }
+        int at = -1;
+        for (int index = 0; index < replaced.Count; index++)
+        {
+            if (IsTask(replaced[index], path, task))
+            {
+                at = index;
+                break;
+            }
+        }
+        if (at < 0)
+        {
+            return null;
+        }
+        for (int index = at + 1; index < replaced.Count; index++)
+        {
+            if (Shown(replaced[index].Path, replaced[index].Task) is { } next)
+            {
+                return next;
+            }
+        }
+        for (int index = at - 1; index >= 0; index--)
+        {
+            if (Shown(replaced[index].Path, replaced[index].Task) is { } previous)
+            {
+                return previous;
+            }
+        }
+        return null;
+    }
+
+    private static bool IsTask(ReviewTaskRowViewModel row, string path, TaskItem task) =>
+        string.Equals(row.Path, path, StringComparison.Ordinal) && row.Task.Ordinal == task.Ordinal;
 
     /// <summary>Load more appends via the opaque cursor; a failed
     /// load-more keeps existing rows (mac parity). The cursor is only
@@ -989,7 +1075,14 @@ internal sealed class TasksReviewViewModel : PanelWorkScheduler
                 {
                     if (repaired)
                     {
-                        LoadFirstPage();
+                        // #2004: the repaired reload keeps the toggled row.
+                        LoadFirstPage((path, task));
+                    }
+                    else
+                    {
+                        // No reload follows: a toggle's record still waiting
+                        // for its page is dropped.
+                        _toggledReload = null;
                     }
                 });
             return;
@@ -1010,7 +1103,7 @@ internal sealed class TasksReviewViewModel : PanelWorkScheduler
         AdmittedPublication.RunEvery(
             () => DiskWriteLanded?.Invoke(path, report!.NewContentHash),
             () => _announce(new A11yEvent.TaskToggled(!task.Completed)),
-            () => LoadFirstPage());
+            () => LoadFirstPage((path, task)));
     }
 
     /// <summary>Workspace seam (adversarial round 3): fired on the UI
