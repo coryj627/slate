@@ -882,6 +882,140 @@ public sealed class BasesRedTeamRegressionTests : IDisposable
         document.Shutdown();
     }
 
+    /// <summary>Plan 47 CB-46 (#1955), Codex round 3 and the owner's call: a sort save whose
+    /// write was made or refused says so even when a newer command (here a sort on another
+    /// column, applied while the save is in flight) superseded its publication, as a builder
+    /// save does. An indexed write says the save's line; one that landed unindexed adds core's
+    /// caveat, which nothing else would say, since that write raises no vault event; a refused
+    /// one says it failed, or the sort would be lost unsaid. Each is said once, and the newer
+    /// sort is still said and shown.</summary>
+    [Theory]
+    [InlineData("indexed")]
+    [InlineData("landed")]
+    [InlineData("failed")]
+    public void ASortSaveANewerSortSupersededStillSaysItsOutcomeOnce(string outcome)
+    {
+        string name = $"Superseded Save {outcome}.base";
+        File.Copy(Path.Combine(_root, "Status.base"), Path.Combine(_root, name));
+        var pump = new PumpSynchronizationContext();
+        BaseDocumentViewModel document = NewAsyncDocument(pump, name);
+        document.Load();
+        Settle(document, pump, () => document.State != BaseLoadState.Loading);
+        Assert.Equal(BaseLoadState.Ready, document.State);
+        Assert.True(document.ApplySortFromGrid(0, ascending: false), "premise: the base refused the first sort");
+        Settle(document, pump, () => document.SortState is not null);
+        using var saveHeld = new ManualResetEventSlim();
+        using var releaseTheSave = new ManualResetEventSlim();
+        using var saveRunStarted = new ManualResetEventSlim();
+        bool released = false;
+        bool sortWaitedForTheSave = outcome == "failed";
+        document.SaveSortHookForTests = () =>
+        {
+            saveHeld.Set();
+            released = releaseTheSave.Wait(TimeSpan.FromSeconds(10));
+            if (outcome == "failed")
+            {
+                throw new VaultException.Io("the save was refused (test seam)");
+            }
+        };
+        // A save that wrote posts its publication before its own run starts, so holding the new
+        // sort's execute until then orders the two publications. A refused save runs nothing.
+        document.BeforeExecuteForTests = saveRunStarted.Set;
+        document.ExecuteFaultForTests = () =>
+        {
+            if (outcome != "failed")
+            {
+                sortWaitedForTheSave = saveRunStarted.Wait(TimeSpan.FromSeconds(10));
+            }
+            return null!;
+        };
+        _announced.Clear();
+
+        using (EnvFaultLock.Acquire())
+        {
+            Environment.SetEnvironmentVariable(FaultAfterWrite, outcome == "landed" ? "Superseded Save landed" : null);
+            try
+            {
+                document.SaveSortToView();
+                Assert.True(saveHeld.Wait(TimeSpan.FromSeconds(10)), "premise: the save's body never reached its hook");
+                Assert.True(document.ApplySortFromGrid(1, ascending: true), "premise: the base refused the sort applied during the save");
+                releaseTheSave.Set();
+                Settle(document, pump, () => true);
+                Settle(document, pump, () => true);
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable(FaultAfterWrite, null);
+            }
+        }
+
+        document.SaveSortHookForTests = null;
+        document.BeforeExecuteForTests = null;
+        document.ExecuteFaultForTests = null;
+        Assert.True(released, "premise: the save's hook was not released within 10 s");
+        Assert.True(sortWaitedForTheSave, "premise: the sort executed before the save's run started");
+        Assert.Equal(
+            outcome != "failed",
+            File.ReadAllText(Path.Combine(_root, name)).Contains("direction: DESC", StringComparison.Ordinal));
+        Type[] expected = outcome switch
+        {
+            "indexed" => [typeof(A11yEvent.BaseSortSavedToView)],
+            "landed" => [typeof(A11yEvent.BaseSortSavedToView), typeof(A11yEvent.CreatePublishedUnindexed)],
+            _ => [typeof(A11yEvent.BasesSortSaveFailed)],
+        };
+        Assert.Equal(expected, _announced.Where(e => e is not A11yEvent.BaseSortedByColumn).Select(e => e.GetType()));
+        Assert.True(Assert.IsType<A11yEvent.BaseSortedByColumn>(
+            Assert.Single(_announced, e => e is A11yEvent.BaseSortedByColumn)).Ascending);
+        if (outcome != "failed")
+        {
+            Assert.IsType<A11yEvent.BaseSortedByColumn>(_announced[^1]);
+        }
+        Assert.Equal((1, true), document.SortState);
+        document.Shutdown();
+    }
+
+    /// <summary>Plan 47 CB-46 (#1955): a sort save still writing when its document shuts down
+    /// (its tab closed, or the vault) says nothing, whatever its write did. A guard: the
+    /// shutdown moves the generation as a newer command does, and only the shutdown silences
+    /// the save.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ASortSaveStillWritingAtItsShutdownSaysNothing(bool refused)
+    {
+        string name = $"Shutdown Save {(refused ? "refused" : "written")}.base";
+        File.Copy(Path.Combine(_root, "Status.base"), Path.Combine(_root, name));
+        var pump = new PumpSynchronizationContext();
+        BaseDocumentViewModel document = NewAsyncDocument(pump, name);
+        document.Load();
+        Settle(document, pump, () => document.State != BaseLoadState.Loading);
+        Assert.True(document.ApplySortFromGrid(0, ascending: false), "premise: the base refused the first sort");
+        Settle(document, pump, () => document.SortState is not null);
+        using var saveHeld = new ManualResetEventSlim();
+        using var releaseTheSave = new ManualResetEventSlim();
+        document.SaveSortHookForTests = () =>
+        {
+            saveHeld.Set();
+            _ = releaseTheSave.Wait(TimeSpan.FromSeconds(10));
+            if (refused)
+            {
+                throw new VaultException.Io("the save was refused (test seam)");
+            }
+        };
+        _announced.Clear();
+
+        document.SaveSortToView();
+        Assert.True(saveHeld.Wait(TimeSpan.FromSeconds(10)), "premise: the save's body never reached its hook");
+        document.Shutdown();
+        releaseTheSave.Set();
+        Settle(document, pump, () => document.WhenHandleClosed().IsCompleted);
+
+        Assert.Equal(
+            !refused,
+            File.ReadAllText(Path.Combine(_root, name)).Contains("direction: DESC", StringComparison.Ordinal));
+        Assert.Empty(_announced);
+    }
+
     /// <summary>Drains the document's worker and the pump until <paramref name="done"/>
     /// holds, within a bound, on the calling thread.</summary>
     private static void Settle(BaseDocumentViewModel document, PumpSynchronizationContext pump, Func<bool> done)
