@@ -534,6 +534,45 @@ public sealed class RightPaneLeafRegionTests
         Assert.False(run.IsEnabled, "the saved queries' group stayed on with no query selected");
     });
 
+    /// <summary>Plan 47 CB-46 (#1955, Opus pass nit): a republish that throws in its rebuild
+    /// still prunes the pins of queries the registry no longer holds, so a deleted query's pin
+    /// is not kept and persisted until the next refresh.</summary>
+    [Fact]
+    public void ARepublishThatThrowsStillPrunesADeletedQuerysPin() => RunSta(() =>
+    {
+        using var host = new ShownShell(startInteractionBackgroundWork: false, ("Notes.base", NotesBase), ("a.md", "# A\n"));
+        using var sidebar = new ShownShellSidebar(host);
+        _ = SaveQueryIn(host.Session, "All notes");
+        string doomed = SaveQueryIn(host.Session, "Doomed");
+        _ = ShowTheQueries(host, "QueriesSavedList");
+        host.Workspace.ToggleSavedQueryPin(doomed);
+        host.Settle();
+        Assert.Contains(doomed, host.Workspace.PinnedSavedQueryIdsForTests);
+        host.Session.DeleteSavedQuery(doomed);
+        bool thrown = false;
+        NotifyCollectionChangedEventHandler fault = (_, e) =>
+        {
+            if (!thrown && e.Action == NotifyCollectionChangedAction.Reset)
+            {
+                thrown = true;
+                throw new InvalidOperationException("a listener failed in the middle of the republish");
+            }
+        };
+        host.Workspace.SavedQueries.CollectionChanged += fault;
+        try
+        {
+            _ = Assert.Throws<InvalidOperationException>(host.Workspace.RefreshBaseQueries);
+        }
+        finally
+        {
+            host.Workspace.SavedQueries.CollectionChanged -= fault;
+        }
+
+        host.Settle();
+        Assert.True(thrown, "premise: the republish never cleared the saved queries");
+        Assert.DoesNotContain(doomed, host.Workspace.PinnedSavedQueryIdsForTests);
+    });
+
     /// <summary>Plan 47 CB-17b (#1866, CD11): Delete… for a saved query, by Enter and
     /// confirmed in its box. Inside the box Delete… is on and holds the keys; once the query is
     /// gone, the registry's rebuild leaves QueriesSavedList with no selection, and the keys
