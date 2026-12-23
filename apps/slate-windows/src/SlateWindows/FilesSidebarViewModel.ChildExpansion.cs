@@ -359,15 +359,7 @@ internal sealed partial class FilesSidebarViewModel
                             // there, so no later publication seats it with no
                             // load of its own in flight (the red team's nit 2
                             // on round 19).
-                            try
-                            {
-                                AdvanceWaitingReveal();
-                            }
-                            catch (Exception exception)
-                            {
-                                HostLog.Write(HostDiagnosticEvent.SidebarRevealSeatFailed, exception);
-                                EndWaitingReveal();
-                            }
+                            AdvanceWaitingRevealKeepingThePublication();
                         }
 
                         applied.TrySetResult();
@@ -494,6 +486,44 @@ internal sealed partial class FilesSidebarViewModel
         catch (Exception callbackException)
         {
             HostLog.Write(HostDiagnosticEvent.SidebarChildExpansionFailed, callbackException);
+        }
+    }
+
+    /// <summary>Plan 47 CB-46 (#1955 comment 7247345922, items 2 and 3): a
+    /// step of the waiting Reveal taken inside a publication (a folder's own
+    /// load, the whole tree's, Expand loaded folders') that throws is logged,
+    /// and what the publication published stays. The waiting Reveal ends only
+    /// when no intent was taken during the step: a Reveal asked from inside
+    /// the step (a seat's own handlers) is newer than the one that threw, so it
+    /// stays, and the pass it deferred to the outer step runs here.</summary>
+    /// <param name="mayExpand">As <see cref="AdvanceWaitingReveal"/>'s.</param>
+    private void AdvanceWaitingRevealKeepingThePublication(bool mayExpand = true)
+    {
+        while (true)
+        {
+            long intents = _intentsTaken;
+            try
+            {
+                AdvanceWaitingReveal(mayExpand);
+                return;
+            }
+            catch (Exception exception)
+            {
+                HostLog.Write(HostDiagnosticEvent.SidebarRevealSeatFailed, exception);
+                if (_intentsTaken == intents)
+                {
+                    EndWaitingReveal();
+                    return;
+                }
+
+                if (_pendingSurfaceSelectPath is null)
+                {
+                    return;
+                }
+
+                // A newer Reveal asked inside the step deferred its pass to
+                // the step that threw; it runs now.
+            }
         }
     }
 
