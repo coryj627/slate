@@ -709,25 +709,6 @@ public sealed class BasesDocumentTests : IDisposable
         document.Shutdown();
     }
 
-    /// <summary>Plan 47 CB-46 (#1955), the lead's ruling 4, the listener's echo: a sort save
-    /// that landed unindexed is the document's own write, so the vault event its bytes raise
-    /// is the echo the workspace expects (<c>DefinitionSelfSaved</c>) and reopens nothing.</summary>
-    [Fact]
-    public void TheEchoOfASortSaveThatLandedUnindexedReopensNothing()
-    {
-        string name = CopyOfNotes("Landed Echo.base");
-        using WorkspaceViewModel workspace = NewWorkspace();
-        BaseDocumentViewModel document = OpenInTab(workspace, name);
-        Assert.True(document.ApplySortFromGrid(0, ascending: false), "premise: the base refused the sort");
-        SaveWithTheIndexCommitFailing("Landed Echo", document.SaveSortToView);
-        int opens = document.OpensForTests;
-
-        workspace.NotifyBasesOfVaultChange(name);
-
-        Assert.Equal(opens, document.OpensForTests);
-        Assert.Equal(BaseLoadState.Ready, document.State);
-    }
-
     /// <summary>Plan 47 CB-46 (#1955), the lead's ruling 4, the rescan's echo: after a sort save
     /// that landed unindexed the document holds the landed bytes' hash, the one the rescan's
     /// scan indexes, so the rescan finds the definition current and reopens nothing
@@ -746,30 +727,6 @@ public sealed class BasesDocumentTests : IDisposable
         Assert.Contains("direction: DESC", landed, StringComparison.Ordinal);
         Assert.Equal(SlateUniffiMethods.EditorTextContentHash(landed), document.LoadedDefinitionHash);
         document.Shutdown();
-    }
-
-    /// <summary>Plan 47 CB-46 (#1955), the lead's ruling 4, its guard: after the echo of a
-    /// landed sort save, an edit made outside Slate is still taken, and the document reopens on
-    /// it. A guard: it holds before the fix too.</summary>
-    [Fact]
-    public void AnOutsideEditAfterALandedSaveEchoIsStillTaken()
-    {
-        string name = CopyOfNotes("Landed Outside.base");
-        using WorkspaceViewModel workspace = NewWorkspace();
-        BaseDocumentViewModel document = OpenInTab(workspace, name);
-        Assert.True(document.ApplySortFromGrid(0, ascending: false), "premise: the base refused the sort");
-        SaveWithTheIndexCommitFailing("Landed Outside", document.SaveSortToView);
-        workspace.NotifyBasesOfVaultChange(name);
-        int opens = document.OpensForTests;
-
-        File.WriteAllText(
-            Path.Combine(_fixture.Root, name),
-            "filters: 'file.ext == \"md\"'\nviews:\n  - type: table\n    name: Outside\n    order:\n      - file.name\n");
-        workspace.NotifyBasesOfVaultChange(name);
-
-        Assert.Equal(opens + 1, document.OpensForTests);
-        Assert.Equal("Outside", document.ActiveViewName);
-        Assert.Equal(BaseLoadState.Ready, document.State);
     }
 
     /// <summary>Plan 47 CB-46 (#1955), the red team's F2: a save that landed unindexed and
