@@ -65,23 +65,24 @@ internal sealed partial class FilesSidebarViewModel
             LinksRewritten?.Invoke(report.Rewritten);
         }
 
-        if (report.Failed.Length > 0)
+        List<RewriteFailure> failed = FailuresNotLanded(report);
+        if (failed.Count > 0)
         {
             // Per-file rewrite failures never abort the operation
             // (core's rule); they surface as a recorded refusal with
             // the affected paths reachable in Status (F9). Kinds, not
             // platform io-text, travel in the sentence.
             string paths = string.Join(
-                ", ", report.Failed.Select(failure => failure.Path));
+                ", ", failed.Select(failure => failure.Path));
             _pendingRewriteFailureDetail =
-                $"Links in {report.Failed.Length} "
-                + $"{(report.Failed.Length == 1 ? "note" : "notes")} could not "
+                $"Links in {failed.Count} "
+                + $"{(failed.Count == 1 ? "note" : "notes")} could not "
                 + $"be updated: {paths}";
             // W0.5-3 residue: structural-mutation announcement family
             // (the U2-6 wrappers are residue on mac too — F11).
             _announce(new A11yEvent.HostComposed(
-                $"Links in {report.Failed.Length} "
-                + $"{(report.Failed.Length == 1 ? "note" : "notes")} could not "
+                $"Links in {failed.Count} "
+                + $"{(failed.Count == 1 ? "note" : "notes")} could not "
                 + "be updated.",
                 A11yPriority.High));
         }
@@ -90,6 +91,36 @@ internal sealed partial class FilesSidebarViewModel
             .Select(outcome => outcome.Path)
             .Distinct(StringComparer.Ordinal)
             .Count();
+    }
+
+    /// <summary>Plan 47 CB-46 (#1955 comment 6978967335 A13): the report's
+    /// failures less each landed rewrite. A rewrite that reached disk and
+    /// whose bookkeeping then failed is listed twice by core: once in
+    /// <c>Rewritten</c> and once in <c>Failed</c> as an <c>other</c>
+    /// failure for the same path (session.rs,
+    /// <c>classify_rewrite_after_save_error</c>). Its links were updated, so
+    /// it is counted in the suffix and not said to have failed. Each
+    /// <c>Rewritten</c> entry takes away one <c>other</c> failure for its
+    /// path, matched by path and kind, never by the failure's text. Any
+    /// further failure for that path still surfaces: a landed rewrite whose
+    /// op-log anchor then failed carries a second <c>other</c> failure, and
+    /// a write conflict, malformed frontmatter or a cancel never comes with
+    /// a <c>Rewritten</c> entry.</summary>
+    private static List<RewriteFailure> FailuresNotLanded(StructuralReport report)
+    {
+        var failed = new List<RewriteFailure>(report.Failed);
+        foreach (RewriteOutcome landed in report.Rewritten)
+        {
+            int index = failed.FindIndex(failure =>
+                string.Equals(failure.Path, landed.Path, StringComparison.Ordinal)
+                && string.Equals(failure.Kind.Kind, "other", StringComparison.Ordinal));
+            if (index >= 0)
+            {
+                failed.RemoveAt(index);
+            }
+        }
+
+        return failed;
     }
 
     /// <summary>Set when TransformStoredPaths could not persist the
