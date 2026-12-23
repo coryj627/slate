@@ -2115,6 +2115,12 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                 BasesResultSet result;
                 _lastRunGeneration = generation;
                 DrainPendingSortClearsLocked(handle);
+                // A save that wrote since this sort was asked for cleared the
+                // sort it would roll back to, and its indicator: then there is
+                // nothing to restore (Codex round 13).
+                bool restores = _engineSort is not null
+                    && previousSort is not null
+                    && previousColumnId is not null;
                 _session.BaseSetTransientSort(handle, view, column.Id, ascending);
                 try
                 {
@@ -2148,10 +2154,10 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                         }
                         _session.BaseSetTransientSort(
                             handle, view,
-                            previousSort is null ? null : previousColumnId,
+                            restores ? previousColumnId : null,
                             previousSort?.Ascending ?? true);
-                        _engineSort = previousSort is { } restored && previousColumnId is not null
-                            ? (previousGeneration, view, previousColumnId, restored.Ascending)
+                        _engineSort = restores
+                            ? (previousGeneration, view, previousColumnId!, previousSort!.Value.Ascending)
                             : null;
                     }
                     catch (VaultException)
