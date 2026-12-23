@@ -1044,10 +1044,19 @@ internal sealed partial class WorkspaceViewModel
     /// document re-sync reopened is not re-run twice. Each is its OWN
     /// operation (codex PR 7 round 4, finding 6): the returned count is how
     /// many of them failed.</summary>
+    /// <remarks>Plan 47 CB-46 (#1955, 7067654739.1): the Queries leaf's
+    /// registry lists are refreshed too. A base file renamed or deleted
+    /// outside Slate reaches the workspace only through a rescan, and the
+    /// lists kept its old name, so Open offered a base that no longer loads.
+    /// The refresh is the leaf's own: its window re-seats each list's
+    /// selection by identity, it says nothing on success, and a failed read
+    /// keeps the lists and speaks only while the leaf is shown, as every
+    /// other refresh of it does.</remarks>
     private Task<ulong> ReSyncBasesAsync(
         IReadOnlySet<BaseDocumentViewModel> reopened,
         CancellationToken cancellation)
     {
+        RefreshBaseQueries();
         var publications = new List<Task>();
         var seen = new HashSet<BaseDocumentViewModel>(ReferenceEqualityComparer.Instance);
         IEnumerable<BaseDocumentViewModel> documents = BasesDockDocument is { } dock
