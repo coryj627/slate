@@ -79,6 +79,15 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
     /// sort save reads it to tell a sort the reader applied after it from the one it saves
     /// (<see cref="SaveSortToView"/>).</summary>
     private (int Generation, uint View, string ColumnId, bool Ascending)? _engineSort;
+
+    /// <summary>Plan 47 CB-46 (#1955), Codex round 10: a sort save as the reader asked for it.
+    /// Every one is written or said to have failed, so they are written in the order asked:
+    /// each save's worker takes the oldest from <see cref="_sortSaves"/> under
+    /// <c>_ffiLock</c>.</summary>
+    private sealed record SortSave(
+        int Generation, uint View, string? ViewName, BasesColumn Column, bool Ascending);
+
+    private readonly System.Collections.Concurrent.ConcurrentQueue<SortSave> _sortSaves = new();
     private int _generation;
     private BaseLoadState _state = BaseLoadState.Loading;
     private string? _stateMessage;
@@ -628,20 +637,31 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
         // OTHER view — silent .base corruption no publication guard can
         // undo. Its name goes with it, for a load that opens the base again
         // before the write.
-        uint view = (uint)_activeViewIndex;
-        string? viewName = ActiveViewName;
-        int generation = Interlocked.Increment(ref _generation);
+        _sortSaves.Enqueue(new SortSave(
+            Interlocked.Increment(ref _generation),
+            (uint)_activeViewIndex,
+            ActiveViewName,
+            column,
+            sort.Ascending));
         StartWork(() =>
         {
+            SortSave? save;
             BaseViewSummary[] views = [];
-            int epoch = 0;
             int ranBefore = 0;
-            VaultException.SavedButUnindexed? landed = null;
             bool reload = false;
-            string? refusal = null;
-            try
+            lock (_ffiLock)
             {
-                lock (_ffiLock)
+                // The oldest save asked for, not this worker's own: workers take
+                // the lock in any order, and a later save of the view must be the
+                // one that stands (Codex round 10). Its outcome is posted under
+                // the lock too, so the saves are said in that order.
+                if (!_sortSaves.TryDequeue(out save))
+                {
+                    return;
+                }
+                VaultException.SavedButUnindexed? landed = null;
+                string? refusal = null;
+                try
                 {
                     // Plan 47 CB-46 (#1955), the owner's call: the sort is saved
                     // whatever the generation, as a builder save is, so a
@@ -653,7 +673,7 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                     {
                         refusal = "the base is not open";
                     }
-                    else if (_handleViews.Count <= view || _handleViews[(int)view].Name != viewName)
+                    else if (_handleViews.Count <= save.View || _handleViews[(int)save.View].Name != save.ViewName)
                     {
                         refusal = "the base is not ready to accept edits";
                     }
@@ -666,14 +686,14 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                         // it, so it outlasts the write, which clears the
                         // engine's one sort.
                         (int Generation, uint View, string ColumnId, bool Ascending)? newerSort =
-                            _engineSort is { } applied && applied.Generation > generation ? applied : null;
+                            _engineSort is { } applied && applied.Generation > save.Generation ? applied : null;
                         try
                         {
                             _session.BaseApplyEdit(
                                 handle,
                                 new BaseEdit.SetSlateSort(
-                                    view,
-                                    SlateSortYaml(column.Id, sort.Ascending)));
+                                    save.View,
+                                    SlateSortYaml(save.Column.Id, save.Ascending)));
                         }
                         catch (VaultException.SavedButUnindexed unindexed)
                         {
@@ -694,7 +714,7 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                             // throw and call a landed write a failure (Codex
                             // round 4).
                             _session.BaseSetTransientSort(
-                                handle, view, columnId: null, ascending: true);
+                                handle, save.View, columnId: null, ascending: true);
                         }
                         _engineSort = null;
                         if (newerSort is not { } kept || !TryKeepTheNewerSortLocked(handle, kept))
@@ -705,69 +725,69 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                         views = _session.BaseViews(handle);
                         // Another program removed the view before the reopen: a
                         // load settles the base on the views the file holds.
-                        reload |= view >= views.Length;
+                        reload |= save.View >= views.Length;
                         _handleViews = views;
-                        epoch = _handleEpoch;
                         ranBefore = _lastRunGeneration;
                     }
                 }
-            }
-            catch (VaultException failure)
-            {
-                refusal = SlateUniffiMethods.VaultErrorDetail(failure);
-            }
-            if (refusal is not null)
-            {
+                catch (VaultException failure)
+                {
+                    refusal = SlateUniffiMethods.VaultErrorDetail(failure);
+                }
+                if (refusal is not null)
+                {
+                    Post(() =>
+                    {
+                        // Said whatever the generation, as below.
+                        if (!IsShutDown)
+                        {
+                            _announce(new A11yEvent.BasesSortSaveFailed(refusal));
+                        }
+                        if (Volatile.Read(ref _generation) == save.Generation)
+                        {
+                            // No publish follows a failed save — queued
+                            // funnel outcomes settle here (round 2).
+                            SettleFunnelOutcomes(null);
+                        }
+                    });
+                    return;
+                }
+                // The write LANDED (even if a newer generation supersedes
+                // the publish below) — the watcher echo is coming. Plan 47
+                // CB-46 (#1955, the lead's ruling (a)): not for a write that
+                // landed unindexed, which raises no vault event, so an echo
+                // registered for it would swallow the next change at the path.
+                if (landed is null)
+                {
+                    Post(() => DefinitionSelfSaved?.Invoke(Path));
+                }
+                int epoch = _handleEpoch;
                 Post(() =>
                 {
-                    // Said whatever the generation, as below.
+                    if (Volatile.Read(ref _generation) == save.Generation)
+                    {
+                        Views = views;
+                        SortState = null;
+                    }
+                    else
+                    {
+                        PublishTheSavedViews(views, epoch);
+                    }
+                    // Plan 47 CB-46 (#1955), Codex round 3 and the owner's call: the
+                    // file changed, so the save is said even when a newer command
+                    // superseded its publication, as a builder save is. A write that
+                    // landed unindexed raises no vault event, so nothing else would
+                    // say core's caveat. A document that shut down says nothing.
                     if (!IsShutDown)
                     {
-                        _announce(new A11yEvent.BasesSortSaveFailed(refusal));
-                    }
-                    if (Volatile.Read(ref _generation) == generation)
-                    {
-                        // No publish follows a failed save — queued
-                        // funnel outcomes settle here (round 2).
-                        SettleFunnelOutcomes(null);
+                        _announce(new A11yEvent.BaseSortSavedToView(save.Column.Label, save.Ascending));
+                        if (landed is not null)
+                        {
+                            _announce(WorkspaceViewModel.LandedCaveat(Path, landed));
+                        }
                     }
                 });
-                return;
             }
-            // The write LANDED (even if a newer generation supersedes
-            // the publish below) — the watcher echo is coming. Plan 47
-            // CB-46 (#1955, the lead's ruling (a)): not for a write that
-            // landed unindexed, which raises no vault event, so an echo
-            // registered for it would swallow the next change at the path.
-            if (landed is null)
-            {
-                Post(() => DefinitionSelfSaved?.Invoke(Path));
-            }
-            Post(() =>
-            {
-                if (Volatile.Read(ref _generation) == generation)
-                {
-                    Views = views;
-                    SortState = null;
-                }
-                else
-                {
-                    PublishTheSavedViews(views, epoch);
-                }
-                // Plan 47 CB-46 (#1955), Codex round 3 and the owner's call: the
-                // file changed, so the save is said even when a newer command
-                // superseded its publication, as a builder save is. A write that
-                // landed unindexed raises no vault event, so nothing else would
-                // say core's caveat. A document that shut down says nothing.
-                if (!IsShutDown)
-                {
-                    _announce(new A11yEvent.BaseSortSavedToView(column.Label, sort.Ascending));
-                    if (landed is not null)
-                    {
-                        _announce(WorkspaceViewModel.LandedCaveat(Path, landed));
-                    }
-                }
-            });
             if (reload)
             {
                 ReloadAfterTheSavesPublication();
@@ -776,7 +796,7 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
             // As the builder save's run: the newest command's own again when
             // it ran ahead of this write.
             ExecuteBody(
-                Volatile.Read(ref _generation) == ranBefore ? ranBefore : generation,
+                Volatile.Read(ref _generation) == ranBefore ? ranBefore : save.Generation,
                 (uint)ClampedViewIndex(views.Length));
         });
     }
