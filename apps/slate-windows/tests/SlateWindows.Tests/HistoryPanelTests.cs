@@ -1051,16 +1051,21 @@ public sealed class HistoryPanelTests : IDisposable
             Button restore = ShownShell.Descendants(host.View).OfType<Button>()
                 .Single(button => AutomationProperties.GetName(button) == name);
 
-            var misreads = new List<string>();
             string? spoken = UIElementAutomationPeer.CreatePeerForElement(restore)?.GetName();
-            if (spoken != name)
-            {
-                misreads.Add($"the Restore button's peer is named \"{spoken}\", not \"{name}\"");
-            }
+            Assert.True(spoken == name, $"the Restore button's peer is named \"{spoken}\", not \"{name}\"");
 
+            // The colour is read where the presenter and the button differ.
+            // A local Foreground on the button outranks any style or
+            // template trigger on the button itself, and the template's
+            // disabled trigger sets its colour on the presenter by name. So
+            // a label bound to its presenter paints the disabled colour,
+            // and a label that only inherits from the button paints red.
+            var red = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Colors.Red);
+            red.Freeze();
+            restore.Foreground = red;
             restore.IsEnabled = false;
             PumpedDispatcher.Drain();
-            misreads.AddRange(LabelMisreads(restore, "the Restore button, disabled"));
+            List<string> misreads = LabelMisreads(restore, "the Restore button, disabled");
 
             Assert.True(misreads.Count == 0, string.Join("\n", misreads));
         });
@@ -1212,6 +1217,12 @@ public sealed class HistoryPanelTests : IDisposable
         // their focus steps; none has run yet.
         host.History.NoteSaved("note0.md");
         Assert.False(host.History.IsLoading, "premise: the synchronous reload did not publish inline.");
+
+        // The rebuilt rows sit in the day groups' Expanders, whose content
+        // enters the visual tree when a layout pass applies their
+        // templates. The layout pass realizes them and runs no queued
+        // dispatcher work, so the focus steps still have not run.
+        host.Window.UpdateLayout();
         Button restoreAs = host.FirstRestoreAsButton();
         Assert.False(ReferenceEquals(before, restoreAs), "premise: the republish did not rebuild the rows.");
         Assert.True(restoreAs.Focus(), "premise: the rebuilt Restore As button refused the keys.");
