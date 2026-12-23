@@ -19989,19 +19989,25 @@ fn unbind_links_naming_alias(
 /// - Unlisted: its answer is a link, lies elsewhere, is the vault root, or
 ///   has a component that starts with '.'. A scan gives such a folder, and
 ///   everything beneath it, no row: it skips links and dot entries
-///   (`scan_vault`, `count_files`). A link's lookup answers the spelling it
-///   was given, since identity never follows a link (contract 32 I1), so
-///   its kind, read with `mutation_path_kind`, is what tells. While a
-///   `files` row stands below it, its rows stay; otherwise they go. They
-///   never move to a link's target, which may lack those folders. Every
-///   alias folder below an unlisted one stands under it by its own
-///   spelling, so each is decided the same way, one at a time, with no
-///   lookup.
+///   (`scan_vault`, `count_files`). A link's lookup never answers with its
+///   target (contract 32 I1): on Windows it answers the spelling it was
+///   given, on macOS the link's own stored name. So its kind, read with
+///   `mutation_path_kind`, is what tells, and it is read before anything
+///   else can make the folder unknown. While a `files` row stands below the
+///   folder, its rows stay; otherwise they go. They never move to a link's
+///   target, which may lack those folders. Every alias folder below an
+///   unlisted one stands under it by its own spelling, so each is decided
+///   the same way, one at a time, with no lookup.
 /// - Unknown: its lookup failed or answered nothing, or its kind could not
 ///   be read. Its rows stay for the next scan, and the binding goes on
-///   (red team round 2, nit 5). Below it, an answer is in place only where
-///   it is the stored path's folder at that depth, and that folder moves
-///   from the spelling its rows stand under (round 3, finding 2).
+///   (red team round 2, nit 5). A folder below it is still looked up, and
+///   is unlisted as above; it is in place only where its answer is the
+///   stored path's folder at that depth, since the answer above is not
+///   known, and then it moves from the spelling its rows stand under
+///   (round 3, finding 2). This holds where its name already matches the
+///   stored one: a folder whose own lookup answered, that is no link and
+///   has no dot component, has said where it is. Until Codex round 5 such
+///   a folder was taken for no alias, with no lookup, and its rows stayed.
 ///
 /// After the walk the stored folders get their rows, down to the first one
 /// that starts with '.'. So every stored folder a scan would index has a
@@ -20010,12 +20016,17 @@ fn unbind_links_naming_alias(
 /// volume's resolved spelling, made of real folders. No row is written at
 /// or under a dot folder: a moved folder's answer, and so each of its
 /// ancestors, has no dot component, since an answer with one is unlisted.
+/// A move still carries along any row already beneath the moved folder,
+/// a dot folder's included, as it did before 46-03; no scan writes one.
 ///
 /// The work is bounded by the alias path's own folders: for each one past
 /// the shared ones and above the first unlisted one, one lookup and at most
 /// one read of its kind; for each one past the shared ones, at most one
 /// indexed range probe of `files` that stops at the first row, and once,
-/// the move or the delete of its rows when its last note leaves. Folders
+/// the move or the delete of its rows when its last note leaves. A move
+/// reads the moved folder's rows again (`rename_dir_rows`), so a bind that
+/// moves folders at several depths reads the deeper rows once for each,
+/// and each move inserts the answer's ancestors that have no row. Folders
 /// off the path are not visited: an empty folder beside it moves, or goes,
 /// with its parent.
 fn rebind_alias_folders(
@@ -20109,9 +20120,9 @@ enum FolderPlace {
 }
 
 /// The place of the alias path's folder `folder`, whose parent the volume
-/// answered `above` (`None` where that is unknown). Below an unknown folder
-/// only `stored_folder`, the stored path's folder at the same depth, is in
-/// place.
+/// answered `above` (`None` where that is unknown). A link is unlisted
+/// wherever it stands; below an unknown folder only `stored_folder`, the
+/// stored path's folder at the same depth, is in place.
 fn folder_place(
     provider: &dyn VaultProvider,
     folder: &str,
@@ -20125,15 +20136,16 @@ fn folder_place(
         return FolderPlace::Unlisted;
     }
     let parent = answer.rsplit_once('/').map_or("", |(parent, _)| parent);
-    match above {
-        Some(above) if parent != above => return FolderPlace::Unlisted,
-        None if stored_folder != Some(answer.as_str()) => return FolderPlace::Unknown,
-        _ => {}
+    if above.is_some_and(|above| parent != above) {
+        return FolderPlace::Unlisted;
     }
-    // A link answers the spelling it was given, so only its kind tells.
+    // Below an unknown folder only the stored path's folder is in place.
+    let in_place = above.is_some() || stored_folder == Some(answer.as_str());
+    // A link's lookup never answers with its target, so only its kind tells,
+    // and it is read before the folder can count as unknown.
     match provider.mutation_path_kind(&answer) {
         Ok(Some(EntryKind::Symlink)) => FolderPlace::Unlisted,
-        Ok(Some(_)) => FolderPlace::InPlace(answer),
+        Ok(Some(_)) if in_place => FolderPlace::InPlace(answer),
         _ => FolderPlace::Unknown,
     }
 }
