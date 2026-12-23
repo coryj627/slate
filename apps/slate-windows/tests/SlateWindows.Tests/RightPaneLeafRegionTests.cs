@@ -753,6 +753,20 @@ public sealed class RightPaneLeafRegionTests
     /// element, keeps the keys and says nothing.</summary>
     [Fact]
     public void ABaseFileRewrittenOutsideSlateWithItsListingUnchangedKeepsTheKeysOnItsRow() => RunSta(() =>
+        RewriteNotesBaseOutsideSlateAndHoldTheKeysOnItsRow(NotesBase + "# rewritten outside Slate\n", viewsAfter: 1));
+
+    /// <summary>Plan 47 CB-46 (#1955, Opus pass D4): the base files list shows a base's path
+    /// and its row's name, and the window reads nothing else of it. A second view added outside
+    /// Slate changes the base's view count and nothing the list shows, so the rescan's refresh
+    /// rebuilds nothing and the row under the keys stays the same element.</summary>
+    [Fact]
+    public void ABaseFileGivenASecondViewOutsideSlateKeepsTheKeysOnItsRow() => RunSta(() =>
+        RewriteNotesBaseOutsideSlateAndHoldTheKeysOnItsRow(NotesBase + "  - type: table\n    name: Second\n", viewsAfter: 2));
+
+    /// <summary>Rewrites Notes.base outside Slate as <paramref name="rewritten"/> with the keys
+    /// on its row, runs the rescan's dependents for a window that names it, and holds the keys
+    /// to the same row element with nothing said.</summary>
+    private static void RewriteNotesBaseOutsideSlateAndHoldTheKeysOnItsRow(string rewritten, uint viewsAfter)
     {
         using var host = new ShownShell(startInteractionBackgroundWork: false, ("Notes.base", NotesBase), ("Other.base", NotesBase), ("a.md", "# A\n"));
         using var sidebar = new ShownShellSidebar(host);
@@ -760,7 +774,7 @@ public sealed class RightPaneLeafRegionTests
         IInputElement before = PutTheKeysOnTheBaseFileRow(list, host, "Notes.base");
         int refreshes = host.Workspace.BaseQueriesRefreshCountForTests;
 
-        File.WriteAllText(Path.Combine(host.Root, "Notes.base"), NotesBase + "# rewritten outside Slate\n");
+        File.WriteAllText(Path.Combine(host.Root, "Notes.base"), rewritten);
         using (var cancel = new CancelToken())
         {
             _ = host.Session.Rescan(cancel);
@@ -772,6 +786,7 @@ public sealed class RightPaneLeafRegionTests
             new HashSet<RescanSurface>(),
             Recover: false));
 
+        Assert.Equal(viewsAfter, host.Session.BasesList().Single(file => file.Path == "Notes.base").ViewCount);
         Assert.Equal(refreshes + 1, host.Workspace.BaseQueriesRefreshCountForTests);
         string[] listed = ["Notes.base", "Other.base"];
         Assert.Equal(listed, host.Workspace.BaseFiles.Select(file => file.Path).ToArray());
@@ -780,7 +795,7 @@ public sealed class RightPaneLeafRegionTests
             $"after the rewrite's rescan the keys were on {Describe(Keyboard.FocusedElement)}, not the Notes.base row they were on");
         Assert.Equal("Notes.base", Assert.IsType<BaseFileSummary>(list.SelectedItem).Path);
         Assert.Empty(host.Announced.Skip(announcedBefore));
-    });
+    }
 
     /// <summary>Selects <paramref name="path"/>'s row in the base files list and puts the
     /// keys on it; returns the element that holds them.</summary>
