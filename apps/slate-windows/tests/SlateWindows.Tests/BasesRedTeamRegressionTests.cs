@@ -1445,12 +1445,15 @@ public sealed class BasesRedTeamRegressionTests : IDisposable
         };
         bool? firstSaved = null;
         bool? secondSaved = null;
+        int results = 0;
+        document.ResultPublished += (_, _) => results++;
 
         first.SaveToView(document, result => firstSaved = result);
         Assert.True(theFirstWrites.Wait(TimeSpan.FromSeconds(10)), "premise: the first save's body never reached its edit hook");
         second.SaveToView(document, result => secondSaved = result);
         var bound = System.Diagnostics.Stopwatch.StartNew();
-        while (secondSaved is null && bound.Elapsed < TimeSpan.FromSeconds(2))
+        // Until the second save has published its views and its rows, which hold the same list.
+        while ((secondSaved is null || results == 0) && bound.Elapsed < TimeSpan.FromSeconds(2))
         {
             pump.Drain();
             Thread.Sleep(5);
