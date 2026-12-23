@@ -1167,6 +1167,170 @@ public sealed class BasesRedTeamRegressionTests : IDisposable
         document.Shutdown();
     }
 
+    /// <summary>Plan 47 CB-46 (#1955), the owner's call on the delta red team's M2: Save Sort to
+    /// View is queued, and a newer command runs before the save writes: a refresh, as any change
+    /// in the vault makes, the reader's own sort, or a switch to another view. The save was
+    /// dropped unsaid. It writes the sort it was asked for into the view it was asked on, and
+    /// says so. The newer command keeps what it did: a newer sort is still said, shown and
+    /// indicated, and a view switch stands. Indexed or landed unindexed.</summary>
+    [Theory]
+    [InlineData("refresh", false)]
+    [InlineData("refresh", true)]
+    [InlineData("sort", false)]
+    [InlineData("sort", true)]
+    [InlineData("view", false)]
+    [InlineData("view", true)]
+    public void ASortSaveANewerCommandRanAheadOfIsStillSavedAndSaid(string newer, bool landed)
+    {
+        string trigger = $"Overtaken Sort Save {newer} {(landed ? "landed" : "indexed")}";
+        string name = trigger + ".base";
+        const string columns = "    order:\n      - file.name\n      - note.status\n";
+        File.WriteAllText(
+            Path.Combine(_root, name),
+            "filters: 'status == \"todo\"'\nviews:\n  - type: table\n    name: Main\n" + columns
+            + "  - type: table\n    name: Other\n" + columns);
+        var pump = new PumpSynchronizationContext();
+        BaseDocumentViewModel document = NewAsyncDocument(pump, name);
+        document.Load();
+        Settle(document, pump, () => document.State != BaseLoadState.Loading);
+        Assert.Equal(BaseLoadState.Ready, document.State);
+        Assert.True(document.ApplySortFromGrid(1, ascending: true), "premise: the base refused the first sort");
+        Settle(document, pump, () => document.SortState is not null);
+        // The save's body waits until the newer command executes, which it does under the FFI
+        // lock, so the save writes only once that command has run.
+        var newerRan = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        document.ExecuteFaultForTests = () =>
+        {
+            newerRan.TrySetResult();
+            return null!;
+        };
+        _announced.Clear();
+
+        using (EnvFaultLock.Acquire())
+        {
+            Environment.SetEnvironmentVariable(FaultAfterWrite, landed ? trigger : null);
+            try
+            {
+                document.GateWorkOn(newerRan.Task);
+                document.SaveSortToView();
+                document.GateWorkOn(Task.CompletedTask);
+                switch (newer)
+                {
+                    case "sort":
+                        Assert.True(document.ApplySortFromGrid(0, ascending: false), "premise: the base refused the newer sort");
+                        break;
+                    case "view":
+                        document.SelectView(1);
+                        break;
+                    default:
+                        document.Refresh();
+                        break;
+                }
+                Settle(document, pump, () => true);
+                Settle(document, pump, () => true);
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable(FaultAfterWrite, null);
+            }
+        }
+
+        document.ExecuteFaultForTests = null;
+        Assert.True(newerRan.Task.IsCompleted, "premise: the newer command never ran");
+        Type[] expected =
+        [
+            .. newer == "sort" ? new[] { typeof(A11yEvent.BaseSortedByColumn) } : [],
+            typeof(A11yEvent.BaseSortSavedToView),
+            .. landed ? new[] { typeof(A11yEvent.CreatePublishedUnindexed) } : [],
+        ];
+        Assert.Equal(expected, _announced.Select(e => e.GetType()));
+        Assert.True(_announced.OfType<A11yEvent.BaseSortSavedToView>().Single().Ascending);
+        string content = File.ReadAllText(Path.Combine(_root, name));
+        int sortAt = content.IndexOf("direction: ASC", StringComparison.Ordinal);
+        Assert.True(
+            sortAt > 0 && sortAt < content.IndexOf("name: Other", StringComparison.Ordinal),
+            $"the sort was not written into the view it was saved on:\n{content}");
+        Assert.DoesNotContain("direction: DESC", content, StringComparison.Ordinal);
+        Assert.Equal(BaseLoadState.Ready, document.State);
+        Assert.Equal(newer == "view" ? 1 : 0, document.ActiveViewIndex);
+        (int, bool)? indicator = newer == "sort" ? (0, false) : null;
+        Assert.Equal(indicator, document.SortState);
+        string[] shown = [.. document.Result!.Rows.Select(row => row.FilePath)];
+        string[] sorted = ["note1.md", "note0.md"];
+        if (newer == "sort")
+        {
+            Assert.Equal(sorted, shown);
+        }
+        else
+        {
+            Assert.Equal(sorted.Order(StringComparer.Ordinal), shown.Order(StringComparer.Ordinal));
+        }
+        document.Shutdown();
+    }
+
+    /// <summary>Plan 47 CB-46 (#1955), the same call: Save Sort to View is queued, and a load, as
+    /// Refresh and a rescan start, opens the base again before the save writes. The save writes
+    /// through the new handle when its view is still there. When another program replaced the
+    /// view, or the file no longer opens, nothing is written and the reader hears that the sort
+    /// could not be saved, once, where the save was dropped unsaid.</summary>
+    [Theory]
+    [InlineData("the same view")]
+    [InlineData("another view")]
+    [InlineData("no open")]
+    public void ASortSaveABaseReloadRanAheadOfIsSavedOrSaidToHaveFailed(string reopened)
+    {
+        string name = $"Reloaded Sort Save {reopened}.base";
+        string file = Path.Combine(_root, name);
+        File.Copy(Path.Combine(_root, "Status.base"), file);
+        var pump = new PumpSynchronizationContext();
+        BaseDocumentViewModel document = NewAsyncDocument(pump, name);
+        document.Load();
+        Settle(document, pump, () => document.State != BaseLoadState.Loading);
+        Assert.Equal(BaseLoadState.Ready, document.State);
+        Assert.True(document.ApplySortFromGrid(0, ascending: false), "premise: the base refused the sort");
+        Settle(document, pump, () => document.SortState is not null);
+        if (reopened == "another view")
+        {
+            File.WriteAllText(file, File.ReadAllText(file).Replace("name: Main", "name: Replaced", StringComparison.Ordinal));
+        }
+        string before = File.ReadAllText(file);
+        var reloadAtTheOpen = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        document.BeforeOpenForTests = () =>
+        {
+            // Under the FFI lock, so the save's body runs only after this load's open.
+            reloadAtTheOpen.TrySetResult();
+            if (reopened == "no open")
+            {
+                throw new VaultException.Io("the open was refused (test seam)");
+            }
+        };
+        _announced.Clear();
+
+        document.GateWorkOn(reloadAtTheOpen.Task);
+        document.SaveSortToView();
+        document.GateWorkOn(Task.CompletedTask);
+        document.Load();
+        Settle(document, pump, () => document.State != BaseLoadState.Loading);
+        Settle(document, pump, () => true);
+
+        document.BeforeOpenForTests = null;
+        bool saved = reopened == "the same view";
+        Type[] expected = [saved ? typeof(A11yEvent.BaseSortSavedToView) : typeof(A11yEvent.BasesSortSaveFailed)];
+        Assert.Equal(expected, _announced.Select(e => e.GetType()));
+        string content = File.ReadAllText(file);
+        if (saved)
+        {
+            Assert.Contains("direction: DESC", content, StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.Equal(before, content);
+        }
+        Assert.Equal(reopened == "no open" ? BaseLoadState.Failed : BaseLoadState.Ready, document.State);
+        Assert.Null(document.SortState);
+        document.Shutdown();
+    }
+
     /// <summary>Plan 47 CB-46 (#1955): a sort save still writing when its document shuts down
     /// (its tab closed, or the vault) says nothing, whatever its write did. A guard: the
     /// shutdown moves the generation as a newer command does, and only the shutdown silences
