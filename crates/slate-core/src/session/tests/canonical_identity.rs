@@ -3328,10 +3328,7 @@ fn a_note_left_in_the_renamed_folder_keeps_it_until_that_note_binds_too() {
 #[test]
 fn an_emptied_folder_below_the_junction_goes_while_a_sibling_keeps_its_parent() {
     let (_tmp, session) = hall_through_a_junction(
-        &[
-            "Deck1955/Hall1955/Inner1955/x.md",
-            "Deck1955/Hall1955/z.md",
-        ],
+        &["Deck1955/Hall1955/Inner1955/x.md", "Deck1955/Hall1955/z.md"],
         true,
         &["Other1955", "Target1955"],
     );
@@ -3642,7 +3639,10 @@ fn no_folder_below_a_junction_is_looked_up() {
         "unused1955.md",
         "UNUSED1955.md",
         &[
-            ("deck1955/Hall1955/Inner1955/Deep1955/x.md", "# x\n".as_bytes()),
+            (
+                "deck1955/Hall1955/Inner1955/Deep1955/x.md",
+                "# x\n".as_bytes(),
+            ),
             ("deck1955/Hall1955/Inner1955/w.md", "# w\n".as_bytes()),
         ],
     );
