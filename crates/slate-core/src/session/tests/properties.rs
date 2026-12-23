@@ -926,8 +926,8 @@ fn rename_property_records_write_conflict_when_file_changes_mid_save() {
 /// #1955 (6978967335.A11, plan 47 CB-46): a rename whose save landed a
 /// note's bytes and failed only its index commit renamed that note. The
 /// note is applied with the landed bytes' hash, and nothing fails, so a
-/// host's summary says "2 renamed, 0 skipped, 0 failed." Today the note is
-/// in `failed` with kind Other.
+/// host's summary says "2 renamed, 0 skipped, 0 failed." Before this fix
+/// (#1955, 6978967335.A11) the note was in `failed` with kind Other.
 #[test]
 fn rename_property_counts_a_note_whose_bytes_landed_without_their_index_commit() {
     let mut env = fault_guard();
