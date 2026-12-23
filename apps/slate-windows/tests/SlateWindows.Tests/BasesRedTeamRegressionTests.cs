@@ -1268,6 +1268,72 @@ public sealed class BasesRedTeamRegressionTests : IDisposable
         document.Shutdown();
     }
 
+    /// <summary>Plan 47 CB-46 (#1955), Codex round 12: a sort save lands unindexed and opens the
+    /// base again, where another program has just deleted the first of two views that share a
+    /// name. Before the first save publishes, the reader saves the sort still shown once more.
+    /// That sort was shown over the first handle, so the second save is refused aloud, never
+    /// written into the namesake that now holds the view's index.</summary>
+    [Fact]
+    public void ASortSaveAskedBeforeALandedReopenPublishesIsNotWrittenIntoANamesake()
+    {
+        const string name = "Reopened Namesake.base";
+        const string namesake = "  - type: table\n    name: Main\n    order:\n      - file.name\n";
+        string file = Path.Combine(_root, name);
+        File.WriteAllText(
+            file,
+            "views:\n  - type: table\n    name: Main\n    filters: 'status == \"todo\"'\n"
+            + "    order:\n      - file.name\n" + namesake);
+        var pump = new PumpSynchronizationContext();
+        BaseDocumentViewModel document = NewAsyncDocument(pump, name);
+        document.Load();
+        Settle(document, pump, () => document.State != BaseLoadState.Loading);
+        Assert.Equal(BaseLoadState.Ready, document.State);
+        Assert.True(document.ApplySortFromGrid(0, ascending: false), "premise: the base refused the sort");
+        Settle(document, pump, () => document.SortState is not null);
+        int opens = document.OpensForTests;
+        document.ReopenFaultForTests = () =>
+        {
+            File.WriteAllText(file, "views:\n" + namesake);
+            return null!;
+        };
+        _announced.Clear();
+
+        using (EnvFaultLock.Acquire())
+        {
+            Environment.SetEnvironmentVariable(FaultAfterWrite, "Reopened Namesake");
+            try
+            {
+                document.SaveSortToView();
+                // Nothing pumps, so the first save's publication waits.
+                var bound = System.Diagnostics.Stopwatch.StartNew();
+                while (document.OpensForTests == opens)
+                {
+                    Assert.True(bound.Elapsed < TimeSpan.FromSeconds(30), "premise: the first save never opened the base again within 30 s");
+                    Thread.Sleep(5);
+                }
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable(FaultAfterWrite, null);
+            }
+        }
+        Assert.NotNull(document.SortState);
+        document.SaveSortToView();
+        Settle(document, pump, () => true);
+        Settle(document, pump, () => true);
+
+        document.ReopenFaultForTests = null;
+        Type[] expected =
+        [
+            typeof(A11yEvent.BaseSortSavedToView),
+            typeof(A11yEvent.CreatePublishedUnindexed),
+            typeof(A11yEvent.BasesSortSaveFailed),
+        ];
+        Assert.Equal(expected, _announced.Select(e => e.GetType()));
+        Assert.Equal("views:\n" + namesake, File.ReadAllText(file));
+        document.Shutdown();
+    }
+
     /// <summary>Plan 47 CB-46 (#1955), the M2 red team: only a sort the reader was shown outlasts
     /// a sort save it ran ahead of. In the first case a refresh supersedes the newer sort before
     /// it publishes. In the second a further sort does, and fails, so the engine is rolled back
