@@ -302,6 +302,82 @@ public sealed class SaveChainAdmissionTests
         Assert.Equal(Edit, h.Read("a.md"));
     });
 
+    /// <summary>Plan 47 CB-46 (#1955): a restore core refused ends its
+    /// operation before its alert, so a fault the alert throws can no longer
+    /// ride the restore's ticket. It reaches the host log exactly once, as
+    /// VaultCommandFailed, nothing is written, and the note's chain goes
+    /// idle, so a later save writes.</summary>
+    [Theory]
+    [InlineData("conflict")]
+    [InlineData("unavailable")]
+    public void AHistoryRestoreWhoseRefusalAlertThrowsLogsTheFaultOnce(string how) => RunSta(() =>
+    {
+        using var h = new Vault("cb46-restore-alert-throws-" + how, ("a.md", "v0\n"));
+        (WorkspaceTabViewModel tab, HistoryVersionRow v1, _) = RestoreSetup(h);
+        int alerts = 0;
+        h.Workspace.HistoryAlert = (_, _) =>
+        {
+            alerts++;
+            throw new RestoreAlertFault();
+        };
+        if (how == "conflict")
+        {
+            h.Workspace.HistoryRestoreHookForTests = () =>
+                throw new VaultException.WriteConflict("current (test seam)", "expected (test seam)", 42);
+        }
+        else
+        {
+            h.Workspace.HistoryRestoreHookForTests = () =>
+                throw new VaultException.HistoryUnavailable("a.md", "its history failed a check (test seam)");
+        }
+        using var log = new RestoreAlertFaultLog();
+        try
+        {
+            h.Workspace.RequestRestoreVersion(v1);
+            h.PumpUntil(() => alerts == 1 && h.Workspace.SavesIdle, "the refused restore's alert and its end");
+            PumpedDispatcher.Drain();
+            Assert.Equal(1, alerts);
+            Assert.Equal(1, log.Logged);
+            Assert.Equal(V2, h.Read("a.md"));
+        }
+        finally
+        {
+            h.Workspace.HistoryRestoreHookForTests = null;
+        }
+
+        tab.Text = Edit;
+        Task<bool> later = tab.SaveAsync(announce: true);
+        h.PumpUntil(() => later.IsCompleted, "a save after the refused restore");
+        Assert.True(later.Result);
+        Assert.Equal(Edit, h.Read("a.md"));
+    });
+
+    /// <summary>The fault a restore's refusal alert throws: its own type, so
+    /// the log line it produces is this fact's and no other.</summary>
+    private sealed class RestoreAlertFault() : Exception("the alert failed (test seam)");
+
+    /// <summary>Counts <see cref="RestoreAlertFault"/>'s VaultCommandFailed
+    /// lines, from any thread, through HostLog's observer.</summary>
+    private sealed class RestoreAlertFaultLog : IDisposable
+    {
+        private readonly Action<string>? _previous = HostLog.ObserverForTests;
+        private int _logged;
+
+        internal RestoreAlertFaultLog() =>
+            HostLog.ObserverForTests = message =>
+            {
+                _previous?.Invoke(message);
+                if (message == "SlateWindows.VaultCommandFailed (RestoreAlertFault)")
+                {
+                    Interlocked.Increment(ref _logged);
+                }
+            };
+
+        internal int Logged => Volatile.Read(ref _logged);
+
+        public void Dispose() => HostLog.ObserverForTests = _previous;
+    }
+
     /// <summary>Queue direction 2, a save behind a restore: the restore's
     /// worker parks; the clean tab requests a save, which waits. After
     /// release the continuation reloads the tab despite that successor,
