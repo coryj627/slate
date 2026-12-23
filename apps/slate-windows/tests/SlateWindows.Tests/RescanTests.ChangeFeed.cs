@@ -383,6 +383,51 @@ public sealed partial class RescanTests
         Assert.DoesNotContain(h.Events, e => e is A11yEvent.BasesQueriesRefreshFailed);
     });
 
+    /// <summary>Plan 47 CB-46 (#1955, Opus pass D6): a registry read that fails while the
+    /// Queries leaf is hidden is no error of the run's. Nothing the reader is shown depends on
+    /// it, and counting it made every Refresh say it finished with errors, for as long as the
+    /// registry stayed unreadable. Two runs in a row each read the registry, fail, and say
+    /// their plain line; showing the leaf then reads the lists again.</summary>
+    [Fact]
+    public void AQueriesRegistryReadThatFailsWhileTheLeafIsHiddenLeavesTheRunsSentencePlain() => RunSta(() =>
+    {
+        using var h = new Harness("feed-queries-hidden", ("x.md", "# X\n"));
+        h.Settle();
+        Assert.NotEqual("queries", h.Workspace.ActiveLeaf.Id);
+        int reads = 0;
+        h.Workspace.QueriesRefreshReadForTests = () =>
+        {
+            _ = Interlocked.Increment(ref reads);
+            throw new VaultException.Io("registry refused");
+        };
+        using (VaultSession other = VaultSession.OpenFilesystem(h.Root))
+        {
+            _ = other.CreateExclusive(
+                "Notes.base",
+                "filters: 'file.ext == \"md\"'\nviews:\n  - type: table\n    name: Main\n");
+        }
+
+        h.Events.Clear();
+        h.Now += TimeSpan.FromMinutes(1);
+        h.Context.Await(h.Lifecycle.RescanAsync(RescanReason.Explicit));
+        h.Settle();
+        Assert.True(Volatile.Read(ref reads) > 0, "premise: the first run never read the registry");
+        Assert.Equal([Explicit1], h.Spoken);
+
+        int readsBefore = Volatile.Read(ref reads);
+        h.Events.Clear();
+        h.Now += TimeSpan.FromMinutes(1);
+        h.Context.Await(h.Lifecycle.RescanAsync(RescanReason.Explicit));
+        h.Settle();
+        Assert.True(Volatile.Read(ref reads) > readsBefore, "premise: the second run never read the registry");
+        Assert.Equal([NoChanges], h.Spoken);
+
+        h.Workspace.QueriesRefreshReadForTests = null;
+        h.Workspace.ActiveLeaf = WorkspaceViewModel.Leaves.First(leaf => leaf.Id == "queries");
+        h.Settle();
+        Assert.Contains(h.Workspace.BaseFiles, file => file.Path == "Notes.base");
+    });
+
     /// <summary>A foreground run that finds nothing reads its window and the
     /// open tabs' hashes, reads the head, acknowledges, and touches nothing
     /// else: no listing, no page, no tree refresh, no dependent, no
