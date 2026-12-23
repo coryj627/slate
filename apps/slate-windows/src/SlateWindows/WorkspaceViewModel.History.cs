@@ -270,12 +270,20 @@ internal sealed partial class WorkspaceViewModel
             {
                 try
                 {
-                    FinishRestore(request, ticket, conflict, unavailable, failure, landed);
+                    FinishRestore(
+                        request, ticket, conflict, unavailable, failure, landed,
+                        endOperation: () => _ = restored.TrySetResult());
                     restored.TrySetResult();
                 }
                 catch (Exception exception)
                 {
-                    _ = restored.TrySetException(exception);
+                    if (!restored.TrySetException(exception))
+                    {
+                        // The operation ended before its alert, so its
+                        // ticket can no longer carry the fault. It is logged
+                        // once here, as a failed ticket's would be.
+                        HostLog.Write(HostDiagnosticEvent.VaultCommandFailed, exception);
+                    }
                 }
             });
         });
@@ -288,14 +296,22 @@ internal sealed partial class WorkspaceViewModel
         bool conflict,
         bool unavailable,
         string? failure,
-        VaultException.SavedButUnindexed? landed)
+        VaultException.SavedButUnindexed? landed,
+        Action endOperation)
     {
         if (_workspaceDisposed)
         {
             return;
         }
+        // Plan 47 CB-46 (#1955, 6934738955.2): a restore core refused wrote
+        // nothing, so its operation ends BEFORE its alert, as a failed
+        // recover's does. The alert is a modal box in the shell: a close
+        // that arrives inside its loop settles the saves from a frame above
+        // the box, and a ticket still open then could end only when the box
+        // returns, which waits for that frame.
         if (conflict)
         {
+            endOperation();
             HistoryAlert(
                 "Restore failed",
                 "The file changed after history was loaded. The list "
@@ -305,6 +321,7 @@ internal sealed partial class WorkspaceViewModel
         }
         if (unavailable)
         {
+            endOperation();
             HistoryAlert(
                 "Restore failed",
                 "This version can't be restored: its history failed an "
