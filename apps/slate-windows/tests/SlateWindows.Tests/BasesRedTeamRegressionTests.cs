@@ -1078,11 +1078,15 @@ public sealed class BasesRedTeamRegressionTests : IDisposable
     /// the failure must publish first, or the recovered rows keep a stale error until the next
     /// refresh. The failed run's post is held here until the later run has posted. A run posts
     /// under the FFI lock, so the save cannot write meanwhile, and the hold ends on its
-    /// bound.</summary>
-    [Fact]
-    public void AFailedRunAheadOfABuilderSaveNeverOutlastsTheRunAfterIt()
+    /// bound. When the refresh is the reader's own, "Base refreshed." is said once, after the
+    /// save's line: the later run is part of the save's work, which that sentence waits for, so
+    /// it is said of the recovered rows and not dropped for the first run's failure.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AFailedRunAheadOfABuilderSaveNeverOutlastsTheRunAfterIt(bool byTheReader)
     {
-        const string name = "Overtaken Failure.base";
+        string name = $"Overtaken Failure {(byTheReader ? "reader" : "background")}.base";
         File.WriteAllText(
             Path.Combine(_root, name),
             "views:\n  - type: table\n    name: Main\n    order:\n      - file.name\n");
@@ -1098,8 +1102,9 @@ public sealed class BasesRedTeamRegressionTests : IDisposable
         using var laterRunPosted = new ManualResetEventSlim();
         using var releaseTheFailure = new ManualResetEventSlim();
         int runs = 0;
-        int holdTheNextPost = 0;
+        int failingThread = 0;
         bool released = false;
+        Task refreshedByTheReader = Task.CompletedTask;
         document.ExecuteFaultForTests = () =>
         {
             if (Interlocked.Increment(ref runs) > 1)
@@ -1107,12 +1112,14 @@ public sealed class BasesRedTeamRegressionTests : IDisposable
                 return null!;
             }
             failedRunStarted.TrySetResult();
-            Volatile.Write(ref holdTheNextPost, 1);
+            Volatile.Write(ref failingThread, Environment.CurrentManagedThreadId);
             return new VaultException.Io("the run failed (test seam)");
         };
         pump.BeforePost = () =>
         {
-            if (Interlocked.Exchange(ref holdTheNextPost, 0) == 1)
+            // The failing run's own next post, whatever another worker posts first.
+            int here = Environment.CurrentManagedThreadId;
+            if (Interlocked.CompareExchange(ref failingThread, 0, here) == here)
             {
                 released = releaseTheFailure.Wait(TimeSpan.FromSeconds(10));
             }
@@ -1125,7 +1132,15 @@ public sealed class BasesRedTeamRegressionTests : IDisposable
         document.GateWorkOn(failedRunStarted.Task);
         builder.SaveToView(document, result => saved = result);
         document.GateWorkOn(Task.CompletedTask);
-        document.Refresh();
+        _announced.Clear();
+        if (byTheReader)
+        {
+            refreshedByTheReader = document.RefreshByUserAsync();
+        }
+        else
+        {
+            document.Refresh();
+        }
         var bound = System.Diagnostics.Stopwatch.StartNew();
         while (!laterRunPosted.IsSet && bound.Elapsed < TimeSpan.FromSeconds(2))
         {
@@ -1133,7 +1148,7 @@ public sealed class BasesRedTeamRegressionTests : IDisposable
             Thread.Sleep(5);
         }
         releaseTheFailure.Set();
-        Settle(document, pump, () => saved is not null);
+        Settle(document, pump, () => saved is not null && refreshedByTheReader.IsCompleted);
         Settle(document, pump, () => true);
 
         pump.BeforePost = null;
@@ -1144,6 +1159,10 @@ public sealed class BasesRedTeamRegressionTests : IDisposable
         Assert.Equal(BaseLoadState.Ready, document.State);
         Assert.Null(document.StateMessage);
         Assert.Equal(2, document.Result!.Rows.Length);
+        Type[] expected = byTheReader
+            ? [typeof(A11yEvent.BasesBuilderSaved), typeof(A11yEvent.BaseRefreshed)]
+            : [typeof(A11yEvent.BasesBuilderSaved)];
+        Assert.Equal(expected, _announced.Select(e => e.GetType()));
         builder.Shutdown();
         document.Shutdown();
     }

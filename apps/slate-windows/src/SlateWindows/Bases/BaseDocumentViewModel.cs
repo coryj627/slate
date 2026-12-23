@@ -65,7 +65,7 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
     /// <see cref="_handle"/> is set or closed. A save captures it with the views it read, and
     /// publishes them even when a newer generation superseded it, provided no other handle has
     /// replaced the one it wrote through: a run that went ahead of the write found the views
-    /// the write replaced, and nothing runs after it.</summary>
+    /// the write replaced (<see cref="ApplyBuilderEdits"/>).</summary>
     private int _handleEpoch;
 
     /// <summary>Plan 47 CB-46 (#1955), Codex round 5: the generation of the last run to start
