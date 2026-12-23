@@ -906,6 +906,13 @@ fn a_tag_edit_counts_every_note_whose_bytes_landed_without_their_index_commit() 
         .unwrap();
     });
     session.scan_initial(&CancelToken::new()).unwrap();
+    let landed: Vec<String> = vec![
+        "notes/a12-landed-1.md".into(),
+        "notes/a12-landed-2.md".into(),
+    ];
+    let indexed_before = session
+        .indexed_content_hashes(&landed, &CancelToken::new())
+        .unwrap();
 
     env.set("SLATE_TEST_FAULT_AFTER_WRITE", "a12-landed-");
     let report = session.add_tag_to_files(
@@ -920,6 +927,13 @@ fn a_tag_edit_counts_every_note_whose_bytes_landed_without_their_index_commit() 
     env.clear("SLATE_TEST_FAULT_AFTER_WRITE");
     let report = report.unwrap();
 
+    assert_eq!(
+        session
+            .indexed_content_hashes(&landed, &CancelToken::new())
+            .unwrap(),
+        indexed_before,
+        "premise: the index moved, so the after-write fault never fired"
+    );
     for landed in ["notes/a12-landed-1.md", "notes/a12-landed-2.md"] {
         assert!(
             std::fs::read_to_string(tmp.path().join(landed))
@@ -964,6 +978,13 @@ fn a_tag_removal_counts_notes_whose_bytes_landed_without_their_index_commit() {
         .unwrap();
     });
     session.scan_initial(&CancelToken::new()).unwrap();
+    let landed: Vec<String> = vec![
+        "notes/a12-landed-1.md".into(),
+        "notes/a12-landed-2.md".into(),
+    ];
+    let indexed_before = session
+        .indexed_content_hashes(&landed, &CancelToken::new())
+        .unwrap();
 
     env.set("SLATE_TEST_FAULT_AFTER_WRITE", "a12-landed-");
     let report = session.remove_tag_from_files(
@@ -976,6 +997,13 @@ fn a_tag_removal_counts_notes_whose_bytes_landed_without_their_index_commit() {
     env.clear("SLATE_TEST_FAULT_AFTER_WRITE");
     let report = report.unwrap();
 
+    assert_eq!(
+        session
+            .indexed_content_hashes(&landed, &CancelToken::new())
+            .unwrap(),
+        indexed_before,
+        "premise: the index moved, so the after-write fault never fired"
+    );
     assert!(
         !std::fs::read_to_string(tmp.path().join("notes/a12-landed-1.md"))
             .unwrap()
