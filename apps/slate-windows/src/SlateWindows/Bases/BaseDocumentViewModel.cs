@@ -161,6 +161,10 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
     /// (<see cref="ReopenAfterALandedWriteLocked"/>).</summary>
     internal Func<VaultException>? ReopenFaultForTests { get; set; }
 
+    /// <summary>Test seam (plan 47 CB-46, #1955): runs inside a sort save's
+    /// body, under the lock, just before the save's edit is applied.</summary>
+    internal Action? SaveSortHookForTests { get; set; }
+
     /// <summary>Test seam (WB-14): runs inside <see cref="Refresh()"/>'s
     /// availability probe, just before the core read of the definition; a
     /// throw is that read's failure.</summary>
@@ -606,6 +610,7 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                         return;
                     }
                     DrainPendingSortClearsLocked(handle);
+                    SaveSortHookForTests?.Invoke();
                     try
                     {
                         _session.BaseApplyEdit(

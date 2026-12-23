@@ -867,6 +867,35 @@ public sealed class BasesDocumentTests : IDisposable
         document.Shutdown();
     }
 
+    /// <summary>Plan 47 CB-46 (#1955), F4's shape on the sort save's ordinary path: every sort
+    /// saved to the view clears the engine's transient sort, so the sort indicator must fall
+    /// with it even when a newer generation supersedes the save's publication (here a Refresh,
+    /// as a vault event makes, started inside the save's body through its hook): a kept
+    /// indicator over rows run without the sort would let Save Sort to View persist a sort the
+    /// rows do not show. No fault: the write lands and is indexed.</summary>
+    [Fact]
+    public void ASupersededSortSaveDropsTheSortIndicator()
+    {
+        string name = CopyOfNotes("Superseded Sort.base");
+        var document = NewDocument(name);
+        document.Load();
+        Assert.True(document.ApplySortFromGrid(0, ascending: false), "premise: the base refused the sort");
+        int refreshes = 0;
+        document.SaveSortHookForTests = () =>
+        {
+            refreshes++;
+            document.Refresh();
+        };
+
+        document.SaveSortToView();
+
+        document.SaveSortHookForTests = null;
+        Assert.Equal(1, refreshes);
+        Assert.Contains("direction: DESC", File.ReadAllText(Path.Combine(_fixture.Root, name)), StringComparison.Ordinal);
+        Assert.Null(document.SortState);
+        document.Shutdown();
+    }
+
     [Fact]
     public void BaseWikilinkMatchesTheMacShape()
     {
