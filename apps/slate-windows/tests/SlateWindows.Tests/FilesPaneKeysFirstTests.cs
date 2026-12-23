@@ -1065,6 +1065,54 @@ public sealed class FilesPaneKeysFirstTests
         _ = pane.Node("other/x.md");
     });
 
+    /// <summary>Plan 47 CB-46 (#1955 comment 7080803604, item 5; the lead's option (i)):
+    /// Collapse all cancels a live Expand loaded folders run whose folder read has not
+    /// returned, and a close then is refused as it always was, with the same sentence, while
+    /// that read is still out. Expand loaded folders reads as free, but the cancelled run's
+    /// read still counts as a folder load, so the session is not torn down under it. A guard:
+    /// green on main, where the run kept reading as running; it holds the item 5 fix to the
+    /// close's refusal.</summary>
+    [Fact]
+    public void ACloseAfterCollapseAllCancelledAHeldExpandLoadedReadIsRefusedAsBefore() => RunSta(() =>
+    {
+        using var host = new ShownShell(("a.md", "# A\n"), ("docs/inner.md", "# Inner\n"));
+        var tree = new HeldTreeWorker { HoldPastCancellation = true };
+        using var pane = new FilesPane(host, treeWorker: tree.Run);
+        Button expand = Assert.IsAssignableFrom<Button>(host.Body("SidebarExpandLoaded"));
+        Button collapse = Assert.IsAssignableFrom<Button>(host.Body("SidebarCollapseAll"));
+        pane.TakeTheKeys(expand);
+        tree.Hold = true;
+
+        try
+        {
+            Press(expand);
+            Assert.True(PumpedDispatcher.PumpUntil(() => tree.Held == 1, TimeSpan.FromSeconds(10)), "the run never reached its folder read");
+            host.Settle();
+            Task run = pane.Sidebar.ExpandLoadedCompletion;
+            Press(collapse);
+            host.Settle();
+            Assert.False(run.IsCompleted, "premise: the run ended before its held read returned");
+
+            host.Lifecycle.CloseVault();
+
+            Assert.True(host.Lifecycle.IsVaultOpen, "the close went ahead while the cancelled run's read was still out");
+            Assert.Contains(
+                "Folder expansion cancellation requested. Close the vault again after the current directory read finishes.",
+                host.Lifecycle.StatusText,
+                StringComparison.Ordinal);
+            Assert.False(run.IsCompleted, "premise: the held read returned before the close was asked");
+
+            tree.Release();
+            PumpedDispatcher.PumpUntilDrained(run, TimeSpan.FromSeconds(30));
+            host.Settle();
+            Assert.False(pane.Sidebar.IsLoadingChildren, "the cancelled run's read still counts as a folder load after it returned");
+        }
+        finally
+        {
+            tree.Release();
+        }
+    });
+
     /// <summary>One physical press, one step (red team F2): Enter held on Expand loaded
     /// folders starts one run, and its repeats press nothing, so they say nothing; a second
     /// press while the run goes on says "Folders are still expanding." once.</summary>
