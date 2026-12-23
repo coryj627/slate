@@ -289,6 +289,19 @@ internal sealed partial class WorkspaceViewModel
                     () => _announce(new A11yEvent.PropertyChanged(key, false)));
                 return;
             }
+            if (failure is VaultException.SavedButUnindexed landed)
+            {
+                // Plan 47 CB-46 (#1955, A3): the bytes landed and only the
+                // index commit failed, so the sheet closes as a success's
+                // does. Its focus move is posted, so the success line and
+                // the caveat are raised before it.
+                if (ReferenceEquals(AddPropertySheet, sheet))
+                {
+                    AddPropertySheet = null;
+                }
+                PublishALandedPropertyWrite(path, landed, key, deleted: false);
+                return;
+            }
             sheet?.MarkAddFailed();
             if (failure is VaultException.WriteConflict)
             {
