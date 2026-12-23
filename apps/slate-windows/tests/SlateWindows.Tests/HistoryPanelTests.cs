@@ -1018,9 +1018,14 @@ public sealed class HistoryPanelTests : IDisposable
     /// "Restore, " and the file's path. With the string "Restore" as its
     /// content, the button's automation peer read an underscore in that name
     /// as an access-key marker and dropped it, so a deleted
-    /// <c>my_notes/old_file.md</c> was "Restore, mynotes/old_file.md". The
-    /// label also paints its presenter's colour, as the string's did, so the
-    /// template's disabled colour still reaches it.
+    /// <c>my_notes/old_file.md</c> was "Restore, mynotes/old_file.md".
+    /// The label paints its presenter's colour through
+    /// <c>TakesItsPresentersColour</c>, a copy of the binding #2055 added to
+    /// the embed card (<c>EditorEmbedPreview</c>), and
+    /// <c>DataHeaderAccessKeyTests</c> proves that binding there under the
+    /// app's Fluent layers, pressed and disabled. This bare window's theme
+    /// gives the presenter and the button the same colour in every state it
+    /// can reach, so the colour cannot be read here.
     /// </summary>
     [Fact]
     public void ADeletedFilesRestoreButtonKeepsThePathsUnderscores()
@@ -1053,21 +1058,6 @@ public sealed class HistoryPanelTests : IDisposable
 
             string? spoken = UIElementAutomationPeer.CreatePeerForElement(restore)?.GetName();
             Assert.True(spoken == name, $"the Restore button's peer is named \"{spoken}\", not \"{name}\"");
-
-            // The colour is read where the presenter and the button differ.
-            // A local Foreground on the button outranks any style or
-            // template trigger on the button itself, and the template's
-            // disabled trigger sets its colour on the presenter by name. So
-            // a label bound to its presenter paints the disabled colour,
-            // and a label that only inherits from the button paints red.
-            var red = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Colors.Red);
-            red.Freeze();
-            restore.Foreground = red;
-            restore.IsEnabled = false;
-            PumpedDispatcher.Drain();
-            List<string> misreads = LabelMisreads(restore, "the Restore button, disabled");
-
-            Assert.True(misreads.Count == 0, string.Join("\n", misreads));
         });
     }
 
@@ -1325,35 +1315,6 @@ public sealed class HistoryPanelTests : IDisposable
             $"{framework.GetType().Name} '{AutomationProperties.GetAutomationId(framework)}' {AutomationProperties.GetName(framework)}".TrimEnd(),
         _ => element.GetType().Name,
     };
-
-    /// <summary>Where the text a button's presenter draws does not paint the
-    /// colour the presenter holds (the <c>DataHeaderAccessKeyTests</c>
-    /// reading). Premise: in that state the presenter's colour is not the
-    /// button's own, which a label whose logical parent is the button would
-    /// inherit; else the reading proves nothing.</summary>
-    private static List<string> LabelMisreads(Button owner, string what)
-    {
-        ContentPresenter presenter = ShownShell.Descendants(owner).OfType<ContentPresenter>()
-            .FirstOrDefault(candidate => ReferenceEquals(candidate.TemplatedParent, owner))
-            ?? throw new Xunit.Sdk.XunitException($"{what}: the button's template has no presenter of its own");
-        TextBlock label = presenter.Content as TextBlock
-            ?? ShownShell.Descendants(presenter).OfType<TextBlock>().FirstOrDefault()
-            ?? throw new Xunit.Sdk.XunitException($"{what}: its presenter draws no text");
-        System.Windows.Media.Color held = ColorOf(System.Windows.Documents.TextElement.GetForeground(presenter));
-        System.Windows.Media.Color inherited = ColorOf(owner.Foreground);
-        Assert.True(
-            held != inherited,
-            $"premise: {what}: its presenter holds {held}, the button's own colour too, so the state is not seen");
-        System.Windows.Media.Color painted = ColorOf(label.Foreground);
-        return painted == held
-            ? []
-            : [$"{what}: the label paints {painted} where its presenter holds {held} (the button has {inherited})"];
-    }
-
-    private static System.Windows.Media.Color ColorOf(System.Windows.Media.Brush brush) =>
-        brush is System.Windows.Media.SolidColorBrush solid
-            ? solid.Color
-            : throw new Xunit.Sdk.XunitException($"a {brush.GetType().Name}, not a solid colour");
 
     /// <summary>The history surface in a window of its own, shown and never
     /// activated, over <paramref name="history"/>.</summary>
