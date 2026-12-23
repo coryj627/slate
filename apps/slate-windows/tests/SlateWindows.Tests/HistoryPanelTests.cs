@@ -5,6 +5,8 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Automation.Peers;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
 using SlateWindows.Panels;
 using uniffi.slate_uniffi;
 
@@ -1064,6 +1066,112 @@ public sealed class HistoryPanelTests : IDisposable
         });
     }
 
+    /// <summary>
+    /// 1955/7062231830.1: Restore As on a version row opens the "Destination
+    /// path" box and puts the keys in it, its text selected. The box's Loaded
+    /// handler focused it, and the render's own focus restore, queued at Input
+    /// before the rebuild, ran after Loaded and put the keys back on the
+    /// rebuilt "Restore As…" button.
+    /// </summary>
+    [Fact]
+    public void RestoreAsPutsTheKeysInTheDestinationBox() => StaThread.RunPumped(() =>
+    {
+        using ShownHistory host = HistoryWithTwoVersions();
+        Button restoreAs = host.FirstRestoreAsButton();
+        Assert.True(restoreAs.Focus(), "premise: the Restore As button refused the keys.");
+
+        restoreAs.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        PumpedDispatcher.Drain();
+
+        Assert.True(host.History.DestinationStaging is not null, "premise: Restore As opened no destination row.");
+        IInputElement focused = Keyboard.FocusedElement;
+        Assert.True(
+            focused is TextBox { } held && AutomationProperties.GetAutomationId(held) == "HistoryRestoreAsRow",
+            $"Restore As opened its destination row, but {Describe(focused)} holds the keys, not the Destination path box");
+        var box = (TextBox)focused;
+        Assert.True(
+            box.Text.Length > 0 && box.SelectionLength == box.Text.Length,
+            $"the box holds the keys with \"{box.SelectedText}\" of \"{box.Text}\" selected, not its whole text");
+    });
+
+    /// <summary>1955/7062231830.1's other half: the box takes the keys once,
+    /// when its row opens. With the row open, the reader moves the keys
+    /// elsewhere in the surface and a save republishes the list: the keys
+    /// stay where the reader put them.</summary>
+    [Fact]
+    public void ARepublishUnderAnOpenDestinationRowLeavesTheKeysWhereTheReaderPutThem() => StaThread.RunPumped(() =>
+    {
+        using ShownHistory host = HistoryWithTwoVersions();
+        Button restoreAs = host.FirstRestoreAsButton();
+        Assert.True(restoreAs.Focus(), "premise: the Restore As button refused the keys.");
+        restoreAs.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        PumpedDispatcher.Drain();
+        Assert.True(host.History.DestinationStaging is not null, "premise: Restore As opened no destination row.");
+        CheckBox markers = host.ElementWithId<CheckBox>("HistoryShowMarkers");
+        Assert.True(markers.Focus(), "premise: the Show markers box refused the keys.");
+        int publications = 0;
+        host.History.Published += (_, _) => publications++;
+
+        _ = SaveVersion("note0.md", "# Note 0\n\nC.\n");
+        host.History.NoteSaved("note0.md");
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => publications > 0 && !host.History.IsLoading),
+            "premise: the save's reload never republished the list.");
+        PumpedDispatcher.Drain();
+
+        Assert.True(host.History.DestinationStaging is not null, "premise: the republish closed the destination row.");
+        IInputElement focused = Keyboard.FocusedElement;
+        Assert.True(
+            focused is CheckBox { } kept && AutomationProperties.GetAutomationId(kept) == "HistoryShowMarkers",
+            $"the republish moved the keys from Show markers to {Describe(focused)}");
+    });
+
+    /// <summary>A guard for 1955/7062231830.1's fix: a refusal staged on an
+    /// open destination row still takes the keys first, on its own named
+    /// block (<c>TryFocusFreshRefusal</c>), never the box.</summary>
+    [Fact]
+    public void ARefusalOnAnOpenDestinationRowStillTakesTheKeys() => StaThread.RunPumped(() =>
+    {
+        using ShownHistory host = HistoryWithTwoVersions();
+        Button restoreAs = host.FirstRestoreAsButton();
+        Assert.True(restoreAs.Focus(), "premise: the Restore As button refused the keys.");
+        restoreAs.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        PumpedDispatcher.Drain();
+        Assert.True(host.History.DestinationStaging is not null, "premise: Restore As opened no destination row.");
+
+        host.History.SetDestinationRefusal("A file already exists at note0 (restored).md.");
+        PumpedDispatcher.Drain();
+
+        IInputElement focused = Keyboard.FocusedElement;
+        Assert.True(
+            focused is TextBlock { } refusal && AutomationProperties.GetAutomationId(refusal) == "HistoryRestoreAsRowRefusal",
+            $"the refusal was staged, but {Describe(focused)} holds the keys, not the refusal");
+    });
+
+    /// <summary>note0.md with two saved versions, its history loaded and
+    /// shown.</summary>
+    private ShownHistory HistoryWithTwoVersions()
+    {
+        _ = SaveVersion("note0.md", "# Note 0\n\nA.\n");
+        _ = SaveVersion("note0.md", "# Note 0\n\nB.\n");
+        HistoryViewModel history = NewHistory();
+        history.NoteChanged("note0.md");
+        var host = new ShownHistory(history);
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => !history.IsLoading && history.DayGroups.Count > 0),
+            "premise: note0.md's history never loaded its versions.");
+        PumpedDispatcher.Drain();
+        return host;
+    }
+
+    private static string Describe(IInputElement? element) => element switch
+    {
+        null => "nothing",
+        FrameworkElement framework =>
+            $"{framework.GetType().Name} '{AutomationProperties.GetAutomationId(framework)}' {AutomationProperties.GetName(framework)}".TrimEnd(),
+        _ => element.GetType().Name,
+    };
+
     /// <summary>Where the text a button's presenter draws does not paint the
     /// colour the presenter holds (the <c>DataHeaderAccessKeyTests</c>
     /// reading). Premise: in that state the presenter's colour is not the
@@ -1125,6 +1233,12 @@ public sealed class HistoryPanelTests : IDisposable
             where T : FrameworkElement =>
             ShownShell.Descendants(View).OfType<T>()
                 .First(element => AutomationProperties.GetAutomationId(element) == automationId);
+
+        /// <summary>The newest shown version row's "Restore As…" button.</summary>
+        public Button FirstRestoreAsButton() =>
+            ShownShell.Descendants(View).OfType<Button>()
+                .First(button => AutomationProperties.GetAutomationId(button)
+                    .StartsWith("HistoryRowRestoreAs", StringComparison.Ordinal));
 
         public void Dispose()
         {
