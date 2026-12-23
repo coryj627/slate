@@ -974,6 +974,96 @@ public sealed class BasesRedTeamRegressionTests : IDisposable
         document.Shutdown();
     }
 
+    /// <summary>Plan 47 CB-46 (#1955), Codex round 5 and the owner's call: a builder save of a
+    /// view's filter is queued, and a newer command (a background refresh, or the reader's sort)
+    /// runs before the save writes. That command ran the old definition and superseded the
+    /// save's own run, so the base must run again: the rows must match the filter the reader was
+    /// told is saved. The newer command keeps its own outcome: the sort is said once, and with
+    /// the write indexed its indicator and order stand over the filtered rows. A landed write
+    /// reopens the handle, which drops the sort and its indicator together. The re-run says
+    /// nothing. Whether the write was indexed or landed unindexed.</summary>
+    [Theory]
+    [InlineData("refresh", false)]
+    [InlineData("refresh", true)]
+    [InlineData("sort", false)]
+    [InlineData("sort", true)]
+    public void ABuilderSaveANewerCommandRanAheadOfShowsTheSavedFiltersRows(string newer, bool landed)
+    {
+        string trigger = $"Overtaken Save {newer} {(landed ? "landed" : "indexed")}";
+        string name = trigger + ".base";
+        File.WriteAllText(
+            Path.Combine(_root, name),
+            "views:\n  - type: table\n    name: Main\n    order:\n      - file.name\n      - note.status\n");
+        var pump = new PumpSynchronizationContext();
+        BaseDocumentViewModel document = NewAsyncDocument(pump, name);
+        document.Load();
+        Settle(document, pump, () => document.State != BaseLoadState.Loading);
+        Assert.Equal(BaseLoadState.Ready, document.State);
+        int unfiltered = document.Result!.Rows.Length;
+        BaseQueryBuilderViewModel builder = BuilderOver(document, pump);
+        builder.AddCondition().Expression = "status == \"todo\"";
+        bool? saved = null;
+        // The save's body waits until the newer command executes, which it does under the FFI
+        // lock, so the save writes only once that command has run.
+        var newerRan = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        document.ExecuteFaultForTests = () =>
+        {
+            newerRan.TrySetResult();
+            return null!;
+        };
+        _announced.Clear();
+
+        using (EnvFaultLock.Acquire())
+        {
+            Environment.SetEnvironmentVariable(FaultAfterWrite, landed ? trigger : null);
+            try
+            {
+                document.GateWorkOn(newerRan.Task);
+                builder.SaveToView(document, result => saved = result);
+                document.GateWorkOn(Task.CompletedTask);
+                if (newer == "sort")
+                {
+                    Assert.True(document.ApplySortFromGrid(0, ascending: false), "premise: the base refused the sort");
+                }
+                else
+                {
+                    document.Refresh();
+                }
+                Settle(document, pump, () => saved is not null);
+                // The re-run, and its publication.
+                Settle(document, pump, () => true);
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable(FaultAfterWrite, null);
+            }
+        }
+
+        document.ExecuteFaultForTests = null;
+        Assert.True(saved == true, $"the builder save completed {saved?.ToString() ?? "never"}, not true");
+        string[] shown = [.. document.Result!.Rows.Select(row => row.FilePath)];
+        Assert.True(unfiltered > 2, "premise: the filter removes no row");
+        string[] kept = ["note0.md", "note1.md"];
+        Assert.Equal(kept, shown.Order(StringComparer.Ordinal));
+        Assert.Equal(BaseLoadState.Ready, document.State);
+        Type[] expected =
+        [
+            .. newer == "sort" ? new[] { typeof(A11yEvent.BaseSortedByColumn) } : [],
+            typeof(A11yEvent.BasesBuilderSaved),
+            .. landed ? new[] { typeof(A11yEvent.CreatePublishedUnindexed) } : [],
+        ];
+        Assert.Equal(expected, _announced.Select(e => e.GetType()));
+        bool sorted = newer == "sort" && !landed;
+        (int, bool)? indicator = sorted ? (0, false) : null;
+        Assert.Equal(indicator, document.SortState);
+        if (sorted)
+        {
+            Assert.Equal(kept.Reverse(), shown);
+        }
+        builder.Shutdown();
+        document.Shutdown();
+    }
+
     /// <summary>Plan 47 CB-46 (#1955): a sort save still writing when its document shuts down
     /// (its tab closed, or the vault) says nothing, whatever its write did. A guard: the
     /// shutdown moves the generation as a newer command does, and only the shutdown silences
