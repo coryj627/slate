@@ -44,7 +44,20 @@ internal sealed class HistorySurfaceView : UserControl
     private readonly StackPanel _deletedPanel;
     private bool _deletedSegmentActive;
     private bool _pendingFocusHead;
-    private bool _stagingFocusPending;
+    /// <summary>The render generation a destination row's focus request
+    /// was made after: the first newest render past it lands the keys in
+    /// the row's box. Null when no request is armed.</summary>
+    private int? _stagingFocusAfter;
+
+    /// <summary>Bumped by each render; a render's focus step acts only
+    /// while its render is the newest.</summary>
+    private int _renderGeneration;
+
+    /// <summary>The focus key of the newest render whose step has not run
+    /// yet: a render after it finds the keys on an element that render
+    /// detached, and carries this key instead.</summary>
+    private (string Id, string Name)? _queuedFocusKey;
+    private bool _focusStepQueued;
     private bool _suppressSegmentFallbackOnce;
     private string? _renderedRefusal;
 
@@ -162,7 +175,7 @@ internal sealed class HistorySurfaceView : UserControl
         if (e.PropertyName is nameof(HistoryViewModel.DestinationStaging)
             && Model?.DestinationStaging is null)
         {
-            _stagingFocusPending = false;
+            _stagingFocusAfter = null;
         }
         if (e.PropertyName is nameof(HistoryViewModel.InlineDiff)
             or nameof(HistoryViewModel.SinceOpen)
@@ -199,7 +212,14 @@ internal sealed class HistorySurfaceView : UserControl
 
     private void RenderAll()
     {
+        _renderGeneration++;
         (string Id, string Name)? focusKey = CaptureFocusKey();
+        if (focusKey is null && _focusStepQueued && KeysOnADetachedElement())
+        {
+            // An earlier render, whose step has not run, detached the
+            // element that holds the keys: its key is still theirs.
+            focusKey = _queuedFocusKey;
+        }
         RenderThisNote();
         RenderDeleted();
         AfterRender(focusKey);
@@ -466,9 +486,8 @@ internal sealed class HistorySurfaceView : UserControl
         {
             if (Model is { Path: { } notePath } open)
             {
-                _stagingFocusPending = true;
-                open.OpenRestoreAsStaging(
-                    row, WorkspaceViewModel.SuggestedRestoreCopyPath(notePath));
+                OpenWithStagingFocus(() => open.OpenRestoreAsStaging(
+                    row, WorkspaceViewModel.SuggestedRestoreCopyPath(notePath)));
             }
         };
         actions.Children.Add(select);
@@ -620,7 +639,7 @@ internal sealed class HistorySurfaceView : UserControl
         panel.Children.Add(entry);
         panel.Children.Add(refusal);
         // The box takes the keys when its row first opens, in the render's
-        // own focus step (TryLandPendingStagingFocus), not on Loaded:
+        // own focus step (TryLandStagingFocus), not on Loaded:
         // Loaded runs before that step's Input-priority restore, which put
         // the keys back on the rebuilt button (1955/7062231830.1).
         return panel;
@@ -807,10 +826,9 @@ internal sealed class HistorySurfaceView : UserControl
                         // DestinationExists routes into the inline
                         // Restore As… row with the pinned sentence
                         // (H10) — staged by source path.
-                        _stagingFocusPending = true;
-                        Model?.OpenRecoverAsStaging(
+                        OpenWithStagingFocus(() => Model?.OpenRecoverAsStaging(
                             row,
-                            WorkspaceViewModel.SuggestedRestoreCopyPath(row.Path));
+                            WorkspaceViewModel.SuggestedRestoreCopyPath(row.Path)));
                     }
                 });
             panel.Children.Add(restore);
@@ -887,9 +905,25 @@ internal sealed class HistorySurfaceView : UserControl
 
     private void AfterRender((string Id, string Name)? focusKey)
     {
+        int generation = _renderGeneration;
+        _queuedFocusKey = focusKey;
+        _focusStepQueued = true;
         _ = Dispatcher.InvokeAsync(
             () =>
             {
+                // Only the newest render's step acts (plan 47 CB-46 red team
+                // F5): an older step holds an older focus key, and one that
+                // ran first spent the box's request before the render that
+                // built the box restored its own key over it.
+                if (generation != _renderGeneration)
+                {
+                    return;
+                }
+                _focusStepQueued = false;
+                // The newest step spends the box's request, whichever path
+                // it takes below (F1).
+                bool landStaging = _stagingFocusAfter is { } after && after < generation;
+                _stagingFocusAfter = null;
                 if (TryConsumePendingFocusHead())
                 {
                     return;
@@ -898,7 +932,7 @@ internal sealed class HistorySurfaceView : UserControl
                 {
                     return;
                 }
-                if (TryLandPendingStagingFocus())
+                if (landStaging && TryLandStagingFocus())
                 {
                     return;
                 }
@@ -907,19 +941,35 @@ internal sealed class HistorySurfaceView : UserControl
             System.Windows.Threading.DispatcherPriority.Input);
     }
 
-    /// <summary>A destination row that has just opened takes the keys in
-    /// its "Destination path" box, its text selected, once: the flag is
-    /// spent here whether or not the box is in the tree, so a later
-    /// republish under the open row restores the reader's own focus.
-    /// When the box is gone or refuses the keys, the render's focus
-    /// restore runs as before.</summary>
-    private bool TryLandPendingStagingFocus()
+    private static bool KeysOnADetachedElement() =>
+        Keyboard.FocusedElement is System.Windows.Media.Visual visual
+        && PresentationSource.FromVisual(visual) is null;
+
+    /// <summary>Opens a destination row whose box takes the keys in the
+    /// render that builds it (1955/7062231830.1). The request is bound to
+    /// that render: an open that renders nothing, such as Restore on a
+    /// deleted file whose equal row is already open, drops it at once, so
+    /// no later republish lands the keys in the box (plan 47 CB-46 red team
+    /// F1).</summary>
+    private void OpenWithStagingFocus(Action open)
     {
-        if (!_stagingFocusPending)
+        int before = _renderGeneration;
+        int? earlier = _stagingFocusAfter;
+        _stagingFocusAfter = before;
+        open();
+        if (_renderGeneration == before)
         {
-            return false;
+            // Nothing rendered, so nothing opened: a request an earlier
+            // open made, whose render's step has not run, stands.
+            _stagingFocusAfter = earlier;
         }
-        _stagingFocusPending = false;
+    }
+
+    /// <summary>The destination row's "Destination path" box takes the keys,
+    /// its text selected. False when the box is gone or refuses the keys,
+    /// and the render's focus restore runs as before.</summary>
+    private bool TryLandStagingFocus()
+    {
         if (FindDescendant(
                 this,
                 candidate => candidate is TextBox
