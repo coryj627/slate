@@ -1883,6 +1883,65 @@ public sealed class RevealInFilesTests
         shell.AssertLandedOnceOn("deep/sibling.md", opens: "deep/sibling.md", said: "Selected: sibling.md");
     });
 
+    /// <summary>Plan 47 CB-46 (the red team's L1 on 27ae92b3..88f5d31a): docs/n.md
+    /// seats when docs lists, and its open asks a second Reveal, of
+    /// deep/mid/n2.md. That Reveal's deferred pass runs in the same step, and
+    /// its own walk throws as it opens deep, before deep's load starts. The
+    /// Reveal whose own walk threw ends there: deep's load never starts and
+    /// deep/mid/n2.md never seats. Before the fix the helper saw a newer intent
+    /// and ran the pass again, so the second Reveal survived its own throw,
+    /// loaded deep and went on down its path.</summary>
+    [Fact]
+    public void ARevealWhoseOwnDeferredPassThrowsEndsThere() => StaThread.RunPumped(() =>
+    {
+        using var shell = new RevealShell(heldTreeWork: true);
+        shell.SelectAndFocusRow("a.md");
+        FileTreeNodeViewModel deep = shell.Row("deep");
+        shell.HoldTreeWork();
+        Assert.True(shell.Host.Workspace.RevealConnectionsRowFromSurface("docs/n.md"));
+        shell.Mark();
+        bool asked = false;
+        bool threw = false;
+        void AskFromTheOpen(object? sender, (string Path, WorkspaceOpenTarget Target, bool FocusEditor) request)
+        {
+            if (!asked && request.Path == "docs/n.md")
+            {
+                asked = true;
+                Assert.True(shell.Host.Workspace.RevealConnectionsRowFromSurface("deep/mid/n2.md"));
+            }
+        }
+
+        void ThrowAsDeepOpens(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+        {
+            if (!threw && e.PropertyName == nameof(FileTreeNodeViewModel.IsExpanded))
+            {
+                threw = true;
+                throw new InvalidOperationException("a handler throws as deep opens");
+            }
+        }
+
+        shell.Sidebar.OpenTargetRequested += AskFromTheOpen;
+        deep.PropertyChanged += ThrowAsDeepOpens;
+        try
+        {
+            shell.ReleaseTreeWork();
+            shell.SettleLoads();
+        }
+        finally
+        {
+            shell.Sidebar.OpenTargetRequested -= AskFromTheOpen;
+            deep.PropertyChanged -= ThrowAsDeepOpens;
+        }
+
+        Assert.True(asked, "premise: docs/n.md never seated, so its open never asked the second Reveal");
+        Assert.True(threw, "premise: the second Reveal's walk never opened deep, so nothing threw");
+        Assert.Equal("docs/n.md", shell.Sidebar.SelectedNode?.Path);
+        Assert.True(
+            deep.ChildLoadState == FileTreeChildLoadState.Unloaded,
+            $"the Reveal whose own walk threw went on and loaded deep; deep is {deep.ChildLoadState}");
+        shell.AssertNeverSeated("deep/mid/n2.md");
+    });
+
     /// <summary>Plan 47 CB-46 (#1955 comment 7247345922, item 3): a step of a
     /// waiting Reveal throws inside the whole-tree publication or inside
     /// Expand loaded folders, which had no catch of their own for it. In "the
