@@ -1069,9 +1069,11 @@ internal sealed partial class WorkspaceViewModel
     // wrote, so the turn reads the index's hash of each checked note with an
     // open Markdown tab before and after the core call (the index row commits
     // with each write), and the notes whose hash moved are the ones it wrote.
-    // A rescan that re-indexes one of those notes between the two reads makes
-    // it look written: its clean tab is brought up to the disk, and a dirty
-    // one hears the property sentence.
+    // A note it wrote whose index commit failed did not move: it is found by a
+    // read of the disk (#1955, 6978967335.A12). A rescan that re-indexes one
+    // of those notes between the two reads makes it look written: its clean
+    // tab is brought up to the disk, and a dirty one hears the property
+    // sentence.
 
     // Plan 47 CB-9b (Codex round 2): the tag edits admitted and not yet run,
     // each with the paths it will write. On main the tag edit ran at the
@@ -1157,7 +1159,7 @@ internal sealed partial class WorkspaceViewModel
     /// the fatal three) is the failure the sidebar speaks, and a read that
     /// fails sends the reconcile to a read of the disk. A note core neither
     /// skipped nor moved in the index (a write whose index commit failed, or
-    /// a note the edit left as it was) is told apart by one read of the disk
+    /// a note the edit left as it was) is told apart by a read of the disk
     /// (#1955, 6978967335.A12). Then, as steps that each run even when one
     /// before throws: each written note's tabs reconciled by the property
     /// write's rule (a clean tab takes the bytes with no undo step back, a
@@ -1196,12 +1198,18 @@ internal sealed partial class WorkspaceViewModel
             failure = FailureDetail.Of(exception);
         }
         Dictionary<string, string?>? after = TagEditIndexRead(open, "after");
-        // Core skips a note it refused, and wrote nothing to it. #1955
-        // (6978967335.A12): a note whose bytes landed and whose index commit
-        // failed is counted, not skipped, and its index hash did not move.
+        // Core skips a note it refused. #1955 (6978967335.A12): a note whose
+        // bytes landed and whose index commit failed is counted, not skipped,
+        // and its index hash did not move. Core answers each named path once
+        // (counted, skipped, or left as it was), so when the counted and the
+        // skipped make up every path, the edit left no note as it was, and
+        // every note counted whose hash did not move is one whose bytes
+        // landed.
         HashSet<string> skipped = report is null
             ? new(StringComparer.Ordinal)
             : new(report.Skipped.Select(skip => skip.Path), StringComparer.Ordinal);
+        bool everyUnmovedNoteLanded = report is not null
+            && request.Paths.Count - (long)report.Changed - report.Skipped.Length <= 0;
         List<Action> steps = [];
         foreach (string path in open)
         {
@@ -1227,23 +1235,39 @@ internal sealed partial class WorkspaceViewModel
                 // #1955 (6978967335.A12): core neither skipped the note nor
                 // moved its index hash. It wrote the note and failed the index
                 // commit, or left the note as it was (the tag already there,
-                // or not there to remove); one read of the disk tells them
+                // or not there to remove); a read of the disk tells them
                 // apart. Bytes that differ from the index's are reconciled by
                 // the property write's rule; bytes another writer left between
                 // core's read and this one are taken the same way, as the
                 // rescan the watcher asks for would take them into a clean tab.
-                bool moved = false;
-                steps.Add(() => moved = ReconcileTabsIfTheDiskMovedFrom(path, indexed));
+                // A read that fails marks the tabs stale and says so only when
+                // the note certainly landed (TagEditDiskRead.Acts). The read is
+                // a step of its own, so a sentence that throws in the
+                // reconcile skips no refresh.
+                TagEditDiskRead found = TagEditDiskRead.NotRead;
+                steps.Add(() => found = ReadTheDiskAgainstTheIndex(path, indexed));
                 steps.Add(() =>
                 {
-                    if (moved)
+                    if (found.Found == TagEditDiskRead.Finding.Moved)
+                    {
+                        _ = ReconcileTabsAfterPropertyWrite(
+                            path, SlateUniffiMethods.EditorTextContentHash(found.Read!.Text));
+                    }
+                    else if (found.Found == TagEditDiskRead.Finding.Unread && everyUnmovedNoteLanded)
+                    {
+                        MarkTabsStaleAfterAFailedRead(MarkdownTabsOn(path));
+                    }
+                });
+                steps.Add(() =>
+                {
+                    if (found.Acts(everyUnmovedNoteLanded))
                     {
                         RefreshPropertiesFor(path, ReloadAnnounce.None);
                     }
                 });
                 steps.Add(() =>
                 {
-                    if (moved)
+                    if (found.Acts(everyUnmovedNoteLanded))
                     {
                         NotePersisted(path);
                     }
@@ -1371,22 +1395,49 @@ internal sealed partial class WorkspaceViewModel
     /// holds the file there so the read fails.</summary>
     internal Action<string>? ReadBackHookForTests { get; set; }
 
-    /// <summary>#1955 (6978967335.A12, plan 47 CB-46): a tag edit's note that
-    /// core neither skipped nor moved in the index. One read of the disk (the
-    /// read <see cref="ReadBackHookForTests"/> precedes): when it holds the
-    /// bytes the index holds, <paramref name="indexed"/>, the edit left the
-    /// note as it was, and nothing is done or said. Otherwise the note's tabs
-    /// are reconciled from that read, as <see cref="ReconcileTabsFromARead"/>
-    /// reconciles them, and a read that fails marks them stale with the
-    /// property sentence, once. True when the tabs were reconciled or marked
-    /// stale. A note with no open Markdown tab is not read.</summary>
-    private bool ReconcileTabsIfTheDiskMovedFrom(string path, string indexed)
+    /// <summary>#1955 (6978967335.A12, plan 47 CB-46): what one read of the
+    /// disk found for a tag edit's note that core neither skipped nor moved
+    /// in the index, against <see cref="ReadTheDiskAgainstTheIndex"/>'s
+    /// index hash.</summary>
+    private sealed record TagEditDiskRead(TagEditDiskRead.Finding Found, IdentifiedText? Read)
     {
-        WorkspaceTabViewModel[] tabs = [.. Groups.SelectMany(group => group.Tabs)
-            .Where(tab => tab.IsMarkdown && string.Equals(tab.Path, path, StringComparison.Ordinal))];
-        if (tabs.Length == 0)
+        internal enum Finding
         {
-            return false;
+            /// <summary>No open Markdown tab, so no read; or the bytes the
+            /// index holds, so the edit left the note as it was.</summary>
+            Unmoved,
+
+            /// <summary>Bytes other than the index's.</summary>
+            Moved,
+
+            /// <summary>The read failed.</summary>
+            Unread,
+        }
+
+        internal static readonly TagEditDiskRead NotRead = new(Finding.Unmoved, null);
+
+        /// <summary>Whether the note's tabs are reconciled or marked stale.
+        /// Bytes other than the index's reconcile them by the property
+        /// write's rule, as <see cref="ReconcileTabsFromARead"/> does. A
+        /// failed read marks them stale with the property sentence, once,
+        /// only when the note certainly landed (<paramref name="landed"/>); a
+        /// failed read of a note that may have been left as it was changes
+        /// nothing, and the tabs' next save is checked against the disk all
+        /// the same.</summary>
+        internal bool Acts(bool landed) =>
+            Found == Finding.Moved || (Found == Finding.Unread && landed);
+    }
+
+    /// <summary>#1955 (6978967335.A12): one read of a tag edit's note that core
+    /// neither skipped nor moved in the index (the read
+    /// <see cref="ReadBackHookForTests"/> precedes), compared with the bytes
+    /// the index holds, <paramref name="indexed"/>. A note with no open
+    /// Markdown tab is not read. It changes nothing and says nothing.</summary>
+    private TagEditDiskRead ReadTheDiskAgainstTheIndex(string path, string indexed)
+    {
+        if (MarkdownTabsOn(path).Length == 0)
+        {
+            return TagEditDiskRead.NotRead;
         }
         IdentifiedText read;
         try
@@ -1396,16 +1447,17 @@ internal sealed partial class WorkspaceViewModel
         }
         catch (VaultException)
         {
-            MarkTabsStaleAfterAFailedRead(tabs);
-            return true;
+            return new(TagEditDiskRead.Finding.Unread, null);
         }
-        if (string.Equals(read.ContentHash, indexed, StringComparison.Ordinal))
-        {
-            return false;
-        }
-        _ = ReconcileTabsAfterPropertyWrite(path, SlateUniffiMethods.EditorTextContentHash(read.Text));
-        return true;
+        return string.Equals(read.ContentHash, indexed, StringComparison.Ordinal)
+            ? TagEditDiskRead.NotRead
+            : new(TagEditDiskRead.Finding.Moved, read);
     }
+
+    /// <summary>The open Markdown tabs on <paramref name="path"/>.</summary>
+    private WorkspaceTabViewModel[] MarkdownTabsOn(string path) =>
+        [.. Groups.SelectMany(group => group.Tabs)
+            .Where(tab => tab.IsMarkdown && string.Equals(tab.Path, path, StringComparison.Ordinal))];
 
     /// <summary>Plan 47 CB-9b: a note's open Markdown tabs reconciled from a
     /// read of the disk, by the property write's rule (a clean tab takes the
