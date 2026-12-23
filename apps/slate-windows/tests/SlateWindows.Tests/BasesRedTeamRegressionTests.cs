@@ -1073,6 +1073,79 @@ public sealed class BasesRedTeamRegressionTests : IDisposable
         document.Shutdown();
     }
 
+    /// <summary>Plan 47 CB-46 (#1955), Codex round 7: a refresh ran ahead of a builder save's
+    /// write and failed, and the run after the save succeeded. Both runs are the refresh's, so
+    /// the failure must publish first, or the recovered rows keep a stale error until the next
+    /// refresh. The failed run's post is held here until the later run has posted. A run posts
+    /// under the FFI lock, so the save cannot write meanwhile, and the hold ends on its
+    /// bound.</summary>
+    [Fact]
+    public void AFailedRunAheadOfABuilderSaveNeverOutlastsTheRunAfterIt()
+    {
+        const string name = "Overtaken Failure.base";
+        File.WriteAllText(
+            Path.Combine(_root, name),
+            "views:\n  - type: table\n    name: Main\n    order:\n      - file.name\n");
+        var pump = new PumpSynchronizationContext();
+        BaseDocumentViewModel document = NewAsyncDocument(pump, name);
+        document.Load();
+        Settle(document, pump, () => document.State != BaseLoadState.Loading);
+        Assert.Equal(BaseLoadState.Ready, document.State);
+        BaseQueryBuilderViewModel builder = BuilderOver(document, pump);
+        builder.AddCondition().Expression = "status == \"todo\"";
+        bool? saved = null;
+        var failedRunStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var laterRunPosted = new ManualResetEventSlim();
+        using var releaseTheFailure = new ManualResetEventSlim();
+        int runs = 0;
+        int holdTheNextPost = 0;
+        document.ExecuteFaultForTests = () =>
+        {
+            if (Interlocked.Increment(ref runs) > 1)
+            {
+                return null!;
+            }
+            failedRunStarted.TrySetResult();
+            Volatile.Write(ref holdTheNextPost, 1);
+            return new VaultException.Io("the run failed (test seam)");
+        };
+        pump.BeforePost = () =>
+        {
+            if (Interlocked.Exchange(ref holdTheNextPost, 0) == 1)
+            {
+                _ = releaseTheFailure.Wait(TimeSpan.FromSeconds(10));
+            }
+            else if (Volatile.Read(ref runs) > 1)
+            {
+                laterRunPosted.Set();
+            }
+        };
+
+        document.GateWorkOn(failedRunStarted.Task);
+        builder.SaveToView(document, result => saved = result);
+        document.GateWorkOn(Task.CompletedTask);
+        document.Refresh();
+        var bound = System.Diagnostics.Stopwatch.StartNew();
+        while (!laterRunPosted.IsSet && bound.Elapsed < TimeSpan.FromSeconds(2))
+        {
+            pump.Drain();
+            Thread.Sleep(5);
+        }
+        releaseTheFailure.Set();
+        Settle(document, pump, () => saved is not null);
+        Settle(document, pump, () => true);
+
+        pump.BeforePost = null;
+        document.ExecuteFaultForTests = null;
+        Assert.True(saved == true, $"the builder save completed {saved?.ToString() ?? "never"}, not true");
+        Assert.Equal(2, runs);
+        Assert.Equal(BaseLoadState.Ready, document.State);
+        Assert.Null(document.StateMessage);
+        Assert.Equal(2, document.Result!.Rows.Length);
+        builder.Shutdown();
+        document.Shutdown();
+    }
+
     /// <summary>Plan 47 CB-46 (#1955): a sort save still writing when its document shuts down
     /// (its tab closed, or the vault) says nothing, whatever its write did. A guard: the
     /// shutdown moves the generation as a newer command does, and only the shutdown silences
@@ -1187,8 +1260,14 @@ public sealed class BasesRedTeamRegressionTests : IDisposable
     {
         private readonly ConcurrentQueue<(SendOrPostCallback Callback, object? State)> _queue = [];
 
-        public override void Post(SendOrPostCallback callback, object? state) =>
+        /// <summary>Runs on the posting thread before a post is queued.</summary>
+        internal Action? BeforePost { get; set; }
+
+        public override void Post(SendOrPostCallback callback, object? state)
+        {
+            BeforePost?.Invoke();
             _queue.Enqueue((callback, state));
+        }
 
         public void Drain()
         {
