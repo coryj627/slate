@@ -217,6 +217,17 @@ notice, "Reading view shows the first 2,000 blocks of this note. Switch to
 the editor for the full text." (the plan lead's ruling on the red team's
 M1; the remedy is filed as #1999).
 
+*Addendum 2026-12-23 (plan 47 CB-46, PR 46-15a, #1955 comment 6978967335
+A13):* a `Failed[]` entry whose path the same report also lists in
+`Rewritten[]` is a landed rewrite: the rewrite reached disk and its
+bookkeeping failed after it. Its links were updated, so it counts in the
+", updated links in N notes." suffix and is not surfaced as "Links in {N}
+notes could not be updated." Each `Rewritten[]` entry takes away one
+`Failed[]` entry of kind `other` for the same path, matched by path and
+kind, never by the failure's text. Every other failure still surfaces,
+including a second `other` failure for the same path (a landed rewrite
+whose op-log anchor then failed).
+
 **F10 — Structural undo (the Windows first).** Scope: mac's #871
 model, minus nothing the FFI supports:
 - A host-side LIFO stack of inverse operations per vault (rename ↔
