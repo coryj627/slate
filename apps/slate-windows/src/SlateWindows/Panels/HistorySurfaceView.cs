@@ -619,17 +619,10 @@ internal sealed class HistorySurfaceView : UserControl
         entry.Children.Add(box);
         panel.Children.Add(entry);
         panel.Children.Add(refusal);
-        box.Loaded += (_, _) =>
-        {
-            // Focus the box only when the row first OPENS — a
-            // republish while it sits open must not steal focus.
-            if (_stagingFocusPending)
-            {
-                _stagingFocusPending = false;
-                _ = box.Focus();
-                box.SelectAll();
-            }
-        };
+        // The box takes the keys when its row first opens, in the render's
+        // own focus step (TryLandPendingStagingFocus), not on Loaded:
+        // Loaded runs before that step's Input-priority restore, which put
+        // the keys back on the rebuilt button (1955/7062231830.1).
         return panel;
     }
 
@@ -905,9 +898,39 @@ internal sealed class HistorySurfaceView : UserControl
                 {
                     return;
                 }
+                if (TryLandPendingStagingFocus())
+                {
+                    return;
+                }
                 RestoreFocusKey(focusKey);
             },
             System.Windows.Threading.DispatcherPriority.Input);
+    }
+
+    /// <summary>A destination row that has just opened takes the keys in
+    /// its "Destination path" box, its text selected, once: the flag is
+    /// spent here whether or not the box is in the tree, so a later
+    /// republish under the open row restores the reader's own focus.
+    /// When the box is gone or refuses the keys, the render's focus
+    /// restore runs as before.</summary>
+    private bool TryLandPendingStagingFocus()
+    {
+        if (!_stagingFocusPending)
+        {
+            return false;
+        }
+        _stagingFocusPending = false;
+        if (FindDescendant(
+                this,
+                candidate => candidate is TextBox
+                    && AutomationProperties.GetAutomationId(candidate)
+                        is "HistoryRestoreAsRow" or "HistoryRecoverAsRow") is not TextBox box
+            || !SelectorFocus.LandOnStop(box))
+        {
+            return false;
+        }
+        box.SelectAll();
+        return true;
     }
 
     /// <summary>A freshly staged refusal must be PERCEIVABLE, not just
