@@ -797,6 +797,81 @@ public sealed class RightPaneLeafRegionTests
         Assert.Empty(host.Announced.Skip(announcedBefore));
     }
 
+    /// <summary>Plan 47 CB-46 (#1955, Opus pass D5): each arm of the rescan's queries filter
+    /// that names no base file still refreshes the lists: an explicit Refresh's recovery, a
+    /// retry of the Bases step, the ungated full pass, and the null touch of R-9's full pass.
+    /// A base written outside Slate and absent from the window reaches the list on each.</summary>
+    [Theory]
+    [InlineData("recover")]
+    [InlineData("retry")]
+    [InlineData("ungated")]
+    [InlineData("full")]
+    public void EachRecoveryArmRefreshesTheQueriesListsWithNoBaseInItsWindow(string arm) => RunSta(() =>
+    {
+        using var host = new ShownShell(startInteractionBackgroundWork: false, ("Notes.base", NotesBase), ("a.md", "# A\n"));
+        using var sidebar = new ShownShellSidebar(host);
+        _ = ShowTheQueries(host, "QueriesBaseFilesList");
+        int refreshes = host.Workspace.BaseQueriesRefreshCountForTests;
+
+        File.WriteAllText(Path.Combine(host.Root, "Third.base"), NotesBase);
+        using (var cancel = new CancelToken())
+        {
+            _ = host.Session.Rescan(cancel);
+        }
+        var noPaths = new HashSet<string>(StringComparer.Ordinal);
+        var noRetry = new HashSet<RescanSurface>();
+        WorkspaceViewModel.RescanTouch? touch = arm switch
+        {
+            "recover" => new WorkspaceViewModel.RescanTouch(noPaths, AnyRecord: false, noRetry, Recover: true),
+            "retry" => new WorkspaceViewModel.RescanTouch(noPaths, AnyRecord: false, new HashSet<RescanSurface> { RescanSurface.Bases }, Recover: false),
+            "ungated" => WorkspaceViewModel.RescanTouch.Full(noRetry, recover: false),
+            _ => null,
+        };
+        RunTheRescanDependents(host, touch);
+
+        Assert.Equal(refreshes + 1, host.Workspace.BaseQueriesRefreshCountForTests);
+        string[] listed = ["Notes.base", "Third.base"];
+        Assert.Equal(listed, host.Workspace.BaseFiles.Select(file => file.Path).ToArray());
+    });
+
+    /// <summary>Plan 47 CB-46 (#1955, Opus pass D5): a base file renamed outside Slate
+    /// changes the base files list and nothing in the other two. The refresh rebuilds that
+    /// list alone, so the saved query's row and the dashboard's row stay the same
+    /// elements.</summary>
+    [Fact]
+    public void ABaseFileRenamedOutsideSlateKeepsTheSavedQueryAndDashboardRows() => RunSta(() =>
+    {
+        using var host = new ShownShell(startInteractionBackgroundWork: false, ("Notes.base", NotesBase), ("Other.base", NotesBase), ("a.md", "# A\n"));
+        using var sidebar = new ShownShellSidebar(host);
+        string id = SaveQueryIn(host.Session, "All notes");
+        _ = host.Session.SaveDashboard("Board", [new DashboardSection(id, null, null)]);
+        ListBox saved = ShowTheQueries(host, "QueriesSavedList");
+        ListBox dashboards = QueriesElement<ListBox>(host, "QueriesDashboardsList");
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => dashboards.HasItems && dashboards.IsVisible, TimeSpan.FromSeconds(10)),
+            "premise: the dashboards list never listed its row");
+        saved.UpdateLayout();
+        dashboards.UpdateLayout();
+        DependencyObject savedRow = Assert.IsAssignableFrom<DependencyObject>(saved.ItemContainerGenerator.ContainerFromIndex(0));
+        DependencyObject dashboardRow = Assert.IsAssignableFrom<DependencyObject>(dashboards.ItemContainerGenerator.ContainerFromIndex(0));
+
+        File.Move(Path.Combine(host.Root, "Other.base"), Path.Combine(host.Root, "Renamed.base"));
+        using (var cancel = new CancelToken())
+        {
+            _ = host.Session.Rescan(cancel);
+        }
+        RunTheRescanDependents(host, new WorkspaceViewModel.RescanTouch(
+            new HashSet<string>(StringComparer.Ordinal) { "Other.base", "Renamed.base" },
+            AnyRecord: true,
+            new HashSet<RescanSurface>(),
+            Recover: false));
+
+        string[] listed = ["Notes.base", "Renamed.base"];
+        Assert.Equal(listed, host.Workspace.BaseFiles.Select(file => file.Path).ToArray());
+        Assert.Same(savedRow, saved.ItemContainerGenerator.ContainerFromIndex(0));
+        Assert.Same(dashboardRow, dashboards.ItemContainerGenerator.ContainerFromIndex(0));
+    });
+
     /// <summary>Selects <paramref name="path"/>'s row in the base files list and puts the
     /// keys on it; returns the element that holds them.</summary>
     private static IInputElement PutTheKeysOnTheBaseFileRow(ListBox list, ShownShell host, string path)
@@ -815,7 +890,7 @@ public sealed class RightPaneLeafRegionTests
 
     /// <summary>Runs the workspace's rescan dependents for <paramref name="touch"/> to their
     /// end, as the lifecycle does after a rescan, and settles the window.</summary>
-    private static void RunTheRescanDependents(ShownShell host, WorkspaceViewModel.RescanTouch touch)
+    private static void RunTheRescanDependents(ShownShell host, WorkspaceViewModel.RescanTouch? touch)
     {
         Task<ulong> dependents = host.Workspace.ReSyncDependentsAsync(
             WorkspaceViewModel.RescanDocumentsOutcome.Empty,

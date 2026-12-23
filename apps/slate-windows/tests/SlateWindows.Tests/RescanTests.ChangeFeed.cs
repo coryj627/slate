@@ -477,6 +477,41 @@ public sealed partial class RescanTests
         Assert.Equal(scans, h.ScanCalls);
     });
 
+    /// <summary>Plan 47 CB-46 (#1955, Opus pass D5): a registry read that fails with the
+    /// Queries leaf shown is an error of the run's and puts the Bases step in the retry set;
+    /// the next run, a foreground one with nothing in its window, retries the step and the
+    /// lists heal.</summary>
+    [Fact]
+    public void AFailedQueriesReadInTheRetrySetHealsTheListsOnTheNextRun() => RunSta(() =>
+    {
+        using var h = new Harness("feed-queries-retry", ("x.md", "# X\n"), ("Seed.base", QueriesBase));
+        // The leaf's own refresh has published, so its read is over before the seam fails.
+        ShowTheQueriesLeaf(h, "Seed.base");
+        h.Workspace.QueriesRefreshReadForTests = () => throw new VaultException.Io("registry refused");
+        using (VaultSession other = VaultSession.OpenFilesystem(h.Root))
+        {
+            _ = other.CreateExclusive("Notes.base", QueriesBase);
+        }
+
+        h.Events.Clear();
+        h.Now += TimeSpan.FromMinutes(1);
+        h.Context.Await(h.Lifecycle.RescanAsync(RescanReason.Explicit));
+        h.Settle();
+        AssertTheRunReportedErrors(h);
+        Assert.Contains(RescanSurface.Bases, h.Lifecycle.RetrySetForTests);
+        Assert.DoesNotContain(h.Workspace.BaseFiles, file => file.Path == "Notes.base");
+
+        h.Workspace.QueriesRefreshReadForTests = null;
+        h.Events.Clear();
+        h.Now += TimeSpan.FromMinutes(1);
+        h.Context.Await(h.Lifecycle.RescanAsync(RescanReason.Foreground));
+        Assert.True(
+            SettlesTo(h, () => h.Workspace.BaseFiles.Any(file => file.Path == "Notes.base")),
+            "the next run never healed the Queries list");
+        Assert.DoesNotContain(RescanSurface.Bases, h.Lifecycle.RetrySetForTests);
+        Assert.Empty(h.Events);
+    });
+
     private const string QueriesBase = "filters: 'file.ext == \"md\"'\nviews:\n  - type: table\n    name: Main\n";
 
     /// <summary>Shows the Queries leaf and waits for its base files list to read
