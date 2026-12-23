@@ -685,7 +685,10 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
             {
                 if (Volatile.Read(ref _generation) != generation)
                 {
-                    PublishTheSavedViews(views, epoch);
+                    if (PublishTheSavedViews(views, epoch))
+                    {
+                        RefreshOverTheSavedViews();
+                    }
                     return;
                 }
                 Views = views;
@@ -875,6 +878,7 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
             }
             Post(() =>
             {
+                bool republished = false;
                 if (Volatile.Read(ref _generation) == generation)
                 {
                     PublishDefinitionAvailability(unavailable: false);
@@ -883,12 +887,16 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                 }
                 else
                 {
-                    PublishTheSavedViews(views, epoch);
+                    republished = PublishTheSavedViews(views, epoch);
                 }
                 completed(true);
                 if (landed is not null)
                 {
                     _announce(LandedCaveat(landed));
+                }
+                if (republished)
+                {
+                    RefreshOverTheSavedViews();
                 }
             });
             if (reopenFailed)
@@ -964,24 +972,32 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
 
     /// <summary>Plan 47 CB-46 (#1955), Codex round 1: a save's views, published whatever the
     /// generation while the handle it wrote through is still the document's (the
-    /// <paramref name="epoch"/> it captured with them is current). UI thread.</summary>
-    private void PublishTheSavedViews(IReadOnlyList<BaseViewSummary> views, int epoch)
-    {
-        if (Volatile.Read(ref _handleEpoch) == epoch)
-        {
-            PublishViewsIfChanged(views);
-        }
-    }
+    /// <paramref name="epoch"/> it captured with them is current) and the document is not
+    /// shut down. Whether it set <see cref="Views"/>. UI thread.</summary>
+    private bool PublishTheSavedViews(IReadOnlyList<BaseViewSummary> views, int epoch) =>
+        !IsShutDown
+        && Volatile.Read(ref _handleEpoch) == epoch
+        && PublishViewsIfChanged(views);
+
+    /// <summary>Plan 47 CB-46 (#1955), the delta pass: a superseded save whose views changed
+    /// the published list follows them with a run. The run that superseded it may have gone
+    /// ahead of the write and found the views the write replaced, and the state it published
+    /// (no executable view, say) would otherwise stand over the saved ones. The run speaks
+    /// nothing; it returns at once while a load is under way, which executes the handle's
+    /// views itself. UI thread.</summary>
+    private void RefreshOverTheSavedViews() => Refresh();
 
     /// <summary>Sets <see cref="Views"/> only when the list differs from the published one:
-    /// an equal list in a new array would rebuild the view picker for nothing. UI
-    /// thread.</summary>
-    private void PublishViewsIfChanged(IReadOnlyList<BaseViewSummary> views)
+    /// an equal list in a new array would rebuild the view picker for nothing. Whether it set
+    /// it. UI thread.</summary>
+    private bool PublishViewsIfChanged(IReadOnlyList<BaseViewSummary> views)
     {
-        if (!ReferenceEquals(views, _views) && !views.SequenceEqual(_views))
+        if (ReferenceEquals(views, _views) || views.SequenceEqual(_views))
         {
-            Views = views;
+            return false;
         }
+        Views = views;
+        return true;
     }
 
     /// <summary>Plan 47 CB-46 (#1955), the red team's F4 and its shape on
@@ -1772,7 +1788,7 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
             // The run executed views the published list does not hold (a newer generation
             // superseded the publication that carried them): they are published with the
             // result they produced.
-            PublishViewsIfChanged(viewList);
+            _ = PublishViewsIfChanged(viewList);
             PublishResult(result, summary, generation);
             if (announceQuickFilterCount)
             {
