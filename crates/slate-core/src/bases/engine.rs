@@ -296,9 +296,20 @@ struct FtsMatchCache {
     paths: RefCell<BTreeMap<String, BTreeSet<String>>>,
     sql_queries: RefCell<BTreeSet<String>>,
     temp_table_ready: Cell<bool>,
+    /// The index's own failure (a database or I/O error, never a refused
+    /// query or a cancel) that the interpreter's `file.matches` met. An
+    /// evaluation error cannot carry it, so it waits here for the engine,
+    /// which fails the execute with it as the pushed-down conjunct does
+    /// (#1955 comment 7036192406).
+    failure: RefCell<Option<VaultError>>,
 }
 
 impl FtsMatchCache {
+    /// The index failure the interpreter met, if any, taken once.
+    fn take_failure(&self) -> Option<VaultError> {
+        self.failure.borrow_mut().take()
+    }
+
     fn paths(
         &self,
         conn: &Connection,
@@ -675,7 +686,17 @@ pub fn execute(
                     &warnings,
                 );
                 eval_ctx.filter_position = true;
-                match eval_filter_after_pushdown(filters, &eval_ctx, ctx.pushdown) {
+                let passed = eval_filter_after_pushdown(filters, &eval_ctx, ctx.pushdown);
+                // The full-text index's own failure is the vault's, as on the
+                // pushed-down path (`fts_pushdown_predicate`), whatever
+                // evaluation made of it. Evaluation is lazy, so a filter
+                // that never reaches `file.matches` (an `or:` whose first
+                // branch passes every row, or no rows at all) meets no
+                // failure, where the pushed-down conjunct meets it at once.
+                if let Some(error) = fts.take_failure() {
+                    return Err(error);
+                }
+                match passed {
                     Ok(true) => {}
                     Ok(false) => continue,
                     Err(EvalError::Cancelled) => return Err(VaultError::Cancelled),
@@ -3972,10 +3993,16 @@ impl VaultLookup for SqlVaultLookup<'_> {
                 function: "file.matches".to_string(),
                 message,
             }),
-            Err(error) => Err(EvalError::InvalidArgument {
-                function: "file.matches".to_string(),
-                message: error.to_string(),
-            }),
+            // The index's own failure fails the execute, not the view: the
+            // engine takes it from the cache once evaluation unwinds.
+            Err(error) => {
+                let message = error.to_string();
+                self.fts.failure.borrow_mut().get_or_insert(error);
+                Err(EvalError::InvalidArgument {
+                    function: "file.matches".to_string(),
+                    message,
+                })
+            }
         }
     }
 

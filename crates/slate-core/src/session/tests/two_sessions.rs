@@ -582,3 +582,52 @@ fn every_connection_core_opens_is_configured() {
         "connections core opened without its configuration: {wrong:#?}"
     );
 }
+
+/// #1955 (46-05's red team): the `-wal` limit is on every connection core
+/// opens to the cache, not the session's connection alone. A commit cuts
+/// the file back only by the limit of the connection that makes it, and the
+/// compactor's connection commits too.
+#[test]
+fn every_connection_core_opens_to_the_cache_bounds_its_wal() {
+    fn wal_limit(conn: &Connection) -> i64 {
+        conn.pragma_query_value(None, "journal_size_limit", |row| row.get(0))
+            .unwrap()
+    }
+    let (_tmp, session) = scanned_vault(5);
+    session.open_worker_connection_for_tests();
+    let mut read = Vec::new();
+    {
+        let conn = session.conn.lock().unwrap();
+        read.push(("the session's connection", wal_limit(&conn)));
+        let second = crate::db::open_connection(
+            std::path::Path::new(conn.path().expect("a session's cache is a file")),
+            crate::db::Access::ReadWrite,
+        )
+        .unwrap();
+        read.push((
+            "a second connection, opened as product code's test seams open theirs",
+            wal_limit(&second),
+        ));
+    }
+    {
+        let worker = session.worker_conn.lock().unwrap();
+        read.push((
+            "the compactor's connection",
+            wal_limit(worker.as_ref().expect("the compactor's connection is open")),
+        ));
+    }
+    let reader = session
+        .with_read_connection_for_tests(wal_limit)
+        .expect("the session opens its read connection");
+    read.push(("the session's read connection, which never commits", reader));
+
+    let wrong: Vec<_> = read
+        .iter()
+        .filter(|(_, limit)| *limit != crate::db::WAL_SIZE_LIMIT_BYTES)
+        .collect();
+    assert!(
+        wrong.is_empty(),
+        "connections to the cache without the -wal limit of {} bytes: {wrong:#?}",
+        crate::db::WAL_SIZE_LIMIT_BYTES
+    );
+}

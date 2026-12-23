@@ -2596,6 +2596,55 @@ fn file_matches_invalid_query_fails_view_with_search_error() {
     assert_eq!(error.row_path, "", "{error:?}");
 }
 
+/// A damaged full-text index fails the whole execute with its database
+/// error on every `file.matches` path: the pushed-down top-level conjunct,
+/// the interpreter with pushdown off, and the interpreter under `or:`. It
+/// is a storage failure, never a view error naming whichever row was being
+/// evaluated (#1955 comment 7036192406).
+#[test]
+fn file_matches_on_a_damaged_index_fails_the_execute_on_every_path() {
+    let conn = migrated_conn();
+    seed_index(&conn);
+    update_body_text(&conn, 1, "alpha");
+    let zeroed = conn
+        .execute(
+            "UPDATE files_fts_data SET block = X'0000000000000000' WHERE id > 10",
+            [],
+        )
+        .unwrap();
+    assert!(zeroed > 0, "premise: the index has leaves to damage");
+
+    let filter = r#"file.matches("alpha")"#;
+    let top_level = stmt(filter);
+    let nested = FilterNode::Or(vec![stmt(filter), stmt(r#"status == "done""#)]);
+    for (shape, filters, pushdown) in [
+        ("top-level, pushed down", top_level.clone(), true),
+        ("top-level, interpreted", top_level, false),
+        ("under or:", nested, true),
+        ("under not:", FilterNode::Not(vec![stmt(filter)]), true),
+    ] {
+        let mut query = query();
+        query.filters = Some(filters);
+        query.columns = vec![column("file.path")];
+
+        let result = execute(
+            &query,
+            &conn,
+            &EngineCtx {
+                pushdown,
+                ..EngineCtx::default()
+            },
+            &CancelToken::new(),
+        );
+        match result {
+            Err(slate_core::VaultError::Db(error)) => {
+                assert!(error.to_string().contains("corrupt"), "{shape}: {error}");
+            }
+            other => panic!("{shape}: a damaged index must fail the execute, got {other:?}"),
+        }
+    }
+}
+
 /// What a Bases view says when the full-text index refuses a
 /// `file.matches` query: the function, then core's plain sentence (the
 /// owner, 2026-11-20), never "invalid search query:" or SQLite's text.
