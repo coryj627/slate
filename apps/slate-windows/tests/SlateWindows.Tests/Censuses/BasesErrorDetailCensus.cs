@@ -12,7 +12,9 @@
 // its class's name. One more method is trusted with a failure, by its symbol
 // the same way: SlateWindows.WorkspaceViewModel.LandedCaveat(string,
 // VaultException.SavedButUnindexed), core's caveat for a write that landed
-// unindexed (plan 47 CB-46, #1955), whose reason is core's own detail.
+// unindexed (plan 47 CB-46, #1955), whose reason is core's own detail. Of an
+// error's own fields, one may be read: that same error's newContentHash, the
+// landed bytes' hash, which is no part of its words.
 //
 // The census BINDS (ShellCompilation) rather than reading spellings. Codex
 // rounds 1 to 5 each found a syntax shape a scrape could not type: a stored
@@ -478,11 +480,15 @@ public sealed class BasesErrorDetailCensus
     /// unindexed says core's caveat through WorkspaceViewModel.LandedCaveat,
     /// trusted by its symbol as FailureDetail.Of is. Reading the error's
     /// <c>detail</c> in a Bases file is still named, and so is a method of
-    /// the same name and shape on another type outside Bases.</summary>
+    /// the same name and shape on another type outside Bases. The error's
+    /// <c>newContentHash</c> may be read, and a field of that name on another
+    /// error may not.</summary>
     [Theory]
     [InlineData("_announce(WorkspaceViewModel.LandedCaveat(\"Status.base\", unindexed));", "")]
     [InlineData("_announce(new A11yEvent.CreatePublishedUnindexed(Name: \"Status.base\", Reason: unindexed.detail));", "unindexed.detail")]
     [InlineData("_announce(PlantedCaveats.LandedCaveat(\"Status.base\", unindexed));", "PlantedCaveats.LandedCaveat(\"Status.base\", unindexed)")]
+    [InlineData("_ = string.Equals(unindexed.newContentHash, \"hash\", StringComparison.Ordinal);", "")]
+    [InlineData("var planted = new PlantedFailure(); _ = string.Equals(planted.newContentHash, \"hash\", StringComparison.Ordinal);", "planted.newContentHash")]
     public void OnlyWorkspaceViewModelsLandedCaveatIsTrustedWithALandedSave(string body, string named)
     {
         string[] failures = PlantedViolations(
@@ -511,6 +517,11 @@ public sealed class BasesErrorDetailCensus
                 {
                     internal static A11yEvent LandedCaveat(string path, VaultException.SavedButUnindexed unindexed) =>
                         new A11yEvent.CreatePublishedUnindexed(Name: path, Reason: unindexed.detail);
+                }
+
+                internal sealed class PlantedFailure : Exception
+                {
+                    internal string newContentHash = "words";
                 }
             }
             """);
@@ -1142,6 +1153,12 @@ public sealed class BasesErrorDetailCensus
                     && HoldsNoText(method.ReturnType, exception)
                     && CallbacksAreRead(model, name, exception, trust),
                 IPropertySymbol property => DerivesFrom(property.ContainingType, exception) && HoldsNoText(property.Type, exception),
+                // Plan 47 CB-46 (#1955): the landed bytes' hash, which a save
+                // compares with the definition it opens. Its other field, the
+                // detail, is core's words and stays named.
+                IFieldSymbol { Name: "newContentHash" } hash => SymbolEqualityComparer.Default.Equals(
+                    hash.ContainingType,
+                    model.Compilation.GetTypeByMetadataName("uniffi.slate_uniffi.VaultException+SavedButUnindexed")),
                 _ => false,
             };
         }
