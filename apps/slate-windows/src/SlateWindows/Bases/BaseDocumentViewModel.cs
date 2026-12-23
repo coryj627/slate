@@ -599,6 +599,7 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
         {
             BaseViewSummary[] views;
             VaultException.SavedButUnindexed? landed = null;
+            bool reopenFailed = false;
             try
             {
                 lock (_ffiLock)
@@ -624,6 +625,10 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                         if (ReopenAfterALandedWriteLocked() is { } reopened)
                         {
                             handle = reopened;
+                        }
+                        else
+                        {
+                            reopenFailed = true;
                         }
                     }
                     _session.BaseSetTransientSort(
@@ -671,6 +676,11 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                     _announce(LandedCaveat(landed));
                 }
             });
+            if (reopenFailed)
+            {
+                ReloadAfterTheSavesPublication();
+                return;
+            }
             ExecuteBody(generation, view, freshViews: views);
         });
     }
@@ -781,6 +791,7 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
         {
             BaseViewSummary[] views;
             VaultException.SavedButUnindexed? landed = null;
+            bool reopenFailed = false;
             try
             {
                 lock (_ffiLock)
@@ -809,6 +820,10 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                             // The reopen dropped the engine's transient sort with
                             // the old handle (the red team's F4).
                             PostTheSortIndicatorClearLocked();
+                        }
+                        else
+                        {
+                            reopenFailed = true;
                         }
                     }
                     Volatile.Write(ref _loadedDefinitionHash, _session.BaseDefinitionHash(handle));
@@ -849,6 +864,11 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                     _announce(LandedCaveat(landed));
                 }
             });
+            if (reopenFailed)
+            {
+                ReloadAfterTheSavesPublication();
+                return;
+            }
             ExecuteBody(generation, (uint)ClampedViewIndex(views.Length), freshViews: views);
         });
     }
@@ -866,11 +886,10 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
     /// write does not change. A reopen that fails (the file gone or unreadable
     /// since the write) returns null and leaves the handle open on the
     /// superseded definition; the save then says what it would have said, as
-    /// the bytes landed. A write that landed unindexed raises no vault event,
-    /// so nothing reloads the document until the next rescan, which reopens
-    /// it since the handle's hash is not the one its scan indexes. Until then
-    /// the superseded definition runs, and the next save is refused as a
-    /// conflict. The caller holds <c>_ffiLock</c>.</summary>
+    /// the bytes landed, and reloads the document after its own publication
+    /// (<see cref="ReloadAfterTheSavesPublication"/>), since a write that
+    /// landed unindexed raises no vault event to reload it. The caller holds
+    /// <c>_ffiLock</c>.</summary>
     private ulong? ReopenAfterALandedWriteLocked()
     {
         OpenedBase opened;
@@ -899,6 +918,18 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
         _ = Interlocked.Increment(ref _opensForTests);
         return opened.Handle;
     }
+
+    /// <summary>Plan 47 CB-46 (#1955), the lead's ruling (b): a save that
+    /// landed unindexed and whose reopen failed holds the superseded
+    /// definition, and no vault event follows the write, so the save reloads
+    /// the document itself, posted after its own publication so the reader
+    /// hears the save's line and core's caveat first. The save runs no
+    /// execute of its own over the superseded definition. The reload is
+    /// <see cref="Load()"/>: silent, through Loading (which lands the keys
+    /// out of the quick filter and the view picker it turns off, and clears
+    /// the quick filter), onto the landed bytes; when its open fails too,
+    /// the document is Failed with the open's sentence, as any load's.</summary>
+    private void ReloadAfterTheSavesPublication() => Post(Load);
 
     /// <summary>Plan 47 CB-46 (#1955), the red team's F4 and its shape on
     /// the sort save's ordinary path: the engine's transient sort was just
