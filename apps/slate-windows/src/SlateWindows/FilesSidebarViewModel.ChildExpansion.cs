@@ -492,10 +492,15 @@ internal sealed partial class FilesSidebarViewModel
     /// <summary>Plan 47 CB-46 (#1955 comment 7247345922, items 2 and 3): a
     /// step of the waiting Reveal taken inside a publication (a folder's own
     /// load, the whole tree's, Expand loaded folders') that throws is logged,
-    /// and what the publication published stays. The waiting Reveal ends only
-    /// when no intent was taken during the step: a Reveal asked from inside
-    /// the step (a seat's own handlers) is newer than the one that threw, so it
-    /// stays, and the pass it deferred to the outer step runs here.</summary>
+    /// and what the publication published stays. The waiting Reveal ends,
+    /// unless a newer Reveal was asked from inside the pass that threw (a
+    /// seat's own handlers): that Reveal is not the one that threw, so it
+    /// stays, and the pass it deferred runs here.</summary>
+    /// <remarks>A Reveal asked inside the pass sets <c>_advanceAgain</c>, and
+    /// a pass that runs clears it first. So a newer intent with
+    /// <c>_advanceAgain</c> still set is a Reveal whose deferred pass has not
+    /// run; with it clear, the pass that threw was that Reveal's own, and it
+    /// ends there (the red team's L1).</remarks>
     /// <param name="mayExpand">As <see cref="AdvanceWaitingReveal"/>'s.</param>
     private void AdvanceWaitingRevealKeepingThePublication(bool mayExpand = true)
     {
@@ -510,7 +515,7 @@ internal sealed partial class FilesSidebarViewModel
             catch (Exception exception)
             {
                 HostLog.Write(HostDiagnosticEvent.SidebarRevealSeatFailed, exception);
-                if (_intentsTaken == intents)
+                if (_intentsTaken == intents || !_advanceAgain)
                 {
                     EndWaitingReveal();
                     return;
@@ -521,8 +526,8 @@ internal sealed partial class FilesSidebarViewModel
                     return;
                 }
 
-                // A newer Reveal asked inside the step deferred its pass to
-                // the step that threw; it runs now.
+                // A newer Reveal asked inside the pass that threw deferred its
+                // own pass; it runs now.
             }
         }
     }
