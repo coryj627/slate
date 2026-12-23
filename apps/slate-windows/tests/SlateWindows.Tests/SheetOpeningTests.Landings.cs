@@ -507,9 +507,10 @@ public sealed partial class SheetOpeningTests
 
     /// <summary>Move To open from the Files tree with its destination folders published, then
     /// a card's editor presented over it, holding the keys. The folders are listed off the UI
-    /// thread, and a listing that publishes while the card editor is on top closes Move To
-    /// (#2053, found by #2049's probe run 45292145048), so a fact that opened the card editor
-    /// before then would find Move To gone for that reason and not for the one it tests.</summary>
+    /// thread; waiting for them keeps a listing that lands beneath the card editor, and the
+    /// line it holds, out of the facts about the landing. Such a listing is
+    /// <see cref="MoveToWhoseFoldersArriveBeneathAnotherSheetStaysOpen"/>'s (#2053, found by
+    /// #2049's probe run 45292145048).</summary>
     private static void OpenTheCardEditorOverMoveTo(Bench bench)
     {
         bench.OpenTheTab(Board);
