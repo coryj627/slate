@@ -587,7 +587,10 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
     /// state, clear the engine sort, reload views, re-execute. The
     /// YAML fragment is mac's host-composed shape byte-for-byte.
     /// Announces BaseSortSavedToView on success, BasesSortSaveFailed
-    /// on failure; silent when no sort is applied (mac returns nil).
+    /// on failure, each even when a newer command superseded the save's
+    /// publication; silent when no sort is applied (mac returns nil), when
+    /// a newer command superseded the save before its write, and once the
+    /// document has shut down.
     /// Plan 47 CB-46 (#1955), A8: a write that landed while the index
     /// commit failed is a save, said as one with core's caveat after it
     /// (<see cref="ReopenAfterALandedWriteLocked"/>).</summary>
@@ -665,10 +668,14 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
             {
                 Post(() =>
                 {
-                    if (Volatile.Read(ref _generation) == generation)
+                    // Said whatever the generation, as below.
+                    if (!IsShutDown)
                     {
                         _announce(new A11yEvent.BasesSortSaveFailed(
                             SlateUniffiMethods.VaultErrorDetail(failure)));
+                    }
+                    if (Volatile.Read(ref _generation) == generation)
+                    {
                         // No publish follows a failed save — queued
                         // funnel outcomes settle here (round 2).
                         SettleFunnelOutcomes(null);
@@ -687,20 +694,32 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
             }
             Post(() =>
             {
-                if (Volatile.Read(ref _generation) != generation)
+                bool republished = false;
+                if (Volatile.Read(ref _generation) == generation)
                 {
-                    if (PublishTheSavedViews(views, epoch))
-                    {
-                        RefreshOverTheSavedViews();
-                    }
-                    return;
+                    Views = views;
+                    SortState = null;
                 }
-                Views = views;
-                SortState = null;
-                _announce(new A11yEvent.BaseSortSavedToView(column.Label, sort.Ascending));
-                if (landed is not null)
+                else
                 {
-                    _announce(WorkspaceViewModel.LandedCaveat(Path, landed));
+                    republished = PublishTheSavedViews(views, epoch);
+                }
+                // Plan 47 CB-46 (#1955), Codex round 3 and the owner's call: the
+                // file changed, so the save is said even when a newer command
+                // superseded its publication, as a builder save is. A write that
+                // landed unindexed raises no vault event, so nothing else would
+                // say core's caveat. A document that shut down says nothing.
+                if (!IsShutDown)
+                {
+                    _announce(new A11yEvent.BaseSortSavedToView(column.Label, sort.Ascending));
+                    if (landed is not null)
+                    {
+                        _announce(WorkspaceViewModel.LandedCaveat(Path, landed));
+                    }
+                }
+                if (republished)
+                {
+                    RefreshOverTheSavedViews();
                 }
             });
             if (reopenFailed)
