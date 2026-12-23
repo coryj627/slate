@@ -990,6 +990,75 @@ public sealed class FilesPaneKeysFirstTests
         Assert.True(ReferenceEquals(Keyboard.FocusedElement, expand), $"the keys are on {Describe(Keyboard.FocusedElement)}, not Expand loaded folders");
     });
 
+    /// <summary>Plan 47 CB-46 (#1955 comment 7080803604, item 5): Collapse all cancels a
+    /// live Expand loaded folders run whose folder read has not returned, and Expand loaded
+    /// folders is free again at once. A press after it starts a second run, and says nothing
+    /// is still running. When the old run's read returns, its last step neither turns the
+    /// second run off nor starts a folder load, which would cancel the second run: a Reveal
+    /// of other/x.md asked between the two presses waits on other, which the second run
+    /// cancelled the load of. The second run then lists both folders. Main kept the old run
+    /// "running" until its read returned, so the press only said "still running".</summary>
+    [Fact]
+    public void ExpandLoadedCancelledByCollapseAllIsFreeAtOnceAndItsOldRunStartsNoLoad() => RunSta(() =>
+    {
+        using var host = new ShownShell(("a.md", "# A\n"), ("docs/inner.md", "# Inner\n"), ("other/x.md", "# X\n"));
+        var tree = new HeldTreeWorker { HoldPastCancellation = true };
+        using var pane = new FilesPane(host, treeWorker: tree.Run);
+        Button expand = Assert.IsAssignableFrom<Button>(host.Body("SidebarExpandLoaded"));
+        Button collapse = Assert.IsAssignableFrom<Button>(host.Body("SidebarCollapseAll"));
+        Assert.Same(pane.Sidebar.ExpandLoadedCommand, expand.Command);
+        Assert.Same(pane.Sidebar.CollapseAllCommand, collapse.Command);
+        pane.TakeTheKeys(expand);
+        tree.Hold = true;
+
+        try
+        {
+            Press(expand);
+            Assert.True(PumpedDispatcher.PumpUntil(() => tree.Held == 1, TimeSpan.FromSeconds(10)), "the first run never reached its folder read");
+            host.Settle();
+            Task first = pane.Sidebar.ExpandLoadedCompletion;
+            Assert.True(pane.Sidebar.IsExpandingLoaded, "premise: the first run is not going");
+
+            Press(collapse);
+            host.Settle();
+            Assert.False(first.IsCompleted, "premise: the first run ended before its held read returned");
+            pane.Sidebar.SelectPathFromSurface("other/x.md");
+            host.Settle();
+            int before = pane.Said.Count;
+            Press(expand);
+            host.Settle();
+
+            Assert.DoesNotContain<A11yEvent>(new A11yEvent.WorkStillRunning(RunningWork.ExpandLoadedFolders), pane.Said.Skip(before));
+            Assert.True(pane.Sidebar.IsExpandingLoaded, "the press after Collapse all started no second run");
+            Task second = pane.Sidebar.ExpandLoadedCompletion;
+            Assert.NotSame(first, second);
+            Assert.False(second.IsCompleted, "premise: the second run ended before its folder read");
+
+            // The first run's read returns; the second run's read reaches the worker and is held.
+            tree.ReleaseNext();
+            Assert.True(PumpedDispatcher.PumpUntil(() => first.IsCompleted, TimeSpan.FromSeconds(10)), "the first run never ended after its read returned");
+            Assert.True(PumpedDispatcher.PumpUntil(() => tree.Held == 2, TimeSpan.FromSeconds(10)), "the second run never reached its folder read");
+            host.Settle();
+            Assert.True(first.IsCompletedSuccessfully, $"the first run ended {first.Status}");
+            Assert.True(pane.Sidebar.IsExpandingLoaded, "the first run's last step turned the second run off");
+            Assert.NotEqual(FileTreeChildLoadState.Loading, pane.Node("other").ChildLoadState);
+            Assert.False(second.IsCompleted, "the first run's last step cancelled the second run");
+
+            tree.Release();
+            PumpedDispatcher.PumpUntilDrained(second, TimeSpan.FromSeconds(30));
+            PumpedDispatcher.PumpUntilDrained(pane.Sidebar.ChildExpansionCompletion, TimeSpan.FromSeconds(30));
+            host.Settle();
+        }
+        finally
+        {
+            tree.Release();
+        }
+
+        Assert.False(pane.Sidebar.IsExpandingLoaded, "Expand loaded folders still reads as running");
+        _ = pane.Node("docs/inner.md");
+        _ = pane.Node("other/x.md");
+    });
+
     /// <summary>One physical press, one step (red team F2): Enter held on Expand loaded
     /// folders starts one run, and its repeats press nothing, so they say nothing; a second
     /// press while the run goes on says "Folders are still expanding." once.</summary>
@@ -1344,13 +1413,19 @@ public sealed class FilesPaneKeysFirstTests
     }
 
     /// <summary>The sidebar's tree worker, held from the moment the fact says so: every
-    /// read asked after that waits for <see cref="Release"/> or its cancellation.</summary>
+    /// read asked after that waits for <see cref="Release"/>, for <see cref="ReleaseNext"/>
+    /// to reach it, or for its cancellation. With <see cref="HoldPastCancellation"/> a held
+    /// read does not return on its cancellation, as a directory read in the middle of a slow
+    /// listing does not.</summary>
     private sealed class HeldTreeWorker
     {
         private readonly TaskCompletionSource _gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly Queue<TaskCompletionSource> _reads = new();
         private int _held;
 
         public bool Hold { get; set; }
+
+        public bool HoldPastCancellation { get; set; }
 
         public int Held => Volatile.Read(ref _held);
 
@@ -1358,13 +1433,33 @@ public sealed class FilesPaneKeysFirstTests
         {
             if (Hold)
             {
+                var read = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                lock (_reads)
+                {
+                    _reads.Enqueue(read);
+                }
+
                 Interlocked.Increment(ref _held);
-                await _gate.Task.WaitAsync(cancellation).ConfigureAwait(false);
+                Task released = Task.WhenAny(_gate.Task, read.Task);
+                await (HoldPastCancellation ? released : released.WaitAsync(cancellation)).ConfigureAwait(false);
             }
 
             await Task.Run(work, cancellation).ConfigureAwait(false);
         }
 
+        /// <summary>Lets every held read and every later one run.</summary>
         public void Release() => _gate.TrySetResult();
+
+        /// <summary>Lets the oldest held read that has not been let go run.</summary>
+        public void ReleaseNext()
+        {
+            TaskCompletionSource? read;
+            lock (_reads)
+            {
+                _ = _reads.TryDequeue(out read);
+            }
+
+            read?.TrySetResult();
+        }
     }
 }
