@@ -1218,6 +1218,337 @@ public sealed class RightPaneLeafRegionTests
     });
 
     /// <summary>
+    /// #2004: a review toggle (Space on a row) re-queries page one, and the
+    /// publication cleared the rows and the list's selection with them, so
+    /// the keeper landed the keys on the first row: Space on the third task
+    /// left the reader on the first. The toggled task is still shown, so the
+    /// keys and the selection land on its row.
+    /// </summary>
+    [Fact]
+    public void AReviewToggleLandsTheKeysOnTheToggledRow() => RunSta(() =>
+    {
+        using var host = new Host();
+        host.Initialize("tasksReview", ("todo.md", "- [ ] first\n- [ ] second\n- [ ] third\n"));
+        (TasksReviewViewModel review, ListBox list) = ShownReview(host, 3);
+        Func<int> publications = PageOnePublications(review);
+        FocusReviewRow(list, 2);
+        host.ForgetFocusAndSpeech();
+
+        host.Press(Key.Space);
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => publications() > 0 && !review.IsLoading && review.Rows.Count == 3
+                && File.ReadAllText(host.PathOf("todo.md")).Contains("- [x] third", StringComparison.Ordinal)),
+            "premise: the toggle never reached disk and re-published page one.");
+        PumpedDispatcher.Drain();
+
+        AssertKeysAndSelectionOn(host, list, "third");
+    });
+
+    /// <summary>
+    /// #2004: under the Overdue filter a toggled task is done and the page
+    /// that publishes no longer shows it. The keys and the selection land on
+    /// the task that followed it, and on the one before it when it was the
+    /// last; before the fix they landed on the first row.
+    /// </summary>
+    [Theory]
+    [InlineData("second", "third")]
+    [InlineData("third", "second")]
+    public void AReviewToggleThatHidesItsRowLandsOnTheNextRowElseThePrevious(string toggled, string expected) => RunSta(() =>
+    {
+        using var host = new Host();
+        host.Initialize(
+            "tasksReview",
+            ("todo.md", "- [ ] first 📅 2020-01-01\n- [ ] second 📅 2020-01-01\n- [ ] third 📅 2020-01-01\n"));
+        (TasksReviewViewModel review, ListBox list) = ShownReview(host, 3);
+        review.OverdueFilterActive = true;
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => review.OverdueFilterActive && !review.IsLoading && review.Rows.Count == 3),
+            "premise: the Overdue filter did not finish listing the three late tasks.");
+        PumpedDispatcher.Drain();
+        list.UpdateLayout();
+        FocusReviewRow(list, IndexOfTask(review, toggled));
+        host.ForgetFocusAndSpeech();
+
+        host.Press(Key.Space);
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => !review.IsLoading && review.Rows.Count == 2
+                && File.ReadAllText(host.PathOf("todo.md")).Contains($"- [x] {toggled}", StringComparison.Ordinal)),
+            $"premise: the toggle never reached disk and re-published the Overdue page without '{toggled}'.");
+        PumpedDispatcher.Drain();
+
+        AssertKeysAndSelectionOn(host, list, expected);
+    });
+
+    /// <summary>#2004, a guard: the toggled task was the page's only row, so
+    /// no row is kept. Nothing is selected, and the keys keep the leaf's
+    /// existing landing for an emptied page.</summary>
+    [Fact]
+    public void AReviewToggleThatEmptiesThePageSelectsNoRow() => RunSta(() =>
+    {
+        using var host = new Host();
+        host.Initialize("tasksReview", ("todo.md", "- [ ] late one 📅 2020-01-01\n"));
+        (TasksReviewViewModel review, ListBox list) = ShownReview(host, 1);
+        review.OverdueFilterActive = true;
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => review.OverdueFilterActive && !review.IsLoading && review.Rows.Count == 1),
+            "premise: the Overdue filter did not finish listing the late task.");
+        PumpedDispatcher.Drain();
+        list.UpdateLayout();
+        FocusReviewRow(list, 0);
+        host.ForgetFocusAndSpeech();
+
+        host.Press(Key.Space);
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => !review.IsLoading && review.Rows.Count == 0
+                && File.ReadAllText(host.PathOf("todo.md")).Contains("- [x] late one", StringComparison.Ordinal)),
+            "premise: the toggle never emptied the Overdue page.");
+        PumpedDispatcher.Drain();
+
+        Assert.True(
+            host.VisibleLeafBody().IsKeyboardFocusWithin,
+            $"after the emptying publication the keys left the leaf, to {RowOrElement(Keyboard.FocusedElement)}; order: {host.Order}");
+        Assert.True(
+            list.SelectedItem is null,
+            $"the emptied page selected {(list.SelectedItem as ReviewTaskRowViewModel)?.Task.Text}");
+    });
+
+    /// <summary>#2004: a toggle whose write landed but whose index commit
+    /// failed says so (TaskToggledUnindexed), repairs the index and reloads
+    /// page one. That reload keeps the toggled row too.</summary>
+    [Fact]
+    public void AReviewToggleSavedButNotIndexedLandsTheKeysOnTheToggledRow() => RunSta(() =>
+    {
+        using IDisposable envLock = EnvFaultLock.Acquire();
+        using var host = new Host();
+        host.Initialize("tasksReview", ("cb46-14-landed.md", "- [ ] first\n- [ ] second\n- [ ] third\n"));
+        (TasksReviewViewModel review, ListBox list) = ShownReview(host, 3);
+        Func<int> publications = PageOnePublications(review);
+        FocusReviewRow(list, 2);
+        host.ForgetFocusAndSpeech();
+
+        Environment.SetEnvironmentVariable("SLATE_TEST_FAULT_AFTER_WRITE", "cb46-14-landed");
+        try
+        {
+            host.Press(Key.Space);
+            Assert.True(
+                PumpedDispatcher.PumpUntil(() => host.Announced.OfType<A11yEvent.TaskToggledUnindexed>().Any()
+                    && publications() > 0 && !review.IsLoading && review.Rows.Count == 3),
+                "premise: the toggle never landed unindexed and re-published page one.");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("SLATE_TEST_FAULT_AFTER_WRITE", null);
+        }
+
+        PumpedDispatcher.Drain();
+        Assert.Contains("- [x] third", File.ReadAllText(host.PathOf("cb46-14-landed.md")), StringComparison.Ordinal);
+        AssertKeysAndSelectionOn(host, list, "third");
+    });
+
+    /// <summary>#2004, a guard: the reader moves the keys out of the list
+    /// while the toggle's page one loads. The publication selects the
+    /// toggled row and never moves the keys.</summary>
+    [Fact]
+    public void AReviewToggleLeavesKeysThatLeftTheListWhereTheyAre() => RunSta(() =>
+    {
+        using var host = new Host();
+        host.Initialize("tasksReview", backgroundWork: true, ("todo.md", "- [ ] first\n- [ ] second\n- [ ] third\n"));
+        (TasksReviewViewModel review, ListBox list) = ShownReview(host, 3);
+        RadioButton all = host.ElementWithId<RadioButton>("PanelReviewFilterAll");
+        FocusReviewRow(list, 2);
+        int entered = 0;
+        using var gate = new ManualResetEventSlim(false);
+        review.InterleaveForTests = () =>
+        {
+            _ = Interlocked.Increment(ref entered);
+            gate.Wait(Parks.Bound);
+        };
+        host.ForgetFocusAndSpeech();
+        try
+        {
+            host.Press(Key.Space);
+            Assert.True(
+                PumpedDispatcher.PumpUntil(() => Volatile.Read(ref entered) > 0),
+                "premise: the toggle's page one never started.");
+            Assert.True(all.Focus(), "premise: the All filter refused the keys.");
+        }
+        finally
+        {
+            gate.Set();
+        }
+
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => !review.IsLoading && review.Rows.Count == 3
+                && review.Rows.Any(row => row.Task.Text.StartsWith("third", StringComparison.Ordinal) && row.Task.Completed)),
+            "premise: the toggle's page one never published the third task done.");
+        PumpedDispatcher.Drain();
+
+        Assert.True(
+            ReferenceEquals(all, Keyboard.FocusedElement),
+            $"the publication moved the keys from the All filter to {RowOrElement(Keyboard.FocusedElement)}; order: {host.Order}");
+    });
+
+    /// <summary>#2004, a guard: the row to keep belongs to the toggle's own
+    /// page one. A refresh or a filter change that supersedes it publishes a
+    /// page that holds the toggled task, and selects no row.</summary>
+    [Theory]
+    [InlineData("refresh")]
+    [InlineData("filter")]
+    public void APageThatSupersedesAReviewTogglesPageSelectsNoRow(string supersede) => RunSta(() =>
+    {
+        using var host = new Host();
+        host.Initialize(
+            "tasksReview",
+            backgroundWork: true,
+            ("todo.md", "- [ ] first 📅 2020-01-01\n- [ ] second 📅 2020-01-01\n- [x] third 📅 2020-01-01\n"));
+        (TasksReviewViewModel review, ListBox list) = ShownReview(host, 3);
+        FocusReviewRow(list, 2);
+        int entered = 0;
+        using var gate = new ManualResetEventSlim(false);
+        review.InterleaveForTests = () =>
+        {
+            _ = Interlocked.Increment(ref entered);
+            gate.Wait(Parks.Bound);
+        };
+        host.ForgetFocusAndSpeech();
+        try
+        {
+            host.Press(Key.Space);
+            Assert.True(
+                PumpedDispatcher.PumpUntil(() => Volatile.Read(ref entered) > 0),
+                "premise: the toggle's page one never started.");
+            if (supersede == "refresh")
+            {
+                review.ForceReload();
+            }
+            else
+            {
+                review.OverdueFilterActive = true;
+            }
+        }
+        finally
+        {
+            gate.Set();
+        }
+
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => !review.IsLoading && review.Rows.Count == 3
+                && review.Rows.All(row => !row.Task.Completed)),
+            $"premise: the {supersede}'s page never published the toggled task open.");
+        PumpedDispatcher.Drain();
+
+        Assert.True(
+            list.SelectedItem is null,
+            $"the {supersede}'s page selected {(list.SelectedItem as ReviewTaskRowViewModel)?.Task.Text}, the superseded toggle's row");
+    });
+
+    /// <summary>#2004, a guard: a toggle in the Tasks leaf (the open note's
+    /// tasks) keeps its own landing on a row of that leaf, and the review's
+    /// list selects nothing.</summary>
+    [Fact]
+    public void ATasksLeafToggleKeepsItsLandingAndSelectsNoReviewRow() => RunSta(() =>
+    {
+        using var host = new Host();
+        host.Initialize("tasks", ("todo.md", "- [ ] first\n- [ ] second\n"));
+        RightPanePanelsViewModel panels = host.Workspace.Panels;
+        host.Workspace.OpenPath("todo.md");
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => panels.TasksEmptyMessage is null && panels.OpenTasks.Count == 2),
+            "premise: the Tasks leaf never finished loading the note's two open tasks.");
+        PumpedDispatcher.Drain();
+        ListBox open = host.ElementWithId<ListBox>("PanelTasksOpenList");
+        ListBox done = host.ElementWithId<ListBox>("PanelTasksDoneList");
+        ListBox reviewList = host.ElementWithId<ListBox>("PanelReviewList");
+        open.UpdateLayout();
+        Assert.True(((UIElement)open.ItemContainerGenerator.ContainerFromIndex(1)).Focus(), "premise: the second open task refused the keys.");
+        host.ForgetFocusAndSpeech();
+
+        panels.ToggleTask(panels.OpenTasks[1]);
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => panels.TasksEmptyMessage is null && panels.OpenTasks.Count == 1 && panels.DoneTasks.Count == 1
+                && File.ReadAllText(host.PathOf("todo.md")).Contains("- [x] second", StringComparison.Ordinal)),
+            "premise: the toggle never reached disk and re-published the Tasks leaf.");
+        PumpedDispatcher.Drain();
+
+        IInputElement focused = Keyboard.FocusedElement;
+        Assert.True(
+            focused is ListBoxItem row
+                && ItemsControl.ItemsControlFromItemContainer(row) is { } owner
+                && (ReferenceEquals(owner, open) || ReferenceEquals(owner, done)),
+            $"after the publication the keys were on {Describe(focused)}, not a row of the Tasks leaf; order: {host.Order}");
+        Assert.True(reviewList.SelectedItem is null, "the Tasks leaf's toggle selected a review row");
+    });
+
+    private static (TasksReviewViewModel Review, ListBox List) ShownReview(Host host, int rows)
+    {
+        host.AttachWorkspaceToTheWindow();
+        TasksReviewViewModel review = host.Workspace.TasksReview;
+        review.EnsureLoaded();
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => !review.IsLoading && review.Rows.Count == rows),
+            $"premise: the review never finished loading its {rows} rows.");
+        PumpedDispatcher.Drain();
+        ListBox list = host.ElementWithId<ListBox>("PanelReviewList");
+        list.UpdateLayout();
+        return (review, list);
+    }
+
+    /// <summary>A reader of how many page ones have published (each clears
+    /// the rows first).</summary>
+    private static Func<int> PageOnePublications(TasksReviewViewModel review)
+    {
+        int count = 0;
+        ((INotifyCollectionChanged)review.Rows).CollectionChanged += (_, e) =>
+        {
+            if (e.Action == NotifyCollectionChangedAction.Reset)
+            {
+                count++;
+            }
+        };
+        return () => count;
+    }
+
+    private static void FocusReviewRow(ListBox list, int index)
+    {
+        list.SelectedIndex = index;
+        list.UpdateLayout();
+        Assert.True(
+            ((UIElement)list.ItemContainerGenerator.ContainerFromIndex(index)).Focus(),
+            $"premise: review row {index} refused the keys.");
+    }
+
+    private static int IndexOfTask(TasksReviewViewModel review, string text)
+    {
+        for (int index = 0; index < review.Rows.Count; index++)
+        {
+            if (review.Rows[index].Task.Text.StartsWith(text, StringComparison.Ordinal))
+            {
+                return index;
+            }
+        }
+
+        throw new Xunit.Sdk.XunitException($"premise: the review lists no task '{text}'.");
+    }
+
+    private static void AssertKeysAndSelectionOn(Host host, ListBox list, string task)
+    {
+        IInputElement focused = Keyboard.FocusedElement;
+        Assert.True(
+            focused is ListBoxItem { DataContext: ReviewTaskRowViewModel row } item
+                && ReferenceEquals(ItemsControl.ItemsControlFromItemContainer(item), list)
+                && row.Task.Text.StartsWith(task, StringComparison.Ordinal),
+            $"after the publication the keys were on {RowOrElement(focused)}, not the review row '{task}'; order: {host.Order}");
+        Assert.True(
+            list.SelectedItem is ReviewTaskRowViewModel selected && selected.Task.Text.StartsWith(task, StringComparison.Ordinal),
+            $"after the publication the review selected {(list.SelectedItem as ReviewTaskRowViewModel)?.Task.Text ?? "nothing"}, not '{task}'");
+    }
+
+    private static string RowOrElement(IInputElement? element) =>
+        element is ListBoxItem { DataContext: ReviewTaskRowViewModel row }
+            ? $"the review row '{row.Task.Text}'"
+            : Describe(element);
+
+    /// <summary>
     /// W7-7 PR 4b (#1247; the completeness sweep's G21, AR-59): an arrow on
     /// the rail chooses the next leaf, and the row that takes the keys names
     /// it — one utterance. The authored "… panel." line stays silent on that
