@@ -5756,7 +5756,10 @@ public sealed class SaveChainAdmissionTests
     /// undo history, are still brought up to the bytes on disk, with no undo
     /// step back across them, as the index-read fallback brings them. Red
     /// today: both tabs keep the bytes from before the write over a changed
-    /// file.</summary>
+    /// file. #1955 (6978967335.A12, 46-12c): the tag edit counts the landed
+    /// note, so its summary is "Tagged 1 file with #probe.", not "Tagged 0
+    /// files", and core no longer skips the note, so the tabs follow it
+    /// without a skip reason.</summary>
     [Theory]
     [InlineData("tag edit")]
     [InlineData("bulk rename")]
@@ -5824,6 +5827,11 @@ public sealed class SaveChainAdmissionTests
                 Assert.False(tab.IsDirty, $"{name} is dirty");
                 Assert.False(tab.IsExternallyStale, $"{name} is stale");
                 Assert.False(tab.EditorDocument!.UndoStack.CanUndo, $"{name} can undo back across the bytes the write left");
+            }
+            if (route == "tag edit")
+            {
+                A11yEvent.HostComposed summary = Assert.IsType<A11yEvent.HostComposed>(Assert.Single(h.Events, IsTagSummary));
+                Assert.Equal("Tagged 1 file with #probe.", summary.Text);
             }
         }
         finally
@@ -5907,7 +5915,9 @@ public sealed class SaveChainAdmissionTests
             _ = Assert.Single(h.Events, IsThePropertySentence);
             if (route == "tag edit")
             {
-                Assert.Equal(1, TagSummaries(h));
+                // #1955 (6978967335.A12): the landed note is counted.
+                A11yEvent.HostComposed summary = Assert.IsType<A11yEvent.HostComposed>(Assert.Single(h.Events, IsTagSummary));
+                Assert.Equal("Tagged 1 file with #probe.", summary.Text);
             }
             else
             {

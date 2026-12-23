@@ -879,3 +879,114 @@ fn a_write_that_fails_after_its_bytes_landed_is_saved_but_unindexed() {
         other => panic!("a landed write is typed as landed: {other:?}"),
     }
 }
+
+/// #1955 (6978967335.A12, CB-46's 46-12c): a tag edit whose bytes landed and
+/// whose index commit failed (`SavedButUnindexed`, through the after-write
+/// fault seam) is counted as made and is not skipped, so the summary says
+/// what is true of the files. Two notes land this way in one edit, beside a
+/// note edited normally and a note core refuses (a `tags:` mapping is not a
+/// tag list): the count is three, and only the refused note is skipped.
+/// Today the landed notes are skipped and the summary says "Tagged 1 file".
+#[test]
+fn a_tag_edit_counts_every_note_whose_bytes_landed_without_their_index_commit() {
+    let mut env = fault_guard();
+    let (tmp, session) = make_vault(|p| {
+        p.write_file("notes/a12-landed-1.md", b"just a body\n")
+            .unwrap();
+        p.write_file(
+            "notes/a12-landed-2.md",
+            b"---\ntags: [keep]\n---\n\nSecond body.\n",
+        )
+        .unwrap();
+        p.write_file("notes/a12-plain.md", b"plain body\n").unwrap();
+        p.write_file(
+            "notes/a12-mapping.md",
+            b"---\ntags:\n  nested: x\n---\n\nMapped body.\n",
+        )
+        .unwrap();
+    });
+    session.scan_initial(&CancelToken::new()).unwrap();
+
+    env.set("SLATE_TEST_FAULT_AFTER_WRITE", "a12-landed-");
+    let report = session.add_tag_to_files(
+        vec![
+            "notes/a12-landed-1.md".into(),
+            "notes/a12-landed-2.md".into(),
+            "notes/a12-plain.md".into(),
+            "notes/a12-mapping.md".into(),
+        ],
+        "#probe".into(),
+    );
+    env.clear("SLATE_TEST_FAULT_AFTER_WRITE");
+    let report = report.unwrap();
+
+    for landed in ["notes/a12-landed-1.md", "notes/a12-landed-2.md"] {
+        assert!(
+            std::fs::read_to_string(tmp.path().join(landed))
+                .unwrap()
+                .contains("probe"),
+            "premise: the edit of {landed} landed"
+        );
+    }
+    let skipped: Vec<(&str, &str)> = report
+        .skipped
+        .iter()
+        .map(|skip| (skip.path.as_str(), skip.reason.as_str()))
+        .collect();
+    assert_eq!(
+        skipped,
+        vec![(
+            "notes/a12-mapping.md",
+            "the tags property is not a tag list."
+        )],
+        "{report:?}"
+    );
+    assert_eq!(report.changed, 3, "{report:?}");
+    assert_eq!(report.audio_summary, "Tagged 3 files with #probe.");
+}
+
+/// #1955 (6978967335.A12): the removal counts a landed, unindexed note too,
+/// and its inline remainder counts a landed note that still carries the tag
+/// in its body. Today: "Removed #probe from 0 files.", both notes skipped.
+#[test]
+fn a_tag_removal_counts_notes_whose_bytes_landed_without_their_index_commit() {
+    let mut env = fault_guard();
+    let (tmp, session) = make_vault(|p| {
+        p.write_file(
+            "notes/a12-landed-1.md",
+            b"---\ntags: [probe, keep]\n---\n\nBody.\n",
+        )
+        .unwrap();
+        p.write_file(
+            "notes/a12-landed-2.md",
+            b"---\ntags: [probe]\n---\n\nStill #probe inline.\n",
+        )
+        .unwrap();
+    });
+    session.scan_initial(&CancelToken::new()).unwrap();
+
+    env.set("SLATE_TEST_FAULT_AFTER_WRITE", "a12-landed-");
+    let report = session.remove_tag_from_files(
+        vec![
+            "notes/a12-landed-1.md".into(),
+            "notes/a12-landed-2.md".into(),
+        ],
+        "probe".into(),
+    );
+    env.clear("SLATE_TEST_FAULT_AFTER_WRITE");
+    let report = report.unwrap();
+
+    assert!(
+        !std::fs::read_to_string(tmp.path().join("notes/a12-landed-1.md"))
+            .unwrap()
+            .contains("probe"),
+        "premise: the removal from a12-landed-1.md landed"
+    );
+    assert!(report.skipped.is_empty(), "{report:?}");
+    assert_eq!(report.changed, 2, "{report:?}");
+    assert_eq!(report.inline_remainder, 1, "{report:?}");
+    assert_eq!(
+        report.audio_summary,
+        "Removed #probe from 2 files. 1 still has it inline."
+    );
+}
