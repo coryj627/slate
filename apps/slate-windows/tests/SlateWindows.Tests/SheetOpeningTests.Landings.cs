@@ -591,6 +591,33 @@ public sealed partial class SheetOpeningTests
         Assert.Same(picker, bench.Sidebar!.MoveToSheet);
     });
 
+    /// <summary>#2053 (the lead's call (i)): a line held beneath the card editor is dropped when
+    /// Move To closes before it is on top again, so the card editor's close says nothing for
+    /// it.</summary>
+    [Fact]
+    public void AListingsLineHeldBeneathAnotherSheetIsDroppedWhenMoveToClosesFirst() => RunSta(() =>
+    {
+        using var bench = new Bench();
+        List<(string Text, A11yPriority Priority, ModalSurface? OnTop)> heard = [];
+        MoveToPickerViewModel picker = ListMoveToBeneathTheCardEditor(bench, heard);
+        Assert.True(
+            ReferenceEquals(picker, bench.Sidebar!.MoveToSheet),
+            "premise: Move To is open beneath the card editor with its folders listed; it closed itself as they arrived");
+        Assert.DoesNotContain(heard, line => line.Text == MoveToLoadedLine);
+
+        picker.CancelCommand.Execute(null);
+        bench.Host.Settle();
+        Assert.Null(bench.Sidebar.MoveToSheet);
+        Assert.Equal(ModalSurface.CanvasCardEditor, bench.Shell.OpenModalSurface);
+
+        bench.Workspace.CloseCanvasCardEditor();
+        bench.Host.Settle();
+        bench.Host.Settle();
+        bench.Host.Settle();
+        Assert.Null(bench.Shell.OpenModalSurface);
+        Assert.DoesNotContain(heard, line => line.Text == MoveToLoadedLine);
+    });
+
     /// <summary>#2053: Move To opened from the Files tree with its destination listing held on
     /// <see cref="FilesSidebarViewModel.BeforeMoveToPageForTesting"/>, a card's editor presented
     /// over it, then the listing let go, so its folders, or its failure when
