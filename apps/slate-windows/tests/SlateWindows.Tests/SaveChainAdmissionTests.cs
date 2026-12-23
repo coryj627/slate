@@ -5750,16 +5750,19 @@ public sealed class SaveChainAdmissionTests
 
     /// <summary>Codex round 3, finding 1. Core writes a note and then fails its
     /// index commit (SavedButUnindexed, through core's after-write fault
-    /// seam): the bulk rename reports the note as failed, the tag edit (since
-    /// 46-12c) counts it, and the index still holds the old hash, so neither
-    /// read of it moved. The note's clean tab and its split peer, which hold saved
-    /// undo history, are still brought up to the bytes on disk, with no undo
-    /// step back across them, as the index-read fallback brings them. Red
-    /// today: both tabs keep the bytes from before the write over a changed
-    /// file. #1955 (6978967335.A12, 46-12c): the tag edit counts the landed
-    /// note, so its summary is "Tagged 1 file with #probe.", not "Tagged 0
-    /// files", and core no longer skips the note, so the tabs follow it
-    /// without a skip reason.</summary>
+    /// seam): the bulk rename (since 46-14a) and the tag edit (since 46-12c)
+    /// count the note, and the index still holds the old hash. The note's
+    /// clean tab and its split peer, which hold saved undo history, are still
+    /// brought up to the bytes on disk, with no undo step back across them.
+    /// Red at its first commit: both tabs kept the bytes from before the
+    /// write over a changed file. #1955 (6978967335.A12, 46-12c): the tag
+    /// edit counts the landed note, so its summary is "Tagged 1 file with
+    /// #probe.", not "Tagged 0 files", and core no longer skips the note, so
+    /// the tabs follow it without a skip reason. #1955 (6978967335.A11,
+    /// 46-14a): core reports the bulk rename's landed note as renamed with
+    /// the landed bytes' hash, so its tabs follow it by the success route,
+    /// and the summary is "1 renamed, 0 skipped, 0 failed.", not "0 renamed,
+    /// 0 skipped, 1 failed."</summary>
     [Theory]
     [InlineData("tag edit")]
     [InlineData("bulk rename")]
@@ -5837,6 +5840,13 @@ public sealed class SaveChainAdmissionTests
                 A11yEvent.HostComposed summary = Assert.IsType<A11yEvent.HostComposed>(Assert.Single(h.Events, IsTagSummary));
                 Assert.Equal("Tagged 1 file with #probe.", summary.Text);
             }
+            else
+            {
+                // #1955 (6978967335.A11): core counts the landed note as renamed.
+                Assert.Equal(
+                    new A11yEvent.RenameSummary(Applied: true, Renamed: 1, Skipped: 0, Failed: 0),
+                    Assert.Single(h.Events, e => e is A11yEvent.RenameSummary { Applied: true }));
+            }
         }
         finally
         {
@@ -5852,12 +5862,16 @@ public sealed class SaveChainAdmissionTests
     /// matches it. Save or reopen the note to reconcile." once for the note
     /// (Call 2(b)'s occasion: a re-read that fails); the summary is still
     /// spoken, and the tab's next save is refused, so nothing the write left
-    /// is overwritten. Red today: the failed read leaves both tabs clean on
-    /// their old bytes, silently.</summary>
-    [Theory]
-    [InlineData("tag edit")]
-    [InlineData("bulk rename")]
-    public void AWriteWhoseIndexCommitAndReadBackBothFailMarksTheNotesTabsStaleAndSaysSo(string route) => RunSta(() =>
+    /// is overwritten. Red at its first commit: the failed read left both
+    /// tabs clean on their old bytes, silently. The tag edit is its only
+    /// route since 46-14a (#1955, 6978967335.A11): core now reports the bulk
+    /// rename's landed note as renamed with the landed bytes' hash, so its
+    /// tabs follow it by the success route, which this fact's read-back seam
+    /// does not precede, and no read back is left to fail. That route's
+    /// outcome is the bulk rename row of
+    /// <see cref="AWriteWhoseIndexCommitFailedStillBringsTheNotesCleanTabsUpToDisk"/>.</summary>
+    [Fact]
+    public void AWriteWhoseIndexCommitAndReadBackBothFailMarksTheNotesTabsStaleAndSaysSo() => RunSta(() =>
     {
         const string Faulted = "faulted-readback.md";
         using var h = new Vault("write-landed-unread", (Faulted, Note));
@@ -5865,18 +5879,8 @@ public sealed class SaveChainAdmissionTests
         WorkspaceGroupViewModel groupA = h.Workspace.ActiveGroup;
         WorkspaceTabViewModel b = OpenSplitPeer(h, Faulted);
         h.Workspace.Activate(groupA, a);
-        FilesSidebarViewModel? sidebar = null;
-        BulkRenameViewModel? sheet = null;
-        if (route == "tag edit")
-        {
-            sidebar = h.Sidebar();
-            CheckForATagEdit(h, sidebar, Faulted);
-        }
-        else
-        {
-            sheet = ArmedBulkRename(h);
-        }
-        string expected = route == "tag edit" ? "probe" : "state: draft";
+        FilesSidebarViewModel sidebar = h.Sidebar();
+        CheckForATagEdit(h, sidebar, Faulted);
         FileStream? hold = null;
         h.Workspace.ReadBackHookForTests = path =>
             hold ??= new FileStream(Path.Combine(h.Root, path), FileMode.Open, FileAccess.Read, FileShare.None);
@@ -5887,19 +5891,8 @@ public sealed class SaveChainAdmissionTests
                 Environment.SetEnvironmentVariable("SLATE_TEST_FAULT_AFTER_WRITE", "faulted-readback");
                 try
                 {
-                    if (sidebar is not null)
-                    {
-                        sidebar.AddTagCommand.Execute(null);
-                        h.PumpUntil(() => h.Workspace.SavesIdle && TagSummaries(h) > 0, "the tag edit");
-                    }
-                    else
-                    {
-                        Assert.True(sheet!.Apply(), "premise: the apply was refused");
-                        h.PumpUntil(
-                            () => !sheet.WorkInFlight && h.Workspace.SavesIdle
-                                && h.Events.Any(e => e is A11yEvent.RenameSummary { Applied: true }),
-                            "the apply");
-                    }
+                    sidebar.AddTagCommand.Execute(null);
+                    h.PumpUntil(() => h.Workspace.SavesIdle && TagSummaries(h) > 0, "the tag edit");
                 }
                 finally
                 {
@@ -5910,23 +5903,16 @@ public sealed class SaveChainAdmissionTests
             hold.Dispose();
             hold = null;
             string disk = h.Read(Faulted);
-            Assert.Contains(expected, disk, StringComparison.Ordinal);
+            Assert.Contains("probe", disk, StringComparison.Ordinal);
             foreach ((string name, WorkspaceTabViewModel tab) in new[] { ("the source", a), ("the split peer", b) })
             {
                 Assert.True(tab.IsExternallyStale, $"{name} was left clean on its old bytes after the read back failed");
                 Assert.Equal(Note, tab.Text);
             }
             _ = Assert.Single(h.Events, IsThePropertySentence);
-            if (route == "tag edit")
-            {
-                // #1955 (6978967335.A12): the landed note is counted.
-                A11yEvent.HostComposed summary = Assert.IsType<A11yEvent.HostComposed>(Assert.Single(h.Events, IsTagSummary));
-                Assert.Equal("Tagged 1 file with #probe.", summary.Text);
-            }
-            else
-            {
-                _ = Assert.Single(h.Events, e => e is A11yEvent.RenameSummary { Applied: true });
-            }
+            // #1955 (6978967335.A12): the landed note is counted.
+            A11yEvent.HostComposed summary = Assert.IsType<A11yEvent.HostComposed>(Assert.Single(h.Events, IsTagSummary));
+            Assert.Equal("Tagged 1 file with #probe.", summary.Text);
 
             a.Text = Note + "An edit after the read back failed.\n";
             Task<bool> save = a.SaveAsync(announce: true);
