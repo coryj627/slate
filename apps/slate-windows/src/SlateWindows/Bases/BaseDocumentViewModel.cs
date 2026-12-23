@@ -1027,7 +1027,7 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
     /// superseded, and no vault event brings the written one, since the save's echo swallows
     /// it. So when the command that ran before the write (<paramref name="ranBefore"/>, read
     /// under the lock after it) is still the newest, the active view runs again, silently.
-    /// Its own publication is not discarded: a run posts its result under the lock, so it was
+    /// Its own publication is not discarded: a run posts its outcome under the lock, so it was
     /// published before the save's. Nor is anything it still has to say, as "Base refreshed."
     /// (Codex round 6): the run is that command's, under its generation, not a new command. A
     /// command newer than that one runs after the write, on the written definition, and is
@@ -1741,62 +1741,56 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
         // Captured once per body: the executed filter and the ACTIVE
         // flag must describe the same run (contract C5).
         string? quickFilter = NormalizedFilter();
-        try
+        lock (_ffiLock)
         {
-            lock (_ffiLock)
+            // A superseded body publishes nothing: its successor does.
+            if (Volatile.Read(ref _generation) != generation)
             {
-                // A superseded body publishes nothing: its successor does.
-                if (Volatile.Read(ref _generation) != generation)
-                {
-                    return;
-                }
+                return;
+            }
 
-                if (_handle is not { } handle)
+            if (_handle is not { } handle)
+            {
+                PostDeclinedRun(generation, cancellation);
+                return;
+            }
+            _lastRunGeneration = generation;
+            // Plan 47 CB-46 (#1955), Codex round 1: the views of the handle this run
+            // holds, read under this lock, never the published list a superseded
+            // publication left stale, nor a caller's list read before a save that wrote
+            // since (the delta pass's route (b)).
+            IReadOnlyList<BaseViewSummary> viewList = _handleViews;
+            if (viewList.Count == 0)
+            {
+                // WB-14 (#1397; contract 25 C4 as amended): a definition
+                // with no executable view is a failed load — nothing is
+                // executed (core would refuse view 0 as out of range), and
+                // the handle stays open, since the definition was read
+                // and is what the repair edits.
+                PostNoExecutableViews(generation, cancellation);
+                return;
+            }
+            BaseViewSummary? summary = viewList.Count > view ? viewList[(int)view] : null;
+            DrainPendingSortClearsLocked(handle);
+            using var cancel = new CancelToken();
+            _executeCancel = cancel;
+            // W7-7 PR 7: the rescan's cancellation trips this execute's
+            // token, as Shutdown does. Declared after the token, so it
+            // is disposed first — a running callback completes before
+            // the token goes away.
+            using CancellationTokenRegistration link = cancellation.Register(cancel.Cancel);
+            BasesResultSet result;
+            try
+            {
+                if (ExecuteFaultForTests?.Invoke() is { } fault)
                 {
-                    PostDeclinedRun(generation, cancellation);
-                    return;
+                    throw fault;
                 }
-                _lastRunGeneration = generation;
-                // Plan 47 CB-46 (#1955), Codex round 1: the views of the handle this run
-                // holds, read under this lock, never the published list a superseded
-                // publication left stale, nor a caller's list read before a save that wrote
-                // since (the delta pass's route (b)).
-                IReadOnlyList<BaseViewSummary> viewList = _handleViews;
-                if (viewList.Count == 0)
-                {
-                    // WB-14 (#1397; contract 25 C4 as amended): a definition
-                    // with no executable view is a failed load — nothing is
-                    // executed (core would refuse view 0 as out of range), and
-                    // the handle stays open, since the definition was read
-                    // and is what the repair edits.
-                    PostNoExecutableViews(generation, cancellation);
-                    return;
-                }
-                BaseViewSummary? summary = viewList.Count > view ? viewList[(int)view] : null;
-                DrainPendingSortClearsLocked(handle);
-                using var cancel = new CancelToken();
-                _executeCancel = cancel;
-                // W7-7 PR 7: the rescan's cancellation trips this execute's
-                // token, as Shutdown does. Declared after the token, so it
-                // is disposed first — a running callback completes before
-                // the token goes away.
-                using CancellationTokenRegistration link = cancellation.Register(cancel.Cancel);
-                BasesResultSet result;
-                try
-                {
-                    if (ExecuteFaultForTests?.Invoke() is { } fault)
-                    {
-                        throw fault;
-                    }
-                    result = _session.BaseExecute(
-                        handle, view, ThisPath, quickFilter, cancel);
-                }
-                finally
-                {
-                    _executeCancel = null;
-                }
-                // Posted under the lock, so results publish in the order they
-                // ran (RunAgainAfterAnOvertakenSave).
+                result = _session.BaseExecute(
+                    handle, view, ThisPath, quickFilter, cancel);
+            }
+            catch (VaultException exception)
+            {
                 Post(() =>
                 {
                     if (Volatile.Read(ref _generation) != generation
@@ -1804,23 +1798,27 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                     {
                         return;
                     }
-                    QuickFilterActive = quickFilter is not null;
-                    _executedQuickFilter = quickFilter;
-                    // The run executed views the published list does not hold (a newer generation
-                    // superseded the publication that carried them): they are published with the
-                    // result they produced.
-                    PublishViewsIfChanged(viewList);
-                    PublishResult(result, summary, generation);
-                    if (announceQuickFilterCount)
-                    {
-                        _announce(new A11yEvent.BaseQuickFilterResult(
-                            result.ShownCount, result.UnfilteredShownCount));
-                    }
+                    // Previous rows and handle stay in place — a failed
+                    // refresh must never blank the pane (contract C9).
+                    string message = BasePhrase.ExecuteFailed(exception);
+                    PublishDegraded(message);
+                    // Codex PR 7 round 5, fix 1: a terminal outcome, and an
+                    // operation failure.
+                    RecordTerminalOutcome(message);
+                    // The write-outcome continuations still run: each
+                    // outcome describes its WRITE (which landed), and the
+                    // retained rows are what the row-presence check reads
+                    // — the mac degraded-refresh shape.
+                    SettleFunnelOutcomes(null);
                 });
+                return;
             }
-        }
-        catch (VaultException exception)
-        {
+            finally
+            {
+                _executeCancel = null;
+            }
+            // Posted under the lock, as the failure above is, so outcomes
+            // publish in the order they ran (RunAgainAfterAnOvertakenSave).
             Post(() =>
             {
                 if (Volatile.Read(ref _generation) != generation
@@ -1828,18 +1826,18 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                 {
                     return;
                 }
-                // Previous rows and handle stay in place — a failed
-                // refresh must never blank the pane (contract C9).
-                string message = BasePhrase.ExecuteFailed(exception);
-                PublishDegraded(message);
-                // Codex PR 7 round 5, fix 1: a terminal outcome, and an
-                // operation failure.
-                RecordTerminalOutcome(message);
-                // The write-outcome continuations still run: each
-                // outcome describes its WRITE (which landed), and the
-                // retained rows are what the row-presence check reads
-                // — the mac degraded-refresh shape.
-                SettleFunnelOutcomes(null);
+                QuickFilterActive = quickFilter is not null;
+                _executedQuickFilter = quickFilter;
+                // The run executed views the published list does not hold (a newer generation
+                // superseded the publication that carried them): they are published with the
+                // result they produced.
+                PublishViewsIfChanged(viewList);
+                PublishResult(result, summary, generation);
+                if (announceQuickFilterCount)
+                {
+                    _announce(new A11yEvent.BaseQuickFilterResult(
+                        result.ShownCount, result.UnfilteredShownCount));
+                }
             });
         }
     }
