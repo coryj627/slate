@@ -1110,19 +1110,13 @@ internal sealed class TasksReviewViewModel : PanelWorkScheduler
                 },
                 () =>
                 {
+                    // #2004: the repaired reload keeps the toggled row. A
+                    // failure with no reload starts no page one, so a record
+                    // still waiting for its page stands, as only another
+                    // load supersedes it (the red team's F7).
                     if (repaired)
                     {
-                        // #2004: the repaired reload keeps the toggled row.
                         LoadFirstPage((path, task));
-                    }
-                    else if (_toggledReload is { } pending
-                        && string.Equals(pending.Path, path, StringComparison.Ordinal)
-                        && pending.Task.Ordinal == task.Ordinal)
-                    {
-                        // No reload follows, and a record still waiting for
-                        // its page names this task: it is dropped. Another
-                        // toggle's record stands (the red team's F7).
-                        _toggledReload = null;
                     }
                 });
             return;
