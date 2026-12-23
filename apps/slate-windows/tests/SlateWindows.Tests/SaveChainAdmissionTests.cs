@@ -1613,6 +1613,67 @@ public sealed class SaveChainAdmissionTests
         }
     });
 
+    /// <summary>Plan 47 CB-46 (#1955, 7080803604.4): a held row write starts
+    /// on the row the header rebuilt from the saved bytes. For a set it
+    /// raises PropertyRowWriteStarting for that row before the row goes in
+    /// flight, as the first press does for its own row, so the window moves
+    /// the keys off that row's Save before it turns off. A delete raises
+    /// nothing, at its press or at its start. Main raised nothing for the
+    /// rebuilt row.</summary>
+    [Theory]
+    [InlineData("set")]
+    [InlineData("delete")]
+    public void AHeldRowWriteRaisesItsStartForTheRowItWritesOnlyForASet(string write) => RunSta(() =>
+    {
+        using var peers = new Peers("cb46-held-write-start-" + write);
+        PropertyRowViewModel status = peers.Row("status");
+        var starts = new List<(PropertyRowViewModel Row, bool InFlight)>();
+        void Starting(PropertyRowViewModel row) => starts.Add((row, row.WriteInFlight));
+        peers.H.Workspace.PropertyRowWriteStarting += Starting;
+        Task<bool> save = peers.ParkBsSave(NoteEdited);
+        try
+        {
+            peers.TakeBack(Note);
+            if (write == "set")
+            {
+                status.EditorText = "done";
+                Assert.True(peers.H.Workspace.SetPanelProperty(status));
+            }
+            else
+            {
+                Assert.True(peers.H.Workspace.DeletePanelProperty(status));
+            }
+            peers.Retype(NoteEdited);
+            peers.ParkHeaderRead();
+
+            peers.ReleaseSave();
+            peers.H.PumpUntil(() => save.IsCompleted, "the save's publication");
+            peers.H.Wait(peers.HeaderReadParked, "the save's header refresh never read");
+            peers.ReleaseHeaderRead();
+            peers.H.PumpUntil(
+                () => peers.H.Events.Any(e => e is A11yEvent.PropertyChanged) && peers.H.Workspace.SavesIdle,
+                "the held write after the header refresh");
+            Assert.Equal(1, peers.Writes);
+            if (write == "delete")
+            {
+                Assert.Empty(starts);
+                return;
+            }
+            Assert.Equal(2, starts.Count);
+            Assert.Same(status, starts[0].Row);
+            Assert.False(starts[0].InFlight);
+            Assert.NotSame(status, starts[1].Row);
+            Assert.Equal("status", starts[1].Row.Key);
+            Assert.False(starts[1].InFlight, "the rebuilt row was in flight before its start was raised");
+        }
+        finally
+        {
+            peers.H.Workspace.PropertyRowWriteStarting -= Starting;
+            peers.ReleaseSave();
+            peers.ReleaseHeaderRead();
+        }
+    });
+
     /// <summary>#1673's sibling: the fixture's teardown waits for a header
     /// read it let go. The read is parked, then released by the teardown,
     /// and stands in the hook, before its session call, until the teardown
