@@ -889,6 +889,75 @@ public sealed class BasesDocumentTests : IDisposable
         document.Shutdown();
     }
 
+    /// <summary>Plan 47 CB-46 (#1955), Codex round 1's other ordering: a base with no view
+    /// gains its first view from the builder's save, which sends AddView. A Refresh, as a
+    /// vault event makes, runs before the save's write (here inside the save's body through
+    /// its edit hook): it finds no view and supersedes the save's publication. The save must
+    /// still publish the views of the handle it wrote through, or the published list stays
+    /// empty and the next builder save adds the first view a second time. Whether the write
+    /// was indexed or landed unindexed (core's <c>SavedButUnindexed</c>, the handle reopened
+    /// from the file), the file holds one view after the next save, and so does the
+    /// document.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AFirstViewSaveARefreshSupersededPublishesItsViews(bool landed)
+    {
+        string trigger = landed ? "Other Order Landed" : "Other Order Indexed";
+        string name = trigger + ".base";
+        File.WriteAllText(Path.Combine(_fixture.Root, name), string.Empty);
+        var document = NewDocument(name);
+        document.Load();
+        Assert.Equal(BaseLoadState.Failed, document.State);
+        Assert.Empty(document.Views);
+        BaseQueryBuilderViewModel first = BuilderFor(document);
+        int refreshes = 0;
+        document.ApplyEditsHookForTests = _ =>
+        {
+            refreshes++;
+            document.Refresh();
+        };
+        bool? saved = null;
+
+        if (landed)
+        {
+            SaveWithTheIndexCommitFailing(trigger, () => first.SaveToView(document, result => saved = result));
+        }
+        else
+        {
+            first.SaveToView(document, result => saved = result);
+        }
+
+        document.ApplyEditsHookForTests = null;
+        Assert.Equal(1, refreshes);
+        Assert.True(saved == true, $"the first view's save completed {saved?.ToString() ?? "never"}, not true");
+        BaseQueryBuilderViewModel second = BuilderFor(document);
+        second.AddCondition().Expression = "file.ext == \"md\"";
+        bool? savedAgain = null;
+        second.SaveToView(document, result => savedAgain = result);
+
+        Assert.True(savedAgain == true, $"the next builder save completed {savedAgain?.ToString() ?? "never"}, not true");
+        Assert.Equal(1, ViewsInTheFile(name));
+        Assert.Single(document.Views);
+        first.Shutdown();
+        second.Shutdown();
+        document.Shutdown();
+    }
+
+    /// <summary>The views the definition on disk holds, read through a handle of its own.</summary>
+    private int ViewsInTheFile(string name)
+    {
+        ulong handle = _session.OpenBase(name);
+        try
+        {
+            return _session.BaseViews(handle).Length;
+        }
+        finally
+        {
+            _session.CloseBase(handle);
+        }
+    }
+
     [Fact]
     public void BaseWikilinkMatchesTheMacShape()
     {
