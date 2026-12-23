@@ -633,6 +633,7 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                     }
                     _session.BaseSetTransientSort(
                         handle, view, columnId: null, ascending: true);
+                    PostTheSortIndicatorClearLocked();
                     Volatile.Write(ref _loadedDefinitionHash, _session.BaseDefinitionHash(handle));
                     views = _session.BaseViews(handle);
                 }
@@ -812,12 +813,8 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                         {
                             handle = reopened;
                             // The reopen dropped the engine's transient sort with
-                            // the old handle, so the indicator falls whatever the
-                            // generation, as a load's does (the red team's F4): a
-                            // newer generation's publication skips the clear
-                            // below. Posted under the lock, so a sort a later body
-                            // applies to the new handle posts its indicator after.
-                            Post(() => SortState = null);
+                            // the old handle (the red team's F4).
+                            PostTheSortIndicatorClearLocked();
                         }
                         else
                         {
@@ -913,6 +910,18 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
         _ = Interlocked.Increment(ref _opensForTests);
         return opened.Handle;
     }
+
+    /// <summary>Plan 47 CB-46 (#1955), the red team's F4 and its shape on
+    /// the sort save's ordinary path: the engine's transient sort was just
+    /// cleared (a sort saved to the view clears it, and a landed builder
+    /// save's reopen drops it with the old handle), so the sort indicator
+    /// falls with it whatever the generation, as a load's does. A newer
+    /// generation's publication skips the save's own generation-checked
+    /// clear, and a kept indicator over rows run without the sort would let
+    /// Save Sort to View persist a sort the rows do not show. Posted under
+    /// the lock, so a sort a later body applies to the handle posts its
+    /// indicator after this clear. The caller holds <c>_ffiLock</c>.</summary>
+    private void PostTheSortIndicatorClearLocked() => Post(() => SortState = null);
 
     /// <summary>Plan 47 CB-46 (#1955): core's caveat for a definition save
     /// that landed unindexed (<c>CreatePublishedUnindexed</c>, its sentence
