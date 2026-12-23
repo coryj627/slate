@@ -568,6 +568,29 @@ public sealed partial class SheetOpeningTests
             $"once the card editor closed the keys rested on {Describe(Keyboard.FocusedElement)}, outside Move To");
     });
 
+    /// <summary>#2053 (the lead's call (i)): the count line of a listing that lands beneath the
+    /// card editor is not said while the card editor is on top. It is said once, at its own
+    /// priority, when the card editor has closed and Move To is the topmost surface again.</summary>
+    [Fact]
+    public void AListingsLineHeldBeneathAnotherSheetIsSaidOnceMoveToIsOnTopAgain() => RunSta(() =>
+    {
+        using var bench = new Bench();
+        List<(string Text, A11yPriority Priority, ModalSurface? OnTop)> heard = [];
+        MoveToPickerViewModel picker = ListMoveToBeneathTheCardEditor(bench, heard);
+        Assert.DoesNotContain(heard, line => line.Text == MoveToLoadedLine);
+        Assert.Equal(ModalSurface.CanvasCardEditor, bench.Shell.OpenModalSurface);
+
+        bench.Workspace.CloseCanvasCardEditor();
+        bench.Host.Settle();
+        bench.Host.Settle();
+        bench.Host.Settle();
+
+        (string Text, A11yPriority Priority, ModalSurface? OnTop) said = Assert.Single(heard, line => line.Text == MoveToLoadedLine);
+        Assert.Equal(A11yPriority.Medium, said.Priority);
+        Assert.Equal(ModalSurface.MoveTo, said.OnTop);
+        Assert.Same(picker, bench.Sidebar!.MoveToSheet);
+    });
+
     /// <summary>#2053: Move To opened from the Files tree with its destination listing held on
     /// <see cref="FilesSidebarViewModel.BeforeMoveToPageForTesting"/>, a card's editor presented
     /// over it, then the listing let go, so its folders, or its failure when
