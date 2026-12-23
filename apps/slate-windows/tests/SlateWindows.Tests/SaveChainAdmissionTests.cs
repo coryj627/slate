@@ -356,6 +356,13 @@ public sealed class SaveChainAdmissionTests
         using var h = new Vault("cb46-restore-sentence-throws", ("a.md", "v0\n"));
         (WorkspaceTabViewModel tab, HistoryVersionRow v1, List<string> alerts) = RestoreSetup(h);
         int document = tab.ItemIdentity;
+        // RestoreSetup waits only for v1's row, and v2's own History reload
+        // can still be pending then. Count the rows once v2's row is listed
+        // and no load runs, so the count below is the restore's row alone.
+        string v2 = tab.SavedContentHash!;
+        h.PumpUntil(
+            () => !h.Workspace.History.IsLoading && Version(h, v2) is not null,
+            "premise: the History list showing v2 with no load running");
         int rowsBefore = h.Workspace.History.DayGroups.SelectMany(group => group.Rows).Count();
         int headRequests = 0;
         void HeadRequested() => headRequests++;
