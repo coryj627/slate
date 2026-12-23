@@ -7391,6 +7391,44 @@ public sealed class SaveChainAdmissionTests
             "the header's refresh to the written bytes");
     });
 
+    /// <summary>Plan 47 CB-46 (#1955, A10): a history restore whose bytes
+    /// landed and whose index commit failed is a restore. It says the
+    /// version was restored and then core's caveat, raises no alert, and
+    /// says nothing High after the restore's own line. The tab is reloaded once
+    /// onto the restored bytes, clean. Main raised "Restore failed" and left
+    /// the tab on the replaced text.</summary>
+    [Fact]
+    public void AHistoryRestoreThatLandedUnindexedSaysRestoredThenTheCaveatAndRaisesNoAlert() => RunSta(() =>
+    {
+        const string path = "cb46-landed-restore.md";
+        using var h = new Vault("cb46-landed-restore", (path, "v0\n"));
+        (WorkspaceTabViewModel tab, HistoryVersionRow v1, List<string> alerts) = RestoreSetup(h, path);
+        int document = tab.ItemIdentity;
+        h.Events.Clear();
+        WhileWritesLandUnindexed(
+            h,
+            "cb46-landed-restore",
+            () => h.Workspace.RequestRestoreVersion(v1),
+            () => h.Workspace.SavesIdle
+                && (alerts.Count > 0 || h.Events.Any(e => e is A11yEvent.RestoredVersionFrom)),
+            "the landed restore's publication");
+
+        Assert.Empty(alerts);
+        A11yEvent restored = Assert.Single(h.Events, e => e is A11yEvent.RestoredVersionFrom);
+        A11yEvent.CreatePublishedUnindexed caveat = Assert.IsType<A11yEvent.CreatePublishedUnindexed>(
+            Assert.Single(h.Events, e => e is A11yEvent.CreatePublishedUnindexed));
+        Assert.Equal(path, caveat.Name);
+        Assert.Equal(LandedUnindexedDetail, caveat.Reason);
+        Assert.True(h.Events.IndexOf(restored) < h.Events.IndexOf(caveat), "the caveat came before the restore's own line");
+        // Core gives the restore's own line High; nothing after it is.
+        Assert.Equal([restored], HighAtOrAfter(h.Events, restored));
+        Assert.Equal(V1, h.Read(path));
+        Assert.Equal(V1, tab.Text);
+        Assert.False(tab.IsDirty);
+        Assert.Equal(document + 1, tab.ItemIdentity);
+        Assert.Equal(h.Session.ReadNoteParts(path).ContentHash, tab.SavedContentHash);
+    });
+
     /// <summary>Runs <paramref name="act"/> with core's after-write fault seam
     /// on every path holding <paramref name="label"/>, and pumps until
     /// <paramref name="ended"/>: those notes' bytes land and their index
@@ -7646,9 +7684,10 @@ public sealed class SaveChainAdmissionTests
 
     /// <summary>A note with two saved versions — v1, then v2 on disk — its
     /// tab open and clean, and the History panel listing it; v1's row.</summary>
-    private static (WorkspaceTabViewModel Tab, HistoryVersionRow V1, List<string> Alerts) RestoreSetup(Vault h)
+    private static (WorkspaceTabViewModel Tab, HistoryVersionRow V1, List<string> Alerts) RestoreSetup(
+        Vault h, string path = "a.md")
     {
-        WorkspaceTabViewModel tab = h.Open("a.md");
+        WorkspaceTabViewModel tab = h.Open(path);
         tab.Text = V1;
         SaveNow(h, tab);
         string v1 = tab.SavedContentHash!;
@@ -7657,7 +7696,7 @@ public sealed class SaveChainAdmissionTests
         var alerts = new List<string>();
         h.Workspace.HistoryAlert = (title, message) => alerts.Add($"{title}: {message}");
         h.Workspace.HistoryRestoreConfirmation = _ => true;
-        h.Workspace.History.NoteChanged("a.md");
+        h.Workspace.History.NoteChanged(path);
         h.PumpUntil(() => Version(h, v1) is not null, "the history rows loading");
         return (tab, Version(h, v1)!, alerts);
     }
