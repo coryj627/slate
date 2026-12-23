@@ -1162,7 +1162,7 @@ internal sealed class TasksReviewViewModel : PanelWorkScheduler
     /// the flag (adversarial round 1).</summary>
     public void NoteRefreshed(string path)
     {
-        if (!_pendingToggleRefreshPaths.Remove(path, out TaskItem task))
+        if (!_pendingToggleRefreshPaths.Remove(path, out TaskItem? task))
         {
             return;
         }

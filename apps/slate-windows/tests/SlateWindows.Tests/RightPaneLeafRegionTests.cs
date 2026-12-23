@@ -1357,11 +1357,19 @@ public sealed class RightPaneLeafRegionTests
         RadioButton all = host.ElementWithId<RadioButton>("PanelReviewFilterAll");
         FocusReviewRow(list, 2);
         int entered = 0;
+
+        // Every page one parks here, each up to three times (its query's
+        // retries), on pool threads that can run together. A park only
+        // ever writes false, so no later park hides one that ran out.
+        bool released = true;
         using var gate = new ManualResetEventSlim(false);
         review.InterleaveForTests = () =>
         {
             _ = Interlocked.Increment(ref entered);
-            gate.Wait(Parks.Bound);
+            if (!gate.Wait(Parks.Bound))
+            {
+                released = false;
+            }
         };
         host.ForgetFocusAndSpeech();
         try
@@ -1382,6 +1390,7 @@ public sealed class RightPaneLeafRegionTests
                 && review.Rows.Any(row => row.Task.Text.StartsWith("third", StringComparison.Ordinal) && row.Task.Completed)),
             "premise: the toggle's page one never published the third task done.");
         PumpedDispatcher.Drain();
+        Assert.True(released, "the toggle's page one park ran out before its gate opened.");
 
         Assert.True(
             ReferenceEquals(all, Keyboard.FocusedElement),
@@ -1404,11 +1413,19 @@ public sealed class RightPaneLeafRegionTests
         (TasksReviewViewModel review, ListBox list) = ShownReview(host, 3);
         FocusReviewRow(list, 2);
         int entered = 0;
+
+        // Every page one parks here, each up to three times (its query's
+        // retries), on pool threads that can run together. A park only
+        // ever writes false, so no later park hides one that ran out.
+        bool released = true;
         using var gate = new ManualResetEventSlim(false);
         review.InterleaveForTests = () =>
         {
             _ = Interlocked.Increment(ref entered);
-            gate.Wait(Parks.Bound);
+            if (!gate.Wait(Parks.Bound))
+            {
+                released = false;
+            }
         };
         host.ForgetFocusAndSpeech();
         try
@@ -1436,6 +1453,7 @@ public sealed class RightPaneLeafRegionTests
                 && review.Rows.All(row => !row.Task.Completed)),
             $"premise: the {supersede}'s page never published the toggled task open.");
         PumpedDispatcher.Drain();
+        Assert.True(released, $"a page one park ran out before its gate opened ({supersede}).");
 
         Assert.True(
             list.SelectedItem is null,
