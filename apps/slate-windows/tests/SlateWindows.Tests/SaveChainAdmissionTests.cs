@@ -243,6 +243,65 @@ public sealed class SaveChainAdmissionTests
         Assert.Equal(Edit, h.Read("a.md"));
     });
 
+    /// <summary>Plan 47 CB-46 (#1955, 6934738955.2), the recover's F2 for a
+    /// restore. In the shell the "Restore failed" alert is a modal box, and a
+    /// close that arrives inside its loop settles the saves from a frame
+    /// nested above the box; that settle returns only when every ticket has
+    /// ended. A restore core refused (the file changed, or the version's
+    /// history failed its check) wrote nothing, so it ends its operation
+    /// first and then shows its alert. The alert here stands for that close:
+    /// it pumps until the saves are idle, with a bound, and then settles
+    /// them. Main raised the alert inside the open ticket.</summary>
+    [Theory]
+    [InlineData("conflict")]
+    [InlineData("unavailable")]
+    public void AHistoryRestoreCoreRefusedEndsItsOperationBeforeItsAlert(string how) => RunSta(() =>
+    {
+        using var h = new Vault("cb46-restore-ends-before-alert-" + how, ("a.md", "v0\n"));
+        (WorkspaceTabViewModel tab, HistoryVersionRow v1, _) = RestoreSetup(h);
+        var alerts = new List<string>();
+        bool idleInsideTheAlert = false;
+        bool settledInsideTheAlert = false;
+        h.Workspace.HistoryAlert = (title, message) =>
+        {
+            alerts.Add($"{title}: {message}");
+            idleInsideTheAlert = PumpedDispatcher.PumpUntil(() => h.Workspace.SavesIdle, TimeSpan.FromSeconds(10));
+            settledInsideTheAlert = idleInsideTheAlert && h.Workspace.SettleSaves();
+        };
+        if (how == "conflict")
+        {
+            h.Workspace.HistoryRestoreHookForTests = () =>
+                throw new VaultException.WriteConflict("current (test seam)", "expected (test seam)", 42);
+        }
+        else
+        {
+            h.Workspace.HistoryRestoreHookForTests = () =>
+                throw new VaultException.HistoryUnavailable("a.md", "its history failed a check (test seam)");
+        }
+        try
+        {
+            h.Events.Clear();
+            h.Workspace.RequestRestoreVersion(v1);
+            h.PumpUntil(() => alerts.Count == 1 && h.Workspace.SavesIdle, "the refused restore's alert");
+            Assert.True(idleInsideTheAlert, "the restore's operation was still open while its alert stood");
+            Assert.True(settledInsideTheAlert, "a settle inside the alert did not return true");
+            PumpedDispatcher.Drain();
+            Assert.StartsWith("Restore failed: ", Assert.Single(alerts), StringComparison.Ordinal);
+            Assert.DoesNotContain(h.Events, e => e is A11yEvent.RestoredVersionFrom);
+            Assert.Equal(V2, h.Read("a.md"));
+        }
+        finally
+        {
+            h.Workspace.HistoryRestoreHookForTests = null;
+        }
+
+        tab.Text = Edit;
+        Task<bool> later = tab.SaveAsync(announce: true);
+        h.PumpUntil(() => later.IsCompleted, "a save after the refused restore");
+        Assert.True(later.Result);
+        Assert.Equal(Edit, h.Read("a.md"));
+    });
+
     /// <summary>Queue direction 2, a save behind a restore: the restore's
     /// worker parks; the clean tab requests a save, which waits. After
     /// release the continuation reloads the tab despite that successor,
