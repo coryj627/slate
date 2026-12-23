@@ -363,9 +363,9 @@ public sealed partial class RescanTests
     [Fact]
     public void AQueriesRegistryReadThatFailsInTheRescanIsAnErrorInItsSentence() => RunSta(() =>
     {
-        using var h = new Harness("feed-queries-read", ("x.md", "# X\n"));
-        h.Workspace.ActiveLeaf = WorkspaceViewModel.Leaves.First(leaf => leaf.Id == "queries");
-        h.Settle();
+        using var h = new Harness("feed-queries-read", ("x.md", "# X\n"), ("Seed.base", QueriesBase));
+        // The leaf's own refresh has published, so its read is over before the seam fails.
+        ShowTheQueriesLeaf(h, "Seed.base");
         h.Workspace.QueriesRefreshReadForTests = () => throw new VaultException.Io("registry refused");
         using (VaultSession other = VaultSession.OpenFilesystem(h.Root))
         {
