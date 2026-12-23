@@ -1065,6 +1065,58 @@ public sealed class FilesPaneKeysFirstTests
         _ = pane.Node("other/x.md");
     });
 
+    /// <summary>Plan 47 CB-46 (the red team's N-2 on ec891975, older than this PR): a
+    /// handler that throws as Expand loaded folders turns on makes that run fail as any
+    /// other failure of the run does, and the run still lets go: Expand loaded folders
+    /// reads as free, nothing counts as a folder load, and the next press starts a run
+    /// that lists the folders. Before the fix the flag was set before the run's try, so
+    /// its finally never ran: the flag stayed on, every later press said work is still
+    /// running, and every later close was refused.</summary>
+    [Fact]
+    public void AThrowAsExpandLoadedTurnsOnStillLetsTheRunGo() => RunSta(() =>
+    {
+        using var host = new ShownShell(("a.md", "# A\n"), ("docs/inner.md", "# Inner\n"));
+        using var pane = new FilesPane(host);
+        Button expand = Assert.IsAssignableFrom<Button>(host.Body("SidebarExpandLoaded"));
+        pane.TakeTheKeys(expand);
+        bool threw = false;
+        void ThrowAsTheRunTurnsOn(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+        {
+            if (!threw && e.PropertyName == nameof(FilesSidebarViewModel.IsExpandingLoaded) && pane.Sidebar.IsExpandingLoaded)
+            {
+                threw = true;
+                throw new InvalidOperationException("a handler throws as Expand loaded folders turns on");
+            }
+        }
+
+        pane.Sidebar.PropertyChanged += ThrowAsTheRunTurnsOn;
+        try
+        {
+            Press(expand);
+            Task first = pane.Sidebar.ExpandLoadedCompletion;
+            Assert.True(PumpedDispatcher.PumpUntil(() => first.IsCompleted, TimeSpan.FromSeconds(10)), "the first run never ended");
+            host.Settle();
+        }
+        finally
+        {
+            pane.Sidebar.PropertyChanged -= ThrowAsTheRunTurnsOn;
+        }
+
+        Assert.True(threw, "premise: the handler never threw");
+        Assert.False(pane.Sidebar.IsExpandingLoaded, "Expand loaded folders still reads as running after its run failed");
+        Assert.False(pane.Sidebar.IsLoadingChildren, "the failed run still counts as a folder load, so every close would be refused");
+
+        int before = pane.Said.Count;
+        Press(expand);
+        Task second = pane.Sidebar.ExpandLoadedCompletion;
+        PumpedDispatcher.PumpUntilDrained(second, TimeSpan.FromSeconds(30));
+        host.Settle();
+
+        Assert.DoesNotContain<A11yEvent>(new A11yEvent.WorkStillRunning(RunningWork.ExpandLoadedFolders), pane.Said.Skip(before));
+        Assert.False(pane.Sidebar.IsExpandingLoaded, "the second run still reads as running");
+        _ = pane.Node("docs/inner.md");
+    });
+
     /// <summary>Plan 47 CB-46 (#1955 comment 7080803604, item 5; the lead's option (i)):
     /// Collapse all cancels a live Expand loaded folders run whose folder read has not
     /// returned, and a close then is refused as it always was, with the same sentence, while
