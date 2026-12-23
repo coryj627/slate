@@ -1856,7 +1856,10 @@ internal sealed partial class WorkspaceViewModel
     }
 
     /// <summary>Dispatch the write on <paramref name="target"/>, the row the
-    /// header shows now; the committed-from row is no longer in flight.</summary>
+    /// header shows now; the committed-from row is no longer in flight. A
+    /// set raises PropertyRowWriteStarting for the target only when it is
+    /// not the committed-from row: that row was raised for at its press, and
+    /// a second raise for one row could move the keys twice.</summary>
     private void StartRowWrite(
         WorkspaceTabViewModel tab,
         string path,

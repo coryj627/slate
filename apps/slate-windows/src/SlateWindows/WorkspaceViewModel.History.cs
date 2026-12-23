@@ -196,7 +196,9 @@ internal sealed partial class WorkspaceViewModel
     }
 
     /// <summary>The admitted restore: its write and its continuation, as one
-    /// operation whose Task completes at the end of the continuation.</summary>
+    /// operation. Its Task completes at the end of the continuation, except
+    /// when core refused the restore (a conflict, or an unavailable history):
+    /// then it completes before the continuation's alert.</summary>
     private Task RestoreAdmitted(
         HistoryRestoreRequest request, WorkspaceSaveCoordinator.SaveTicket ticket)
     {
