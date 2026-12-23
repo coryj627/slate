@@ -21,14 +21,23 @@ internal sealed partial class FilesSidebarViewModel
     private int _activeChildExpansions;
     private TaskCompletionSource? _childExpansionsIdle;
 
+    /// <summary>Whether a folder load is out: a folder's own load, or (plan 47
+    /// CB-46, #1955 comment 7080803604, item 5) the read of an Expand loaded
+    /// folders run cancelled while live, until that run's last step. The
+    /// lifecycle's close refusal is its one reader in the app.</summary>
     internal bool IsLoadingChildren
     {
         get
         {
             lock (_childExpansionGate)
             {
-                return _activeChildExpansions > 0;
+                if (_activeChildExpansions > 0)
+                {
+                    return true;
+                }
             }
+
+            return Volatile.Read(ref _cancelledBulkRunsReading) > 0;
         }
     }
 
