@@ -700,7 +700,7 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                 _announce(new A11yEvent.BaseSortSavedToView(column.Label, sort.Ascending));
                 if (landed is not null)
                 {
-                    _announce(LandedCaveat(landed));
+                    _announce(WorkspaceViewModel.LandedCaveat(Path, landed));
                 }
             });
             if (reopenFailed)
@@ -896,7 +896,7 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                 completed(true);
                 if (landed is not null)
                 {
-                    _announce(LandedCaveat(landed));
+                    _announce(WorkspaceViewModel.LandedCaveat(Path, landed));
                 }
                 if (republished)
                 {
@@ -1023,14 +1023,6 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
     /// the lock, so a sort a later body applies to the handle posts its
     /// indicator after this clear. The caller holds <c>_ffiLock</c>.</summary>
     private void PostTheSortIndicatorClearLocked() => Post(() => SortState = null);
-
-    /// <summary>Plan 47 CB-46 (#1955): core's caveat for a definition save
-    /// that landed unindexed (<c>CreatePublishedUnindexed</c>, its sentence
-    /// and medium priority core's), said after the save's own line.</summary>
-    private A11yEvent LandedCaveat(VaultException.SavedButUnindexed unindexed) =>
-        new A11yEvent.CreatePublishedUnindexed(
-            Name: System.IO.Path.GetFileName(Path),
-            Reason: unindexed.detail);
 
     /// <summary>Mac's slateSortYAML shape.</summary>
     internal static string SlateSortYaml(string columnId, bool ascending) =>

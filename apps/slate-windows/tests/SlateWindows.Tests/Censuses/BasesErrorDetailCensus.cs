@@ -471,6 +471,56 @@ public sealed class BasesErrorDetailCensus
         Assert.DoesNotContain(failures, failure => failure.Contains("safe.Say(thrown)", StringComparison.Ordinal));
     }
 
+    /// <summary>Plan 47 CB-46 (#1955): a definition save that landed
+    /// unindexed says core's caveat through WorkspaceViewModel.LandedCaveat,
+    /// trusted by its symbol as FailureDetail.Of is. Reading the error's
+    /// <c>detail</c> in a Bases file is still named, and so is a method of
+    /// the same name and shape on another type outside Bases.</summary>
+    [Theory]
+    [InlineData("_announce(WorkspaceViewModel.LandedCaveat(\"Status.base\", unindexed));", "")]
+    [InlineData("_announce(new A11yEvent.CreatePublishedUnindexed(Name: \"Status.base\", Reason: unindexed.detail));", "unindexed.detail")]
+    [InlineData("_announce(PlantedCaveats.LandedCaveat(\"Status.base\", unindexed));", "PlantedCaveats.LandedCaveat(\"Status.base\", unindexed)")]
+    public void OnlyWorkspaceViewModelsLandedCaveatIsTrustedWithALandedSave(string body, string named)
+    {
+        string[] failures = PlantedViolations(
+            $$"""
+            namespace SlateWindows.Bases.Planted
+            {
+                using uniffi.slate_uniffi;
+
+                internal sealed class Planted
+                {
+                    private readonly Action<A11yEvent> _announce = _ => { };
+
+                    internal void Say(VaultException.SavedButUnindexed unindexed)
+                    {
+                        {{body}}
+                    }
+                }
+            }
+            """,
+            outsideBases: """
+            namespace SlateWindows
+            {
+                using uniffi.slate_uniffi;
+
+                internal static class PlantedCaveats
+                {
+                    internal static A11yEvent LandedCaveat(string path, VaultException.SavedButUnindexed unindexed) =>
+                        new A11yEvent.CreatePublishedUnindexed(Name: path, Reason: unindexed.detail);
+                }
+            }
+            """);
+        if (named.Length == 0)
+        {
+            Assert.Empty(failures);
+        }
+        else
+        {
+            Assert.Contains(failures, failure => failure.Contains(named, StringComparison.Ordinal));
+        }
+    }
+
     /// <summary>Codex round 17: a partial method declared in Bases is trusted
     /// only when its implementation, the body that runs, is in Bases too.</summary>
     [Theory]

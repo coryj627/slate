@@ -3895,7 +3895,14 @@ internal sealed partial class WorkspaceViewModel : BindableBase, IDisposable
             }
         };
 
-    private static A11yEvent LandedCaveat(string path, VaultException.SavedButUnindexed unindexed) =>
+    /// <summary>Core's caveat for a write that landed unindexed
+    /// (<c>CreatePublishedUnindexed</c>: core's sentence, core's medium
+    /// priority, core's own <c>detail</c> as its reason), said after the
+    /// write's own line. A note save's and a Bases definition save's
+    /// (plan 47 CB-46, #1955): the one place a Bases file's caveat reads
+    /// the error, and the one method BasesErrorDetailCensus trusts with
+    /// it besides FailureDetail.Of.</summary>
+    internal static A11yEvent LandedCaveat(string path, VaultException.SavedButUnindexed unindexed) =>
         new A11yEvent.CreatePublishedUnindexed(Name: System.IO.Path.GetFileName(path), Reason: unindexed.detail);
 
     public void RetargetPath(string oldPath, string newPath)
