@@ -491,7 +491,9 @@ public sealed class RightPaneLeafRegionTests
     /// <summary>Plan 47 CB-17b (red team F4): a registry republish that throws between its
     /// two notices still says it ended, so the window's IsQueriesRepublishing flag falls and
     /// a group whose list lost its selection goes off, rather than staying on with nothing
-    /// selected until the next republish.</summary>
+    /// selected until the next republish. A second query saved behind the list's back makes
+    /// the read differ from the list, so the republish rebuilds it (CB-46 F2 rebuilds only a
+    /// list whose listing changed).</summary>
     [Fact]
     public void ARepublishThatThrowsStillLowersTheQueriesFlag() => RunSta(() =>
     {
@@ -503,6 +505,9 @@ public sealed class RightPaneLeafRegionTests
         list.UpdateLayout();
         Button run = QueriesElement<Button>(host, "QueriesRun");
         Assert.True(run.IsEnabled, "premise: Run is off with a query selected");
+        // The registry changes, so the refresh's read differs from the list and the
+        // republish clears it.
+        _ = SaveQueryIn(host.Session, "Second query");
         bool thrown = false;
         NotifyCollectionChangedEventHandler fault = (_, e) =>
         {
