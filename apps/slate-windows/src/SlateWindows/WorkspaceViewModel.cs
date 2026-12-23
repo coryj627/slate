@@ -1300,7 +1300,10 @@ internal sealed partial class WorkspaceTabViewModel : BindableBase, IDisposable
         IReadOnlyList<Action> OnSaved,
         bool Announce);
 
-    private sealed record SaveWrite(string NewContentHash, string? FileIdentity, string? Caveat);
+    /// <summary>What a save's write left on disk: the hash and identity the
+    /// tab takes, and, for a write that landed and was not indexed, core's
+    /// caveat (CreatePublishedUnindexed), spoken after "Saved".</summary>
+    private sealed record SaveWrite(string NewContentHash, string? FileIdentity, A11yEvent? Unindexed);
 
     /// <summary>The worker half: the synchronous core write, off the
     /// dispatcher (locked decision 05 §4.1).</summary>
@@ -1327,18 +1330,35 @@ internal sealed partial class WorkspaceTabViewModel : BindableBase, IDisposable
                 CreateExclusiveOutcome.PublishedUnindexed published => new SaveWrite(
                     published.ContentHash,
                     published.FileIdentity,
-                    CreateOutcomes.PublishedUnindexedCaveat(
-                        System.IO.Path.GetFileName(request.Path), published.ErrorMessage)),
+                    new A11yEvent.CreatePublishedUnindexed(
+                        Name: System.IO.Path.GetFileName(request.Path), Reason: published.ErrorMessage)),
                 _ => throw new InvalidOperationException("unknown create outcome"),
             };
         }
         // WB-29 §5: a baseline restored from a hot-exit entry also checks the
         // identity it was kept with, so a file replaced while Slate was away
         // refuses even with the same bytes. Any other save is as ever.
-        SaveReport report = request.ExpectedFileIdentity is { } identity
-            ? _session.SaveTextChecked(request.Path, request.Text, request.ExpectedContentHash, identity)
-            : _session.SaveText(request.Path, request.Text, request.ExpectedContentHash);
-        return new SaveWrite(report.NewContentHash, report.FileIdentity, null);
+        try
+        {
+            SaveReport report = request.ExpectedFileIdentity is { } identity
+                ? _session.SaveTextChecked(request.Path, request.Text, request.ExpectedContentHash, identity)
+                : _session.SaveText(request.Path, request.Text, request.ExpectedContentHash);
+            return new SaveWrite(report.NewContentHash, report.FileIdentity, null);
+        }
+        catch (VaultException.SavedButUnindexed unindexed)
+        {
+            // Plan 47 CB-46 (#1955; the lead's ruling): the bytes landed and
+            // only the index commit failed, which core documents as a commit,
+            // so it is the same landed write as the create's arm above. The
+            // tab takes the hash core wrote. The identity stays null: core
+            // reports none on this arm, and an identity comes only from the
+            // save that gave the hash (WB-29).
+            return new SaveWrite(
+                unindexed.newContentHash,
+                null,
+                new A11yEvent.CreatePublishedUnindexed(
+                    Name: System.IO.Path.GetFileName(request.Path), Reason: unindexed.detail));
+        }
     }
 
     /// <summary>The dispatcher half after the write: settle the lease,
@@ -1359,7 +1379,8 @@ internal sealed partial class WorkspaceTabViewModel : BindableBase, IDisposable
         try
         {
             SaveWrite saved = write.GetAwaiter().GetResult();
-            repairs?.EndMutation(request.Path, indexConsistent: saved.Caveat is null);
+            // A landed write the index does not hold leaves a pending repair.
+            repairs?.EndMutation(request.Path, indexConsistent: saved.Unindexed is null);
             leaseSettled = true;
             if (_disposed || request.ItemEpoch != _itemEpoch)
             {
@@ -1378,11 +1399,16 @@ internal sealed partial class WorkspaceTabViewModel : BindableBase, IDisposable
 
             AdoptLandedWrite(request, saved);
             SaveAdoptedHookForTests?.Invoke();
-            Status = saved.Caveat is null
-                ? $"Saved {System.IO.Path.GetFileName(request.Path)}."
-                : $"Saved {System.IO.Path.GetFileName(request.Path)}. {saved.Caveat}";
+            // Plan 47 CB-46 (#1955): the status shows what is spoken, core's
+            // sentences: "Saved", then the caveat of a write the index does
+            // not hold. A save that asked to say nothing still shows both.
+            string savedLine = SlateUniffiMethods.A11yRender(
+                new A11yEvent.NoteSaved(System.IO.Path.GetFileName(request.Path))).Text;
+            Status = saved.Unindexed is { } caveat
+                ? savedLine + " " + SlateUniffiMethods.A11yRender(caveat).Text
+                : savedLine;
             _documentChanged?.Invoke(this, null);
-            PublishSaved(request.Announce, request.OnSaved, request.Path);
+            PublishSaved(request.Announce, request.OnSaved, request.Path, saved.Unindexed);
             return true;
         }
         catch (VaultException exception)
@@ -1439,12 +1465,24 @@ internal sealed partial class WorkspaceTabViewModel : BindableBase, IDisposable
 
     /// <summary>The one confirmation of a save (#1280): NoteSaved once, when
     /// any request the save served asked for it (the explicit Save command),
-    /// then every served request's callback — however many joined.</summary>
-    private void PublishSaved(bool announce, IReadOnlyList<Action> onSaved, string path)
+    /// then every served request's callback — however many joined. Plan 47
+    /// CB-46 (#1955): a write that landed and was not indexed says core's
+    /// caveat right after "Saved", at the same priority, and only when
+    /// "Saved" is said. Both lines are attempted though the first throws.</summary>
+    private void PublishSaved(bool announce, IReadOnlyList<Action> onSaved, string path, A11yEvent? unindexed = null)
     {
         if (announce)
         {
-            _announce(new A11yEvent.NoteSaved(System.IO.Path.GetFileName(path)));
+            var saved = new A11yEvent.NoteSaved(System.IO.Path.GetFileName(path));
+            AdmittedPublication.RunEvery(
+                () => _announce(saved),
+                () =>
+                {
+                    if (unindexed is not null)
+                    {
+                        _announce(unindexed);
+                    }
+                });
         }
         foreach (Action callback in onSaved)
         {
@@ -3783,6 +3821,54 @@ internal sealed partial class WorkspaceViewModel : BindableBase, IDisposable
     /// repair coordinator, which every write that re-indexes a note takes a
     /// lease from.</summary>
     internal Panels.TaskIndexRepairCoordinator TaskIndexRepairsForTests => _taskIndexRepairs;
+
+    /// <summary>Plan 47 CB-46 (#1955): what a core write left. A write core
+    /// reports as SavedButUnindexed landed its bytes, and only the index
+    /// commit failed, which core documents as a commit: the hash is the one
+    /// it wrote, and <c>Unindexed</c> is core's caveat
+    /// (CreatePublishedUnindexed, core's detail as the reason), spoken after
+    /// the site's own success line. Null for a write the index holds.</summary>
+    private readonly record struct LandedWrite(string? NewContentHash, A11yEvent? Unindexed);
+
+    /// <summary>Plan 47 CB-46 (#1955): runs <paramref name="write"/>, which
+    /// gives the hash it wrote or null, and returns a landed, unindexed write
+    /// as a write with its caveat instead of a failure. Every other failure
+    /// throws as before. The exception's fields are read here, so the Bases
+    /// sites never hold it (BasesErrorDetailCensus).</summary>
+    private static LandedWrite WriteLanded(string path, Func<string?> write)
+    {
+        try
+        {
+            return new LandedWrite(write(), null);
+        }
+        catch (VaultException.SavedButUnindexed unindexed)
+        {
+            return new LandedWrite(unindexed.newContentHash, LandedCaveat(path, unindexed));
+        }
+    }
+
+    /// <summary>Plan 47 CB-46 (#1955): <paramref name="write"/> as a tab's
+    /// property write runs it. A landed, unindexed write still throws, so the
+    /// tab's write ends its task-index repair lease as a pending repair; its
+    /// hash and caveat go to <paramref name="landed"/> first, on the
+    /// worker.</summary>
+    private static Func<string?, SaveReport> NotingLandedWrite(
+        string path, Func<string?, SaveReport> write, Action<LandedWrite> landed) =>
+        expectedHash =>
+        {
+            try
+            {
+                return write(expectedHash);
+            }
+            catch (VaultException.SavedButUnindexed unindexed)
+            {
+                landed(new LandedWrite(unindexed.newContentHash, LandedCaveat(path, unindexed)));
+                throw;
+            }
+        };
+
+    private static A11yEvent LandedCaveat(string path, VaultException.SavedButUnindexed unindexed) =>
+        new A11yEvent.CreatePublishedUnindexed(Name: System.IO.Path.GetFileName(path), Reason: unindexed.detail);
 
     public void RetargetPath(string oldPath, string newPath)
     {

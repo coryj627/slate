@@ -901,9 +901,26 @@ internal sealed partial class WorkspaceViewModel
                     }
                     RunBasesExportWork(
                         () => PublishBasesExport(destination, text),
-                        failure => document.AnnounceEvent(failure is null
-                            ? new A11yEvent.BasesViewExported()
-                            : new A11yEvent.BasesViewExportFailed(failure)));
+                        published =>
+                        {
+                            if (published.Failure is { } failure)
+                            {
+                                document.AnnounceEvent(new A11yEvent.BasesViewExportFailed(failure));
+                                return;
+                            }
+                            // Plan 47 CB-46 (#1955): an export that landed and
+                            // was not indexed is an export; core's caveat
+                            // follows its line.
+                            AdmittedPublication.RunEvery(
+                                () => document.AnnounceEvent(new A11yEvent.BasesViewExported()),
+                                () =>
+                                {
+                                    if (published.Unindexed is { } caveat)
+                                    {
+                                        document.AnnounceEvent(caveat);
+                                    }
+                                });
+                        });
                 });
             });
     }
@@ -933,39 +950,48 @@ internal sealed partial class WorkspaceViewModel
     }
 
     /// <summary>The publication, on a worker, under the observation taken
-    /// before the reader was asked: null on success, else the failure's
-    /// words. The hash is the observed one, never re-read here.</summary>
-    private string? PublishBasesExport(ExportDestination destination, string text)
+    /// before the reader was asked: the failure's words, null on success,
+    /// and, for an export that landed and was not indexed, core's caveat.
+    /// The hash is the observed one, never re-read here.</summary>
+    /// <remarks>Plan 47 CB-46 (#1955): a new file goes through
+    /// CreateExclusiveReporting, which tells a create that landed unindexed
+    /// from one refused. CreateExclusiveBytes threw the same error for both,
+    /// so a landed export was said as failed. The bytes are the same: the
+    /// text's UTF-8 with no byte order mark.</remarks>
+    private (string? Failure, A11yEvent? Unindexed) PublishBasesExport(ExportDestination destination, string text)
     {
         BasesExportPublishingForTests?.Invoke(destination.Path);
         try
         {
             if (destination.Hash is not { } observed)
             {
-                _session.CreateExclusiveBytes(
-                    destination.Path, new System.Text.UTF8Encoding(false).GetBytes(text));
+                if (_session.CreateExclusiveReporting(destination.Path, text)
+                    is CreateExclusiveOutcome.PublishedUnindexed published)
+                {
+                    return (null, new A11yEvent.CreatePublishedUnindexed(
+                        Name: System.IO.Path.GetFileName(destination.Path), Reason: published.ErrorMessage));
+                }
+                return (null, null);
             }
-            else
-            {
-                _ = _session.SaveText(destination.Path, text, observed);
-            }
-            return null;
+            LandedWrite landed = WriteLanded(
+                destination.Path, () => _session.SaveText(destination.Path, text, observed).NewContentHash);
+            return (null, landed.Unindexed);
         }
         catch (VaultException.DestinationExists)
         {
-            return "the file appeared after you chose it; nothing was replaced";
+            return ("the file appeared after you chose it; nothing was replaced", null);
         }
         catch (VaultException.WriteConflict)
         {
-            return "the file changed after you confirmed replacing it; nothing was replaced";
+            return ("the file changed after you confirmed replacing it; nothing was replaced", null);
         }
         catch (VaultException failure)
         {
-            return BasePhrase.ErrorDetail(failure);
+            return (BasePhrase.ErrorDetail(failure), null);
         }
         catch (ObjectDisposedException)
         {
-            return "the vault was closed";
+            return ("the vault was closed", null);
         }
     }
 
@@ -1807,17 +1833,32 @@ internal sealed partial class WorkspaceViewModel
             _announce(new A11yEvent.BasesPathOutsideVault());
             return;
         }
+        LandedWrite landed;
         try
         {
-            _session.ExportSavedQueryAsBase(id, trimmed);
+            // Plan 47 CB-46 (#1955): an export that landed and was not
+            // indexed is an export, and its caveat follows its line.
+            landed = WriteLanded(trimmed, () =>
+            {
+                _session.ExportSavedQueryAsBase(id, trimmed);
+                return null;
+            });
         }
         catch (VaultException failure)
         {
             _announce(new A11yEvent.BasesSavedQueryExportFailed(BasePhrase.ErrorDetail(failure)));
             return;
         }
-        _announce(new A11yEvent.BasesSavedQueryExported(trimmed));
-        RefreshBaseQueries();
+        AdmittedPublication.RunEvery(
+            () => _announce(new A11yEvent.BasesSavedQueryExported(trimmed)),
+            () =>
+            {
+                if (landed.Unindexed is { } caveat)
+                {
+                    _announce(caveat);
+                }
+            },
+            RefreshBaseQueries);
     }
 
     private void InstallBaseDocumentSeams(BaseDocumentViewModel document)
@@ -2138,19 +2179,29 @@ internal sealed partial class WorkspaceViewModel
                 EndUnwritten(new A11yEvent.PropertyEditConflict(fileName));
                 return done.Task;
             }
+            // Plan 47 CB-46 (#1955): a write that landed and was not indexed
+            // still fails the tab's write, which then ends its task-index
+            // repair lease as a pending repair; the hash core wrote and its
+            // caveat are noted here first, on the worker, and the cell is
+            // published as written.
+            LandedWrite? landed = null;
             Task worker = tab.WriteProperty(
                 tab.SavedContentHash,
-                expectedHash => value is null
-                    ? _session.DeleteProperty(path, key, expectedHash)
-                    : _session.SetProperty(path, key, value, expectedHash),
+                NotingLandedWrite(
+                    path,
+                    expectedHash => value is null
+                        ? _session.DeleteProperty(path, key, expectedHash)
+                        : _session.SetProperty(path, key, value, expectedHash),
+                    noted => landed = noted),
                 WithLeaseRelease(path, EndingWith(
                     (report, failure, _postFailureDiskHash) =>
                     {
-                        if (failure is not null)
+                        if (failure is not null && landed is null)
                         {
                             _announce(new A11yEvent.BasesCellEditFailed(BasePhrase.ErrorDetail(failure)));
                             return;
                         }
+                        string? written = report?.NewContentHash ?? landed?.NewContentHash;
                         // Both steps are attempted (plan 47 CB-9a; codex
                         // round 1): the sentence a tab dirty by now is
                         // told may throw, and the base's refresh, which
@@ -2158,12 +2209,12 @@ internal sealed partial class WorkspaceViewModel
                         AdmittedPublication.RunEvery(
                             () =>
                             {
-                                if (report is not null)
+                                if (written is not null)
                                 {
-                                    _ = tab.RebaselineAfterPropertyWrite(report.NewContentHash, _announce);
+                                    _ = tab.RebaselineAfterPropertyWrite(written, _announce);
                                 }
                             },
-                            () => CompleteBasesWrite(document, row, column, value));
+                            () => CompleteBasesWrite(document, row, column, value, landed?.Unindexed));
                     },
                     done)));
             _saves.TrackWorker(worker);
@@ -2202,7 +2253,7 @@ internal sealed partial class WorkspaceViewModel
         TaskCompletionSource done)
     {
         string path = row.FilePath;
-        SaveReport report;
+        LandedWrite landed;
         // The task-index repair lease brackets the session write, as it does
         // for a tab's property write (WorkspaceTabViewModel.WriteProperty): a
         // property write rewrites the file and re-indexes it, tasks included,
@@ -2215,10 +2266,13 @@ internal sealed partial class WorkspaceViewModel
         try
         {
             hook?.Invoke();
-            report = value is null
+            // Plan 47 CB-46 (#1955): a write that landed and was not indexed
+            // is a write. Its lease ends as a pending repair, and the cell is
+            // published as written with core's caveat after its line.
+            landed = WriteLanded(path, () => (value is null
                 ? _session.DeleteProperty(path, key, expectedContentHash: null)
-                : _session.SetProperty(path, key, value, expectedContentHash: null);
-            _taskIndexRepairs.EndMutation(path, indexConsistent: true);
+                : _session.SetProperty(path, key, value, expectedContentHash: null)).NewContentHash);
+            _taskIndexRepairs.EndMutation(path, indexConsistent: landed.Unindexed is null);
             leaseSettled = true;
         }
         catch (Exception failure) when (failure
@@ -2269,9 +2323,13 @@ internal sealed partial class WorkspaceViewModel
             // (codex round 1): the sentence a dirty tab is told may
             // throw, and it then skips neither another tab on the note
             // nor the refresh, which carries the cell's own sentence.
-            Action[] tabs = [.. TabsShowing(path).Select<(WorkspaceTabViewModel Tab, int Identity), Action>(
-                showing => () => _ = showing.Tab.RebaselineAfterPropertyWrite(report.NewContentHash, _announce))];
-            AdmittedPublication.RunEvery([.. tabs, () => CompleteBasesWrite(document, row, column, value)]);
+            string? written = landed.NewContentHash;
+            Action[] tabs = written is null
+                ? []
+                : [.. TabsShowing(path).Select<(WorkspaceTabViewModel Tab, int Identity), Action>(
+                    showing => () => _ = showing.Tab.RebaselineAfterPropertyWrite(written, _announce))];
+            AdmittedPublication.RunEvery(
+                [.. tabs, () => CompleteBasesWrite(document, row, column, value, landed.Unindexed)]);
         }));
     }
 
@@ -2281,12 +2339,14 @@ internal sealed partial class WorkspaceViewModel
     /// 1: the first cut reached only the tab registry, so the dock
     /// kept stale rows forever) — and let the WRITING document's
     /// publish announce the terminal outcome from its refreshed
-    /// rows.</summary>
+    /// rows, then <paramref name="unindexed"/>, core's caveat for a write
+    /// that landed and was not indexed (plan 47 CB-46, #1955).</summary>
     private void CompleteBasesWrite(
         BaseDocumentViewModel document,
         BasesRow row,
         BasesColumn column,
-        PropertyValue? value)
+        PropertyValue? value,
+        A11yEvent? unindexed = null)
     {
         int funnelId = ++_basesWriteFunnelId;
         _basesFunnelAnnouncedSummaries.Clear();
@@ -2309,39 +2369,71 @@ internal sealed partial class WorkspaceViewModel
         BasesDockDashboard?.Load();
         document.RefreshForFunnel(
             funnelId,
-            onPublished: () => AnnounceBasesCellOutcome(document, row, column, value));
+            onPublished: () => AnnounceBasesCellOutcome(document, row, column, value, unindexed));
     }
 
     private void AnnounceBasesCellOutcome(
         BaseDocumentViewModel document,
         BasesRow row,
         BasesColumn column,
-        PropertyValue? value)
+        PropertyValue? value,
+        A11yEvent? unindexed)
     {
         bool stillPresent = document.Result is { } result
             && result.Rows.Any(candidate =>
                 string.Equals(candidate.FilePath, row.FilePath, StringComparison.Ordinal)
                 && candidate.TaskOrdinal == row.TaskOrdinal);
+        A11yEvent outcome;
         if (!stillPresent)
         {
-            _announce(new A11yEvent.BasesCellRowNoLongerMatches());
-            return;
+            outcome = new A11yEvent.BasesCellRowNoLongerMatches();
         }
-        _announce(value is null
-            ? new A11yEvent.BasesCellCleared(column.Label)
-            : new A11yEvent.BasesCellSaved(
-                column.Label, BaseCellEditPolicy.DisplayValue(value)));
+        else if (value is null)
+        {
+            outcome = new A11yEvent.BasesCellCleared(column.Label);
+        }
+        else
+        {
+            outcome = new A11yEvent.BasesCellSaved(column.Label, BaseCellEditPolicy.DisplayValue(value));
+        }
+        // Plan 47 CB-46 (#1955): core's caveat follows the cell's own line,
+        // and is attempted though that line throws.
+        AdmittedPublication.RunEvery(
+            () => _announce(outcome),
+            () =>
+            {
+                if (unindexed is not null)
+                {
+                    _announce(unindexed);
+                }
+            });
     }
 
+    /// <summary>Runs <paramref name="action"/> on the application's
+    /// dispatcher, or, with no WPF application (a test host, a workspace
+    /// made off the app), on the workspace's own dispatcher, the thread its
+    /// lists and rows belong to: inline when already there, posted
+    /// otherwise. Plan 47 CB-46 (#1955, 7080803604.2): main ran it inline on
+    /// the worker without an application. A dispatcher that has shut down
+    /// has nothing left to show the action's result, and running it on the
+    /// worker would touch that thread's objects off it, so it is
+    /// dropped.</summary>
     private void RunOnDispatcher(Action action)
     {
-        if (System.Windows.Application.Current?.Dispatcher is { } dispatcher
-            && !dispatcher.CheckAccess())
+        System.Windows.Threading.Dispatcher dispatcher =
+            System.Windows.Application.Current?.Dispatcher ?? _saves.Dispatcher;
+        if (dispatcher.CheckAccess())
         {
-            _ = dispatcher.InvokeAsync(action);
+            action();
             return;
         }
-        action();
+        if (dispatcher.HasShutdownStarted || dispatcher.HasShutdownFinished)
+        {
+            return;
+        }
+        // A shut-down that races this check aborts the operation; it does
+        // not throw.
+        _ = dispatcher.InvokeAsync(action);
     }
 
     private int _basesVaultRefreshTicket;
