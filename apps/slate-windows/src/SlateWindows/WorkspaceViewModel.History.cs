@@ -372,7 +372,7 @@ internal sealed partial class WorkspaceViewModel
         // A restore IS a save (core fires Modified): route the
         // ONE post-save funnel so tasks/links/citations panels
         // never show the pre-restore snapshot (red team round
-        // 1) — it reloads the history list too. Plan 47 CB-46 (#1955):
+        // 1); it reloads the history list too. Plan 47 CB-46 (#1955):
         // every step runs even when one before it throws.
         AdmittedPublication.RunEvery(
             () => _announce(new A11yEvent.RestoredVersionFrom(request.FormattedDate)),

@@ -376,9 +376,10 @@ public sealed class SaveChainAdmissionTests
             Assert.Equal(document + 1, tab.ItemIdentity);
             Assert.Equal(1, headRequests);
             Assert.Empty(alerts);
-            // NotePersisted reloads the History list. A Modified echo of the
-            // write may reload it too, so this shows the list current, not
-            // which of the two reloaded it.
+            // NotePersisted reloads the History list. This harness registers
+            // no vault event listener and no watcher, so no file event
+            // follows the write: the reload is NotePersisted's alone, and
+            // the fact stands on no file event.
             h.PumpUntil(
                 () => !h.Workspace.History.IsLoading
                     && h.Workspace.History.DayGroups.SelectMany(group => group.Rows).Count() == rowsBefore + 1,
