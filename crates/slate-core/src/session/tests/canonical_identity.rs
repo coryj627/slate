@@ -918,6 +918,12 @@ struct OneAliasProvider {
     lookup_fails_for: std::sync::Mutex<Option<&'static str>>,
     alias_answers: std::sync::Mutex<std::collections::VecDeque<&'static str>>,
     lookups: std::sync::atomic::AtomicUsize,
+    /// The paths `canonical_path` was asked for, in order.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    looked_up: std::sync::Mutex<Vec<String>>,
+    /// A path whose kind `mutation_path_kind` cannot read: with `true` the
+    /// read fails, with `false` it answers nothing.
+    kind_unread_for: std::sync::Mutex<Option<(&'static str, bool)>>,
 }
 
 /// In `alias_answers`: this lookup fails, as a read of an unreachable
@@ -992,6 +998,15 @@ impl VaultProvider for OneAliasProvider {
         self.inner.stat(self.through(relative))
     }
     fn mutation_path_kind(&self, path: &str) -> Result<Option<EntryKind>, VaultError> {
+        match *self.kind_unread_for.lock().unwrap() {
+            Some((unread, true)) if unread == path => {
+                return Err(VaultError::Io(std::io::Error::other(
+                    "test: the kind cannot be read",
+                )));
+            }
+            Some((unread, false)) if unread == path => return Ok(None),
+            _ => {}
+        }
         self.inner.mutation_path_kind(self.through(path))
     }
     fn mutation_path_exists(&self, path: &str) -> Result<bool, VaultError> {
@@ -1000,6 +1015,7 @@ impl VaultProvider for OneAliasProvider {
     fn canonical_path(&self, path: &str) -> Result<Option<String>, VaultError> {
         self.lookups
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.looked_up.lock().unwrap().push(path.to_string());
         if *self.lookup_fails_for.lock().unwrap() == Some(path) {
             return Err(VaultError::Io(std::io::Error::other(
                 "test: the stored spelling cannot be read",
@@ -1063,6 +1079,8 @@ fn one_alias_vault_named(
         lookup_fails_for: std::sync::Mutex::new(None),
         alias_answers: std::sync::Mutex::new(std::collections::VecDeque::new()),
         lookups: std::sync::atomic::AtomicUsize::new(0),
+        looked_up: std::sync::Mutex::new(Vec::new()),
+        kind_unread_for: std::sync::Mutex::new(None),
     });
     let session = VaultSession::open(
         Arc::clone(&provider) as Arc<dyn VaultProvider>,
@@ -1813,6 +1831,8 @@ fn one_alias_vault_holding(
         lookup_fails_for: std::sync::Mutex::new(None),
         alias_answers: std::sync::Mutex::new(std::collections::VecDeque::new()),
         lookups: std::sync::atomic::AtomicUsize::new(0),
+        looked_up: std::sync::Mutex::new(Vec::new()),
+        kind_unread_for: std::sync::Mutex::new(None),
     });
     let session = VaultSession::open(
         Arc::clone(&provider) as Arc<dyn VaultProvider>,
@@ -3459,6 +3479,199 @@ fn a_folder_that_moves_off_the_stored_path_gets_its_parents_row() {
     assert_eq!(tree_dirs(&session), bound);
     assert_eq!(dir_id_if_any(&session, "deck1955"), Some(deck_id));
     assert_eq!(dirs_a_scan_gives(&session), bound);
+}
+
+/// Move the folder `folder` names to the folder `target` names, outside
+/// Slate, and put a junction to it in its place.
+#[cfg(windows)]
+fn swap_for_a_junction(root: &std::path::Path, folder: &[&str], target: &[&str]) {
+    let at = folder
+        .iter()
+        .fold(root.to_path_buf(), |path, part| path.join(part));
+    let to = target
+        .iter()
+        .fold(root.to_path_buf(), |path, part| path.join(part));
+    std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+    std::fs::rename(&at, &to).unwrap();
+    std::fs::create_dir(&at).unwrap();
+    crate::vault::test_support::junction(&at, &to);
+}
+
+/// 46-03 red team on the Codex round 5 fix, minor 1: below a folder whose
+/// lookup failed, a junction is still unlisted, since its kind is read
+/// before the stored-folder test. Its row, and the row of the folder below
+/// it, go once no note stands under them, and nothing moves into the
+/// junction's target. Before, the junction read as unknown, its row stayed,
+/// and the folder below it, answered through the junction, moved its row
+/// into the target.
+#[cfg(windows)]
+#[test]
+fn a_junction_below_a_failed_folder_lookup_moves_no_row_into_its_target() {
+    let (tmp, provider, session) = one_alias_vault_holding(
+        "unused1955.md",
+        "UNUSED1955.md",
+        &[("Deck1955/Hall1955/Sub1955/x.md", "# x\n".as_bytes())],
+    );
+    // `Deck1955` became `deck1955` outside Slate, `Hall1955` moved to
+    // `deck1955/Real1955`, and a junction to it took `Hall1955`'s name.
+    let root = tmp.path();
+    std::fs::rename(root.join("Deck1955"), root.join("deck1955")).unwrap();
+    swap_for_a_junction(root, &["deck1955", "Hall1955"], &["deck1955", "Real1955"]);
+    let stored = |path: &str| session.canonical_path(path).unwrap();
+    assert_eq!(
+        stored("Deck1955/Hall1955/Sub1955/x.md").as_deref(),
+        Some("deck1955/Real1955/Sub1955/x.md")
+    );
+    let sub_id = dir_id(&session, "Deck1955/Hall1955/Sub1955");
+    *provider.lookup_fails_for.lock().unwrap() = Some("Deck1955");
+
+    bind_one(&session, "Deck1955/Hall1955/Sub1955/x.md");
+
+    let files = strings(&["deck1955/Real1955/Sub1955/x.md"]);
+    assert_eq!(index_paths(&session, "files"), files);
+    let mut dirs = strings(&["Deck1955", "deck1955", "deck1955/Real1955"]);
+    dirs.push("deck1955/Real1955/Sub1955".to_string());
+    assert_eq!(index_paths(&session, "dirs"), dirs);
+    assert_ne!(
+        dir_id_if_any(&session, "deck1955/Real1955/Sub1955"),
+        Some(sub_id)
+    );
+    assert_eq!(tree_files(&session), files);
+}
+
+/// 46-03 red team on the Codex round 5 fix, minor 2: below a folder whose
+/// lookup failed, each folder is looked up, and one whose answer is the
+/// stored path's folder at its depth moves from the spelling its rows
+/// stand under, keeping its id, even where its name already matches the
+/// stored one. The failed folder's row stays until a scan. Before Codex
+/// round 5, a folder whose name matched was taken for no alias, with no
+/// lookup, and its row stayed under the failed folder's spelling.
+#[test]
+fn a_folder_below_a_failed_folder_lookup_moves_where_its_name_already_matches() {
+    let (_tmp, provider, session) = one_alias_vault_holding(
+        "lid1955/Deep1955/Note.md",
+        "Lid1955/Deep1955/Note.md",
+        &[("lid1955/Deep1955/Note.md", "- [ ] one\n".as_bytes())],
+    );
+    index_under_old_folder_spelling(&session, "lid1955", "Lid1955");
+    let deep_id = dir_id(&session, "Lid1955/Deep1955");
+    plant_marker(&session, "Lid1955/Deep1955/Note.md", false);
+    *provider.lookup_fails_for.lock().unwrap() = Some("Lid1955");
+
+    session.note_tasks("Lid1955/Deep1955/Note.md", 50).unwrap();
+
+    let files = strings(&["lid1955/Deep1955/Note.md"]);
+    assert_eq!(index_paths(&session, "files"), files);
+    assert_eq!(
+        index_paths(&session, "dirs"),
+        strings(&["Lid1955", "lid1955", "lid1955/Deep1955"])
+    );
+    assert_eq!(dir_id(&session, "lid1955/Deep1955"), deep_id);
+    assert_eq!(tree_files(&session), files);
+}
+
+/// 46-03 red team on the Codex round 5 fix, minor 3: a folder of an alias
+/// path whose answer has a component that starts with '.' is unlisted, even
+/// in place under a dot folder the alias path shares with the stored path,
+/// so no row is written at or under the dot folder, which no scan lists.
+/// Such an alias needs a marker under a dot folder, which no save plants;
+/// the fact plants it.
+#[test]
+fn an_alias_folder_under_a_dot_folder_gets_no_row() {
+    let (_tmp, _provider, session) = one_alias_vault_holding(
+        ".dot1955/hall1955/n.md",
+        ".dot1955/Hall1955/n.md",
+        &[(".dot1955/hall1955/n.md", "- [ ] one\n".as_bytes())],
+    );
+    plant_marker(&session, ".dot1955/Hall1955/n.md", false);
+
+    let _ = session.tasks_in_vault(crate::TaskFilter::default(), Paging::first(50));
+
+    // The bind ran: no row stands under the alias.
+    let files = index_paths(&session, "files");
+    assert!(
+        !files.contains(&".dot1955/Hall1955/n.md".to_string()),
+        "{files:?}"
+    );
+    let dirs = index_paths(&session, "dirs");
+    assert!(
+        !dirs.iter().any(|dir| dir.starts_with(".dot1955")),
+        "{dirs:?}"
+    );
+}
+
+/// 46-03 red team on the Codex round 5 fix, minor 3: a folder whose kind
+/// cannot be read, by an error or by no answer, counts as a failed lookup.
+/// Its rows stay for the next scan, the binding goes on, and the stored
+/// folder gets its row, so the Files tree reaches the note.
+#[test]
+fn a_folder_whose_kind_cannot_be_read_keeps_its_rows() {
+    for fails in [true, false] {
+        let (_tmp, provider, session) = one_alias_vault_holding(
+            "kind1955/Note.md",
+            "Kind1955/Note.md",
+            &[("kind1955/Note.md", "- [ ] one\n".as_bytes())],
+        );
+        index_under_old_folder_spelling(&session, "kind1955", "Kind1955");
+        plant_marker(&session, "Kind1955/Note.md", false);
+        *provider.kind_unread_for.lock().unwrap() = Some(("kind1955", fails));
+
+        session.note_tasks("Kind1955/Note.md", 50).unwrap();
+
+        let files = strings(&["kind1955/Note.md"]);
+        assert_eq!(index_paths(&session, "files"), files, "fails {fails}");
+        assert_eq!(
+            index_paths(&session, "dirs"),
+            strings(&["Kind1955", "kind1955"]),
+            "fails {fails}"
+        );
+        assert_eq!(tree_files(&session), files, "fails {fails}");
+    }
+}
+
+/// 46-03 red team on the Codex round 5 fix, minor 3: a link settles every
+/// folder below it, so none is looked up. `Inner1955`, kept by `w.md`, and
+/// `Deep1955`, emptied, are decided with no lookup; the only path below the
+/// junction asked for is the bound note's own.
+#[cfg(windows)]
+#[test]
+fn no_folder_below_a_junction_is_looked_up() {
+    let (tmp, provider, session) = one_alias_vault_holding(
+        "unused1955.md",
+        "UNUSED1955.md",
+        &[
+            ("deck1955/Hall1955/Inner1955/Deep1955/x.md", "# x\n".as_bytes()),
+            ("deck1955/Hall1955/Inner1955/w.md", "# w\n".as_bytes()),
+        ],
+    );
+    swap_for_a_junction(
+        tmp.path(),
+        &["deck1955", "Hall1955"],
+        &["Other1955", "Target1955"],
+    );
+    provider.looked_up.lock().unwrap().clear();
+    let bound = "deck1955/Hall1955/Inner1955/Deep1955/x.md";
+
+    bind_one(&session, bound);
+
+    let below: Vec<String> = provider
+        .looked_up
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|path| path.starts_with("deck1955/Hall1955/") && *path != bound)
+        .cloned()
+        .collect();
+    assert_eq!(below, Vec::<String>::new());
+    let dirs = index_paths(&session, "dirs");
+    assert!(
+        dirs.contains(&"deck1955/Hall1955/Inner1955".to_string()),
+        "{dirs:?}"
+    );
+    assert!(
+        !dirs.contains(&"deck1955/Hall1955/Inner1955/Deep1955".to_string()),
+        "{dirs:?}"
+    );
 }
 
 /// 46-03 red team round 1, fix 5: a scan's prune asks the volume for a
