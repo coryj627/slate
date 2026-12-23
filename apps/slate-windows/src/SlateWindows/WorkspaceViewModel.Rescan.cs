@@ -971,7 +971,12 @@ internal sealed partial class WorkspaceViewModel
 
         if (touch is null || touch.AnyRecord || touch.Retry.Contains(RescanSurface.Bases) || touch.Recover)
         {
-            work.Add((RescanSurface.Bases, RunCountedReload("bases", string.Empty, () => ReSyncBasesAsync(documents.ReopenedBases, cancellation))));
+            bool refreshQueries = touch is null
+                || touch.Ungated
+                || touch.Recover
+                || touch.Retry.Contains(RescanSurface.Bases)
+                || NamesABaseFile(touch);
+            work.Add((RescanSurface.Bases, RunCountedReload("bases", string.Empty, () => ReSyncBasesAsync(documents.ReopenedBases, refreshQueries, cancellation))));
         }
 
         if (touch is null || touch.AnyRecord || touch.Retry.Contains(RescanSurface.Graph) || touch.Recover)
@@ -1044,11 +1049,29 @@ internal sealed partial class WorkspaceViewModel
     /// document re-sync reopened is not re-run twice. Each is its OWN
     /// operation (codex PR 7 round 4, finding 6): the returned count is how
     /// many of them failed.</summary>
+    /// <remarks>Plan 47 CB-46 (#1955, 7067654739.1): the Queries leaf's
+    /// registry lists are refreshed too when <paramref name="refreshQueries"/>
+    /// is set. A base file renamed or deleted outside Slate reaches the
+    /// workspace only through a rescan, and the lists kept its old name, so
+    /// Open offered a base that no longer loads. Its window re-seats each
+    /// list's selection by identity and the refresh says nothing on success.
+    /// Red team F2: the caller sets it only for a window that can change the
+    /// registry, and the refresh rebuilds only a list whose listing changed,
+    /// so the row under the keys stays the same element otherwise. Red team
+    /// F3: the refresh is one of this step's counted operations, so a failed
+    /// read keeps the lists and is an error in the run's sentence, never a
+    /// line of its own after it.</remarks>
     private Task<ulong> ReSyncBasesAsync(
         IReadOnlySet<BaseDocumentViewModel> reopened,
+        bool refreshQueries,
         CancellationToken cancellation)
     {
         var publications = new List<Task>();
+        if (refreshQueries)
+        {
+            publications.Add(RefreshBaseQueriesForRescanAsync(cancellation));
+        }
+
         var seen = new HashSet<BaseDocumentViewModel>(ReferenceEqualityComparer.Instance);
         IEnumerable<BaseDocumentViewModel> documents = BasesDockDocument is { } dock
             ? _baseDocuments.Values.Append(dock)
@@ -1080,6 +1103,14 @@ internal sealed partial class WorkspaceViewModel
 
         return CountRescanFailuresAsync(publications, cancellation);
     }
+
+    /// <summary>Plan 47 CB-46 (#1955, red team F2): whether a record of the
+    /// window names a base file, the one kind of file the Queries leaf's
+    /// base files list holds. Saved queries and dashboards live in the
+    /// cache, outside the feed, so the recovery set and the full pass carry
+    /// them instead.</summary>
+    private static bool NamesABaseFile(RescanTouch touch) =>
+        touch.Paths.Any(path => path.EndsWith(".base", StringComparison.OrdinalIgnoreCase));
 
     /// <summary>The graph dependent (round 29): the SAME probes a
     /// Slate-owned event sends — through

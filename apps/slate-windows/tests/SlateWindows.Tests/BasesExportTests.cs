@@ -246,6 +246,56 @@ public sealed class BasesExportTests : IDisposable
         Assert.NotNull(IndexedHash("Exports/fresh.csv"));
     }
 
+    /// <summary>Plan 47 CB-46 (#1955, 6978967335.A6): an export whose write
+    /// landed and whose index commit failed is an export. Both arms say so
+    /// alike: "Exported" first, then core's caveat naming the file, and
+    /// nothing High after. A destination that was absent is created through
+    /// the create that reports this outcome; main created it through
+    /// CreateExclusiveBytes, which throws the index's error for a landed
+    /// create, so main said "could not be exported" for bytes it had written.
+    /// The seam matches any path that holds its text, so each destination has
+    /// a name no other test uses.</summary>
+    [Theory]
+    [InlineData("absent")]
+    [InlineData("present")]
+    public void AnExportThatLandedUnindexedSaysExportedThenTheCaveat(string destination)
+    {
+        string name = $"cb46-export-{destination}.md";
+        string target = destination == "present"
+            ? Seed(name, "old export\n"u8.ToArray())
+            : Path.Combine(_root, name);
+        using WorkspaceViewModel workspace = Workspace(target, confirm: true);
+        string expected = ExpectedText(workspace, "md");
+
+        using (EnvFaultLock.Acquire())
+        {
+            Environment.SetEnvironmentVariable("SLATE_TEST_FAULT_AFTER_WRITE", $"cb46-export-{destination}");
+            try
+            {
+                Export(workspace, "md");
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable("SLATE_TEST_FAULT_AFTER_WRITE", null);
+            }
+        }
+
+        Assert.Equal(expected, File.ReadAllText(target));
+        Assert.DoesNotContain(_announced, e => e is A11yEvent.BasesViewExportFailed);
+        A11yEvent exported = Assert.Single(_announced, e => e is A11yEvent.BasesViewExported);
+        var caveat = Assert.IsType<A11yEvent.CreatePublishedUnindexed>(
+            Assert.Single(_announced, e => e is A11yEvent.CreatePublishedUnindexed));
+        Assert.Equal(name, caveat.Name);
+        Assert.Contains(
+            "test fault: injected failure after write, before index commit", caveat.Reason, StringComparison.Ordinal);
+        Assert.True(_announced.IndexOf(exported) < _announced.IndexOf(caveat), "the caveat came before the export's own line");
+        Assert.DoesNotContain(
+            _announced.Skip(_announced.IndexOf(exported)),
+            e => SlateUniffiMethods.A11yRender(e).Priority == A11yPriority.High);
+        string[] asked = destination == "present" ? [target] : [];
+        Assert.Equal(asked, _confirmed);
+    }
+
     [Fact]
     public void AnExportOutsideTheVaultStillWritesDirectly()
     {

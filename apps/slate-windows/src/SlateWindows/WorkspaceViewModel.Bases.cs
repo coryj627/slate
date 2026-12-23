@@ -901,9 +901,26 @@ internal sealed partial class WorkspaceViewModel
                     }
                     RunBasesExportWork(
                         () => PublishBasesExport(destination, text),
-                        failure => document.AnnounceEvent(failure is null
-                            ? new A11yEvent.BasesViewExported()
-                            : new A11yEvent.BasesViewExportFailed(failure)));
+                        published =>
+                        {
+                            if (published.Failure is { } failure)
+                            {
+                                document.AnnounceEvent(new A11yEvent.BasesViewExportFailed(failure));
+                                return;
+                            }
+                            // Plan 47 CB-46 (#1955): an export that landed and
+                            // was not indexed is an export; core's caveat
+                            // follows its line.
+                            AdmittedPublication.RunEvery(
+                                () => document.AnnounceEvent(new A11yEvent.BasesViewExported()),
+                                () =>
+                                {
+                                    if (published.Unindexed is { } caveat)
+                                    {
+                                        document.AnnounceEvent(caveat);
+                                    }
+                                });
+                        });
                 });
             });
     }
@@ -933,39 +950,48 @@ internal sealed partial class WorkspaceViewModel
     }
 
     /// <summary>The publication, on a worker, under the observation taken
-    /// before the reader was asked: null on success, else the failure's
-    /// words. The hash is the observed one, never re-read here.</summary>
-    private string? PublishBasesExport(ExportDestination destination, string text)
+    /// before the reader was asked: the failure's words, null on success,
+    /// and, for an export that landed and was not indexed, core's caveat.
+    /// The hash is the observed one, never re-read here.</summary>
+    /// <remarks>Plan 47 CB-46 (#1955): a new file goes through
+    /// CreateExclusiveReporting, which tells a create that landed unindexed
+    /// from one refused. CreateExclusiveBytes threw the same error for both,
+    /// so a landed export was said as failed. The bytes are the same: the
+    /// text's UTF-8 with no byte order mark.</remarks>
+    private (string? Failure, A11yEvent? Unindexed) PublishBasesExport(ExportDestination destination, string text)
     {
         BasesExportPublishingForTests?.Invoke(destination.Path);
         try
         {
             if (destination.Hash is not { } observed)
             {
-                _session.CreateExclusiveBytes(
-                    destination.Path, new System.Text.UTF8Encoding(false).GetBytes(text));
+                if (_session.CreateExclusiveReporting(destination.Path, text)
+                    is CreateExclusiveOutcome.PublishedUnindexed published)
+                {
+                    return (null, new A11yEvent.CreatePublishedUnindexed(
+                        Name: System.IO.Path.GetFileName(destination.Path), Reason: published.ErrorMessage));
+                }
+                return (null, null);
             }
-            else
-            {
-                _ = _session.SaveText(destination.Path, text, observed);
-            }
-            return null;
+            LandedWrite landed = WriteLanded(
+                destination.Path, () => _session.SaveText(destination.Path, text, observed).NewContentHash);
+            return (null, landed.Unindexed);
         }
         catch (VaultException.DestinationExists)
         {
-            return "the file appeared after you chose it; nothing was replaced";
+            return ("the file appeared after you chose it; nothing was replaced", null);
         }
         catch (VaultException.WriteConflict)
         {
-            return "the file changed after you confirmed replacing it; nothing was replaced";
+            return ("the file changed after you confirmed replacing it; nothing was replaced", null);
         }
         catch (VaultException failure)
         {
-            return BasePhrase.ErrorDetail(failure);
+            return (BasePhrase.ErrorDetail(failure), null);
         }
         catch (ObjectDisposedException)
         {
-            return "the vault was closed";
+            return ("the vault was closed", null);
         }
     }
 
@@ -1569,7 +1595,15 @@ internal sealed partial class WorkspaceViewModel
 
     internal IReadOnlyCollection<string> PinnedSavedQueryIdsForTests => _pinnedSavedQueryIds;
 
-    internal void RefreshBaseQueries()
+    internal void RefreshBaseQueries() => StartBaseQueriesRefresh(speakFailure: true);
+
+    /// <summary>Plan 47 CB-46 (#1955, round 3's speech finding): the
+    /// refresh of the vault-event arm, which is silent (INV-4): a failed
+    /// read is dropped with nothing said, and the lists stay as they
+    /// were.</summary>
+    private void RefreshBaseQueriesSilently() => StartBaseQueriesRefresh(speakFailure: false);
+
+    private void StartBaseQueriesRefresh(bool speakFailure)
     {
         BaseQueriesRefreshCountForTests++;
         if (_workspaceDisposed)
@@ -1579,33 +1613,129 @@ internal sealed partial class WorkspaceViewModel
         int generation = Interlocked.Increment(ref _queriesRefreshGeneration);
         if (!_startInteractionBackgroundWork)
         {
-            RefreshBaseQueriesBody(generation);
+            RefreshBaseQueriesBody(generation, speakFailure);
             return;
         }
         // TRACKED into the bounded teardown drain (codex round 6): the
         // three registry reads must not race the session disposal.
-        TrackRetiredBasesWork(Task.Run(() => RefreshBaseQueriesBody(generation)));
+        TrackRetiredBasesWork(Task.Run(() => RefreshBaseQueriesBody(generation, speakFailure)));
     }
 
     /// <summary>Runs ahead of the registry reads; a fact makes it throw, as
     /// an unreadable registry does.</summary>
     internal Action? QueriesRefreshReadForTests { get; set; }
 
-    private void RefreshBaseQueriesBody(int generation)
+    /// <summary>The Queries leaf's three registry lists as one read gave
+    /// them.</summary>
+    private readonly record struct QueriesRegistry(
+        SavedQuerySummary[] SavedQueries,
+        BaseFileSummary[] BaseFiles,
+        DashboardSummary[] Dashboards);
+
+    /// <summary>Reads the Queries leaf's three registry lists.</summary>
+    private QueriesRegistry ReadQueriesRegistry()
+    {
+        QueriesRefreshReadForTests?.Invoke();
+        return new QueriesRegistry(_session.ListSavedQueries(), _session.BasesList(), _session.ListDashboards());
+    }
+
+    /// <summary>Plan 47 CB-46 (#1955, red team F3): the rescan's refresh of
+    /// the Queries leaf's lists, one of its Bases step's counted operations.
+    /// It reads on a worker (inline with background work off), then
+    /// publishes on the dispatcher as every refresh does, and the returned
+    /// task ends after the publication. A read that fails faults the task,
+    /// so the run counts it as an error in its one sentence and retries the
+    /// step; the lists stay as they were and nothing else is said: the
+    /// leaf's own failure line belongs to a refresh the reader asked
+    /// for.</summary>
+    /// <remarks>Opus pass D6: a read that fails while the Queries leaf is
+    /// hidden ends the task without a fault, so the run neither counts nor
+    /// retries it, and the leaf reads its lists again when it is shown. The
+    /// lists are still read while the leaf is hidden: the spoken names of a
+    /// saved query or a dashboard fall back to them when the registry is
+    /// unreadable (SavedQuerySpokenName, DashboardSpokenName). The refresh
+    /// is no reload kind of its own (it bypasses RunKindReload): a new kind
+    /// would change the recovery set's kinds a no-change Refresh records,
+    /// and the step's own "bases" reload already carries the publication
+    /// seam around it.</remarks>
+    internal async Task RefreshBaseQueriesForRescanAsync(CancellationToken cancellation)
+    {
+        BaseQueriesRefreshCountForTests++;
+        if (_workspaceDisposed)
+        {
+            return;
+        }
+
+        int generation = Interlocked.Increment(ref _queriesRefreshGeneration);
+        QueriesRegistry registry = default;
+        Exception? unread = null;
+        if (_startInteractionBackgroundWork)
+        {
+            // Tracked, as the leaf's own read is: the three reads must not
+            // race the session's disposal. The drain tracks the read's end,
+            // which never faults, as every tracked body is; the fault is
+            // this task's, for the run to count.
+            Task<QueriesRegistry> read = Task.Run(() => ReadQueriesRegistry(), cancellation);
+            TrackRetiredBasesWork(read.ContinueWith(
+                static _ => { },
+                CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default));
+            try
+            {
+                registry = await read;
+            }
+            catch (Exception failure) when (failure is VaultException or ObjectDisposedException)
+            {
+                unread = failure;
+            }
+        }
+        else
+        {
+            try
+            {
+                registry = ReadQueriesRegistry();
+            }
+            catch (Exception failure) when (failure is VaultException or ObjectDisposedException)
+            {
+                unread = failure;
+            }
+        }
+
+        if (unread is not null)
+        {
+            bool shown = false;
+            await RunOnDispatcherAsync(() => shown = string.Equals(ActiveLeaf.Id, "queries", StringComparison.Ordinal));
+            if (shown)
+            {
+                throw unread;
+            }
+
+            return;
+        }
+
+        cancellation.ThrowIfCancellationRequested();
+        await RunOnDispatcherAsync(() => PublishQueriesRegistry(
+            generation, registry.SavedQueries, registry.BaseFiles, registry.Dashboards));
+    }
+
+    private void RefreshBaseQueriesBody(int generation, bool speakFailure)
     {
         SavedQuerySummary[] savedQueries;
         BaseFileSummary[] baseFiles;
         DashboardSummary[] dashboards;
         try
         {
-            QueriesRefreshReadForTests?.Invoke();
-            savedQueries = _session.ListSavedQueries();
-            baseFiles = _session.BasesList();
-            dashboards = _session.ListDashboards();
+            (savedQueries, baseFiles, dashboards) = ReadQueriesRegistry();
         }
         catch (Exception failure) when (failure
             is VaultException or ObjectDisposedException)
         {
+            if (!speakFailure)
+            {
+                return;
+            }
+
             RunOnDispatcher(() =>
             {
                 // Same generation gate as success: a stale failure
@@ -1625,62 +1755,121 @@ internal sealed partial class WorkspaceViewModel
             });
             return;
         }
-        RunOnDispatcher(() =>
+        RunOnDispatcher(() => PublishQueriesRegistry(generation, savedQueries, baseFiles, dashboards));
+    }
+
+    /// <summary>Publishes one registry read into the Queries leaf's three
+    /// lists, on the dispatcher, unless a newer refresh was started or the
+    /// workspace is gone.</summary>
+    /// <remarks>Plan 47 CB-46 (#1955, red team F2): a list is rebuilt
+    /// (Clear and Add) only when its listing changed. The rebuild replaces
+    /// every row, the one under the keys too, which the screen reader hears
+    /// as a focus change, so a list the read leaves unchanged keeps every
+    /// row the same element. A base file's listing is its path and its
+    /// name, the two fields the window reads (the row shows the path; open,
+    /// dock and the re-seat read the path and name), so a change to its
+    /// views, warnings, state or index time rebuilds nothing. The
+    /// republish events are raised around every publication, so the window's
+    /// re-seat runs whichever lists were rebuilt.</remarks>
+    private void PublishQueriesRegistry(
+        int generation,
+        SavedQuerySummary[] savedQueries,
+        BaseFileSummary[] baseFiles,
+        DashboardSummary[] dashboards)
+    {
+        if (_workspaceDisposed
+            || Volatile.Read(ref _queriesRefreshGeneration) != generation)
         {
-            if (_workspaceDisposed
-                || Volatile.Read(ref _queriesRefreshGeneration) != generation)
+            return;
+        }
+
+        // The list's order, which the spoken-name authority composes
+        // over too (SavedQueriesInListOrder).
+        Dictionary<string, SavedQuerySummary> savedById = savedQueries.ToDictionary(s => s.Id, StringComparer.Ordinal);
+        SavedQuerySummary[] savedListed =
+        [
+            .. SavedQueriesInListOrder(savedQueries.Select(s => (s.Id, s.Name)))
+                .Select(entry => savedById[entry.Id]),
+        ];
+        BaseFileSummary[] filesListed = [.. baseFiles.OrderBy(f => f.Path, StringComparer.OrdinalIgnoreCase)];
+        Dictionary<string, DashboardSummary> dashboardById = dashboards.ToDictionary(d => d.Id, StringComparer.Ordinal);
+        DashboardSummary[] dashboardsListed =
+        [
+            .. DashboardsInListOrder(dashboards.Select(d => (d.Id, d.Name)))
+                .Select(entry => dashboardById[entry.Id]),
+        ];
+        // W7-7 PR 4 (#1247, R-5; the completeness sweep's G5): the view
+        // re-seats its selection by identity in THIS dispatcher
+        // operation, before WPF re-evaluates a focused element the
+        // rebuild disabled (every action button follows the selection)
+        // or removed (a row).
+        BaseQueriesRepublishing?.Invoke();
+        // Plan 47 CB-17b (red team F4): the end is said whatever happens between, so
+        // the window's flag, which holds the three action groups on through the
+        // rebuild, always falls.
+        // Each list is rebuilt here, by its own name, so the focus
+        // integrity census keys each rebuild to its list.
+        try
+        {
+            if (!SavedQueries.SequenceEqual(savedListed))
             {
-                return;
-            }
-            // W7-7 PR 4 (#1247, R-5; the completeness sweep's G5): the view
-            // re-seats its selection by identity in THIS dispatcher
-            // operation, before WPF re-evaluates a focused element the
-            // rebuild disabled (every action button follows the selection)
-            // or removed (a row).
-            BaseQueriesRepublishing?.Invoke();
-            // Plan 47 CB-17b (red team F4): the end is said whatever happens between, so
-            // the window's flag, which holds the three action groups on through the
-            // rebuild, always falls.
-            try
-            {
-                // The list's order, which the spoken-name authority composes
-                // over too (SavedQueriesInListOrder).
                 SavedQueries.Clear();
-                Dictionary<string, SavedQuerySummary> savedById = savedQueries.ToDictionary(s => s.Id, StringComparer.Ordinal);
-                foreach ((string id, string _) in SavedQueriesInListOrder(savedQueries.Select(s => (s.Id, s.Name))))
+                foreach (SavedQuerySummary summary in savedListed)
                 {
-                    SavedQueries.Add(savedById[id]);
+                    SavedQueries.Add(summary);
                 }
+            }
+
+            if (!BaseFiles.SequenceEqual(filesListed, BaseFileListing.Comparer))
+            {
                 BaseFiles.Clear();
-                foreach (BaseFileSummary file in baseFiles
-                    .OrderBy(f => f.Path, StringComparer.OrdinalIgnoreCase))
+                foreach (BaseFileSummary file in filesListed)
                 {
                     BaseFiles.Add(file);
                 }
-                Dashboards.Clear();
-                Dictionary<string, DashboardSummary> dashboardById = dashboards.ToDictionary(d => d.Id, StringComparer.Ordinal);
-                foreach ((string id, string _) in DashboardsInListOrder(dashboards.Select(d => (d.Id, d.Name))))
-                {
-                    Dashboards.Add(dashboardById[id]);
-                }
-                // Pins prune to live ids (the mac rule).
-                _pinnedSavedQueryIds.RemoveWhere(id =>
-                    !savedQueries.Any(s => string.Equals(s.Id, id, StringComparison.Ordinal)));
             }
-            finally
+
+            if (!Dashboards.SequenceEqual(dashboardsListed))
             {
-                BaseQueriesRepublished?.Invoke();
+                Dashboards.Clear();
+                foreach (DashboardSummary dashboard in dashboardsListed)
+                {
+                    Dashboards.Add(dashboard);
+                }
             }
-        });
+        }
+        finally
+        {
+            // Pins prune to live ids (the mac rule), before the end is
+            // said and whether or not a rebuild threw.
+            _pinnedSavedQueryIds.RemoveWhere(id => !savedById.ContainsKey(id));
+            BaseQueriesRepublished?.Invoke();
+        }
+    }
+
+    /// <summary>A base file's listing in the Queries leaf: the two fields of
+    /// its summary the window reads, its path and its name.</summary>
+    private sealed class BaseFileListing : IEqualityComparer<BaseFileSummary>
+    {
+        internal static BaseFileListing Comparer { get; } = new();
+
+        public bool Equals(BaseFileSummary? x, BaseFileSummary? y) =>
+            x is null || y is null
+                ? ReferenceEquals(x, y)
+                : string.Equals(x.Path, y.Path, StringComparison.Ordinal)
+                    && string.Equals(x.Name, y.Name, StringComparison.Ordinal);
+
+        public int GetHashCode(BaseFileSummary obj) => StringComparer.Ordinal.GetHashCode(obj.Path);
     }
 
     /// <summary>W7-7 PR 4 (#1247; G5): raised on the dispatcher just before
-    /// the Queries leaf's three registry lists are rebuilt (Clear + Add),
-    /// in the same dispatcher operation as <see cref="BaseQueriesRepublished"/>.</summary>
+    /// a registry read is published into the Queries leaf's three lists,
+    /// each rebuilt (Clear + Add) when its listing changed, in the same
+    /// dispatcher operation as <see cref="BaseQueriesRepublished"/>.</summary>
     internal event Action? BaseQueriesRepublishing;
 
-    /// <summary>Raised on the dispatcher just after the three lists are
-    /// rebuilt, in the rebuild's own dispatcher operation.</summary>
+    /// <summary>Raised on the dispatcher just after a registry read is
+    /// published, in the publication's own dispatcher operation.</summary>
     internal event Action? BaseQueriesRepublished;
 
     internal void ToggleSavedQueryPin(string id)
@@ -1807,17 +1996,32 @@ internal sealed partial class WorkspaceViewModel
             _announce(new A11yEvent.BasesPathOutsideVault());
             return;
         }
+        LandedWrite landed;
         try
         {
-            _session.ExportSavedQueryAsBase(id, trimmed);
+            // Plan 47 CB-46 (#1955): an export that landed and was not
+            // indexed is an export, and its caveat follows its line.
+            landed = WriteLanded(trimmed, () =>
+            {
+                _session.ExportSavedQueryAsBase(id, trimmed);
+                return null;
+            });
         }
         catch (VaultException failure)
         {
             _announce(new A11yEvent.BasesSavedQueryExportFailed(BasePhrase.ErrorDetail(failure)));
             return;
         }
-        _announce(new A11yEvent.BasesSavedQueryExported(trimmed));
-        RefreshBaseQueries();
+        AdmittedPublication.RunEvery(
+            () => _announce(new A11yEvent.BasesSavedQueryExported(trimmed)),
+            () =>
+            {
+                if (landed.Unindexed is { } caveat)
+                {
+                    _announce(caveat);
+                }
+            },
+            RefreshBaseQueries);
     }
 
     private void InstallBaseDocumentSeams(BaseDocumentViewModel document)
@@ -2138,19 +2342,29 @@ internal sealed partial class WorkspaceViewModel
                 EndUnwritten(new A11yEvent.PropertyEditConflict(fileName));
                 return done.Task;
             }
+            // Plan 47 CB-46 (#1955): a write that landed and was not indexed
+            // still fails the tab's write, which then ends its task-index
+            // repair lease as a pending repair; the hash core wrote and its
+            // caveat are noted here first, on the worker, and the cell is
+            // published as written.
+            LandedWrite? landed = null;
             Task worker = tab.WriteProperty(
                 tab.SavedContentHash,
-                expectedHash => value is null
-                    ? _session.DeleteProperty(path, key, expectedHash)
-                    : _session.SetProperty(path, key, value, expectedHash),
+                NotingLandedWrite(
+                    path,
+                    expectedHash => value is null
+                        ? _session.DeleteProperty(path, key, expectedHash)
+                        : _session.SetProperty(path, key, value, expectedHash),
+                    noted => landed = noted),
                 WithLeaseRelease(path, EndingWith(
                     (report, failure, _postFailureDiskHash) =>
                     {
-                        if (failure is not null)
+                        if (failure is not null && landed is null)
                         {
                             _announce(new A11yEvent.BasesCellEditFailed(BasePhrase.ErrorDetail(failure)));
                             return;
                         }
+                        string? written = report?.NewContentHash ?? landed?.NewContentHash;
                         // Both steps are attempted (plan 47 CB-9a; codex
                         // round 1): the sentence a tab dirty by now is
                         // told may throw, and the base's refresh, which
@@ -2158,12 +2372,12 @@ internal sealed partial class WorkspaceViewModel
                         AdmittedPublication.RunEvery(
                             () =>
                             {
-                                if (report is not null)
+                                if (written is not null)
                                 {
-                                    _ = tab.RebaselineAfterPropertyWrite(report.NewContentHash, _announce);
+                                    _ = tab.RebaselineAfterPropertyWrite(written, _announce);
                                 }
                             },
-                            () => CompleteBasesWrite(document, row, column, value));
+                            () => CompleteBasesWrite(document, row, column, value, landed?.Unindexed));
                     },
                     done)));
             _saves.TrackWorker(worker);
@@ -2202,7 +2416,7 @@ internal sealed partial class WorkspaceViewModel
         TaskCompletionSource done)
     {
         string path = row.FilePath;
-        SaveReport report;
+        LandedWrite landed;
         // The task-index repair lease brackets the session write, as it does
         // for a tab's property write (WorkspaceTabViewModel.WriteProperty): a
         // property write rewrites the file and re-indexes it, tasks included,
@@ -2215,10 +2429,13 @@ internal sealed partial class WorkspaceViewModel
         try
         {
             hook?.Invoke();
-            report = value is null
+            // Plan 47 CB-46 (#1955): a write that landed and was not indexed
+            // is a write. Its lease ends as a pending repair, and the cell is
+            // published as written with core's caveat after its line.
+            landed = WriteLanded(path, () => (value is null
                 ? _session.DeleteProperty(path, key, expectedContentHash: null)
-                : _session.SetProperty(path, key, value, expectedContentHash: null);
-            _taskIndexRepairs.EndMutation(path, indexConsistent: true);
+                : _session.SetProperty(path, key, value, expectedContentHash: null)).NewContentHash);
+            _taskIndexRepairs.EndMutation(path, indexConsistent: landed.Unindexed is null);
             leaseSettled = true;
         }
         catch (Exception failure) when (failure
@@ -2269,9 +2486,13 @@ internal sealed partial class WorkspaceViewModel
             // (codex round 1): the sentence a dirty tab is told may
             // throw, and it then skips neither another tab on the note
             // nor the refresh, which carries the cell's own sentence.
-            Action[] tabs = [.. TabsShowing(path).Select<(WorkspaceTabViewModel Tab, int Identity), Action>(
-                showing => () => _ = showing.Tab.RebaselineAfterPropertyWrite(report.NewContentHash, _announce))];
-            AdmittedPublication.RunEvery([.. tabs, () => CompleteBasesWrite(document, row, column, value)]);
+            string? written = landed.NewContentHash;
+            Action[] tabs = written is null
+                ? []
+                : [.. TabsShowing(path).Select<(WorkspaceTabViewModel Tab, int Identity), Action>(
+                    showing => () => _ = showing.Tab.RebaselineAfterPropertyWrite(written, _announce))];
+            AdmittedPublication.RunEvery(
+                [.. tabs, () => CompleteBasesWrite(document, row, column, value, landed.Unindexed)]);
         }));
     }
 
@@ -2281,12 +2502,14 @@ internal sealed partial class WorkspaceViewModel
     /// 1: the first cut reached only the tab registry, so the dock
     /// kept stale rows forever) — and let the WRITING document's
     /// publish announce the terminal outcome from its refreshed
-    /// rows.</summary>
+    /// rows, then <paramref name="unindexed"/>, core's caveat for a write
+    /// that landed and was not indexed (plan 47 CB-46, #1955).</summary>
     private void CompleteBasesWrite(
         BaseDocumentViewModel document,
         BasesRow row,
         BasesColumn column,
-        PropertyValue? value)
+        PropertyValue? value,
+        A11yEvent? unindexed = null)
     {
         int funnelId = ++_basesWriteFunnelId;
         _basesFunnelAnnouncedSummaries.Clear();
@@ -2309,39 +2532,89 @@ internal sealed partial class WorkspaceViewModel
         BasesDockDashboard?.Load();
         document.RefreshForFunnel(
             funnelId,
-            onPublished: () => AnnounceBasesCellOutcome(document, row, column, value));
+            onPublished: () => AnnounceBasesCellOutcome(document, row, column, value, unindexed));
     }
 
     private void AnnounceBasesCellOutcome(
         BaseDocumentViewModel document,
         BasesRow row,
         BasesColumn column,
-        PropertyValue? value)
+        PropertyValue? value,
+        A11yEvent? unindexed)
     {
         bool stillPresent = document.Result is { } result
             && result.Rows.Any(candidate =>
                 string.Equals(candidate.FilePath, row.FilePath, StringComparison.Ordinal)
                 && candidate.TaskOrdinal == row.TaskOrdinal);
+        A11yEvent outcome;
         if (!stillPresent)
         {
-            _announce(new A11yEvent.BasesCellRowNoLongerMatches());
-            return;
+            outcome = new A11yEvent.BasesCellRowNoLongerMatches();
         }
-        _announce(value is null
-            ? new A11yEvent.BasesCellCleared(column.Label)
-            : new A11yEvent.BasesCellSaved(
-                column.Label, BaseCellEditPolicy.DisplayValue(value)));
+        else if (value is null)
+        {
+            outcome = new A11yEvent.BasesCellCleared(column.Label);
+        }
+        else
+        {
+            outcome = new A11yEvent.BasesCellSaved(column.Label, BaseCellEditPolicy.DisplayValue(value));
+        }
+        // Plan 47 CB-46 (#1955): core's caveat follows the cell's own line,
+        // and is attempted though that line throws.
+        AdmittedPublication.RunEvery(
+            () => _announce(outcome),
+            () =>
+            {
+                if (unindexed is not null)
+                {
+                    _announce(unindexed);
+                }
+            });
     }
 
+    /// <summary>Runs <paramref name="action"/> on the application's
+    /// dispatcher, or, with no WPF application (a test host, a workspace
+    /// made off the app), on the workspace's own dispatcher, the thread its
+    /// lists and rows belong to: inline when already there, posted
+    /// otherwise. Plan 47 CB-46 (#1955, 7080803604.2): main ran it inline on
+    /// the worker without an application. A dispatcher that has shut down
+    /// has nothing left to show the action's result, and running it on the
+    /// worker would touch that thread's objects off it, so it is
+    /// dropped.</summary>
     private void RunOnDispatcher(Action action)
     {
-        if (System.Windows.Application.Current?.Dispatcher is { } dispatcher
-            && !dispatcher.CheckAccess())
+        System.Windows.Threading.Dispatcher dispatcher =
+            System.Windows.Application.Current?.Dispatcher ?? _saves.Dispatcher;
+        if (dispatcher.CheckAccess())
         {
-            _ = dispatcher.InvokeAsync(action);
+            action();
             return;
         }
-        action();
+        if (dispatcher.HasShutdownStarted || dispatcher.HasShutdownFinished)
+        {
+            return;
+        }
+        // A shut-down that races this check aborts the operation; it does
+        // not throw.
+        _ = dispatcher.InvokeAsync(action);
+    }
+
+    /// <summary><see cref="RunOnDispatcher"/>, with a task that ends when the
+    /// action has run, or at once when it runs inline or is dropped.</summary>
+    private Task RunOnDispatcherAsync(Action action)
+    {
+        System.Windows.Threading.Dispatcher dispatcher =
+            System.Windows.Application.Current?.Dispatcher ?? _saves.Dispatcher;
+        if (dispatcher.CheckAccess())
+        {
+            action();
+            return Task.CompletedTask;
+        }
+        if (dispatcher.HasShutdownStarted || dispatcher.HasShutdownFinished)
+        {
+            return Task.CompletedTask;
+        }
+        return dispatcher.InvokeAsync(action).Task;
     }
 
     private int _basesVaultRefreshTicket;
@@ -2392,6 +2665,16 @@ internal sealed partial class WorkspaceViewModel
         if (!isBaseFile && !CoreDocumentClassification.IsMarkdown(path))
         {
             return;
+        }
+        if (isBaseFile)
+        {
+            // Plan 47 CB-46 (#1955, Opus pass D3): Slate's own create,
+            // rename, move and delete of a base file reach the workspace
+            // only here, never through a rescan, and the Queries leaf's
+            // base files list follows them. The refresh rebuilds only a
+            // list whose listing changed, and is silent as this arm is: a
+            // failed read leaves the lists as they were.
+            RefreshBaseQueriesSilently();
         }
         if (_baseDocuments.Count == 0
             && _dashboardDocuments.Count == 0

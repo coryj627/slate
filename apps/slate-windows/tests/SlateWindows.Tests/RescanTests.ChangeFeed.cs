@@ -353,6 +353,251 @@ public sealed partial class RescanTests
         Assert.Empty(h.Events);
     });
 
+    /// <summary>Plan 47 CB-46 (#1955, red team F3): the rescan's Bases step refreshes the
+    /// Queries leaf's lists, and that refresh was the leaf's own fire-and-forget one: a
+    /// registry read that failed was never counted in the run's outcome, so the run said it
+    /// found the changes and finished cleanly, and the leaf's own failure line (shown leaf)
+    /// was spoken on its own, after the run's sentence. The refresh is one of the step's
+    /// counted operations: the failed read is an error in the run's one sentence, and no
+    /// other line is spoken.</summary>
+    [Fact]
+    public void AQueriesRegistryReadThatFailsInTheRescanIsAnErrorInItsSentence() => RunSta(() =>
+    {
+        using var h = new Harness("feed-queries-read", ("x.md", "# X\n"), ("Seed.base", QueriesBase));
+        // The leaf's own refresh has published, so its read is over before the seam fails.
+        ShowTheQueriesLeaf(h, "Seed.base");
+        h.Workspace.QueriesRefreshReadForTests = () => throw new VaultException.Io("registry refused");
+        using (VaultSession other = VaultSession.OpenFilesystem(h.Root))
+        {
+            _ = other.CreateExclusive(
+                "Notes.base",
+                "filters: 'file.ext == \"md\"'\nviews:\n  - type: table\n    name: Main\n");
+        }
+
+        h.Events.Clear();
+        h.Now += TimeSpan.FromMinutes(1);
+        h.Context.Await(h.Lifecycle.RescanAsync(RescanReason.Explicit));
+        h.Settle();
+
+        AssertTheRunReportedErrors(h);
+        Assert.DoesNotContain(h.Events, e => e is A11yEvent.BasesQueriesRefreshFailed);
+    });
+
+    /// <summary>Plan 47 CB-46 (#1955, Opus pass D6): a registry read that fails while the
+    /// Queries leaf is hidden is no error of the run's. Nothing the reader is shown depends on
+    /// it, and counting it made every Refresh say it finished with errors, for as long as the
+    /// registry stayed unreadable. Two runs in a row each read the registry, fail, and say
+    /// their plain line; showing the leaf then reads the lists again.</summary>
+    [Fact]
+    public void AQueriesRegistryReadThatFailsWhileTheLeafIsHiddenLeavesTheRunsSentencePlain() => RunSta(() =>
+    {
+        using var h = new Harness("feed-queries-hidden", ("x.md", "# X\n"));
+        h.Settle();
+        Assert.NotEqual("queries", h.Workspace.ActiveLeaf.Id);
+        int reads = 0;
+        h.Workspace.QueriesRefreshReadForTests = () =>
+        {
+            _ = Interlocked.Increment(ref reads);
+            throw new VaultException.Io("registry refused");
+        };
+        using (VaultSession other = VaultSession.OpenFilesystem(h.Root))
+        {
+            _ = other.CreateExclusive(
+                "Notes.base",
+                "filters: 'file.ext == \"md\"'\nviews:\n  - type: table\n    name: Main\n");
+        }
+
+        h.Events.Clear();
+        h.Now += TimeSpan.FromMinutes(1);
+        h.Context.Await(h.Lifecycle.RescanAsync(RescanReason.Explicit));
+        h.Settle();
+        Assert.True(Volatile.Read(ref reads) > 0, "premise: the first run never read the registry");
+        Assert.Equal([Explicit1], h.Spoken);
+
+        int readsBefore = Volatile.Read(ref reads);
+        h.Events.Clear();
+        h.Now += TimeSpan.FromMinutes(1);
+        h.Context.Await(h.Lifecycle.RescanAsync(RescanReason.Explicit));
+        h.Settle();
+        Assert.True(Volatile.Read(ref reads) > readsBefore, "premise: the second run never read the registry");
+        Assert.Equal([NoChanges], h.Spoken);
+
+        h.Workspace.QueriesRefreshReadForTests = null;
+        h.Workspace.ActiveLeaf = WorkspaceViewModel.Leaves.First(leaf => leaf.Id == "queries");
+        Assert.True(
+            SettlesTo(h, () => h.Workspace.BaseFiles.Any(file => file.Path == "Notes.base")),
+            "showing the Queries leaf never listed Notes.base");
+    });
+
+    /// <summary>Plan 47 CB-46 (#1955, Opus pass D3): a base file renamed through Slate's own
+    /// route (the Files tree's rename) reaches the workspace as the listener's Renamed event,
+    /// never through a rescan, and the Queries leaf's lists were refreshed only by a rescan's
+    /// Bases step, so the leaf kept offering the old name, which no longer opens. The event's
+    /// base path refreshes the registry: the list names the renamed base with no rescan.</summary>
+    [Fact]
+    public void ABaseFileRenamedInTheFilesTreeIsRenamedInTheQueriesListWithNoRescan() => RunSta(() =>
+    {
+        using var h = new Harness("queries-own-rename", ("x.md", "# X\n"), ("Notes.base", QueriesBase), ("Other.base", QueriesBase));
+        ShowTheQueriesLeaf(h, "Notes.base", "Other.base");
+        h.Sidebar.SelectedNode = Assert.Single(h.Sidebar.RootNodes, node => node.Path == "Notes.base");
+        h.Sidebar.MutationName = "Renamed.base";
+        int changes = h.Lifecycle.FileChangesHandledForTests;
+        int scans = h.ScanCalls;
+
+        Assert.True(h.Sidebar.TryRenameSelected(), h.Sidebar.Status);
+        h.Context.RunUntil(() => h.Lifecycle.FileChangesHandledForTests > changes, "the rename's file change");
+
+        Assert.True(
+            SettlesTo(h, () => h.Workspace.BaseFiles.Any(file => file.Path == "Renamed.base")),
+            $"the Queries list still read {string.Join(", ", h.Workspace.BaseFiles.Select(file => file.Path))} after the rename");
+        Assert.Equal(["Other.base", "Renamed.base"], h.Workspace.BaseFiles.Select(file => file.Path).ToArray());
+        Assert.Equal(scans, h.ScanCalls);
+    });
+
+    /// <summary>Plan 47 CB-46 (#1955, Opus pass D3): the delete arm. A base file trashed
+    /// through the Files tree leaves the Queries list with no rescan.</summary>
+    [Fact]
+    public void ABaseFileDeletedInTheFilesTreeLeavesTheQueriesListWithNoRescan() => RunSta(() =>
+    {
+        using var h = new Harness("queries-own-delete", ("x.md", "# X\n"), ("Notes.base", QueriesBase), ("Other.base", QueriesBase));
+        ShowTheQueriesLeaf(h, "Notes.base", "Other.base");
+        h.Sidebar.SelectedNode = Assert.Single(h.Sidebar.RootNodes, node => node.Path == "Notes.base");
+        int changes = h.Lifecycle.FileChangesHandledForTests;
+        int scans = h.ScanCalls;
+
+        h.Sidebar.DeleteCommand.Execute(null);
+        h.Context.RunUntil(() => h.Sidebar.TrashCompletion.IsCompleted, "the trash");
+        h.Context.RunUntil(() => h.Lifecycle.FileChangesHandledForTests > changes, "the delete's file change");
+        Assert.False(File.Exists(Path.Combine(h.Root, "Notes.base")), "premise: the trash left Notes.base on disk");
+
+        Assert.True(
+            SettlesTo(h, () => h.Workspace.BaseFiles.All(file => file.Path != "Notes.base")),
+            $"the Queries list still read {string.Join(", ", h.Workspace.BaseFiles.Select(file => file.Path))} after the delete");
+        Assert.Equal(["Other.base"], h.Workspace.BaseFiles.Select(file => file.Path).ToArray());
+        Assert.Equal(scans, h.ScanCalls);
+    });
+
+    /// <summary>Plan 47 CB-46 (#1955, Opus pass D5): a registry read that fails with the
+    /// Queries leaf shown is an error of the run's and puts the Bases step in the retry set;
+    /// the next run, a foreground one with nothing in its window, retries the step and the
+    /// lists heal.</summary>
+    [Fact]
+    public void AFailedQueriesReadInTheRetrySetHealsTheListsOnTheNextRun() => RunSta(() =>
+    {
+        using var h = new Harness("feed-queries-retry", ("x.md", "# X\n"), ("Seed.base", QueriesBase));
+        // The leaf's own refresh has published, so its read is over before the seam fails.
+        ShowTheQueriesLeaf(h, "Seed.base");
+        h.Workspace.QueriesRefreshReadForTests = () => throw new VaultException.Io("registry refused");
+        using (VaultSession other = VaultSession.OpenFilesystem(h.Root))
+        {
+            _ = other.CreateExclusive("Notes.base", QueriesBase);
+        }
+
+        h.Events.Clear();
+        h.Now += TimeSpan.FromMinutes(1);
+        h.Context.Await(h.Lifecycle.RescanAsync(RescanReason.Explicit));
+        h.Settle();
+        AssertTheRunReportedErrors(h);
+        Assert.Contains(RescanSurface.Bases, h.Lifecycle.RetrySetForTests);
+        Assert.DoesNotContain(h.Workspace.BaseFiles, file => file.Path == "Notes.base");
+
+        h.Workspace.QueriesRefreshReadForTests = null;
+        h.Events.Clear();
+        h.Now += TimeSpan.FromMinutes(1);
+        h.Context.Await(h.Lifecycle.RescanAsync(RescanReason.Foreground));
+        Assert.True(
+            SettlesTo(h, () => h.Workspace.BaseFiles.Any(file => file.Path == "Notes.base")),
+            "the next run never healed the Queries list");
+        Assert.DoesNotContain(RescanSurface.Bases, h.Lifecycle.RetrySetForTests);
+        Assert.Empty(h.Events);
+    });
+
+    /// <summary>Plan 47 CB-46 (#1955, round 3's speech finding): the vault-event arm of the
+    /// Bases surfaces is silent (INV-4), and D3's refresh of the Queries lists there went
+    /// through the leaf's own refresh, which speaks its failure line while the leaf is shown.
+    /// A base renamed in the Files tree while the registry is unreadable says nothing, and the
+    /// three lists keep the rows they held, still usable.</summary>
+    [Fact]
+    public void ABaseFileRenamedInTheFilesTreeWithTheRegistryUnreadableSaysNothingAndKeepsTheLists() => RunSta(() =>
+    {
+        using var h = new Harness("queries-own-rename-unread", ("x.md", "# X\n"), ("Notes.base", QueriesBase), ("Other.base", QueriesBase));
+        using (VaultSession other = VaultSession.OpenFilesystem(h.Root))
+        {
+            ulong scratch = other.OpenBase("Notes.base");
+            string json;
+            try
+            {
+                json = other.BaseViewQueryJson(scratch, 0);
+            }
+            finally
+            {
+                other.CloseBase(scratch);
+            }
+
+            string query = other.SaveQuery("All notes", description: null, json, SavedQuerySourceSyntax.Builder);
+            _ = other.SaveDashboard("Board", [new DashboardSection(query, null, null)]);
+        }
+
+        ShowTheQueriesLeaf(h, "Notes.base", "Other.base");
+        Assert.True(
+            SettlesTo(h, () => h.Workspace.SavedQueries.Count == 1 && h.Workspace.Dashboards.Count == 1),
+            "premise: the Queries leaf never listed its saved query and dashboard");
+        SavedQuerySummary[] savedBefore = [.. h.Workspace.SavedQueries];
+        DashboardSummary[] dashboardsBefore = [.. h.Workspace.Dashboards];
+        int reads = 0;
+        h.Workspace.QueriesRefreshReadForTests = () =>
+        {
+            _ = Interlocked.Increment(ref reads);
+            throw new VaultException.Io("registry refused");
+        };
+        h.Sidebar.SelectedNode = Assert.Single(h.Sidebar.RootNodes, node => node.Path == "Notes.base");
+        h.Sidebar.MutationName = "Renamed.base";
+        int changes = h.Lifecycle.FileChangesHandledForTests;
+        h.Events.Clear();
+
+        Assert.True(h.Sidebar.TryRenameSelected(), h.Sidebar.Status);
+        h.Context.RunUntil(() => h.Lifecycle.FileChangesHandledForTests > changes, "the rename's file change");
+        Assert.True(SettlesTo(h, () => Volatile.Read(ref reads) > 0), "premise: the rename's file change never read the registry");
+        h.Settle();
+
+        Assert.DoesNotContain(h.Events, e => e is A11yEvent.BasesQueriesRefreshFailed);
+        Assert.Equal(["Notes.base", "Other.base"], h.Workspace.BaseFiles.Select(file => file.Path).ToArray());
+        Assert.Equal(savedBefore, h.Workspace.SavedQueries.ToArray());
+        Assert.Equal(dashboardsBefore, h.Workspace.Dashboards.ToArray());
+    });
+
+    private const string QueriesBase = "filters: 'file.ext == \"md\"'\nviews:\n  - type: table\n    name: Main\n";
+
+    /// <summary>Shows the Queries leaf and waits for its base files list to read
+    /// <paramref name="listed"/>.</summary>
+    private static void ShowTheQueriesLeaf(Harness h, params string[] listed)
+    {
+        h.Workspace.ActiveLeaf = WorkspaceViewModel.Leaves.First(leaf => leaf.Id == "queries");
+        Assert.True(
+            SettlesTo(h, () => h.Workspace.BaseFiles.Select(file => file.Path).SequenceEqual(listed)),
+            $"premise: the Queries list read {string.Join(", ", h.Workspace.BaseFiles.Select(file => file.Path))}");
+    }
+
+    /// <summary>Turns the fact's queue and the WPF dispatcher until
+    /// <paramref name="condition"/> holds, for up to ten seconds; whether it held.</summary>
+    private static bool SettlesTo(Harness h, Func<bool> condition)
+    {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        while (!condition())
+        {
+            if (clock.Elapsed > TimeSpan.FromSeconds(10))
+            {
+                return false;
+            }
+
+            h.Context.Drain();
+            PumpedDispatcher.Drain();
+            Thread.Sleep(2);
+        }
+
+        return true;
+    }
+
     /// <summary>A foreground run that finds nothing reads its window and the
     /// open tabs' hashes, reads the head, acknowledges, and touches nothing
     /// else: no listing, no page, no tree refresh, no dependent, no
