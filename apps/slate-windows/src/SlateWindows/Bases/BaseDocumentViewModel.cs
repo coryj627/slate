@@ -708,7 +708,7 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                 ReloadAfterTheSavesPublication();
                 return;
             }
-            ExecuteBody(generation, view, freshViews: views);
+            ExecuteBody(generation, view);
         });
     }
 
@@ -908,7 +908,7 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                 ReloadAfterTheSavesPublication();
                 return;
             }
-            ExecuteBody(generation, (uint)ClampedViewIndex(views.Length), freshViews: views);
+            ExecuteBody(generation, (uint)ClampedViewIndex(views.Length));
         });
     }
 
@@ -1521,15 +1521,16 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                 ActiveViewIndex = 0;
             }
         });
-        // The fresh view list rides as a PARAMETER: the posted Views
-        // assignment above may not have landed yet, and reading the
-        // field here published the wrong "no executable views" banner
-        // on every first asynchronous load (red team round 1 blocker —
-        // masked by synchronous test mode, where Post runs inline).
+        // The run executes the views of the handle it holds, read under the
+        // lock it takes (plan 47 CB-46, #1955), never the published field:
+        // the posted Views assignment above may not have landed yet, and
+        // reading the field here published the wrong "no executable views"
+        // banner on every first asynchronous load (red team round 1 blocker,
+        // masked by synchronous test mode, where Post runs inline). Nor this
+        // body's own list: a save can write between this lock and the run's.
         ExecuteBody(
             generation,
             (uint)ClampedViewIndex(views.Length),
-            freshViews: views,
             cancellation: cancellation);
     }
 
@@ -1695,7 +1696,6 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
         int generation,
         uint view,
         bool announceQuickFilterCount = false,
-        IReadOnlyList<BaseViewSummary>? freshViews = null,
         CancellationToken cancellation = default)
     {
         BeforeExecuteForTests?.Invoke();
@@ -1721,8 +1721,10 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                     return;
                 }
                 // Plan 47 CB-46 (#1955), Codex round 1: the views of the handle this run
-                // holds, never the published list a superseded publication left stale.
-                viewList = freshViews ?? _handleViews;
+                // holds, read under this lock, never the published list a superseded
+                // publication left stale, nor a caller's list read before a save that wrote
+                // since (the delta pass's route (b)).
+                viewList = _handleViews;
                 if (viewList.Count == 0)
                 {
                     // WB-14 (#1397; contract 25 C4 as amended): a definition
