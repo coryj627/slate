@@ -1445,12 +1445,19 @@ public sealed class TasksPanelTests : IDisposable
             "SLATE_TEST_FAULT_REINDEX", "manual-probe");
         try
         {
-            Assert.False(tab.Save());
-            // W7-7 R-7: the status is the sentence that is spoken.
+            // Plan 47 CB-46 (#1955): core reports a save whose bytes landed
+            // and whose index commit failed as a commit, so the save is a
+            // save. This save asked to say nothing: nothing is spoken, and
+            // the status carries "Saved" and core's caveat.
+            Assert.True(tab.Save());
+            Assert.DoesNotContain(announced, e => e is A11yEvent.NoteSaveBlocked or A11yEvent.NoteSaveConflict);
             Assert.Equal(
-                SlateUniffiMethods.A11yRender(
-                    Assert.Single(announced.OfType<A11yEvent.NoteSaveBlocked>())).Text,
+                SlateUniffiMethods.A11yRender(new A11yEvent.NoteSaved("manual-probe.md")).Text + " "
+                    + SlateUniffiMethods.A11yRender(new A11yEvent.CreatePublishedUnindexed(
+                        Name: "manual-probe.md",
+                        Reason: "test fault: injected failure after write, before index commit")).Text,
                 tab.Status);
+            Assert.False(tab.IsDirty);
             // The write landed; the index rolled back.
             Assert.Contains(
                 "- [x] done manually",

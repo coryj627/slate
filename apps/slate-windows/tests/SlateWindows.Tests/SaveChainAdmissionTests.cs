@@ -6486,6 +6486,406 @@ public sealed class SaveChainAdmissionTests
         return header;
     }
 
+    // ---- A write that landed but was not indexed (plan 47 CB-46, #1955) -------
+    //
+    // Core's SavedButUnindexed, and a create's PublishedUnindexed, mean the
+    // bytes are on disk and only the index commit failed: core documents both
+    // as a commit. Each site below says its own success line first, then
+    // core's CreatePublishedUnindexed with core's detail as the reason, and
+    // nothing High after the success line. The seam matches any path that
+    // holds its text, so each fact's note has a name no other test uses.
+
+    private const string LandedUnindexedDetail = "test fault: injected failure after write, before index commit";
+
+    private static string Rendered(A11yEvent spoken) => SlateUniffiMethods.A11yRender(spoken).Text;
+
+    /// <summary>The lines spoken at and after <paramref name="first"/> that
+    /// core gives High priority.</summary>
+    private static A11yEvent[] HighAtOrAfter(List<A11yEvent> spoken, A11yEvent first) =>
+        [.. spoken.Skip(spoken.IndexOf(first))
+            .Where(line => SlateUniffiMethods.A11yRender(line).Priority == A11yPriority.High)];
+
+    /// <summary>Plan 47 CB-46 (#1955, 6978967335.A1): an editor save whose
+    /// write landed and whose index commit failed is a save. It says "Saved"
+    /// and then core's caveat, the status shows both sentences, the tab is
+    /// clean on the bytes it wrote, and the save's task-index repair lease
+    /// ends as a pending repair. The next save is no false conflict. Main
+    /// spoke "Save blocked" (High) and kept the tab dirty on its old hash.</summary>
+    [Fact]
+    public void AnEditorSaveThatLandedUnindexedSaysSavedThenTheCaveatAndLeavesTheTabCleanOnTheWrittenBytes() => RunSta(() =>
+    {
+        using IDisposable envLock = EnvFaultLock.Acquire();
+        const string path = "cb46-save-landed.md";
+        using var h = new Vault("cb46-save-landed", (path, V1));
+        WorkspaceTabViewModel tab = h.Open(path);
+        tab.Text = Edit;
+        h.Events.Clear();
+        bool? pendingAtPublication = null;
+        Task<bool> save;
+        Environment.SetEnvironmentVariable("SLATE_TEST_FAULT_AFTER_WRITE", "cb46-save-landed");
+        try
+        {
+            save = tab.SaveAsync(
+                onSaved: () => pendingAtPublication = h.Workspace.TaskIndexRepairsForTests.HasPendingFor(path),
+                announce: true);
+            h.PumpUntil(() => save.IsCompleted && h.Workspace.SavesIdle, "the landed save's publication");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("SLATE_TEST_FAULT_AFTER_WRITE", null);
+        }
+        h.Settle();
+
+        Assert.Equal(Edit, h.Read(path));
+        Assert.DoesNotContain(h.Events, e => e is A11yEvent.NoteSaveBlocked or A11yEvent.NoteSaveConflict);
+        Assert.True(save.Result, "the landed save reported a failure");
+        A11yEvent saved = Assert.Single(h.Events, e => e is A11yEvent.NoteSaved);
+        A11yEvent.CreatePublishedUnindexed caveat = Assert.IsType<A11yEvent.CreatePublishedUnindexed>(
+            Assert.Single(h.Events, e => e is A11yEvent.CreatePublishedUnindexed));
+        Assert.Equal(path, caveat.Name);
+        Assert.Equal(LandedUnindexedDetail, caveat.Reason);
+        Assert.True(h.Events.IndexOf(saved) < h.Events.IndexOf(caveat), "the caveat came before the save's own line");
+        Assert.Empty(HighAtOrAfter(h.Events, saved));
+        Assert.Equal(Rendered(saved) + " " + Rendered(caveat), tab.Status);
+        Assert.False(tab.IsDirty, "the landed save left the tab dirty");
+        Assert.Equal(h.Session.ReadNoteParts(path).ContentHash, tab.SavedContentHash);
+        Assert.True(pendingAtPublication, "the save's repair lease ended as if the index held the write");
+
+        tab.Text = Edit + "Another edit.\n";
+        h.Events.Clear();
+        Task<bool> next = tab.SaveAsync(announce: true);
+        h.PumpUntil(() => next.IsCompleted && h.Workspace.SavesIdle, "the next save");
+        Assert.True(next.Result, "the save after the landed one failed");
+        Assert.DoesNotContain(h.Events, e => e is A11yEvent.NoteSaveConflict or A11yEvent.NoteSaveBlocked);
+        _ = Assert.Single(h.Events, e => e is A11yEvent.NoteSaved);
+        Assert.Equal(Edit + "Another edit.\n", h.Read(path));
+    });
+
+    /// <summary>Plan 47 CB-46 (#1955, 6978967335.A1), a guard: a note open in two tabs, a
+    /// split to the right, and a save in one whose write landed and whose index commit
+    /// failed. No vault event follows such a write (core returns SavedButUnindexed before it
+    /// notifies), and the other tab needs none: the saving tab's publication mirrors its
+    /// state to every tab on the note (MirrorSamePathDocumentState). So the other tab holds
+    /// the saved text, is neither dirty nor stale, holds the written hash, and its own next
+    /// save is no conflict. A guard, added after the fix: it holds the mirroring, which
+    /// the fix did not change.</summary>
+    [Fact]
+    public void ANoteOpenInTwoTabsFollowsASaveThatLandedUnindexedInTheOther() => RunSta(() =>
+    {
+        using IDisposable envLock = EnvFaultLock.Acquire();
+        const string path = "cb46-twin-landed.md";
+        using var h = new Vault("cb46-twin-landed", (path, V1));
+        WorkspaceTabViewModel tab = h.Open(path);
+        WorkspaceTabViewModel peer = OpenSplitPeer(h, path);
+        tab.Text = Edit;
+        PumpedDispatcher.Drain();
+        h.Events.Clear();
+        Task<bool> save;
+        Environment.SetEnvironmentVariable("SLATE_TEST_FAULT_AFTER_WRITE", "cb46-twin-landed");
+        try
+        {
+            save = tab.SaveAsync(announce: true);
+            h.PumpUntil(() => save.IsCompleted && h.Workspace.SavesIdle, "the landed save's publication");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("SLATE_TEST_FAULT_AFTER_WRITE", null);
+        }
+        h.Settle();
+
+        Assert.True(save.Result, "the landed save reported a failure");
+        Assert.Equal(Edit, h.Read(path));
+        string written = h.Session.ReadNoteParts(path).ContentHash;
+        Assert.Equal(Edit, peer.Text);
+        Assert.False(peer.IsDirty, "the other tab stayed dirty after the landed save");
+        Assert.False(peer.IsExternallyStale, "the other tab was marked stale by its own note's save");
+        Assert.Equal(written, peer.SavedContentHash);
+
+        peer.Text = Edit + "From the other tab.\n";
+        h.Events.Clear();
+        Task<bool> next = peer.SaveAsync(announce: true);
+        h.PumpUntil(() => next.IsCompleted && h.Workspace.SavesIdle, "the other tab's save");
+        Assert.True(next.Result, "the other tab's save after the landed one failed");
+        Assert.DoesNotContain(h.Events, e => e is A11yEvent.NoteSaveConflict or A11yEvent.NoteSaveBlocked);
+        Assert.Equal(Edit + "From the other tab.\n", h.Read(path));
+    });
+
+    /// <summary>Plan 47 CB-46 (#1955, red team F4): core reports a save whose bytes landed
+    /// and whose index commit failed without the written file's identity, and the tab kept
+    /// none, so nothing could prove which version of the file it saved (CB-11's same-note
+    /// proof reads the identity). The save reads the identity back on its worker and keeps
+    /// it, since the file holds the bytes the save wrote: the tab's hash and identity are
+    /// the file's, as after any save.</summary>
+    [Fact]
+    public void AnEditorSaveThatLandedUnindexedKeepsTheWrittenFilesIdentity() => RunSta(() =>
+    {
+        using IDisposable envLock = EnvFaultLock.Acquire();
+        const string path = "cb46-identity-landed.md";
+        using var h = new Vault("cb46-identity-landed", (path, V1));
+        WorkspaceTabViewModel tab = h.Open(path);
+        tab.Text = Edit;
+        h.Events.Clear();
+        Task<bool> save;
+        Environment.SetEnvironmentVariable("SLATE_TEST_FAULT_AFTER_WRITE", "cb46-identity-landed");
+        try
+        {
+            save = tab.SaveAsync(announce: true);
+            h.PumpUntil(() => save.IsCompleted && h.Workspace.SavesIdle, "the landed save's publication");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("SLATE_TEST_FAULT_AFTER_WRITE", null);
+        }
+        h.Settle();
+
+        Assert.True(save.Result, "the landed save reported a failure");
+        _ = Assert.Single(h.Events, e => e is A11yEvent.CreatePublishedUnindexed);
+        IdentifiedText onDisk = h.Session.ReadTextIdentified(path);
+        Assert.Equal(Edit, onDisk.Text);
+        Assert.NotNull(onDisk.FileIdentity);
+        Assert.Equal(onDisk.ContentHash, tab.SavedContentHash);
+        Assert.Equal(onDisk.FileIdentity, tab.FileIdentity);
+    });
+
+    /// <summary>Plan 47 CB-46 (#1955, red team F4, the lead's refinement): the identity a
+    /// landed, unindexed save reads back is kept only when the read finds the bytes the save
+    /// wrote. When the file changes again between the write and that read, or the read
+    /// fails, the tab keeps no identity, and the save is still the landed save it was: it
+    /// succeeds, says "Saved" then core's caveat with nothing High after, shows both in the
+    /// status, and leaves the tab clean on the hash it wrote.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ALandedUnindexedSaveWhoseFileChangesBeforeItsIdentityReadKeepsNoIdentityAndStillSucceeds(bool rewritten) => RunSta(() =>
+    {
+        using IDisposable envLock = EnvFaultLock.Acquire();
+        const string path = "cb46-identity-moved.md";
+        using var h = new Vault("cb46-identity-moved", (path, V1));
+        WorkspaceTabViewModel tab = h.Open(path);
+        tab.Text = Edit;
+        string file = Path.Combine(h.Root, path);
+        int reads = 0;
+        tab.SaveIdentityReadHookForTests = () =>
+        {
+            reads++;
+            if (rewritten)
+            {
+                File.WriteAllText(file, "Rewritten outside Slate.\n");
+            }
+            else
+            {
+                File.Delete(file);
+            }
+        };
+        h.Events.Clear();
+        Task<bool> save;
+        Environment.SetEnvironmentVariable("SLATE_TEST_FAULT_AFTER_WRITE", "cb46-identity-moved");
+        try
+        {
+            save = tab.SaveAsync(announce: true);
+            h.PumpUntil(() => save.IsCompleted && h.Workspace.SavesIdle, "the landed save's publication");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("SLATE_TEST_FAULT_AFTER_WRITE", null);
+        }
+        h.Settle();
+
+        Assert.Equal(1, reads);
+        Assert.True(save.Result, "the landed save reported a failure");
+        Assert.DoesNotContain(h.Events, e => e is A11yEvent.NoteSaveBlocked or A11yEvent.NoteSaveConflict);
+        A11yEvent saved = Assert.Single(h.Events, e => e is A11yEvent.NoteSaved);
+        A11yEvent caveat = Assert.Single(h.Events, e => e is A11yEvent.CreatePublishedUnindexed);
+        Assert.Empty(HighAtOrAfter(h.Events, saved));
+        Assert.Equal(Rendered(saved) + " " + Rendered(caveat), tab.Status);
+        Assert.False(tab.IsDirty, "the landed save left the tab dirty");
+        Assert.Equal(SlateUniffiMethods.EditorTextContentHash(Edit), tab.SavedContentHash);
+        Assert.Null(tab.FileIdentity);
+    });
+
+    /// <summary>Plan 47 CB-46 (#1955, 6978967335.A1, the hashless arm): a tab
+    /// with no saved hash saves by an exclusive create. A create that landed
+    /// unindexed says the same two lines as a save that did, in the same
+    /// order. Main showed the caveat in the status and spoke only "Saved".</summary>
+    [Fact]
+    public void AGhostTabsSaveThatLandedUnindexedSaysSavedThenTheCaveatAsASaveDoes() => RunSta(() =>
+    {
+        using IDisposable envLock = EnvFaultLock.Acquire();
+        const string path = "cb46-ghost-landed.md";
+        using var h = new Vault("cb46-ghost-landed", ("a.md", V1));
+        WorkspaceTabViewModel ghost = h.OpenNow(path);
+        Assert.Null(ghost.SavedContentHash);
+        ghost.Text = Edit;
+        h.Events.Clear();
+        bool? pendingAtPublication = null;
+        Task<bool> save;
+        Environment.SetEnvironmentVariable("SLATE_TEST_FAULT_AFTER_WRITE", "cb46-ghost-landed");
+        try
+        {
+            save = ghost.SaveAsync(
+                onSaved: () => pendingAtPublication = h.Workspace.TaskIndexRepairsForTests.HasPendingFor(path),
+                announce: true);
+            h.PumpUntil(() => save.IsCompleted && h.Workspace.SavesIdle, "the landed create's publication");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("SLATE_TEST_FAULT_AFTER_WRITE", null);
+        }
+        h.Settle();
+
+        Assert.Equal(Edit, h.Read(path));
+        Assert.True(save.Result, "the landed create reported a failure");
+        Assert.DoesNotContain(h.Events, e => e is A11yEvent.NoteSaveBlocked or A11yEvent.NoteSaveConflict);
+        A11yEvent saved = Assert.Single(h.Events, e => e is A11yEvent.NoteSaved);
+        A11yEvent.CreatePublishedUnindexed caveat = Assert.IsType<A11yEvent.CreatePublishedUnindexed>(
+            Assert.Single(h.Events, e => e is A11yEvent.CreatePublishedUnindexed));
+        Assert.Equal(path, caveat.Name);
+        Assert.Contains(LandedUnindexedDetail, caveat.Reason, StringComparison.Ordinal);
+        Assert.True(h.Events.IndexOf(saved) < h.Events.IndexOf(caveat), "the caveat came before the save's own line");
+        Assert.Empty(HighAtOrAfter(h.Events, saved));
+        Assert.Equal(Rendered(saved) + " " + Rendered(caveat), ghost.Status);
+        Assert.False(ghost.IsDirty, "the landed create left the tab dirty");
+        Assert.Equal(h.Session.ReadNoteParts(path).ContentHash, ghost.SavedContentHash);
+        Assert.True(pendingAtPublication, "the create's repair lease ended as if the index held the write");
+    });
+
+    /// <summary>Plan 47 CB-46 (#1955, the lead's ruling, rule 5): a save that
+    /// asked to say nothing (an autosave, a save before a close) stays silent
+    /// when its write landed unindexed, and its status still carries both
+    /// sentences. Main spoke "Save blocked" (High) for it, announce or not.</summary>
+    [Fact]
+    public void AnUnannouncedSaveThatLandedUnindexedSpeaksNothingAndItsStatusCarriesTheCaveat() => RunSta(() =>
+    {
+        using IDisposable envLock = EnvFaultLock.Acquire();
+        const string path = "cb46-quiet-landed.md";
+        using var h = new Vault("cb46-quiet-landed", (path, V1));
+        WorkspaceTabViewModel tab = h.Open(path);
+        tab.Text = Edit;
+        h.Events.Clear();
+        Task<bool> save;
+        Environment.SetEnvironmentVariable("SLATE_TEST_FAULT_AFTER_WRITE", "cb46-quiet-landed");
+        try
+        {
+            save = tab.SaveAsync();
+            h.PumpUntil(() => save.IsCompleted && h.Workspace.SavesIdle, "the landed save's publication");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("SLATE_TEST_FAULT_AFTER_WRITE", null);
+        }
+        h.Settle();
+
+        Assert.Equal(Edit, h.Read(path));
+        Assert.DoesNotContain(
+            h.Events,
+            e => e is A11yEvent.NoteSaveBlocked
+                or A11yEvent.NoteSaveConflict
+                or A11yEvent.NoteSaved
+                or A11yEvent.CreatePublishedUnindexed);
+        Assert.True(save.Result, "the landed save reported a failure");
+        Assert.Equal(
+            Rendered(new A11yEvent.NoteSaved(path)) + " "
+                + Rendered(new A11yEvent.CreatePublishedUnindexed(path, LandedUnindexedDetail)),
+            tab.Status);
+        Assert.False(tab.IsDirty, "the landed save left the tab dirty");
+    });
+
+    /// <summary>Plan 47 CB-46 (#1955, 6978967335.A4): a Bases cell edit
+    /// written through the note's open tab, whose write landed unindexed, is
+    /// a saved cell. The cell's line is spoken and then core's caveat; the
+    /// tab is brought up to the bytes on disk, so its next save is no false
+    /// conflict. Main spoke "Base edit failed" and left the tab on its old
+    /// hash.</summary>
+    [Fact]
+    public void ABasesCellEditThroughAnOpenTabThatLandedUnindexedSaysSavedThenTheCaveatAndRebaselinesTheTab() => RunSta(() =>
+    {
+        using IDisposable envLock = EnvFaultLock.Acquire();
+        const string path = "cb46-cell-tab-landed.md";
+        using var h = new Vault("cb46-cell-tab-landed", (path, Note), ("Notes.base", NotesBase));
+        WorkspaceTabViewModel tab = h.Open(path);
+        (BaseDocumentViewModel document, BasesRow row, BasesColumn column) = StatusCellOn(h, path);
+        Environment.SetEnvironmentVariable("SLATE_TEST_FAULT_AFTER_WRITE", "cb46-cell-tab-landed");
+        try
+        {
+            document.ApplyPropertyEdit!(row, column, new PropertyValue.Text("done"));
+            h.PumpUntil(
+                () => h.Workspace.SavesIdle
+                    && !h.Workspace.PropertyWriteInFlightFor(path)
+                    && h.Events.Any(e => e is A11yEvent.BasesCellSaved or A11yEvent.BasesCellEditFailed),
+                "the landed cell write's publication");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("SLATE_TEST_FAULT_AFTER_WRITE", null);
+        }
+        h.Settle();
+
+        Assert.Contains("status: done", h.Read(path), StringComparison.Ordinal);
+        Assert.DoesNotContain(h.Events, e => e is A11yEvent.BasesCellEditFailed);
+        A11yEvent saved = Assert.Single(h.Events, e => e is A11yEvent.BasesCellSaved);
+        A11yEvent.CreatePublishedUnindexed caveat = Assert.IsType<A11yEvent.CreatePublishedUnindexed>(
+            Assert.Single(h.Events, e => e is A11yEvent.CreatePublishedUnindexed));
+        Assert.Equal(path, caveat.Name);
+        Assert.Equal(LandedUnindexedDetail, caveat.Reason);
+        Assert.True(h.Events.IndexOf(saved) < h.Events.IndexOf(caveat), "the caveat came before the cell's own line");
+        Assert.Empty(HighAtOrAfter(h.Events, saved));
+        Assert.False(tab.IsDirty, "the rebaseline left the tab dirty");
+        Assert.False(tab.IsExternallyStale, "the tab was marked stale over its own write");
+        Assert.Contains("status: done", tab.Text, StringComparison.Ordinal);
+        Assert.Equal(h.Session.ReadNoteParts(path).ContentHash, tab.SavedContentHash);
+
+        tab.Text = tab.Text + "An edit.\n";
+        h.Events.Clear();
+        Task<bool> save = tab.SaveAsync(announce: true);
+        h.PumpUntil(() => save.IsCompleted && h.Workspace.SavesIdle, "the next save");
+        Assert.True(save.Result, "the save after the landed cell write failed");
+        Assert.DoesNotContain(h.Events, e => e is A11yEvent.NoteSaveConflict or A11yEvent.NoteSaveBlocked);
+    });
+
+    /// <summary>Plan 47 CB-46 (#1955, 7080803604.2): a Restore As finishes on
+    /// its worker and answers its row on the workspace's own dispatcher, the
+    /// thread that owns the panel and the tabs it opens. With no WPF
+    /// application (every test host) main ran that publication on the pool
+    /// thread the worker ended on.</summary>
+    [Fact]
+    public void ARestoreAsFinishingOnItsWorkerAnswersItsRowOnTheWorkspacesOwnDispatcher() => RunSta(() =>
+    {
+        using var h = new Vault("cb46-restore-as-thread", ("a.md", "v0\n"));
+        HistoryVersionRow version = AnOlderVersion(h);
+        int owner = Environment.CurrentManagedThreadId;
+        var answers = new ConcurrentQueue<(bool Ok, string? Refusal, int Thread)>();
+        try
+        {
+            h.Workspace.CommitRestoreAsVersion(
+                version.ContentHashAfter,
+                version.AbsoluteDate,
+                "cb46 restored copy.md",
+                (ok, refusal) => answers.Enqueue((ok, refusal, Environment.CurrentManagedThreadId)));
+            h.PumpUntil(() => !answers.IsEmpty, "the Restore As answering its row");
+            (bool Ok, string? Refusal, int Thread) answer = Assert.Single(answers);
+            Assert.True(answer.Ok, answer.Refusal);
+            Assert.Equal(owner, answer.Thread);
+        }
+        finally
+        {
+            h.ReleaseAndDrain();
+        }
+    });
+
+    /// <summary>The base's row for <paramref name="path"/> and its status
+    /// column.</summary>
+    private static (BaseDocumentViewModel Document, BasesRow Row, BasesColumn Column) StatusCellOn(Vault h, string path)
+    {
+        BaseDocumentViewModel document = h.Workspace.BaseDocumentFor("Notes.base");
+        h.PumpUntil(
+            () => document.Result?.Rows.Any(row => row.FilePath == path) == true,
+            "the base's rows");
+        BasesRow row = document.Result!.Rows.Single(candidate => candidate.FilePath == path);
+        BasesColumn column = document.Result.Columns.Single(candidate => candidate.Id == "note.status");
+        h.Events.Clear();
+        return (document, row, column);
+    }
+
     // ---- Harness ---------------------------------------------------------------
 
     /// <summary>A vault on disk and a workspace over it in the app's mode:

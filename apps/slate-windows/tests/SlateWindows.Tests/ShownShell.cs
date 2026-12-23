@@ -46,10 +46,11 @@ internal sealed class ShownShell : IDisposable
     }
 
     /// <summary>Plan 47 CB-17b: with the workspace's interaction work run inline, for a fact
-    /// on the Queries leaf. The registry refresh hands its publication to
-    /// <c>Application.Current</c>'s dispatcher, which no test host has, so on the pool it
-    /// would rebuild the leaf's lists off the window's thread; inline it publishes in the
-    /// caller's turn, as RightPaneLeafRegionTests' own host runs it.</summary>
+    /// on the Queries leaf. With background work on, the registry refresh reads on the pool
+    /// and posts its publication to the workspace's own dispatcher (no test host has an
+    /// <c>Application.Current</c>), so the lists change in a later turn than the caller's;
+    /// inline it reads and publishes in the caller's turn, as RightPaneLeafRegionTests' own
+    /// host runs it.</summary>
     public ShownShell(bool startInteractionBackgroundWork, params (string Path, string Text)[] notes)
         : this(null, startInteractionBackgroundWork, notes)
     {

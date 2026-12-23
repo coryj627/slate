@@ -109,6 +109,120 @@ public sealed class BasesQueriesTests : IDisposable
         Assert.Contains(_announced, line => line is A11yEvent.BasesQueriesRefreshFailed);
     }
 
+    /// <summary>Plan 47 CB-46 (#1955, 6978967335.A7): a saved query exported
+    /// as a base, whose write landed and whose index commit failed, is
+    /// exported. "Exported saved query as" is spoken, then core's caveat
+    /// naming the file, and the Queries leaf's lists are refreshed. Main
+    /// spoke "could not be exported" and refreshed nothing. The seam matches
+    /// any path that holds its text, so the file has a name no other test
+    /// uses.</summary>
+    [Fact]
+    public void ASavedQueryExportThatLandedUnindexedSaysExportedThenTheCaveatAndRefreshesTheLists()
+    {
+        const string path = "cb46-query-landed.base";
+        using WorkspaceViewModel workspace = NewWorkspace();
+        int refreshes = workspace.BaseQueriesRefreshCountForTests;
+        _announced.Clear();
+
+        using (EnvFaultLock.Acquire())
+        {
+            Environment.SetEnvironmentVariable("SLATE_TEST_FAULT_AFTER_WRITE", "cb46-query-landed");
+            try
+            {
+                workspace.ExportSavedQueryAsBase(_savedQueryId, path);
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable("SLATE_TEST_FAULT_AFTER_WRITE", null);
+            }
+        }
+
+        Assert.True(File.Exists(Path.Combine(_fixture.Root, path)), "premise: the export's bytes did not land");
+        Assert.DoesNotContain(_announced, e => e is A11yEvent.BasesSavedQueryExportFailed);
+        var exported = Assert.IsType<A11yEvent.BasesSavedQueryExported>(
+            Assert.Single(_announced, e => e is A11yEvent.BasesSavedQueryExported));
+        Assert.Equal(path, exported.Name);
+        var caveat = Assert.IsType<A11yEvent.CreatePublishedUnindexed>(
+            Assert.Single(_announced, e => e is A11yEvent.CreatePublishedUnindexed));
+        Assert.Equal(path, caveat.Name);
+        Assert.Equal("test fault: injected failure after write, before index commit", caveat.Reason);
+        Assert.True(_announced.IndexOf(exported) < _announced.IndexOf(caveat), "the caveat came before the export's own line");
+        Assert.DoesNotContain(
+            _announced.Skip(_announced.IndexOf(exported)),
+            e => SlateUniffiMethods.A11yRender(e).Priority == A11yPriority.High);
+        Assert.Equal(refreshes + 1, workspace.BaseQueriesRefreshCountForTests);
+    }
+
+    /// <summary>Plan 47 CB-46 (#1955, 7080803604.2): the Queries leaf's
+    /// registry read runs on a worker and its lists are rebuilt on the
+    /// workspace's own dispatcher, the thread that owns the leaf. With no WPF
+    /// application (every test host) main rebuilt them on the pool thread the
+    /// read ended on.</summary>
+    [Fact]
+    public void ARefreshOnItsWorkerRebuildsTheQueriesListsOnTheWorkspacesOwnDispatcher() => StaThread.RunPumped(() =>
+    {
+        using var workspace = new WorkspaceViewModel(
+            _session, _fixture.Root, () => [], _announced.Add, startInteractionBackgroundWork: true);
+        int owner = Environment.CurrentManagedThreadId;
+        int rebuiltOn = 0;
+        workspace.BaseQueriesRepublishing += () =>
+            _ = Interlocked.CompareExchange(ref rebuiltOn, Environment.CurrentManagedThreadId, 0);
+
+        workspace.RefreshBaseQueries();
+
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => Volatile.Read(ref rebuiltOn) != 0 && workspace.SavedQueries.Count == 1),
+            "the refresh never rebuilt the lists");
+        Assert.Equal(owner, Volatile.Read(ref rebuiltOn));
+        Assert.Equal("All notes", Assert.Single(workspace.SavedQueries).Name);
+    }, TimeSpan.FromSeconds(60), "STA test body timed out.");
+
+    /// <summary>Plan 47 CB-46 (#1955, 7080803604.2): a refresh whose read
+    /// ends after the workspace's dispatcher has shut down drops its
+    /// publication. Nothing is left to show the lists, and rebuilding them on
+    /// the worker would touch the leaf's objects off their thread. The worker
+    /// ends without a fault and without waiting on the dead dispatcher. Main
+    /// rebuilt the lists on the worker.</summary>
+    [Fact]
+    public void ARefreshEndingAfterTheWorkspacesDispatcherShutDownDropsItsPublicationWithoutHangingOrThrowing() => RunSta(() =>
+    {
+        var workspace = new WorkspaceViewModel(
+            _session, _fixture.Root, () => [], _announced.Add, startInteractionBackgroundWork: true);
+        using var reading = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        try
+        {
+            int rebuilt = 0;
+            workspace.BaseQueriesRepublishing += () => Interlocked.Increment(ref rebuilt);
+            workspace.QueriesRefreshReadForTests = () =>
+            {
+                reading.Set();
+                _ = release.Wait(Parks.Bound);
+            };
+
+            workspace.RefreshBaseQueries();
+            Task refresh = workspace.RetiredBasesDrains.Last();
+            Assert.True(reading.Wait(TimeSpan.FromSeconds(10)), "the refresh never reached its registry read");
+            System.Windows.Threading.Dispatcher.CurrentDispatcher.InvokeShutdown();
+            Assert.True(
+                System.Windows.Threading.Dispatcher.CurrentDispatcher.HasShutdownFinished,
+                "premise: the workspace's dispatcher did not shut down");
+            release.Set();
+
+            Assert.True(
+                SpinWait.SpinUntil(() => refresh.IsCompleted, TimeSpan.FromSeconds(10)),
+                "the refresh hung on the shut-down dispatcher");
+            Assert.True(refresh.IsCompletedSuccessfully, "the refresh faulted on the shut-down dispatcher");
+            Assert.Equal(0, Volatile.Read(ref rebuilt));
+        }
+        finally
+        {
+            release.Set();
+            workspace.QueriesRefreshReadForTests = null;
+            workspace.Dispose();
+        }
+    });
+
     [Fact]
     public void SavedQueryTabSharesTheDocumentAndExecutes()
     {
