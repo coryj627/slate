@@ -1479,6 +1479,85 @@ public sealed class RightPaneLeafRegionTests
         Assert.True(reviewList.SelectedItem is null, "the Tasks leaf's toggle selected a review row");
     });
 
+    /// <summary>
+    /// #2004, the red team's F7: toggle B fails before its write, so nothing
+    /// is repaired and no reload follows, and its publication dropped the
+    /// record of toggle A, whose page one was still loading. A's page then
+    /// landed the keys on the first row. B's failure keeps A's record.
+    /// </summary>
+    [Fact]
+    public void AnUnrepairedFailedToggleKeepsAnotherTogglesRow() => RunSta(() =>
+    {
+        using var host = new Host();
+        host.Initialize(
+            "tasksReview",
+            backgroundWork: true,
+            ("a.md", "- [ ] a one\n- [ ] a two\n"),
+            ("b.md", "- [ ] b one\n"));
+        (TasksReviewViewModel review, ListBox list) = ShownReview(host, 3, attach: false);
+        ReviewTaskRowViewModel b = review.Rows[IndexOfTask(review, "b one")];
+        ReviewTaskRowViewModel a = review.Rows[IndexOfTask(review, "a two")];
+
+        // The first direct write is B's: it fails before writing.
+        int writes = 0;
+        review.DirectToggleBeforeWriteForTests = () =>
+        {
+            if (Interlocked.Increment(ref writes) == 1)
+            {
+                throw new InvalidOperationException("b's write was refused");
+            }
+        };
+        int readBacks = 0;
+        bool readBackReleased = false;
+        using var readBackGate = new ManualResetEventSlim(false);
+        review.DirectToggleReadBackFaultForTests = () =>
+        {
+            _ = Interlocked.Increment(ref readBacks);
+            readBackReleased = readBackGate.Wait(Parks.Bound);
+        };
+        int loads = 0;
+        bool loadReleased = false;
+        using var loadGate = new ManualResetEventSlim(false);
+        review.InterleaveForTests = () =>
+        {
+            _ = Interlocked.Increment(ref loads);
+            loadReleased = loadGate.Wait(Parks.Bound);
+        };
+        FocusReviewRow(list, review.Rows.IndexOf(a));
+        host.ForgetFocusAndSpeech();
+        try
+        {
+            review.ToggleTask(b);
+            Assert.True(
+                PumpedDispatcher.PumpUntil(() => Volatile.Read(ref readBacks) > 0),
+                "premise: B's failed toggle never reached its read-back.");
+            review.ToggleTask(a);
+            Assert.True(
+                PumpedDispatcher.PumpUntil(() => Volatile.Read(ref loads) > 0),
+                "premise: A's toggle never started its page one.");
+            readBackGate.Set();
+            Assert.True(
+                PumpedDispatcher.PumpUntil(() => host.Announced.OfType<A11yEvent.TaskToggleFailed>().Any()),
+                "premise: B's failure never published.");
+        }
+        finally
+        {
+            readBackGate.Set();
+            loadGate.Set();
+        }
+
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => !review.IsLoading && review.Rows.Count == 3
+                && review.Rows.Any(row => row.Task.Text.StartsWith("a two", StringComparison.Ordinal) && row.Task.Completed)),
+            "premise: A's page one never published its task done.");
+        PumpedDispatcher.Drain();
+        Assert.True(readBackReleased, "B's read-back park ran out before its gate opened.");
+        Assert.True(loadReleased, "A's page one park ran out before its gate opened.");
+        Assert.Contains("- [ ] b one", File.ReadAllText(host.PathOf("b.md")), StringComparison.Ordinal);
+
+        AssertKeysAndSelectionOn(host, list, "a two");
+    });
+
     /// <param name="attach">False leaves the window's lifecycle without
     /// the workspace, for a fact that opens a tab and toggles through the
     /// view model rather than a key.</param>
