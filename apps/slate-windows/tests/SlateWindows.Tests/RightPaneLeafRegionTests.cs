@@ -1479,9 +1479,116 @@ public sealed class RightPaneLeafRegionTests
         Assert.True(reviewList.SelectedItem is null, "the Tasks leaf's toggle selected a review row");
     });
 
-    private static (TasksReviewViewModel Review, ListBox List) ShownReview(Host host, int rows)
+    /// <param name="attach">False leaves the window's lifecycle without
+    /// the workspace, for a fact that opens a tab and toggles through the
+    /// view model rather than a key.</param>
+    /// <summary>
+    /// #2004, the red team's F2: a toggle on a review row whose note is open
+    /// in a tab goes through that tab, and the review's page one reloads
+    /// when the tab's refresh lands. That reload kept no record, so the keys
+    /// landed on the first row. They land on the toggled row.
+    /// </summary>
+    [Fact]
+    public void AReviewToggleThroughAnOpenTabLandsTheKeysOnTheToggledRow() => RunSta(() =>
     {
-        host.AttachWorkspaceToTheWindow();
+        using var host = new Host();
+        host.Initialize("tasksReview", ("todo.md", "- [ ] first\n- [ ] second\n- [ ] third\n"));
+        (TasksReviewViewModel review, ListBox list) = ShownReview(host, 3, attach: false);
+        host.Workspace.OpenPath("todo.md");
+        PumpedDispatcher.Drain();
+        Assert.True(
+            host.Workspace.ActiveGroup.ActiveTab is WorkspaceTabViewModel,
+            "premise: todo.md opened in no tab.");
+        Func<int> publications = PageOnePublications(review);
+        FocusReviewRow(list, 2);
+        host.ForgetFocusAndSpeech();
+
+        review.ToggleTask(review.Rows[2]);
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => publications() > 0 && !review.IsLoading && review.Rows.Count == 3
+                && File.ReadAllText(host.PathOf("todo.md")).Contains("- [x] third", StringComparison.Ordinal)),
+            "premise: the tab's toggle never reached disk and re-published page one.");
+        PumpedDispatcher.Drain();
+
+        AssertKeysAndSelectionOn(host, list, "third");
+    });
+
+    /// <summary>#2004, F2: the open tab holds an older baseline than the
+    /// review's row, so the toggle is refused as stale and page one reloads.
+    /// The reload keeps the toggled row.</summary>
+    [Fact]
+    public void AReviewToggleRefusedAsStaleLandsTheKeysOnTheToggledRow() => RunSta(() =>
+    {
+        using var host = new Host();
+        host.Initialize("tasksReview", ("todo.md", "- [ ] first\n- [ ] second\n- [ ] third\n"));
+        (TasksReviewViewModel review, ListBox list) = ShownReview(host, 3, attach: false);
+        host.Workspace.OpenPath("todo.md");
+        PumpedDispatcher.Drain();
+
+        // Disk moves under the open tab, its ordinals unchanged; the review
+        // reloads with the new hash while the tab keeps the old baseline.
+        _ = host.Session.SaveText("todo.md", "- [ ] first edited\n- [ ] second\n- [ ] third\n", null);
+        review.ForceReload();
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => !review.IsLoading && review.Rows.Count == 3
+                && review.Rows[0].Task.Text.StartsWith("first edited", StringComparison.Ordinal)),
+            "premise: the review never reloaded the edited note.");
+        PumpedDispatcher.Drain();
+        list.UpdateLayout();
+        Func<int> publications = PageOnePublications(review);
+        FocusReviewRow(list, 2);
+        host.ForgetFocusAndSpeech();
+
+        review.ToggleTask(review.Rows[2]);
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => publications() > 0 && !review.IsLoading && review.Rows.Count == 3),
+            "premise: the stale refusal never re-published page one.");
+        PumpedDispatcher.Drain();
+
+        Assert.True(
+            host.Announced.OfType<A11yEvent.TaskToggleConflict>().Any(),
+            "premise: the toggle was not refused as stale.");
+        Assert.Contains("- [ ] third", File.ReadAllText(host.PathOf("todo.md")), StringComparison.Ordinal);
+        AssertKeysAndSelectionOn(host, list, "third");
+    });
+
+    /// <summary>#2004, F2: a tabless toggle whose note changed since the
+    /// row was read is refused as a write conflict, and page one reloads.
+    /// The reload keeps the toggled row.</summary>
+    [Fact]
+    public void AReviewToggleRefusedAsAWriteConflictLandsTheKeysOnTheToggledRow() => RunSta(() =>
+    {
+        using var host = new Host();
+        host.Initialize("tasksReview", ("todo.md", "- [ ] first\n- [ ] second\n- [ ] third\n"));
+        (TasksReviewViewModel review, ListBox list) = ShownReview(host, 3, attach: false);
+        Func<int> publications = PageOnePublications(review);
+        FocusReviewRow(list, 2);
+
+        // The note changes after the row was read, its ordinals unchanged.
+        _ = host.Session.SaveText("todo.md", "- [ ] first edited\n- [ ] second\n- [ ] third\n", null);
+        host.ForgetFocusAndSpeech();
+
+        review.ToggleTask(review.Rows[2]);
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => publications() > 0 && !review.IsLoading && review.Rows.Count == 3
+                && review.Rows[0].Task.Text.StartsWith("first edited", StringComparison.Ordinal)),
+            "premise: the write conflict never re-published page one.");
+        PumpedDispatcher.Drain();
+
+        Assert.True(
+            host.Announced.OfType<A11yEvent.TaskToggleConflict>().Any(),
+            "premise: the toggle was not refused as a write conflict.");
+        Assert.Contains("- [ ] third", File.ReadAllText(host.PathOf("todo.md")), StringComparison.Ordinal);
+        AssertKeysAndSelectionOn(host, list, "third");
+    });
+
+    private static (TasksReviewViewModel Review, ListBox List) ShownReview(Host host, int rows, bool attach = true)
+    {
+        if (attach)
+        {
+            host.AttachWorkspaceToTheWindow();
+        }
+
         TasksReviewViewModel review = host.Workspace.TasksReview;
         review.EnsureLoaded();
         Assert.True(
@@ -1599,6 +1706,8 @@ public sealed class RightPaneLeafRegionTests
         public MainWindow Shell { get; private set; } = null!;
 
         public WorkspaceViewModel Workspace => _workspace!;
+
+        public VaultSession Session => _session!;
 
         public List<A11yEvent> Announced { get; } = [];
 
