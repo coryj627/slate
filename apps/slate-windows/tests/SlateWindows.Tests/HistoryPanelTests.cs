@@ -1225,6 +1225,41 @@ public sealed class HistoryPanelTests : IDisposable
             $"a republish queued before Restore As left the keys on {Describe(focused)}, not the Destination path box");
     });
 
+    /// <summary>
+    /// Plan 47 CB-46 red team F3: Restore on a deleted file runs the recover,
+    /// and a destination that exists opens the Recover As row when the
+    /// recover answers, later. By then the reader may have moved on; the
+    /// row's box took the keys back from wherever they were. Now the box
+    /// takes them only while they are still in the History surface.
+    /// </summary>
+    [Fact]
+    public void ARecoverAsRowThatOpensAfterTheKeysLeftTheSurfaceLeavesThemThere()
+    {
+        using DeletedVaultScenario scenario = DeletedFileScenario("gone.md");
+        StaThread.RunPumped(() =>
+        {
+            using ShownHistory host = ShownDeleted(scenario, "gone.md");
+            Action<bool, bool>? answer = null;
+            host.History.RecoverFromSurface = (_, done) => answer = done;
+            Button restore = host.RestoreButtonFor("gone.md");
+            Assert.True(restore.Focus(), "premise: the Restore button refused the keys.");
+            restore.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            PumpedDispatcher.Drain();
+            Assert.True(answer is not null, "premise: Restore started no recover.");
+            Assert.True(host.Outside.Focus(), "premise: the stop outside the surface refused the keys.");
+
+            answer!(false, true);
+            PumpedDispatcher.Drain();
+
+            Assert.True(
+                host.History.DestinationStaging is { ForDeletedFile: true },
+                "premise: the collision opened no Recover As row.");
+            Assert.True(
+                ReferenceEquals(host.Outside, Keyboard.FocusedElement),
+                $"the Recover As row took the keys from outside the surface to {Describe(Keyboard.FocusedElement)}");
+        });
+    }
+
     /// <summary>A vault whose <paramref name="path"/> was saved through Slate
     /// and then deleted, listed in the second session.</summary>
     private static DeletedVaultScenario DeletedFileScenario(string path) =>
@@ -1319,9 +1354,14 @@ public sealed class HistoryPanelTests : IDisposable
         {
             History = history;
             View = new HistorySurfaceView { Model = history };
+            Outside = new Button { Content = "Outside" };
+            var content = new DockPanel();
+            DockPanel.SetDock(Outside, Dock.Top);
+            content.Children.Add(Outside);
+            content.Children.Add(View);
             _window = new Window
             {
-                Content = View,
+                Content = content,
                 Width = 900,
                 Height = 700,
                 ShowInTaskbar = false,
@@ -1336,6 +1376,10 @@ public sealed class HistoryPanelTests : IDisposable
         public HistoryViewModel History { get; }
 
         public HistorySurfaceView View { get; }
+
+        /// <summary>A stop in the window outside the surface (the editor's
+        /// or another leaf's place).</summary>
+        public Button Outside { get; }
 
         public Window Window => _window;
 
