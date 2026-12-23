@@ -932,14 +932,33 @@ internal sealed class HistorySurfaceView : UserControl
                 {
                     return;
                 }
-                if (landStaging && TryLandStagingFocus())
+                if (landStaging)
                 {
-                    return;
+                    // F3: a row that opens when a recover answers, later,
+                    // finds the reader may have moved on. Keys that left the
+                    // surface stay where they are.
+                    if (KeysLeftTheSurface())
+                    {
+                        return;
+                    }
+                    if (TryLandStagingFocus())
+                    {
+                        return;
+                    }
                 }
                 RestoreFocusKey(focusKey);
             },
             System.Windows.Threading.DispatcherPriority.Input);
     }
+
+    /// <summary>The keys are on a live element outside this surface. Keys
+    /// on nothing, on the window or on an element a render detached are
+    /// still the surface's: the render took their element away.</summary>
+    private bool KeysLeftTheSurface() =>
+        !IsKeyboardFocusWithin
+        && Keyboard.FocusedElement is DependencyObject focused
+        && focused is not Window
+        && !KeysOnADetachedElement();
 
     private static bool KeysOnADetachedElement() =>
         Keyboard.FocusedElement is System.Windows.Media.Visual visual
