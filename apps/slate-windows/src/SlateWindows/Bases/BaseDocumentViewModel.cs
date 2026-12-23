@@ -713,6 +713,7 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                         // sort. One superseded before it was shown does not; one
                         // superseded from here on is dropped by the next run
                         // (DropASortNeverShownLocked).
+                        int definition = _definitionEpoch;
                         TransientSort? newerSort =
                             _engineSort is { } applied
                                 && applied.Generation > save.Generation
@@ -740,25 +741,25 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                                 reload = true;
                             }
                         }
-                        if (landed is null || reload)
+                        // The reopen found another program's definition: a load
+                        // settles the view, the rows and the indicator on it,
+                        // whatever the reader did since this save was asked for
+                        // (Codex rounds 4 and 15).
+                        bool changed = _definitionEpoch != definition;
+                        reload |= changed;
+                        if (!changed && (landed is null || reload))
                         {
-                            // A reopened handle holds no transient sort, and it
-                            // may no longer hold this view: a clear there would
-                            // throw and call a landed write a failure (Codex
-                            // round 4).
+                            // A reopened handle holds no transient sort.
                             _session.BaseSetTransientSort(
                                 handle, save.View, columnId: null, ascending: true);
                         }
                         _engineSort = null;
-                        if (newerSort is null || !TrySetTheEngineSortLocked(handle, newerSort))
+                        if (newerSort is null || changed || !TrySetTheEngineSortLocked(handle, newerSort))
                         {
                             PostTheSortIndicatorClearLocked();
                         }
                         Volatile.Write(ref _loadedDefinitionHash, _session.BaseDefinitionHash(handle));
                         views = _session.BaseViews(handle);
-                        // Another program removed the view before the reopen: a
-                        // load settles the base on the views the file holds.
-                        reload |= save.View >= views.Length;
                         _handleViews = views;
                         ranBefore = _lastRunGeneration;
                     }
@@ -939,7 +940,6 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
         StartWork(() =>
         {
             BaseViewSummary[] views;
-            int epoch;
             int ranBefore;
             VaultException.SavedButUnindexed? landed = null;
             bool reload = false;
@@ -958,6 +958,7 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                         return;
                     }
                     ApplyEditsHookForTests?.Invoke(batch);
+                    int definition = _definitionEpoch;
                     try
                     {
                         _session.BaseApplyEdits(handle, batch);
@@ -979,12 +980,40 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                     }
                     Volatile.Write(ref _loadedDefinitionHash, _session.BaseDefinitionHash(handle));
                     views = _session.BaseViews(handle);
-                    // As the sort save's: the active view was removed before
-                    // the reopen.
-                    reload |= landed is not null && ClampedViewIndex(views.Length) != _activeViewIndex;
+                    // As the sort save's: the reopen found another program's
+                    // definition.
+                    reload |= _definitionEpoch != definition;
                     _handleViews = views;
-                    epoch = _handleEpoch;
+                    int epoch = _handleEpoch;
                     ranBefore = _lastRunGeneration;
+                    // Posted under the lock, so an older save's views never
+                    // publish over a newer one's (Codex round 15).
+                    //
+                    // The write LANDED — the watcher echo is coming, unless it
+                    // landed unindexed, which raises no vault event (plan 47 CB-46,
+                    // the lead's ruling (a)).
+                    if (landed is null)
+                    {
+                        Post(() => DefinitionSelfSaved?.Invoke(Path));
+                    }
+                    Post(() =>
+                    {
+                        if (Volatile.Read(ref _generation) == generation)
+                        {
+                            PublishDefinitionAvailability(unavailable: false);
+                            Views = views;
+                            SortState = null;
+                        }
+                        else
+                        {
+                            PublishTheSavedViews(views, epoch);
+                        }
+                        completed(true);
+                        if (landed is not null)
+                        {
+                            _announce(WorkspaceViewModel.LandedCaveat(Path, landed));
+                        }
+                    });
                 }
             }
             catch (VaultException failure)
@@ -1000,31 +1029,6 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                 });
                 return;
             }
-            // The write LANDED — the watcher echo is coming, unless it
-            // landed unindexed, which raises no vault event (plan 47 CB-46,
-            // the lead's ruling (a)).
-            if (landed is null)
-            {
-                Post(() => DefinitionSelfSaved?.Invoke(Path));
-            }
-            Post(() =>
-            {
-                if (Volatile.Read(ref _generation) == generation)
-                {
-                    PublishDefinitionAvailability(unavailable: false);
-                    Views = views;
-                    SortState = null;
-                }
-                else
-                {
-                    PublishTheSavedViews(views, epoch);
-                }
-                completed(true);
-                if (landed is not null)
-                {
-                    _announce(WorkspaceViewModel.LandedCaveat(Path, landed));
-                }
-            });
             if (reload)
             {
                 ReloadAfterTheSavesPublication();
@@ -1062,7 +1066,8 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
     /// the bytes landed, and reloads the document after its own publication
     /// (<see cref="ReloadAfterTheSavesPublication"/>), since a write that
     /// landed unindexed raises no vault event to reload it. The save reloads
-    /// the same way when the file no longer holds the view it is on. The caller holds
+    /// the same way when the reopen found another program's definition
+    /// (<see cref="_definitionEpoch"/> moved). The caller holds
     /// <c>_ffiLock</c>.</summary>
     private ulong? ReopenAfterALandedWriteLocked(string landedHash)
     {
