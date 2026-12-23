@@ -2293,7 +2293,8 @@ public sealed partial class SearchFieldPublicationTests
     /// folder move that covers it (the first in the list wins), case-only moves of a file and a
     /// folder, the kept row brought only through the moves after its sequence, a row no move
     /// covers taken before one a move covers, task rows told apart by their ordinal, and no
-    /// match. A guard: it holds before the index too.</summary>
+    /// match. The red team's nit: a row path with a trailing slash or a backslash, which the
+    /// walk compares as it is when no move covers it and normalized when one does.</summary>
     [Fact]
     public void TheKeptRowsMatchThroughTheIndexGivesTheWalksAnswer()
     {
@@ -2328,6 +2329,10 @@ public sealed partial class SearchFieldPublicationTests
             ("a case-only folder move, the kept row through it", ["notes/a.md"], [("notes", "Notes")], "notes/a.md", 0, "notes/a.md"),
             ("task rows told apart by ordinal", ["a.md#0", "a.md#1"], [], "a.md#1", 0, "a.md#1"),
             ("task rows under a folder move", ["Projects/a.md#0", "Projects/a.md#1"], folder, "Archive/a.md#1", 1, "Projects/a.md#1"),
+            ("a trailing slash on a row, with no moves", ["a.md/"], [], "a.md", 0, null),
+            ("a backslash on a row no move covers", ["Notes\\a.md"], [("Other", "Moved")], "Notes/a.md", 1, null),
+            ("a backslash on a row a folder move covers", ["Projects\\a.md"], folder, "Archive/a.md", 1, "Projects\\a.md"),
+            ("a trailing slash on the kept row", ["a.md"], [], "a.md/", 0, null),
         ];
         var findings = new Findings();
         foreach ((string name, string[] rows, (string Source, string Destination)[] pairs, string keptAt, long keptSeq, string? expected) in cases)
