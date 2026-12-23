@@ -445,6 +445,54 @@ public sealed class FilesSidebarReadConnectionTests
         Assert.Equal([new A11yEvent.FileListCount(50, null)], rig.Counts());
     }
 
+    /// <summary>#2039 (<c>wikilink_for_path</c>): Copy link stays on the
+    /// session's connection, so the link it copies resolves against the index
+    /// the scan leaves (CB-45c), but the command no longer waits there on the
+    /// UI thread. Pressed during a rescan it returns at once, with nothing
+    /// copied or said while the scan holds; when the scan lets go, the link
+    /// lands on the clipboard and the line is said. Before the fix the press
+    /// waited for the scan: the hold lets go by itself after
+    /// <see cref="HoldLimit"/>, so the fact fails on its deadline instead of
+    /// hanging.</summary>
+    [Fact]
+    public void CopyingAWikilinkDuringARescanReturnsAtOnceAndCopiesWhenTheScanEnds()
+    {
+        using var rig = new Rig();
+        FileTreeNodeViewModel note = rig.Top("note0.md");
+        rig.Sidebar.SelectedNode = note;
+        rig.Context.Drain();
+        rig.ChangeOutside();
+        using (var held = new HeldScan(rig.Session))
+        {
+            rig.Announced.Clear();
+            var clock = Stopwatch.StartNew();
+            rig.Sidebar.CopyWikilinkCommand.Execute(null);
+            clock.Stop();
+
+            held.AssertAnsweredWhileHeld(clock.Elapsed, "Copy link");
+            rig.Context.Drain();
+            Assert.Empty(rig.Copied);
+            Assert.Empty(rig.Announced.OfType<A11yEvent.SelectionCopied>());
+            Assert.DoesNotContain(
+                rig.Announced.OfType<A11yEvent.HostComposed>(),
+                said => said.Text.StartsWith("Copied wikilink", StringComparison.Ordinal));
+            held.Release();
+        }
+
+        string? link = rig.Session.WikilinkForPath("note0.md");
+        Assert.NotNull(link);
+        Assert.True(
+            rig.DrainUntil(
+                () => !rig.Copied.IsEmpty && rig.Announced.OfType<A11yEvent.SelectionCopied>().Any(),
+                TimeSpan.FromSeconds(20)),
+            "the link never reached the clipboard after the scan let go");
+        string line = $"Copied wikilink for {note.DisplayName}.";
+        Assert.Equal(link, Assert.Single(rig.Copied));
+        Assert.Equal(line, rig.Sidebar.Status);
+        Assert.Single(rig.Announced.OfType<A11yEvent.HostComposed>(), said => said.Text == line);
+        Assert.Single(rig.Announced.OfType<A11yEvent.SelectionCopied>());
+    }
+
     private static List<string> TagNames(IEnumerable<SidebarTagViewModel> tags) =>
         [.. tags.SelectMany(tag => TagNames(tag.Children).Prepend(tag.Full))];
 
@@ -519,6 +567,7 @@ public sealed class FilesSidebarReadConnectionTests
             Sidebar = new FilesSidebarViewModel(
                 Session,
                 Announced.Enqueue,
+                copyText: Copied.Enqueue,
                 vaultRoot: Root,
                 localAppDataRoot: DeviceStateForTests.FreshFileRecentsRoot(),
                 filterUiContext: Context,
@@ -545,6 +594,9 @@ public sealed class FilesSidebarReadConnectionTests
         /// <summary>Plan 47 CB-45d: everything the sidebar announced, in
         /// order.</summary>
         public ConcurrentQueue<A11yEvent> Announced { get; } = new();
+
+        /// <summary>#2039: what the sidebar copied, in order.</summary>
+        public ConcurrentQueue<string> Copied { get; } = new();
 
         /// <summary>Plan 47 CB-45d: the filter's spoken counts, in
         /// order.</summary>
