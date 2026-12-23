@@ -1391,8 +1391,9 @@ internal sealed partial class WorkspaceViewModel
         reason.Contains("saved but not indexed:", StringComparison.Ordinal);
 
     /// <summary>Plan 47 CB-9b test seam (Codex round 4): runs just before a
-    /// reconcile from a read reads the note at the path it is given. A fact
-    /// holds the file there so the read fails.</summary>
+    /// reconcile from a read, or a tag edit's read of a note the index did
+    /// not move (#1955, 6978967335.A12), reads the note at the path it is
+    /// given. A fact holds the file there so the read fails.</summary>
     internal Action<string>? ReadBackHookForTests { get; set; }
 
     /// <summary>#1955 (6978967335.A12, plan 47 CB-46): what one read of the
