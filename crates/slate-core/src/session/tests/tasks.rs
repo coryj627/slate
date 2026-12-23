@@ -375,7 +375,7 @@ fn stale_repairs_never_erase_a_replacement_writers_intent() {
     {
         let mut conn = session.conn.lock().unwrap();
         session
-            .reindex_path_locked(&mut conn, "notes/token-race.md", &[old_token])
+            .reindex_path_locked(&mut conn, "notes/token-race.md", &[old_token], None)
             .unwrap();
         let surviving: i64 = conn
             .query_row(
