@@ -8,7 +8,9 @@
 //! combined pages and a files-only page that seeks past directory prefixes.
 //! Opaque keyset cursors are session-, scope-, parent-, and snapshot-bound.
 //! Same- or cross-connection mutations fail the whole page instead of
-//! silently combining two index states.
+//! silently combining two index states. A first page, which has no cursor
+//! to restart from, restarts itself a bounded number of times first (plan
+//! 47 CB-46).
 
 use rusqlite::Connection;
 
@@ -22,6 +24,12 @@ use crate::VaultError;
 const MAX_DIRECTORY_PAGE_LIMIT: u32 = 10_000;
 const MAX_DIRECTORY_CURSOR_BYTES: usize = 256 * 1024;
 const SQLITE_PROGRESS_OPS: i32 = 1_000;
+/// How many times a first page restarts when the index changed while it
+/// read (plan 47 CB-46, the restart half of #2012). A first page carries no
+/// cursor, so its caller has nothing to restart from but the request
+/// itself. Only a page on the session's connection, outside a read
+/// transaction, can see the index change. The Windows tag walk's bound.
+const FIRST_PAGE_RESTARTS: u32 = 3;
 pub(super) const FILE_PARENT_EXPRESSION: &str = "CASE WHEN length(path) = length(name) THEN '' \
      ELSE substr(path, 1, length(path) - length(name) - 1) END";
 
@@ -539,22 +547,29 @@ impl VaultSession {
             }
             None => None,
         };
+        let first_page = pinned.is_none();
         self.read_indexed_from(cancel, pinned, |conn, source| {
-            let snapshot = DirectorySnapshot::capture(conn, source)?;
-            let page = list_dir_children_page_impl(
-                conn,
-                parent_path,
-                paging.clone(),
-                cancel,
-                snapshot,
-                self.directory_cursor_nonce,
-                scope,
-            )?;
-            check_cancel(cancel)?;
-            if DirectorySnapshot::capture(conn, source)? != snapshot {
-                return Err(stale_cursor_error());
+            let mut restarts = 0;
+            loop {
+                let snapshot = DirectorySnapshot::capture(conn, source)?;
+                let page = list_dir_children_page_impl(
+                    conn,
+                    parent_path,
+                    paging.clone(),
+                    cancel,
+                    snapshot,
+                    self.directory_cursor_nonce,
+                    scope,
+                )?;
+                check_cancel(cancel)?;
+                if DirectorySnapshot::capture(conn, source)? == snapshot {
+                    return Ok(page);
+                }
+                if !first_page || restarts == FIRST_PAGE_RESTARTS {
+                    return Err(stale_cursor_error());
+                }
+                restarts += 1;
             }
-            Ok(page)
         })
     }
 }
