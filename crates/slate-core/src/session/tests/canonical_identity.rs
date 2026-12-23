@@ -918,6 +918,12 @@ struct OneAliasProvider {
     lookup_fails_for: std::sync::Mutex<Option<&'static str>>,
     alias_answers: std::sync::Mutex<std::collections::VecDeque<&'static str>>,
     lookups: std::sync::atomic::AtomicUsize,
+    /// The paths `canonical_path` was asked for, in order.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    looked_up: std::sync::Mutex<Vec<String>>,
+    /// A path whose kind `mutation_path_kind` cannot read: with `true` the
+    /// read fails, with `false` it answers nothing.
+    kind_unread_for: std::sync::Mutex<Option<(&'static str, bool)>>,
 }
 
 /// In `alias_answers`: this lookup fails, as a read of an unreachable
@@ -931,6 +937,29 @@ impl OneAliasProvider {
         } else {
             relative
         }
+    }
+
+    /// `relative` spelled under the stored folders, for a path other than
+    /// the alias that lies under one or more of the alias's folders: the
+    /// longest run of the alias's folders it starts with takes the stored
+    /// path's spelling of those folders.
+    fn under_alias_folders(&self, relative: &str) -> Option<String> {
+        if relative == self.alias {
+            return None;
+        }
+        let alias_parts: Vec<&str> = self.alias.split('/').collect();
+        let parts: Vec<&str> = relative.split('/').collect();
+        let shared = alias_parts[..alias_parts.len() - 1]
+            .iter()
+            .zip(&parts[..parts.len() - 1])
+            .take_while(|(alias_part, part)| alias_part == part)
+            .count();
+        if shared == 0 {
+            return None;
+        }
+        let mut spelled: Vec<&str> = self.stored.split('/').take(shared).collect();
+        spelled.extend(&parts[shared..]);
+        Some(spelled.join("/"))
     }
 }
 
@@ -969,6 +998,15 @@ impl VaultProvider for OneAliasProvider {
         self.inner.stat(self.through(relative))
     }
     fn mutation_path_kind(&self, path: &str) -> Result<Option<EntryKind>, VaultError> {
+        match *self.kind_unread_for.lock().unwrap() {
+            Some((unread, true)) if unread == path => {
+                return Err(VaultError::Io(std::io::Error::other(
+                    "test: the kind cannot be read",
+                )));
+            }
+            Some((unread, false)) if unread == path => return Ok(None),
+            _ => {}
+        }
         self.inner.mutation_path_kind(self.through(path))
     }
     fn mutation_path_exists(&self, path: &str) -> Result<bool, VaultError> {
@@ -977,10 +1015,21 @@ impl VaultProvider for OneAliasProvider {
     fn canonical_path(&self, path: &str) -> Result<Option<String>, VaultError> {
         self.lookups
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.looked_up.lock().unwrap().push(path.to_string());
         if *self.lookup_fails_for.lock().unwrap() == Some(path) {
             return Err(VaultError::Io(std::io::Error::other(
                 "test: the stored spelling cannot be read",
             )));
+        }
+        // A volume that aliases a path aliases its folders too: a folder of
+        // the alias answers with the stored path's folder at its depth.
+        if self.alias.len() > path.len()
+            && self.alias.starts_with(path)
+            && self.alias.as_bytes()[path.len()] == b'/'
+        {
+            let depth = path.split('/').count();
+            let folder: Vec<&str> = self.stored.split('/').take(depth).collect();
+            return Ok(Some(folder.join("/")));
         }
         if path == self.alias
             && let Some(answer) = self.alias_answers.lock().unwrap().pop_front()
@@ -991,6 +1040,12 @@ impl VaultProvider for OneAliasProvider {
                 )));
             }
             return Ok(Some(answer.to_string()));
+        }
+        // A path beneath those folders answers under the stored folders too,
+        // as a sibling of the alias does on a volume that folds case,
+        // whatever the volume the test runs on does.
+        if let Some(spelled) = self.under_alias_folders(path) {
+            return self.inner.canonical_path(&spelled);
         }
         self.inner.canonical_path(self.through(path))
     }
@@ -1024,6 +1079,8 @@ fn one_alias_vault_named(
         lookup_fails_for: std::sync::Mutex::new(None),
         alias_answers: std::sync::Mutex::new(std::collections::VecDeque::new()),
         lookups: std::sync::atomic::AtomicUsize::new(0),
+        looked_up: std::sync::Mutex::new(Vec::new()),
+        kind_unread_for: std::sync::Mutex::new(None),
     });
     let session = VaultSession::open(
         Arc::clone(&provider) as Arc<dyn VaultProvider>,
@@ -1752,4 +1809,1909 @@ fn a_folder_recreated_at_its_old_path_keeps_its_row_through_a_folder_move() {
         index_paths(&session, "dirs"),
         strings(&["f1975/sub", "g1975"])
     );
+}
+
+/// A scanned vault holding `files` (each a path and its bytes, with its
+/// folders), on a provider that also reaches `stored` as `alias`.
+fn one_alias_vault_holding(
+    stored: &'static str,
+    alias: &'static str,
+    files: &[(&str, &[u8])],
+) -> (tempfile::TempDir, Arc<OneAliasProvider>, VaultSession) {
+    let tmp = tempfile::tempdir().unwrap();
+    for &(path, bytes) in files {
+        let on_disk = tmp.path().join(path);
+        std::fs::create_dir_all(on_disk.parent().unwrap()).unwrap();
+        std::fs::write(&on_disk, bytes).unwrap();
+    }
+    let provider = Arc::new(OneAliasProvider {
+        inner: FsVaultProvider::new(tmp.path().to_path_buf()),
+        alias,
+        stored,
+        lookup_fails_for: std::sync::Mutex::new(None),
+        alias_answers: std::sync::Mutex::new(std::collections::VecDeque::new()),
+        lookups: std::sync::atomic::AtomicUsize::new(0),
+        looked_up: std::sync::Mutex::new(Vec::new()),
+        kind_unread_for: std::sync::Mutex::new(None),
+    });
+    let session = VaultSession::open(
+        Arc::clone(&provider) as Arc<dyn VaultProvider>,
+        SessionConfig::new(tmp.path().join(".slate")),
+    )
+    .unwrap();
+    session.scan_initial(&CancelToken::new()).unwrap();
+    (tmp, provider, session)
+}
+
+/// A `.base` with one view.
+const BASE_1955: &[u8] = b"views:\n  - type: table\n    name: View\n";
+
+/// #1955 (comment 6934246381, item 1): a `.base` opened through an alias of
+/// its stored spelling adds no `files` row. Before, the open's index check
+/// and its read used the spelling the caller gave, so a base the index held
+/// under its stored spelling got a second row under the alias.
+#[test]
+fn a_base_opened_through_an_alias_adds_no_row() {
+    let (_tmp, _provider, session) = one_alias_vault_holding(
+        "view1955.base",
+        "VIEW1955.base",
+        &[("view1955.base", BASE_1955)],
+    );
+    assert_eq!(index_paths(&session, "files"), strings(&["view1955.base"]));
+
+    session.open_base("VIEW1955.base").unwrap();
+
+    assert_eq!(index_paths(&session, "files"), strings(&["view1955.base"]));
+}
+
+/// A `.base` whose formulas read `this.file.name` and `this.file.path`.
+const BASE_THIS_1955: &str = r#"formulas:
+  selfName: "this.file.name"
+  selfPath: "this.file.path"
+views:
+  - type: table
+    name: View
+    order:
+      - file.name
+      - formula.selfName
+      - formula.selfPath
+"#;
+
+/// #1955, comment 6934246381, item 1, as contract 32 I3 rules it: a
+/// `.base` opened through an alias spelling names the stored spelling as
+/// `this`, so `this.file.name` and `this.file.path` read the one row the
+/// index holds and never the spelling the caller typed.
+#[test]
+fn a_base_opened_through_an_alias_names_the_stored_spelling_as_this() {
+    let (_tmp, _provider, session) = one_alias_vault_holding(
+        "this1955.base",
+        "THIS1955.base",
+        &[("this1955.base", BASE_THIS_1955.as_bytes())],
+    );
+
+    let handle = session.open_base("THIS1955.base").unwrap();
+    let result = session
+        .base_execute(handle, 0, None, None, &CancelToken::new())
+        .unwrap();
+
+    assert_eq!(result.view_error, None);
+    assert_eq!(result.rows.len(), 1);
+    assert_eq!(result.rows[0].values[1].display, "this1955.base");
+    assert_eq!(result.rows[0].values[2].display, "this1955.base");
+}
+
+/// The targets of `source`'s links, in document order.
+fn link_targets(session: &VaultSession, source: &str) -> Vec<Option<String>> {
+    session
+        .outgoing_links(source)
+        .unwrap()
+        .into_iter()
+        .map(|link| link.target_path)
+        .collect()
+}
+
+/// Resolve the one link whose authored target is `target_raw` to
+/// `target_path`, as the index resolved it while a row stood there.
+fn point_link_at(session: &VaultSession, target_raw: &str, target_path: &str) {
+    let conn = session.conn.lock().unwrap();
+    let changed = conn
+        .execute(
+            "UPDATE links SET target_path = ?1 WHERE target_raw = ?2",
+            rusqlite::params![target_path, target_raw],
+        )
+        .unwrap();
+    assert_eq!(changed, 1, "premise: one link names {target_raw}");
+}
+
+/// #1955 (comment 6934246381, item 2), the scan's half: a link another note
+/// resolved to a row under an alias resolves to the stored note once a scan
+/// removes that row. Before, the scan removed the row and left the link on
+/// the alias spelling, where no row stands, and later scans did not change
+/// it, so Backlinks and the graph read it as dangling.
+#[test]
+fn a_link_resolved_to_a_removed_alias_row_resolves_to_the_stored_note_after_a_scan() {
+    let (_tmp, _provider, session) = one_alias_vault_holding(
+        "linked1955.md",
+        "LINKED1955.md",
+        &[
+            ("linked1955.md", "- [ ] one\n".as_bytes()),
+            ("New.md", "[[LINKED1955]]\n".as_bytes()),
+        ],
+    );
+    plant_alias_row(&session, "linked1955.md", "LINKED1955.md");
+    point_link_at(&session, "LINKED1955", "LINKED1955.md");
+
+    session.scan_initial(&CancelToken::new()).unwrap();
+
+    assert_eq!(
+        index_paths(&session, "files"),
+        strings(&["New.md", "linked1955.md"])
+    );
+    assert_eq!(
+        link_targets(&session, "New.md"),
+        vec![Some("linked1955.md".to_string())]
+    );
+}
+
+/// Item 2, the sweep's half: the bind step removes the row under the alias,
+/// and the link that named it resolves to the stored note in the same sweep.
+#[test]
+fn a_link_resolved_to_an_alias_row_the_sweep_removes_resolves_to_the_stored_note() {
+    let (_tmp, _provider, session) = one_alias_vault_holding(
+        "swept1955.md",
+        "SWEPT1955.md",
+        &[
+            ("swept1955.md", "- [ ] one\n".as_bytes()),
+            ("New.md", "[[SWEPT1955]]\n".as_bytes()),
+        ],
+    );
+    plant_alias_row(&session, "swept1955.md", "SWEPT1955.md");
+    point_link_at(&session, "SWEPT1955", "SWEPT1955.md");
+    plant_marker(&session, "SWEPT1955.md", false);
+
+    assert_eq!(vault_tasks(&session), strings(&["swept1955.md: one"]));
+    assert_eq!(
+        index_paths(&session, "files"),
+        strings(&["New.md", "swept1955.md"])
+    );
+    assert_eq!(
+        link_targets(&session, "New.md"),
+        vec![Some("swept1955.md".to_string())]
+    );
+}
+
+/// #1955 (comment 6934246381, item 3): a move that starts after the sweep
+/// selected its markers keeps its source row. The mover takes the
+/// structural lock, plants a held marker under each spelling and renames
+/// the file, all between the sweep's selection and its repair. The repair
+/// sees the held marker under its own writer lock and leaves the path to
+/// the sweep after the move. Before, the repair found the source gone and
+/// removed its row, so the mover's index commit failed on the missing
+/// source and rolled the rename back.
+#[test]
+fn a_move_that_starts_after_the_sweeps_selection_keeps_its_source_row() {
+    let (tmp, session) = make_vault(|provider| {
+        provider.write_file("mover1955.md", b"- [ ] one\n").unwrap();
+    });
+    session.scan_initial(&CancelToken::new()).unwrap();
+    // A save's marker, aged: the sweep selects it.
+    plant_marker(&session, "mover1955.md", false);
+    let db_path = session.conn.lock().unwrap().path().unwrap().to_string();
+    let root = tmp.path().to_path_buf();
+    // A move holds the structural lock from before it plants its markers
+    // until its index commit.
+    let active_move = VaultStructuralLock::acquire(&session.interior).unwrap();
+    crate::session::orphan_repair_seam::install(move || {
+        let conn = crate::db::open_connection(
+            std::path::Path::new(&db_path),
+            crate::db::Access::ReadWrite,
+        )
+        .unwrap();
+        for path in ["mover1955.md", "moved1955.md"] {
+            conn.execute(
+                "INSERT INTO text_write_intents(path, created_ms, token, registered_epoch)
+                 VALUES (?1, ?2, ?3, 0)",
+                rusqlite::params![
+                    path,
+                    VaultSession::HELD_MOVE_MARKER_MS,
+                    fresh_intent_token()
+                ],
+            )
+            .unwrap();
+        }
+        std::fs::rename(root.join("mover1955.md"), root.join("moved1955.md")).unwrap();
+    });
+
+    vault_tasks(&session);
+
+    assert_eq!(index_paths(&session, "files"), strings(&["mover1955.md"]));
+    assert_eq!(
+        index_paths(&session, "text_write_intents"),
+        strings(&["moved1955.md", "mover1955.md", "mover1955.md"])
+    );
+
+    // The move stopped after its rename. Once its lock is free, the next
+    // sweep settles both spellings.
+    drop(active_move);
+    assert_eq!(vault_tasks(&session), strings(&["moved1955.md: one"]));
+    assert_eq!(index_paths(&session, "files"), strings(&["moved1955.md"]));
+    assert_eq!(index_paths(&session, "text_write_intents"), no_markers());
+}
+
+/// #1955 (comment 6934246381, item 5): a mover that stopped after the volume
+/// applied its case-only rename of a folder, and before its index commit,
+/// leaves the folder's row and the note's row under the old spelling and a
+/// held marker under each spelling of the note. After the next task query
+/// the folder is listed once, under the spelling the volume holds. Before,
+/// the sweep moved the note's row and left the folder's row under the old
+/// spelling, so the Files tree showed the old folder, empty, and no new
+/// one until a scan.
+#[test]
+fn a_stopped_case_only_folder_rename_leaves_the_folder_listed_under_the_stored_spelling() {
+    let (_tmp, _provider, session) = one_alias_vault_holding(
+        "docs1955/Note.md",
+        "Docs1955/Note.md",
+        &[("docs1955/Note.md", "- [ ] one\n".as_bytes())],
+    );
+    // The index as the mover left it: every row under the old spelling.
+    {
+        let conn = session.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE files SET path = 'Docs1955/Note.md' WHERE path = 'docs1955/Note.md'",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE dirs SET path = 'Docs1955', name = 'Docs1955' WHERE path = 'docs1955'",
+            [],
+        )
+        .unwrap();
+    }
+    assert_eq!(index_paths(&session, "dirs"), strings(&["Docs1955"]));
+    plant_marker(&session, "Docs1955/Note.md", true);
+    plant_marker(&session, "docs1955/Note.md", true);
+
+    assert_eq!(vault_tasks(&session), strings(&["docs1955/Note.md: one"]));
+    assert_eq!(
+        index_paths(&session, "files"),
+        strings(&["docs1955/Note.md"])
+    );
+    assert_eq!(index_paths(&session, "dirs"), strings(&["docs1955"]));
+    assert_eq!(index_paths(&session, "text_write_intents"), no_markers());
+}
+
+/// #1955 (comment 6934246381, item 6): a folder's case-only rename moves a
+/// stray row with the folder. A stray is a row under the folder that the
+/// rename's frozen list did not hold. Its old path still answers on an
+/// aliasing volume, as an alias of the new one, so the index update asks
+/// the volume for the stored spelling, as it does for the folders inside.
+/// Before, it asked only whether the old path answered, kept the row under
+/// the alias and left both spellings to a sweep.
+#[test]
+fn a_stray_row_under_a_case_renamed_folder_moves_with_it() {
+    let (_tmp, _provider, session) = one_alias_vault_holding(
+        "pile1955/Stray.md",
+        "Pile1955/Stray.md",
+        &[
+            ("pile1955/Note.md", "# note\n".as_bytes()),
+            ("pile1955/Stray.md", "# stray\n".as_bytes()),
+        ],
+    );
+    // The index as it stood before the rename, which the volume applied.
+    {
+        let conn = session.conn.lock().unwrap();
+        for (from, to) in [
+            ("pile1955/Note.md", "Pile1955/Note.md"),
+            ("pile1955/Stray.md", "Pile1955/Stray.md"),
+        ] {
+            conn.execute(
+                "UPDATE files SET path = ?1 WHERE path = ?2",
+                rusqlite::params![to, from],
+            )
+            .unwrap();
+        }
+        conn.execute(
+            "UPDATE dirs SET path = 'Pile1955', name = 'Pile1955' WHERE path = 'pile1955'",
+            [],
+        )
+        .unwrap();
+    }
+    {
+        let mut conn = session.conn.lock().unwrap();
+        let tx = conn.transaction().unwrap();
+        rename_prefix_in_index(
+            &tx,
+            session.provider.as_ref(),
+            "Pile1955",
+            "pile1955",
+            &[(
+                "Pile1955/Note.md".to_string(),
+                "pile1955/Note.md".to_string(),
+            )],
+        )
+        .unwrap();
+        tx.commit().unwrap();
+    }
+
+    assert_eq!(
+        index_paths(&session, "files"),
+        strings(&["pile1955/Note.md", "pile1955/Stray.md"])
+    );
+    assert_eq!(index_paths(&session, "dirs"), strings(&["pile1955"]));
+}
+
+/// #1955 (comment 6934246381, item 6, as narrowed in review): a
+/// stray's old path counts as absent only when the volume answers it with
+/// the path this move gives the row. Under an in-vault junction ancestor
+/// the old path answers with the junction target's spelling, which names
+/// another entry that is there, so the stray's row stays live and both
+/// paths are marked for the sweep to read. The folder rows keep their
+/// rule: a folder reached only through a junction is one no scan indexes
+/// (a scan skips links), so its row follows the move, as a scan's would.
+///
+/// No walk puts a row under a junction: a scan skips links, and a save,
+/// a create or a move refuses a junction among its folders (#1451). The
+/// volume below is what a writer racing the move could leave, so the fact
+/// calls the index step directly.
+#[cfg(windows)]
+#[test]
+fn a_stray_row_under_an_in_vault_junction_ancestor_stays_live() {
+    let (tmp, session) = make_vault(|provider| {
+        provider
+            .write_file("src1955/Stray.md", b"# stray\n")
+            .unwrap();
+        provider
+            .write_file("src1955/sub1955/Note.md", b"# note\n")
+            .unwrap();
+    });
+    session.scan_initial(&CancelToken::new()).unwrap();
+    // The move took `src1955` to `dst1955` with the stray in it; then a
+    // junction at `src1955` leads to `inside1955`, which holds a
+    // `Stray.md` and a `sub1955` of its own.
+    let root = tmp.path();
+    std::fs::rename(root.join("src1955"), root.join("dst1955")).unwrap();
+    std::fs::create_dir_all(root.join("inside1955").join("sub1955")).unwrap();
+    std::fs::write(root.join("inside1955").join("Stray.md"), "# inside\n").unwrap();
+    std::fs::create_dir(root.join("src1955")).unwrap();
+    crate::vault::test_support::junction(&root.join("src1955"), &root.join("inside1955"));
+    let stored = |path: &str| session.canonical_path(path).unwrap();
+    assert_eq!(
+        stored("src1955/Stray.md").as_deref(),
+        Some("inside1955/Stray.md")
+    );
+    assert_eq!(
+        stored("src1955/sub1955").as_deref(),
+        Some("inside1955/sub1955")
+    );
+
+    {
+        let mut conn = session.conn.lock().unwrap();
+        let tx = conn.transaction().unwrap();
+        rename_prefix_in_index(
+            &tx,
+            session.provider.as_ref(),
+            "src1955",
+            "dst1955",
+            &[(
+                "src1955/sub1955/Note.md".to_string(),
+                "dst1955/sub1955/Note.md".to_string(),
+            )],
+        )
+        .unwrap();
+        tx.commit().unwrap();
+    }
+
+    assert_eq!(
+        index_paths(&session, "files"),
+        strings(&["dst1955/sub1955/Note.md", "src1955/Stray.md"])
+    );
+    assert_eq!(
+        index_paths(&session, "text_write_intents"),
+        strings(&["dst1955/Stray.md", "src1955/Stray.md"])
+    );
+    assert_eq!(
+        index_paths(&session, "dirs"),
+        strings(&["dst1955", "dst1955/sub1955"])
+    );
+}
+
+/// 46-03 red team round 1, finding 1: a scan's prune that sets dangling a
+/// link to a row under an alias names the link's source for the graph only
+/// while that source's row stands. Here the source sorts after the alias
+/// row and was deleted too, so the same prune removes it. Before, the
+/// scan's tail replayed a linkset change for the removed source: a debug
+/// build stopped on the replay's assertion, and a release build dropped
+/// the graph.
+#[test]
+fn a_scan_that_prunes_the_source_of_a_link_to_an_alias_row_keeps_the_graph_live() {
+    let (tmp, _provider, session) = one_alias_vault_holding(
+        "a1955.md",
+        "A1955.md",
+        &[
+            ("a1955.md", "# a\n".as_bytes()),
+            ("gone1955.md", "[[A1955]]\n".as_bytes()),
+        ],
+    );
+    plant_alias_row(&session, "a1955.md", "A1955.md");
+    point_link_at(&session, "A1955", "A1955.md");
+    std::fs::remove_file(tmp.path().join("gone1955.md")).unwrap();
+    let _ = session.with_graph(|g| g.node_count()).unwrap(); // the graph is live
+
+    session.scan_initial(&CancelToken::new()).unwrap();
+
+    assert_eq!(index_paths(&session, "files"), strings(&["a1955.md"]));
+    assert!(session.graph_is_built(), "the scan dropped the graph");
+    let fresh = session.graph_rebuild_reference().unwrap();
+    assert!(
+        session.with_graph(|g| g.deep_equals(&fresh)).unwrap(),
+        "the graph after the scan differs from a rebuild"
+    );
+}
+
+/// 46-03 red team round 1, finding 4: a folder's case-only rename whose
+/// stray row (under the old spelling) has a row standing at its new path
+/// already, as a save through the alias writes one, keeps both rows and
+/// marks both paths, and the sweep removes the row under the alias. Before,
+/// the stray's update hit the table's unique path and the rename's index
+/// step failed.
+#[test]
+fn a_stray_row_whose_new_path_has_a_row_already_is_left_to_the_sweep() {
+    let (_tmp, _provider, session) = one_alias_vault_holding(
+        "heap1955/Stray.md",
+        "Heap1955/Stray.md",
+        &[
+            ("heap1955/Note.md", "# note\n".as_bytes()),
+            ("heap1955/Stray.md", "# stray\n".as_bytes()),
+        ],
+    );
+    // The index as it stood before the rename, plus the save's row.
+    plant_alias_row(&session, "heap1955/Stray.md", "Heap1955/Stray.md");
+    {
+        let conn = session.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE files SET path = 'Heap1955/Note.md' WHERE path = 'heap1955/Note.md'",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE dirs SET path = 'Heap1955', name = 'Heap1955' WHERE path = 'heap1955'",
+            [],
+        )
+        .unwrap();
+    }
+    {
+        let mut conn = session.conn.lock().unwrap();
+        let tx = conn.transaction().unwrap();
+        rename_prefix_in_index(
+            &tx,
+            session.provider.as_ref(),
+            "Heap1955",
+            "heap1955",
+            &[(
+                "Heap1955/Note.md".to_string(),
+                "heap1955/Note.md".to_string(),
+            )],
+        )
+        .unwrap();
+        tx.commit().unwrap();
+    }
+    assert_eq!(
+        index_paths(&session, "files"),
+        strings(&["Heap1955/Stray.md", "heap1955/Note.md", "heap1955/Stray.md",])
+    );
+    assert_eq!(
+        index_paths(&session, "text_write_intents"),
+        strings(&["Heap1955/Stray.md", "heap1955/Stray.md"])
+    );
+
+    let _ = vault_tasks(&session);
+
+    assert_eq!(
+        index_paths(&session, "files"),
+        strings(&["heap1955/Note.md", "heap1955/Stray.md"])
+    );
+    assert_eq!(index_paths(&session, "dirs"), strings(&["heap1955"]));
+}
+
+/// 46-03 red team round 1, finding 2: the sweep's bind step never moves a
+/// junction's rows onto its target. A path under an in-vault junction binds
+/// to the target's spelling; the junction itself is a link, which no scan
+/// lists, so its rows stay while a note stands under them (here the old
+/// `proj1955/sub1955/Note.md`) and would otherwise go (Codex round 5).
+/// Before, the bind step took every same-depth folder that differed for an
+/// alias, and moved `proj1955`'s rows onto `arch1955`.
+#[cfg(windows)]
+#[test]
+fn a_bind_through_an_in_vault_junction_moves_no_folder_rows() {
+    let (tmp, session) = make_vault(|provider| {
+        provider
+            .write_file("proj1955/sub1955/Note.md", b"# note\n")
+            .unwrap();
+        provider
+            .write_file("arch1955/Stray.md", b"# stray\n")
+            .unwrap();
+    });
+    session.scan_initial(&CancelToken::new()).unwrap();
+    // `proj1955` went elsewhere outside Slate, and a junction to
+    // `arch1955` took its name.
+    let root = tmp.path();
+    std::fs::rename(root.join("proj1955"), root.join("gone1955")).unwrap();
+    std::fs::create_dir(root.join("proj1955")).unwrap();
+    crate::vault::test_support::junction(&root.join("proj1955"), &root.join("arch1955"));
+    let stored = |path: &str| session.canonical_path(path).unwrap();
+    assert_eq!(
+        stored("proj1955/Stray.md").as_deref(),
+        Some("arch1955/Stray.md")
+    );
+    let dirs = strings(&["arch1955", "proj1955", "proj1955/sub1955"]);
+    assert_eq!(index_paths(&session, "dirs"), dirs);
+    plant_marker(&session, "proj1955/Stray.md", false);
+
+    let _ = vault_tasks(&session);
+
+    assert_eq!(index_paths(&session, "dirs"), dirs);
+}
+
+/// The paths of the graph's file nodes, in the graph's canonical order.
+fn graph_file_nodes(session: &VaultSession) -> Vec<String> {
+    session
+        .with_graph(|g| g.canonical_nodes())
+        .unwrap()
+        .into_iter()
+        .filter_map(|(key, _, _)| match key {
+            crate::graph::NodeKey::Path(path) => Some(path),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A canvas the stand-in aliasing provider stores as `board1955.canvas`.
+const CANVAS_1955: &str = include_str!("../../../tests/fixtures/canvas/sample.canvas");
+
+/// 46-03 red team round 2, finding 1 (item 1's class): a canvas opened
+/// through an alias of its stored spelling adds no `files` row and no
+/// graph node, and the handle's save and close work under the stored
+/// spelling. Before, the open checked and wrote the row under the
+/// caller's spelling, so the index and the graph held the canvas twice
+/// until a scan.
+#[test]
+fn a_canvas_opened_through_an_alias_adds_no_row_and_no_graph_node() {
+    let (_tmp, _provider, session) = one_alias_vault_holding(
+        "board1955.canvas",
+        "BOARD1955.canvas",
+        &[("board1955.canvas", CANVAS_1955.as_bytes())],
+    );
+    let _ = session.with_graph(|g| g.node_count()).unwrap(); // the graph is live
+    assert_eq!(graph_file_nodes(&session), strings(&["board1955.canvas"]));
+
+    let info = session.open_canvas("BOARD1955.canvas").unwrap();
+
+    assert_eq!(
+        index_paths(&session, "files"),
+        strings(&["board1955.canvas"])
+    );
+    assert_eq!(graph_file_nodes(&session), strings(&["board1955.canvas"]));
+
+    let applied = session
+        .canvas_apply(
+            info.handle,
+            crate::canvas::apply::CanvasAction {
+                name: "create card".into(),
+                ops: vec![crate::canvas::apply::CanvasOp::CreateNode {
+                    id: "alias-1955".into(),
+                    content: crate::canvas::apply::CanvasNodeContent::Text {
+                        text: "Through the alias".into(),
+                    },
+                    x: 0.0,
+                    y: 900.0,
+                    width: 260.0,
+                    height: 140.0,
+                    color: None,
+                }],
+            },
+        )
+        .unwrap();
+    assert!(applied.indexed, "the save's index step committed");
+    session.close_canvas(info.handle);
+
+    assert!(
+        session
+            .read_text("board1955.canvas")
+            .unwrap()
+            .contains("Through the alias")
+    );
+    assert_eq!(
+        index_paths(&session, "files"),
+        strings(&["board1955.canvas"])
+    );
+    assert_eq!(graph_file_nodes(&session), strings(&["board1955.canvas"]));
+    assert!(session.graph_is_built(), "the graph was dropped");
+    let fresh = session.graph_rebuild_reference().unwrap();
+    assert!(
+        session.with_graph(|g| g.deep_equals(&fresh)).unwrap(),
+        "the graph differs from a rebuild"
+    );
+}
+
+/// 46-03 red team round 2, finding 2 (item 3's gap on the host's route):
+/// a move that plants its held markers after the host repair's held-marker
+/// check, and before its repair, keeps its source row and its held markers,
+/// and the host hears `Declined`. Once the move's lock is free, the host's
+/// retry repairs the old path and the next sweep settles both spellings.
+/// The repair reads the deferral again under its own writer lock, as the
+/// sweep's does. Before, the repair found the source gone, removed its row
+/// and reported `Repaired`, and the move's index commit then failed on the
+/// missing source. The mover here is in this process, so its claim is the
+/// in-process one. That a mover in another process meets the same check
+/// through the structural lock's sidecar file is read from the code.
+#[test]
+fn a_move_that_starts_after_the_host_repairs_marker_check_keeps_its_source_row() {
+    let (tmp, session) = make_vault(|provider| {
+        provider.write_file("host1955.md", b"- [ ] one\n").unwrap();
+    });
+    session.scan_initial(&CancelToken::new()).unwrap();
+    let db_path = session.conn.lock().unwrap().path().unwrap().to_string();
+    let root = tmp.path().to_path_buf();
+    let active_move = VaultStructuralLock::acquire(&session.interior).unwrap();
+    crate::session::orphan_repair_seam::install(move || {
+        let conn = crate::db::open_connection(
+            std::path::Path::new(&db_path),
+            crate::db::Access::ReadWrite,
+        )
+        .unwrap();
+        for path in ["host1955.md", "hosted1955.md"] {
+            conn.execute(
+                "INSERT INTO text_write_intents(path, created_ms, token, registered_epoch)
+                 VALUES (?1, ?2, ?3, 0)",
+                rusqlite::params![
+                    path,
+                    VaultSession::HELD_MOVE_MARKER_MS,
+                    fresh_intent_token()
+                ],
+            )
+            .unwrap();
+        }
+        std::fs::rename(root.join("host1955.md"), root.join("hosted1955.md")).unwrap();
+    });
+
+    let outcome = session.repair_or_contain_path("host1955.md").unwrap();
+
+    assert_eq!(outcome, TaskIndexRepairOutcome::Declined);
+    assert_eq!(index_paths(&session, "files"), strings(&["host1955.md"]));
+    assert_eq!(
+        index_paths(&session, "text_write_intents"),
+        strings(&["host1955.md", "hosted1955.md"])
+    );
+
+    // The move stopped after its rename. Once its lock is free, the host's
+    // retry repairs the old path, and the next sweep settles both spellings.
+    drop(active_move);
+    assert_eq!(
+        session.repair_or_contain_path("host1955.md").unwrap(),
+        TaskIndexRepairOutcome::Repaired
+    );
+    assert_eq!(vault_tasks(&session), strings(&["hosted1955.md: one"]));
+    assert_eq!(index_paths(&session, "files"), strings(&["hosted1955.md"]));
+    assert_eq!(index_paths(&session, "text_write_intents"), no_markers());
+}
+
+/// The files the Files tree reaches from the root, walking each folder's
+/// listing as the tree does.
+fn tree_files(session: &VaultSession) -> Vec<String> {
+    let cancel = CancelToken::new();
+    let mut folders = vec![String::new()];
+    let mut files = Vec::new();
+    while let Some(folder) = folders.pop() {
+        let page = session
+            .list_dir_children_page(&folder, Paging::first(50), &cancel)
+            .unwrap();
+        folders.extend(page.dirs.into_iter().map(|dir| dir.path));
+        files.extend(page.files.into_iter().map(|file| file.path));
+    }
+    files.sort();
+    files
+}
+
+/// 46-03 red team round 2, nit 5, and round 3, finding 1: a folder lookup
+/// that fails in the sweep's bind step moves none of that folder's rows,
+/// and nothing else fails. The note binds to its stored spelling and its
+/// markers clear. The stored folder gets its row, since the note's own
+/// lookup answered with it, so the Files tree reaches the note; the old
+/// folder's row stays, empty, and the next scan removes it. Before round 2
+/// the failed folder lookup failed the whole bind, and the marker's repair
+/// with it; before round 3 the stored folder had no row until a scan, so
+/// the tree did not reach the note.
+#[test]
+fn a_folder_lookup_that_fails_in_the_bind_step_leaves_the_note_in_the_files_tree() {
+    let (_tmp, provider, session) = one_alias_vault_holding(
+        "dossier1955/Note.md",
+        "Dossier1955/Note.md",
+        &[("dossier1955/Note.md", "- [ ] one\n".as_bytes())],
+    );
+    {
+        let conn = session.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE files SET path = 'Dossier1955/Note.md' WHERE path = 'dossier1955/Note.md'",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE dirs SET path = 'Dossier1955', name = 'Dossier1955'
+             WHERE path = 'dossier1955'",
+            [],
+        )
+        .unwrap();
+    }
+    plant_marker(&session, "Dossier1955/Note.md", true);
+    plant_marker(&session, "dossier1955/Note.md", true);
+    *provider.lookup_fails_for.lock().unwrap() = Some("Dossier1955");
+
+    assert_eq!(
+        vault_tasks(&session),
+        strings(&["dossier1955/Note.md: one"])
+    );
+    assert_eq!(
+        index_paths(&session, "files"),
+        strings(&["dossier1955/Note.md"])
+    );
+    assert_eq!(index_paths(&session, "text_write_intents"), no_markers());
+    assert_eq!(
+        index_paths(&session, "dirs"),
+        strings(&["Dossier1955", "dossier1955"])
+    );
+    assert_eq!(tree_files(&session), strings(&["dossier1955/Note.md"]));
+
+    session.scan_initial(&CancelToken::new()).unwrap();
+
+    assert_eq!(index_paths(&session, "dirs"), strings(&["dossier1955"]));
+    assert_eq!(tree_files(&session), strings(&["dossier1955/Note.md"]));
+}
+
+/// 46-03 red team round 3, finding 2: below a folder whose lookup failed,
+/// a folder the volume answers with the stored folder moves from the
+/// spelling its rows stand under, the failed folder's. The failed folder's
+/// row stays, empty, until a scan, and the moved folder's row goes under
+/// the stored folder. Before, the bind step built the folder's old path
+/// from the stored spelling of the folder above, which no row held, so
+/// nothing moved and the index held two folder trees until a scan.
+#[test]
+fn a_folder_below_a_failed_folder_lookup_moves_from_the_spelling_it_stands_under() {
+    let (_tmp, provider, session) = one_alias_vault_holding(
+        "case1955/deep1955/Note.md",
+        "Case1955/Deep1955/Note.md",
+        &[("case1955/deep1955/Note.md", "- [ ] one\n".as_bytes())],
+    );
+    {
+        let conn = session.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE files SET path = 'Case1955/Deep1955/Note.md'
+             WHERE path = 'case1955/deep1955/Note.md'",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE dirs SET path = 'Case1955', name = 'Case1955' WHERE path = 'case1955'",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE dirs SET path = 'Case1955/Deep1955', parent_path = 'Case1955',
+                             name = 'Deep1955'
+             WHERE path = 'case1955/deep1955'",
+            [],
+        )
+        .unwrap();
+    }
+    plant_marker(&session, "Case1955/Deep1955/Note.md", true);
+    plant_marker(&session, "case1955/deep1955/Note.md", true);
+    *provider.lookup_fails_for.lock().unwrap() = Some("Case1955");
+
+    assert_eq!(
+        vault_tasks(&session),
+        strings(&["case1955/deep1955/Note.md: one"])
+    );
+    assert_eq!(
+        index_paths(&session, "files"),
+        strings(&["case1955/deep1955/Note.md"])
+    );
+    assert_eq!(index_paths(&session, "text_write_intents"), no_markers());
+    assert_eq!(
+        index_paths(&session, "dirs"),
+        strings(&["Case1955", "case1955", "case1955/deep1955"])
+    );
+    assert_eq!(
+        tree_files(&session),
+        strings(&["case1955/deep1955/Note.md"])
+    );
+
+    session.scan_initial(&CancelToken::new()).unwrap();
+
+    assert_eq!(
+        index_paths(&session, "dirs"),
+        strings(&["case1955", "case1955/deep1955"])
+    );
+}
+
+/// The index as a mover left it that stopped after the volume applied its
+/// case-only rename of the root folder `old` to `stored`: every row under
+/// the folder, and the folder's own, under the old spelling.
+fn index_under_old_folder_spelling(session: &VaultSession, stored: &str, old: &str) {
+    let conn = session.conn.lock().unwrap();
+    let under = "substr(path, 1, length(?1) + 1) = ?1 || '/'";
+    conn.execute(
+        &format!("UPDATE files SET path = ?2 || substr(path, length(?1) + 1) WHERE {under}"),
+        rusqlite::params![stored, old],
+    )
+    .unwrap();
+    conn.execute(
+        &format!(
+            "UPDATE dirs SET path = ?2 || substr(path, length(?1) + 1),
+                             parent_path = ?2 || substr(parent_path, length(?1) + 1)
+             WHERE {under}"
+        ),
+        rusqlite::params![stored, old],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE dirs SET path = ?2, name = ?2 WHERE path = ?1",
+        rusqlite::params![stored, old],
+    )
+    .unwrap();
+}
+
+/// The id of the `dirs` row at `path`.
+fn dir_id(session: &VaultSession, path: &str) -> i64 {
+    session
+        .conn
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT id FROM dirs WHERE path = ?1",
+            rusqlite::params![path],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
+/// 46-03 Codex round 1: a scoped repair binds one note of a folder whose
+/// case-only rename stopped, and its sibling stays in the Files tree: the
+/// old folder's row stays while a file stands under it. When the sibling
+/// binds too, the old row goes, and one folder row stands, under the
+/// stored spelling, with the old row's id. Before, the first note's bind
+/// moved the whole folder's rows, and the sibling, still under the old
+/// spelling, had no folder row to list it until a sweep or a scan.
+#[test]
+fn a_scoped_repair_in_a_case_renamed_folder_keeps_the_sibling_in_the_files_tree() {
+    let (_tmp, _provider, session) = one_alias_vault_holding(
+        "pair1955/A.md",
+        "Pair1955/A.md",
+        &[
+            ("pair1955/A.md", "- [ ] a\n".as_bytes()),
+            ("pair1955/B.md", "- [ ] b\n".as_bytes()),
+        ],
+    );
+    index_under_old_folder_spelling(&session, "pair1955", "Pair1955");
+    let folder_id = dir_id(&session, "Pair1955");
+    plant_marker(&session, "Pair1955/A.md", false);
+    plant_marker(&session, "Pair1955/B.md", false);
+
+    session.note_tasks("Pair1955/A.md", 50).unwrap();
+
+    let after_one = strings(&["Pair1955/B.md", "pair1955/A.md"]);
+    assert_eq!(index_paths(&session, "files"), after_one);
+    assert_eq!(tree_files(&session), after_one);
+
+    session.note_tasks("Pair1955/B.md", 50).unwrap();
+
+    let after_both = strings(&["pair1955/A.md", "pair1955/B.md"]);
+    assert_eq!(index_paths(&session, "files"), after_both);
+    assert_eq!(tree_files(&session), after_both);
+    assert_eq!(index_paths(&session, "dirs"), strings(&["pair1955"]));
+    assert_eq!(dir_id(&session, "pair1955"), folder_id);
+}
+
+/// 46-03 Codex round 1, with the sibling in a subfolder and both orders of
+/// binding: every note stays in the Files tree after each bind, a subfolder
+/// with no file left under its old spelling moves at once, and after both
+/// binds only the stored folders' rows stand, with the old rows' ids.
+#[test]
+fn a_scoped_repair_in_a_case_renamed_folder_keeps_a_nested_sibling_in_the_files_tree() {
+    let orders = [
+        ["Nest1955/A.md", "Nest1955/Sub/B.md"],
+        ["Nest1955/Sub/B.md", "Nest1955/A.md"],
+    ];
+    for order in orders {
+        let (_tmp, _provider, session) = one_alias_vault_holding(
+            "nest1955/A.md",
+            "Nest1955/A.md",
+            &[
+                ("nest1955/A.md", "- [ ] a\n".as_bytes()),
+                ("nest1955/Sub/B.md", "- [ ] b\n".as_bytes()),
+            ],
+        );
+        index_under_old_folder_spelling(&session, "nest1955", "Nest1955");
+        let folder_id = dir_id(&session, "Nest1955");
+        let subfolder_id = dir_id(&session, "Nest1955/Sub");
+        for path in order {
+            plant_marker(&session, path, false);
+        }
+
+        session.note_tasks(order[0], 50).unwrap();
+
+        let after_one = if order[0] == "Nest1955/A.md" {
+            strings(&["Nest1955/Sub/B.md", "nest1955/A.md"])
+        } else {
+            strings(&["Nest1955/A.md", "nest1955/Sub/B.md"])
+        };
+        assert_eq!(tree_files(&session), after_one, "{order:?}");
+
+        session.note_tasks(order[1], 50).unwrap();
+
+        assert_eq!(
+            tree_files(&session),
+            strings(&["nest1955/A.md", "nest1955/Sub/B.md"]),
+            "{order:?}"
+        );
+        assert_eq!(
+            index_paths(&session, "dirs"),
+            strings(&["nest1955", "nest1955/Sub"]),
+            "{order:?}"
+        );
+        assert_eq!(dir_id(&session, "nest1955"), folder_id, "{order:?}");
+        assert_eq!(dir_id(&session, "nest1955/Sub"), subfolder_id, "{order:?}");
+    }
+}
+
+/// 46-03 Codex round 1: in a vault-wide sweep, a note whose own lookup
+/// fails keeps its row under the old folder spelling and its marker, and
+/// the Files tree still reaches it, because the old folder's row stays
+/// while a file stands under it. Its sibling binds to the stored folder.
+/// Before, the sibling's bind moved the whole folder's rows, and the note
+/// whose lookup failed had no folder row to list it until a scan.
+#[test]
+fn a_note_whose_lookup_fails_in_a_sweep_stays_in_the_files_tree_beside_its_bound_sibling() {
+    let (_tmp, provider, session) = one_alias_vault_holding(
+        "sib1955/A.md",
+        "Sib1955/A.md",
+        &[
+            ("sib1955/A.md", "- [ ] a\n".as_bytes()),
+            ("sib1955/B.md", "- [ ] b\n".as_bytes()),
+        ],
+    );
+    index_under_old_folder_spelling(&session, "sib1955", "Sib1955");
+    plant_marker(&session, "Sib1955/A.md", false);
+    plant_marker(&session, "Sib1955/B.md", false);
+    *provider.lookup_fails_for.lock().unwrap() = Some("Sib1955/B.md");
+
+    let _ = vault_tasks(&session);
+
+    let reached = strings(&["Sib1955/B.md", "sib1955/A.md"]);
+    assert_eq!(index_paths(&session, "files"), reached);
+    assert_eq!(tree_files(&session), reached);
+    assert_eq!(
+        index_paths(&session, "text_write_intents"),
+        strings(&["Sib1955/B.md"])
+    );
+}
+
+/// Respell the `files` row at `stored` as `old`.
+fn respell_file_row(session: &VaultSession, stored: &str, old: &str) {
+    let changed = session
+        .conn
+        .lock()
+        .unwrap()
+        .execute(
+            "UPDATE files SET path = ?2 WHERE path = ?1",
+            rusqlite::params![stored, old],
+        )
+        .unwrap();
+    assert_eq!(changed, 1, "premise: a files row stands at {stored}");
+}
+
+/// Respell the `dirs` row at `stored` as `old`, with the parent and name
+/// that spelling gives.
+fn respell_dir_row(session: &VaultSession, stored: &str, old: &str) {
+    let (parent, name) = match old.rfind('/') {
+        Some(idx) => (&old[..idx], &old[idx + 1..]),
+        None => ("", old),
+    };
+    let changed = session
+        .conn
+        .lock()
+        .unwrap()
+        .execute(
+            "UPDATE dirs SET path = ?2, parent_path = ?3, name = ?4 WHERE path = ?1",
+            rusqlite::params![stored, old, parent, name],
+        )
+        .unwrap();
+    assert_eq!(changed, 1, "premise: a dirs row stands at {stored}");
+}
+
+/// 46-03, the lead's review of Codex round 1's fix: a folder that moves
+/// below one whose row stayed carries the folders beneath it to the stored
+/// spelling, and the walk goes on from there. The folder above stays once
+/// because its lookup fails and once because a sibling note stands under
+/// it. Before, the walk went on under the spelling that stayed, looked for
+/// the deepest folder where no row stood, and left it under its old
+/// spelling, empty, beside the stored folder's new row until a scan.
+#[test]
+fn a_folder_that_moves_below_one_that_stayed_takes_the_folders_beneath_it_along() {
+    for sibling_stays in [false, true] {
+        let mut files: Vec<(&str, &[u8])> =
+            vec![("tri1955/b1955/c1955/Note.md", "- [ ] one\n".as_bytes())];
+        if sibling_stays {
+            files.push(("tri1955/Other.md", "# other\n".as_bytes()));
+        }
+        let (_tmp, provider, session) = one_alias_vault_holding(
+            "tri1955/b1955/c1955/Note.md",
+            "Tri1955/B1955/C1955/Note.md",
+            &files,
+        );
+        respell_file_row(
+            &session,
+            "tri1955/b1955/c1955/Note.md",
+            "Tri1955/B1955/C1955/Note.md",
+        );
+        if sibling_stays {
+            respell_file_row(&session, "tri1955/Other.md", "Tri1955/Other.md");
+        } else {
+            *provider.lookup_fails_for.lock().unwrap() = Some("Tri1955");
+        }
+        respell_dir_row(&session, "tri1955", "Tri1955");
+        respell_dir_row(&session, "tri1955/b1955", "Tri1955/B1955");
+        respell_dir_row(&session, "tri1955/b1955/c1955", "Tri1955/B1955/C1955");
+        let deepest_id = dir_id(&session, "Tri1955/B1955/C1955");
+        plant_marker(&session, "Tri1955/B1955/C1955/Note.md", false);
+
+        session
+            .note_tasks("Tri1955/B1955/C1955/Note.md", 50)
+            .unwrap();
+
+        let mut dirs = strings(&["Tri1955", "tri1955", "tri1955/b1955"]);
+        dirs.push("tri1955/b1955/c1955".to_string());
+        assert_eq!(
+            index_paths(&session, "dirs"),
+            dirs,
+            "sibling stays: {sibling_stays}"
+        );
+        assert_eq!(
+            dir_id(&session, "tri1955/b1955/c1955"),
+            deepest_id,
+            "sibling stays: {sibling_stays}"
+        );
+        let mut reached = strings(&["tri1955/b1955/c1955/Note.md"]);
+        if sibling_stays {
+            reached.insert(0, "Tri1955/Other.md".to_string());
+        }
+        assert_eq!(
+            tree_files(&session),
+            reached,
+            "sibling stays: {sibling_stays}"
+        );
+    }
+}
+
+/// 46-03, the lead's review of Codex round 1's fix: a path that binds
+/// through an in-vault junction to a folder the scan skips (a dot folder)
+/// gives that folder no `dirs` row: the stored folders get rows only down
+/// to the first dot folder. Before, every bind wrote them, and the Files
+/// tree showed the skipped folder until a scan. Since Codex round 5 the
+/// junction's own row goes too, once no note stands under it, as a scan,
+/// which gives a link no row, leaves it; before, it stayed until a scan.
+#[cfg(windows)]
+#[test]
+fn a_bind_through_a_junction_to_a_skipped_folder_gives_it_no_folder_row() {
+    let (tmp, session) = make_vault(|provider| {
+        provider.write_file("hall1955/x.md", b"# x\n").unwrap();
+    });
+    session.scan_initial(&CancelToken::new()).unwrap();
+    // `hall1955` went elsewhere outside Slate, and a junction to a dot
+    // folder, which the scan skips, took its name.
+    let root = tmp.path();
+    std::fs::rename(root.join("hall1955"), root.join("gone1955")).unwrap();
+    std::fs::create_dir(root.join(".hid1955")).unwrap();
+    std::fs::write(root.join(".hid1955").join("x.md"), b"# x\n").unwrap();
+    std::fs::create_dir(root.join("hall1955")).unwrap();
+    crate::vault::test_support::junction(&root.join("hall1955"), &root.join(".hid1955"));
+    assert_eq!(
+        session.canonical_path("hall1955/x.md").unwrap().as_deref(),
+        Some(".hid1955/x.md")
+    );
+    assert_eq!(index_paths(&session, "dirs"), strings(&["hall1955"]));
+    plant_marker(&session, "hall1955/x.md", false);
+
+    let _ = session.tasks_in_vault(crate::TaskFilter::default(), Paging::first(50));
+
+    assert!(index_paths(&session, "dirs").is_empty());
+}
+
+/// 46-03 Codex round 2: a junction to a dot folder below a folder whose
+/// case-only rename the index never recorded. The case-renamed folder's
+/// rows move to its stored spelling, and the stored folders get rows only
+/// down to the first dot folder, which the scan never lists. Before, the
+/// move set the bind step to write the whole stored folder chain, dot
+/// folder included, and the Files tree listed it until a scan.
+#[cfg(windows)]
+#[test]
+fn a_bind_through_a_junction_to_a_dot_folder_below_a_renamed_folder_gives_it_no_row() {
+    let (tmp, session) = make_vault(|provider| {
+        provider
+            .write_file("Top1955/Hall1955/x.md", b"# x\n")
+            .unwrap();
+    });
+    session.scan_initial(&CancelToken::new()).unwrap();
+    // `Top1955` became `top1955` outside Slate, and a junction to a dot
+    // folder beside it, which the scan skips, took `Hall1955`'s name.
+    let root = tmp.path();
+    std::fs::rename(root.join("Top1955"), root.join("top1955")).unwrap();
+    let top = root.join("top1955");
+    std::fs::rename(top.join("Hall1955"), top.join("gone1955")).unwrap();
+    std::fs::create_dir(top.join(".hid1955")).unwrap();
+    std::fs::write(top.join(".hid1955").join("x.md"), b"# x\n").unwrap();
+    std::fs::create_dir(top.join("Hall1955")).unwrap();
+    crate::vault::test_support::junction(&top.join("Hall1955"), &top.join(".hid1955"));
+    assert_eq!(
+        session
+            .canonical_path("Top1955/Hall1955/x.md")
+            .unwrap()
+            .as_deref(),
+        Some("top1955/.hid1955/x.md")
+    );
+    assert_eq!(
+        index_paths(&session, "dirs"),
+        strings(&["Top1955", "Top1955/Hall1955"])
+    );
+    plant_marker(&session, "Top1955/Hall1955/x.md", false);
+
+    let _ = session.tasks_in_vault(crate::TaskFilter::default(), Paging::first(50));
+
+    // The bind ran: the row under the alias is gone.
+    let files = index_paths(&session, "files");
+    assert!(
+        !files.contains(&"Top1955/Hall1955/x.md".to_string()),
+        "{files:?}"
+    );
+    let dirs = index_paths(&session, "dirs");
+    assert!(dirs.contains(&"top1955".to_string()), "{dirs:?}");
+    assert!(
+        !dirs.iter().any(|dir| dir.starts_with("top1955/.hid1955")),
+        "{dirs:?}"
+    );
+}
+
+/// 46-03 Codex round 3: below a junction to a dot folder, a folder the
+/// volume answers through the junction moves nowhere, and no row is written
+/// at or under the dot folder. Since Codex round 5 the junction and every
+/// folder below it are decided with no lookup, and their rows go once no
+/// note stands under them, as a scan leaves them. Run once with the
+/// case-renamed folder's rows moving and once with a sibling note keeping
+/// them. Before, the folder below the junction answered as an alias of
+/// the dot folder's subfolder, and its row moved under the dot folder,
+/// beneath a parent with no row.
+#[cfg(windows)]
+#[test]
+fn a_bind_below_a_junction_to_a_dot_folder_moves_no_row_under_the_dot_folder() {
+    for with_sibling in [false, true] {
+        let (tmp, session) = make_vault(|provider| {
+            provider
+                .write_file("Deck1955/Hall1955/Sub1955/x.md", b"# x\n")
+                .unwrap();
+            if with_sibling {
+                provider
+                    .write_file("Deck1955/Side.md", b"# side\n")
+                    .unwrap();
+            }
+        });
+        session.scan_initial(&CancelToken::new()).unwrap();
+        // `Deck1955` became `deck1955` outside Slate, and a junction to a
+        // dot folder beside it, which the scan skips, took `Hall1955`'s
+        // name. The dot folder holds `sub1955/x.md`.
+        let root = tmp.path();
+        std::fs::rename(root.join("Deck1955"), root.join("deck1955")).unwrap();
+        let deck = root.join("deck1955");
+        std::fs::rename(deck.join("Hall1955"), deck.join("gone1955")).unwrap();
+        std::fs::create_dir_all(deck.join(".hid1955").join("sub1955")).unwrap();
+        let hidden_note = deck.join(".hid1955").join("sub1955").join("x.md");
+        std::fs::write(hidden_note, b"# x\n").unwrap();
+        std::fs::create_dir(deck.join("Hall1955")).unwrap();
+        crate::vault::test_support::junction(&deck.join("Hall1955"), &deck.join(".hid1955"));
+        let stored = |path: &str| session.canonical_path(path).unwrap();
+        assert_eq!(
+            stored("Deck1955/Hall1955/Sub1955/x.md").as_deref(),
+            Some("deck1955/.hid1955/sub1955/x.md")
+        );
+        assert_eq!(
+            stored("Deck1955/Hall1955/Sub1955").as_deref(),
+            Some("deck1955/.hid1955/sub1955")
+        );
+        plant_marker(&session, "Deck1955/Hall1955/Sub1955/x.md", false);
+
+        let _ = session.tasks_in_vault(crate::TaskFilter::default(), Paging::first(50));
+
+        // The bind ran: the row under the alias is gone.
+        let files = index_paths(&session, "files");
+        assert!(
+            !files.contains(&"Deck1955/Hall1955/Sub1955/x.md".to_string()),
+            "with sibling {with_sibling}: {files:?}"
+        );
+        let dirs = index_paths(&session, "dirs");
+        assert!(
+            dirs.contains(&"deck1955".to_string()),
+            "with sibling {with_sibling}: {dirs:?}"
+        );
+        assert!(
+            !dirs.iter().any(|dir| dir.starts_with("deck1955/.hid1955")),
+            "with sibling {with_sibling}: {dirs:?}"
+        );
+        // Every row outside a dot folder is reached. The repair's row
+        // under the dot folder is older than 46-03 and left to the scan.
+        let listed: Vec<String> = files
+            .into_iter()
+            .filter(|path| !path.split('/').any(|part| part.starts_with('.')))
+            .collect();
+        assert_eq!(tree_files(&session), listed, "with sibling {with_sibling}");
+    }
+}
+
+/// 46-03 Codex round 4: a junction whose target lies deeper than the
+/// junction's own name changes the bound path's depth. The bind step walks
+/// every folder of the alias path, whatever the stored path's depth, so a
+/// case-renamed folder above the junction still moves, or stays for a note
+/// under it, and the stored folders get their rows down to the bound note's
+/// folder. Run once with
+/// the renamed folder's rows moving and once with a sibling note keeping
+/// them. Before, a path whose depth changed skipped the walk: the old
+/// folder's rows stayed after its only note bound, and the stored folders
+/// had no row, so the Files tree did not reach the bound note until a scan.
+#[cfg(windows)]
+#[test]
+fn a_bind_through_a_junction_that_changes_the_depth_keeps_the_note_in_the_files_tree() {
+    for with_sibling in [false, true] {
+        let (tmp, session) = make_vault(|provider| {
+            provider
+                .write_file("Deck1955/Hall1955/x.md", b"# x\n")
+                .unwrap();
+            if with_sibling {
+                provider
+                    .write_file("Deck1955/Side.md", b"# side\n")
+                    .unwrap();
+            }
+        });
+        session.scan_initial(&CancelToken::new()).unwrap();
+        // `Deck1955` became `deck1955` outside Slate, `Hall1955` moved with
+        // its note to `deck1955/Target1955/Deep1955`, and a junction to that
+        // folder took `Hall1955`'s name.
+        let root = tmp.path();
+        std::fs::rename(root.join("Deck1955"), root.join("deck1955")).unwrap();
+        let deck = root.join("deck1955");
+        let deep = deck.join("Target1955").join("Deep1955");
+        std::fs::create_dir(deck.join("Target1955")).unwrap();
+        std::fs::rename(deck.join("Hall1955"), &deep).unwrap();
+        std::fs::create_dir(deck.join("Hall1955")).unwrap();
+        crate::vault::test_support::junction(&deck.join("Hall1955"), &deep);
+        let stored = |path: &str| session.canonical_path(path).unwrap();
+        assert_eq!(stored("Deck1955").as_deref(), Some("deck1955"));
+        assert_eq!(
+            stored("Deck1955/Hall1955/x.md").as_deref(),
+            Some("deck1955/Target1955/Deep1955/x.md")
+        );
+        plant_marker(&session, "Deck1955/Hall1955/x.md", false);
+
+        session.note_tasks("Deck1955/Hall1955/x.md", 50).unwrap();
+
+        // The bind ran: the note's row stands under the stored spelling
+        // only, and its marker is settled.
+        let mut files = strings(&["deck1955/Target1955/Deep1955/x.md"]);
+        if with_sibling {
+            files.insert(0, "Deck1955/Side.md".to_string());
+        }
+        assert_eq!(
+            index_paths(&session, "files"),
+            files,
+            "with sibling {with_sibling}"
+        );
+        assert_eq!(
+            index_paths(&session, "text_write_intents"),
+            no_markers(),
+            "with sibling {with_sibling}"
+        );
+        // Every note is reached by walking the Files tree, and a row under
+        // the old spelling stays only while a note stands under it.
+        assert_eq!(tree_files(&session), files, "with sibling {with_sibling}");
+        let dirs = index_paths(&session, "dirs");
+        assert_eq!(
+            dirs.iter().any(|dir| dir.starts_with("Deck1955")),
+            with_sibling,
+            "{dirs:?}"
+        );
+    }
+}
+
+/// A scanned vault holding `notes`, each `# n`, whose `deck1955/Hall1955`
+/// then moved outside Slate to the folder `target` names (the vault root
+/// when it names none), and a junction to that folder took `Hall1955`'s
+/// name. With `renamed`, `Deck1955` first became `deck1955`, a case-only
+/// rename the index never recorded.
+#[cfg(windows)]
+fn hall_through_a_junction(
+    notes: &[&str],
+    renamed: bool,
+    target: &[&str],
+) -> (tempfile::TempDir, VaultSession) {
+    through_a_junction(notes, renamed, &["deck1955", "Hall1955"], target)
+}
+
+/// As `hall_through_a_junction`, for the folder `folder` names, spelled
+/// as it stands after the rename.
+#[cfg(windows)]
+fn through_a_junction(
+    notes: &[&str],
+    renamed: bool,
+    folder: &[&str],
+    target: &[&str],
+) -> (tempfile::TempDir, VaultSession) {
+    let (tmp, session) = make_vault(|provider| {
+        for note in notes {
+            provider.write_file(note, b"# n\n").unwrap();
+        }
+    });
+    session.scan_initial(&CancelToken::new()).unwrap();
+    let root = tmp.path();
+    if renamed {
+        std::fs::rename(root.join("Deck1955"), root.join("deck1955")).unwrap();
+    }
+    let hall = folder
+        .iter()
+        .fold(root.to_path_buf(), |path, part| path.join(part));
+    let to = target
+        .iter()
+        .fold(root.to_path_buf(), |path, part| path.join(part));
+    if target.is_empty() {
+        for entry in std::fs::read_dir(&hall).unwrap() {
+            let entry = entry.unwrap();
+            std::fs::rename(entry.path(), root.join(entry.file_name())).unwrap();
+        }
+        std::fs::remove_dir(&hall).unwrap();
+    } else {
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::rename(&hall, &to).unwrap();
+    }
+    std::fs::create_dir(&hall).unwrap();
+    crate::vault::test_support::junction(&hall, &to);
+    (tmp, session)
+}
+
+/// Bind the note at `path` in a scoped repair: a marker under it, then the
+/// note's own task query.
+#[cfg(windows)]
+fn bind_one(session: &VaultSession, path: &str) {
+    plant_marker(session, path, false);
+    session.note_tasks(path, 50).unwrap();
+}
+
+/// The `dirs` rows a full scan of the vault gives, scanning now. The facts
+/// compare a bind's rows with it only in vaults with no folder beneath a
+/// link's target off the stored path: the bind gives such a folder no row,
+/// and the next scan lists it (Codex round 6, deferred to #1955).
+#[cfg(windows)]
+fn dirs_a_scan_gives(session: &VaultSession) -> Vec<String> {
+    session.scan_initial(&CancelToken::new()).unwrap();
+    index_paths(session, "dirs")
+}
+
+/// The folders the Files tree reaches from the root, walking each folder's
+/// listing as the tree does.
+#[cfg(windows)]
+fn tree_dirs(session: &VaultSession) -> Vec<String> {
+    let cancel = CancelToken::new();
+    let mut folders = vec![String::new()];
+    let mut reached = Vec::new();
+    while let Some(folder) = folders.pop() {
+        let page = session
+            .list_dir_children_page(&folder, Paging::first(50), &cancel)
+            .unwrap();
+        for dir in page.dirs {
+            reached.push(dir.path.clone());
+            folders.push(dir.path);
+        }
+    }
+    reached.sort();
+    reached
+}
+
+/// The id of the `dirs` row at `path`, if one stands.
+#[cfg(windows)]
+fn dir_id_if_any(session: &VaultSession, path: &str) -> Option<i64> {
+    use rusqlite::OptionalExtension as _;
+    session
+        .conn
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT id FROM dirs WHERE path = ?1",
+            rusqlite::params![path],
+            |row| row.get(0),
+        )
+        .optional()
+        .unwrap()
+}
+
+/// 46-03 Codex round 5: a junction can take the bound path out of the
+/// subtree of a folder whose case-only rename the index never recorded.
+/// `Deck1955` became `deck1955`, `Hall1955` moved to `Other1955/Target1955`
+/// and a junction to it took `Hall1955`'s name. Binding the folder's only
+/// note leaves the `dirs` rows a scan gives: `Deck1955`'s row moves to
+/// `deck1955`, the junction keeps none, and the target's folders have
+/// theirs. Before, `Deck1955` was judged by the stored path's first folder,
+/// `Other1955`, so its rows stayed under the old spelling until a scan.
+#[cfg(windows)]
+#[test]
+fn a_bind_through_a_junction_out_of_a_renamed_folder_leaves_the_rows_a_scan_gives() {
+    let (_tmp, session) = hall_through_a_junction(
+        &["Deck1955/Hall1955/x.md"],
+        true,
+        &["Other1955", "Target1955"],
+    );
+    let stored = |path: &str| session.canonical_path(path).unwrap();
+    assert_eq!(
+        stored("Deck1955/Hall1955/x.md").as_deref(),
+        Some("Other1955/Target1955/x.md")
+    );
+
+    bind_one(&session, "Deck1955/Hall1955/x.md");
+
+    let bound = index_paths(&session, "dirs");
+    assert_eq!(
+        tree_files(&session),
+        strings(&["Other1955/Target1955/x.md"])
+    );
+    assert_eq!(dirs_a_scan_gives(&session), bound);
+}
+
+/// 46-03 Codex round 5, with the junction leading to the vault root: the
+/// bound path has no folder, and the bind still leaves the `dirs` rows a
+/// scan gives. Before, a stored path with no folder returned before the
+/// walk, so every row under `Deck1955` stayed until a scan.
+#[cfg(windows)]
+#[test]
+fn a_bind_through_a_junction_to_the_vault_root_leaves_the_rows_a_scan_gives() {
+    let (_tmp, session) = hall_through_a_junction(&["Deck1955/Hall1955/x.md"], true, &[]);
+    let stored = |path: &str| session.canonical_path(path).unwrap();
+    assert_eq!(stored("Deck1955/Hall1955/x.md").as_deref(), Some("x.md"));
+
+    bind_one(&session, "Deck1955/Hall1955/x.md");
+
+    let bound = index_paths(&session, "dirs");
+    assert_eq!(tree_files(&session), strings(&["x.md"]));
+    assert_eq!(dirs_a_scan_gives(&session), bound);
+}
+
+/// 46-03 Codex round 5, with a second note left unbound in the renamed
+/// folder: `Deck1955` keeps its row while `y.md` stands under it, so the
+/// Files tree reaches both notes, and the junction's row goes. Once `y.md`
+/// binds too, nothing is left under `Deck1955`, and the `dirs` rows are
+/// the ones a scan gives. Between the binds they cannot be: the scan lists
+/// `deck1955`, and `y.md`'s row still stands under `Deck1955`.
+#[cfg(windows)]
+#[test]
+fn a_note_left_in_the_renamed_folder_keeps_it_until_that_note_binds_too() {
+    let (_tmp, session) = hall_through_a_junction(
+        &["Deck1955/Hall1955/x.md", "Deck1955/y.md"],
+        true,
+        &["Other1955", "Target1955"],
+    );
+
+    bind_one(&session, "Deck1955/Hall1955/x.md");
+
+    assert_eq!(
+        index_paths(&session, "dirs"),
+        strings(&["Deck1955", "Other1955", "Other1955/Target1955"])
+    );
+    assert_eq!(
+        tree_files(&session),
+        strings(&["Deck1955/y.md", "Other1955/Target1955/x.md"])
+    );
+
+    bind_one(&session, "Deck1955/y.md");
+
+    let bound = index_paths(&session, "dirs");
+    assert_eq!(
+        tree_files(&session),
+        strings(&["Other1955/Target1955/x.md", "deck1955/y.md"])
+    );
+    assert_eq!(dirs_a_scan_gives(&session), bound);
+}
+
+/// 46-03 Codex round 5, with a second note left unbound under the
+/// junction's name: `Deck1955/Hall1955` keeps its row while `z.md` stands
+/// under it, and `Inner1955`, emptied below it, goes at once; each folder
+/// at or below a link is decided on its own. Once `z.md` binds, the `dirs`
+/// rows are the ones a scan gives.
+#[cfg(windows)]
+#[test]
+fn an_emptied_folder_below_the_junction_goes_while_a_sibling_keeps_its_parent() {
+    let (_tmp, session) = hall_through_a_junction(
+        &["Deck1955/Hall1955/Inner1955/x.md", "Deck1955/Hall1955/z.md"],
+        true,
+        &["Other1955", "Target1955"],
+    );
+
+    bind_one(&session, "Deck1955/Hall1955/Inner1955/x.md");
+
+    let mut dirs = strings(&["Deck1955", "Deck1955/Hall1955", "Other1955"]);
+    dirs.push("Other1955/Target1955".to_string());
+    dirs.push("Other1955/Target1955/Inner1955".to_string());
+    assert_eq!(index_paths(&session, "dirs"), dirs);
+    let mut reached = strings(&["Deck1955/Hall1955/z.md"]);
+    reached.push("Other1955/Target1955/Inner1955/x.md".to_string());
+    assert_eq!(tree_files(&session), reached);
+
+    bind_one(&session, "Deck1955/Hall1955/z.md");
+
+    let bound = index_paths(&session, "dirs");
+    let mut reached = strings(&["Other1955/Target1955/Inner1955/x.md"]);
+    reached.push("Other1955/Target1955/z.md".to_string());
+    assert_eq!(tree_files(&session), reached);
+    assert_eq!(dirs_a_scan_gives(&session), bound);
+}
+
+/// 46-03 Codex round 5, with no case-only rename: `deck1955/Hall1955`
+/// moved to `Other1955/Target1955`, and a junction to it took its name.
+/// The junction's row goes once no note stands under it, since a scan
+/// gives a link no row, and `deck1955` keeps its row and its id. Before,
+/// the junction's row stayed until a scan.
+#[cfg(windows)]
+#[test]
+fn a_junction_that_took_a_folders_name_loses_its_row_once_nothing_stands_under_it() {
+    let (_tmp, session) = hall_through_a_junction(
+        &["deck1955/Hall1955/x.md"],
+        false,
+        &["Other1955", "Target1955"],
+    );
+    let stored = |path: &str| session.canonical_path(path).unwrap();
+    assert_eq!(
+        stored("deck1955/Hall1955/x.md").as_deref(),
+        Some("Other1955/Target1955/x.md")
+    );
+    let deck_id = dir_id(&session, "deck1955");
+
+    bind_one(&session, "deck1955/Hall1955/x.md");
+
+    let bound = index_paths(&session, "dirs");
+    assert_eq!(dir_id_if_any(&session, "deck1955"), Some(deck_id));
+    assert_eq!(
+        tree_files(&session),
+        strings(&["Other1955/Target1955/x.md"])
+    );
+    assert_eq!(dirs_a_scan_gives(&session), bound);
+}
+
+/// 46-03 Codex round 5: the case-renamed folder's row keeps its id when a
+/// bind through the junction moves it to the stored spelling, as the Mac's
+/// file tree keys its folder nodes on the id. Before, it did not move.
+#[cfg(windows)]
+#[test]
+fn a_renamed_folder_a_junction_leads_out_of_keeps_its_id_through_the_move() {
+    let (_tmp, session) = hall_through_a_junction(
+        &["Deck1955/Hall1955/x.md"],
+        true,
+        &["Other1955", "Target1955"],
+    );
+    let deck_id = dir_id(&session, "Deck1955");
+
+    bind_one(&session, "Deck1955/Hall1955/x.md");
+
+    assert_eq!(dir_id_if_any(&session, "deck1955"), Some(deck_id));
+}
+
+/// 46-03 Codex round 5, the lead's ruling: a link settles every folder
+/// below it. Each alias folder below the junction stands under a link by
+/// its own spelling, so it is decided with no lookup, one at a time: a
+/// folder a note still stands under keeps its row, and one emptied below
+/// it goes. Here `Inner1955` keeps `w.md`, unbound, and `Deep1955` goes;
+/// once `w.md` binds, the `dirs` rows are the ones a scan gives. (A folder
+/// the target lacks cannot lie on a bound path: the path's own lookup
+/// answered, so every folder on it is there.)
+#[cfg(windows)]
+#[test]
+fn each_folder_below_a_junction_goes_once_no_note_stands_under_it() {
+    let (_tmp, session) = hall_through_a_junction(
+        &[
+            "Deck1955/Hall1955/Inner1955/Deep1955/x.md",
+            "Deck1955/Hall1955/Inner1955/w.md",
+        ],
+        true,
+        &["Other1955", "Target1955"],
+    );
+
+    bind_one(&session, "Deck1955/Hall1955/Inner1955/Deep1955/x.md");
+
+    let mut dirs = strings(&["Deck1955", "Deck1955/Hall1955"]);
+    dirs.push("Deck1955/Hall1955/Inner1955".to_string());
+    dirs.push("Other1955".to_string());
+    dirs.push("Other1955/Target1955".to_string());
+    dirs.push("Other1955/Target1955/Inner1955".to_string());
+    dirs.push("Other1955/Target1955/Inner1955/Deep1955".to_string());
+    assert_eq!(index_paths(&session, "dirs"), dirs);
+    assert_eq!(tree_dirs(&session), dirs);
+
+    bind_one(&session, "Deck1955/Hall1955/Inner1955/w.md");
+
+    let bound = index_paths(&session, "dirs");
+    assert_eq!(tree_dirs(&session), bound);
+    let mut reached = strings(&["Other1955/Target1955/Inner1955/Deep1955/x.md"]);
+    reached.push("Other1955/Target1955/Inner1955/w.md".to_string());
+    assert_eq!(tree_files(&session), reached);
+    assert_eq!(dirs_a_scan_gives(&session), bound);
+}
+
+/// 46-03 Codex round 5, the lead's ruling: a folder that moves off the
+/// stored path gets its parent's row too. `Deck1955` keeps `y.md`, unbound,
+/// and `Mid1955`, emptied, moves to `deck1955/Mid1955`; `deck1955` gets a
+/// row, so the Files tree reaches every folder row. Once `y.md` binds,
+/// `Deck1955`'s row takes `deck1955`'s path, and the `dirs` rows are the
+/// ones a scan gives.
+#[cfg(windows)]
+#[test]
+fn a_folder_that_moves_off_the_stored_path_gets_its_parents_row() {
+    let (_tmp, session) = through_a_junction(
+        &["Deck1955/Mid1955/Hall1955/x.md", "Deck1955/y.md"],
+        true,
+        &["deck1955", "Mid1955", "Hall1955"],
+        &["Other1955", "Target1955"],
+    );
+    let deck_id = dir_id(&session, "Deck1955");
+
+    bind_one(&session, "Deck1955/Mid1955/Hall1955/x.md");
+
+    let mut dirs = strings(&["Deck1955", "Other1955", "Other1955/Target1955"]);
+    dirs.push("deck1955".to_string());
+    dirs.push("deck1955/Mid1955".to_string());
+    assert_eq!(index_paths(&session, "dirs"), dirs);
+    assert_eq!(tree_dirs(&session), dirs);
+    assert_eq!(
+        tree_files(&session),
+        strings(&["Deck1955/y.md", "Other1955/Target1955/x.md"])
+    );
+
+    bind_one(&session, "Deck1955/y.md");
+
+    let bound = index_paths(&session, "dirs");
+    assert_eq!(tree_dirs(&session), bound);
+    assert_eq!(dir_id_if_any(&session, "deck1955"), Some(deck_id));
+    assert_eq!(dirs_a_scan_gives(&session), bound);
+}
+
+/// Move the folder `folder` names to the folder `target` names, outside
+/// Slate, and put a junction to it in its place.
+#[cfg(windows)]
+fn swap_for_a_junction(root: &std::path::Path, folder: &[&str], target: &[&str]) {
+    let at = folder
+        .iter()
+        .fold(root.to_path_buf(), |path, part| path.join(part));
+    let to = target
+        .iter()
+        .fold(root.to_path_buf(), |path, part| path.join(part));
+    std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+    std::fs::rename(&at, &to).unwrap();
+    std::fs::create_dir(&at).unwrap();
+    crate::vault::test_support::junction(&at, &to);
+}
+
+/// 46-03 red team on the Codex round 5 fix, minor 1: below a folder whose
+/// lookup failed, a junction is still unlisted, since its kind is read
+/// before the stored-folder test. Its row, and the row of the folder below
+/// it, go once no note stands under them, and nothing moves into the
+/// junction's target. Before, the junction read as unknown, its row stayed,
+/// and the folder below it, answered through the junction, moved its row
+/// into the target.
+#[cfg(windows)]
+#[test]
+fn a_junction_below_a_failed_folder_lookup_moves_no_row_into_its_target() {
+    let (tmp, provider, session) = one_alias_vault_holding(
+        "unused1955.md",
+        "UNUSED1955.md",
+        &[("Deck1955/Hall1955/Sub1955/x.md", "# x\n".as_bytes())],
+    );
+    // `Deck1955` became `deck1955` outside Slate, `Hall1955` moved to
+    // `deck1955/Real1955`, and a junction to it took `Hall1955`'s name.
+    let root = tmp.path();
+    std::fs::rename(root.join("Deck1955"), root.join("deck1955")).unwrap();
+    swap_for_a_junction(root, &["deck1955", "Hall1955"], &["deck1955", "Real1955"]);
+    let stored = |path: &str| session.canonical_path(path).unwrap();
+    assert_eq!(
+        stored("Deck1955/Hall1955/Sub1955/x.md").as_deref(),
+        Some("deck1955/Real1955/Sub1955/x.md")
+    );
+    let sub_id = dir_id(&session, "Deck1955/Hall1955/Sub1955");
+    *provider.lookup_fails_for.lock().unwrap() = Some("Deck1955");
+
+    bind_one(&session, "Deck1955/Hall1955/Sub1955/x.md");
+
+    let files = strings(&["deck1955/Real1955/Sub1955/x.md"]);
+    assert_eq!(index_paths(&session, "files"), files);
+    let mut dirs = strings(&["Deck1955", "deck1955", "deck1955/Real1955"]);
+    dirs.push("deck1955/Real1955/Sub1955".to_string());
+    assert_eq!(index_paths(&session, "dirs"), dirs);
+    assert_ne!(
+        dir_id_if_any(&session, "deck1955/Real1955/Sub1955"),
+        Some(sub_id)
+    );
+    assert_eq!(tree_files(&session), files);
+}
+
+/// 46-03 red team on the Codex round 5 fix, minor 2: below a folder whose
+/// lookup failed, each folder is looked up, and one whose answer is the
+/// stored path's folder at its depth moves from the spelling its rows
+/// stand under, keeping its id, even where its name already matches the
+/// stored one. The failed folder's row stays until a scan. Before Codex
+/// round 5, a folder whose name matched was taken for no alias, with no
+/// lookup, and its row stayed under the failed folder's spelling.
+#[test]
+fn a_folder_below_a_failed_folder_lookup_moves_where_its_name_already_matches() {
+    let (_tmp, provider, session) = one_alias_vault_holding(
+        "lid1955/Deep1955/Note.md",
+        "Lid1955/Deep1955/Note.md",
+        &[("lid1955/Deep1955/Note.md", "- [ ] one\n".as_bytes())],
+    );
+    index_under_old_folder_spelling(&session, "lid1955", "Lid1955");
+    let deep_id = dir_id(&session, "Lid1955/Deep1955");
+    plant_marker(&session, "Lid1955/Deep1955/Note.md", false);
+    *provider.lookup_fails_for.lock().unwrap() = Some("Lid1955");
+
+    session.note_tasks("Lid1955/Deep1955/Note.md", 50).unwrap();
+
+    let files = strings(&["lid1955/Deep1955/Note.md"]);
+    assert_eq!(index_paths(&session, "files"), files);
+    assert_eq!(
+        index_paths(&session, "dirs"),
+        strings(&["Lid1955", "lid1955", "lid1955/Deep1955"])
+    );
+    assert_eq!(dir_id(&session, "lid1955/Deep1955"), deep_id);
+    assert_eq!(tree_files(&session), files);
+}
+
+/// 46-03 red team on the Codex round 5 fix, minor 3: a folder of an alias
+/// path whose answer has a component that starts with '.' is unlisted, even
+/// in place under a dot folder the alias path shares with the stored path,
+/// so no row is written at or under the dot folder, which no scan lists.
+/// Such an alias needs a marker under a dot folder, which no save plants;
+/// the fact plants it.
+#[test]
+fn an_alias_folder_under_a_dot_folder_gets_no_row() {
+    let (_tmp, _provider, session) = one_alias_vault_holding(
+        ".dot1955/hall1955/n.md",
+        ".dot1955/Hall1955/n.md",
+        &[(".dot1955/hall1955/n.md", "- [ ] one\n".as_bytes())],
+    );
+    plant_marker(&session, ".dot1955/Hall1955/n.md", false);
+
+    let _ = session.tasks_in_vault(crate::TaskFilter::default(), Paging::first(50));
+
+    // Without the dot test the walk would take `.dot1955/hall1955` for in
+    // place and write its row, and `.dot1955`'s with it.
+    let files = index_paths(&session, "files");
+    assert!(
+        !files.contains(&".dot1955/Hall1955/n.md".to_string()),
+        "{files:?}"
+    );
+    let dirs = index_paths(&session, "dirs");
+    assert!(
+        !dirs.iter().any(|dir| dir.starts_with(".dot1955")),
+        "{dirs:?}"
+    );
+}
+
+/// 46-03 red team on the Codex round 5 fix, minor 3: a folder whose kind
+/// cannot be read, by an error or by no answer, counts as a failed lookup.
+/// Its rows stay for the next scan, the binding goes on, and the stored
+/// folder gets its row, so the Files tree reaches the note.
+#[test]
+fn a_folder_whose_kind_cannot_be_read_keeps_its_rows() {
+    for fails in [true, false] {
+        let (_tmp, provider, session) = one_alias_vault_holding(
+            "kind1955/Note.md",
+            "Kind1955/Note.md",
+            &[("kind1955/Note.md", "- [ ] one\n".as_bytes())],
+        );
+        index_under_old_folder_spelling(&session, "kind1955", "Kind1955");
+        plant_marker(&session, "Kind1955/Note.md", false);
+        *provider.kind_unread_for.lock().unwrap() = Some(("kind1955", fails));
+
+        session.note_tasks("Kind1955/Note.md", 50).unwrap();
+
+        let files = strings(&["kind1955/Note.md"]);
+        assert_eq!(index_paths(&session, "files"), files, "fails {fails}");
+        assert_eq!(
+            index_paths(&session, "dirs"),
+            strings(&["Kind1955", "kind1955"]),
+            "fails {fails}"
+        );
+        assert_eq!(tree_files(&session), files, "fails {fails}");
+    }
+}
+
+/// 46-03 red team on the Codex round 5 fix, minor 3: a link settles every
+/// folder below it, so none is looked up. `Inner1955`, kept by `w.md`, and
+/// `Deep1955`, emptied, are decided with no lookup; the only path below the
+/// junction asked for is the bound note's own.
+#[cfg(windows)]
+#[test]
+fn no_folder_below_a_junction_is_looked_up() {
+    let (tmp, provider, session) = one_alias_vault_holding(
+        "unused1955.md",
+        "UNUSED1955.md",
+        &[
+            (
+                "deck1955/Hall1955/Inner1955/Deep1955/x.md",
+                "# x\n".as_bytes(),
+            ),
+            ("deck1955/Hall1955/Inner1955/w.md", "# w\n".as_bytes()),
+        ],
+    );
+    swap_for_a_junction(
+        tmp.path(),
+        &["deck1955", "Hall1955"],
+        &["Other1955", "Target1955"],
+    );
+    provider.looked_up.lock().unwrap().clear();
+    let bound = "deck1955/Hall1955/Inner1955/Deep1955/x.md";
+
+    bind_one(&session, bound);
+
+    let below: Vec<String> = provider
+        .looked_up
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|path| path.starts_with("deck1955/Hall1955/") && *path != bound)
+        .cloned()
+        .collect();
+    assert_eq!(below, Vec::<String>::new());
+    let dirs = index_paths(&session, "dirs");
+    assert!(
+        dirs.contains(&"deck1955/Hall1955/Inner1955".to_string()),
+        "{dirs:?}"
+    );
+    assert!(
+        !dirs.contains(&"deck1955/Hall1955/Inner1955/Deep1955".to_string()),
+        "{dirs:?}"
+    );
+}
+
+/// 46-03 red team round 1, fix 5: a scan's prune asks the volume for a
+/// pruned row's stored spelling only when a link names the row. A row no
+/// link names costs no lookup; a row under an alias that a link names
+/// costs one.
+#[test]
+fn a_scans_prune_looks_up_only_the_rows_a_link_names() {
+    let (tmp, provider, session) = one_alias_vault_holding(
+        "named1955.md",
+        "NAMED1955.md",
+        &[
+            ("named1955.md", "# named\n".as_bytes()),
+            ("New.md", "[[NAMED1955]]\n".as_bytes()),
+            ("plain1955.md", "# plain\n".as_bytes()),
+        ],
+    );
+    let lookups = || provider.lookups.load(std::sync::atomic::Ordering::SeqCst);
+
+    std::fs::remove_file(tmp.path().join("plain1955.md")).unwrap();
+    let before = lookups();
+    session.scan_initial(&CancelToken::new()).unwrap();
+    assert_eq!(
+        index_paths(&session, "files"),
+        strings(&["New.md", "named1955.md"])
+    );
+    assert_eq!(lookups(), before, "no link names the pruned row");
+
+    plant_alias_row(&session, "named1955.md", "NAMED1955.md");
+    point_link_at(&session, "NAMED1955", "NAMED1955.md");
+    let before = lookups();
+    session.scan_initial(&CancelToken::new()).unwrap();
+    assert_eq!(
+        index_paths(&session, "files"),
+        strings(&["New.md", "named1955.md"])
+    );
+    assert_eq!(lookups(), before + 1, "a link names the pruned alias row");
 }
