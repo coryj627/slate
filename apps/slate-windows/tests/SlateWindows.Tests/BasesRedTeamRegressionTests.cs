@@ -1099,6 +1099,7 @@ public sealed class BasesRedTeamRegressionTests : IDisposable
         using var releaseTheFailure = new ManualResetEventSlim();
         int runs = 0;
         int holdTheNextPost = 0;
+        bool released = false;
         document.ExecuteFaultForTests = () =>
         {
             if (Interlocked.Increment(ref runs) > 1)
@@ -1113,7 +1114,7 @@ public sealed class BasesRedTeamRegressionTests : IDisposable
         {
             if (Interlocked.Exchange(ref holdTheNextPost, 0) == 1)
             {
-                _ = releaseTheFailure.Wait(TimeSpan.FromSeconds(10));
+                released = releaseTheFailure.Wait(TimeSpan.FromSeconds(10));
             }
             else if (Volatile.Read(ref runs) > 1)
             {
@@ -1137,6 +1138,7 @@ public sealed class BasesRedTeamRegressionTests : IDisposable
 
         pump.BeforePost = null;
         document.ExecuteFaultForTests = null;
+        Assert.True(released, "premise: the failed run's post was not released within 10 s");
         Assert.True(saved == true, $"the builder save completed {saved?.ToString() ?? "never"}, not true");
         Assert.Equal(2, runs);
         Assert.Equal(BaseLoadState.Ready, document.State);
@@ -1165,10 +1167,11 @@ public sealed class BasesRedTeamRegressionTests : IDisposable
         Settle(document, pump, () => document.SortState is not null);
         using var saveHeld = new ManualResetEventSlim();
         using var releaseTheSave = new ManualResetEventSlim();
+        bool released = false;
         document.SaveSortHookForTests = () =>
         {
             saveHeld.Set();
-            _ = releaseTheSave.Wait(TimeSpan.FromSeconds(10));
+            released = releaseTheSave.Wait(TimeSpan.FromSeconds(10));
             if (refused)
             {
                 throw new VaultException.Io("the save was refused (test seam)");
@@ -1182,6 +1185,7 @@ public sealed class BasesRedTeamRegressionTests : IDisposable
         releaseTheSave.Set();
         Settle(document, pump, () => document.WhenHandleClosed().IsCompleted);
 
+        Assert.True(released, "premise: the save's hook was not released within 10 s");
         Assert.Equal(
             !refused,
             File.ReadAllText(Path.Combine(_root, name)).Contains("direction: DESC", StringComparison.Ordinal));
