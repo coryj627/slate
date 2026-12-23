@@ -749,7 +749,11 @@ internal sealed partial class FilesSidebarViewModel
         // node the previous tree had not materialised. Plan 47 CB-39: one more
         // listing step for it, which seats it, opens the next folder on its
         // path, or ends a wait for a row this publication shows is not there.
-        AdvanceWaitingReveal();
+        // Plan 47 CB-46 (#1955): a step that throws is logged and ends the
+        // wait; the tree has published, so the rest of this publication (the
+        // selection's reconcile, the check projection, the status) runs, and
+        // no failure line is said.
+        AdvanceWaitingRevealKeepingThePublication();
         ReconcileSelectionAfterPublication(place, treeRow, keysRow, outcome.ListRowFile, moved);
 
         // Project the AUTHORITATIVE checked set onto the published
@@ -993,8 +997,10 @@ internal sealed partial class FilesSidebarViewModel
 
                 // Plan 47 CB-39: a waiting Reveal seats when this run lists
                 // its row; it opens no folder here (the run opens them, and a
-                // load would cancel the run).
-                AdvanceWaitingReveal(mayExpand: false);
+                // load would cancel the run). Plan 47 CB-46 (#1955): a step
+                // that throws is logged and ends the wait; the folder stays
+                // listed and the run goes on.
+                AdvanceWaitingRevealKeepingThePublication(mayExpand: false);
                 await Task.Yield();
             }
         }
@@ -1026,8 +1032,10 @@ internal sealed partial class FilesSidebarViewModel
             // wait already, so the step finds nothing. After a refresh, the load
             // the step may start is the one that lists the folder: the refresh
             // leaves a folder whose own load runs to that load
-            // (ListsItsRowsAgain).
-            AdvanceWaitingReveal();
+            // (ListsItsRowsAgain). Plan 47 CB-46 (#1955): a step that throws
+            // is logged and ends the wait, and the run still lets go of its
+            // cancellation below.
+            AdvanceWaitingRevealKeepingThePublication();
             bool ownsCancellation = false;
             lock (_bulkExpandCancellationGate)
             {
