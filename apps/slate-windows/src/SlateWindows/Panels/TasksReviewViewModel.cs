@@ -585,14 +585,15 @@ internal sealed class TasksReviewViewModel : PanelWorkScheduler
 
     /// <summary>#2004: the toggled task's row on the published page; else
     /// the nearest task after it on the replaced page that is still shown;
-    /// else the nearest before it; else null. A task is its file and its
-    /// ordinal there, which a status toggle never changes.</summary>
+    /// else the nearest before it; else null. A status toggle changes
+    /// neither a task's ordinal nor its text, but the reloads after a stale
+    /// refusal, a write conflict or a repair run because the file changed,
+    /// and an edit above a task shifts its ordinal. So a task is found by
+    /// its file, ordinal and text; else by its file and text, at the
+    /// ordinal nearest its own.</summary>
     private ReviewTaskRowViewModel? RowAfterToggle(
         IReadOnlyList<ReviewTaskRowViewModel> replaced, string path, TaskItem task)
     {
-        ReviewTaskRowViewModel? Shown(string rowPath, TaskItem rowTask) =>
-            Rows.FirstOrDefault(row => IsTask(row, rowPath, rowTask));
-
         if (Shown(path, task) is { } same)
         {
             return same;
@@ -627,8 +628,41 @@ internal sealed class TasksReviewViewModel : PanelWorkScheduler
         return null;
     }
 
+    /// <summary>The published row of the task <paramref name="path"/> held
+    /// as <paramref name="task"/>: the same ordinal and text; else the same
+    /// text in that file, at the ordinal nearest its own; else null.</summary>
+    private ReviewTaskRowViewModel? Shown(string path, TaskItem task)
+    {
+        ReviewTaskRowViewModel? nearest = null;
+        long nearestDistance = long.MaxValue;
+        foreach (ReviewTaskRowViewModel row in Rows)
+        {
+            if (!string.Equals(row.Path, path, StringComparison.Ordinal)
+                || !string.Equals(row.Task.Text, task.Text, StringComparison.Ordinal))
+            {
+                continue;
+            }
+            if (row.Task.Ordinal == task.Ordinal)
+            {
+                return row;
+            }
+            long distance = Math.Abs((long)row.Task.Ordinal - task.Ordinal);
+            if (distance < nearestDistance)
+            {
+                nearest = row;
+                nearestDistance = distance;
+            }
+        }
+        return nearest;
+    }
+
+    /// <summary>The replaced page's row of the task: its own page, read
+    /// before the file changed, so its ordinal and text are both its
+    /// own.</summary>
     private static bool IsTask(ReviewTaskRowViewModel row, string path, TaskItem task) =>
-        string.Equals(row.Path, path, StringComparison.Ordinal) && row.Task.Ordinal == task.Ordinal;
+        string.Equals(row.Path, path, StringComparison.Ordinal)
+        && row.Task.Ordinal == task.Ordinal
+        && string.Equals(row.Task.Text, task.Text, StringComparison.Ordinal);
 
     /// <summary>Load more appends via the opaque cursor; a failed
     /// load-more keeps existing rows (mac parity). The cursor is only
