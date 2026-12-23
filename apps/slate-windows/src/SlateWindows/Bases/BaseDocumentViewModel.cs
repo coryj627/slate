@@ -67,6 +67,12 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
     /// replaced the one it wrote through: a run that went ahead of the write found the views
     /// the write replaced, and nothing runs after it.</summary>
     private int _handleEpoch;
+
+    /// <summary>Plan 47 CB-46 (#1955), Codex round 5: the generation of the last run to start
+    /// on the handle, guarded by <c>_ffiLock</c>. A builder save reads it after its write: a
+    /// newer command that is already there ran ahead of the write, on the definition the write
+    /// replaced (<see cref="RunAgainAfterAnOvertakenSave"/>).</summary>
+    private int _lastRunGeneration;
     private int _generation;
     private BaseLoadState _state = BaseLoadState.Loading;
     private string? _stateMessage;
@@ -704,7 +710,6 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
             }
             Post(() =>
             {
-                bool republished = false;
                 if (Volatile.Read(ref _generation) == generation)
                 {
                     Views = views;
@@ -712,7 +717,10 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                 }
                 else
                 {
-                    republished = PublishTheSavedViews(views, epoch);
+                    // The command that superseded this save has its run still to
+                    // come: the save checked the generation under the lock it
+                    // wrote under, so nothing newer ran ahead of its write.
+                    PublishTheSavedViews(views, epoch);
                 }
                 // Plan 47 CB-46 (#1955), Codex round 3 and the owner's call: the
                 // file changed, so the save is said even when a newer command
@@ -726,10 +734,6 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                     {
                         _announce(WorkspaceViewModel.LandedCaveat(Path, landed));
                     }
-                }
-                if (republished)
-                {
-                    RefreshOverTheSavedViews();
                 }
             });
             if (reload)
@@ -847,6 +851,7 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
         {
             BaseViewSummary[] views;
             int epoch;
+            int ranBefore;
             VaultException.SavedButUnindexed? landed = null;
             bool reload = false;
             try
@@ -890,6 +895,7 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                     reload |= landed is not null && ClampedViewIndex(views.Length) != _activeViewIndex;
                     _handleViews = views;
                     epoch = _handleEpoch;
+                    ranBefore = _lastRunGeneration;
                 }
             }
             catch (VaultException failure)
@@ -914,7 +920,6 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
             }
             Post(() =>
             {
-                bool republished = false;
                 if (Volatile.Read(ref _generation) == generation)
                 {
                     PublishDefinitionAvailability(unavailable: false);
@@ -923,17 +928,14 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                 }
                 else
                 {
-                    republished = PublishTheSavedViews(views, epoch);
+                    PublishTheSavedViews(views, epoch);
                 }
                 completed(true);
                 if (landed is not null)
                 {
                     _announce(WorkspaceViewModel.LandedCaveat(Path, landed));
                 }
-                if (republished)
-                {
-                    RefreshOverTheSavedViews();
-                }
+                RunAgainAfterAnOvertakenSave(ranBefore);
             });
             if (reload)
             {
@@ -1010,39 +1012,41 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
     /// <summary>Plan 47 CB-46 (#1955), Codex round 1: a save's views, published whatever the
     /// generation while the handle it wrote through is still the document's (the
     /// <paramref name="epoch"/> it captured with them is current) and the document is not
-    /// shut down. Whether it set <see cref="Views"/>. UI thread.</summary>
-    private bool PublishTheSavedViews(IReadOnlyList<BaseViewSummary> views, int epoch) =>
-        !IsShutDown
-        && Volatile.Read(ref _handleEpoch) == epoch
-        && PublishViewsIfChanged(views);
-
-    /// <summary>Plan 47 CB-46 (#1955), the delta pass: a superseded save whose views changed
-    /// the published list follows them with a run, only when the base is Failed: a run that
-    /// went ahead of the write found no executable view among the views the write replaced,
-    /// and that state would otherwise stand over the saved ones. That run published under the
-    /// FFI lock, before the save took it, so its state is the one read here. Any other state
-    /// belongs to the operation that superseded the save (a sort, a quick filter, another
-    /// save), whose own publication a new run would discard by bumping the generation (the
-    /// round-5 delta pass). The run speaks nothing. UI thread.</summary>
-    private void RefreshOverTheSavedViews()
+    /// shut down. UI thread.</summary>
+    private void PublishTheSavedViews(IReadOnlyList<BaseViewSummary> views, int epoch)
     {
-        if (State == BaseLoadState.Failed)
+        if (!IsShutDown && Volatile.Read(ref _handleEpoch) == epoch)
+        {
+            PublishViewsIfChanged(views);
+        }
+    }
+
+    /// <summary>Plan 47 CB-46 (#1955), Codex round 5: a builder save writes whatever the
+    /// generation, so a newer command can run ahead of its write. That command's rows (or its
+    /// "no executable views") are the replaced definition's, the save's own run declines as
+    /// superseded, and no vault event brings the written one, since the save's echo swallows
+    /// it. So when the command that ran before the write (<paramref name="ranBefore"/>, read
+    /// under the lock after it) is still the newest, the base runs again, silently. Its own
+    /// publication is not discarded: a run posts its result under the lock, so it was
+    /// published before the save's. A command newer than that one runs after the write, on
+    /// the written definition, and is left alone (the round-5 delta pass). UI thread.</summary>
+    private void RunAgainAfterAnOvertakenSave(int ranBefore)
+    {
+        if (Volatile.Read(ref _generation) == ranBefore)
         {
             Refresh();
         }
     }
 
     /// <summary>Sets <see cref="Views"/> only when the list differs from the published one:
-    /// an equal list in a new array would rebuild the view picker for nothing. Whether it set
-    /// it. UI thread.</summary>
-    private bool PublishViewsIfChanged(IReadOnlyList<BaseViewSummary> views)
+    /// an equal list in a new array would rebuild the view picker for nothing. UI
+    /// thread.</summary>
+    private void PublishViewsIfChanged(IReadOnlyList<BaseViewSummary> views)
     {
-        if (ReferenceEquals(views, _views) || views.SequenceEqual(_views))
+        if (!ReferenceEquals(views, _views) && !views.SequenceEqual(_views))
         {
-            return false;
+            Views = views;
         }
-        Views = views;
-        return true;
     }
 
     /// <summary>Plan 47 CB-46 (#1955), the red team's F4 and its shape on
@@ -1735,9 +1739,6 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
         // Captured once per body: the executed filter and the ACTIVE
         // flag must describe the same run (contract C5).
         string? quickFilter = NormalizedFilter();
-        BasesResultSet result;
-        BaseViewSummary? summary;
-        IReadOnlyList<BaseViewSummary> viewList;
         try
         {
             lock (_ffiLock)
@@ -1753,11 +1754,12 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                     PostDeclinedRun(generation, cancellation);
                     return;
                 }
+                _lastRunGeneration = generation;
                 // Plan 47 CB-46 (#1955), Codex round 1: the views of the handle this run
                 // holds, read under this lock, never the published list a superseded
                 // publication left stale, nor a caller's list read before a save that wrote
                 // since (the delta pass's route (b)).
-                viewList = _handleViews;
+                IReadOnlyList<BaseViewSummary> viewList = _handleViews;
                 if (viewList.Count == 0)
                 {
                     // WB-14 (#1397; contract 25 C4 as amended): a definition
@@ -1768,7 +1770,7 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                     PostNoExecutableViews(generation, cancellation);
                     return;
                 }
-                summary = viewList.Count > view ? viewList[(int)view] : null;
+                BaseViewSummary? summary = viewList.Count > view ? viewList[(int)view] : null;
                 DrainPendingSortClearsLocked(handle);
                 using var cancel = new CancelToken();
                 _executeCancel = cancel;
@@ -1777,6 +1779,7 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                 // is disposed first — a running callback completes before
                 // the token goes away.
                 using CancellationTokenRegistration link = cancellation.Register(cancel.Cancel);
+                BasesResultSet result;
                 try
                 {
                     if (ExecuteFaultForTests?.Invoke() is { } fault)
@@ -1790,6 +1793,28 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                 {
                     _executeCancel = null;
                 }
+                // Posted under the lock, so results publish in the order they
+                // ran (RunAgainAfterAnOvertakenSave).
+                Post(() =>
+                {
+                    if (Volatile.Read(ref _generation) != generation
+                        || cancellation.IsCancellationRequested)
+                    {
+                        return;
+                    }
+                    QuickFilterActive = quickFilter is not null;
+                    _executedQuickFilter = quickFilter;
+                    // The run executed views the published list does not hold (a newer generation
+                    // superseded the publication that carried them): they are published with the
+                    // result they produced.
+                    PublishViewsIfChanged(viewList);
+                    PublishResult(result, summary, generation);
+                    if (announceQuickFilterCount)
+                    {
+                        _announce(new A11yEvent.BaseQuickFilterResult(
+                            result.ShownCount, result.UnfilteredShownCount));
+                    }
+                });
             }
         }
         catch (VaultException exception)
@@ -1814,28 +1839,7 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                 // — the mac degraded-refresh shape.
                 SettleFunnelOutcomes(null);
             });
-            return;
         }
-        Post(() =>
-        {
-            if (Volatile.Read(ref _generation) != generation
-                || cancellation.IsCancellationRequested)
-            {
-                return;
-            }
-            QuickFilterActive = quickFilter is not null;
-            _executedQuickFilter = quickFilter;
-            // The run executed views the published list does not hold (a newer generation
-            // superseded the publication that carried them): they are published with the
-            // result they produced.
-            _ = PublishViewsIfChanged(viewList);
-            PublishResult(result, summary, generation);
-            if (announceQuickFilterCount)
-            {
-                _announce(new A11yEvent.BaseQuickFilterResult(
-                    result.ShownCount, result.UnfilteredShownCount));
-            }
-        });
     }
 
     private void PostNoExecutableViews(int generation, CancellationToken cancellation) =>
@@ -1983,7 +1987,6 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
         string? previousColumnId,
         (int ColumnIndex, bool Ascending)? previousSort)
     {
-        BasesResultSet result;
         try
         {
             lock (_ffiLock)
@@ -1993,6 +1996,8 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                 {
                     return;
                 }
+                BasesResultSet result;
+                _lastRunGeneration = generation;
                 DrainPendingSortClearsLocked(handle);
                 _session.BaseSetTransientSort(handle, view, column.Id, ascending);
                 try
@@ -2078,6 +2083,21 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                     });
                     return;
                 }
+                // Posted under the lock, as ExecuteBody's result is.
+                Post(() =>
+                {
+                    if (Volatile.Read(ref _generation) != generation)
+                    {
+                        return;
+                    }
+                    Result = result;
+                    SortState = (columnIndex, ascending);
+                    RecordTerminalOutcome(null);
+                    RetireTheArrivedMoves(result.Rows.Select(row => row.FilePath), generation);
+                    ResultPublished?.Invoke(this, EventArgs.Empty);
+                    _announce(new A11yEvent.BaseSortedByColumn(column.Label, ascending));
+                    SettleFunnelOutcomes(result);
+                });
             }
         }
         catch (VaultException)
@@ -2094,22 +2114,7 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                     SettleFunnelOutcomes(null);
                 }
             });
-            return;
         }
-        Post(() =>
-        {
-            if (Volatile.Read(ref _generation) != generation)
-            {
-                return;
-            }
-            Result = result;
-            SortState = (columnIndex, ascending);
-            RecordTerminalOutcome(null);
-            RetireTheArrivedMoves(result.Rows.Select(row => row.FilePath), generation);
-            ResultPublished?.Invoke(this, EventArgs.Empty);
-            _announce(new A11yEvent.BaseSortedByColumn(column.Label, ascending));
-            SettleFunnelOutcomes(result);
-        });
     }
 
     /// <summary>Non-blocking in production: the close runs off the
