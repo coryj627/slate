@@ -6598,6 +6598,62 @@ public sealed class SaveChainAdmissionTests
         Assert.Equal(onDisk.FileIdentity, tab.FileIdentity);
     });
 
+    /// <summary>Plan 47 CB-46 (#1955, red team F4, the lead's refinement): the identity a
+    /// landed, unindexed save reads back is kept only when the read finds the bytes the save
+    /// wrote. When the file changes again between the write and that read, or the read
+    /// fails, the tab keeps no identity, and the save is still the landed save it was: it
+    /// succeeds, says "Saved" then core's caveat with nothing High after, shows both in the
+    /// status, and leaves the tab clean on the hash it wrote.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ALandedUnindexedSaveWhoseFileChangesBeforeItsIdentityReadKeepsNoIdentityAndStillSucceeds(bool rewritten) => RunSta(() =>
+    {
+        using IDisposable envLock = EnvFaultLock.Acquire();
+        const string path = "cb46-identity-moved.md";
+        using var h = new Vault("cb46-identity-moved", (path, V1));
+        WorkspaceTabViewModel tab = h.Open(path);
+        tab.Text = Edit;
+        string file = Path.Combine(h.Root, path);
+        int reads = 0;
+        tab.SaveIdentityReadHookForTests = () =>
+        {
+            reads++;
+            if (rewritten)
+            {
+                File.WriteAllText(file, "Rewritten outside Slate.\n");
+            }
+            else
+            {
+                File.Delete(file);
+            }
+        };
+        h.Events.Clear();
+        Task<bool> save;
+        Environment.SetEnvironmentVariable("SLATE_TEST_FAULT_AFTER_WRITE", "cb46-identity-moved");
+        try
+        {
+            save = tab.SaveAsync(announce: true);
+            h.PumpUntil(() => save.IsCompleted && h.Workspace.SavesIdle, "the landed save's publication");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("SLATE_TEST_FAULT_AFTER_WRITE", null);
+        }
+        h.Settle();
+
+        Assert.Equal(1, reads);
+        Assert.True(save.Result, "the landed save reported a failure");
+        Assert.DoesNotContain(h.Events, e => e is A11yEvent.NoteSaveBlocked or A11yEvent.NoteSaveConflict);
+        A11yEvent saved = Assert.Single(h.Events, e => e is A11yEvent.NoteSaved);
+        A11yEvent caveat = Assert.Single(h.Events, e => e is A11yEvent.CreatePublishedUnindexed);
+        Assert.Empty(HighAtOrAfter(h.Events, saved));
+        Assert.Equal(Rendered(saved) + " " + Rendered(caveat), tab.Status);
+        Assert.False(tab.IsDirty, "the landed save left the tab dirty");
+        Assert.Equal(SlateUniffiMethods.EditorTextContentHash(Edit), tab.SavedContentHash);
+        Assert.Null(tab.FileIdentity);
+    });
+
     /// <summary>Plan 47 CB-46 (#1955, 6978967335.A1, the hashless arm): a tab
     /// with no saved hash saves by an exclusive create. A create that landed
     /// unindexed says the same two lines as a save that did, in the same

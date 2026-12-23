@@ -1164,6 +1164,11 @@ internal sealed partial class WorkspaceTabViewModel : BindableBase, IDisposable
     /// write there.</summary>
     internal Action? SaveWrittenHookForTests { get; set; }
 
+    /// <summary>Plan 47 CB-46 (#1955, red team F4) test seam: runs on the save
+    /// worker after a write that landed and was not indexed, before the read
+    /// of the written file's identity; a fact changes the file there.</summary>
+    internal Action? SaveIdentityReadHookForTests { get; set; }
+
     /// <summary>#1280 test seam: runs on the dispatcher right after a landed
     /// write became the tab's baseline, before the rest of its publication —
     /// a fact throws here to fault a save whose tab is already clean.</summary>
@@ -1253,9 +1258,10 @@ internal sealed partial class WorkspaceTabViewModel : BindableBase, IDisposable
         request.Repairs?.BeginMutation(request.Path);
         Action? hook = SaveWriteHookForTests;
         Action? written = SaveWrittenHookForTests;
+        Action? identityRead = SaveIdentityReadHookForTests;
         Task<SaveWrite> write = Task.Run(() =>
         {
-            SaveWrite landed = WriteForSave(request, hook);
+            SaveWrite landed = WriteForSave(request, hook, identityRead);
             written?.Invoke();
             return landed;
         });
@@ -1307,7 +1313,7 @@ internal sealed partial class WorkspaceTabViewModel : BindableBase, IDisposable
 
     /// <summary>The worker half: the synchronous core write, off the
     /// dispatcher (locked decision 05 §4.1).</summary>
-    private SaveWrite WriteForSave(SaveRequest request, Action? hook)
+    private SaveWrite WriteForSave(SaveRequest request, Action? hook, Action? beforeIdentityRead)
     {
         hook?.Invoke();
         if (request.ExpectedContentHash is null)
@@ -1350,14 +1356,36 @@ internal sealed partial class WorkspaceTabViewModel : BindableBase, IDisposable
             // Plan 47 CB-46 (#1955; the lead's ruling): the bytes landed and
             // only the index commit failed, which core documents as a commit,
             // so it is the same landed write as the create's arm above. The
-            // tab takes the hash core wrote. The identity stays null: core
-            // reports none on this arm, and an identity comes only from the
-            // save that gave the hash (WB-29).
+            // tab takes the hash core wrote. Core reports no identity on this
+            // arm, so the worker reads it back (red team F4).
             return new SaveWrite(
                 unindexed.newContentHash,
-                null,
+                LandedFileIdentity(request.Path, unindexed.newContentHash, beforeIdentityRead),
                 new A11yEvent.CreatePublishedUnindexed(
                     Name: System.IO.Path.GetFileName(request.Path), Reason: unindexed.detail));
+        }
+    }
+
+    /// <summary>Plan 47 CB-46 (#1955, red team F4): the identity of the file a
+    /// landed, unindexed save wrote, read back on the save's worker. It is the
+    /// file's only when the read finds the bytes the save wrote, so it is kept
+    /// only when the read's hash is <paramref name="landedHash"/>. A read that
+    /// fails, or finds other bytes (the file changed again since the write),
+    /// gives null, as for any tab whose identity is unknown: the save is still
+    /// the landed write it was, and nothing is said about the read.</summary>
+    private string? LandedFileIdentity(string path, string landedHash, Action? beforeRead)
+    {
+        try
+        {
+            beforeRead?.Invoke();
+            IdentifiedText read = _session.ReadTextIdentified(path);
+            return string.Equals(read.ContentHash, landedHash, StringComparison.Ordinal)
+                ? read.FileIdentity
+                : null;
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            return null;
         }
     }
 
