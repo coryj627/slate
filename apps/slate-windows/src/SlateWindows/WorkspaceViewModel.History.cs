@@ -541,23 +541,27 @@ internal sealed partial class WorkspaceViewModel
                 }
                 if (failure is not null)
                 {
-                    HistoryAlert("Can't restore", failure);
-                    completed(false, null);
+                    FailRestoreAs(completed, failure);
                     return;
                 }
-                _announce(new A11yEvent.RestoredFileAs(
-                    $"version from {formattedDate}",
-                    System.IO.Path.GetFileName(trimmed)));
-                if (caveat is not null)
-                {
-                    // Landed but unindexed (#1123): the restore happened
-                    // and the note opens; the panel's alert seam carries
-                    // the caveat so it is not mistaken for a failure.
-                    HistoryAlert("Restored, not yet indexed", caveat);
-                }
-
-                completed(true, null);
-                OpenPath(trimmed);
+                // Plan 47 CB-46 (#1955, 6934738955.4): every step runs even
+                // when one before it throws (a sentence, say).
+                AdmittedPublication.RunEvery(
+                    () => _announce(new A11yEvent.RestoredFileAs(
+                        $"version from {formattedDate}",
+                        System.IO.Path.GetFileName(trimmed))),
+                    () =>
+                    {
+                        if (caveat is not null)
+                        {
+                            // Landed but unindexed (#1123): the restore happened
+                            // and the note opens; the panel's alert seam carries
+                            // the caveat so it is not mistaken for a failure.
+                            HistoryAlert("Restored, not yet indexed", caveat);
+                        }
+                    },
+                    () => completed(true, null),
+                    () => OpenPath(trimmed));
             });
         });
     }
@@ -826,19 +830,31 @@ internal sealed partial class WorkspaceViewModel
                 }
                 if (failure is not null)
                 {
-                    HistoryAlert("Can't restore", failure);
-                    completed(false, null);
+                    FailRestoreAs(completed, failure);
                     return;
                 }
-                _announce(new A11yEvent.RestoredFileAs(
-                    System.IO.Path.GetFileName(sourcePath),
-                    System.IO.Path.GetFileName(trimmed)));
-                History.ReloadDeletedFilesIfLoaded();
-                completed(true, null);
-                OpenPath(trimmed);
+                // Plan 47 CB-46 (#1955, 6934738955.4): every step runs even
+                // when one before it throws (a sentence, say).
+                AdmittedPublication.RunEvery(
+                    () => _announce(new A11yEvent.RestoredFileAs(
+                        System.IO.Path.GetFileName(sourcePath),
+                        System.IO.Path.GetFileName(trimmed))),
+                    () => History.ReloadDeletedFilesIfLoaded(),
+                    () => completed(true, null),
+                    () => OpenPath(trimmed));
             });
         });
     }
+
+    /// <summary>Plan 47 CB-46 (#1955, 6934738955.4): a failed Restore As
+    /// answers its row that nothing happened, and then raises "Can't
+    /// restore". The alert takes focus from a row that has its answer, and
+    /// the box gives focus back to it when it closes. Each step runs even
+    /// when the other throws.</summary>
+    private void FailRestoreAs(Action<bool, string?> completed, string failure) =>
+        AdmittedPublication.RunEvery(
+            () => completed(false, null),
+            () => HistoryAlert("Can't restore", failure));
 
     /// <summary>History work runs off the dispatcher in production
     /// (HINV-6: log-length-proportional, uncancellable) and inline in
