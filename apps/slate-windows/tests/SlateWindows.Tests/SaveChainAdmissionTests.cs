@@ -5790,6 +5790,7 @@ public sealed class SaveChainAdmissionTests
             sheet = ArmedBulkRename(h);
         }
         string expected = route == "tag edit" ? "probe" : "state: draft";
+        string indexedBefore = IndexedHash(h, Faulted);
         try
         {
             using (EnvFaultLock.Acquire())
@@ -5816,6 +5817,9 @@ public sealed class SaveChainAdmissionTests
                     Environment.SetEnvironmentVariable("SLATE_TEST_FAULT_AFTER_WRITE", null);
                 }
             }
+            Assert.True(
+                string.Equals(indexedBefore, IndexedHash(h, Faulted), StringComparison.Ordinal),
+                "premise: the index moved, so the after-write fault never fired");
             string disk = h.Read(Faulted);
             Assert.Contains(expected, disk, StringComparison.Ordinal);
             foreach ((string name, WorkspaceTabViewModel tab) in new[] { ("the source", a), ("the split peer", b) })
@@ -6117,8 +6121,10 @@ public sealed class SaveChainAdmissionTests
     /// unindexed. Its dirty tab keeps the reader's edit and is not marked
     /// stale, and no property sentence is said: the read of the disk finds
     /// the bytes the index holds. Green before the Windows half; red by
-    /// mutation: reconcile every note core did not skip and whose index hash
-    /// did not move, without reading the disk.</summary>
+    /// mutation: mark every such note's tabs stale. Its tab's baseline is the
+    /// index's, so a reconcile without a read changes nothing here;
+    /// <see cref="ANoteTheTagEditLeftAsItWasKeepsADirtyTabOnOlderBytesUntold"/>
+    /// is the guard against that.</summary>
     [Fact]
     public void ANoteTheTagEditLeftAsItWasKeepsItsDirtyTab() => RunSta(() =>
     {
@@ -6260,7 +6266,9 @@ public sealed class SaveChainAdmissionTests
     public void ANoteTheTagEditLeftAsItWasKeepsADirtyTabOnOlderBytesUntold() => RunSta(() =>
     {
         const string Seeded = "seeded-outside.md";
-        const string Tagged = "---\ntags: [probe]\n---\n\nBody.\n";
+        // Not Note's length: core's rescan passes a file whose size and
+        // modified time match the index.
+        const string Tagged = "---\ntags: [probe]\n---\n\nBody, rewritten outside.\n";
         using var h = new Vault("tag-left-dirty-older", (Seeded, Note), ("b.md", "# B\n"));
         WorkspaceTabViewModel tab = h.OpenNow(Seeded);
         tab.Text = NoteEdited;
