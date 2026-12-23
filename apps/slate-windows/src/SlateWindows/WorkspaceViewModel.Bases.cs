@@ -1755,21 +1755,35 @@ internal sealed partial class WorkspaceViewModel
         // Plan 47 CB-17b (red team F4): the end is said whatever happens between, so
         // the window's flag, which holds the three action groups on through the
         // rebuild, always falls.
+        // Each list is rebuilt here, by its own name, so the focus
+        // integrity census keys each rebuild to its list.
         try
         {
             if (!SavedQueries.SequenceEqual(savedListed))
             {
-                Republish(SavedQueries, savedListed);
+                SavedQueries.Clear();
+                foreach (SavedQuerySummary summary in savedListed)
+                {
+                    SavedQueries.Add(summary);
+                }
             }
 
             if (!BaseFiles.SequenceEqual(filesListed, BaseFileListing.Comparer))
             {
-                Republish(BaseFiles, filesListed);
+                BaseFiles.Clear();
+                foreach (BaseFileSummary file in filesListed)
+                {
+                    BaseFiles.Add(file);
+                }
             }
 
             if (!Dashboards.SequenceEqual(dashboardsListed))
             {
-                Republish(Dashboards, dashboardsListed);
+                Dashboards.Clear();
+                foreach (DashboardSummary dashboard in dashboardsListed)
+                {
+                    Dashboards.Add(dashboard);
+                }
             }
         }
         finally
@@ -1779,16 +1793,6 @@ internal sealed partial class WorkspaceViewModel
 
         // Pins prune to live ids (the mac rule).
         _pinnedSavedQueryIds.RemoveWhere(id => !savedById.ContainsKey(id));
-    }
-
-    /// <summary>Rebuilds <paramref name="list"/> as <paramref name="items"/>.</summary>
-    private static void Republish<T>(System.Collections.ObjectModel.ObservableCollection<T> list, IEnumerable<T> items)
-    {
-        list.Clear();
-        foreach (T item in items)
-        {
-            list.Add(item);
-        }
     }
 
     /// <summary>A base file's listing in the Queries leaf: every field of
