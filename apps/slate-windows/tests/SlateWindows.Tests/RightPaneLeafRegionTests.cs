@@ -1479,6 +1479,38 @@ public sealed class RightPaneLeafRegionTests
         Assert.True(reviewList.SelectedItem is null, "the Tasks leaf's toggle selected a review row");
     });
 
+    /// <summary>#2004, round 2 of the red team: the conflict happens because
+    /// another writer changed the note, here by inserting a task above the
+    /// toggled one. The reload's task at the toggled task's old ordinal is
+    /// now the one above it; the keys landed there, and a retried Space
+    /// toggled that task. They land on the toggled task, found by its text.</summary>
+    [Fact]
+    public void AWriteConflictThatShiftsTheToggledTaskLandsOnItByItsText() => RunSta(() =>
+    {
+        using var host = new Host();
+        host.Initialize("tasksReview", ("todo.md", "- [ ] first\n- [ ] second\n- [ ] third\n"));
+        (TasksReviewViewModel review, ListBox list) = ShownReview(host, 3, attach: false);
+        Func<int> publications = PageOnePublications(review);
+        FocusReviewRow(list, 2);
+
+        // Another writer inserts a task at the top: "third" moves from
+        // ordinal 2 to 3, and ordinal 2 is now "second".
+        _ = host.Session.SaveText("todo.md", "- [ ] new\n- [ ] first\n- [ ] second\n- [ ] third\n", null);
+        host.ForgetFocusAndSpeech();
+
+        review.ToggleTask(review.Rows[2]);
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => publications() > 0 && !review.IsLoading && review.Rows.Count == 4),
+            "premise: the write conflict never re-published page one with the inserted task.");
+        PumpedDispatcher.Drain();
+
+        Assert.True(
+            host.Announced.OfType<A11yEvent.TaskToggleConflict>().Any(),
+            "premise: the toggle was not refused as a write conflict.");
+        Assert.Contains("- [ ] third", File.ReadAllText(host.PathOf("todo.md")), StringComparison.Ordinal);
+        AssertKeysAndSelectionOn(host, list, "third");
+    });
+
     /// <summary>
     /// #2004, the red team's F7: toggle B fails before its write, so nothing
     /// is repaired and no reload follows, and its publication dropped the
@@ -1558,9 +1590,6 @@ public sealed class RightPaneLeafRegionTests
         AssertKeysAndSelectionOn(host, list, "a two");
     });
 
-    /// <param name="attach">False leaves the window's lifecycle without
-    /// the workspace, for a fact that opens a tab and toggles through the
-    /// view model rather than a key.</param>
     /// <summary>
     /// #2004, the red team's F2: a toggle on a review row whose note is open
     /// in a tab goes through that tab, and the review's page one reloads
@@ -1661,6 +1690,9 @@ public sealed class RightPaneLeafRegionTests
         AssertKeysAndSelectionOn(host, list, "third");
     });
 
+    /// <param name="attach">False leaves the window's lifecycle without
+    /// the workspace, for a fact that opens a tab and toggles through the
+    /// view model rather than a key.</param>
     private static (TasksReviewViewModel Review, ListBox List) ShownReview(Host host, int rows, bool attach = true)
     {
         if (attach)
