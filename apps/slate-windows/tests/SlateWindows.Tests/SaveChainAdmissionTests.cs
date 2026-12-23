@@ -7264,6 +7264,94 @@ public sealed class SaveChainAdmissionTests
         }
     });
 
+    /// <summary>Plan 47 CB-46 (#1955, A2): a row's set or delete whose bytes
+    /// landed and whose index commit failed is a property change. It says the
+    /// property changed and then core's caveat, nothing High after that line,
+    /// and never "Property edit failed". Both tabs on the note hold the
+    /// written bytes, clean and not stale, and the header reads them. Main
+    /// spoke "Property edit failed" and reconciled by read-back.</summary>
+    [Theory]
+    [InlineData("set")]
+    [InlineData("delete")]
+    public void APropertyRowWriteThatLandedUnindexedSaysTheChangeThenTheCaveat(string write) => RunSta(() =>
+    {
+        const string path = "cb46-landed-row.md";
+        using Peers peers = Peers.On("cb46-landed-row-" + write, path);
+        PropertyRowViewModel status = peers.Row("status");
+        WhileWritesLandUnindexed(
+            peers.H,
+            "cb46-landed-row",
+            () =>
+            {
+                if (write == "set")
+                {
+                    status.EditorText = "done";
+                    Assert.True(peers.H.Workspace.SetPanelProperty(status));
+                }
+                else
+                {
+                    Assert.True(peers.H.Workspace.DeletePanelProperty(status));
+                }
+            },
+            () => peers.H.Workspace.SavesIdle && !peers.H.Workspace.PropertyWriteInFlightFor(path),
+            "the landed row write's completion");
+        string disk = peers.H.Read(path);
+        string hash = peers.H.Session.ReadNoteParts(path).ContentHash;
+
+        Assert.DoesNotContain(peers.H.Events, e => e is A11yEvent.PropertyEditFailed or A11yEvent.PropertyEditConflict);
+        A11yEvent.PropertyChanged changed = Assert.IsType<A11yEvent.PropertyChanged>(
+            Assert.Single(peers.H.Events, e => e is A11yEvent.PropertyChanged));
+        Assert.Equal("status", changed.Key);
+        Assert.Equal(write == "delete", changed.Deleted);
+        A11yEvent.CreatePublishedUnindexed caveat = Assert.IsType<A11yEvent.CreatePublishedUnindexed>(
+            Assert.Single(peers.H.Events, e => e is A11yEvent.CreatePublishedUnindexed));
+        Assert.Equal(path, caveat.Name);
+        Assert.Equal(LandedUnindexedDetail, caveat.Reason);
+        Assert.True(peers.H.Events.IndexOf(changed) < peers.H.Events.IndexOf(caveat), "the caveat came before the change's own line");
+        Assert.Empty(HighAtOrAfter(peers.H.Events, changed));
+        if (write == "set")
+        {
+            Assert.Contains("status: done", disk, StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.DoesNotContain("status:", disk, StringComparison.Ordinal);
+        }
+        Assert.Equal(1, peers.Writes);
+        Assert.False(status.WriteInFlight);
+        foreach (WorkspaceTabViewModel tab in new[] { peers.A, peers.B })
+        {
+            Assert.Equal(disk, tab.Text);
+            Assert.False(tab.IsDirty);
+            Assert.False(tab.IsExternallyStale);
+            Assert.Equal(hash, tab.SavedContentHash);
+        }
+        peers.H.PumpUntil(
+            () => !peers.Properties.IsLoading && peers.Properties.ContentHash == hash,
+            "the header's refresh to the written bytes");
+    });
+
+    /// <summary>Runs <paramref name="act"/> with core's after-write fault seam
+    /// on every path holding <paramref name="label"/>, and pumps until
+    /// <paramref name="ended"/>: those notes' bytes land and their index
+    /// commit fails.</summary>
+    private static void WhileWritesLandUnindexed(Vault h, string label, Action act, Func<bool> ended, string what)
+    {
+        using (EnvFaultLock.Acquire())
+        {
+            Environment.SetEnvironmentVariable("SLATE_TEST_FAULT_AFTER_WRITE", label);
+            try
+            {
+                act();
+                h.PumpUntil(ended, what);
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable("SLATE_TEST_FAULT_AFTER_WRITE", null);
+            }
+        }
+    }
+
     /// <summary>The base's row for <paramref name="path"/> and its status
     /// column.</summary>
     private static (BaseDocumentViewModel Document, BasesRow Row, BasesColumn Column) StatusCellOn(Vault h, string path)
@@ -7548,16 +7636,21 @@ public sealed class SaveChainAdmissionTests
 
         /// <summary>With a.md holding <paramref name="note"/>.</summary>
         public Peers(string label, string note, params (string Path, string Text)[] extra)
+            : this(label, note, "a.md", extra)
         {
-            H = new Vault(label, [("a.md", note), ("b.md", "# B\n"), .. extra]);
-            A = H.Open("a.md");
+        }
+
+        private Peers(string label, string note, string notePath, (string Path, string Text)[] extra)
+        {
+            H = new Vault(label, [(notePath, note), ("b.md", "# B\n"), .. extra]);
+            A = H.Open(notePath);
             _groupA = H.Workspace.ActiveGroup;
-            H.Workspace.OpenPath("a.md", WorkspaceOpenTarget.SplitRight);
+            H.Workspace.OpenPath(notePath, WorkspaceOpenTarget.SplitRight);
             H.Settle();
             _groupB = H.Workspace.ActiveGroup;
             B = _groupB.ActiveTab!;
             Assert.NotSame(A, B);
-            Assert.Equal("a.md", B.Path);
+            Assert.Equal(notePath, B.Path);
             ActivateA();
             Properties = H.Workspace.EnsureActiveTabProperties()!;
             H.PumpUntil(() => Properties.Rows.Count > 0 && !Properties.IsLoading, "A's header loading");
@@ -7566,6 +7659,12 @@ public sealed class SaveChainAdmissionTests
             B.PropertyWriteHookForTests = () => Interlocked.Increment(ref _writes);
             H.Events.Clear();
         }
+
+        /// <summary>With the note at <paramref name="notePath"/> in place of
+        /// a.md: core's after-write fault seam matches a path by its text, so
+        /// a fact that lands a write unindexed names a note no other test
+        /// uses.</summary>
+        public static Peers On(string label, string notePath) => new(label, Note, notePath, []);
 
         public Vault H { get; }
 
