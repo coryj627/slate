@@ -1827,11 +1827,11 @@ internal sealed partial class WorkspaceViewModel
         }
         finally
         {
+            // Pins prune to live ids (the mac rule), before the end is
+            // said and whether or not a rebuild threw.
+            _pinnedSavedQueryIds.RemoveWhere(id => !savedById.ContainsKey(id));
             BaseQueriesRepublished?.Invoke();
         }
-
-        // Pins prune to live ids (the mac rule).
-        _pinnedSavedQueryIds.RemoveWhere(id => !savedById.ContainsKey(id));
     }
 
     /// <summary>A base file's listing in the Queries leaf: the two fields of
