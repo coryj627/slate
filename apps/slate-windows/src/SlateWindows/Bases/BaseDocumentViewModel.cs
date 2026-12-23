@@ -85,7 +85,13 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
     /// each save's worker takes the oldest from <see cref="_sortSaves"/> under
     /// <c>_ffiLock</c>.</summary>
     private sealed record SortSave(
-        int Generation, uint View, string? ViewName, BasesColumn Column, bool Ascending);
+        int Generation,
+        uint View,
+        string? ViewName,
+        bool NameIsUnique,
+        int HandleEpoch,
+        BasesColumn Column,
+        bool Ascending);
 
     private readonly System.Collections.Concurrent.ConcurrentQueue<SortSave> _sortSaves = new();
     private int _generation;
@@ -635,12 +641,14 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
         // view switch can land on the UI thread before the worker writes,
         // and a field read there would persist this view's sort into the
         // OTHER view — silent .base corruption no publication guard can
-        // undo. Its name goes with it, for a load that opens the base again
-        // before the write.
+        // undo. Its name and the handle's epoch go with it, for a load that
+        // opens the base again before the write (HoldsTheViewOfLocked).
         _sortSaves.Enqueue(new SortSave(
             Interlocked.Increment(ref _generation),
             (uint)_activeViewIndex,
             ActiveViewName,
+            _views.Count(shown => shown.Name == ActiveViewName) == 1,
+            Volatile.Read(ref _handleEpoch),
             column,
             sort.Ascending));
         StartWork(() =>
@@ -673,7 +681,7 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                     {
                         refusal = "the base is not open";
                     }
-                    else if (_handleViews.Count <= save.View || _handleViews[(int)save.View].Name != save.ViewName)
+                    else if (!HoldsTheViewOfLocked(save))
                     {
                         refusal = "the base is not ready to accept edits";
                     }
@@ -1110,6 +1118,23 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
     /// the lock, so a sort a later body applies to the handle posts its
     /// indicator after this clear. The caller holds <c>_ffiLock</c>.</summary>
     private void PostTheSortIndicatorClearLocked() => Post(() => SortState = null);
+
+    /// <summary>Plan 47 CB-46 (#1955), Codex round 11: whether <paramref name="save"/>'s view is
+    /// still at its index. On the handle the save was asked over it is. Another handle may hold
+    /// a definition another program changed, and two views may share a name, so there the name
+    /// must match and be the only one, in the views the reader saw and in the handle's. The
+    /// caller holds <c>_ffiLock</c>.</summary>
+    private bool HoldsTheViewOfLocked(SortSave save)
+    {
+        if (_handleViews.Count <= save.View)
+        {
+            return false;
+        }
+        return _handleEpoch == save.HandleEpoch
+            || (save.NameIsUnique
+                && _handleViews[(int)save.View].Name == save.ViewName
+                && _handleViews.Count(held => held.Name == save.ViewName) == 1);
+    }
 
     /// <summary>Plan 47 CB-46 (#1955): puts <paramref name="newer"/>, a sort that ran ahead of a
     /// sort save, back on the engine after the save's write cleared it, so the indicator it
