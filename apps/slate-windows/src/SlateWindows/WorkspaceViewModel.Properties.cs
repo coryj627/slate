@@ -1869,6 +1869,14 @@ internal sealed partial class WorkspaceViewModel
         TaskCompletionSource done)
     {
         committedFrom.WriteInFlight = false;
+        if (!deleted && !ReferenceEquals(target, committedFrom))
+        {
+            // Plan 47 CB-46 (#1955, 7080803604.4): the row the header
+            // rebuilt, before its Save turns off, as the first press raised
+            // it for the row it was made on. The same row was raised for at
+            // its press and has been in flight since.
+            PropertyRowWriteStarting?.Invoke(target);
+        }
         target.WriteInFlight = true;
         Task worker = tab.WriteProperty(
             expectedHash,
