@@ -769,6 +769,63 @@ public sealed class BasesRedTeamRegressionTests : IDisposable
         document.Shutdown();
     }
 
+    /// <summary>Plan 47 CB-46 (#1955), the delta pass's route (b): a load reads its views and
+    /// releases the FFI lock before its run takes the lock again, and a save started before
+    /// the load can write in that gap (here a base's first view, through the builder). The
+    /// load's run must execute the views of the handle it holds by then, not the empty list
+    /// the load read before the write: otherwise it publishes no executable view over the
+    /// saved one, and the run the save's publication starts is refused while the load is
+    /// under way.</summary>
+    [Fact]
+    public void ALoadWhoseRunFollowsASavesWriteRunsTheSavedView()
+    {
+        const string name = "Load Gap.base";
+        File.WriteAllText(Path.Combine(_root, name), string.Empty);
+        var pump = new PumpSynchronizationContext();
+        BaseDocumentViewModel document = NewAsyncDocument(pump, name);
+        document.Load();
+        Settle(document, pump, () => document.State != BaseLoadState.Loading);
+        Assert.Equal(BaseLoadState.Failed, document.State);
+        BaseQueryBuilderViewModel builder = BuilderOver(document, pump);
+        var openedForTheSave = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var saveRunStarted = new ManualResetEventSlim();
+        int runs = 0;
+        bool saveRanInTheGap = false;
+        // The save's body waits for the load's open; the load's run, the first run to start,
+        // waits for the save's own run, which starts after the save's write and its posts.
+        document.AfterOpenForTests = () => openedForTheSave.TrySetResult();
+        document.BeforeExecuteForTests = () =>
+        {
+            if (Interlocked.Increment(ref runs) == 1)
+            {
+                saveRanInTheGap = saveRunStarted.Wait(TimeSpan.FromSeconds(10));
+            }
+            else
+            {
+                saveRunStarted.Set();
+            }
+        };
+        bool? saved = null;
+
+        document.GateWorkOn(openedForTheSave.Task);
+        builder.SaveToView(document, result => saved = result);
+        document.GateWorkOn(Task.CompletedTask);
+        document.Load();
+        Settle(document, pump, () => saved is not null && document.State != BaseLoadState.Loading);
+        Settle(document, pump, () => true);
+
+        document.AfterOpenForTests = null;
+        document.BeforeExecuteForTests = null;
+        Assert.True(saveRanInTheGap, "premise: the save did not write between the load's open and its run");
+        Assert.True(saved == true, $"the first view's save completed {saved?.ToString() ?? "never"}, not true");
+        Assert.Equal(1, ViewsInTheFile(name));
+        Assert.Equal(BaseLoadState.Ready, document.State);
+        Assert.Null(document.StateMessage);
+        Assert.Single(document.Views);
+        builder.Shutdown();
+        document.Shutdown();
+    }
+
     /// <summary>Drains the document's worker and the pump until <paramref name="done"/>
     /// holds, within a bound, on the calling thread.</summary>
     private static void Settle(BaseDocumentViewModel document, PumpSynchronizationContext pump, Func<bool> done)

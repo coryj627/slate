@@ -164,6 +164,10 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
     /// <c>BaseExecute</c> runs — the view's own execute and the sort's.</summary>
     internal Func<VaultException>? ExecuteFaultForTests { get; set; }
 
+    /// <summary>Test seam (plan 47 CB-46, #1955): runs on the worker as a run starts, before
+    /// it takes the FFI lock.</summary>
+    internal Action? BeforeExecuteForTests { get; set; }
+
     /// <summary>Test seam (WB-14): a fault thrown where a failed sort rolls
     /// the engine back — the C6 rollback detach.</summary>
     internal Func<VaultException>? RollbackFaultForTests { get; set; }
@@ -1694,6 +1698,7 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
         IReadOnlyList<BaseViewSummary>? freshViews = null,
         CancellationToken cancellation = default)
     {
+        BeforeExecuteForTests?.Invoke();
         // Captured once per body: the executed filter and the ACTIVE
         // flag must describe the same run (contract C5).
         string? quickFilter = NormalizedFilter();
