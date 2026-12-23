@@ -353,6 +353,36 @@ public sealed partial class RescanTests
         Assert.Empty(h.Events);
     });
 
+    /// <summary>Plan 47 CB-46 (#1955, red team F3): the rescan's Bases step refreshes the
+    /// Queries leaf's lists, and that refresh was the leaf's own fire-and-forget one: a
+    /// registry read that failed was never counted in the run's outcome, so the run said it
+    /// found the changes and finished cleanly, and the leaf's own failure line (shown leaf)
+    /// was spoken on its own, after the run's sentence. The refresh is one of the step's
+    /// counted operations: the failed read is an error in the run's one sentence, and no
+    /// other line is spoken.</summary>
+    [Fact]
+    public void AQueriesRegistryReadThatFailsInTheRescanIsAnErrorInItsSentence() => RunSta(() =>
+    {
+        using var h = new Harness("feed-queries-read", ("x.md", "# X\n"));
+        h.Workspace.ActiveLeaf = WorkspaceViewModel.Leaves.First(leaf => leaf.Id == "queries");
+        h.Settle();
+        h.Workspace.QueriesRefreshReadForTests = () => throw new VaultException.Io("registry refused");
+        using (VaultSession other = VaultSession.OpenFilesystem(h.Root))
+        {
+            _ = other.CreateExclusive(
+                "Notes.base",
+                "filters: 'file.ext == \"md\"'\nviews:\n  - type: table\n    name: Main\n");
+        }
+
+        h.Events.Clear();
+        h.Now += TimeSpan.FromMinutes(1);
+        h.Context.Await(h.Lifecycle.RescanAsync(RescanReason.Explicit));
+        h.Settle();
+
+        AssertTheRunReportedErrors(h);
+        Assert.DoesNotContain(h.Events, e => e is A11yEvent.BasesQueriesRefreshFailed);
+    });
+
     /// <summary>A foreground run that finds nothing reads its window and the
     /// open tabs' hashes, reads the head, acknowledges, and touches nothing
     /// else: no listing, no page, no tree refresh, no dependent, no
