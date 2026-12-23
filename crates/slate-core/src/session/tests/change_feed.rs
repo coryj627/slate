@@ -2007,3 +2007,85 @@ fn a_drop_with_no_built_index_still_moves_the_generation() {
     assert_eq!(a.graph_generation(), 2);
     assert!(!a.graph_is_built(), "nothing queried the graph");
 }
+
+// --- Plan 47 CB-46 (46-04): a window carrying another writer's change moves the generation ---
+
+/// 1955/6960095863.3: a host's caches key on the session's interaction
+/// generation, which this session's own writes move. Another session's
+/// commit moves it once this session's next change-feed window carries the
+/// row; a window of this session's own writes leaves it where the write
+/// put it.
+#[test]
+fn another_sessions_change_moves_the_interaction_generation_at_the_next_window() {
+    let (_tmp, a, b) = two_hosts(|p| {
+        p.write_file("a.md", b"# A\n").unwrap();
+    });
+    let hash = hash_of(&a, "a.md");
+    a.save_text("a.md", "# A\n\nOwn.\n", Some(&hash)).unwrap();
+    let after_own_save = a.interaction_generation();
+    let own = window(&a);
+    assert_eq!(own.record_count, 0, "premise: own writes only");
+    assert_eq!(a.interaction_generation(), after_own_save);
+    ack(&a, &own);
+
+    b.create_exclusive("b.md", "# B\n").unwrap();
+    let foreign = window(&a);
+
+    assert!(foreign.record_count > 0, "premise: B's create is a record");
+    assert_ne!(a.interaction_generation(), after_own_save);
+}
+
+/// 1955/6960095863.3: a gap cannot say what another session indexed behind
+/// it, so it moves the interaction generation, as it drops the graph.
+#[test]
+fn a_gap_window_moves_the_interaction_generation() {
+    let (_tmp, a) = make_vault(|p| {
+        p.write_file("a.md", b"# A\n").unwrap();
+    });
+    a.scan_initial(&CancelToken::new()).unwrap();
+    let before = a.interaction_generation();
+
+    let gap = window(&a);
+
+    assert_eq!(gap.status, ChangeFeedStatus::Gap(ChangeFeedGap::NoCursor));
+    assert_ne!(a.interaction_generation(), before);
+}
+
+/// #2176: a base open in this session lists a note another session created
+/// once this session's next change-feed window carries it. The window moves
+/// the Bases generation, part of the query cache's key, so the result
+/// cached before the commit is not served again.
+#[test]
+fn an_open_base_lists_another_sessions_note_after_the_next_window() {
+    let (_tmp, a, b) = two_hosts(|p| {
+        p.write_file(
+            "Queries/Reading.base",
+            br#"views:
+  - type: table
+    name: Reading
+    filters: "file.inFolder(\"Notes\")"
+    order:
+      - file.name
+"#,
+        )
+        .unwrap();
+        p.write_file("Notes/Alpha.md", b"# Alpha\n").unwrap();
+    });
+    let handle = a.open_base("Queries/Reading.base").unwrap();
+    let rows = |session: &VaultSession| -> Vec<String> {
+        session
+            .base_execute(handle, 0, None, None, &CancelToken::new())
+            .unwrap()
+            .rows
+            .into_iter()
+            .map(|row| row.file_path)
+            .collect()
+    };
+    assert_eq!(rows(&a), ["Notes/Alpha.md"]);
+
+    b.create_exclusive("Notes/Beta.md", "# Beta\n").unwrap();
+    let w = window(&a);
+    assert!(w.record_count > 0, "premise: B's create is a record");
+
+    assert_eq!(rows(&a), ["Notes/Alpha.md", "Notes/Beta.md"]);
+}

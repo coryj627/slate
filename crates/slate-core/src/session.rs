@@ -948,8 +948,11 @@ pub trait VaultEventListener: Send + Sync {
     fn on_file_change(&self, _event: FileChangeEvent) {}
 
     /// #802: coarse index lifecycle. `files_seen` is nonzero only for
-    /// [`IndexPhase::ScanFinished`]. Default no-op; same
-    /// no-synchronous-reentry rule as [`Self::on_file_change`].
+    /// [`IndexPhase::ScanFinished`]. Every [`IndexPhase::ScanStarted`] is
+    /// followed by one `ScanFinished`: a scan that fails or is cancelled
+    /// before its commit sends it with `files_seen` 0 (plan 47 CB-46).
+    /// Default no-op; same no-synchronous-reentry rule as
+    /// [`Self::on_file_change`].
     fn on_index_phase(&self, _phase: IndexPhase, _files_seen: u64) {}
 
     /// Plan 43 PR 20a (#1267): files changed outside this session. One
@@ -2101,7 +2104,10 @@ impl VaultSession {
 
     /// Cheap session-local discriminator for UI caches backed by indexed
     /// file content. It advances after scans and core writes, including
-    /// prose-only edits that do not change graph topology.
+    /// prose-only edits that do not change graph topology, and at a
+    /// change-feed window that carries another session's row or is a gap
+    /// (plan 47 CB-46): another session's commit moves it only once this
+    /// session's next window reads it.
     pub fn interaction_generation(&self) -> u64 {
         self.bases_generation()
     }
@@ -2109,8 +2115,11 @@ impl VaultSession {
     /// Cross-process-aware revision for PAGED index snapshots
     /// (adversarial round 14). [`Self::interaction_generation`] is
     /// session-local: another PROCESS committing to the shared cache
-    /// database never advances it, so a paging cursor could read a
-    /// mutated index with both before/after checks still equal.
+    /// database advances it only at a change-feed window of this session
+    /// that carries another session's row, or at a gap (plan 47 CB-46),
+    /// and never in a session that never reads the feed (the CLI). Until
+    /// then a paging cursor could read a mutated index with both
+    /// before/after checks still equal.
     /// SQLite's `data_version` pragma increments exactly when a
     /// DIFFERENT connection commits; summing both axes (each
     /// non-decreasing) makes "unchanged between reads" honest across
@@ -2135,6 +2144,54 @@ impl VaultSession {
     fn graph_sink(&self) -> crate::graph::GraphOpSink {
         let live = self.graph.lock().expect("graph index mutex").is_some();
         crate::graph::GraphOpSink::new(live)
+    }
+
+    /// Whether this session's graph holds a node for `path`; true with no
+    /// graph built, whose sink stages nothing (plan 47 CB-46,
+    /// 1955/6960095863.6). The graph can lack a file the shared index holds:
+    /// another session created it after this graph was built, and this
+    /// session reads it only at its next change-feed window. A removal or a
+    /// rename of a node the graph lacks fails the replay. Takes the graph
+    /// lock briefly; the caller holds the connection lock and no graph lock
+    /// (LOCK ORDER: conn → graph).
+    fn graph_holds_path(&self, path: &str) -> bool {
+        self.graph
+            .lock()
+            .expect("graph index mutex")
+            .as_ref()
+            .is_none_or(|graph| {
+                graph
+                    .id_of(&crate::graph::NodeKey::Path(path.to_string()))
+                    .is_some()
+            })
+    }
+
+    /// Stages a rename for each `(old, new)` move (#550). When this
+    /// session's graph lacks a moved file's node ([`Self::graph_holds_path`]),
+    /// it poisons the sink instead, so the graph is dropped and the next
+    /// query rebuilds it from the index (plan 47 CB-46, 1955/6960095863.6).
+    /// A rename cannot move a node the graph lacks, and adding the file at
+    /// its new path would need its links in and out, which a move stages
+    /// none of. Same locks as [`Self::graph_holds_path`].
+    fn stage_graph_renames(
+        &self,
+        graph_sink: &mut crate::graph::GraphOpSink,
+        moved: &[(String, String)],
+    ) {
+        if !graph_sink.live() {
+            return;
+        }
+        if moved.iter().any(|(old, _)| !self.graph_holds_path(old)) {
+            graph_sink.poison();
+            return;
+        }
+        for (old, new) in moved {
+            graph_sink.stage(|| crate::graph::GraphOp::FileRenamed {
+                old_path: old.clone(),
+                new_path: new.clone(),
+                is_markdown: classify_path(new).2,
+            });
+        }
     }
 
     /// Drop the graph index defensively: bump the generation floor so
@@ -3649,6 +3706,11 @@ impl VaultSession {
                 // it, so a window of those alone leaves it be.
                 if another_writer {
                     self.graph_invalidate_locked_conn();
+                    // Plan 47 CB-46 (#2176, 1955/6960095863.3): the Bases
+                    // query cache and the hosts' caches key on the session's
+                    // generation, which only this session's own writes
+                    // moved, so another session's row moves it too.
+                    self.bump_bases_generation();
                 }
                 Ok(window)
             }
@@ -3657,6 +3719,9 @@ impl VaultSession {
                 // graph what another session indexed behind the gap. Dropped
                 // first, so a failed fenced write below cannot skip it.
                 self.graph_invalidate_locked_conn();
+                // Plan 47 CB-46: nor what the Bases cache and the hosts'
+                // caches hold, so the generation moves with it.
+                self.bump_bases_generation();
                 // The gap re-creates this session's cursor at the head in a
                 // fenced write (design §4.3), so the triggers stay on during
                 // the host's full re-sync.
@@ -3800,7 +3865,7 @@ impl VaultSession {
             force_rebuild = true;
         }
         let mut graph_sink = self.graph_sink();
-        let report = scan_vault(
+        let report = match scan_vault(
             self.provider.as_ref(),
             &mut conn,
             self.config.parser_version,
@@ -3808,7 +3873,19 @@ impl VaultSession {
             cancel,
             listener.as_deref(),
             &mut graph_sink,
-        )?;
+        ) {
+            Ok(report) => report,
+            Err(error) => {
+                // Plan 47 CB-46 (1955/7075132994.1): a scan that failed or
+                // was cancelled before its commit still ends the phase pair
+                // it began, so a listener that heard `ScanStarted` hears its
+                // end. It kept no file, so the count is 0.
+                drop(conn);
+                drop(watch_scan);
+                self.notify_index_phase(IndexPhase::ScanFinished, 0);
+                return Err(error);
+            }
+        };
         watch_scan.committed(report.complete);
         // W7-7 PR 7 (rounds 25-27): each error was logged in full as it
         // happened (ScanReport::record_error); the report holds a count.
@@ -15118,13 +15195,7 @@ impl VaultSession {
             // Round 36: sweep-eligible atomically with this commit —
             // see age_move_markers_in_tx.
             Self::age_move_markers_in_tx(&tx, &planted_markers)?;
-            for (old, new) in &moved {
-                graph_sink.stage(|| crate::graph::GraphOp::FileRenamed {
-                    old_path: old.clone(),
-                    new_path: new.clone(),
-                    is_markdown: classify_path(new).2,
-                });
-            }
+            self.stage_graph_renames(&mut graph_sink, &moved);
             // Plan 43 PR 21a (design §4.1): the batch move and its undo are
             // announced, so their renamed rows are this session's own writes.
             let feed = self.change_feed.write_scope(&tx);
@@ -16079,13 +16150,7 @@ impl VaultSession {
             // Round 36: sweep-eligible atomically with this commit —
             // see age_move_markers_in_tx.
             Self::age_move_markers_in_tx(&tx, &planted_markers)?;
-            for (old, new) in &moved {
-                graph_sink.stage(|| crate::graph::GraphOp::FileRenamed {
-                    old_path: old.clone(),
-                    new_path: new.clone(),
-                    is_markdown: classify_path(new).2,
-                });
-            }
+            self.stage_graph_renames(&mut graph_sink, &moved);
             // Plan 43 PR 21a (design §4.1): the batch move and its undo are
             // announced, so their renamed rows are this session's own writes.
             let feed = self.change_feed.write_scope(&tx);
@@ -17120,6 +17185,11 @@ impl VaultSession {
             let feed = self.change_feed.write_scope(&tx);
             for plan in plans {
                 for file in &plan.deleted_files {
+                    // Plan 47 CB-46 (1955/6960095863.6): no removal of a
+                    // node this session's graph lacks.
+                    if !self.graph_holds_path(file) {
+                        continue;
+                    }
                     graph_sink.stage_with(|| {
                         Ok(crate::graph::GraphOp::FileRemoved {
                             path: file.clone(),
@@ -17851,15 +17921,22 @@ impl VaultSession {
                 Err(_) => true, // unknown outcome: keep row + marker
             };
             if !recreated {
-                // Inbound snapshot BEFORE the delete: the FK cascade emits
-                // no per-row signal, and rows pointing here stay
-                // resolved-but-dangling (#550, p0_spec rule 1a).
-                graph_sink.stage_with(|| {
-                    Ok(crate::graph::GraphOp::FileRemoved {
-                        path: path.to_string(),
-                        inbound: crate::links_db::graph_inbound_rows(tx, path)?,
-                    })
-                })?;
+                // Plan 47 CB-46 (1955/6960095863.6, red team round 1 nit 7):
+                // a graph removal only for a node this session's graph
+                // holds. A file the index never held (written outside Slate
+                // since the last scan) has no node, and neither has a file
+                // another session created after this graph was built.
+                if self.graph_holds_path(path) {
+                    // Inbound snapshot BEFORE the delete: the FK cascade
+                    // emits no per-row signal, and rows pointing here stay
+                    // resolved-but-dangling (#550, p0_spec rule 1a).
+                    graph_sink.stage_with(|| {
+                        Ok(crate::graph::GraphOp::FileRemoved {
+                            path: path.to_string(),
+                            inbound: crate::links_db::graph_inbound_rows(tx, path)?,
+                        })
+                    })?;
+                }
                 tx.execute("DELETE FROM files WHERE path = ?1", rusqlite::params![path])?;
                 for (marker_path, token) in &planted_markers {
                     tx.execute(
@@ -18007,12 +18084,18 @@ impl VaultSession {
                 if recreated.contains(file.as_str()) {
                     continue;
                 }
-                graph_sink.stage_with(|| {
-                    Ok(crate::graph::GraphOp::FileRemoved {
-                        path: file.clone(),
-                        inbound: crate::links_db::graph_inbound_rows(tx, file)?,
-                    })
-                })?;
+                // Plan 47 CB-46 (1955/6960095863.6): the members come from
+                // the shared index, so one can be a file another session
+                // created that this session's graph lacks; it stages no
+                // removal.
+                if self.graph_holds_path(file) {
+                    graph_sink.stage_with(|| {
+                        Ok(crate::graph::GraphOp::FileRemoved {
+                            path: file.clone(),
+                            inbound: crate::links_db::graph_inbound_rows(tx, file)?,
+                        })
+                    })?;
+                }
                 tx.execute("DELETE FROM files WHERE path = ?1", rusqlite::params![file])?;
             }
             let (lo, hi) = subtree_bounds(path).expect("non-root folder path");
@@ -18684,13 +18767,7 @@ impl VaultSession {
             // `update_index`) lands on the already-renamed node. The
             // node's kind follows `classify_path` — the same rule the
             // SQL rename applies.
-            for (old, new) in &moved {
-                graph_sink.stage(|| crate::graph::GraphOp::FileRenamed {
-                    old_path: old.clone(),
-                    new_path: new.clone(),
-                    is_markdown: classify_path(new).2,
-                });
-            }
+            self.stage_graph_renames(&mut graph_sink, &moved);
             {
                 // Plan 43 PR 21a (design §4.1): the move is announced (its
                 // callers notify each moved file), so its renamed rows are
