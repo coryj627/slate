@@ -101,6 +101,10 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
     private int _activeViewIndex;
     private BasesResultSet? _result;
     private (int ColumnIndex, bool Ascending)? _sortState;
+
+    /// <summary>Plan 47 CB-46 (#1955): the generation of the sort the indicator shows, 0 when it
+    /// shows none. Written on the UI thread; a sort save reads it on its worker.</summary>
+    private int _shownSortGeneration;
     private CancelToken? _executeCancel;
     private string? _loadedDefinitionHash;
 
@@ -344,7 +348,14 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
     public (int ColumnIndex, bool Ascending)? SortState
     {
         get => _sortState;
-        private set => SetField(ref _sortState, value);
+        private set
+        {
+            if (value is null)
+            {
+                Volatile.Write(ref _shownSortGeneration, 0);
+            }
+            SetField(ref _sortState, value);
+        }
     }
 
     /// <summary>Rows + columns republished — the view rebinds the grid
@@ -690,11 +701,17 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                         DrainPendingSortClearsLocked(handle);
                         SaveSortHookForTests?.Invoke();
                         // A sort applied after this save was asked for, whose
-                        // run went ahead of it: the reader heard it and sees
-                        // it, so it outlasts the write, which clears the
-                        // engine's one sort.
+                        // run went ahead of it, outlasts the write, which
+                        // clears the engine's one sort: when the reader was
+                        // shown it, or is about to be, as the newest command's
+                        // sort. One superseded before it was shown does not.
                         (int Generation, uint View, string ColumnId, bool Ascending)? newerSort =
-                            _engineSort is { } applied && applied.Generation > save.Generation ? applied : null;
+                            _engineSort is { } applied
+                                && applied.Generation > save.Generation
+                                && (applied.Generation == Volatile.Read(ref _shownSortGeneration)
+                                    || applied.Generation == Volatile.Read(ref _generation))
+                                ? applied
+                                : null;
                         try
                         {
                             _session.BaseApplyEdit(
@@ -2064,9 +2081,10 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
             previous is { } p && p.ColumnIndex < result.Columns.Length
                 ? result.Columns[p.ColumnIndex].Id
                 : null;
+        int previousGeneration = _shownSortGeneration;
         StartWork(() => SortBody(
             generation, (uint)_activeViewIndex, column, columnIndex, ascending,
-            previousColumnId, previous));
+            previousColumnId, previous, previousGeneration));
         return true;
     }
 
@@ -2077,7 +2095,8 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
         int columnIndex,
         bool ascending,
         string? previousColumnId,
-        (int ColumnIndex, bool Ascending)? previousSort)
+        (int ColumnIndex, bool Ascending)? previousSort,
+        int previousGeneration)
     {
         try
         {
@@ -2126,10 +2145,9 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                             handle, view,
                             previousSort is null ? null : previousColumnId,
                             previousSort?.Ascending ?? true);
-                        if (previousSort is null || previousColumnId is null)
-                        {
-                            _engineSort = null;
-                        }
+                        _engineSort = previousSort is { } restored && previousColumnId is not null
+                            ? (previousGeneration, view, previousColumnId, restored.Ascending)
+                            : null;
                     }
                     catch (VaultException)
                     {
@@ -2189,6 +2207,7 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                     }
                     Result = result;
                     SortState = (columnIndex, ascending);
+                    Volatile.Write(ref _shownSortGeneration, generation);
                     RecordTerminalOutcome(null);
                     RetireTheArrivedMoves(result.Rows.Select(row => row.FilePath), generation);
                     ResultPublished?.Invoke(this, EventArgs.Empty);
