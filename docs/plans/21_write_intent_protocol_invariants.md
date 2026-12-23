@@ -162,9 +162,62 @@ Six classes, all resolved in code plus one register entry:
   row and marks both paths; any Unknown mutates nothing and marks both.
   Directory rows apply the same source-Live rule so file and directory trees
   cannot split.
+  *Amended by #1955 (plan 47 CB-46, PR 46-03, 2026-12-22):* that sentence
+  never held for folder rows. In the rule's first code (W4-3, 79e80eb8,
+  #1076) the stray probe sorted each side into Live (`stat` succeeded),
+  ProvenAbsent (NotFound) or Unknown (any other error), but a folder row
+  under the moved prefix stayed only when `stat` of its old path
+  succeeded: any error moved it, and the prefix's own row always moved.
+  #1975 (c84a08ef, PR #1982) changed only the question the folder-row
+  probe asks, from whether the old path is there to whether the volume
+  stores it under that same spelling, so that a case-only rename moves
+  the folder rows inside it; any other answer, a failed lookup included,
+  still moves the row. 46-03 changes the stray probe
+  (`session.rs:19805-19812`): a stray's old path is ProvenAbsent in two
+  cases, when the volume answers it with the path this move gives the row
+  (`session.rs:19807`) and when it gives no answer (`session.rs:19809`).
+  Any other answer is Live, and a failed lookup is Unknown. A stray whose destination already has a row keeps its row, and
+  both paths are marked (`session.rs:19832-19845`). The folder rows keep
+  their rule (`session.rs:19903-19919`): a stray kept Live is marked and
+  the sweep builds its destination's row, but a folder row has no marker,
+  so a folder row kept at its old path would leave the moved folder with
+  none until a scan. The file and folder trees can split in these cases,
+  each until the next sweep or scan:
+  - A stray kept Live under an in-vault junction ancestor while the
+    prefix's folder row moved. The split is proven by
+    `a_stray_row_under_an_in_vault_junction_ancestor_stays_live`
+    (Windows). That the next sweep's bind step binds the path to the
+    target's spelling and removes the row, and that a scan, which skips
+    links, prunes it, is read from the code.
+  - A stray kept Live under a source folder a racing save recreated, whose
+    folder row moved with the prefix. Read from the code; this split is
+    older than #1975 (79e80eb8). The next scan lists the folder.
+  - A stray left at an Unknown probe. Read from the code. The next sweep
+    reads both marked paths; when it finds the stray at its own spelling
+    the row stays, and only a scan gives its folder a row again.
+  - A stray whose destination already has a row. The file half, the
+    stray's row kept under its old spelling and removed by the next
+    sweep's bind step, is proven by
+    `a_stray_row_whose_new_path_has_a_row_already_is_left_to_the_sweep`.
+    The folder half is read from the code: that fact's vault holds no
+    folder rows between the move and the sweep.
 - **Per-path deferral**: a path whose HELD marker's structural claim fails
   defers every token — aged save markers included — and the host repair route
   returns Declined, so no repair can commit a mid-move snapshot.
+  *Amended by #1955 (plan 47 CB-46, PR 46-03, 2026-12-22):* for
+  `repair_or_contain_path` this holds only since 46-03. The route checked
+  the held marker before its repair's transaction, so a move in another
+  process could plant in between and lose its source row to the repair.
+  The repair now reads the marker again under its writer lock, as the
+  sweep's does (`session.rs:9512-9527`, in `reindex_path_locked`), and the
+  route declines. Proven by
+  `a_move_that_starts_after_the_host_repairs_marker_check_keeps_its_source_row`:
+  the source row and the held markers stay, and once the move's lock is
+  free the host's retry and the next sweep settle both spellings. The
+  fact's mover is in the same process, so it holds the in-process claim;
+  that a mover in another process is seen through the structural lock's
+  sidecar file is read from the code.
+  `reindex_path` makes no held-marker check.
 - **Durable publication**: `atomic_write` syncs the destination parent
   directory after the rename on POSIX, so the marker-clearing index commit can
   never out-live the publication it vouches for. Windows relies on NTFS
@@ -417,11 +470,31 @@ in `session/tests/canonical_identity.rs`).
   as both present, keeps the row under the old one and marks both sides, and
   the next sweep's bind step removes that row and reads the stored spelling.
   It converges one sweep later and is left as it is.
+  *Amended by #1955 (plan 47 CB-46, PR 46-03, 2026-12-22):* the exception
+  is closed but for one case. The stray probe asks for the stored
+  spelling, and after a case-only folder rename the stray's row moves with
+  the folder. Where a row already stands at the stray's destination (a
+  save through the alias wrote it), the stray stays under the old
+  spelling, marked, until the next sweep's bind step removes it
+  (`session.rs:19832-19845`; proven by
+  `a_stray_row_whose_new_path_has_a_row_already_is_left_to_the_sweep`).
+  The rule is under "Four-state stray classification" above.
 - Epoch stamps may only be written by code that read the file's bytes inside
   the same transaction (or zeroed by moves). Never stamp as bookkeeping.
 - Test seams follow the `SLATE_TEST_*` env pattern, path-substring-triggered,
   serialized under `ENV_FAULT_GUARD`/`EnvFaultLock`; regressions must be
   bite-verified (temporarily disable the fix and watch the assert fail).
+  *Amended by #1955 (plan 47 CB-46, PR 46-03, 2026-12-22):* one seam is
+  not an environment seam: `orphan_repair_seam` (`session.rs:1226-1248`),
+  a thread-local closure that runs once at the point a fact needs, after
+  the sweep has selected and bound its markers (`session.rs:9011-9012`)
+  and after `repair_or_contain_path`'s held-marker check
+  (`session.rs:8345-8346`), so the fact can start a move from a second
+  connection there. An environment variable can name a path to fail but
+  cannot carry a move's steps, and a thread-local keeps facts that run in
+  parallel from seeing it. No release or library build can reach it: the
+  module and both call sites are `#[cfg(test)]`, which only the crate's
+  own unit-test build sets.
 - A repair's effects outside the index (an event, a graph operation, a
   generation bump) follow from a row it wrote or removed, never from the arm
   it took (#1683). A repair that finds no row and no file clears its
