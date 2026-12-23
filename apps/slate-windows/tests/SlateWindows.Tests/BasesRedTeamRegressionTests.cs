@@ -980,13 +980,16 @@ public sealed class BasesRedTeamRegressionTests : IDisposable
     /// save's own run, so the base must run again: the rows must match the filter the reader was
     /// told is saved. The newer command keeps its own outcome: the sort is said once, and with
     /// the write indexed its indicator and order stand over the filtered rows. A landed write
-    /// reopens the handle, which drops the sort and its indicator together. The re-run says
-    /// nothing. Whether the write was indexed or landed unindexed.</summary>
+    /// reopens the handle, which drops the sort and its indicator together. The reader's own
+    /// Refresh still says "Base refreshed.", once, after the save's lines (Codex round 6). The
+    /// re-run says nothing. Whether the write was indexed or landed unindexed.</summary>
     [Theory]
     [InlineData("refresh", false)]
     [InlineData("refresh", true)]
     [InlineData("sort", false)]
     [InlineData("sort", true)]
+    [InlineData("user refresh", false)]
+    [InlineData("user refresh", true)]
     public void ABuilderSaveANewerCommandRanAheadOfShowsTheSavedFiltersRows(string newer, bool landed)
     {
         string trigger = $"Overtaken Save {newer} {(landed ? "landed" : "indexed")}";
@@ -1003,6 +1006,7 @@ public sealed class BasesRedTeamRegressionTests : IDisposable
         BaseQueryBuilderViewModel builder = BuilderOver(document, pump);
         builder.AddCondition().Expression = "status == \"todo\"";
         bool? saved = null;
+        Task refreshedByTheReader = Task.CompletedTask;
         // The save's body waits until the newer command executes, which it does under the FFI
         // lock, so the save writes only once that command has run.
         var newerRan = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1025,11 +1029,15 @@ public sealed class BasesRedTeamRegressionTests : IDisposable
                 {
                     Assert.True(document.ApplySortFromGrid(0, ascending: false), "premise: the base refused the sort");
                 }
+                else if (newer == "user refresh")
+                {
+                    refreshedByTheReader = document.RefreshByUserAsync();
+                }
                 else
                 {
                     document.Refresh();
                 }
-                Settle(document, pump, () => saved is not null);
+                Settle(document, pump, () => saved is not null && refreshedByTheReader.IsCompleted);
                 // The re-run, and its publication.
                 Settle(document, pump, () => true);
             }
@@ -1051,6 +1059,7 @@ public sealed class BasesRedTeamRegressionTests : IDisposable
             .. newer == "sort" ? new[] { typeof(A11yEvent.BaseSortedByColumn) } : [],
             typeof(A11yEvent.BasesBuilderSaved),
             .. landed ? new[] { typeof(A11yEvent.CreatePublishedUnindexed) } : [],
+            .. newer == "user refresh" ? new[] { typeof(A11yEvent.BaseRefreshed) } : [],
         ];
         Assert.Equal(expected, _announced.Select(e => e.GetType()));
         bool sorted = newer == "sort" && !landed;
