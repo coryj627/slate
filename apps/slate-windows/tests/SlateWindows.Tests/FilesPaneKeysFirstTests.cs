@@ -1042,12 +1042,18 @@ public sealed class FilesPaneKeysFirstTests
             Assert.True(first.IsCompletedSuccessfully, $"the first run ended {first.Status}");
             Assert.True(pane.Sidebar.IsExpandingLoaded, "the first run's last step turned the second run off");
             Assert.NotEqual(FileTreeChildLoadState.Loading, pane.Node("other").ChildLoadState);
-            Assert.False(second.IsCompleted, "the first run's last step cancelled the second run");
 
             tree.Release();
             PumpedDispatcher.PumpUntilDrained(second, TimeSpan.FromSeconds(30));
             PumpedDispatcher.PumpUntilDrained(pane.Sidebar.ChildExpansionCompletion, TimeSpan.FromSeconds(30));
             host.Settle();
+
+            // The held read cannot show a cancellation while it is held; what the second run
+            // listed can (the red team's N2). A second run the first run's last step cancelled
+            // drops its held read of docs when it returns, and lists nothing.
+            Assert.True(
+                pane.Node("docs").Children.Any(child => child.Path == "docs/inner.md"),
+                "the first run's last step cancelled the second run: docs is not listed");
         }
         finally
         {
