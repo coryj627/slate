@@ -623,7 +623,7 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
             BaseViewSummary[] views;
             int epoch;
             VaultException.SavedButUnindexed? landed = null;
-            bool reopenFailed = false;
+            bool reload = false;
             try
             {
                 lock (_ffiLock)
@@ -652,14 +652,24 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                         }
                         else
                         {
-                            reopenFailed = true;
+                            reload = true;
                         }
                     }
-                    _session.BaseSetTransientSort(
-                        handle, view, columnId: null, ascending: true);
+                    if (landed is null || reload)
+                    {
+                        // A reopened handle holds no transient sort, and it
+                        // may no longer hold this view: a clear there would
+                        // throw and call a landed write a failure (Codex
+                        // round 4).
+                        _session.BaseSetTransientSort(
+                            handle, view, columnId: null, ascending: true);
+                    }
                     PostTheSortIndicatorClearLocked();
                     Volatile.Write(ref _loadedDefinitionHash, _session.BaseDefinitionHash(handle));
                     views = _session.BaseViews(handle);
+                    // Another program removed the view before the reopen: a
+                    // load settles the base on the views the file holds.
+                    reload |= view >= views.Length;
                     _handleViews = views;
                     epoch = _handleEpoch;
                 }
@@ -722,7 +732,7 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                     RefreshOverTheSavedViews();
                 }
             });
-            if (reopenFailed)
+            if (reload)
             {
                 ReloadAfterTheSavesPublication();
                 return;
@@ -838,7 +848,7 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
             BaseViewSummary[] views;
             int epoch;
             VaultException.SavedButUnindexed? landed = null;
-            bool reopenFailed = false;
+            bool reload = false;
             try
             {
                 lock (_ffiLock)
@@ -870,11 +880,14 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                         }
                         else
                         {
-                            reopenFailed = true;
+                            reload = true;
                         }
                     }
                     Volatile.Write(ref _loadedDefinitionHash, _session.BaseDefinitionHash(handle));
                     views = _session.BaseViews(handle);
+                    // As the sort save's: the active view was removed before
+                    // the reopen.
+                    reload |= landed is not null && ClampedViewIndex(views.Length) != _activeViewIndex;
                     _handleViews = views;
                     epoch = _handleEpoch;
                 }
@@ -922,7 +935,7 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                     RefreshOverTheSavedViews();
                 }
             });
-            if (reopenFailed)
+            if (reload)
             {
                 ReloadAfterTheSavesPublication();
                 return;
@@ -946,7 +959,8 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
     /// superseded definition; the save then says what it would have said, as
     /// the bytes landed, and reloads the document after its own publication
     /// (<see cref="ReloadAfterTheSavesPublication"/>), since a write that
-    /// landed unindexed raises no vault event to reload it. The caller holds
+    /// landed unindexed raises no vault event to reload it. The save reloads
+    /// the same way when the file no longer holds the view it is on. The caller holds
     /// <c>_ffiLock</c>.</summary>
     private ulong? ReopenAfterALandedWriteLocked()
     {
