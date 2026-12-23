@@ -7664,8 +7664,10 @@ public sealed class SaveChainAdmissionTests
     /// landed and whose index commit failed is a restore. It says the
     /// version was restored and then core's caveat, raises no alert, and
     /// says nothing High after the restore's own line. The tab is reloaded once
-    /// onto the restored bytes, clean. Main raised "Restore failed" and left
-    /// the tab on the replaced text.</summary>
+    /// onto the restored bytes, clean, and the note waits for a task-index
+    /// repair when the restore publishes, since its index lags the file.
+    /// Main raised "Restore failed" and left the tab on the replaced
+    /// text.</summary>
     [Fact]
     public void AHistoryRestoreThatLandedUnindexedSaysRestoredThenTheCaveatAndRaisesNoAlert() => RunSta(() =>
     {
@@ -7674,13 +7676,28 @@ public sealed class SaveChainAdmissionTests
         (WorkspaceTabViewModel tab, HistoryVersionRow v1, List<string> alerts) = RestoreSetup(h, path);
         int document = tab.ItemIdentity;
         h.Events.Clear();
-        WhileWritesLandUnindexed(
-            h,
-            "cb46-landed-restore",
-            () => h.Workspace.RequestRestoreVersion(v1),
-            () => h.Workspace.SavesIdle
-                && (alerts.Count > 0 || h.Events.Any(e => e is A11yEvent.RestoredVersionFrom)),
-            "the landed restore's publication");
+        bool? pendingAtPublication = null;
+        h.BeforeAnnounce = spoken =>
+        {
+            if (spoken is A11yEvent.RestoredVersionFrom)
+            {
+                pendingAtPublication = h.Workspace.TaskIndexRepairsForTests.HasPendingFor(path);
+            }
+        };
+        try
+        {
+            WhileWritesLandUnindexed(
+                h,
+                "cb46-landed-restore",
+                () => h.Workspace.RequestRestoreVersion(v1),
+                () => h.Workspace.SavesIdle
+                    && (alerts.Count > 0 || h.Events.Any(e => e is A11yEvent.RestoredVersionFrom)),
+                "the landed restore's publication");
+        }
+        finally
+        {
+            h.BeforeAnnounce = null;
+        }
 
         Assert.Empty(alerts);
         A11yEvent restored = Assert.Single(h.Events, e => e is A11yEvent.RestoredVersionFrom);
@@ -7696,6 +7713,7 @@ public sealed class SaveChainAdmissionTests
         Assert.False(tab.IsDirty);
         Assert.Equal(document + 1, tab.ItemIdentity);
         Assert.Equal(h.Session.ReadNoteParts(path).ContentHash, tab.SavedContentHash);
+        Assert.True(pendingAtPublication, "the landed restore left no task-index repair pending at its publication");
     });
 
     /// <summary>Runs <paramref name="act"/> with core's after-write fault seam
