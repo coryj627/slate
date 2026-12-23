@@ -1340,6 +1340,72 @@ public sealed class BasesRedTeamRegressionTests : IDisposable
         document.Shutdown();
     }
 
+    /// <summary>Plan 47 CB-46 (#1955), Codex round 16: a builder save lands unindexed and opens
+    /// the base again on a definition another program has just put there, while the reader asks
+    /// for a second builder save. The second was made over the first definition, so nothing of
+    /// it is written into the replacement: it is refused aloud, the builder keeps its draft, and
+    /// the base loads the replacement.</summary>
+    [Fact]
+    public void ABuilderSaveIsNeverWrittenIntoADefinitionALandedReopenFound()
+    {
+        const string name = "Replaced Under Builder.base";
+        const string replacement = "views:\n  - type: table\n    name: Theirs\n    order:\n      - file.name\n";
+        string file = Path.Combine(_root, name);
+        File.WriteAllText(file, "views:\n  - type: table\n    name: Main\n    order:\n      - file.name\n");
+        var pump = new PumpSynchronizationContext();
+        BaseDocumentViewModel document = NewAsyncDocument(pump, name);
+        document.Load();
+        Settle(document, pump, () => document.State != BaseLoadState.Loading);
+        Assert.Equal(BaseLoadState.Ready, document.State);
+        BaseQueryBuilderViewModel first = BuilderOver(document, pump);
+        first.AddCondition().Expression = "status == \"todo\"";
+        BaseQueryBuilderViewModel second = BuilderOver(document, pump);
+        second.AddCondition().Expression = "status == \"done\"";
+        using var theFirstReopens = new ManualResetEventSlim();
+        using var releaseTheFirst = new ManualResetEventSlim();
+        bool released = false;
+        document.ReopenFaultForTests = () =>
+        {
+            File.WriteAllText(file, replacement);
+            theFirstReopens.Set();
+            released = releaseTheFirst.Wait(TimeSpan.FromSeconds(10));
+            return null!;
+        };
+        bool? firstSaved = null;
+        bool? secondSaved = null;
+        _announced.Clear();
+
+        using (EnvFaultLock.Acquire())
+        {
+            Environment.SetEnvironmentVariable(FaultAfterWrite, "Replaced Under Builder");
+            try
+            {
+                first.SaveToView(document, result => firstSaved = result);
+                Assert.True(theFirstReopens.Wait(TimeSpan.FromSeconds(10)), "premise: the first save never reopened the base");
+                second.SaveToView(document, result => secondSaved = result);
+                releaseTheFirst.Set();
+                Settle(document, pump, () => firstSaved is not null && secondSaved is not null);
+                Settle(document, pump, () => document.State != BaseLoadState.Loading);
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable(FaultAfterWrite, null);
+            }
+        }
+
+        document.ReopenFaultForTests = null;
+        Assert.True(released, "premise: the first save's reopen was not released within 10 s");
+        Assert.True(firstSaved == true, $"the landed save completed {firstSaved}, not true");
+        Assert.True(secondSaved == false, $"the save over the replaced definition completed {secondSaved}, not false");
+        Assert.Equal(replacement, File.ReadAllText(file));
+        Assert.Single(_announced, e => e is A11yEvent.BasesViewSaveFailed);
+        Assert.Equal(BaseLoadState.Ready, document.State);
+        Assert.Equal("Theirs", document.ActiveViewName);
+        first.Shutdown();
+        second.Shutdown();
+        document.Shutdown();
+    }
+
     /// <summary>Plan 47 CB-46 (#1955), Codex round 15: two builder saves each add a view, and the
     /// first one's worker is held as it posts what it published. The second published both
     /// views, and the first then put its one view back over them, so the second view could not
