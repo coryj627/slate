@@ -234,18 +234,24 @@ internal sealed partial class WorkspaceViewModel
             bool conflict = false;
             bool unavailable = false;
             VaultException.SavedButUnindexed? landed = null;
-            bool indexed = false;
             // Plan 47 CB-46 (#1955): the task-index repair lease brackets the
             // restore's write, as it does a property write's. A restore
             // rewrites the note and re-indexes it, tasks included, so no task
-            // query takes a clean ticket across it.
+            // query takes a clean ticket across it. The lease ends consistent
+            // unless the restore may have written without indexing: core's
+            // SavedButUnindexed is the one failure it returns after a durable
+            // write, so every other VaultException wrote nothing. A fault of
+            // another type (a core panic arrives as the binding's
+            // PanicException), or one the catches leave alone, may have come
+            // after a write and leaves the note waiting for a repair.
+            bool indexConsistent = false;
             _taskIndexRepairs.BeginMutation(request.Path);
             try
             {
                 hook?.Invoke();
                 _ = _session.RestoreVersion(
                     request.Path, request.VersionHash, expectedHash);
-                indexed = true;
+                indexConsistent = true;
             }
             catch (VaultException.SavedButUnindexed unindexed)
             {
@@ -256,14 +262,17 @@ internal sealed partial class WorkspaceViewModel
             catch (VaultException.WriteConflict)
             {
                 conflict = true;
+                indexConsistent = true;
             }
             catch (VaultException.HistoryUnavailable)
             {
                 unavailable = true;
+                indexConsistent = true;
             }
             catch (VaultException exception)
             {
                 failure = FailureDetail.Of(exception);
+                indexConsistent = true;
             }
             catch (Exception exception) when (
                 exception is not OutOfMemoryException
@@ -277,12 +286,8 @@ internal sealed partial class WorkspaceViewModel
             }
             finally
             {
-                // The index matches the file only after an indexed restore,
-                // or one core refused before it wrote. Anything else, a
-                // fault the catches leave alone included, leaves the note
-                // waiting for a repair, and the lease never leaks.
-                _taskIndexRepairs.EndMutation(
-                    request.Path, indexConsistent: indexed || conflict || unavailable);
+                // The lease never leaks, whatever ended the call.
+                _taskIndexRepairs.EndMutation(request.Path, indexConsistent);
             }
             RunOnSaveDispatcher(() =>
             {
