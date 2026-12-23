@@ -595,6 +595,7 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
         {
             BaseViewSummary[] views;
             VaultException.SavedButUnindexed? landed = null;
+            bool reopenFailed = false;
             try
             {
                 lock (_ffiLock)
@@ -616,7 +617,14 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                     catch (VaultException.SavedButUnindexed unindexed)
                     {
                         landed = unindexed;
-                        handle = ReopenAfterALandedWriteLocked(handle);
+                        if (ReopenAfterALandedWriteLocked() is { } reopened)
+                        {
+                            handle = reopened;
+                        }
+                        else
+                        {
+                            reopenFailed = true;
+                        }
                     }
                     _session.BaseSetTransientSort(
                         handle, view, columnId: null, ascending: true);
@@ -640,8 +648,14 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                 return;
             }
             // The write LANDED (even if a newer generation supersedes
-            // the publish below) — the watcher echo is coming.
-            Post(() => DefinitionSelfSaved?.Invoke(Path));
+            // the publish below) — the watcher echo is coming. Plan 47
+            // CB-46 (#1955, the red team's F2): unless the handle still
+            // holds the superseded definition, when the write's own vault
+            // event must reload the document (ReopenAfterALandedWriteLocked).
+            if (!reopenFailed)
+            {
+                Post(() => DefinitionSelfSaved?.Invoke(Path));
+            }
             Post(() =>
             {
                 if (Volatile.Read(ref _generation) != generation)
@@ -766,6 +780,7 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
         {
             BaseViewSummary[] views;
             VaultException.SavedButUnindexed? landed = null;
+            bool reopenFailed = false;
             try
             {
                 lock (_ffiLock)
@@ -788,7 +803,14 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                     catch (VaultException.SavedButUnindexed unindexed)
                     {
                         landed = unindexed;
-                        handle = ReopenAfterALandedWriteLocked(handle);
+                        if (ReopenAfterALandedWriteLocked() is { } reopened)
+                        {
+                            handle = reopened;
+                        }
+                        else
+                        {
+                            reopenFailed = true;
+                        }
                     }
                     Volatile.Write(ref _loadedDefinitionHash, _session.BaseDefinitionHash(handle));
                     views = _session.BaseViews(handle);
@@ -807,8 +829,13 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                 });
                 return;
             }
-            // The write LANDED — the watcher echo is coming.
-            Post(() => DefinitionSelfSaved?.Invoke(Path));
+            // The write LANDED — the watcher echo is coming, unless the
+            // handle still holds the superseded definition (plan 47 CB-46,
+            // the red team's F2; ReopenAfterALandedWriteLocked).
+            if (!reopenFailed)
+            {
+                Post(() => DefinitionSelfSaved?.Invoke(Path));
+            }
             Post(() =>
             {
                 if (Volatile.Read(ref _generation) == generation)
@@ -838,9 +865,15 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
     /// nothing a load resets on the way (Loading, the quick filter, the active
     /// view) is touched. The rows come from the index of notes, which the
     /// write does not change. A reopen that fails (the file gone or unreadable
-    /// since the write) keeps the old handle, as before; the next rescan or
-    /// vault event reopens it. The caller holds <c>_ffiLock</c>.</summary>
-    private ulong ReopenAfterALandedWriteLocked(ulong stale)
+    /// since the write) returns null and leaves the handle open on the
+    /// superseded definition; the save then says what it would have said, as
+    /// the bytes landed, but registers no echo (the red team's F2), so the
+    /// write's own vault event, when one comes, reloads the document as it did
+    /// before this arm existed, and failing that the next rescan reopens it,
+    /// since the handle's hash is not the one its scan indexes. Until then the
+    /// superseded definition runs, and the next save is refused as a
+    /// conflict. The caller holds <c>_ffiLock</c>.</summary>
+    private ulong? ReopenAfterALandedWriteLocked()
     {
         OpenedBase opened;
         using (var cancel = new CancelToken())
@@ -856,7 +889,7 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
             }
             catch (VaultException)
             {
-                return stale;
+                return null;
             }
             finally
             {
