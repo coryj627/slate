@@ -302,6 +302,48 @@ public sealed class SaveChainAdmissionTests
         Assert.Equal(Edit, h.Read("a.md"));
     });
 
+    /// <summary>Plan 47 CB-46 (#1955): core's SavedButUnindexed is the one
+    /// failure it returns after a durable write, so a restore whose core call
+    /// fails with any other VaultException wrote nothing. It says "Restore
+    /// failed", and the note is not left waiting for a task-index repair: a
+    /// later task query gets a clean ticket. A fault of another type (a core
+    /// panic arrives as the binding's PanicException) may have come after a
+    /// write, so it still leaves the note waiting for a repair.</summary>
+    [Theory]
+    [InlineData("a VaultException", false)]
+    [InlineData("a fault of another type", true)]
+    public void AFailedHistoryRestoreLeavesARepairPendingOnlyWhenItMayHaveWritten(string fault, bool pending) => RunSta(() =>
+    {
+        using var h = new Vault("cb46-restore-failure-repair-" + (pending ? "other" : "vault"), ("a.md", "v0\n"));
+        (_, HistoryVersionRow v1, List<string> alerts) = RestoreSetup(h);
+        TaskIndexRepairCoordinator repairs = h.Workspace.TaskIndexRepairsForTests;
+        Assert.True(repairs.TryBeginCleanQuery(out _, out _), "premise: the index was not clean before the restore");
+        if (fault == "a VaultException")
+        {
+            h.Workspace.HistoryRestoreHookForTests = () =>
+                throw new VaultException.Io("the note is held by another process (test seam)");
+        }
+        else
+        {
+            h.Workspace.HistoryRestoreHookForTests = () =>
+                throw new InvalidOperationException("the restore's core call panicked (test seam)");
+        }
+        try
+        {
+            h.Workspace.RequestRestoreVersion(v1);
+            h.PumpUntil(() => alerts.Count > 0 && h.Workspace.SavesIdle, "the failed restore ending");
+            Assert.StartsWith("Restore failed: ", Assert.Single(alerts), StringComparison.Ordinal);
+            Assert.Equal(V2, h.Read("a.md"));
+            Assert.Equal(pending, repairs.HasPendingFor("a.md"));
+            Assert.Equal(!pending, repairs.TryBeginCleanQuery(out _, out bool onlyALeaseBars));
+            Assert.False(onlyALeaseBars, "the restore's repair lease was left held");
+        }
+        finally
+        {
+            h.Workspace.HistoryRestoreHookForTests = null;
+        }
+    });
+
     /// <summary>Plan 47 CB-46 (#1955): a clean restore whose sentence throws
     /// skips no step. The open tab still reloads once onto the restored
     /// bytes, the History list still asks for focus on its head, and the
