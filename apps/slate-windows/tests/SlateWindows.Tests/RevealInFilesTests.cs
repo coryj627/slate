@@ -1832,6 +1832,57 @@ public sealed class RevealInFilesTests
         shell.AssertNeverSeated(revealed);
     });
 
+    /// <summary>Plan 47 CB-46 (#1955 comment 7247345922, item 2): a restore
+    /// handler asks a second Reveal from inside the seat's question, while
+    /// that Reveal's folder is held, and then throws. The second Reveal took a
+    /// newer intent, so the caught throw ends only the seat that threw. The
+    /// second Reveal's deferred pass runs and starts its folder's load, and it
+    /// seats once its folder lists. Main ended it with the first: its folder
+    /// never loaded and nothing seated.</summary>
+    [Fact]
+    public void ARevealAskedFromAThrowingSeatSeatsWhenItsFolderLists() => StaThread.RunPumped(() =>
+    {
+        using var shell = new RevealShell(heldTreeWork: true);
+        shell.SelectAndFocusRow("a.md");
+        FileTreeNodeViewModel deep = shell.Row("deep");
+        shell.HoldTreeWork();
+        Assert.True(shell.Host.Workspace.RevealConnectionsRowFromSurface("docs/n.md"));
+        shell.Mark();
+        bool asked = false;
+        void AskAndThrow()
+        {
+            if (asked)
+            {
+                return;
+            }
+
+            asked = true;
+            shell.HoldTreeWork();
+            Assert.True(shell.Host.Workspace.RevealConnectionsRowFromSurface("deep/sibling.md"));
+            throw new InvalidOperationException("a restore handler asks a Reveal, then throws inside the seat");
+        }
+
+        shell.Sidebar.TreeSelectionRestored += AskAndThrow;
+        try
+        {
+            shell.ReleaseTreeWork();
+            Assert.True(PumpedDispatcher.PumpUntil(() => asked), "premise: docs never listed, so its seat never asked");
+            Assert.True(
+                PumpedDispatcher.PumpUntil(() => deep.ChildLoadState == FileTreeChildLoadState.Loading),
+                $"the second Reveal's folder never started its load; it is {deep.ChildLoadState}");
+            shell.ReleaseTreeWork();
+            shell.SettleLoads();
+        }
+        finally
+        {
+            shell.Sidebar.TreeSelectionRestored -= AskAndThrow;
+        }
+
+        Assert.Equal(FileTreeChildLoadState.Loaded, shell.Row("docs").ChildLoadState);
+        shell.AssertNeverSeated("docs/n.md");
+        shell.AssertLandedOnceOn("deep/sibling.md", opens: "deep/sibling.md", said: "Selected: sibling.md");
+    });
+
     /// <summary>A canvas of one text card, for the convert facts.</summary>
     private const string CardsCanvas =
         """{"nodes":[{"id":"card","type":"text","text":"A card.","x":0,"y":0,"width":240,"height":140}],"edges":[]}""";
