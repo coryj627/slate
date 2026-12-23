@@ -606,7 +606,10 @@ public sealed partial class SheetOpeningTests
             "premise: Move To is open beneath the card editor with its folders listed; it closed itself as they arrived");
         Assert.DoesNotContain(heard, line => line.Text == MoveToLoadedLine);
 
+        Assert.True(bench.Sidebar.HoldsAMoveToLine, "premise: the listing's line waits for Move To to be on top again");
+
         picker.CancelCommand.Execute(null);
+        Assert.False(bench.Sidebar.HoldsAMoveToLine, "Move To's cancel left its listing's line held");
         bench.Host.Settle();
         Assert.Null(bench.Sidebar.MoveToSheet);
         Assert.Equal(ModalSurface.CanvasCardEditor, bench.Shell.OpenModalSurface);
