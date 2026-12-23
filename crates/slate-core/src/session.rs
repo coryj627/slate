@@ -20029,6 +20029,11 @@ fn unbind_links_naming_alias(
 /// and each move inserts the answer's ancestors that have no row. Folders
 /// off the path are not visited: an empty folder beside it moves, or goes,
 /// with its parent.
+///
+/// So the rows after a bind are not always a scan's: a bind gives no row to
+/// a folder beneath a link's target that is not on the stored path, an
+/// empty one included, and the next scan lists it (Codex round 6, deferred
+/// to #1955 on the owner's word).
 fn rebind_alias_folders(
     tx: &rusqlite::Transaction,
     provider: &dyn VaultProvider,

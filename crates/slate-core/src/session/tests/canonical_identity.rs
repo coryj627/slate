@@ -3189,7 +3189,10 @@ fn bind_one(session: &VaultSession, path: &str) {
     session.note_tasks(path, 50).unwrap();
 }
 
-/// The `dirs` rows a full scan of the vault gives, scanning now.
+/// The `dirs` rows a full scan of the vault gives, scanning now. The facts
+/// compare a bind's rows with it only in vaults with no folder beneath a
+/// link's target off the stored path: the bind gives such a folder no row,
+/// and the next scan lists it (Codex round 6, deferred to #1955).
 #[cfg(windows)]
 fn dirs_a_scan_gives(session: &VaultSession) -> Vec<String> {
     session.scan_initial(&CancelToken::new()).unwrap();
