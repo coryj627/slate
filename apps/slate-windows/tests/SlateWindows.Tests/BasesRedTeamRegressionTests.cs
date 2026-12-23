@@ -736,6 +736,9 @@ public sealed class BasesRedTeamRegressionTests : IDisposable
                 document.Refresh();
                 refreshStarted.Set();
                 Settle(document, pump, () => saved is not null);
+                // One more pass: a superseded save that changed the published view list starts a
+                // Refresh from its publication, and that run and its publication come after it.
+                Settle(document, pump, () => true);
             }
             finally
             {

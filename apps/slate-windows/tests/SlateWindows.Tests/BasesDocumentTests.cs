@@ -931,6 +931,10 @@ public sealed class BasesDocumentTests : IDisposable
         document.ApplyEditsHookForTests = null;
         Assert.Equal(1, refreshes);
         Assert.True(saved == true, $"the first view's save completed {saved?.ToString() ?? "never"}, not true");
+        // Added after c0c8225a (the delta pass): the run that went ahead of the write found no
+        // view, and the base must not stay Failed over the view the save just wrote.
+        Assert.Equal(BaseLoadState.Ready, document.State);
+        Assert.Null(document.StateMessage);
         BaseQueryBuilderViewModel second = BuilderFor(document);
         second.AddCondition().Expression = "file.ext == \"md\"";
         bool? savedAgain = null;
