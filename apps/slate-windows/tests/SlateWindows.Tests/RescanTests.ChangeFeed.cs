@@ -424,9 +424,90 @@ public sealed partial class RescanTests
 
         h.Workspace.QueriesRefreshReadForTests = null;
         h.Workspace.ActiveLeaf = WorkspaceViewModel.Leaves.First(leaf => leaf.Id == "queries");
-        h.Settle();
-        Assert.Contains(h.Workspace.BaseFiles, file => file.Path == "Notes.base");
+        Assert.True(
+            SettlesTo(h, () => h.Workspace.BaseFiles.Any(file => file.Path == "Notes.base")),
+            "showing the Queries leaf never listed Notes.base");
     });
+
+    /// <summary>Plan 47 CB-46 (#1955, Opus pass D3): a base file renamed through Slate's own
+    /// route (the Files tree's rename) reaches the workspace as the listener's Renamed event,
+    /// never through a rescan, and the Queries leaf's lists were refreshed only by a rescan's
+    /// Bases step, so the leaf kept offering the old name, which no longer opens. The event's
+    /// base path refreshes the registry: the list names the renamed base with no rescan.</summary>
+    [Fact]
+    public void ABaseFileRenamedInTheFilesTreeIsRenamedInTheQueriesListWithNoRescan() => RunSta(() =>
+    {
+        using var h = new Harness("queries-own-rename", ("x.md", "# X\n"), ("Notes.base", QueriesBase), ("Other.base", QueriesBase));
+        ShowTheQueriesLeaf(h, "Notes.base", "Other.base");
+        h.Sidebar.SelectedNode = Assert.Single(h.Sidebar.RootNodes, node => node.Path == "Notes.base");
+        h.Sidebar.MutationName = "Renamed.base";
+        int changes = h.Lifecycle.FileChangesHandledForTests;
+        int scans = h.ScanCalls;
+
+        Assert.True(h.Sidebar.TryRenameSelected(), h.Sidebar.Status);
+        h.Context.RunUntil(() => h.Lifecycle.FileChangesHandledForTests > changes, "the rename's file change");
+
+        Assert.True(
+            SettlesTo(h, () => h.Workspace.BaseFiles.Any(file => file.Path == "Renamed.base")),
+            $"the Queries list still read {string.Join(", ", h.Workspace.BaseFiles.Select(file => file.Path))} after the rename");
+        Assert.Equal(["Other.base", "Renamed.base"], h.Workspace.BaseFiles.Select(file => file.Path).ToArray());
+        Assert.Equal(scans, h.ScanCalls);
+    });
+
+    /// <summary>Plan 47 CB-46 (#1955, Opus pass D3): the delete arm. A base file trashed
+    /// through the Files tree leaves the Queries list with no rescan.</summary>
+    [Fact]
+    public void ABaseFileDeletedInTheFilesTreeLeavesTheQueriesListWithNoRescan() => RunSta(() =>
+    {
+        using var h = new Harness("queries-own-delete", ("x.md", "# X\n"), ("Notes.base", QueriesBase), ("Other.base", QueriesBase));
+        ShowTheQueriesLeaf(h, "Notes.base", "Other.base");
+        h.Sidebar.SelectedNode = Assert.Single(h.Sidebar.RootNodes, node => node.Path == "Notes.base");
+        int changes = h.Lifecycle.FileChangesHandledForTests;
+        int scans = h.ScanCalls;
+
+        h.Sidebar.DeleteCommand.Execute(null);
+        h.Context.RunUntil(() => h.Sidebar.TrashCompletion.IsCompleted, "the trash");
+        h.Context.RunUntil(() => h.Lifecycle.FileChangesHandledForTests > changes, "the delete's file change");
+        Assert.False(File.Exists(Path.Combine(h.Root, "Notes.base")), "premise: the trash left Notes.base on disk");
+
+        Assert.True(
+            SettlesTo(h, () => h.Workspace.BaseFiles.All(file => file.Path != "Notes.base")),
+            $"the Queries list still read {string.Join(", ", h.Workspace.BaseFiles.Select(file => file.Path))} after the delete");
+        Assert.Equal(["Other.base"], h.Workspace.BaseFiles.Select(file => file.Path).ToArray());
+        Assert.Equal(scans, h.ScanCalls);
+    });
+
+    private const string QueriesBase = "filters: 'file.ext == \"md\"'\nviews:\n  - type: table\n    name: Main\n";
+
+    /// <summary>Shows the Queries leaf and waits for its base files list to read
+    /// <paramref name="listed"/>.</summary>
+    private static void ShowTheQueriesLeaf(Harness h, params string[] listed)
+    {
+        h.Workspace.ActiveLeaf = WorkspaceViewModel.Leaves.First(leaf => leaf.Id == "queries");
+        Assert.True(
+            SettlesTo(h, () => h.Workspace.BaseFiles.Select(file => file.Path).SequenceEqual(listed)),
+            $"premise: the Queries list read {string.Join(", ", h.Workspace.BaseFiles.Select(file => file.Path))}");
+    }
+
+    /// <summary>Turns the fact's queue and the WPF dispatcher until
+    /// <paramref name="condition"/> holds, for up to ten seconds; whether it held.</summary>
+    private static bool SettlesTo(Harness h, Func<bool> condition)
+    {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        while (!condition())
+        {
+            if (clock.Elapsed > TimeSpan.FromSeconds(10))
+            {
+                return false;
+            }
+
+            h.Context.Drain();
+            PumpedDispatcher.Drain();
+            Thread.Sleep(2);
+        }
+
+        return true;
+    }
 
     /// <summary>A foreground run that finds nothing reads its window and the
     /// open tabs' hashes, reads the head, acknowledges, and touches nothing
