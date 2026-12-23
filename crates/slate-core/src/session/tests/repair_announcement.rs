@@ -381,6 +381,193 @@ fn a_rename_then_a_task_query_keeps_the_graph_index() {
     assert_graph_matches_rebuild(&a, "after the vault-wide query");
 }
 
+/// Fact 7b: a session's graph built before another session renames a
+/// linked note. Its vault-wide query re-reads the destination, a node its
+/// graph has never had: the stale graph is dropped and rebuilt, never a
+/// debug build's panic, and what the session then reads equals a rebuild
+/// (#1955 comment 6960095863 item 4).
+#[test]
+fn another_sessions_rename_under_a_built_graph_rebuilds_it_without_a_panic() {
+    let (tmp, a) = make_vault(|provider| {
+        provider.write_file("first1683.md", b"- [ ] one\n").unwrap();
+        provider
+            .write_file("linker1683.md", b"see [[first1683]]\n")
+            .unwrap();
+    });
+    a.scan_initial(&CancelToken::new()).unwrap();
+    a.with_graph(|graph| graph.node_count()).unwrap();
+    another_session_renames_first(&tmp);
+
+    vault_tasks(&a);
+
+    // Reading the graph builds it again if the query dropped it.
+    a.with_graph(|graph| graph.node_count()).unwrap();
+    assert_eq!(
+        live_graph_paths(&a, "after another session's rename"),
+        strings(&["linker1683.md", "second1683.md"])
+    );
+    assert_graph_matches_rebuild(&a, "after another session's rename");
+}
+
+/// A session whose graph was built before another session's change, then
+/// one more step on this session: the graph meets a node it never had or
+/// one it still has, is dropped and rebuilt, never a debug build's panic,
+/// and equals a rebuild. Each step reaches a different replay arm (Codex
+/// round 1 on 46-10): a removal of the renamed note's destination, a
+/// rename of it, and the creation of a note the other session deleted.
+#[test]
+fn a_stale_graph_meets_each_replay_arm_without_a_panic() {
+    for step in [
+        "destination removed",
+        "destination renamed",
+        "deleted note created",
+    ] {
+        let (tmp, a) = make_vault(|provider| {
+            provider.write_file("first1683.md", b"- [ ] one\n").unwrap();
+            provider
+                .write_file("linker1683.md", b"see [[first1683]]\n")
+                .unwrap();
+        });
+        a.scan_initial(&CancelToken::new()).unwrap();
+        a.with_graph(|graph| graph.node_count()).unwrap();
+        let expected = match step {
+            "destination removed" => {
+                another_session_renames_first(&tmp);
+                std::fs::remove_file(tmp.path().join("second1683.md")).unwrap();
+                vault_tasks(&a);
+                strings(&["linker1683.md"])
+            }
+            "destination renamed" => {
+                another_session_renames_first(&tmp);
+                a.rename_file("second1683.md", "third1683.md").unwrap();
+                strings(&["linker1683.md", "third1683.md"])
+            }
+            _ => {
+                another_session(&tmp).delete_file("first1683.md").unwrap();
+                a.create_exclusive("first1683.md", "- [ ] again\n").unwrap();
+                strings(&["first1683.md", "linker1683.md"])
+            }
+        };
+
+        assert!(!a.graph_is_built(), "{step}: the stale graph was dropped");
+        a.with_graph(|graph| graph.node_count()).unwrap();
+        assert_eq!(live_graph_paths(&a, step), expected, "{step}");
+        assert_graph_matches_rebuild(&a, step);
+    }
+}
+
+/// One stale-graph step: a vault of `files`, this session's graph built,
+/// then `other` on another session and `own` on this one. The graph meets
+/// a replay that does not fit it and is dropped, never a debug build's
+/// panic, and the graph read after equals a rebuild.
+fn after_a_stale_graph_step(
+    step: &str,
+    files: &[(&str, &str)],
+    other: impl FnOnce(&VaultSession),
+    own: impl FnOnce(&VaultSession),
+) {
+    let (tmp, a) = make_vault(|provider| {
+        for (path, text) in files {
+            provider.write_file(path, text.as_bytes()).unwrap();
+        }
+    });
+    a.scan_initial(&CancelToken::new()).unwrap();
+    a.with_graph(|graph| graph.node_count()).unwrap();
+    other(&another_session(&tmp));
+    own(&a);
+    assert!(!a.graph_is_built(), "{step}: the stale graph was dropped");
+    a.with_graph(|graph| graph.node_count()).unwrap();
+    assert_graph_matches_rebuild(&a, step);
+}
+
+/// The red team's sequences on 46-10, each reaching a replay arm whose
+/// assert a stale graph used to trip: a rename onto a name another session
+/// freed, and a creation whose inbound rows name a source, or a ghost
+/// edge, the stale graph does not have.
+#[test]
+fn a_stale_graph_meets_the_rename_target_and_inbound_arms_without_a_panic() {
+    after_a_stale_graph_step(
+        "rename onto a freed name",
+        &[
+            ("first1683.md", "- [ ] one\n"),
+            ("second1683.md", "- [ ] two\n"),
+        ],
+        |b| b.delete_file("second1683.md").unwrap(),
+        |a| {
+            a.rename_file("first1683.md", "second1683.md").unwrap();
+        },
+    );
+    after_a_stale_graph_step(
+        "inbound row from a source the graph lacks",
+        &[("other1683.md", "- [ ] other\n")],
+        |b| {
+            b.create_exclusive("x1683.md", "x\n").unwrap();
+            b.create_exclusive("s1683.md", "see [[x1683]]\n").unwrap();
+            b.delete_file("x1683.md").unwrap();
+        },
+        |a| {
+            a.create_exclusive("x1683.md", "x\n").unwrap();
+        },
+    );
+    after_a_stale_graph_step(
+        "inbound row with no ghost the graph knows",
+        &[("s1683.md", "no links\n")],
+        |b| {
+            b.create_exclusive("x1683.md", "x\n").unwrap();
+            b.save_text("s1683.md", "see [[x1683]]\n", None).unwrap();
+            b.delete_file("x1683.md").unwrap();
+        },
+        |a| {
+            a.create_exclusive("x1683.md", "x\n").unwrap();
+        },
+    );
+    after_a_stale_graph_step(
+        "inbound row with no ghost edge from its source",
+        &[("a1683.md", "no links\n"), ("g1683.md", "see [[x1683]]\n")],
+        |b| {
+            b.create_exclusive("x1683.md", "x\n").unwrap();
+            b.save_text("a1683.md", "see [[x1683]]\n", None).unwrap();
+            b.delete_file("x1683.md").unwrap();
+        },
+        |a| {
+            a.create_exclusive("x1683.md", "x\n").unwrap();
+        },
+    );
+}
+
+/// The scan's prune under a stale graph (46-04 defers its prune site to
+/// this branch): another session indexes a note this session's graph never
+/// had, the note's file is then removed outside any session, and this
+/// session's rescan prunes its row. The prune's removal meets a node the
+/// graph lacks: the graph is dropped, never a debug build's panic, and the
+/// graph read after equals a rebuild.
+#[test]
+fn a_stale_graph_meets_the_scans_prune_without_a_panic() {
+    let (tmp, a) = make_vault(|provider| {
+        provider.write_file("first1683.md", b"- [ ] one\n").unwrap();
+    });
+    a.scan_initial(&CancelToken::new()).unwrap();
+    a.with_graph(|graph| graph.node_count()).unwrap();
+    another_session(&tmp)
+        .create_exclusive("new1683.md", "see [[first1683]]\n")
+        .unwrap();
+    std::fs::remove_file(tmp.path().join("new1683.md")).unwrap();
+
+    let report = a.rescan_with_progress(&CancelToken::new(), None).unwrap();
+
+    assert_eq!(
+        report.files_removed, 1,
+        "the scan pruned the other session's row"
+    );
+    assert!(!a.graph_is_built(), "the stale graph was dropped");
+    a.with_graph(|graph| graph.node_count()).unwrap();
+    assert_eq!(
+        live_graph_paths(&a, "after the scan's prune"),
+        strings(&["first1683.md"])
+    );
+    assert_graph_matches_rebuild(&a, "after the scan's prune");
+}
+
 /// Fact 8: a host learns of another session's rename from its next
 /// change-feed window, which names it as a rename, whether or not a sweep
 /// repaired the old path first.

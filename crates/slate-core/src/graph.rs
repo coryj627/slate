@@ -842,9 +842,12 @@ impl GraphIndex {
             Some(&idx) => idx,
             None => {
                 // The files row exists (it was just written to) but the
-                // node is missing — replay drift. Fail the batch; the
-                // session rebuilds lazily.
-                debug_assert!(false, "linkset change for unknown source node");
+                // node is missing: this graph is older than the index.
+                // Another session's rename reaches it in any build: the
+                // sweep re-reads the destination, a node this session's
+                // graph never had (#1955 comment 6960095863 item 4). So
+                // it is no internal fault to assert on. Fail the batch;
+                // the session drops the graph and rebuilds it lazily.
                 return Err(ReplayMismatch);
             }
         };
@@ -946,7 +949,8 @@ impl GraphIndex {
     ) -> Result<(), ReplayMismatch> {
         let key = NodeKey::Path(path.to_string());
         if self.by_key.contains_key(&key) {
-            debug_assert!(false, "file added twice");
+            // Not asserted: a graph older than another session's change
+            // reaches this in any build (see `apply_linkset_change`).
             return Err(ReplayMismatch);
         }
         let target = self.insert_path_node(path.to_string(), is_markdown);
@@ -959,7 +963,8 @@ impl GraphIndex {
             let source = match self.by_key.get(&NodeKey::Path(row.source_path.clone())) {
                 Some(&idx) => idx,
                 None => {
-                    debug_assert!(false, "inbound row from unknown source");
+                    // Not asserted: a graph older than another session's change
+                    // reaches this in any build (see `apply_linkset_change`).
                     return Err(ReplayMismatch);
                 }
             };
@@ -970,7 +975,8 @@ impl GraphIndex {
             };
             let gkey = NodeKey::Ghost(ghost_key(&row.target_raw));
             let Some(&ghost) = self.by_key.get(&gkey) else {
-                debug_assert!(false, "dangling inbound row had no ghost edge");
+                // Not asserted: a graph older than another session's change
+                // reaches this in any build (see `apply_linkset_change`).
                 return Err(ReplayMismatch);
             };
             let ghost_edge = self
@@ -979,7 +985,8 @@ impl GraphIndex {
                 .find(|e| e.weight().kind == kind)
                 .map(|e| e.id());
             let Some(ghost_edge) = ghost_edge else {
-                debug_assert!(false, "dangling inbound row had no ghost edge");
+                // Not asserted: a graph older than another session's change
+                // reaches this in any build (see `apply_linkset_change`).
                 return Err(ReplayMismatch);
             };
             // Move ONE reference (this row) from the ghost edge to the
@@ -1028,7 +1035,8 @@ impl GraphIndex {
     ) -> Result<(), ReplayMismatch> {
         let key = NodeKey::Path(path.to_string());
         let Some(victim) = self.by_key.remove(&key) else {
-            debug_assert!(false, "removed file had no node");
+            // Not asserted: a graph older than another session's change
+            // reaches this in any build (see `apply_linkset_change`).
             return Err(ReplayMismatch);
         };
         // Ghost out-neighbors may lose their last in-edge with the
@@ -1100,11 +1108,13 @@ impl GraphIndex {
         let old_key = NodeKey::Path(old_path.to_string());
         let new_key = NodeKey::Path(new_path.to_string());
         let Some(idx) = self.by_key.remove(&old_key) else {
-            debug_assert!(false, "renamed file had no node");
+            // Not asserted: a graph older than another session's change
+            // reaches this in any build (see `apply_linkset_change`).
             return Err(ReplayMismatch);
         };
         if self.by_key.contains_key(&new_key) {
-            debug_assert!(false, "rename target node already exists");
+            // Not asserted: a graph older than another session's change
+            // reaches this in any build (see `apply_linkset_change`).
             return Err(ReplayMismatch);
         }
         let node = &mut self.graph[idx];
