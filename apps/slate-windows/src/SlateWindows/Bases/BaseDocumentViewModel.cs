@@ -60,6 +60,13 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
     /// view over a definition that has one, and the builder's next save would add that first
     /// view again.</summary>
     private IReadOnlyList<BaseViewSummary> _handleViews = [];
+
+    /// <summary>Plan 47 CB-46 (#1955), Codex round 1: changed under <c>_ffiLock</c> wherever
+    /// <see cref="_handle"/> is set or closed. A save captures it with the views it read, and
+    /// publishes them even when a newer generation superseded it, provided no other handle has
+    /// replaced the one it wrote through: a run that went ahead of the write found the views
+    /// the write replaced, and nothing runs after it.</summary>
+    private int _handleEpoch;
     private int _generation;
     private BaseLoadState _state = BaseLoadState.Loading;
     private string? _stateMessage;
@@ -607,6 +614,7 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
         StartWork(() =>
         {
             BaseViewSummary[] views;
+            int epoch;
             VaultException.SavedButUnindexed? landed = null;
             bool reopenFailed = false;
             try
@@ -646,6 +654,7 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                     Volatile.Write(ref _loadedDefinitionHash, _session.BaseDefinitionHash(handle));
                     views = _session.BaseViews(handle);
                     _handleViews = views;
+                    epoch = _handleEpoch;
                 }
             }
             catch (VaultException failure)
@@ -676,6 +685,7 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
             {
                 if (Volatile.Read(ref _generation) != generation)
                 {
+                    PublishTheSavedViews(views, epoch);
                     return;
                 }
                 Views = views;
@@ -800,6 +810,7 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
         StartWork(() =>
         {
             BaseViewSummary[] views;
+            int epoch;
             VaultException.SavedButUnindexed? landed = null;
             bool reopenFailed = false;
             try
@@ -839,6 +850,7 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                     Volatile.Write(ref _loadedDefinitionHash, _session.BaseDefinitionHash(handle));
                     views = _session.BaseViews(handle);
                     _handleViews = views;
+                    epoch = _handleEpoch;
                 }
             }
             catch (VaultException failure)
@@ -868,6 +880,10 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                     PublishDefinitionAvailability(unavailable: false);
                     Views = views;
                     SortState = null;
+                }
+                else
+                {
+                    PublishTheSavedViews(views, epoch);
                 }
                 completed(true);
                 if (landed is not null)
@@ -926,6 +942,7 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
         }
         CloseHandleLocked();
         _handle = opened.Handle;
+        _ = Interlocked.Increment(ref _handleEpoch);
         _ = Interlocked.Increment(ref _opensForTests);
         // The reopened handle's views, at once: the caller's own read comes after other calls
         // that could fail, and a run must never find the empty list the close left.
@@ -944,6 +961,28 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
     /// the quick filter), onto the landed bytes; when its open fails too,
     /// the document is Failed with the open's sentence, as any load's.</summary>
     private void ReloadAfterTheSavesPublication() => Post(Load);
+
+    /// <summary>Plan 47 CB-46 (#1955), Codex round 1: a save's views, published whatever the
+    /// generation while the handle it wrote through is still the document's (the
+    /// <paramref name="epoch"/> it captured with them is current). UI thread.</summary>
+    private void PublishTheSavedViews(IReadOnlyList<BaseViewSummary> views, int epoch)
+    {
+        if (Volatile.Read(ref _handleEpoch) == epoch)
+        {
+            PublishViewsIfChanged(views);
+        }
+    }
+
+    /// <summary>Sets <see cref="Views"/> only when the list differs from the published one:
+    /// an equal list in a new array would rebuild the view picker for nothing. UI
+    /// thread.</summary>
+    private void PublishViewsIfChanged(IReadOnlyList<BaseViewSummary> views)
+    {
+        if (!ReferenceEquals(views, _views) && !views.SequenceEqual(_views))
+        {
+            Views = views;
+        }
+    }
 
     /// <summary>Plan 47 CB-46 (#1955), the red team's F4 and its shape on
     /// the sort save's ordinary path: the engine's transient sort was just
@@ -1425,6 +1464,7 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                     }
                 }
                 _handle = handle;
+                _ = Interlocked.Increment(ref _handleEpoch);
                 _ = Interlocked.Increment(ref _opensForTests);
                 Volatile.Write(ref _loadedDefinitionHash, definitionHash);
                 AfterOpenForTests?.Invoke();
@@ -1732,10 +1772,7 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
             // The run executed views the published list does not hold (a newer generation
             // superseded the publication that carried them): they are published with the
             // result they produced.
-            if (!ReferenceEquals(viewList, _views))
-            {
-                Views = viewList;
-            }
+            PublishViewsIfChanged(viewList);
             PublishResult(result, summary, generation);
             if (announceQuickFilterCount)
             {
@@ -2091,6 +2128,7 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
     {
         _pendingSortClears.Clear();
         _handleViews = [];
+        _ = Interlocked.Increment(ref _handleEpoch);
         if (_handle is { } handle)
         {
             _handle = null;
