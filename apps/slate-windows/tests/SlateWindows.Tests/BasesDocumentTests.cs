@@ -772,6 +772,66 @@ public sealed class BasesDocumentTests : IDisposable
         Assert.Equal(BaseLoadState.Ready, document.State);
     }
 
+    /// <summary>Plan 47 CB-46 (#1955), the red team's F2: a save that landed unindexed and
+    /// whose reopen from the file failed keeps the handle on the superseded definition, so its
+    /// write's vault event must not be taken as the save's echo: it reloads the document, as it
+    /// did before the landed arm existed, and the next save, with nothing failing, is not
+    /// refused as a conflict. The sort and the builder each.</summary>
+    [Theory]
+    [InlineData("sort")]
+    [InlineData("builder")]
+    public void ALandedSaveWhoseReopenFailedLeavesItsEventToReload(string kind)
+    {
+        string trigger = $"Landed Reopen {kind}";
+        string name = CopyOfNotes(trigger + ".base");
+        using WorkspaceViewModel workspace = NewWorkspace();
+        BaseDocumentViewModel document = OpenInTab(workspace, name);
+        BaseQueryBuilderViewModel? builder = kind == "builder" ? BuilderFor(document) : null;
+        bool? saved = null;
+        Action save;
+        if (builder is null)
+        {
+            Assert.True(document.ApplySortFromGrid(0, ascending: false), "premise: the base refused the sort");
+            save = document.SaveSortToView;
+        }
+        else
+        {
+            builder.AddCondition().Expression = "file.ext == \"md\"";
+            save = () => builder.SaveToView(document, result => saved = result);
+        }
+
+        document.ReopenFaultForTests = () => new VaultException.Io("reopen refused");
+        SaveWithTheIndexCommitFailing(trigger, save);
+        document.ReopenFaultForTests = null;
+        string landed = File.ReadAllText(Path.Combine(_fixture.Root, name));
+        Assert.Contains(builder is null ? "direction: DESC" : "file.ext", landed, StringComparison.Ordinal);
+        int opens = document.OpensForTests;
+
+        workspace.NotifyBasesOfVaultChange(name);
+
+        Assert.True(
+            document.OpensForTests > opens,
+            $"the vault event of a landed {kind} save whose reopen failed was taken as its echo: the document reopened {document.OpensForTests - opens} times");
+        Assert.Equal(SlateUniffiMethods.EditorTextContentHash(landed), document.LoadedDefinitionHash);
+        _announced.Clear();
+        if (builder is null)
+        {
+            Assert.True(document.ApplySortFromGrid(0, ascending: true), "premise: the base refused the second sort");
+            document.SaveSortToView();
+            Assert.DoesNotContain(_announced, e => e is A11yEvent.BasesSortSaveFailed);
+            Assert.Contains(_announced, e => e is A11yEvent.BaseSortSavedToView);
+        }
+        else
+        {
+            builder.AddCondition().Expression = "file.ext != \"canvas\"";
+            saved = null;
+            builder.SaveToView(document, result => saved = result);
+            Assert.DoesNotContain(_announced, e => e is A11yEvent.BasesViewSaveFailed);
+            Assert.True(saved == true, $"the next builder save completed {saved?.ToString() ?? "never"}, not true");
+            builder.Shutdown();
+        }
+    }
+
     [Fact]
     public void BaseWikilinkMatchesTheMacShape()
     {

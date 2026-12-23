@@ -156,6 +156,11 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
     /// <c>BaseApplyEdits</c> applies it.</summary>
     internal Action<IReadOnlyList<BaseEdit>>? ApplyEditsHookForTests { get; set; }
 
+    /// <summary>Test seam (plan 47 CB-46, #1955): a fault thrown where a
+    /// definition save that landed unindexed reopens its handle from the file
+    /// (<see cref="ReopenAfterALandedWriteLocked"/>).</summary>
+    internal Func<VaultException>? ReopenFaultForTests { get; set; }
+
     /// <summary>Test seam (WB-14): runs inside <see cref="Refresh()"/>'s
     /// availability probe, just before the core read of the definition; a
     /// throw is that read's failure.</summary>
@@ -843,6 +848,10 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
             _executeCancel = cancel;
             try
             {
+                if (ReopenFaultForTests?.Invoke() is { } fault)
+                {
+                    throw fault;
+                }
                 opened = _session.OpenBaseCancellable(Path, cancel);
             }
             catch (VaultException)
