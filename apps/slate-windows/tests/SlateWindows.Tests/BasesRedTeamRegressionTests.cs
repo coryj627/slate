@@ -1268,6 +1268,74 @@ public sealed class BasesRedTeamRegressionTests : IDisposable
         document.Shutdown();
     }
 
+    /// <summary>Plan 47 CB-46 (#1955), Codex round 13: the base shows a sort, a builder save is
+    /// writing, and the reader asks for another sort, which fails. The save landed unindexed and
+    /// opened the base again, which dropped the shown sort and its indicator, so the failed sort
+    /// has nothing to roll back to. It put the first sort back on the engine with no indicator,
+    /// and every later refresh showed that hidden order.</summary>
+    [Fact]
+    public void ASortThatFailsAfterALandedReopenRestoresNoHiddenSort()
+    {
+        const string name = "Hidden Rollback.base";
+        File.WriteAllText(
+            Path.Combine(_root, name),
+            "views:\n  - type: table\n    name: Main\n    order:\n      - file.name\n      - note.status\n");
+        var pump = new PumpSynchronizationContext();
+        BaseDocumentViewModel document = NewAsyncDocument(pump, name);
+        document.Load();
+        Settle(document, pump, () => document.State != BaseLoadState.Loading);
+        Assert.Equal(BaseLoadState.Ready, document.State);
+        Assert.True(document.ApplySortFromGrid(0, ascending: false), "premise: the base refused the first sort");
+        Settle(document, pump, () => document.SortState is not null);
+        BaseQueryBuilderViewModel builder = BuilderOver(document, pump);
+        builder.AddCondition().Expression = "status == \"todo\"";
+        using var saveHeld = new ManualResetEventSlim();
+        using var releaseTheSave = new ManualResetEventSlim();
+        bool released = false;
+        document.ApplyEditsHookForTests = _ =>
+        {
+            saveHeld.Set();
+            released = releaseTheSave.Wait(TimeSpan.FromSeconds(10));
+        };
+        int runs = 0;
+        document.ExecuteFaultForTests = () => Interlocked.Increment(ref runs) == 1
+            ? new VaultException.Io("the sort failed (test seam)")
+            : null!;
+        bool? saved = null;
+
+        using (EnvFaultLock.Acquire())
+        {
+            Environment.SetEnvironmentVariable(FaultAfterWrite, "Hidden Rollback");
+            try
+            {
+                builder.SaveToView(document, result => saved = result);
+                Assert.True(saveHeld.Wait(TimeSpan.FromSeconds(10)), "premise: the save's body never reached its edit hook");
+                Assert.True(document.ApplySortFromGrid(1, ascending: true), "premise: the base refused the second sort");
+                releaseTheSave.Set();
+                Settle(document, pump, () => saved is not null && Volatile.Read(ref runs) > 0);
+                Settle(document, pump, () => true);
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable(FaultAfterWrite, null);
+            }
+        }
+
+        document.ApplyEditsHookForTests = null;
+        document.ExecuteFaultForTests = null;
+        Assert.True(released, "premise: the save's hook was not released within 10 s");
+        Assert.True(saved == true, $"the builder save completed {saved?.ToString() ?? "never"}, not true");
+        Assert.Null(document.SortState);
+        document.Refresh();
+        Settle(document, pump, () => true);
+        string[] shown = [.. document.Result!.Rows.Select(row => row.FilePath)];
+        document.Load();
+        Settle(document, pump, () => document.State != BaseLoadState.Loading);
+        Assert.Equal(document.Result!.Rows.Select(row => row.FilePath), shown);
+        builder.Shutdown();
+        document.Shutdown();
+    }
+
     /// <summary>Plan 47 CB-46 (#1955), Codex round 12: a sort save lands unindexed and opens the
     /// base again, where another program has just deleted the first of two views that share a
     /// name. Before the first save publishes, the reader saves the sort still shown once more.
