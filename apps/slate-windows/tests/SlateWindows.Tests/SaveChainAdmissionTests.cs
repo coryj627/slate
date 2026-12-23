@@ -247,14 +247,17 @@ public sealed class SaveChainAdmissionTests
     /// restore. In the shell the "Restore failed" alert is a modal box, and a
     /// close that arrives inside its loop settles the saves from a frame
     /// nested above the box; that settle returns only when every ticket has
-    /// ended. A restore core refused (the file changed, or the version's
-    /// history failed its check) wrote nothing, so it ends its operation
-    /// first and then shows its alert. The alert here stands for that close:
-    /// it pumps until the saves are idle, with a bound, and then settles
-    /// them. Main raised the alert inside the open ticket.</summary>
+    /// ended. A failed restore ends its operation first and then shows its
+    /// alert, whatever failed: the file changed, the version's history failed
+    /// its check, any other core error (io), or a fault outside
+    /// VaultException (panic). The alert here stands for that close: it pumps
+    /// until the saves are idle, with a bound, and then settles them. Main
+    /// raised the alert inside the open ticket.</summary>
     [Theory]
     [InlineData("conflict")]
     [InlineData("unavailable")]
+    [InlineData("io")]
+    [InlineData("panic")]
     public void AHistoryRestoreCoreRefusedEndsItsOperationBeforeItsAlert(string how) => RunSta(() =>
     {
         using var h = new Vault("cb46-restore-ends-before-alert-" + how, ("a.md", "v0\n"));
@@ -268,16 +271,7 @@ public sealed class SaveChainAdmissionTests
             idleInsideTheAlert = PumpedDispatcher.PumpUntil(() => h.Workspace.SavesIdle, TimeSpan.FromSeconds(10));
             settledInsideTheAlert = idleInsideTheAlert && h.Workspace.SettleSaves();
         };
-        if (how == "conflict")
-        {
-            h.Workspace.HistoryRestoreHookForTests = () =>
-                throw new VaultException.WriteConflict("current (test seam)", "expected (test seam)", 42);
-        }
-        else
-        {
-            h.Workspace.HistoryRestoreHookForTests = () =>
-                throw new VaultException.HistoryUnavailable("a.md", "its history failed a check (test seam)");
-        }
+        h.Workspace.HistoryRestoreHookForTests = () => throw FailedRestore(how);
         try
         {
             h.Events.Clear();
@@ -399,7 +393,18 @@ public sealed class SaveChainAdmissionTests
         }
     });
 
-    /// <summary>Plan 47 CB-46 (#1955): a restore core refused ends its
+    /// <summary>What core throws for each way a restore fails and says
+    /// "Restore failed".</summary>
+    private static Exception FailedRestore(string how) => how switch
+    {
+        "conflict" => new VaultException.WriteConflict("current (test seam)", "expected (test seam)", 42),
+        "unavailable" => new VaultException.HistoryUnavailable("a.md", "its history failed a check (test seam)"),
+        "io" => new VaultException.Io("the note is held by another process (test seam)"),
+        "panic" => new InvalidOperationException("the restore's core call panicked (test seam)"),
+        _ => throw new ArgumentOutOfRangeException(nameof(how), how, null),
+    };
+
+    /// <summary>Plan 47 CB-46 (#1955): a failed restore ends its
     /// operation before its alert, so a fault the alert throws can no longer
     /// ride the restore's ticket. It reaches the host log exactly once, as
     /// VaultCommandFailed, nothing is written, and the note's chain goes
@@ -407,6 +412,8 @@ public sealed class SaveChainAdmissionTests
     [Theory]
     [InlineData("conflict")]
     [InlineData("unavailable")]
+    [InlineData("io")]
+    [InlineData("panic")]
     public void AHistoryRestoreWhoseRefusalAlertThrowsLogsTheFaultOnce(string how) => RunSta(() =>
     {
         using var h = new Vault("cb46-restore-alert-throws-" + how, ("a.md", "v0\n"));
@@ -417,16 +424,7 @@ public sealed class SaveChainAdmissionTests
             alerts++;
             throw new RestoreAlertFault();
         };
-        if (how == "conflict")
-        {
-            h.Workspace.HistoryRestoreHookForTests = () =>
-                throw new VaultException.WriteConflict("current (test seam)", "expected (test seam)", 42);
-        }
-        else
-        {
-            h.Workspace.HistoryRestoreHookForTests = () =>
-                throw new VaultException.HistoryUnavailable("a.md", "its history failed a check (test seam)");
-        }
+        h.Workspace.HistoryRestoreHookForTests = () => throw FailedRestore(how);
         using var log = new RestoreAlertFaultLog();
         try
         {
