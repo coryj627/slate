@@ -1325,16 +1325,30 @@ public sealed class BasesRedTeamRegressionTests : IDisposable
     /// Refresh and a rescan start, opens the base again before the save writes. The save writes
     /// through the new handle when its view is still there. When another program replaced the
     /// view, or the file no longer opens, nothing is written and the reader hears that the sort
-    /// could not be saved, once, where the save was dropped unsaid.</summary>
+    /// could not be saved, once, where the save was dropped unsaid. Two views may share a name:
+    /// when the one saved was deleted and its namesake took its place, the save is refused too,
+    /// never written into the namesake (Codex round 11).</summary>
     [Theory]
     [InlineData("the same view")]
     [InlineData("another view")]
+    [InlineData("a namesake")]
     [InlineData("no open")]
     public void ASortSaveABaseReloadRanAheadOfIsSavedOrSaidToHaveFailed(string reopened)
     {
         string name = $"Reloaded Sort Save {reopened}.base";
         string file = Path.Combine(_root, name);
-        File.Copy(Path.Combine(_root, "Status.base"), file);
+        const string namesake = "  - type: table\n    name: Main\n    order:\n      - file.name\n";
+        if (reopened == "a namesake")
+        {
+            File.WriteAllText(
+                file,
+                "views:\n  - type: table\n    name: Main\n    filters: 'status == \"todo\"'\n"
+                + "    order:\n      - file.name\n" + namesake);
+        }
+        else
+        {
+            File.Copy(Path.Combine(_root, "Status.base"), file);
+        }
         var pump = new PumpSynchronizationContext();
         BaseDocumentViewModel document = NewAsyncDocument(pump, name);
         document.Load();
@@ -1342,7 +1356,11 @@ public sealed class BasesRedTeamRegressionTests : IDisposable
         Assert.Equal(BaseLoadState.Ready, document.State);
         Assert.True(document.ApplySortFromGrid(0, ascending: false), "premise: the base refused the sort");
         Settle(document, pump, () => document.SortState is not null);
-        if (reopened == "another view")
+        if (reopened == "a namesake")
+        {
+            File.WriteAllText(file, "views:\n" + namesake);
+        }
+        else if (reopened == "another view")
         {
             File.WriteAllText(file, File.ReadAllText(file).Replace("name: Main", "name: Replaced", StringComparison.Ordinal));
         }
