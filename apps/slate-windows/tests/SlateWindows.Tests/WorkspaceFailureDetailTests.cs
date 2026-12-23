@@ -19,8 +19,9 @@ namespace SlateWindows.Tests;
 /// text holds operating-system text the oracle is core's own renderer over
 /// the same call made directly, and where it is fixed and locale-free the
 /// oracle is a literal. A write that landed but was not indexed
-/// (<c>SavedButUnindexed</c>) ends with core's detail; its failure lead
-/// belongs to CB-46 (#1955), so it is not pinned here. Found on the way: a
+/// (<c>SavedButUnindexed</c>) is no failure (CB-46, #1955): it says its
+/// success line and then core's caveat, which carries core's detail. Found
+/// on the way: a
 /// faulted toggle on a route with no completion (the editor's
 /// activate-at-cursor) says so through its tab.
 /// </summary>
@@ -66,14 +67,33 @@ public sealed class WorkspaceFailureDetailTests
     }
 
     /// <summary>A real <c>SavedButUnindexed</c> from core: a save of its own
-    /// note under the same seam, made directly, so the oracle is core's
-    /// rendering of the refusal the site met.</summary>
-    private static string UnindexedOracle(Rig rig)
+    /// note under the same seam, made directly. The oracle is core's
+    /// rendering of the caveat for <paramref name="path"/> with that
+    /// refusal's detail, the detail the site met.</summary>
+    private static string LandedCaveatOracle(Rig rig, string path)
     {
         VaultException.SavedButUnindexed oracle = null!;
         UnderTheAfterWriteSeam(() => oracle = Assert.Throws<VaultException.SavedButUnindexed>(
             () => rig.Session.SaveText(SeamToken + "-oracle.md", "# Oracle\n\nSaved directly.\n", expectedContentHash: null)));
-        return Detail(oracle);
+        return Rendered(new A11yEvent.CreatePublishedUnindexed(Path.GetFileName(path), oracle.detail));
+    }
+
+    /// <summary>A landed, unindexed write's success line and then its caveat:
+    /// each spoken once, the caveat after the line, at core's priorities
+    /// (the caveat Medium), the caveat core's own rendering with no field
+    /// token, and no failure said or shown.</summary>
+    private static void AssertLineThenCaveat(Rig rig, string path, A11yEvent line, A11yPriority linePriority)
+    {
+        A11yEvent[] said = [.. rig.Events];
+        A11yEvent caveat = Assert.Single(said, e => e is A11yEvent.CreatePublishedUnindexed);
+        Assert.Equal(1, said.Count(e => e.Equals(line)));
+        Assert.True(Array.IndexOf(said, line) < Array.IndexOf(said, caveat), "the caveat came before the success line");
+        Assert.Equal(linePriority, PriorityOf(line));
+        Assert.Equal(A11yPriority.Medium, PriorityOf(caveat));
+        Assert.Equal(LandedCaveatOracle(rig, path), Rendered(caveat));
+        Assert.DoesNotMatch(FieldToken, Rendered(caveat));
+        Assert.DoesNotContain(said, e => e is A11yEvent.PropertyEditFailed);
+        Assert.Empty(rig.Alerts);
     }
 
     // ---- Row 17: a bibliography source's notice ----------------------------------
@@ -145,12 +165,13 @@ public sealed class WorkspaceFailureDetailTests
         }
     });
 
-    /// <summary>A restore whose write landed and whose index commit failed:
-    /// the alert ends with core's detail of a <c>SavedButUnindexed</c>, holds
-    /// no field token (main showed the landed hash), and the restored bytes
-    /// are on disk. The lead is CB-46's (#1955).</summary>
+    /// <summary>A restore whose write landed and whose index commit failed is
+    /// a restore (CB-46, #1955, A10): no alert, "Restored version from ..."
+    /// at High, then core's caveat, which carries core's detail of a
+    /// <c>SavedButUnindexed</c> and no field token (CB-15c's alert showed the
+    /// landed hash). The restored bytes are on disk.</summary>
     [Fact]
-    public void ARestoreThatLandedButWasNotIndexedEndsWithCoresDetail() => RunSta(() =>
+    public void ARestoreThatLandedButWasNotIndexedSaysRestoredThenCoresCaveat() => RunSta(() =>
     {
         const string path = SeamToken + "-restore.md";
         using IDisposable envLock = EnvFaultLock.Acquire();
@@ -160,16 +181,19 @@ public sealed class WorkspaceFailureDetailTests
             files: [(path, "# N\n\nv0\n"), (SeamToken + "-oracle.md", "# Oracle\n")]);
         HistoryVersionRow first = TwoVersionsOpen(rig, path);
         rig.Alerts.Clear();
+        rig.Events.Clear();
 
         UnderTheAfterWriteSeam(() =>
         {
             rig.Workspace.RequestRestoreVersion(first);
-            rig.PumpUntil(() => !rig.Alerts.IsEmpty && rig.Workspace.SavesIdle, "the restore's alert");
+            rig.PumpUntil(
+                () => (!rig.Alerts.IsEmpty || rig.Events.Any(e => e is A11yEvent.CreatePublishedUnindexed))
+                    && rig.Workspace.SavesIdle,
+                "the restore's outcome");
         });
 
-        string alert = Assert.Single(rig.Alerts);
-        Assert.EndsWith(UnindexedOracle(rig), alert, StringComparison.Ordinal);
-        Assert.DoesNotMatch(FieldToken, alert);
+        A11yEvent restored = Assert.Single(rig.Events, e => e is A11yEvent.RestoredVersionFrom);
+        AssertLineThenCaveat(rig, path, restored, A11yPriority.High);
         string landed = File.ReadAllText(Path.Combine(rig.Root, path));
         Assert.Contains("Version one body.", landed, StringComparison.Ordinal);
         Assert.DoesNotContain("Version two body.", landed, StringComparison.Ordinal);
@@ -394,11 +418,12 @@ public sealed class WorkspaceFailureDetailTests
     });
 
     /// <summary>Row 22 (b): an add whose write landed and whose index commit
-    /// failed: the sentence ends with core's detail of a
-    /// <c>SavedButUnindexed</c>, holds no field token, and the property is
-    /// on disk. The lead is CB-46's (#1955).</summary>
+    /// failed is an added property (CB-46, #1955, A3): "Property edit
+    /// failed" is never said; the change line, then core's caveat, which
+    /// carries core's detail of a <c>SavedButUnindexed</c> and no field
+    /// token. The property is on disk.</summary>
     [Fact]
-    public void AnAddThatLandedButWasNotIndexedEndsWithCoresDetail() => RunSta(() =>
+    public void AnAddThatLandedButWasNotIndexedSaysTheChangeThenCoresCaveat() => RunSta(() =>
     {
         const string path = SeamToken + "-add.md";
         using IDisposable envLock = EnvFaultLock.Acquire();
@@ -412,13 +437,13 @@ public sealed class WorkspaceFailureDetailTests
         UnderTheAfterWriteSeam(() =>
         {
             Assert.True(sheet.Add(), "premise: the add was admitted");
-            rig.PumpUntil(() => rig.Events.Any(e => e is A11yEvent.PropertyEditFailed or A11yEvent.PropertyChanged), "the add's outcome");
+            rig.PumpUntil(
+                () => rig.Events.Any(e => e is A11yEvent.PropertyEditFailed or A11yEvent.CreatePublishedUnindexed)
+                    && rig.Workspace.SavesIdle,
+                "the add's outcome");
         });
-        A11yEvent.PropertyEditFailed said = AwaitPropertyFailure(rig, "the add's failure");
 
-        Assert.EndsWith(UnindexedOracle(rig), Rendered(said), StringComparison.Ordinal);
-        Assert.Equal(A11yPriority.High, PriorityOf(said));
-        Assert.DoesNotMatch(FieldToken, Rendered(said));
+        AssertLineThenCaveat(rig, path, new A11yEvent.PropertyChanged("owner", false), A11yPriority.Medium);
         Assert.Contains("owner: alice", File.ReadAllText(Path.Combine(rig.Root, path)), StringComparison.Ordinal);
     });
 
@@ -471,11 +496,12 @@ public sealed class WorkspaceFailureDetailTests
     });
 
     /// <summary>Row 23 (b): a set whose write landed and whose index commit
-    /// failed: the sentence ends with core's detail of a
-    /// <c>SavedButUnindexed</c>, holds no field token, and the value is on
-    /// disk. The lead is CB-46's (#1955).</summary>
+    /// failed is a set (CB-46, #1955, A2): "Property edit failed" is never
+    /// said; the change line, then core's caveat, which carries core's
+    /// detail of a <c>SavedButUnindexed</c> and no field token. The value is
+    /// on disk.</summary>
     [Fact]
-    public void ASetThatLandedButWasNotIndexedEndsWithCoresDetail() => RunSta(() =>
+    public void ASetThatLandedButWasNotIndexedSaysTheChangeThenCoresCaveat() => RunSta(() =>
     {
         const string path = SeamToken + "-set.md";
         using IDisposable envLock = EnvFaultLock.Acquire();
@@ -491,13 +517,13 @@ public sealed class WorkspaceFailureDetailTests
         UnderTheAfterWriteSeam(() =>
         {
             Assert.True(rig.Workspace.SetPanelProperty(status));
-            rig.PumpUntil(() => rig.Events.Any(e => e is A11yEvent.PropertyEditFailed or A11yEvent.PropertyChanged), "the set's outcome");
+            rig.PumpUntil(
+                () => rig.Events.Any(e => e is A11yEvent.PropertyEditFailed or A11yEvent.CreatePublishedUnindexed)
+                    && rig.Workspace.SavesIdle,
+                "the set's outcome");
         });
-        A11yEvent.PropertyEditFailed said = AwaitPropertyFailure(rig, "the set's failure");
 
-        Assert.EndsWith(UnindexedOracle(rig), Rendered(said), StringComparison.Ordinal);
-        Assert.Equal(A11yPriority.High, PriorityOf(said));
-        Assert.DoesNotMatch(FieldToken, Rendered(said));
+        AssertLineThenCaveat(rig, path, new A11yEvent.PropertyChanged("status", false), A11yPriority.Medium);
         Assert.Contains("status: done", File.ReadAllText(Path.Combine(rig.Root, path)), StringComparison.Ordinal);
     });
 
