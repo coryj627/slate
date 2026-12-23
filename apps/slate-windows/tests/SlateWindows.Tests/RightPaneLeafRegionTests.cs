@@ -654,6 +654,58 @@ public sealed class RightPaneLeafRegionTests
             $"after the refresh the keys were on {Describe(Keyboard.FocusedElement)}, not the remaining base file's row");
     });
 
+    /// <summary>Plan 47 CB-46 (#1955, 7067654739.1): a listed base file renamed outside
+    /// Slate reaches the workspace only through a rescan, whose Bases step re-ran the open
+    /// bases and dashboards and never the Queries leaf's lists, so the old name stayed listed
+    /// and Open offered a base that no longer loads. The rescan's dependents now refresh the
+    /// registry: the old row goes, the new one is listed, every listed base is on disk, and a
+    /// reader on another base file's row keeps that row selected and the keys on it across
+    /// the republish. The pass says nothing.</summary>
+    [Fact]
+    public void ABaseFileRenamedOutsideSlateIsFollowedByTheQueriesListOnTheRescan() => RunSta(() =>
+    {
+        using var host = new ShownShell(startInteractionBackgroundWork: false, ("Notes.base", NotesBase), ("Other.base", NotesBase), ("a.md", "# A\n"));
+        using var sidebar = new ShownShellSidebar(host);
+        ListBox list = ShowTheQueries(host, "QueriesBaseFilesList");
+        list.SelectedItem = host.Workspace.BaseFiles.Single(file => file.Path == "Other.base");
+        list.UpdateLayout();
+        Assert.True(
+            ((UIElement)list.ItemContainerGenerator.ContainerFromItem(list.SelectedItem)).Focus(),
+            "premise: the Other.base row refused the keys.");
+        PumpedDispatcher.Drain();
+        Assert.True(
+            Keyboard.FocusedElement is ListBoxItem { DataContext: BaseFileSummary { Path: "Other.base" } },
+            $"premise: the keys were on {Describe(Keyboard.FocusedElement)}, not the Other.base row");
+        Button open = QueriesElement<Button>(host, "QueriesOpenBaseFile");
+
+        File.Move(Path.Combine(host.Root, "Notes.base"), Path.Combine(host.Root, "Renamed.base"));
+        using (var cancel = new CancelToken())
+        {
+            _ = host.Session.Rescan(cancel);
+        }
+        int announcedBefore = host.Announced.Count;
+        int renderedBefore = host.RenderedAnnounced.Count;
+        Task<ulong> dependents = host.Workspace.ReSyncDependentsAsync(
+            WorkspaceViewModel.RescanDocumentsOutcome.Empty,
+            new Dictionary<string, WorkspaceViewModel.IndexedPath>(StringComparer.Ordinal),
+            CancellationToken.None);
+        Assert.True(PumpedDispatcher.PumpUntil(() => dependents.IsCompleted, TimeSpan.FromSeconds(10)), "the rescan's dependents never ended");
+        host.Settle();
+
+        Assert.True(dependents.IsCompletedSuccessfully, "the rescan's dependents faulted");
+        string[] listed = ["Other.base", "Renamed.base"];
+        Assert.Equal(listed, host.Workspace.BaseFiles.Select(file => file.Path).ToArray());
+        Assert.All(host.Workspace.BaseFiles, file => Assert.True(
+            File.Exists(Path.Combine(host.Root, file.Path)), $"{file.Path} is listed and is not on disk"));
+        Assert.Equal("Other.base", Assert.IsType<BaseFileSummary>(list.SelectedItem).Path);
+        Assert.True(open.IsEnabled, "Open went off with Other.base still selected");
+        Assert.True(
+            Keyboard.FocusedElement is ListBoxItem { DataContext: BaseFileSummary { Path: "Other.base" } },
+            $"after the republish the keys were on {Describe(Keyboard.FocusedElement)}, not the Other.base row");
+        Assert.Empty(host.Announced.Skip(announcedBefore));
+        Assert.Empty(host.RenderedAnnounced.Skip(renderedBefore));
+    });
+
     private const string NotesBase = "filters: 'file.ext == \"md\"'\nviews:\n  - type: table\n    name: Main\n    order:\n      - file.name\n";
 
     /// <summary>A saved query over the vault's base, as BasesQueriesTests seeds one.</summary>
