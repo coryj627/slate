@@ -7331,6 +7331,66 @@ public sealed class SaveChainAdmissionTests
             "the header's refresh to the written bytes");
     });
 
+    /// <summary>Plan 47 CB-46 (#1955, A3): an add whose bytes landed and whose
+    /// index commit failed is an added property. The sheet closes as a
+    /// normal add's does, with no "draft kept" error, so the reader is never
+    /// offered the same add again. It says the property changed and then
+    /// core's caveat, nothing High after that line, and never "Property edit
+    /// failed". Both tabs hold the written bytes, clean, and the header
+    /// shows the new row. Main kept the sheet open on its draft and spoke
+    /// "Property edit failed".</summary>
+    [Fact]
+    public void APropertyAddThatLandedUnindexedClosesTheSheetAndSaysTheChangeThenTheCaveat() => RunSta(() =>
+    {
+        const string path = "cb46-landed-add.md";
+        using Peers peers = Peers.On("cb46-landed-add", path);
+        AddPropertyViewModel? sheet = null;
+        WhileWritesLandUnindexed(
+            peers.H,
+            "cb46-landed-add",
+            () =>
+            {
+                peers.ActivateA();
+                peers.H.Workspace.OpenAddPropertySheet();
+                sheet = peers.H.Workspace.AddPropertySheet!;
+                sheet.Key = "owner";
+                sheet.Value = "alice";
+                Assert.True(sheet.Add(), "premise: the add was refused at commit");
+            },
+            () => peers.H.Workspace.SavesIdle && !peers.H.Workspace.PropertyWriteInFlightFor(path),
+            "the landed add's completion");
+        string disk = peers.H.Read(path);
+        string hash = peers.H.Session.ReadNoteParts(path).ContentHash;
+
+        Assert.DoesNotContain(peers.H.Events, e => e is A11yEvent.PropertyEditFailed or A11yEvent.PropertyEditConflict);
+        Assert.Null(peers.H.Workspace.AddPropertySheet);
+        Assert.Null(sheet!.ValidationError);
+        A11yEvent.PropertyChanged changed = Assert.IsType<A11yEvent.PropertyChanged>(
+            Assert.Single(peers.H.Events, e => e is A11yEvent.PropertyChanged));
+        Assert.Equal("owner", changed.Key);
+        Assert.False(changed.Deleted);
+        A11yEvent.CreatePublishedUnindexed caveat = Assert.IsType<A11yEvent.CreatePublishedUnindexed>(
+            Assert.Single(peers.H.Events, e => e is A11yEvent.CreatePublishedUnindexed));
+        Assert.Equal(path, caveat.Name);
+        Assert.Equal(LandedUnindexedDetail, caveat.Reason);
+        Assert.True(peers.H.Events.IndexOf(changed) < peers.H.Events.IndexOf(caveat), "the caveat came before the change's own line");
+        Assert.Empty(HighAtOrAfter(peers.H.Events, changed));
+        Assert.Contains("owner: alice", disk, StringComparison.Ordinal);
+        Assert.Equal(1, peers.Writes);
+        foreach (WorkspaceTabViewModel tab in new[] { peers.A, peers.B })
+        {
+            Assert.Equal(disk, tab.Text);
+            Assert.False(tab.IsDirty);
+            Assert.False(tab.IsExternallyStale);
+            Assert.Equal(hash, tab.SavedContentHash);
+        }
+        peers.H.PumpUntil(
+            () => !peers.Properties.IsLoading
+                && peers.Properties.ContentHash == hash
+                && peers.Properties.Rows.Any(row => row.Key == "owner"),
+            "the header's refresh to the written bytes");
+    });
+
     /// <summary>Runs <paramref name="act"/> with core's after-write fault seam
     /// on every path holding <paramref name="label"/>, and pumps until
     /// <paramref name="ended"/>: those notes' bytes land and their index
