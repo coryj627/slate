@@ -630,6 +630,14 @@ internal sealed partial class WorkspaceViewModel
                     () => _announce(new A11yEvent.PropertyChanged(row.Key, deleted)));
                 return;
             }
+            if (failure is VaultException.SavedButUnindexed landed)
+            {
+                // Plan 47 CB-46 (#1955, A2): the bytes landed and only the
+                // index commit failed, so the row's value is committed.
+                row.MarkCommitted(dispatched);
+                PublishALandedPropertyWrite(path, landed, row.Key, deleted);
+                return;
+            }
             if (failure is VaultException.WriteConflict)
             {
                 if (FindTabForPath(path) is { } conflictTab)
@@ -655,6 +663,20 @@ internal sealed partial class WorkspaceViewModel
                     failure is null ? "unknown failure" : FailureDetail.Of(failure))),
                 () => ReconcileAfterReadBack(path, postFailureDiskHash));
         };
+
+    /// <summary>Plan 47 CB-46 (#1955, A2 and A3): a property write whose
+    /// bytes landed and whose index commit failed. Core documents that as a
+    /// commit, so it publishes as a success does, on the hash it wrote, and
+    /// core's caveat follows straight after the success line. Every step
+    /// runs even when one before it throws.</summary>
+    private void PublishALandedPropertyWrite(
+        string path, VaultException.SavedButUnindexed landed, string key, bool deleted) =>
+        AdmittedPublication.RunEvery(
+            () => _ = ReconcileTabsAfterPropertyWrite(path, landed.newContentHash),
+            () => RefreshPropertiesFor(path),
+            () => NotePersisted(path),
+            () => _announce(new A11yEvent.PropertyChanged(key, deleted)),
+            () => _announce(LandedCaveat(path, landed)));
 
     /// <summary>The W4-3 read-back rule: a non-conflict failure whose
     /// disk hash moved re-baselines tabs and re-derives headers. Plan 47
