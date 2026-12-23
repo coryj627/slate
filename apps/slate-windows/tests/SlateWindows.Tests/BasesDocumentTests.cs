@@ -729,46 +729,80 @@ public sealed class BasesDocumentTests : IDisposable
         document.Shutdown();
     }
 
-    /// <summary>Plan 47 CB-46 (#1955), the red team's F2: a save that landed unindexed and
-    /// whose reopen from the file failed keeps the handle on the superseded definition, so its
-    /// write's vault event must not be taken as the save's echo: it reloads the document, as it
-    /// did before the landed arm existed, and the next save, with nothing failing, is not
-    /// refused as a conflict. The sort and the builder each.</summary>
+    /// <summary>Plan 47 CB-46 (#1955), the red team's F2 and the lead's ruling (b): a save that
+    /// landed unindexed and whose reopen from the file failed keeps the handle on the
+    /// superseded definition, and no vault event follows the write to reload it, so the save
+    /// reloads the document itself after its own publication. The reader hears the save's line
+    /// and core's caveat, and nothing more: the reload is silent. When the reload's open works,
+    /// the document holds the landed bytes and the next save, with nothing failing, is not
+    /// refused as a conflict. When the reload's open fails too, the document is Failed with the
+    /// open's sentence and no views. The sort and the builder each; the premises read a marker
+    /// only the landed bytes hold.</summary>
     [Theory]
-    [InlineData("sort")]
-    [InlineData("builder")]
-    public void ALandedSaveWhoseReopenFailedLeavesItsEventToReload(string kind)
+    [InlineData("sort", false)]
+    [InlineData("builder", false)]
+    [InlineData("sort", true)]
+    [InlineData("builder", true)]
+    public void ALandedSaveWhoseReopenFailedReloadsAfterItsPublication(string kind, bool reloadFails)
     {
-        string trigger = $"Landed Reopen {kind}";
+        string trigger = $"Landed Reopen {kind} {(reloadFails ? "unopenable" : "reloaded")}";
         string name = CopyOfNotes(trigger + ".base");
-        using WorkspaceViewModel workspace = NewWorkspace();
-        BaseDocumentViewModel document = OpenInTab(workspace, name);
+        string file = Path.Combine(_fixture.Root, name);
+        var document = NewDocument(name);
+        document.Load();
         BaseQueryBuilderViewModel? builder = kind == "builder" ? BuilderFor(document) : null;
         bool? saved = null;
         Action save;
+        string marker;
         if (builder is null)
         {
             Assert.True(document.ApplySortFromGrid(0, ascending: false), "premise: the base refused the sort");
             save = document.SaveSortToView;
+            marker = "direction: DESC";
         }
         else
         {
-            builder.AddCondition().Expression = "file.ext == \"md\"";
+            builder.AddCondition().Expression = "file.ext != \"landed46\"";
             save = () => builder.SaveToView(document, result => saved = result);
+            marker = "landed46";
         }
 
+        Assert.DoesNotContain(marker, File.ReadAllText(file), StringComparison.Ordinal);
+        _announced.Clear();
         document.ReopenFaultForTests = () => new VaultException.Io("reopen refused");
-        SaveWithTheIndexCommitFailing(trigger, save);
-        document.ReopenFaultForTests = null;
-        string landed = File.ReadAllText(Path.Combine(_fixture.Root, name));
-        Assert.Contains(builder is null ? "direction: DESC" : "file.ext", landed, StringComparison.Ordinal);
-        int opens = document.OpensForTests;
+        if (reloadFails)
+        {
+            document.BeforeOpenForTests = () => throw new VaultException.Io("open refused");
+        }
 
-        workspace.NotifyBasesOfVaultChange(name);
+        try
+        {
+            SaveWithTheIndexCommitFailing(trigger, save);
+        }
+        finally
+        {
+            document.ReopenFaultForTests = null;
+            document.BeforeOpenForTests = null;
+        }
 
-        Assert.True(
-            document.OpensForTests > opens,
-            $"the vault event of a landed {kind} save whose reopen failed was taken as its echo: the document reopened {document.OpensForTests - opens} times");
+        string landed = File.ReadAllText(file);
+        Assert.Contains(marker, landed, StringComparison.Ordinal);
+        Assert.True(builder is null || saved == true, $"the landed builder save completed {saved?.ToString() ?? "never"}, not true");
+        Assert.Collection(
+            _announced,
+            e => Assert.IsType(builder is null ? typeof(A11yEvent.BaseSortSavedToView) : typeof(A11yEvent.BasesBuilderSaved), e),
+            e => Assert.IsType<A11yEvent.CreatePublishedUnindexed>(e));
+        if (reloadFails)
+        {
+            Assert.Equal(BaseLoadState.Failed, document.State);
+            Assert.Equal(BasePhrase.OpenFailed(new VaultException.Io("open refused")), document.StateMessage);
+            Assert.Empty(document.Views);
+            builder?.Shutdown();
+            document.Shutdown();
+            return;
+        }
+
+        Assert.Equal(BaseLoadState.Ready, document.State);
         Assert.Equal(SlateUniffiMethods.EditorTextContentHash(landed), document.LoadedDefinitionHash);
         _announced.Clear();
         if (builder is null)
@@ -787,6 +821,8 @@ public sealed class BasesDocumentTests : IDisposable
             Assert.True(saved == true, $"the next builder save completed {saved?.ToString() ?? "never"}, not true");
             builder.Shutdown();
         }
+
+        document.Shutdown();
     }
 
     /// <summary>Plan 47 CB-46 (#1955), the red team's F4: a builder save that landed

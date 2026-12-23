@@ -747,6 +747,72 @@ public sealed partial class SearchFieldPublicationTests
         findings.AssertNone($"A sort saved to the view ({label}) cost the reader their place");
     });
 
+    /// <summary>Plan 47 CB-46 (#1955), the lead's ruling (b): a sort save that landed
+    /// unindexed and whose reopen from the file failed reloads the document after its own
+    /// publication. The reload passes through Loading, which takes the keys out of the quick
+    /// filter and the view picker it turns off (<c>RegionFocusGuard.LandBeforeLeaving</c>), so
+    /// the reader's keys start in the quick filter. After the reload settles the keys are on a
+    /// live element inside the surface, the base is Ready on the landed bytes, and the shell
+    /// said the save's line and core's caveat and nothing else.</summary>
+    [Fact]
+    public void ALandedSortSaveWhoseReopenFailedReloadsWithTheKeysOnALiveElement() => Sta(() =>
+    {
+        const string basePath = "Landed Reload.base";
+        using var host = new ShownShell([.. BaseFixture().Select(file => file.Path == "Notes.base" ? (basePath, file.Text) : file)]);
+        WindowActivation.Activate(host.Shell);
+        (BaseSurfaceView surface, BaseDocumentViewModel model) = OpenTheBase(host, basePath: basePath);
+        AccessibleDataGrid grid = surface.GridForTests;
+        TextBox field = surface.QuickFilterForTests;
+        Assert.True(model.ApplySortFromGrid(0, ascending: false), "premise: the base refused the sort");
+        SettleUntil(host, () => model.SortState is { } sort && !sort.Ascending, "premise: the sort never published");
+        DrainTheBase(host, model);
+        Assert.True(field.Focus(), "premise: the quick filter refused the keys");
+        host.Settle();
+        var states = new List<BaseLoadState>();
+        model.PropertyChanged += (_, changed) =>
+        {
+            if (changed.PropertyName == nameof(BaseDocumentViewModel.State))
+            {
+                states.Add(model.State);
+            }
+        };
+        int before = host.Announced.Count;
+        model.ReopenFaultForTests = () => new VaultException.Io("reopen refused");
+
+        using (EnvFaultLock.Acquire())
+        {
+            Environment.SetEnvironmentVariable("SLATE_TEST_FAULT_AFTER_WRITE", "Landed Reload");
+            try
+            {
+                model.SaveSortToView();
+                DrainTheBase(host, model);
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable("SLATE_TEST_FAULT_AFTER_WRITE", null);
+                model.ReopenFaultForTests = null;
+            }
+        }
+
+        DrainTheBase(host, model);
+        string landed = File.ReadAllText(Path.Combine(host.Root, basePath));
+        Assert.True(landed.Contains("direction: DESC", StringComparison.Ordinal), "premise: the landed save never wrote the sort");
+        var findings = new Findings();
+        A11yEvent[] spoken = [.. host.Announced.Skip(before)];
+        findings.Expect(
+            spoken.Select(line => line.GetType()).SequenceEqual([typeof(A11yEvent.BaseSortSavedToView), typeof(A11yEvent.CreatePublishedUnindexed)]),
+            $"the landed save whose reopen failed said [{string.Join(" | ", spoken)}], not the save's line and core's caveat alone");
+        findings.Expect(states.Contains(BaseLoadState.Loading), $"the landed save whose reopen failed never reloaded the base: its states were [{string.Join(", ", states)}]");
+        findings.Expect(model.State == BaseLoadState.Ready, $"after the reload the base is {model.State}, not Ready");
+        findings.Expect(
+            model.LoadedDefinitionHash == SlateUniffiMethods.EditorTextContentHash(landed),
+            "after the reload the base does not hold the landed bytes' hash");
+        findings.Expect(
+            Keyboard.FocusedElement is UIElement { IsVisible: true, IsEnabled: true } && surface.IsKeyboardFocusWithin,
+            $"after the reload the keys are on {Keyboard.FocusedElement?.GetType().Name ?? "nothing"} ({KeysAt(grid)}), not a live element inside the surface");
+        findings.AssertNone("A landed sort save whose reopen failed did not reload with the keys on a live element");
+    });
+
     /// <summary>The red team's M1 (CB-35b; the lead keeps the broad landing): the surface's one
     /// landing, <c>BaseSurfaceView.LandInSurface</c>, serves Escape from the quick filter, the
     /// tab landing (<c>MainWindow</c>'s editor region, F6's ring) and the region guard's
