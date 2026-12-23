@@ -2343,6 +2343,21 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
         node is { IsDirectory: false, IsPlaceholder: false, IsGroupHeader: false }
         && (node.Summary?.IsMarkdown ?? CoreDocumentClassification.IsMarkdown(node.Path));
 
+    /// <summary>#2039: the latest Copy link's read and its publication.</summary>
+    private Task _copyWikilinkCompletion = Task.CompletedTask;
+
+    /// <summary>#2039: moves on every Copy link press; a read publishes only
+    /// while it is still the latest press's.</summary>
+    private int _copyWikilinkGeneration;
+
+    internal Task CopyWikilinkCompletion => _copyWikilinkCompletion;
+
+    /// <summary>Copy link. #2039: core's <c>wikilink_for_path</c> takes the
+    /// session's connection, which a scan holds to its end (CB-45c keeps it
+    /// there, so the link resolves against the index the scan leaves). The
+    /// read runs on the tree worker under a session lease, and its outcome
+    /// is published on the UI thread, so a press during a scan no longer
+    /// freezes the window.</summary>
     private void CopyWikilink()
     {
         if (SelectedNode is not { } node || !IsOneMarkdownFile(node))
@@ -2350,19 +2365,38 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
             return;
         }
 
-        try
+        string path = node.Path;
+        string name = node.DisplayName;
+        int generation = ++_copyWikilinkGeneration;
+
+        // On the UI thread. A later press makes this one stale, and shutdown
+        // ends what it would say.
+        void Publish(string? link, Exception? failure)
         {
-            if (!TryRunSessionWork(
-                () => _session.WikilinkForPath(node.Path),
-                out string? link))
+            if (SessionShutdownStarted)
             {
                 return;
             }
 
-            if (link is not null)
+            if (failure is not null and not VaultException)
+            {
+                // Surfaces on the dispatcher, as it did when the read ran there.
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(failure);
+            }
+
+            if (generation != _copyWikilinkGeneration)
+            {
+                return;
+            }
+
+            if (failure is VaultException exception)
+            {
+                ReportFailure($"Could not copy wikilink: {FailureDetail.Of(exception)}");
+            }
+            else if (link is not null)
             {
                 _copyText(link);
-                ReportResult($"Copied wikilink for {node.DisplayName}.");
+                ReportResult($"Copied wikilink for {name}.");
                 _announce(new A11yEvent.SelectionCopied());
             }
             else
@@ -2377,10 +2411,77 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
                 ReportFailure("Could not create a wikilink for this file.");
             }
         }
-        catch (VaultException exception)
+
+        if (!TryBeginSessionWork(out SessionWorkLease? lease))
         {
-            ReportFailure($"Could not copy wikilink: {FailureDetail.Of(exception)}");
+            return;
         }
+
+        if (_treeUiContext is not { } context)
+        {
+            // Headless: no dispatcher to come back to, so the read and its
+            // outcome run here, in order.
+            string? link = null;
+            VaultException? failure = null;
+            using (lease)
+            {
+                try
+                {
+                    link = _session.WikilinkForPath(path);
+                }
+                catch (VaultException exception)
+                {
+                    failure = exception;
+                }
+            }
+
+            Publish(link, failure);
+            return;
+        }
+
+        _copyWikilinkCompletion = ReadWikilinkOffTheDispatcherAsync(path, lease!, context, Publish);
+    }
+
+    /// <summary>#2039: Copy link's read, on the tree worker under the lease
+    /// taken at the press, which ends when the read does; its outcome is
+    /// posted to the UI thread, and the task ends after the post has
+    /// run.</summary>
+    private async Task ReadWikilinkOffTheDispatcherAsync(
+        string path,
+        SessionWorkLease lease,
+        SynchronizationContext context,
+        Action<string?, Exception?> publish)
+    {
+        string? link = null;
+        Exception? failure = null;
+        using (lease)
+        {
+            try
+            {
+                await _runTreeWorker(() => link = _session.WikilinkForPath(path), CancellationToken.None)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception exception)
+            {
+                failure = exception;
+            }
+        }
+
+        var published = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        context.Post(
+            _ =>
+            {
+                try
+                {
+                    publish(link, failure);
+                }
+                finally
+                {
+                    published.TrySetResult();
+                }
+            },
+            null);
+        await published.Task.ConfigureAwait(false);
     }
 
     private void PinSelected()
