@@ -10290,7 +10290,7 @@ impl VaultSession {
             // move, and no file-change event follows.
             Ok(_) | Err(VaultError::SavedButUnindexed { .. }) => {}
             // Review round (medium): any other failure past this point
-            // may still have written the content — the reason says so
+            // may still have written the content, so the reason says so
             // instead of implying the file was untouched; the normal scan
             // reconciles the derived state.
             Err(e) => {
