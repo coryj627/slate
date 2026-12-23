@@ -1708,7 +1708,7 @@ internal sealed partial class WorkspaceViewModel
             await RunOnDispatcherAsync(() => shown = string.Equals(ActiveLeaf.Id, "queries", StringComparison.Ordinal));
             if (shown)
             {
-                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(unread);
+                throw unread;
             }
 
             return;
