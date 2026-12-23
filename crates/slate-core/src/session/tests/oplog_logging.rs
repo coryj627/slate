@@ -33,10 +33,10 @@ use std::thread::ThreadId;
 /// test's oplog warning would otherwise pollute the buffer (records are logged
 /// synchronously on the calling thread, so thread id is a reliable filter).
 #[derive(Clone)]
-struct Captured {
+pub(super) struct Captured {
     thread: ThreadId,
-    level: log::Level,
-    message: String,
+    pub(super) level: log::Level,
+    pub(super) message: String,
 }
 
 /// Buffer every record the capture logger sees. `None` until the logger is
@@ -45,7 +45,8 @@ static CAPTURED: OnceLock<Mutex<Vec<Captured>>> = OnceLock::new();
 
 /// Serialises the logging tests so they don't fight over the process-global
 /// `log::max_level` while asserting (one test wants Debug, another Warn).
-static TEST_LOCK: Mutex<()> = Mutex::new(());
+/// Plan 47 CB-46 (46-04): the read seat's log-level fact holds it too.
+pub(super) static TEST_LOCK: Mutex<()> = Mutex::new(());
 
 struct CaptureLogger;
 
@@ -78,7 +79,7 @@ static CAPTURE_LOGGER: CaptureLogger = CaptureLogger;
 /// If another test in this binary had already installed a *different* logger,
 /// our records would never land — so this asserts our logger is the active
 /// one (no other slate-core test installs a logger; this pins that).
-fn capture_buffer() -> &'static Mutex<Vec<Captured>> {
+pub(super) fn capture_buffer() -> &'static Mutex<Vec<Captured>> {
     let buf = CAPTURED.get_or_init(|| Mutex::new(Vec::new()));
     let _ = log::set_logger(&CAPTURE_LOGGER);
     // Prove our sink is live: emit a debug probe on this thread and confirm it
@@ -105,7 +106,7 @@ fn capture_buffer() -> &'static Mutex<Vec<Captured>> {
 
 /// Snapshot the records emitted on the current thread, in order. Filtering by
 /// thread id isolates this test from any parallel test's log output.
-fn drain_this_thread(buf: &Mutex<Vec<Captured>>) -> Vec<Captured> {
+pub(super) fn drain_this_thread(buf: &Mutex<Vec<Captured>>) -> Vec<Captured> {
     let me = std::thread::current().id();
     buf.lock()
         .unwrap()
@@ -117,7 +118,7 @@ fn drain_this_thread(buf: &Mutex<Vec<Captured>>) -> Vec<Captured> {
 
 /// Remove this thread's records from the shared buffer so a later snapshot in
 /// the same test starts clean.
-fn clear_this_thread(buf: &Mutex<Vec<Captured>>) {
+pub(super) fn clear_this_thread(buf: &Mutex<Vec<Captured>>) {
     let me = std::thread::current().id();
     buf.lock().unwrap().retain(|r| r.thread != me);
 }

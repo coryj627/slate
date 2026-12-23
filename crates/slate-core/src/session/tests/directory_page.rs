@@ -319,6 +319,115 @@ fn in_flight_external_commit_fails_the_whole_page_on_the_sessions_connection() {
     );
 }
 
+/// #2012 (its restart half): with the read connection disabled, a first
+/// page runs on the session's connection outside any read transaction, and
+/// another session commits inside it. A first page carries no cursor, so
+/// its caller has nothing to restart from: the page restarts itself and
+/// answers whole from the index the commit left.
+#[test]
+fn a_first_page_another_session_commits_inside_restarts_on_the_sessions_connection() {
+    let (tmp, session) = make_vault(|_| {});
+    for name in ["restart/alpha", "restart/beta", "restart/gamma"] {
+        mkdir(tmp.path(), name);
+    }
+    session.scan_initial(&CancelToken::new()).unwrap();
+    session.disable_read_connection_for_tests();
+    let root = tmp.path().to_path_buf();
+    install_directory_page_test_hook(
+        "restart".into(),
+        DirectoryPageTestPhase::AfterDirectoryQuery,
+        std::sync::Arc::new(move || {
+            let root = root.clone();
+            // Another session, on its own thread, so its write never waits
+            // for a connection this thread holds.
+            std::thread::spawn(move || {
+                let other = VaultSession::from_filesystem(root).unwrap();
+                other.create_folder("restart/delta").unwrap();
+            })
+            .join()
+            .unwrap();
+        }),
+    );
+
+    let page = session.list_dir_children_page("restart", Paging::first(10), &CancelToken::new());
+
+    let page = page.expect("the first page restarted and answered");
+    assert_eq!(
+        page_names(&page),
+        ["d:alpha", "d:beta", "d:delta", "d:gamma"]
+    );
+    assert!(!page.truncated);
+}
+
+/// #2012, its restart half (red team round 1, finding 3): with the read
+/// connection disabled, another session commits inside every attempt of a
+/// first page. The page gives up after its first attempt and three
+/// restarts with the stale refusal; it does not loop.
+#[test]
+fn a_first_page_another_session_commits_inside_every_time_gives_up_after_its_restarts() {
+    let (tmp, session) = make_vault(|_| {});
+    for name in ["restart-bound/alpha", "restart-bound/beta"] {
+        mkdir(tmp.path(), name);
+    }
+    session.scan_initial(&CancelToken::new()).unwrap();
+    session.disable_read_connection_for_tests();
+    let attempts = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+    commit_inside_every_attempt(tmp.path().to_path_buf(), attempts.clone());
+
+    let page =
+        session.list_dir_children_page("restart-bound", Paging::first(10), &CancelToken::new());
+
+    assert!(
+        matches!(
+            &page,
+            Err(VaultError::InvalidArgument { message }) if message.contains("stale")
+        ),
+        "{page:?}"
+    );
+    assert_eq!(
+        attempts.load(std::sync::atomic::Ordering::SeqCst),
+        4,
+        "the first attempt and its three restarts"
+    );
+}
+
+/// How many attempts [`commit_inside_every_attempt`] races before its hook
+/// stops committing. It lies past the page's bound, so a page that never
+/// gives up answers whole once the commits stop, and fails its fact
+/// instead of looping.
+const RACED_ATTEMPTS_CAP: u32 = 10;
+
+/// Installs a hook for the next attempt of a page under `restart-bound`:
+/// another session, on its own thread, creates a folder there after the
+/// page's directory query, and the hook installs itself again for the
+/// attempt after, up to [`RACED_ATTEMPTS_CAP`]. The seam removes a hook
+/// before it runs it, so each attempt meets one. The hook a page leaves
+/// unfired keys on `restart-bound`, which no other fact uses.
+fn commit_inside_every_attempt(
+    root: std::path::PathBuf,
+    attempts: std::sync::Arc<std::sync::atomic::AtomicU32>,
+) {
+    install_directory_page_test_hook(
+        "restart-bound".into(),
+        DirectoryPageTestPhase::AfterDirectoryQuery,
+        std::sync::Arc::new(move || {
+            let attempt = attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            let writer_root = root.clone();
+            std::thread::spawn(move || {
+                let other = VaultSession::from_filesystem(writer_root).unwrap();
+                other
+                    .create_folder(&format!("restart-bound/extra-{attempt}"))
+                    .unwrap();
+            })
+            .join()
+            .unwrap();
+            if attempt < RACED_ATTEMPTS_CAP {
+                commit_inside_every_attempt(root.clone(), attempts.clone());
+            }
+        }),
+    );
+}
+
 /// `race/alpha`, `race/beta` and `race/gamma`, the first page of one, and
 /// the second page, during which another session creates `race/delta`
 /// (after the page's directory query); with `on_main`, the session has no
