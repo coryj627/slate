@@ -1595,7 +1595,15 @@ internal sealed partial class WorkspaceViewModel
 
     internal IReadOnlyCollection<string> PinnedSavedQueryIdsForTests => _pinnedSavedQueryIds;
 
-    internal void RefreshBaseQueries()
+    internal void RefreshBaseQueries() => StartBaseQueriesRefresh(speakFailure: true);
+
+    /// <summary>Plan 47 CB-46 (#1955, round 3's speech finding): the
+    /// refresh of the vault-event arm, which is silent (INV-4): a failed
+    /// read is dropped with nothing said, and the lists stay as they
+    /// were.</summary>
+    private void RefreshBaseQueriesSilently() => StartBaseQueriesRefresh(speakFailure: false);
+
+    private void StartBaseQueriesRefresh(bool speakFailure)
     {
         BaseQueriesRefreshCountForTests++;
         if (_workspaceDisposed)
@@ -1605,12 +1613,12 @@ internal sealed partial class WorkspaceViewModel
         int generation = Interlocked.Increment(ref _queriesRefreshGeneration);
         if (!_startInteractionBackgroundWork)
         {
-            RefreshBaseQueriesBody(generation);
+            RefreshBaseQueriesBody(generation, speakFailure);
             return;
         }
         // TRACKED into the bounded teardown drain (codex round 6): the
         // three registry reads must not race the session disposal.
-        TrackRetiredBasesWork(Task.Run(() => RefreshBaseQueriesBody(generation)));
+        TrackRetiredBasesWork(Task.Run(() => RefreshBaseQueriesBody(generation, speakFailure)));
     }
 
     /// <summary>Runs ahead of the registry reads; a fact makes it throw, as
@@ -1711,7 +1719,7 @@ internal sealed partial class WorkspaceViewModel
             generation, registry.SavedQueries, registry.BaseFiles, registry.Dashboards));
     }
 
-    private void RefreshBaseQueriesBody(int generation)
+    private void RefreshBaseQueriesBody(int generation, bool speakFailure)
     {
         SavedQuerySummary[] savedQueries;
         BaseFileSummary[] baseFiles;
@@ -1723,6 +1731,11 @@ internal sealed partial class WorkspaceViewModel
         catch (Exception failure) when (failure
             is VaultException or ObjectDisposedException)
         {
+            if (!speakFailure)
+            {
+                return;
+            }
+
             RunOnDispatcher(() =>
             {
                 // Same generation gate as success: a stale failure
@@ -2659,9 +2672,9 @@ internal sealed partial class WorkspaceViewModel
             // rename, move and delete of a base file reach the workspace
             // only here, never through a rescan, and the Queries leaf's
             // base files list follows them. The refresh rebuilds only a
-            // list whose listing changed and speaks a failure only while
-            // the leaf is shown.
-            RefreshBaseQueries();
+            // list whose listing changed, and is silent as this arm is: a
+            // failed read leaves the lists as they were.
+            RefreshBaseQueriesSilently();
         }
         if (_baseDocuments.Count == 0
             && _dashboardDocuments.Count == 0
