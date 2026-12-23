@@ -934,11 +934,14 @@ internal sealed partial class FilesSidebarViewModel
         }
 
         Task treeRefresh = _treeRefreshCompletion;
-        IsExpandingLoaded = true;
         // Plan 47 CB-39: the folder the run is reading, until it lists it.
         FileTreeNodeViewModel? reading = null;
         try
         {
+            // Plan 47 CB-46 (the red team's N-2): inside the try, so a handler
+            // that throws as the flag turns on fails the run like any other
+            // failure, and the finally still lets the run go.
+            IsExpandingLoaded = true;
             await treeRefresh.WaitAsync(token);
             token.ThrowIfCancellationRequested();
             int generation = _treeGeneration;
