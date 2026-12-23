@@ -3588,7 +3588,8 @@ fn an_alias_folder_under_a_dot_folder_gets_no_row() {
 
     let _ = session.tasks_in_vault(crate::TaskFilter::default(), Paging::first(50));
 
-    // The bind ran: no row stands under the alias.
+    // Without the dot test the walk would take `.dot1955/hall1955` for in
+    // place and write its row, and `.dot1955`'s with it.
     let files = index_paths(&session, "files");
     assert!(
         !files.contains(&".dot1955/Hall1955/n.md".to_string()),
