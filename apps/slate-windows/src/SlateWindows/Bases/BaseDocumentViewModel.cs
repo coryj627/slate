@@ -558,7 +558,10 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
     /// state, clear the engine sort, reload views, re-execute. The
     /// YAML fragment is mac's host-composed shape byte-for-byte.
     /// Announces BaseSortSavedToView on success, BasesSortSaveFailed
-    /// on failure; silent when no sort is applied (mac returns nil).</summary>
+    /// on failure; silent when no sort is applied (mac returns nil).
+    /// Plan 47 CB-46 (#1955), A8: a write that landed while the index
+    /// commit failed is a save, said as one with core's caveat after it
+    /// (<see cref="ReopenAfterALandedWriteLocked"/>).</summary>
     public void SaveSortToView()
     {
         if (IsSavedQuery)
@@ -586,6 +589,7 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
         StartWork(() =>
         {
             BaseViewSummary[] views;
+            VaultException.SavedButUnindexed? landed = null;
             try
             {
                 lock (_ffiLock)
@@ -596,11 +600,19 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                         return;
                     }
                     DrainPendingSortClearsLocked(handle);
-                    _session.BaseApplyEdit(
-                        handle,
-                        new BaseEdit.SetSlateSort(
-                            view,
-                            SlateSortYaml(column.Id, sort.Ascending)));
+                    try
+                    {
+                        _session.BaseApplyEdit(
+                            handle,
+                            new BaseEdit.SetSlateSort(
+                                view,
+                                SlateSortYaml(column.Id, sort.Ascending)));
+                    }
+                    catch (VaultException.SavedButUnindexed unindexed)
+                    {
+                        landed = unindexed;
+                        handle = ReopenAfterALandedWriteLocked(handle);
+                    }
                     _session.BaseSetTransientSort(
                         handle, view, columnId: null, ascending: true);
                     Volatile.Write(ref _loadedDefinitionHash, _session.BaseDefinitionHash(handle));
@@ -634,6 +646,10 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                 Views = views;
                 SortState = null;
                 _announce(new A11yEvent.BaseSortSavedToView(column.Label, sort.Ascending));
+                if (landed is not null)
+                {
+                    _announce(LandedCaveat(landed));
+                }
             });
             ExecuteBody(generation, view, freshViews: views);
         });
@@ -721,7 +737,10 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
     /// (INV-6 — apply-edits shares the FFI lock with executes); every
     /// refusal path announces BasesViewSaveFailed before the
     /// UI-context continuation gets false, so a save is never a
-    /// silent no-op (red team round 1).</summary>
+    /// silent no-op (red team round 1). Plan 47 CB-46 (#1955), A9: a
+    /// write that landed while the index commit failed is a save; it
+    /// completes true and core's caveat follows the builder's own line
+    /// (<see cref="ReopenAfterALandedWriteLocked"/>).</summary>
     public void ApplyBuilderEdits(IReadOnlyList<BaseEdit> edits, Action<bool> completed)
     {
         // WB-14 (#1397): a Failed document whose definition was read accepts
@@ -741,6 +760,7 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
         StartWork(() =>
         {
             BaseViewSummary[] views;
+            VaultException.SavedButUnindexed? landed = null;
             try
             {
                 lock (_ffiLock)
@@ -756,7 +776,15 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                         return;
                     }
                     ApplyEditsHookForTests?.Invoke(batch);
-                    _session.BaseApplyEdits(handle, batch);
+                    try
+                    {
+                        _session.BaseApplyEdits(handle, batch);
+                    }
+                    catch (VaultException.SavedButUnindexed unindexed)
+                    {
+                        landed = unindexed;
+                        handle = ReopenAfterALandedWriteLocked(handle);
+                    }
                     Volatile.Write(ref _loadedDefinitionHash, _session.BaseDefinitionHash(handle));
                     views = _session.BaseViews(handle);
                 }
@@ -785,10 +813,60 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                     SortState = null;
                 }
                 completed(true);
+                if (landed is not null)
+                {
+                    _announce(LandedCaveat(landed));
+                }
             });
             ExecuteBody(generation, (uint)ClampedViewIndex(views.Length), freshViews: views);
         });
     }
+
+    /// <summary>Plan 47 CB-46 (#1955), A8 and A9: core answers
+    /// <c>SavedButUnindexed</c> from <c>base_apply_edits</c> when the
+    /// definition's bytes landed and the index commit failed, and it answers
+    /// before it moves the handle to the new definition, so the handle keeps
+    /// the superseded parse and hash and its next edit would be refused as a
+    /// conflict with the bytes on disk. The write landed, so the handle is
+    /// reopened from the file as a load opens it (<see cref="LoadBody"/>), in
+    /// the save's own body under the lock: the save's publication follows, and
+    /// nothing a load resets on the way (Loading, the quick filter, the active
+    /// view) is touched. The rows come from the index of notes, which the
+    /// write does not change. A reopen that fails (the file gone or unreadable
+    /// since the write) keeps the old handle, as before; the next rescan or
+    /// vault event reopens it. The caller holds <c>_ffiLock</c>.</summary>
+    private ulong ReopenAfterALandedWriteLocked(ulong stale)
+    {
+        OpenedBase opened;
+        using (var cancel = new CancelToken())
+        {
+            _executeCancel = cancel;
+            try
+            {
+                opened = _session.OpenBaseCancellable(Path, cancel);
+            }
+            catch (VaultException)
+            {
+                return stale;
+            }
+            finally
+            {
+                _executeCancel = null;
+            }
+        }
+        CloseHandleLocked();
+        _handle = opened.Handle;
+        _ = Interlocked.Increment(ref _opensForTests);
+        return opened.Handle;
+    }
+
+    /// <summary>Plan 47 CB-46 (#1955): core's caveat for a definition save
+    /// that landed unindexed (<c>CreatePublishedUnindexed</c>, its sentence
+    /// and medium priority core's), said after the save's own line.</summary>
+    private A11yEvent LandedCaveat(VaultException.SavedButUnindexed unindexed) =>
+        new A11yEvent.CreatePublishedUnindexed(
+            Name: System.IO.Path.GetFileName(Path),
+            Reason: unindexed.detail);
 
     /// <summary>Mac's slateSortYAML shape.</summary>
     internal static string SlateSortYaml(string columnId, bool ascending) =>
