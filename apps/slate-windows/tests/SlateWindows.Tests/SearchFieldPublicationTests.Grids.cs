@@ -2258,7 +2258,8 @@ public sealed partial class SearchFieldPublicationTests
     /// current through every move. The match still takes the last row, and the walk of the held
     /// moves through <c>WorkspaceViewModel.TryMovePath</c> is the kept row's alone: at most M
     /// path comparisons (here none, since no move comes after its sequence), where the row by
-    /// row walk made 13,501,500.</summary>
+    /// row walk made 13,501,500. The index's own walks (<c>BaseSurfaceView.MatchPathWalksForTests</c>)
+    /// are one per held move indexed and one per row looked up: N + M, 9,000, exactly.</summary>
     [Fact]
     public void TheKeptRowsMatchWalksTheHeldMovesOnceNotOncePerRow()
     {
@@ -2271,10 +2272,15 @@ public sealed partial class SearchFieldPublicationTests
         var kept = new BasesRow(moves[^1].Destination, null, [], string.Empty);
 
         long before = WorkspaceViewModel.PathComparisonsForTests;
+        long walksBefore = BaseSurfaceView.MatchPathWalksForTests;
         BasesRow? match = BaseSurfaceView.MatchOf(shown, row => row, kept, count, moves);
         long spent = WorkspaceViewModel.PathComparisonsForTests - before;
+        long walks = BaseSurfaceView.MatchPathWalksForTests - walksBefore;
 
         Assert.True(ReferenceEquals(match, shown[^1]), $"the match took {match?.FilePath ?? "no row"}, not {shown[^1].FilePath}");
+        Assert.True(
+            walks == shown.Length + moves.Length,
+            $"the match made {walks:N0} path walks through its index of held moves over {shown.Length} shown rows and {moves.Length} held moves, not one per row and one per move, {shown.Length + moves.Length:N0}");
         Assert.True(
             spent <= count,
             $"{spent:N0} path comparisons through the held moves' walk to match the kept row over {shown.Length} shown rows with {count} held moves; the kept row's own walk is at most {count}, and the rows go through the index");
