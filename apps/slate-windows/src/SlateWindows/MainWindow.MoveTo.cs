@@ -88,6 +88,35 @@ public partial class MainWindow
         }
     }
 
+    /// <summary>#2053 (the lead's call (i)): a listing that lands while another sheet sits over
+    /// Move To holds its line until Move To is the topmost surface again. The surfaces that rank
+    /// above Move To in <see cref="ModalSurface"/>'s order are the canvas sheets, which the
+    /// workspace holds, and Settings, which the lifecycle holds, so a change from either can be
+    /// that sheet closing. The sidebar hears of it at Background, after the change's own
+    /// notification and the landing it runs or queues there
+    /// (<see cref="LandAnOpeningThatWaited"/>), so the line follows the keys into Move To. The
+    /// sidebar says the line only if Move To is the topmost surface by then.</summary>
+    private void MoveToMayBeOnTopAgain()
+    {
+        if (_observedFileSidebar is not { HoldsAMoveToLine: true } sidebar)
+        {
+            return;
+        }
+
+        _ = Dispatcher.InvokeAsync(
+            () =>
+            {
+                if (ReferenceEquals(_observedFileSidebar, sidebar))
+                {
+                    sidebar.SayTheHeldMoveToLine();
+                }
+            },
+            DispatcherPriority.Background);
+    }
+
+    private void Workspace_MoveToMayBeOnTopAgain(object? sender, PropertyChangedEventArgs eventArgs) =>
+        MoveToMayBeOnTopAgain();
+
     /// <summary>Plan 47 CB-35 (#1837): the sheet's rows are laid out in the operation that
     /// publishes them (<see cref="PublishedList"/>), from the sheet that shows; one that goes
     /// is let go.</summary>

@@ -18,12 +18,76 @@ internal sealed partial class FilesSidebarViewModel
     private int _moveToGeneration;
 
     internal Task MoveToCompletion => _moveToCompletion;
+
+    /// <summary>The window's word that Move To is the topmost surface. Null (headless tests)
+    /// says it is.</summary>
     internal Func<bool>? MoveToOwnsModal { get; set; }
     internal Action<string, string?>? BeforeMoveToPageForTesting { get; set; }
 
+    /// <summary>#2053 (the lead's call (i)): the line a listing landed with
+    /// while another sheet sat over Move To, kept until Move To is the topmost surface again.
+    /// The dispatcher reads and writes it. A headless sidebar, which has no window to say Move
+    /// To is beneath another sheet, never holds one.</summary>
+    private HeldMoveToLine? _heldMoveToLine;
+
+    /// <summary>A listing's spoken line, held for the picker and the generation that composed
+    /// it.</summary>
+    private sealed record HeldMoveToLine(MoveToPickerViewModel Picker, int Generation, A11yEvent Line);
+
+    /// <summary>Whether a listing's line waits for Move To to be the topmost surface
+    /// again.</summary>
+    internal bool HoldsAMoveToLine => _heldMoveToLine is not null;
+
+    /// <summary>Move To's open picker is <paramref name="picker"/> and Move To is the topmost
+    /// surface: the reader's commands and the start of a listing need both.</summary>
     private bool OwnsMoveToPresentation(MoveToPickerViewModel picker) =>
-        !SessionShutdownStarted && ReferenceEquals(MoveToSheet, picker)
-            && MoveToOwnsModal?.Invoke() != false;
+        HoldsMoveToPicker(picker) && MoveToOwnsModal?.Invoke() != false;
+
+    /// <summary>#2053: Move To's open picker is still <paramref name="picker"/>, whether it is
+    /// the topmost surface or sits beneath a sheet presented over it. A listing publishes to
+    /// such a picker.</summary>
+    private bool HoldsMoveToPicker(MoveToPickerViewModel picker) =>
+        !SessionShutdownStarted && ReferenceEquals(MoveToSheet, picker);
+
+    /// <summary>#2053: a listing's line is said at once while Move To is the topmost surface.
+    /// Beneath another sheet it is held, in place of any line held before it, and said once
+    /// Move To is on top again (<see cref="SayTheHeldMoveToLine"/>).</summary>
+    private void SayOrHoldMoveToLine(MoveToPickerViewModel picker, int generation, A11yEvent line)
+    {
+        if (MoveToOwnsModal?.Invoke() != false)
+        {
+            _heldMoveToLine = null;
+            _announce(line);
+            return;
+        }
+
+        _heldMoveToLine = new HeldMoveToLine(picker, generation, line);
+    }
+
+    /// <summary>#2053: the window's word that a surface over Move To may have closed. A held
+    /// line is said once Move To is the topmost surface again. It is dropped when its picker is
+    /// no longer Move To's, or a later listing or a shutdown has begun since it landed.</summary>
+    internal void SayTheHeldMoveToLine()
+    {
+        if (_heldMoveToLine is not { } held)
+        {
+            return;
+        }
+
+        if (!HoldsMoveToPicker(held.Picker) || held.Generation != Volatile.Read(ref _moveToGeneration))
+        {
+            _heldMoveToLine = null;
+            return;
+        }
+
+        if (MoveToOwnsModal?.Invoke() == false)
+        {
+            return;
+        }
+
+        _heldMoveToLine = null;
+        _announce(held.Line);
+    }
 
     private void StartMoveToLoading(
         MoveToPickerViewModel picker, HashSet<string> knownFolders, Func<string, bool> isLegal)
@@ -52,6 +116,8 @@ internal sealed partial class FilesSidebarViewModel
     private void CancelMoveToLoading()
     {
         Interlocked.Increment(ref _moveToGeneration);
+        // #2053: a line held for the listing this ends is never said.
+        _heldMoveToLine = null;
         CancellationTokenSource? cancellation;
         lock (_moveToCancellationGate)
         {
@@ -136,7 +202,7 @@ internal sealed partial class FilesSidebarViewModel
             {
                 knownFolders.UnionWith(folders);
                 picker.PublishFolders([.. folders.Where(isLegal)], complete: true, truncated);
-                _announce(new A11yEvent.HostComposed(picker.Status, A11yPriority.Medium));
+                SayOrHoldMoveToLine(picker, generation, new A11yEvent.HostComposed(picker.Status, A11yPriority.Medium));
             }).ConfigureAwait(false);
         }
         catch (OperationCanceledException) { }
@@ -151,7 +217,7 @@ internal sealed partial class FilesSidebarViewModel
                     await PublishMoveToAsync(picker, generation, token, () =>
                     {
                         picker.FailLoading("Could not load destination folders. Try again or cancel.");
-                        _announce(new A11yEvent.HostComposed(picker.Status, A11yPriority.High));
+                        SayOrHoldMoveToLine(picker, generation, new A11yEvent.HostComposed(picker.Status, A11yPriority.High));
                     }).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) { }
@@ -183,15 +249,14 @@ internal sealed partial class FilesSidebarViewModel
         {
             try
             {
+                // #2053 (the lead's call (i)): a sheet presented over Move To leaves its listing
+                // Move To's. The folders publish beneath that sheet and Move To stays open; the
+                // line waits for Move To to be on top again (SayOrHoldMoveToLine). A cancelled
+                // listing, a later generation, another picker or a shutdown drops the publish.
                 bool owns = !token.IsCancellationRequested
                     && generation == Volatile.Read(ref _moveToGeneration)
-                    && OwnsMoveToPresentation(picker);
+                    && HoldsMoveToPicker(picker);
                 if (owns) { apply(); }
-                else if (!SessionShutdownStarted && ReferenceEquals(MoveToSheet, picker)
-                    && generation == Volatile.Read(ref _moveToGeneration))
-                {
-                    MoveToSheet = null;
-                }
                 published.TrySetResult(owns);
             }
             catch (Exception exception) { published.TrySetException(exception); }
