@@ -10275,16 +10275,30 @@ impl VaultSession {
         }
 
         let carries_inline = content_carries_tag_inline(&new_contents, norm);
-        // Review round (medium): a failure past this point may have
-        // written the content while the index transaction failed — the
-        // reason says so instead of implying the file was untouched;
-        // the normal scan reconciles the derived state.
-        self.save_text_locked(&mut conn, path, &new_contents, Some(&disk_hash), &[annotation])
-            .map_err(|e| {
-                format!(
+        match self.save_text_locked(
+            &mut conn,
+            path,
+            &new_contents,
+            Some(&disk_hash),
+            &[annotation],
+        ) {
+            // #1955 (6978967335.A12, plan 47 CB-46): the bytes landed and
+            // only the index commit failed. The note holds the edit, so it
+            // is counted, not skipped; the write-intent marker and the next
+            // scan bring the index to it. A host that reconciles open tabs
+            // finds such a note by reading the disk: its index hash did not
+            // move, and no file-change event follows.
+            Ok(_) | Err(VaultError::SavedButUnindexed { .. }) => {}
+            // Review round (medium): any other failure past this point
+            // may still have written the content, so the reason says so
+            // instead of implying the file was untouched; the normal scan
+            // reconciles the derived state.
+            Err(e) => {
+                return Err(format!(
                     "save failed and the edit may be partially applied; the next scan reconciles it ({e})."
-                )
-            })?;
+                ));
+            }
+        }
         Ok(TagEditOutcome {
             changed: true,
             carries_inline,
@@ -24609,7 +24623,9 @@ pub(crate) fn is_alone_child(child: &str) -> bool {
 }
 
 /// FL5-3a: one refused file in a batch tag edit — deliberate skips
-/// (conflict, malformed frontmatter, read failure), never silent.
+/// (conflict, malformed frontmatter, read failure), never silent. A file
+/// whose edit landed on disk and whose index commit failed is not skipped:
+/// it is counted in [`TagEditReport::changed`] (#1955, 6978967335.A12).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SkippedFile {
     pub path: String,
