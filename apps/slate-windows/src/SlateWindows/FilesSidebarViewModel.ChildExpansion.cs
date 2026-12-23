@@ -514,8 +514,14 @@ internal sealed partial class FilesSidebarViewModel
             }
             catch (Exception exception)
             {
-                HostLog.Write(HostDiagnosticEvent.SidebarRevealSeatFailed, exception);
-                if (_intentsTaken == intents || !_advanceAgain)
+                // The red team's N3: the log says what became of the wait (the
+                // exception's type only, as HostLog.Write records it).
+                bool keepsANewerReveal = _intentsTaken != intents && _advanceAgain;
+                string wait = _pendingSurfaceSelectPath is null ? "none" : keepsANewerReveal ? "kept" : "ended";
+                HostLog.WriteDetail(
+                    HostDiagnosticEvent.SidebarRevealSeatFailed,
+                    $"{exception.GetType().Name}; wait {wait}");
+                if (!keepsANewerReveal)
                 {
                     EndWaitingReveal();
                     return;
