@@ -599,7 +599,6 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
         {
             BaseViewSummary[] views;
             VaultException.SavedButUnindexed? landed = null;
-            bool reopenFailed = false;
             try
             {
                 lock (_ffiLock)
@@ -626,10 +625,6 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                         {
                             handle = reopened;
                         }
-                        else
-                        {
-                            reopenFailed = true;
-                        }
                     }
                     _session.BaseSetTransientSort(
                         handle, view, columnId: null, ascending: true);
@@ -655,10 +650,10 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
             }
             // The write LANDED (even if a newer generation supersedes
             // the publish below) — the watcher echo is coming. Plan 47
-            // CB-46 (#1955, the red team's F2): unless the handle still
-            // holds the superseded definition, when the write's own vault
-            // event must reload the document (ReopenAfterALandedWriteLocked).
-            if (!reopenFailed)
+            // CB-46 (#1955, the lead's ruling (a)): not for a write that
+            // landed unindexed, which raises no vault event, so an echo
+            // registered for it would swallow the next change at the path.
+            if (landed is null)
             {
                 Post(() => DefinitionSelfSaved?.Invoke(Path));
             }
@@ -786,7 +781,6 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
         {
             BaseViewSummary[] views;
             VaultException.SavedButUnindexed? landed = null;
-            bool reopenFailed = false;
             try
             {
                 lock (_ffiLock)
@@ -816,10 +810,6 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                             // the old handle (the red team's F4).
                             PostTheSortIndicatorClearLocked();
                         }
-                        else
-                        {
-                            reopenFailed = true;
-                        }
                     }
                     Volatile.Write(ref _loadedDefinitionHash, _session.BaseDefinitionHash(handle));
                     views = _session.BaseViews(handle);
@@ -838,10 +828,10 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                 });
                 return;
             }
-            // The write LANDED — the watcher echo is coming, unless the
-            // handle still holds the superseded definition (plan 47 CB-46,
-            // the red team's F2; ReopenAfterALandedWriteLocked).
-            if (!reopenFailed)
+            // The write LANDED — the watcher echo is coming, unless it
+            // landed unindexed, which raises no vault event (plan 47 CB-46,
+            // the lead's ruling (a)).
+            if (landed is null)
             {
                 Post(() => DefinitionSelfSaved?.Invoke(Path));
             }
@@ -876,11 +866,10 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
     /// write does not change. A reopen that fails (the file gone or unreadable
     /// since the write) returns null and leaves the handle open on the
     /// superseded definition; the save then says what it would have said, as
-    /// the bytes landed, but registers no echo (the red team's F2), so the
-    /// write's own vault event, when one comes, reloads the document as it did
-    /// before this arm existed, and failing that the next rescan reopens it,
-    /// since the handle's hash is not the one its scan indexes. Until then the
-    /// superseded definition runs, and the next save is refused as a
+    /// the bytes landed. A write that landed unindexed raises no vault event,
+    /// so nothing reloads the document until the next rescan, which reopens
+    /// it since the handle's hash is not the one its scan indexes. Until then
+    /// the superseded definition runs, and the next save is refused as a
     /// conflict. The caller holds <c>_ffiLock</c>.</summary>
     private ulong? ReopenAfterALandedWriteLocked()
     {
