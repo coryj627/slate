@@ -493,6 +493,39 @@ public sealed class FilesSidebarReadConnectionTests
         Assert.Single(rig.Announced.OfType<A11yEvent.SelectionCopied>());
     }
 
+    /// <summary>#2039, the lead's call (f): the reader's later copy wins.
+    /// Copy link notes the clipboard's sequence number at the press; when the
+    /// reader copies something else while the link waits for the scan, the
+    /// number has moved by the time the link arrives, and the command writes
+    /// nothing and says nothing.</summary>
+    [Fact]
+    public void ACopyMadeWhileCopyLinkWaitsForTheScanIsKeptAndNothingIsSaid()
+    {
+        using var rig = new Rig();
+        rig.Sidebar.SelectedNode = rig.Top("note0.md");
+        rig.Context.Drain();
+        string status = rig.Sidebar.Status;
+        rig.ChangeOutside();
+        using (var held = new HeldScan(rig.Session))
+        {
+            rig.Announced.Clear();
+            rig.Sidebar.CopyWikilinkCommand.Execute(null);
+            Assert.True(held.IsHeld, "premise: Copy link waited for the scan, so nothing could copy in between");
+            rig.ClipboardSequence++;
+            held.Release();
+        }
+
+        Assert.True(
+            rig.DrainUntil(() => rig.Sidebar.CopyWikilinkCompletion.IsCompleted, TimeSpan.FromSeconds(20)),
+            "Copy link's read never ended after the scan let go");
+        Assert.Empty(rig.Copied);
+        Assert.Empty(rig.Announced.OfType<A11yEvent.SelectionCopied>());
+        Assert.DoesNotContain(
+            rig.Announced.OfType<A11yEvent.HostComposed>(),
+            said => said.Text.Contains("wikilink", StringComparison.Ordinal));
+        Assert.Equal(status, rig.Sidebar.Status);
+    }
+
     private static List<string> TagNames(IEnumerable<SidebarTagViewModel> tags) =>
         [.. tags.SelectMany(tag => TagNames(tag.Children).Prepend(tag.Full))];
 
@@ -575,7 +608,8 @@ public sealed class FilesSidebarReadConnectionTests
                 treeWorker: (work, token) => Task.Run(work, token),
                 filterWorker: (work, token) => Task.Run(work, token),
                 moveToWorker: (work, token) => Task.Run(work, token),
-                filterDelay: _ => Task.CompletedTask);
+                filterDelay: _ => Task.CompletedTask,
+                clipboardSequence: () => ClipboardSequence);
             Assert.True(
                 DrainUntil(() => Sidebar.TreeRefreshCompletion.IsCompleted, TimeSpan.FromSeconds(20)),
                 "premise: the first tree never landed");
@@ -597,6 +631,10 @@ public sealed class FilesSidebarReadConnectionTests
 
         /// <summary>#2039: what the sidebar copied, in order.</summary>
         public ConcurrentQueue<string> Copied { get; } = new();
+
+        /// <summary>#2039: the clipboard's sequence number as the sidebar
+        /// reads it; a fact moves it to stand for a copy made elsewhere.</summary>
+        public uint ClipboardSequence { get; set; }
 
         /// <summary>Plan 47 CB-45d: the filter's spoken counts, in
         /// order.</summary>

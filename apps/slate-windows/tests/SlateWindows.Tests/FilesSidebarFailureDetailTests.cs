@@ -763,7 +763,8 @@ public sealed class FilesSidebarFailureDetailTests
                 localAppDataRoot: Path.Combine(rig._deviceState.Root, "device-state"),
                 treeUiContext: new PumpSynchronizationContext(),
                 treeWorker: treeWorker?.Invoke(session),
-                writeJournal: new SidebarWriteJournal(Path.Combine(rig._deviceState.Root, "journal")));
+                writeJournal: new SidebarWriteJournal(Path.Combine(rig._deviceState.Root, "journal")),
+                clipboardSequence: () => 0u);
             await rig.Settle();
             return rig;
         }
