@@ -567,6 +567,211 @@ public sealed class BasesDocumentTests : IDisposable
         document.Shutdown();
     }
 
+    // ------------------------------------------------------------------ plan 47 CB-46 (#1955): a definition save that landed unindexed
+
+    private const string FaultAfterWrite = "SLATE_TEST_FAULT_AFTER_WRITE";
+
+    private const string LandedDetail = "test fault: injected failure after write, before index commit";
+
+    /// <summary>Runs <paramref name="save"/> with core's after-write fault set for paths that
+    /// hold <paramref name="trigger"/>: the bytes land, the index commit fails, and core
+    /// answers <c>SavedButUnindexed</c>.</summary>
+    private static void SaveWithTheIndexCommitFailing(string trigger, Action save)
+    {
+        using (EnvFaultLock.Acquire())
+        {
+            Environment.SetEnvironmentVariable(FaultAfterWrite, trigger);
+            try
+            {
+                save();
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable(FaultAfterWrite, null);
+            }
+        }
+    }
+
+    /// <summary>A copy of Notes.base at <paramref name="name"/>, a path no other fact's
+    /// write holds, so the fault reaches only this fact's saves.</summary>
+    private string CopyOfNotes(string name)
+    {
+        File.Copy(Path.Combine(_fixture.Root, "Notes.base"), Path.Combine(_fixture.Root, name));
+        return name;
+    }
+
+    /// <summary>The builder's command route over <paramref name="document"/>: its view's
+    /// edit JSON through the document, then the edit-context builder.</summary>
+    private BaseQueryBuilderViewModel BuilderFor(BaseDocumentViewModel document)
+    {
+        string? json = null;
+        string? failure = null;
+        document.ViewEditQueryJson(
+            document.ActiveViewIndex,
+            (fetched, error) => (json, failure) = (fetched, error));
+        Assert.True(json is not null, $"premise: ViewEditQueryJson failed: {failure}");
+        return BaseQueryBuilderViewModel.ForView(
+            _session, json!, document.Path, document.ActiveViewIndex,
+            _announced.Add, synchronousForTests: true);
+    }
+
+    /// <summary>Plan 47 CB-46 (#1955), A8: a sort saved to the view whose bytes landed and
+    /// whose index commit failed (core's <c>SavedButUnindexed</c>) is a save. The reader hears
+    /// what a save says, the sort saved to the view, then core's caveat that the file is written
+    /// but not indexed, both at medium priority and nothing after them; the transient sort is
+    /// gone. The document holds the landed definition, so the next save, with the index
+    /// working, is not refused as a conflict and writes over the landed one.</summary>
+    [Fact]
+    public void ASortSaveThatLandedUnindexedIsASaveAndTheNextSaveIsNoConflict()
+    {
+        string name = CopyOfNotes("Landed Sort.base");
+        var document = NewDocument(name);
+        document.Load();
+        Assert.True(document.ApplySortFromGrid(0, ascending: false), "premise: the base refused the sort");
+        _announced.Clear();
+
+        SaveWithTheIndexCommitFailing("Landed Sort", document.SaveSortToView);
+
+        Assert.Contains("direction: DESC", File.ReadAllText(Path.Combine(_fixture.Root, name)), StringComparison.Ordinal);
+        Assert.DoesNotContain(_announced, e => e is A11yEvent.BasesSortSaveFailed);
+        Assert.Collection(
+            _announced,
+            e => Assert.False(Assert.IsType<A11yEvent.BaseSortSavedToView>(e).Ascending),
+            e =>
+            {
+                var caveat = Assert.IsType<A11yEvent.CreatePublishedUnindexed>(e);
+                Assert.Equal(name, caveat.Name);
+                Assert.Equal(LandedDetail, caveat.Reason);
+            });
+        Assert.All(_announced, e => Assert.Equal(A11yPriority.Medium, SlateUniffiMethods.A11yRender(e).Priority));
+        Assert.Null(document.SortState);
+
+        Assert.True(document.ApplySortFromGrid(0, ascending: true), "premise: the base refused the second sort");
+        _announced.Clear();
+        document.SaveSortToView();
+
+        Assert.DoesNotContain(_announced, e => e is A11yEvent.BasesSortSaveFailed);
+        Assert.True(Assert.IsType<A11yEvent.BaseSortSavedToView>(Assert.Single(_announced)).Ascending);
+        string content = File.ReadAllText(Path.Combine(_fixture.Root, name));
+        Assert.Contains("direction: ASC", content, StringComparison.Ordinal);
+        Assert.DoesNotContain("direction: DESC", content, StringComparison.Ordinal);
+        document.Shutdown();
+    }
+
+    /// <summary>Plan 47 CB-46 (#1955), A9: a builder save whose bytes landed and whose index
+    /// commit failed is a save. A base with no view yet takes the builder's draft as its first
+    /// view; the save completes true, the builder says it saved, core's caveat follows, both at
+    /// medium priority, and the document shows the one view. The next builder save, with the
+    /// index working, is not refused as a conflict, and the file holds the first save's view
+    /// once: the batch was not applied twice.</summary>
+    [Fact]
+    public void ABuilderSaveThatLandedUnindexedIsASaveAndTheNextSaveIsNoConflict()
+    {
+        const string name = "Landed Builder.base";
+        File.WriteAllText(Path.Combine(_fixture.Root, name), string.Empty);
+        var document = NewDocument(name);
+        document.Load();
+        Assert.Empty(document.Views);
+        BaseQueryBuilderViewModel builder = BuilderFor(document);
+        _announced.Clear();
+        bool? saved = null;
+
+        SaveWithTheIndexCommitFailing("Landed Builder", () => builder.SaveToView(document, result => saved = result));
+
+        Assert.Contains("views:", File.ReadAllText(Path.Combine(_fixture.Root, name)), StringComparison.Ordinal);
+        Assert.DoesNotContain(_announced, e => e is A11yEvent.BasesViewSaveFailed);
+        Assert.True(saved == true, $"the landed save completed {saved?.ToString() ?? "never"}, not true");
+        Assert.Collection(
+            _announced,
+            e => Assert.IsType<A11yEvent.BasesBuilderSaved>(e),
+            e =>
+            {
+                var caveat = Assert.IsType<A11yEvent.CreatePublishedUnindexed>(e);
+                Assert.Equal(name, caveat.Name);
+                Assert.Equal(LandedDetail, caveat.Reason);
+            });
+        Assert.All(_announced, e => Assert.Equal(A11yPriority.Medium, SlateUniffiMethods.A11yRender(e).Priority));
+        Assert.Single(document.Views);
+
+        BuilderConditionRow row = builder.AddCondition();
+        row.Expression = "file.ext == \"md\"";
+        _announced.Clear();
+        saved = null;
+        builder.SaveToView(document, result => saved = result);
+
+        Assert.DoesNotContain(_announced, e => e is A11yEvent.BasesViewSaveFailed);
+        Assert.True(saved == true, $"the next save completed {saved?.ToString() ?? "never"}, not true");
+        Assert.Single(document.Views);
+        string content = File.ReadAllText(Path.Combine(_fixture.Root, name));
+        Assert.Contains("file.ext", content, StringComparison.Ordinal);
+        Assert.Equal(1, content.Split("type: table").Length - 1);
+        builder.Shutdown();
+        document.Shutdown();
+    }
+
+    /// <summary>Plan 47 CB-46 (#1955), the lead's ruling 4, the listener's echo: a sort save
+    /// that landed unindexed is the document's own write, so the vault event its bytes raise
+    /// is the echo the workspace expects (<c>DefinitionSelfSaved</c>) and reopens nothing.</summary>
+    [Fact]
+    public void TheEchoOfASortSaveThatLandedUnindexedReopensNothing()
+    {
+        string name = CopyOfNotes("Landed Echo.base");
+        using WorkspaceViewModel workspace = NewWorkspace();
+        BaseDocumentViewModel document = OpenInTab(workspace, name);
+        Assert.True(document.ApplySortFromGrid(0, ascending: false), "premise: the base refused the sort");
+        SaveWithTheIndexCommitFailing("Landed Echo", document.SaveSortToView);
+        int opens = document.OpensForTests;
+
+        workspace.NotifyBasesOfVaultChange(name);
+
+        Assert.Equal(opens, document.OpensForTests);
+        Assert.Equal(BaseLoadState.Ready, document.State);
+    }
+
+    /// <summary>Plan 47 CB-46 (#1955), the lead's ruling 4, the rescan's echo: after a sort save
+    /// that landed unindexed the document holds the landed bytes' hash, the one the rescan's
+    /// scan indexes, so the rescan finds the definition current and reopens nothing
+    /// (<c>WorkspaceViewModel.Rescan</c>'s base arm compares the two).</summary>
+    [Fact]
+    public void ASortSaveThatLandedUnindexedHoldsTheLandedHash()
+    {
+        string name = CopyOfNotes("Landed Hash.base");
+        var document = NewDocument(name);
+        document.Load();
+        Assert.True(document.ApplySortFromGrid(0, ascending: false), "premise: the base refused the sort");
+
+        SaveWithTheIndexCommitFailing("Landed Hash", document.SaveSortToView);
+
+        string landed = File.ReadAllText(Path.Combine(_fixture.Root, name));
+        Assert.Contains("direction: DESC", landed, StringComparison.Ordinal);
+        Assert.Equal(SlateUniffiMethods.EditorTextContentHash(landed), document.LoadedDefinitionHash);
+        document.Shutdown();
+    }
+
+    /// <summary>Plan 47 CB-46 (#1955), the lead's ruling 4, its guard: after the echo of a
+    /// landed sort save, an edit made outside Slate is still taken, and the document reopens on
+    /// it. A guard: it holds before the fix too.</summary>
+    [Fact]
+    public void AnOutsideEditAfterALandedSaveEchoIsStillTaken()
+    {
+        string name = CopyOfNotes("Landed Outside.base");
+        using WorkspaceViewModel workspace = NewWorkspace();
+        BaseDocumentViewModel document = OpenInTab(workspace, name);
+        Assert.True(document.ApplySortFromGrid(0, ascending: false), "premise: the base refused the sort");
+        SaveWithTheIndexCommitFailing("Landed Outside", document.SaveSortToView);
+        workspace.NotifyBasesOfVaultChange(name);
+        int opens = document.OpensForTests;
+
+        File.WriteAllText(
+            Path.Combine(_fixture.Root, name),
+            "filters: 'file.ext == \"md\"'\nviews:\n  - type: table\n    name: Outside\n    order:\n      - file.name\n");
+        workspace.NotifyBasesOfVaultChange(name);
+
+        Assert.Equal(opens + 1, document.OpensForTests);
+        Assert.Equal("Outside", document.ActiveViewName);
+        Assert.Equal(BaseLoadState.Ready, document.State);
+    }
+
     [Fact]
     public void BaseWikilinkMatchesTheMacShape()
     {
