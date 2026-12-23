@@ -620,9 +620,10 @@ public sealed partial class SheetOpeningTests
     });
 
     /// <summary>#2053 (the lead's call (i)), the failure's twin: a listing that fails beneath the
-    /// card editor leaves Move To open with its failure, says nothing while the card editor is
-    /// on top, and says the failure once, at High, when Move To is the topmost surface
-    /// again.</summary>
+    /// card editor leaves Move To open, says nothing while the card editor is on top, and says
+    /// the failure once, at High, when Move To is the topmost surface again. Its Try again is
+    /// then shown and on, so Tab reaches it and a screen reader does not call it unavailable:
+    /// the button reads its command only when the command says it changed.</summary>
     [Fact]
     public void AListingsFailureHeldBeneathAnotherSheetIsSaidOnceMoveToIsOnTopAgain() => RunSta(() =>
     {
@@ -633,7 +634,6 @@ public sealed partial class SheetOpeningTests
         Assert.True(
             ReferenceEquals(picker, bench.Sidebar!.MoveToSheet),
             "Move To closed itself when its listing failed beneath the card editor");
-        Assert.Equal(MoveToLoadState.Failed, picker.State);
         Assert.DoesNotContain(heard, line => line.Text == failure);
         Assert.Equal(ModalSurface.CanvasCardEditor, bench.Shell.OpenModalSurface);
 
@@ -646,12 +646,19 @@ public sealed partial class SheetOpeningTests
         Assert.Equal(A11yPriority.High, said.Priority);
         Assert.Equal(ModalSurface.MoveTo, said.OnTop);
         Assert.Same(picker, bench.Sidebar.MoveToSheet);
+        Assert.Equal(MoveToLoadState.Failed, picker.State);
         Assert.True(picker.CanRetry, "Move To's failure offers no retry once it is on top again");
+        Button retry = ShownShell.Descendants(bench.Shell.MoveToOverlay).OfType<Button>()
+            .Single(button => System.Windows.Automation.AutomationProperties.GetAutomationId(button) == "MoveToRetry");
+        Assert.True(retry.IsVisible, "premise: Move To's Try again is shown once its failure is on top");
+        Assert.True(
+            retry.IsEnabled,
+            "Move To's Try again stayed off once Move To was on top again: its command said it changed only while the card editor was on top");
     });
 
     /// <summary>#2053: Move To opened from the Files tree with its destination listing held on
     /// <see cref="FilesSidebarViewModel.BeforeMoveToPageForTesting"/>, a card's editor presented
-    /// over it, then the listing let go, so its folders, or its failure when
+    /// over it, then the listing let go and run to its end, so its folders, or its failure when
     /// <paramref name="failTheListing"/>, arrive while the card editor is on top. Each line the
     /// sidebar composes goes to <paramref name="heard"/> with the surface on top as it is said.
     /// Returns the picker Move To opened with.</summary>
@@ -687,9 +694,7 @@ public sealed partial class SheetOpeningTests
 
         held.Release();
         held.AssertHeldUntilReleased();
-        Assert.True(
-            PumpedDispatcher.PumpUntil(() => bench.Sidebar.MoveToSheet is not { State: MoveToLoadState.Loading }, TimeSpan.FromSeconds(15)),
-            "Move To's destination listing never published");
+        PumpedDispatcher.PumpUntilDrained(bench.Sidebar.MoveToCompletion, TimeSpan.FromSeconds(15));
         bench.Host.Settle();
         return picker;
     }
