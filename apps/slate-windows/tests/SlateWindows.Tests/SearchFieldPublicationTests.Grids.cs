@@ -663,6 +663,90 @@ public sealed partial class SearchFieldPublicationTests
         findings.AssertNone("A Bases publication with the keys in the quick filter did not keep the reader's row as the grid's current cell");
     });
 
+    /// <summary>Plan 47 CB-46 (#1955), the lead's ruling 3: a sort saved to the view keeps the
+    /// reader's place, and so does one whose bytes landed while the index commit failed (core's
+    /// <c>SavedButUnindexed</c>, through the <c>SLATE_TEST_FAULT_AFTER_WRITE</c> seam), which
+    /// reopens the definition from disk. The reader filters to topic-4, sorts by name descending
+    /// and takes topic-45 in the grid. After the save the keys are on topic-45 in the same
+    /// column, the grid's current row is topic-45 and the base keeps it selected, the quick
+    /// filter and its ten rows stay, the base never passed through Loading, the grid said
+    /// nothing, and the shell said the save's line (and, for the landed save, core's caveat
+    /// after it) and nothing else. The first case is the normal save's baseline.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ASortSavedToTheViewKeepsTheReadersPlace(bool landedUnindexed) => Sta(() =>
+    {
+        const string basePath = "Landed Place.base";
+        using var host = new ShownShell([.. BaseFixture().Select(file => file.Path == "Notes.base" ? (basePath, file.Text) : file)]);
+        WindowActivation.Activate(host.Shell);
+        (BaseSurfaceView surface, BaseDocumentViewModel model) = OpenTheBase(host, basePath: basePath);
+        AccessibleDataGrid grid = surface.GridForTests;
+        TextBox field = surface.QuickFilterForTests;
+        field.Text = "topic-4";
+        SettleUntil(host, () => model.QuickFilterActive && grid.Grid.Items.Count == 10, "premise: the filter 'topic-4' never published");
+        DrainTheBase(host, model);
+        Assert.True(model.ApplySortFromGrid(0, ascending: false), "premise: the base refused the sort");
+        SettleUntil(host, () => model.SortState is { } sort && !sort.Ascending, "premise: the sort never published");
+        DrainTheBase(host, model);
+        Assert.True(model.QuickFilterActive && grid.Grid.Items.Count == 10, "premise: the sort dropped the quick filter");
+        SeatTheReader(host, grid, model);
+        int? column = grid.Grid.CurrentCell.Column?.DisplayIndex;
+        Assert.NotNull(column);
+        var states = new List<BaseLoadState>();
+        model.PropertyChanged += (_, changed) =>
+        {
+            if (changed.PropertyName == nameof(BaseDocumentViewModel.State))
+            {
+                states.Add(model.State);
+            }
+        };
+        List<A11yEvent> said = Tap(grid);
+        int before = host.Announced.Count;
+
+        using (EnvFaultLock.Acquire())
+        {
+            Environment.SetEnvironmentVariable("SLATE_TEST_FAULT_AFTER_WRITE", landedUnindexed ? "Landed Place" : null);
+            try
+            {
+                model.SaveSortToView();
+                DrainTheBase(host, model);
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable("SLATE_TEST_FAULT_AFTER_WRITE", null);
+            }
+        }
+
+        DrainTheBase(host, model);
+        string label = landedUnindexed ? "the save that landed unindexed" : "the save";
+        Assert.True(
+            File.ReadAllText(Path.Combine(host.Root, basePath)).Contains("direction: DESC", StringComparison.Ordinal),
+            $"premise: {label} never wrote the sort");
+        var findings = new Findings();
+        A11yEvent[] spoken = [.. host.Announced.Skip(before)];
+        Type[] expected = landedUnindexed
+            ? [typeof(A11yEvent.BaseSortSavedToView), typeof(A11yEvent.CreatePublishedUnindexed)]
+            : [typeof(A11yEvent.BaseSortSavedToView)];
+        findings.Expect(
+            spoken.Select(line => line.GetType()).SequenceEqual(expected),
+            $"{label} said [{string.Join(" | ", spoken)}], not [{string.Join(" | ", expected.Select(type => type.Name))}]");
+        findings.Expect(model.SortState is null, $"after {label} the transient sort is still {model.SortState}");
+        findings.Expect(!states.Contains(BaseLoadState.Loading), $"{label} took the base through {string.Join(", ", states)}");
+        findings.Expect(model.State == BaseLoadState.Ready, $"after {label} the base is {model.State}, not Ready");
+        findings.Expect(KeysOnKeptRow(grid), $"after {label} the keys are on {KeysAt(grid)}, not {KeptNote}");
+        findings.Expect(
+            grid.Grid.CurrentCell.Column?.DisplayIndex == column,
+            $"after {label} the current column is {grid.Grid.CurrentCell.Column?.DisplayIndex.ToString() ?? "none"}, not {column}");
+        findings.Expect(CurrentIsKeptRow(grid), $"after {label} the grid's current row is {CurrentAt(grid)}, not {KeptNote}");
+        findings.Expect(model.SelectedRow?.FilePath == KeptNote, $"after {label} the base keeps {model.SelectedRow?.FilePath ?? "no row"} selected, not {KeptNote}");
+        findings.Expect(
+            field.Text == "topic-4" && model.QuickFilterActive && grid.Grid.Items.Count == 10,
+            $"after {label} the quick filter reads '{field.Text}' (active {model.QuickFilterActive}) over {grid.Grid.Items.Count} rows, not 'topic-4' over 10");
+        findings.Expect(!said.Any(line => line is A11yEvent.GridRowMoved or A11yEvent.GridCellMoved), $"{label} moved the grid aloud: {string.Join(" | ", said)}");
+        findings.AssertNone($"A sort saved to the view ({label}) cost the reader their place");
+    });
+
     /// <summary>The red team's M1 (CB-35b; the lead keeps the broad landing): the surface's one
     /// landing, <c>BaseSurfaceView.LandInSurface</c>, serves Escape from the quick filter, the
     /// tab landing (<c>MainWindow</c>'s editor region, F6's ring) and the region guard's
