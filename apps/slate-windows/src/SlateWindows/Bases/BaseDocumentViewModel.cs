@@ -71,7 +71,7 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
     /// <summary>Plan 47 CB-46 (#1955), Codex round 5: the generation of the last run to start
     /// on the handle, guarded by <c>_ffiLock</c>. A builder save reads it after its write: a
     /// newer command that is already there ran ahead of the write, on the definition the write
-    /// replaced (<see cref="RunAgainAfterAnOvertakenSave"/>).</summary>
+    /// replaced (<see cref="ApplyBuilderEdits"/>).</summary>
     private int _lastRunGeneration;
     private int _generation;
     private BaseLoadState _state = BaseLoadState.Loading;
@@ -935,14 +935,25 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                 {
                     _announce(WorkspaceViewModel.LandedCaveat(Path, landed));
                 }
-                RunAgainAfterAnOvertakenSave(ranBefore);
             });
             if (reload)
             {
                 ReloadAfterTheSavesPublication();
                 return;
             }
-            ExecuteBody(generation, (uint)ClampedViewIndex(views.Length));
+            // Plan 47 CB-46 (#1955), Codex round 5: this save writes whatever
+            // the generation, so a newer command can run ahead of its write.
+            // That command's rows (or its "no executable views") are the
+            // replaced definition's, and no vault event brings the written
+            // one, since the save's echo swallows it. When it is still the
+            // newest, the run here is its own again, under its generation, so
+            // nothing it still has to say, as "Base refreshed.", is dropped.
+            // Runs post their outcomes under the lock, so its first outcome
+            // is published before this one. A command newer than that one
+            // runs after the write, and this run declines as superseded.
+            ExecuteBody(
+                Volatile.Read(ref _generation) == ranBefore ? ranBefore : generation,
+                (uint)ClampedViewIndex(views.Length));
         });
     }
 
@@ -1018,25 +1029,6 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
         if (!IsShutDown && Volatile.Read(ref _handleEpoch) == epoch)
         {
             PublishViewsIfChanged(views);
-        }
-    }
-
-    /// <summary>Plan 47 CB-46 (#1955), Codex round 5: a builder save writes whatever the
-    /// generation, so a newer command can run ahead of its write. That command's rows (or its
-    /// "no executable views") are the replaced definition's, the save's own run declines as
-    /// superseded, and no vault event brings the written one, since the save's echo swallows
-    /// it. So when the command that ran before the write (<paramref name="ranBefore"/>, read
-    /// under the lock after it) is still the newest, the active view runs again, silently.
-    /// Its own publication is not discarded: a run posts its outcome under the lock, so it was
-    /// published before the save's. Nor is anything it still has to say, as "Base refreshed."
-    /// (Codex round 6): the run is that command's, under its generation, not a new command. A
-    /// command newer than that one runs after the write, on the written definition, and is
-    /// left alone (the round-5 delta pass). UI thread.</summary>
-    private void RunAgainAfterAnOvertakenSave(int ranBefore)
-    {
-        if (Volatile.Read(ref _generation) == ranBefore)
-        {
-            StartWork(() => ExecuteBody(ranBefore, (uint)_activeViewIndex));
         }
     }
 
@@ -1818,7 +1810,7 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                 _executeCancel = null;
             }
             // Posted under the lock, as the failure above is, so outcomes
-            // publish in the order they ran (RunAgainAfterAnOvertakenSave).
+            // publish in the order they ran (ApplyBuilderEdits relies on it).
             Post(() =>
             {
                 if (Volatile.Read(ref _generation) != generation
