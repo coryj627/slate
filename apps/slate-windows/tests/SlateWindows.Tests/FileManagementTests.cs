@@ -1415,6 +1415,46 @@ public sealed class FileManagementTests
         Assert.DoesNotContain(said, line => line.Contains("could not be updated", StringComparison.Ordinal));
     }
 
+    /// <summary>Plan 47 CB-46 (#1955 comment 6978967335 A13, the lead's text
+    /// match): the sidebar drops a failure as a landed rewrite's only when its
+    /// detail starts with core's own words for one. Core's fault after the
+    /// write is the landed case, so the report it returns names the rewrite in
+    /// <c>Rewritten</c> and its failure as kind <c>other</c> with those words.
+    /// A change to core's wording turns this fact red, and the landed facts
+    /// above with it.</summary>
+    [Fact]
+    public void CoreNamesALandedRewritesBookkeepingFailureInTheWordsTheSidebarMatches()
+    {
+        using FixtureVault fixture = FixtureVault.Create(0, "fm-landed-words");
+        File.WriteAllText(Path.Combine(fixture.Root, "a.md"), "# A\n");
+        File.WriteAllText(
+            Path.Combine(fixture.Root, "a13-words-linker.md"), "See [[a]].\n");
+        using VaultSession session = OpenScanned(fixture.Root);
+
+        StructuralReport report;
+        using (EnvFaultLock.Acquire())
+        {
+            Environment.SetEnvironmentVariable(
+                "SLATE_TEST_FAULT_AFTER_WRITE", "a13-words-linker");
+            try
+            {
+                report = session.RenameFile("a.md", "b.md");
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable(
+                    "SLATE_TEST_FAULT_AFTER_WRITE", null);
+            }
+        }
+
+        Assert.Contains(report.Rewritten, outcome => outcome.Path == "a13-words-linker.md");
+        RewriteFailure failure = Assert.Single(report.Failed);
+        Assert.Equal("a13-words-linker.md", failure.Path);
+        Assert.Equal("other", failure.Kind.Kind);
+        Assert.StartsWith(
+            "rewrite reached disk but bookkeeping failed", failure.Kind.Detail, StringComparison.Ordinal);
+    }
+
     /// <summary>The undo twin of
     /// <see cref="ALandedRewriteWhoseBookkeepingFailedIsCountedAndNotSaidToHaveFailed"/>:
     /// an undone rename whose linker rewrite landed and whose bookkeeping
