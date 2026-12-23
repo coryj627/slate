@@ -1995,6 +1995,52 @@ public sealed class RevealInFilesTests
         shell.AssertNeverSeated(revealed);
     });
 
+    /// <summary>Plan 47 CB-46 (#1955 comment 7247345922, found on the way): a
+    /// seat that throws inside the whole-tree publication leaves the rest of
+    /// that publication to run. b.md is checked and then deleted; the refresh
+    /// that lists the Reveal's folder no longer lists b.md, so its check
+    /// projection drops the check, and the count says no file is checked.
+    /// Main's throw skipped the projection (and the selection's reconcile
+    /// before it), so the count still said one file was checked for a row
+    /// the tree no longer showed.</summary>
+    [Fact]
+    public void AThrowingSeatInTheWholeTreePublicationLetsItsCheckProjectionRun() => StaThread.RunPumped(() =>
+    {
+        using var shell = new RevealShell(heldTreeWork: true);
+        shell.SelectAndFocusRow("a.md");
+        Assert.True(shell.Sidebar.ToggleBatchSelection(shell.Row("b.md")));
+        Assert.Equal(1, shell.Sidebar.BatchSelectionCount);
+        shell.Host.Session.DeleteFile("b.md");
+        shell.HoldTreeWork();
+        Assert.True(shell.Host.Workspace.RevealConnectionsRowFromSurface("docs/n.md"));
+        shell.Mark();
+        bool threw = false;
+        void ThrowInTheSeat()
+        {
+            if (!threw)
+            {
+                threw = true;
+                throw new InvalidOperationException("a restore handler throws inside the seat");
+            }
+        }
+
+        Task refresh = shell.Sidebar.RefreshAsync();
+        shell.Sidebar.TreeSelectionRestored += ThrowInTheSeat;
+        try
+        {
+            shell.ReleaseTreeWork();
+            Assert.True(PumpedDispatcher.PumpUntil(() => refresh.IsCompleted), "the refresh never finished");
+        }
+        finally
+        {
+            shell.Sidebar.TreeSelectionRestored -= ThrowInTheSeat;
+        }
+
+        Assert.True(threw, "premise: the refresh never listed docs/n.md, so its seat never threw");
+        Assert.DoesNotContain(shell.Sidebar.RootNodes, node => node.Path == "b.md");
+        Assert.Equal(0, shell.Sidebar.BatchSelectionCount);
+    });
+
     /// <summary>A canvas of one text card, for the convert facts.</summary>
     private const string CardsCanvas =
         """{"nodes":[{"id":"card","type":"text","text":"A card.","x":0,"y":0,"width":240,"height":140}],"edges":[]}""";
