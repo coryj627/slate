@@ -825,6 +825,64 @@ public sealed class BasesDocumentTests : IDisposable
         document.Shutdown();
     }
 
+    /// <summary>Plan 47 CB-46 (#1955), Codex round 4: a save landed unindexed on the base's
+    /// second view, and another program removed that view before the save reopened the
+    /// definition. The bytes landed, so the reader hears the save's line and core's caveat, not
+    /// a failure. The view the reader was on is gone, so the base loads again: it shows the
+    /// file's one view, its sort indicator is down, and a sort works. The sort save and the
+    /// builder save each.</summary>
+    [Theory]
+    [InlineData("sort")]
+    [InlineData("builder")]
+    public void ALandedSaveWhoseViewIsGoneAtItsReopenIsSaidAndTheBaseLoadsAgain(string kind)
+    {
+        const string first = "views:\n  - type: table\n    name: First\n    order:\n      - file.name\n";
+        string trigger = $"Landed View Gone {kind}";
+        string name = trigger + ".base";
+        string file = Path.Combine(_fixture.Root, name);
+        File.WriteAllText(file, first + "  - type: table\n    name: Second\n    order:\n      - file.name\n");
+        var document = NewDocument(name);
+        document.Load();
+        document.SelectView(1);
+        Assert.Equal("Second", document.ActiveViewName);
+        BaseQueryBuilderViewModel? builder = kind == "builder" ? BuilderFor(document) : null;
+        bool? saved = null;
+        Action save = document.SaveSortToView;
+        if (builder is not null)
+        {
+            builder.AddCondition().Expression = "file.ext == \"md\"";
+            save = () => builder.SaveToView(document, result => saved = result);
+        }
+
+        Assert.True(document.ApplySortFromGrid(0, ascending: false), "premise: the base refused the sort");
+        int reopens = 0;
+        document.ReopenFaultForTests = () =>
+        {
+            reopens++;
+            File.WriteAllText(file, first);
+            return null!;
+        };
+        _announced.Clear();
+
+        SaveWithTheIndexCommitFailing(trigger, save);
+
+        document.ReopenFaultForTests = null;
+        Assert.Equal(1, reopens);
+        Assert.True(builder is null || saved == true, $"the landed builder save completed {saved?.ToString() ?? "never"}, not true");
+        Assert.Collection(
+            _announced,
+            e => Assert.IsType(builder is null ? typeof(A11yEvent.BaseSortSavedToView) : typeof(A11yEvent.BasesBuilderSaved), e),
+            e => Assert.IsType<A11yEvent.CreatePublishedUnindexed>(e));
+        Assert.Equal(BaseLoadState.Ready, document.State);
+        Assert.Equal("First", Assert.Single(document.Views).Name);
+        Assert.Equal(0, document.ActiveViewIndex);
+        Assert.Null(document.SortState);
+        Assert.True(document.ApplySortFromGrid(0, ascending: true), "the base refused a sort after it loaded again");
+        Assert.Equal((0, true), document.SortState);
+        builder?.Shutdown();
+        document.Shutdown();
+    }
+
     /// <summary>Plan 47 CB-46 (#1955), the red team's F4: a builder save that landed
     /// unindexed reopens the handle from the file, and the reopen drops the engine's transient
     /// sort with the old handle. A newer generation can supersede the save's publication (here
