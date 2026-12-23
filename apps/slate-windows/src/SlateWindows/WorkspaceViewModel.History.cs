@@ -864,9 +864,11 @@ internal sealed partial class WorkspaceViewModel
 
     /// <summary>Plan 47 CB-46 (#1955, 6934738955.4): a failed Restore As
     /// answers its row that nothing happened, and then raises "Can't
-    /// restore". The alert takes focus from a row that has its answer, and
-    /// the box gives focus back to it when it closes. Each step runs even
-    /// when the other throws.</summary>
+    /// restore". The row is answered before the modal box, so an answer the
+    /// surface acts on can never be held behind the box. Today the surface
+    /// takes no action on that answer: focus stays in the destination box,
+    /// and the modal box gives it back there when it closes. Each step runs
+    /// even when the other throws.</summary>
     private void FailRestoreAs(Action<bool, string?> completed, string failure) =>
         AdmittedPublication.RunEvery(
             () => completed(false, null),
