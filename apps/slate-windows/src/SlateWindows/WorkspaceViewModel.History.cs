@@ -231,11 +231,18 @@ internal sealed partial class WorkspaceViewModel
             string? failure = null;
             bool conflict = false;
             bool unavailable = false;
+            VaultException.SavedButUnindexed? landed = null;
             try
             {
                 hook?.Invoke();
                 _ = _session.RestoreVersion(
                     request.Path, request.VersionHash, expectedHash);
+            }
+            catch (VaultException.SavedButUnindexed unindexed)
+            {
+                // Plan 47 CB-46 (#1955, A10): the bytes landed and only the
+                // index commit failed. Core documents that as a commit.
+                landed = unindexed;
             }
             catch (VaultException.WriteConflict)
             {
@@ -263,7 +270,7 @@ internal sealed partial class WorkspaceViewModel
             {
                 try
                 {
-                    FinishRestore(request, ticket, conflict, unavailable, failure);
+                    FinishRestore(request, ticket, conflict, unavailable, failure, landed);
                     restored.TrySetResult();
                 }
                 catch (Exception exception)
@@ -280,7 +287,8 @@ internal sealed partial class WorkspaceViewModel
         WorkspaceSaveCoordinator.SaveTicket ticket,
         bool conflict,
         bool unavailable,
-        string? failure)
+        string? failure,
+        VaultException.SavedButUnindexed? landed)
     {
         if (_workspaceDisposed)
         {
@@ -306,6 +314,19 @@ internal sealed partial class WorkspaceViewModel
         if (failure is not null)
         {
             HistoryAlert("Restore failed", failure);
+            return;
+        }
+        if (landed is { } unindexed)
+        {
+            // A landed restore is a restore: its line, then core's caveat
+            // straight after it, and no alert. The success's tail follows,
+            // and every step runs even when one before it throws.
+            AdmittedPublication.RunEvery(
+                () => _announce(new A11yEvent.RestoredVersionFrom(request.FormattedDate)),
+                () => _announce(LandedCaveat(request.Path, unindexed)),
+                () => ReloadOpenTabFromDiskAdmitted(request.Path, ticket),
+                () => NotePersisted(request.Path),
+                () => History.RequestFocusHead());
             return;
         }
         _announce(new A11yEvent.RestoredVersionFrom(request.FormattedDate));
