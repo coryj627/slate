@@ -984,12 +984,20 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
         && PublishViewsIfChanged(views);
 
     /// <summary>Plan 47 CB-46 (#1955), the delta pass: a superseded save whose views changed
-    /// the published list follows them with a run. The run that superseded it may have gone
-    /// ahead of the write and found the views the write replaced, and the state it published
-    /// (no executable view, say) would otherwise stand over the saved ones. The run speaks
-    /// nothing; it returns at once while a load is under way, which executes the handle's
-    /// views itself. UI thread.</summary>
-    private void RefreshOverTheSavedViews() => Refresh();
+    /// the published list follows them with a run, only when the base is Failed: a run that
+    /// went ahead of the write found no executable view among the views the write replaced,
+    /// and that state would otherwise stand over the saved ones. That run published under the
+    /// FFI lock, before the save took it, so its state is the one read here. Any other state
+    /// belongs to the operation that superseded the save (a sort, a quick filter, another
+    /// save), whose own publication a new run would discard by bumping the generation (the
+    /// round-5 delta pass). The run speaks nothing. UI thread.</summary>
+    private void RefreshOverTheSavedViews()
+    {
+        if (State == BaseLoadState.Failed)
+        {
+            Refresh();
+        }
+    }
 
     /// <summary>Sets <see cref="Views"/> only when the list differs from the published one:
     /// an equal list in a new array would rebuild the view picker for nothing. Whether it set
