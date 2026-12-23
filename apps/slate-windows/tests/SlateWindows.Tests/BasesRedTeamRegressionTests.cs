@@ -826,6 +826,62 @@ public sealed class BasesRedTeamRegressionTests : IDisposable
         document.Shutdown();
     }
 
+    /// <summary>Plan 47 CB-46 (#1955), the round-5 delta pass's finding 1: a sort saved to the
+    /// view rewrites the view's Slate state, so a superseded Save Sort to View publishes a
+    /// changed view list. The operation that superseded it (here a sort on another column,
+    /// applied while the save is in flight) must still publish its rows, its indicator and
+    /// "Sorted by ...": a run started from the save's publication would bump the generation
+    /// and discard all three. That run is only for a base a run ahead of the write left
+    /// Failed.</summary>
+    [Fact]
+    public void ASortAppliedWhileASortSaveIsInFlightIsStillSaidAndShown()
+    {
+        const string name = "Sort In Flight.base";
+        File.Copy(Path.Combine(_root, "Status.base"), Path.Combine(_root, name));
+        var pump = new PumpSynchronizationContext();
+        BaseDocumentViewModel document = NewAsyncDocument(pump, name);
+        document.Load();
+        Settle(document, pump, () => document.State != BaseLoadState.Loading);
+        Assert.Equal(BaseLoadState.Ready, document.State);
+        Assert.True(document.ApplySortFromGrid(0, ascending: false), "premise: the base refused the first sort");
+        Settle(document, pump, () => document.SortState is not null);
+        using var saveHeld = new ManualResetEventSlim();
+        using var releaseTheSave = new ManualResetEventSlim();
+        using var saveRunStarted = new ManualResetEventSlim();
+        bool released = false;
+        bool sortWaitedForTheSave = false;
+        document.SaveSortHookForTests = () =>
+        {
+            saveHeld.Set();
+            released = releaseTheSave.Wait(TimeSpan.FromSeconds(10));
+        };
+        // The new sort executes only once the save's own run has started, which follows the
+        // save's posts, so the pump drains the save's publication before the sort's.
+        document.BeforeExecuteForTests = saveRunStarted.Set;
+        document.ExecuteFaultForTests = () =>
+        {
+            sortWaitedForTheSave = saveRunStarted.Wait(TimeSpan.FromSeconds(10));
+            return null!;
+        };
+        _announced.Clear();
+
+        document.SaveSortToView();
+        Assert.True(saveHeld.Wait(TimeSpan.FromSeconds(10)), "premise: the save's body never reached its hook");
+        Assert.True(document.ApplySortFromGrid(1, ascending: true), "premise: the base refused the sort applied during the save");
+        releaseTheSave.Set();
+        Settle(document, pump, () => true);
+        Settle(document, pump, () => true);
+
+        document.SaveSortHookForTests = null;
+        document.BeforeExecuteForTests = null;
+        document.ExecuteFaultForTests = null;
+        Assert.True(released, "premise: the save's hook was not released within 10 s");
+        Assert.True(sortWaitedForTheSave, "premise: the sort executed before the save's run started");
+        Assert.Contains(_announced, e => e is A11yEvent.BaseSortedByColumn { Ascending: true });
+        Assert.Equal((1, true), document.SortState);
+        document.Shutdown();
+    }
+
     /// <summary>Drains the document's worker and the pump until <paramref name="done"/>
     /// holds, within a bound, on the calling thread.</summary>
     private static void Settle(BaseDocumentViewModel document, PumpSynchronizationContext pump, Func<bool> done)
