@@ -1214,6 +1214,14 @@ public sealed class ThemeDesignSystemTests
         WorkspaceViewModel workspace = host.Workspace;
         workspace.ActiveLeaf = WorkspaceViewModel.Leaves.First(leaf => leaf.Id == "queries");
         host.Settle();
+        // Plan 47 CB-46 (7080803604.2): the leaf's registry refresh rebuilds
+        // the lists on this dispatcher once its read ends. Its read is let end
+        // and its rebuild run before the rows below are added, or the rebuild
+        // would clear them.
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => workspace.RetiredBasesDrains.All(drain => drain.IsCompleted)),
+            "the leaf's registry refresh never ended");
+        host.Settle();
         workspace.SavedQueries.Add(new uniffi.slate_uniffi.SavedQuerySummary("query", Long, null, default, 0, 0, null));
         workspace.BaseFiles.Add(new uniffi.slate_uniffi.BaseFileSummary(Long, Long, 1, 0, false, 0));
         workspace.Dashboards.Add(new uniffi.slate_uniffi.DashboardSummary("dashboard", Long, 1, 0, 0));

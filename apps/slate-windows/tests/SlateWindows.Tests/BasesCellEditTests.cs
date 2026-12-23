@@ -277,4 +277,56 @@ public sealed class BasesCellEditTests : IDisposable
         status.ApplyPropertyEdit!(RowFor(status, "note1.md"), column, new PropertyValue.Text("done"));
         Assert.Equal(firstSummary, Assert.Single(_announced.OfType<A11yEvent.BasesRefreshUpdated>()).AudioSummary);
     }
+
+    /// <summary>Plan 47 CB-46 (#1955, 6978967335.A5): a cell edit on a note
+    /// with no tab, whose write landed and whose index commit failed, is a
+    /// written cell. The base refreshes and speaks the cell's outcome, then
+    /// core's caveat, and nothing High after the outcome. Main spoke "Base
+    /// edit failed" and skipped the refresh. The seam matches any path that
+    /// holds its text, so the note has a name no other test uses.</summary>
+    [Fact]
+    public void ATablessCellEditThatLandedUnindexedSaysItsOutcomeThenTheCaveat()
+    {
+        const string name = "cb46-tabless-landed.md";
+        WriteNote(name, "todo");
+        using (var cancel = new CancelToken())
+        {
+            _ = _session.Rescan(cancel);
+        }
+        using WorkspaceViewModel workspace = NewWorkspace();
+        BaseDocumentViewModel document = workspace.BaseDocumentFor("Status.base");
+        BasesRow row = RowFor(document, name);
+        BasesColumn column = StatusColumn(document);
+        _announced.Clear();
+
+        using (EnvFaultLock.Acquire())
+        {
+            Environment.SetEnvironmentVariable("SLATE_TEST_FAULT_AFTER_WRITE", "cb46-tabless-landed");
+            try
+            {
+                document.ApplyPropertyEdit!(row, column, new PropertyValue.Text("doing"));
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable("SLATE_TEST_FAULT_AFTER_WRITE", null);
+            }
+        }
+
+        Assert.Contains("status: doing", File.ReadAllText(Path.Combine(_root, name)), StringComparison.Ordinal);
+        Assert.DoesNotContain(_announced, e => e is A11yEvent.BasesCellEditFailed);
+        // The index still holds the old value, so the refreshed row may
+        // still match the view: the outcome is whichever the refresh found.
+        A11yEvent outcome = Assert.Single(_announced, e => e
+            is A11yEvent.BasesCellSaved
+            or A11yEvent.BasesCellCleared
+            or A11yEvent.BasesCellRowNoLongerMatches);
+        var caveat = Assert.IsType<A11yEvent.CreatePublishedUnindexed>(
+            Assert.Single(_announced, e => e is A11yEvent.CreatePublishedUnindexed));
+        Assert.Equal(name, caveat.Name);
+        Assert.Equal("test fault: injected failure after write, before index commit", caveat.Reason);
+        Assert.True(_announced.IndexOf(outcome) < _announced.IndexOf(caveat), "the caveat came before the cell's own line");
+        Assert.DoesNotContain(
+            _announced.Skip(_announced.IndexOf(outcome)),
+            e => SlateUniffiMethods.A11yRender(e).Priority == A11yPriority.High);
+    }
 }

@@ -1235,8 +1235,10 @@ internal static class OpenLists
         WorkspaceViewModel.Leaves.Single(leaf => leaf.Id == id);
 
     /// <summary>Two saved queries in the session's registry, and in the list the
-    /// dashboard editor's picker binds to (the workspace's own refresh publishes
-    /// it from a pool thread).</summary>
+    /// dashboard editor's picker binds to, added here because nothing on this route
+    /// refreshes the registry. No refresh is in flight when they are added (none
+    /// runs before the dashboard editor opens), and a later one reads both queries
+    /// from the registry and leaves the list as it is.</summary>
     internal static void SeedASavedQuery(ShownShell host)
     {
         ulong scratch = host.Session.OpenBase("Notes.base");
