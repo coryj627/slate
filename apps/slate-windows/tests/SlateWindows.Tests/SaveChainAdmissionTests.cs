@@ -6561,6 +6561,55 @@ public sealed class SaveChainAdmissionTests
         Assert.Equal(Edit + "Another edit.\n", h.Read(path));
     });
 
+    /// <summary>Plan 47 CB-46 (#1955, 6978967335.A1), a guard: a note open in two tabs, a
+    /// split to the right, and a save in one whose write landed and whose index commit
+    /// failed. No vault event follows such a write (core returns SavedButUnindexed before it
+    /// notifies), and the other tab needs none: the saving tab's publication mirrors its
+    /// state to every tab on the note (MirrorSamePathDocumentState). So the other tab holds
+    /// the saved text, is neither dirty nor stale, holds the written hash, and its own next
+    /// save is no conflict. A guard, added after the fix: it holds the mirroring, which
+    /// the fix did not change.</summary>
+    [Fact]
+    public void ANoteOpenInTwoTabsFollowsASaveThatLandedUnindexedInTheOther() => RunSta(() =>
+    {
+        using IDisposable envLock = EnvFaultLock.Acquire();
+        const string path = "cb46-twin-landed.md";
+        using var h = new Vault("cb46-twin-landed", (path, V1));
+        WorkspaceTabViewModel tab = h.Open(path);
+        WorkspaceTabViewModel peer = OpenSplitPeer(h, path);
+        tab.Text = Edit;
+        PumpedDispatcher.Drain();
+        h.Events.Clear();
+        Task<bool> save;
+        Environment.SetEnvironmentVariable("SLATE_TEST_FAULT_AFTER_WRITE", "cb46-twin-landed");
+        try
+        {
+            save = tab.SaveAsync(announce: true);
+            h.PumpUntil(() => save.IsCompleted && h.Workspace.SavesIdle, "the landed save's publication");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("SLATE_TEST_FAULT_AFTER_WRITE", null);
+        }
+        h.Settle();
+
+        Assert.True(save.Result, "the landed save reported a failure");
+        Assert.Equal(Edit, h.Read(path));
+        string written = h.Session.ReadNoteParts(path).ContentHash;
+        Assert.Equal(Edit, peer.Text);
+        Assert.False(peer.IsDirty, "the other tab stayed dirty after the landed save");
+        Assert.False(peer.IsExternallyStale, "the other tab was marked stale by its own note's save");
+        Assert.Equal(written, peer.SavedContentHash);
+
+        peer.Text = Edit + "From the other tab.\n";
+        h.Events.Clear();
+        Task<bool> next = peer.SaveAsync(announce: true);
+        h.PumpUntil(() => next.IsCompleted && h.Workspace.SavesIdle, "the other tab's save");
+        Assert.True(next.Result, "the other tab's save after the landed one failed");
+        Assert.DoesNotContain(h.Events, e => e is A11yEvent.NoteSaveConflict or A11yEvent.NoteSaveBlocked);
+        Assert.Equal(Edit + "From the other tab.\n", h.Read(path));
+    });
+
     /// <summary>Plan 47 CB-46 (#1955, red team F4): core reports a save whose bytes landed
     /// and whose index commit failed without the written file's identity, and the tab kept
     /// none, so nothing could prove which version of the file it saved (CB-11's same-note
