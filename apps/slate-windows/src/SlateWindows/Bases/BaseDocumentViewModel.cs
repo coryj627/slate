@@ -806,6 +806,13 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                         if (ReopenAfterALandedWriteLocked() is { } reopened)
                         {
                             handle = reopened;
+                            // The reopen dropped the engine's transient sort with
+                            // the old handle, so the indicator falls whatever the
+                            // generation, as a load's does (the red team's F4): a
+                            // newer generation's publication skips the clear
+                            // below. Posted under the lock, so a sort a later body
+                            // applies to the new handle posts its indicator after.
+                            Post(() => SortState = null);
                         }
                         else
                         {
