@@ -127,7 +127,9 @@ internal sealed class TasksReviewViewModel : PanelWorkScheduler
     /// (<see cref="FilterAutomationName"/>).</summary>
     private readonly Dictionary<TaskReviewFilter, long> _publishedTotals = [];
     private readonly HashSet<TaskReviewFilter> _departedSincePublication = [];
-    private readonly HashSet<string> _pendingToggleRefreshPaths =
+    /// <summary>Each path a tab-routed toggle started on, with the task it
+    /// toggled, whose reload keeps that task's row (#2004).</summary>
+    private readonly Dictionary<string, TaskItem> _pendingToggleRefreshPaths =
         new(StringComparer.Ordinal);
 
     /// <summary>Fired on the UI thread for each path whose pending
@@ -797,11 +799,12 @@ internal sealed class TasksReviewViewModel : PanelWorkScheduler
         switch (_toggleViaOpenTab(row.Path, row.Task, row.ContentHash))
         {
             case ReviewToggleRoute.Started:
-                _ = _pendingToggleRefreshPaths.Add(row.Path);
+                _pendingToggleRefreshPaths[row.Path] = row.Task;
                 return true;
             case ReviewToggleRoute.RefusedStale:
-                // The conflict was announced; the snapshot is stale.
-                LoadFirstPage();
+                // The conflict was announced; the snapshot is stale. The
+                // reload keeps the toggled row (#2004).
+                LoadFirstPage((row.Path, row.Task));
                 return true;
             case ReviewToggleRoute.RefusedDirty:
             case ReviewToggleRoute.RefusedBusy:
@@ -1014,7 +1017,7 @@ internal sealed class TasksReviewViewModel : PanelWorkScheduler
             // sentence that throws does not skip the rows' reload.
             AdmittedPublication.RunEvery(
                 () => _announce(new A11yEvent.TaskToggleConflict(fileName)),
-                () => LoadFirstPage());
+                () => LoadFirstPage((path, task)));
             return;
         }
         if (failure is not null)
@@ -1128,11 +1131,12 @@ internal sealed class TasksReviewViewModel : PanelWorkScheduler
     /// the flag (adversarial round 1).</summary>
     public void NoteRefreshed(string path)
     {
-        if (!_pendingToggleRefreshPaths.Remove(path))
+        if (!_pendingToggleRefreshPaths.Remove(path, out TaskItem task))
         {
             return;
         }
-        LoadFirstPage();
+        // #2004: the reload keeps the row the tab toggled.
+        LoadFirstPage((path, task));
     }
 
     /// <summary>Row activation (mac openTaskRowInEditor): scroll in
