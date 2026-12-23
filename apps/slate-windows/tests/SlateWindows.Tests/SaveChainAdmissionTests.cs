@@ -5734,6 +5734,65 @@ public sealed class SaveChainAdmissionTests
         held.AssertHeldUntilReleased();
     });
 
+    /// <summary>Plan 47 CB-46 (#1955), the guard on A2: only core's
+    /// SavedButUnindexed is a landed write. A property set whose write fails
+    /// before it writes, or that lands and then meets a fault that is not
+    /// core's, still says "Property edit failed" once, with no change line
+    /// and no caveat, and reconciles by read-back: both clean tabs and the
+    /// header hold what the disk holds. A guard: it passes before and after
+    /// the landed arm.</summary>
+    [Theory]
+    [InlineData("before its write")]
+    [InlineData("after its write, with a fault that is not core's")]
+    public void APropertyWriteThatFailsStillSaysItFailedAndReconcilesByReadBack(string when) => RunSta(() =>
+    {
+        using var peers = new Peers("cb46-failed-write-guard-" + (when == "before its write" ? "before" : "after"));
+        if (when == "before its write")
+        {
+            peers.A.PropertyWriteHookForTests = () => throw new VaultException.InvalidArgument("refused before the write (test seam)");
+            peers.B.PropertyWriteHookForTests = peers.A.PropertyWriteHookForTests;
+        }
+        else
+        {
+            peers.A.PropertyWriteFaultForTests = () => throw new InvalidOperationException("the write landed and then failed (test seam)");
+            peers.B.PropertyWriteFaultForTests = peers.A.PropertyWriteFaultForTests;
+        }
+        try
+        {
+            PropertyRowViewModel status = peers.Row("status");
+            status.EditorText = "done";
+            Assert.True(peers.H.Workspace.SetPanelProperty(status));
+            peers.H.PumpUntil(
+                () => peers.H.Workspace.SavesIdle && !peers.H.Workspace.PropertyWriteInFlightFor("a.md"),
+                "the failed write's completion");
+            string disk = peers.H.Read("a.md");
+            string hash = peers.H.Session.ReadNoteParts("a.md").ContentHash;
+
+            _ = Assert.Single(peers.H.Events, e => e is A11yEvent.PropertyEditFailed);
+            Assert.DoesNotContain(
+                peers.H.Events,
+                e => e is A11yEvent.PropertyChanged or A11yEvent.CreatePublishedUnindexed or A11yEvent.PropertyEditConflict);
+            Assert.Equal(when != "before its write", disk.Contains("status: done", StringComparison.Ordinal));
+            Assert.False(status.WriteInFlight);
+            foreach (WorkspaceTabViewModel tab in new[] { peers.A, peers.B })
+            {
+                Assert.Equal(disk, tab.Text);
+                Assert.False(tab.IsDirty);
+                Assert.Equal(hash, tab.SavedContentHash);
+            }
+            peers.H.PumpUntil(
+                () => !peers.Properties.IsLoading && peers.Properties.ContentHash == hash,
+                "the header holding the bytes on disk");
+        }
+        finally
+        {
+            peers.A.PropertyWriteHookForTests = null;
+            peers.B.PropertyWriteHookForTests = null;
+            peers.A.PropertyWriteFaultForTests = null;
+            peers.B.PropertyWriteFaultForTests = null;
+        }
+    });
+
     // ---- A tag edit in the notes' chains (plan 47 CB-9b, Design 4) ------------
 
     /// <summary>Design 4 (CD5(a); M3). A save of an open note is admitted and
