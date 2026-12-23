@@ -24,15 +24,16 @@ internal sealed partial class FilesSidebarViewModel
     internal Func<bool>? MoveToOwnsModal { get; set; }
     internal Action<string, string?>? BeforeMoveToPageForTesting { get; set; }
 
-    /// <summary>#2053 (the lead's call (i)): the line a listing landed with
-    /// while another sheet sat over Move To, kept until Move To is the topmost surface again.
+    /// <summary>#2053 (the lead's call (i)): the line a listing landed with while another sheet
+    /// sat over Move To, and for a failure the failure itself, kept until Move To is the
+    /// topmost surface again.
     /// The dispatcher reads and writes it. A headless sidebar, which has no window to say Move
     /// To is beneath another sheet, never holds one.</summary>
     private HeldMoveToLine? _heldMoveToLine;
 
     /// <summary>A listing's spoken line, held for the picker and the generation that composed
-    /// it.</summary>
-    private sealed record HeldMoveToLine(MoveToPickerViewModel Picker, int Generation, A11yEvent Line);
+    /// it, with what lands on the picker before it is said, if anything.</summary>
+    private sealed record HeldMoveToLine(MoveToPickerViewModel Picker, int Generation, Action? LandFirst, A11yEvent Line);
 
     /// <summary>Whether a listing's line waits for Move To to be the topmost surface
     /// again.</summary>
@@ -49,19 +50,23 @@ internal sealed partial class FilesSidebarViewModel
     private bool HoldsMoveToPicker(MoveToPickerViewModel picker) =>
         !SessionShutdownStarted && ReferenceEquals(MoveToSheet, picker);
 
-    /// <summary>#2053: a listing's line is said at once while Move To is the topmost surface.
-    /// Beneath another sheet it is held, in place of any line held before it, and said once
-    /// Move To is on top again (<see cref="SayTheHeldMoveToLine"/>).</summary>
-    private void SayOrHoldMoveToLine(MoveToPickerViewModel picker, int generation, A11yEvent line)
+    /// <summary>#2053: a listing's line, after <paramref name="landFirst"/> when there is one,
+    /// lands at once while Move To is the topmost surface. Beneath another sheet both are held,
+    /// in place of anything held before them, and land once Move To is on top again
+    /// (<see cref="SayTheHeldMoveToLine"/>). A failure is held whole: landed beneath, it would
+    /// turn Try again off, since the picker's commands need Move To on top, and nothing would
+    /// turn it on again.</summary>
+    private void SayOrHoldMoveToLine(MoveToPickerViewModel picker, int generation, A11yEvent line, Action? landFirst = null)
     {
         if (MoveToOwnsModal?.Invoke() != false)
         {
             _heldMoveToLine = null;
+            landFirst?.Invoke();
             _announce(line);
             return;
         }
 
-        _heldMoveToLine = new HeldMoveToLine(picker, generation, line);
+        _heldMoveToLine = new HeldMoveToLine(picker, generation, landFirst, line);
     }
 
     /// <summary>#2053: the window's word that a surface over Move To may have closed. A held
@@ -86,6 +91,7 @@ internal sealed partial class FilesSidebarViewModel
         }
 
         _heldMoveToLine = null;
+        held.LandFirst?.Invoke();
         _announce(held.Line);
     }
 
@@ -214,11 +220,13 @@ internal sealed partial class FilesSidebarViewModel
                 HostLog.Write(HostDiagnosticEvent.SidebarMoveToFailed, exception);
                 try
                 {
+                    const string failure = "Could not load destination folders. Try again or cancel.";
                     await PublishMoveToAsync(picker, generation, token, () =>
-                    {
-                        picker.FailLoading("Could not load destination folders. Try again or cancel.");
-                        SayOrHoldMoveToLine(picker, generation, new A11yEvent.HostComposed(picker.Status, A11yPriority.High));
-                    }).ConfigureAwait(false);
+                        SayOrHoldMoveToLine(
+                            picker,
+                            generation,
+                            new A11yEvent.HostComposed(failure, A11yPriority.High),
+                            landFirst: () => picker.FailLoading(failure))).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) { }
                 catch (Exception publishFailure)
@@ -251,7 +259,8 @@ internal sealed partial class FilesSidebarViewModel
             {
                 // #2053 (the lead's call (i)): a sheet presented over Move To leaves its listing
                 // Move To's. The folders publish beneath that sheet and Move To stays open; the
-                // line waits for Move To to be on top again (SayOrHoldMoveToLine). A cancelled
+                // line, and a failure whole, wait for Move To to be on top again
+                // (SayOrHoldMoveToLine). A cancelled
                 // listing, a later generation, another picker or a shutdown drops the publish.
                 bool owns = !token.IsCancellationRequested
                     && generation == Volatile.Read(ref _moveToGeneration)

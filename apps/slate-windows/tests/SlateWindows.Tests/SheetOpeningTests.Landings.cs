@@ -620,8 +620,9 @@ public sealed partial class SheetOpeningTests
     });
 
     /// <summary>#2053 (the lead's call (i)), the failure's twin: a listing that fails beneath the
-    /// card editor leaves Move To open, says nothing while the card editor is on top, and says
-    /// the failure once, at High, when Move To is the topmost surface again. Its Try again is
+    /// card editor leaves Move To open and still loading, says nothing while the card editor is
+    /// on top, and lands the failure and says it once, at High, when Move To is the topmost
+    /// surface again. Its Try again is
     /// then shown and on, so Tab reaches it and a screen reader does not call it unavailable:
     /// the button reads its command only when the command says it changed.</summary>
     [Fact]
@@ -634,6 +635,8 @@ public sealed partial class SheetOpeningTests
         Assert.True(
             ReferenceEquals(picker, bench.Sidebar!.MoveToSheet),
             "Move To closed itself when its listing failed beneath the card editor");
+        Assert.Equal(MoveToLoadState.Loading, picker.State);
+        Assert.True(bench.Sidebar.HoldsAMoveToLine, "premise: the failure waits for Move To to be on top again");
         Assert.DoesNotContain(heard, line => line.Text == failure);
         Assert.Equal(ModalSurface.CanvasCardEditor, bench.Shell.OpenModalSurface);
 
