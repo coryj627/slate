@@ -1001,6 +1001,60 @@ public sealed partial class FilesRegionLandingTests
         AssertSeatedOnce(host, "deep/mid/n2.md", log);
     });
 
+    /// <summary>Plan 47 CB-46 (the red team's L-A on ec891975): a run's read of
+    /// deep does not stop at its cancel. Collapse all cancels the run, a Reveal
+    /// of deep/sibling.md is asked, and Expand loaded folders is pressed again,
+    /// so a second run owns the work. The first run's read then fails with an
+    /// IO error, not a cancel. A replaced run's failure is logged only: nothing
+    /// says "Could not expand loaded folders.", and the second run's Reveal
+    /// through deep stays, and seats when the second run lists deep. Before the
+    /// fix the first run's failure path said the line at High and ended the
+    /// second run's Reveal.</summary>
+    [Fact]
+    public void AReplacedExpandLoadedRunsLateFailureSaysNothingAndLeavesTheNewerRunsReveal() => RunSta(() =>
+    {
+        using var host = new Host();
+        SeedRevealVault(host);
+        host.Initialize();
+        RevealLog log = KeysOutsideFiles(host);
+        var firstRead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        host.RunNextTreeWorkThrough(async (_, _) =>
+        {
+            await firstRead.Task.ConfigureAwait(false);
+            throw new IOException("L-A: the first run's read of deep failed after its cancel");
+        });
+
+        try
+        {
+            int started = host.TreeWorkStarted;
+            host.Sidebar.ExpandLoadedCommand.Execute(null);
+            Task first = host.Sidebar.ExpandLoadedCompletion;
+            Assert.True(PumpedDispatcher.PumpUntil(() => host.TreeWorkStarted > started), "premise: the first run's read never reached the tree worker");
+
+            host.Sidebar.CollapseAllCommand.Execute(null);
+            Assert.False(host.Sidebar.IsExpandingLoaded, "premise: Collapse all did not cancel the first run");
+            host.Sidebar.SelectPathFromSurface("deep/sibling.md");
+            host.Sidebar.ExpandLoadedCommand.Execute(null);
+            Task second = host.Sidebar.ExpandLoadedCompletion;
+            Assert.NotSame(first, second);
+            Assert.True(host.Sidebar.IsExpandingLoaded, "premise: the second press started no second run");
+
+            firstRead.SetResult();
+            Assert.True(PumpedDispatcher.PumpUntil(() => first.IsCompleted && second.IsCompleted), "the runs never ended");
+            SettleLoads(host);
+
+            Assert.DoesNotContain(host.Announced, said => SlateUniffiMethods.A11yRender(said).Text == "Could not expand loaded folders.");
+            Assert.True(
+                host.Sidebar.SelectedNode?.Path == "deep/sibling.md",
+                $"the replaced run's failure ended the second run's Reveal: {host.Sidebar.SelectedNode?.Path ?? "nothing"} is selected, and deep is {Row(host, "deep").ChildLoadState}");
+            AssertSeatedOnce(host, "deep/sibling.md", log);
+        }
+        finally
+        {
+            firstRead.TrySetResult();
+        }
+    });
+
     /// <summary>Expand loaded folders cancels the Reveal's own folder load to
     /// list the folder itself, and its read of that folder fails (Codex round
     /// 2): the wait ends there, as it does when the folder's own load fails.
