@@ -2653,6 +2653,16 @@ internal sealed partial class WorkspaceViewModel
         {
             return;
         }
+        if (isBaseFile)
+        {
+            // Plan 47 CB-46 (#1955, Opus pass D3): Slate's own create,
+            // rename, move and delete of a base file reach the workspace
+            // only here, never through a rescan, and the Queries leaf's
+            // base files list follows them. The refresh rebuilds only a
+            // list whose listing changed and speaks a failure only while
+            // the leaf is shown.
+            RefreshBaseQueries();
+        }
         if (_baseDocuments.Count == 0
             && _dashboardDocuments.Count == 0
             && BasesDockDocument is null
