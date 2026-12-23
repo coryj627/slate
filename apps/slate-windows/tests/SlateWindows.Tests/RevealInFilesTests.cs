@@ -1883,6 +1883,118 @@ public sealed class RevealInFilesTests
         shell.AssertLandedOnceOn("deep/sibling.md", opens: "deep/sibling.md", said: "Selected: sibling.md");
     });
 
+    /// <summary>Plan 47 CB-46 (#1955 comment 7247345922, item 3): a step of a
+    /// waiting Reveal throws inside the whole-tree publication or inside
+    /// Expand loaded folders, which had no catch of their own for it. In "the
+    /// whole-tree refresh", a refresh that cancelled the Reveal's folder load
+    /// lists the folder and its seat throws. In "Expand loaded folders' step",
+    /// the run lists the folder and its seat throws. In "Expand loaded
+    /// folders' last step", the run lists deep, and the step after the run
+    /// opens deep/mid, whose handler throws as it opens. Each throw is logged
+    /// and the Reveal ends: no failure line is said or shown, the refresh's
+    /// waiter and the run complete, and a later publication that lists the
+    /// row neither seats it nor moves the keys. Main said "Could not load
+    /// files." and faulted the refresh's waiter, said "Could not expand loaded
+    /// folders.", or let the last step's throw fault the run.</summary>
+    [Theory]
+    [InlineData("the whole-tree refresh")]
+    [InlineData("Expand loaded folders' step")]
+    [InlineData("Expand loaded folders' last step")]
+    public void AStepThatThrowsInTheWholeTreeOrExpandLoadedKeepsWhatItPublishedAndEndsTheReveal(string step) => StaThread.RunPumped(() =>
+    {
+        bool lastStep = step == "Expand loaded folders' last step";
+        string revealed = lastStep ? "deep/mid/n2.md" : "docs/n.md";
+        using var shell = new RevealShell(heldTreeWork: true);
+        shell.SelectAndFocusRow("a.md");
+        FileTreeNodeViewModel deep = shell.Row("deep");
+        shell.HoldTreeWork();
+        Assert.True(shell.Host.Workspace.RevealConnectionsRowFromSurface(revealed));
+        shell.Mark();
+        FileTreeNodeViewModel? mid = null;
+        bool threw = false;
+        void ThrowInTheSeat()
+        {
+            if (!threw)
+            {
+                threw = true;
+                throw new InvalidOperationException("a restore handler throws inside the seat");
+            }
+        }
+
+        void ThrowAsItOpens(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+        {
+            if (!threw && e.PropertyName == nameof(FileTreeNodeViewModel.IsExpanded))
+            {
+                threw = true;
+                throw new InvalidOperationException("a handler throws as deep/mid opens");
+            }
+        }
+
+        void WatchTheNextFolder(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+        {
+            if (mid is null
+                && e.PropertyName == nameof(FileTreeNodeViewModel.Children)
+                && deep.Children.FirstOrDefault(child => child.Path == "deep/mid") is { } next)
+            {
+                mid = next;
+                mid.PropertyChanged += ThrowAsItOpens;
+            }
+        }
+
+        Task work;
+        if (step == "the whole-tree refresh")
+        {
+            work = shell.Sidebar.RefreshAsync();
+        }
+        else
+        {
+            shell.Sidebar.ExpandLoadedCommand.Execute(null);
+            work = shell.Sidebar.ExpandLoadedCompletion;
+        }
+
+        if (lastStep)
+        {
+            deep.PropertyChanged += WatchTheNextFolder;
+        }
+        else
+        {
+            shell.Sidebar.TreeSelectionRestored += ThrowInTheSeat;
+        }
+
+        try
+        {
+            Assert.False(work.IsCompleted, $"premise: {step} finished before its tree work was released");
+            shell.ReleaseTreeWork();
+            Assert.True(PumpedDispatcher.PumpUntil(() => work.IsCompleted), $"{step} never finished");
+        }
+        finally
+        {
+            shell.Sidebar.TreeSelectionRestored -= ThrowInTheSeat;
+            deep.PropertyChanged -= WatchTheNextFolder;
+            if (mid is not null)
+            {
+                mid.PropertyChanged -= ThrowAsItOpens;
+            }
+        }
+
+        Assert.True(threw, $"premise: nothing threw in {step}");
+        Assert.True(
+            work.IsCompletedSuccessfully,
+            $"{step} ended {work.Status}: {work.Exception?.GetBaseException().Message}");
+        Assert.DoesNotContain(
+            shell.SaidSinceMark.Select(line => SlateUniffiMethods.A11yRender(line).Text),
+            text => text.Contains("Could not", StringComparison.Ordinal));
+        Assert.DoesNotContain("Could not", shell.Sidebar.Status, StringComparison.Ordinal);
+        Assert.False(shell.Sidebar.IsExpandingLoaded, "Expand loaded folders still reads as running");
+
+        shell.SettleLoads();
+        shell.Sidebar.Refresh();
+        shell.SettleLoads();
+
+        _ = shell.Row(revealed);
+        shell.AssertNeverSeated(revealed);
+    });
+
     /// <summary>A canvas of one text card, for the convert facts.</summary>
     private const string CardsCanvas =
         """{"nodes":[{"id":"card","type":"text","text":"A card.","x":0,"y":0,"width":240,"height":140}],"edges":[]}""";
