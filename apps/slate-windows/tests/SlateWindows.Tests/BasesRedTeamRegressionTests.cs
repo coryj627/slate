@@ -1268,6 +1268,82 @@ public sealed class BasesRedTeamRegressionTests : IDisposable
         document.Shutdown();
     }
 
+    /// <summary>Plan 47 CB-46 (#1955), the M2 red team: only a sort the reader was shown outlasts
+    /// a sort save it ran ahead of. In the first case a refresh supersedes the newer sort before
+    /// it publishes. In the second a further sort does, and fails, so the engine is rolled back
+    /// to the sort on the indicator. Either way the newer sort was never said or shown, and the
+    /// save put it back: the rows stood in its order under the older sort's indicator. After the
+    /// save no sort is indicated, and the rows are those a fresh load shows.</summary>
+    [Theory]
+    [InlineData("a refresh")]
+    [InlineData("a failed sort")]
+    public void ASortNeverShownIsNotKeptByASortSaveItRanAheadOf(string replacedBy)
+    {
+        string name = $"Unshown Sort {replacedBy}.base";
+        File.Copy(Path.Combine(_root, "Status.base"), Path.Combine(_root, name));
+        var pump = new PumpSynchronizationContext();
+        BaseDocumentViewModel document = NewAsyncDocument(pump, name);
+        document.Load();
+        Settle(document, pump, () => document.State != BaseLoadState.Loading);
+        Assert.Equal(BaseLoadState.Ready, document.State);
+        Assert.True(document.ApplySortFromGrid(1, ascending: true), "premise: the base refused the first sort");
+        Settle(document, pump, () => document.SortState is not null);
+        var theReplacementRan = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var theSortRuns = new ManualResetEventSlim();
+        using var theReplacementAsked = new ManualResetEventSlim();
+        bool released = false;
+        int runs = 0;
+        document.ExecuteFaultForTests = () =>
+        {
+            switch (Interlocked.Increment(ref runs))
+            {
+                case 1:
+                    // The newer sort executes until the command that replaces it is asked for;
+                    // nothing pumps meanwhile, so its publication finds itself superseded.
+                    theSortRuns.Set();
+                    released = theReplacementAsked.Wait(TimeSpan.FromSeconds(10));
+                    return null!;
+                case 2:
+                    theReplacementRan.TrySetResult();
+                    return replacedBy == "a failed sort"
+                        ? new VaultException.Io("the sort failed (test seam)")
+                        : null!;
+                default:
+                    return null!;
+            }
+        };
+        _announced.Clear();
+
+        document.GateWorkOn(theReplacementRan.Task);
+        document.SaveSortToView();
+        document.GateWorkOn(Task.CompletedTask);
+        Assert.True(document.ApplySortFromGrid(0, ascending: false), "premise: the base refused the newer sort");
+        Assert.True(theSortRuns.Wait(TimeSpan.FromSeconds(10)), "premise: the newer sort never ran");
+        if (replacedBy == "a refresh")
+        {
+            document.Refresh();
+        }
+        else
+        {
+            Assert.True(document.ApplySortFromGrid(0, ascending: true), "premise: the base refused the sort that fails");
+        }
+        theReplacementAsked.Set();
+        Settle(document, pump, () => true);
+        Settle(document, pump, () => true);
+
+        document.ExecuteFaultForTests = null;
+        Assert.True(released, "premise: the newer sort was not released within 10 s");
+        Assert.True(theReplacementRan.Task.IsCompleted, "premise: the replacing command never ran");
+        Assert.IsType<A11yEvent.BaseSortSavedToView>(Assert.Single(_announced));
+        Assert.Equal(BaseLoadState.Ready, document.State);
+        Assert.Null(document.SortState);
+        string[] shown = [.. document.Result!.Rows.Select(row => row.FilePath)];
+        document.Load();
+        Settle(document, pump, () => document.State != BaseLoadState.Loading);
+        Assert.Equal(document.Result!.Rows.Select(row => row.FilePath), shown);
+        document.Shutdown();
+    }
+
     /// <summary>Plan 47 CB-46 (#1955), Codex round 10: the reader saves one sort, then applies
     /// and saves another, and the first save's worker is late. The saves are written in the
     /// order they were asked for, whichever worker comes first, so the file and the rows hold
