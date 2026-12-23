@@ -492,6 +492,7 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
     private readonly VaultSession _session;
     private readonly Action<A11yEvent> _announce;
     private readonly Action<string> _copyText;
+    private readonly Func<uint> _clipboardSequence;
     private readonly Func<string, bool> _confirmDestructive;
     private readonly SidebarSettingsStore? _settingsStore;
     private readonly FileRecentsStore? _recentsStore;
@@ -539,7 +540,8 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
         Func<Action, CancellationToken, Task>? moveToWorker = null,
         Func<CancellationToken, Task>? filterDelay = null,
         SidebarWriteJournal? writeJournal = null,
-        Func<Action, CancellationToken, Task>? pinPruneWorker = null)
+        Func<Action, CancellationToken, Task>? pinPruneWorker = null,
+        Func<uint>? clipboardSequence = null)
     {
         // DS-17: the Sort and group button's name says the order; every write
         // of either raises its own change.
@@ -559,6 +561,7 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
         _session = session;
         _announce = announce;
         _copyText = copyText ?? (_ => { });
+        _clipboardSequence = clipboardSequence ?? GetClipboardSequenceNumber;
         _confirmDestructive = confirmDestructive ?? (_ => true);
         _pickImportSources = pickImportSources ?? (() => Task.FromResult<IReadOnlyList<string>>([]));
         SynchronizationContext? currentUiContext = SynchronizationContext.Current;
@@ -2368,9 +2371,13 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
         string path = node.Path;
         string name = node.DisplayName;
         int generation = ++_copyWikilinkGeneration;
+        // #2039: the reader's later copy wins. A copy made anywhere while the
+        // link waits for a scan moves the clipboard's sequence number, and
+        // then the link is neither written nor said.
+        uint askedAt = _clipboardSequence();
 
-        // On the UI thread. A later press makes this one stale, and shutdown
-        // ends what it would say.
+        // On the UI thread. A later press, or a later copy anywhere, makes
+        // this one stale, and shutdown ends what it would say.
         void Publish(string? link, Exception? failure)
         {
             if (SessionShutdownStarted)
@@ -2384,7 +2391,7 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
                 System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(failure);
             }
 
-            if (generation != _copyWikilinkGeneration)
+            if (generation != _copyWikilinkGeneration || _clipboardSequence() != askedAt)
             {
                 return;
             }
@@ -2441,6 +2448,11 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
 
         _copyWikilinkCompletion = ReadWikilinkOffTheDispatcherAsync(path, lease!, context, Publish);
     }
+
+    /// <summary>#2039: the clipboard's sequence number, which moves on every
+    /// change of its contents, by any process.</summary>
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern uint GetClipboardSequenceNumber();
 
     /// <summary>#2039: Copy link's read, on the tree worker under the lease
     /// taken at the press, which ends when the read does; its outcome is
