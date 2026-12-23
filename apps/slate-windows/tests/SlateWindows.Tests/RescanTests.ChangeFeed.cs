@@ -512,6 +512,60 @@ public sealed partial class RescanTests
         Assert.Empty(h.Events);
     });
 
+    /// <summary>Plan 47 CB-46 (#1955, round 3's speech finding): the vault-event arm of the
+    /// Bases surfaces is silent (INV-4), and D3's refresh of the Queries lists there went
+    /// through the leaf's own refresh, which speaks its failure line while the leaf is shown.
+    /// A base renamed in the Files tree while the registry is unreadable says nothing, and the
+    /// three lists keep the rows they held, still usable.</summary>
+    [Fact]
+    public void ABaseFileRenamedInTheFilesTreeWithTheRegistryUnreadableSaysNothingAndKeepsTheLists() => RunSta(() =>
+    {
+        using var h = new Harness("queries-own-rename-unread", ("x.md", "# X\n"), ("Notes.base", QueriesBase), ("Other.base", QueriesBase));
+        using (VaultSession other = VaultSession.OpenFilesystem(h.Root))
+        {
+            ulong scratch = other.OpenBase("Notes.base");
+            string json;
+            try
+            {
+                json = other.BaseViewQueryJson(scratch, 0);
+            }
+            finally
+            {
+                other.CloseBase(scratch);
+            }
+
+            string query = other.SaveQuery("All notes", description: null, json, SavedQuerySourceSyntax.Builder);
+            _ = other.SaveDashboard("Board", [new DashboardSection(query, null, null)]);
+        }
+
+        ShowTheQueriesLeaf(h, "Notes.base", "Other.base");
+        Assert.True(
+            SettlesTo(h, () => h.Workspace.SavedQueries.Count == 1 && h.Workspace.Dashboards.Count == 1),
+            "premise: the Queries leaf never listed its saved query and dashboard");
+        SavedQuerySummary[] savedBefore = [.. h.Workspace.SavedQueries];
+        DashboardSummary[] dashboardsBefore = [.. h.Workspace.Dashboards];
+        int reads = 0;
+        h.Workspace.QueriesRefreshReadForTests = () =>
+        {
+            _ = Interlocked.Increment(ref reads);
+            throw new VaultException.Io("registry refused");
+        };
+        h.Sidebar.SelectedNode = Assert.Single(h.Sidebar.RootNodes, node => node.Path == "Notes.base");
+        h.Sidebar.MutationName = "Renamed.base";
+        int changes = h.Lifecycle.FileChangesHandledForTests;
+        h.Events.Clear();
+
+        Assert.True(h.Sidebar.TryRenameSelected(), h.Sidebar.Status);
+        h.Context.RunUntil(() => h.Lifecycle.FileChangesHandledForTests > changes, "the rename's file change");
+        Assert.True(SettlesTo(h, () => Volatile.Read(ref reads) > 0), "premise: the rename's file change never read the registry");
+        h.Settle();
+
+        Assert.DoesNotContain(h.Events, e => e is A11yEvent.BasesQueriesRefreshFailed);
+        Assert.Equal(["Notes.base", "Other.base"], h.Workspace.BaseFiles.Select(file => file.Path).ToArray());
+        Assert.Equal(savedBefore, h.Workspace.SavedQueries.ToArray());
+        Assert.Equal(dashboardsBefore, h.Workspace.Dashboards.ToArray());
+    });
+
     private const string QueriesBase = "filters: 'file.ext == \"md\"'\nviews:\n  - type: table\n    name: Main\n";
 
     /// <summary>Shows the Queries leaf and waits for its base files list to read
