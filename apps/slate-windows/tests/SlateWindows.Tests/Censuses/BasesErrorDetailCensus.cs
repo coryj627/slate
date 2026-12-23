@@ -9,7 +9,10 @@
 // VaultErrorDetail for a vault error and the exception's own message
 // otherwise. The helper is identified by its symbol,
 // SlateWindows.FailureDetail.Of(System.Exception), never by its name or
-// its class's name.
+// its class's name. One more method is trusted with a failure, by its symbol
+// the same way: SlateWindows.WorkspaceViewModel.LandedCaveat(string,
+// VaultException.SavedButUnindexed), core's caveat for a write that landed
+// unindexed (plan 47 CB-46, #1955), whose reason is core's own detail.
 //
 // The census BINDS (ShellCompilation) rather than reading spellings. Codex
 // rounds 1 to 5 each found a syntax shape a scrape could not type: a stored
@@ -738,7 +741,7 @@ public sealed class BasesErrorDetailCensus
     {
         INamedTypeSymbol exception = model.Compilation.GetTypeByMetadataName("System.Exception")
             ?? throw new InvalidOperationException("System.Exception does not bind.");
-        var trust = new Trust(censused, TheHelper(model.Compilation));
+        var trust = new Trust(censused, TheHelper(model.Compilation), TheCaveat(model.Compilation));
         Func<SyntaxNode, bool> inTheHelper = InTheHelper(model, trust.Helper);
         foreach (MessageRead read in MessageReads(model, file, inTheHelper))
         {
@@ -891,6 +894,30 @@ public sealed class BasesErrorDetailCensus
             : throw new InvalidOperationException($"SlateWindows.FailureDetail declares {helpers.Length} methods Of(Exception); the census needs exactly one.");
     }
 
+    /// <summary>Plan 47 CB-46 (#1955): the one other method a Bases file may
+    /// hand a failure to outside Bases, core's caveat for a write that landed
+    /// unindexed: <c>SlateWindows.WorkspaceViewModel.LandedCaveat(string,
+    /// VaultException.SavedButUnindexed)</c> as the compilation binds it, the
+    /// one static, non-generic method of that name and shape. Its body reads
+    /// the error's <c>detail</c>, core's own reason. Fail closed: without it,
+    /// the census says why.</summary>
+    internal static IMethodSymbol TheCaveat(Compilation compilation)
+    {
+        INamedTypeSymbol type = compilation.GetTypeByMetadataName("SlateWindows.WorkspaceViewModel")
+            ?? throw new InvalidOperationException("SlateWindows.WorkspaceViewModel does not bind, so the census has no caveat to trust.");
+        INamedTypeSymbol unindexed = compilation.GetTypeByMetadataName("uniffi.slate_uniffi.VaultException+SavedButUnindexed")
+            ?? throw new InvalidOperationException("VaultException.SavedButUnindexed does not bind.");
+        IMethodSymbol[] caveats = [.. type.GetMembers("LandedCaveat").OfType<IMethodSymbol>().Where(method => method.IsStatic
+            && method.TypeParameters.IsEmpty
+            && method.Parameters.Length == 2
+            && method.Parameters.All(parameter => parameter.RefKind == RefKind.None)
+            && method.Parameters[0].Type.SpecialType == SpecialType.System_String
+            && SymbolEqualityComparer.Default.Equals(method.Parameters[1].Type, unindexed))];
+        return caveats.Length == 1
+            ? caveats[0]
+            : throw new InvalidOperationException($"SlateWindows.WorkspaceViewModel declares {caveats.Length} methods LandedCaveat(string, SavedButUnindexed); the census needs exactly one.");
+    }
+
     /// <summary>Whether a node sits in the helper's body, by the symbol its
     /// method declaration binds to: no name, class name or namespace makes a
     /// method the helper.</summary>
@@ -913,8 +940,8 @@ public sealed class BasesErrorDetailCensus
     }
 
     /// <summary>What rule 2 may trust: the censused sources, whose bodies it
-    /// reads, and the helper, by its symbol.</summary>
-    private sealed record Trust(IReadOnlySet<SyntaxTree> Censused, IMethodSymbol Helper);
+    /// reads, and the helper and the landed caveat, by their symbols.</summary>
+    private sealed record Trust(IReadOnlySet<SyntaxTree> Censused, IMethodSymbol Helper, IMethodSymbol Caveat);
 
     /// <summary>An expression whose value is an exception, or a collection
     /// of them; a type name (the <c>VaultException</c> in a catch or pattern)
@@ -1216,6 +1243,7 @@ public sealed class BasesErrorDetailCensus
         (method.ReducedFrom ?? method) switch
         {
             var helper when SymbolEqualityComparer.Default.Equals(helper.OriginalDefinition, trust.Helper) => true,
+            var caveat when SymbolEqualityComparer.Default.Equals(caveat.OriginalDefinition, trust.Caveat) => true,
             { Name: "VaultErrorDetail", ContainingType.Name: "SlateUniffiMethods" } => true,
             { Name: "SetException" or "TrySetException", ContainingType.Name: "TaskCompletionSource" } => true,
             // Codex round 18: a constructor runs a body like any other call
