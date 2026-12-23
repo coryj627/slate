@@ -74,24 +74,35 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
     /// replaced (<see cref="ApplyBuilderEdits"/>).</summary>
     private int _lastRunGeneration;
 
-    /// <summary>Plan 47 CB-46 (#1955): the engine's transient sort and the generation of the
-    /// command that applied it, guarded by <c>_ffiLock</c>; null when the engine holds none. A
-    /// sort save reads it to tell a sort the reader applied after it from the one it saves
-    /// (<see cref="SaveSortToView"/>).</summary>
-    private (int Generation, uint View, string ColumnId, bool Ascending)? _engineSort;
+    /// <summary>Plan 47 CB-46 (#1955): a transient sort: the generation of the command that
+    /// applied it, the view it sorts, and the <see cref="_definitionEpoch"/> it ran on.</summary>
+    private sealed record TransientSort(
+        int Generation, uint View, string ColumnId, bool Ascending, int Definition);
+
+    /// <summary>Plan 47 CB-46 (#1955): the sort the engine holds, guarded by <c>_ffiLock</c>;
+    /// null when it holds none.</summary>
+    private TransientSort? _engineSort;
+
+    /// <summary>Plan 47 CB-46 (#1955): the sort the indicator shows, null when it shows none.
+    /// Written on the UI thread and read by workers.</summary>
+    private volatile TransientSort? _shownSort;
+
+    /// <summary>Plan 47 CB-46 (#1955): the generation of the last sort ever shown. Written on the
+    /// UI thread. A sort on the engine that is newer than it, and is not the newest command's,
+    /// was superseded before it was shown (<see cref="DropASortNeverShownLocked"/>).</summary>
+    private int _lastShownSortGeneration;
+
+    /// <summary>Plan 47 CB-46 (#1955), Codex round 14: changed under <c>_ffiLock</c> when the base
+    /// is opened on a definition this document neither held nor wrote, so another program
+    /// changed it: view indices taken before then name nothing.</summary>
+    private int _definitionEpoch;
 
     /// <summary>Plan 47 CB-46 (#1955), Codex round 10: a sort save as the reader asked for it.
     /// Every one is written or said to have failed, so they are written in the order asked:
     /// each save's worker takes the oldest from <see cref="_sortSaves"/> under
     /// <c>_ffiLock</c>.</summary>
     private sealed record SortSave(
-        int Generation,
-        uint View,
-        string? ViewName,
-        bool NameIsUnique,
-        int HandleEpoch,
-        BasesColumn Column,
-        bool Ascending);
+        int Generation, uint View, int Definition, BasesColumn Column, bool Ascending);
 
     private readonly System.Collections.Concurrent.ConcurrentQueue<SortSave> _sortSaves = new();
     private int _generation;
@@ -101,15 +112,6 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
     private int _activeViewIndex;
     private BasesResultSet? _result;
     private (int ColumnIndex, bool Ascending)? _sortState;
-
-    /// <summary>Plan 47 CB-46 (#1955): the generation of the sort the indicator shows, 0 when it
-    /// shows none. Written on the UI thread; a sort save reads it on its worker.</summary>
-    private int _shownSortGeneration;
-
-    /// <summary>Plan 47 CB-46 (#1955), Codex round 12: the <see cref="_handleEpoch"/> the sort
-    /// the indicator shows ran on: a sort save is asked over that handle's views, whatever
-    /// handle a worker has opened since. UI thread.</summary>
-    private int _shownSortEpoch;
     private CancelToken? _executeCancel;
     private string? _loadedDefinitionHash;
 
@@ -357,7 +359,7 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
         {
             if (value is null)
             {
-                Volatile.Write(ref _shownSortGeneration, 0);
+                _shownSort = null;
             }
             SetField(ref _sortState, value);
         }
@@ -657,14 +659,12 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
         // view switch can land on the UI thread before the worker writes,
         // and a field read there would persist this view's sort into the
         // OTHER view — silent .base corruption no publication guard can
-        // undo. Its name and the epoch of the handle its sort ran on go with
-        // it, for an open of the base before the write (HoldsTheViewOfLocked).
+        // undo. The definition its sort ran on goes with it, for an open of
+        // the base on another before the write.
         _sortSaves.Enqueue(new SortSave(
             Interlocked.Increment(ref _generation),
             (uint)_activeViewIndex,
-            ActiveViewName,
-            _views.Count(shown => shown.Name == ActiveViewName) == 1,
-            _shownSortEpoch,
+            _shownSort?.Definition ?? 0,
             column,
             sort.Ascending));
         StartWork(() =>
@@ -691,13 +691,14 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                     // whatever the generation, as a builder save is, so a
                     // refresh after a change elsewhere in the vault no longer
                     // drops it unsaid. A load may have opened the base again
-                    // meanwhile: with no open base, or another view where this
-                    // one was, nothing is written, and the save says so.
+                    // meanwhile: with no open base, or a definition another
+                    // program changed, whose view at this index may be another,
+                    // nothing is written, and the save says so.
                     if (_handle is not { } handle)
                     {
                         refusal = "the base is not open";
                     }
-                    else if (!HoldsTheViewOfLocked(save))
+                    else if (_definitionEpoch != save.Definition || _handleViews.Count <= save.View)
                     {
                         refusal = "the base is not ready to accept edits";
                     }
@@ -709,11 +710,13 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                         // run went ahead of it, outlasts the write, which
                         // clears the engine's one sort: when the reader was
                         // shown it, or is about to be, as the newest command's
-                        // sort. One superseded before it was shown does not.
-                        (int Generation, uint View, string ColumnId, bool Ascending)? newerSort =
+                        // sort. One superseded before it was shown does not; one
+                        // superseded from here on is dropped by the next run
+                        // (DropASortNeverShownLocked).
+                        TransientSort? newerSort =
                             _engineSort is { } applied
                                 && applied.Generation > save.Generation
-                                && (applied.Generation == Volatile.Read(ref _shownSortGeneration)
+                                && (applied.Generation == _shownSort?.Generation
                                     || applied.Generation == Volatile.Read(ref _generation))
                                 ? applied
                                 : null;
@@ -728,7 +731,7 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                         catch (VaultException.SavedButUnindexed unindexed)
                         {
                             landed = unindexed;
-                            if (ReopenAfterALandedWriteLocked() is { } reopened)
+                            if (ReopenAfterALandedWriteLocked(unindexed.newContentHash) is { } reopened)
                             {
                                 handle = reopened;
                             }
@@ -747,7 +750,7 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                                 handle, save.View, columnId: null, ascending: true);
                         }
                         _engineSort = null;
-                        if (newerSort is not { } kept || !TryKeepTheNewerSortLocked(handle, kept))
+                        if (newerSort is null || !TrySetTheEngineSortLocked(handle, newerSort))
                         {
                             PostTheSortIndicatorClearLocked();
                         }
@@ -962,7 +965,7 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                     catch (VaultException.SavedButUnindexed unindexed)
                     {
                         landed = unindexed;
-                        if (ReopenAfterALandedWriteLocked() is { } reopened)
+                        if (ReopenAfterALandedWriteLocked(unindexed.newContentHash) is { } reopened)
                         {
                             handle = reopened;
                             // The reopen dropped the engine's transient sort with
@@ -1061,7 +1064,7 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
     /// landed unindexed raises no vault event to reload it. The save reloads
     /// the same way when the file no longer holds the view it is on. The caller holds
     /// <c>_ffiLock</c>.</summary>
-    private ulong? ReopenAfterALandedWriteLocked()
+    private ulong? ReopenAfterALandedWriteLocked(string landedHash)
     {
         OpenedBase opened;
         using (var cancel = new CancelToken())
@@ -1086,6 +1089,10 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
         }
         CloseHandleLocked();
         _handle = opened.Handle;
+        if (!string.Equals(opened.ContentHash, landedHash, StringComparison.Ordinal))
+        {
+            _definitionEpoch++;
+        }
         _ = Interlocked.Increment(ref _handleEpoch);
         _ = Interlocked.Increment(ref _opensForTests);
         // The reopened handle's views, at once: the caller's own read comes after other calls
@@ -1141,40 +1148,52 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
     /// indicator after this clear. The caller holds <c>_ffiLock</c>.</summary>
     private void PostTheSortIndicatorClearLocked() => Post(() => SortState = null);
 
-    /// <summary>Plan 47 CB-46 (#1955), Codex round 11: whether <paramref name="save"/>'s view is
-    /// still at its index. On the handle its sort ran on it is. Another handle may hold
-    /// a definition another program changed, and two views may share a name, so there the name
-    /// must match and be the only one, in the views the reader saw and in the handle's. The
-    /// caller holds <c>_ffiLock</c>.</summary>
-    private bool HoldsTheViewOfLocked(SortSave save)
-    {
-        if (_handleViews.Count <= save.View)
-        {
-            return false;
-        }
-        return _handleEpoch == save.HandleEpoch
-            || (save.NameIsUnique
-                && _handleViews[(int)save.View].Name == save.ViewName
-                && _handleViews.Count(held => held.Name == save.ViewName) == 1);
-    }
-
-    /// <summary>Plan 47 CB-46 (#1955): puts <paramref name="newer"/>, a sort that ran ahead of a
-    /// sort save, back on the engine after the save's write cleared it, so the indicator it
-    /// published still stands over rows in its order. False when the engine refuses it, and
-    /// the indicator then falls with it. The caller holds <c>_ffiLock</c>.</summary>
-    private bool TryKeepTheNewerSortLocked(
-        ulong handle, (int Generation, uint View, string ColumnId, bool Ascending) newer)
+    /// <summary>Plan 47 CB-46 (#1955): puts <paramref name="sort"/> back on the engine: a sort
+    /// that ran ahead of a sort save, after the save's write cleared it, or the one the
+    /// indicator shows. False when the engine refuses it. The caller holds
+    /// <c>_ffiLock</c>.</summary>
+    private bool TrySetTheEngineSortLocked(ulong handle, TransientSort sort)
     {
         try
         {
-            _session.BaseSetTransientSort(handle, newer.View, newer.ColumnId, newer.Ascending);
+            _session.BaseSetTransientSort(handle, sort.View, sort.ColumnId, sort.Ascending);
         }
         catch (VaultException)
         {
             return false;
         }
-        _engineSort = newer;
+        _engineSort = sort;
         return true;
+    }
+
+    /// <summary>Plan 47 CB-46 (#1955), Codex round 14: a sort that ran and was superseded before
+    /// it published was never said or shown, so <paramref name="generation"/>'s run, which
+    /// superseded it, must not show its order. The engine goes back to the sort the indicator
+    /// shows, or to none. Every command starts on the UI thread, where a sort publishes, so by
+    /// the time a newer command runs the sort has been shown or never will be. The caller
+    /// holds <c>_ffiLock</c>.</summary>
+    private void DropASortNeverShownLocked(ulong handle, int generation)
+    {
+        if (_engineSort is not { } held
+            || held.Generation == generation
+            || held.Generation <= Volatile.Read(ref _lastShownSortGeneration))
+        {
+            return;
+        }
+        if (_shownSort is { } shown && TrySetTheEngineSortLocked(handle, shown))
+        {
+            return;
+        }
+        try
+        {
+            _session.BaseSetTransientSort(handle, held.View, columnId: null, ascending: true);
+        }
+        catch (VaultException)
+        {
+            // A refused clear on a dying handle is survivable, as a pending
+            // clear's is.
+        }
+        _engineSort = null;
     }
 
     /// <summary>Mac's slateSortYAML shape.</summary>
@@ -1637,6 +1656,11 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                     }
                 }
                 _handle = handle;
+                // The hash held is that of the last definition opened or written.
+                if (!string.Equals(definitionHash, _loadedDefinitionHash, StringComparison.Ordinal))
+                {
+                    _definitionEpoch++;
+                }
                 _ = Interlocked.Increment(ref _handleEpoch);
                 _ = Interlocked.Increment(ref _opensForTests);
                 Volatile.Write(ref _loadedDefinitionHash, definitionHash);
@@ -1886,6 +1910,7 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
             }
             BaseViewSummary? summary = viewList.Count > view ? viewList[(int)view] : null;
             DrainPendingSortClearsLocked(handle);
+            DropASortNeverShownLocked(handle, generation);
             using var cancel = new CancelToken();
             _executeCancel = cancel;
             // W7-7 PR 7: the rescan's cancellation trips this execute's
@@ -2086,10 +2111,10 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
             previous is { } p && p.ColumnIndex < result.Columns.Length
                 ? result.Columns[p.ColumnIndex].Id
                 : null;
-        int previousGeneration = _shownSortGeneration;
+        TransientSort? shown = _shownSort;
         StartWork(() => SortBody(
             generation, (uint)_activeViewIndex, column, columnIndex, ascending,
-            previousColumnId, previous, previousGeneration));
+            previousColumnId, previous, shown));
         return true;
     }
 
@@ -2101,7 +2126,7 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
         bool ascending,
         string? previousColumnId,
         (int ColumnIndex, bool Ascending)? previousSort,
-        int previousGeneration)
+        TransientSort? shown)
     {
         try
         {
@@ -2119,7 +2144,7 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                 // sort it would roll back to, and its indicator: then there is
                 // nothing to restore (Codex round 13).
                 bool restores = _engineSort is not null
-                    && previousSort is not null
+                    && shown is not null
                     && previousColumnId is not null;
                 _session.BaseSetTransientSort(handle, view, column.Id, ascending);
                 try
@@ -2156,9 +2181,7 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                             handle, view,
                             restores ? previousColumnId : null,
                             previousSort?.Ascending ?? true);
-                        _engineSort = restores
-                            ? (previousGeneration, view, previousColumnId!, previousSort!.Value.Ascending)
-                            : null;
+                        _engineSort = restores ? shown : null;
                     }
                     catch (VaultException)
                     {
@@ -2208,8 +2231,8 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                     });
                     return;
                 }
-                _engineSort = (generation, view, column.Id, ascending);
-                int epoch = _handleEpoch;
+                var applied = new TransientSort(generation, view, column.Id, ascending, _definitionEpoch);
+                _engineSort = applied;
                 // Posted under the lock, as ExecuteBody's result is.
                 Post(() =>
                 {
@@ -2219,8 +2242,8 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                     }
                     Result = result;
                     SortState = (columnIndex, ascending);
-                    Volatile.Write(ref _shownSortGeneration, generation);
-                    _shownSortEpoch = epoch;
+                    _shownSort = applied;
+                    Volatile.Write(ref _lastShownSortGeneration, generation);
                     RecordTerminalOutcome(null);
                     RetireTheArrivedMoves(result.Rows.Select(row => row.FilePath), generation);
                     ResultPublished?.Invoke(this, EventArgs.Empty);
