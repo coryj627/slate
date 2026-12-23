@@ -1640,6 +1640,16 @@ internal sealed partial class WorkspaceViewModel
     /// step; the lists stay as they were and nothing else is said: the
     /// leaf's own failure line belongs to a refresh the reader asked
     /// for.</summary>
+    /// <remarks>Opus pass D6: a read that fails while the Queries leaf is
+    /// hidden ends the task without a fault, so the run neither counts nor
+    /// retries it, and the leaf reads its lists again when it is shown. The
+    /// lists are still read while the leaf is hidden: the spoken names of a
+    /// saved query or a dashboard fall back to them when the registry is
+    /// unreadable (SavedQuerySpokenName, DashboardSpokenName). The refresh
+    /// is no reload kind of its own (it bypasses RunKindReload): a new kind
+    /// would change the recovery set's kinds a no-change Refresh records,
+    /// and the step's own "bases" reload already carries the publication
+    /// seam around it.</remarks>
     internal async Task RefreshBaseQueriesForRescanAsync(CancellationToken cancellation)
     {
         BaseQueriesRefreshCountForTests++;
@@ -1649,7 +1659,8 @@ internal sealed partial class WorkspaceViewModel
         }
 
         int generation = Interlocked.Increment(ref _queriesRefreshGeneration);
-        QueriesRegistry registry;
+        QueriesRegistry registry = default;
+        Exception? unread = null;
         if (_startInteractionBackgroundWork)
         {
             // Tracked, as the leaf's own read is: the three reads must not
@@ -1662,11 +1673,37 @@ internal sealed partial class WorkspaceViewModel
                 CancellationToken.None,
                 TaskContinuationOptions.ExecuteSynchronously,
                 TaskScheduler.Default));
-            registry = await read;
+            try
+            {
+                registry = await read;
+            }
+            catch (Exception failure) when (failure is VaultException or ObjectDisposedException)
+            {
+                unread = failure;
+            }
         }
         else
         {
-            registry = ReadQueriesRegistry();
+            try
+            {
+                registry = ReadQueriesRegistry();
+            }
+            catch (Exception failure) when (failure is VaultException or ObjectDisposedException)
+            {
+                unread = failure;
+            }
+        }
+
+        if (unread is not null)
+        {
+            bool shown = false;
+            await RunOnDispatcherAsync(() => shown = string.Equals(ActiveLeaf.Id, "queries", StringComparison.Ordinal));
+            if (shown)
+            {
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(unread);
+            }
+
+            return;
         }
 
         cancellation.ThrowIfCancellationRequested();
