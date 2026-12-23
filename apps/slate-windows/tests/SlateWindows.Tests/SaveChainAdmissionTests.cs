@@ -5750,13 +5750,16 @@ public sealed class SaveChainAdmissionTests
 
     /// <summary>Codex round 3, finding 1. Core writes a note and then fails its
     /// index commit (SavedButUnindexed, through core's after-write fault
-    /// seam): the bulk rename reports the note as failed and the tag edit as
-    /// skipped, and the index still holds the old hash, so neither read of
-    /// it moved. The note's clean tab and its split peer, which hold saved
+    /// seam): the bulk rename reports the note as failed, the tag edit (since
+    /// 46-12c) counts it, and the index still holds the old hash, so neither
+    /// read of it moved. The note's clean tab and its split peer, which hold saved
     /// undo history, are still brought up to the bytes on disk, with no undo
     /// step back across them, as the index-read fallback brings them. Red
     /// today: both tabs keep the bytes from before the write over a changed
-    /// file.</summary>
+    /// file. #1955 (6978967335.A12, 46-12c): the tag edit counts the landed
+    /// note, so its summary is "Tagged 1 file with #probe.", not "Tagged 0
+    /// files", and core no longer skips the note, so the tabs follow it
+    /// without a skip reason.</summary>
     [Theory]
     [InlineData("tag edit")]
     [InlineData("bulk rename")]
@@ -5787,6 +5790,7 @@ public sealed class SaveChainAdmissionTests
             sheet = ArmedBulkRename(h);
         }
         string expected = route == "tag edit" ? "probe" : "state: draft";
+        string indexedBefore = IndexedHash(h, Faulted);
         try
         {
             using (EnvFaultLock.Acquire())
@@ -5813,6 +5817,9 @@ public sealed class SaveChainAdmissionTests
                     Environment.SetEnvironmentVariable("SLATE_TEST_FAULT_AFTER_WRITE", null);
                 }
             }
+            Assert.True(
+                string.Equals(indexedBefore, IndexedHash(h, Faulted), StringComparison.Ordinal),
+                "premise: the index moved, so the after-write fault never fired");
             string disk = h.Read(Faulted);
             Assert.Contains(expected, disk, StringComparison.Ordinal);
             foreach ((string name, WorkspaceTabViewModel tab) in new[] { ("the source", a), ("the split peer", b) })
@@ -5824,6 +5831,11 @@ public sealed class SaveChainAdmissionTests
                 Assert.False(tab.IsDirty, $"{name} is dirty");
                 Assert.False(tab.IsExternallyStale, $"{name} is stale");
                 Assert.False(tab.EditorDocument!.UndoStack.CanUndo, $"{name} can undo back across the bytes the write left");
+            }
+            if (route == "tag edit")
+            {
+                A11yEvent.HostComposed summary = Assert.IsType<A11yEvent.HostComposed>(Assert.Single(h.Events, IsTagSummary));
+                Assert.Equal("Tagged 1 file with #probe.", summary.Text);
             }
         }
         finally
@@ -5907,7 +5919,9 @@ public sealed class SaveChainAdmissionTests
             _ = Assert.Single(h.Events, IsThePropertySentence);
             if (route == "tag edit")
             {
-                Assert.Equal(1, TagSummaries(h));
+                // #1955 (6978967335.A12): the landed note is counted.
+                A11yEvent.HostComposed summary = Assert.IsType<A11yEvent.HostComposed>(Assert.Single(h.Events, IsTagSummary));
+                Assert.Equal("Tagged 1 file with #probe.", summary.Text);
             }
             else
             {
@@ -5927,6 +5941,384 @@ public sealed class SaveChainAdmissionTests
             h.ReleaseAndDrain();
         }
     });
+
+    // ---- A tag edit whose notes land unindexed (#1955, 6978967335.A12) --------
+
+    /// <summary>#1955 (6978967335.A12, plan 47 CB-46, 46-12c). One tag edit
+    /// lands two notes without their index commit (core's after-write fault
+    /// seam) and tags a third normally. Core counts all three and skips none,
+    /// so no skip reason names the landed notes, and their index hashes did
+    /// not move. Every open tab is still brought up to the bytes on disk,
+    /// with no undo step back across them: the first note's tab and its split
+    /// peer, which hold saved undo history, the second note's tab, and the
+    /// third's. One summary, "Tagged 3 files with #probe.", and no property
+    /// sentence. Red before the Windows half: the landed notes' tabs keep the
+    /// bytes from before the edit.</summary>
+    [Fact]
+    public void ATagEditWhereSeveralNotesLandUnindexedBringsEveryOpenTabUpToDisk() => RunSta(() =>
+    {
+        const string One = "several-landed-1.md";
+        const string Two = "several-landed-2.md";
+        const string Plain = "several-plain.md";
+        using var h = new Vault("tag-several-landed", (One, Note), (Two, "# Two\n"), (Plain, "# Plain\n"));
+        WorkspaceTabViewModel one = h.OpenNow(One);
+        WorkspaceGroupViewModel groupA = h.Workspace.ActiveGroup;
+        WorkspaceTabViewModel onePeer = OpenSplitPeer(h, One);
+        h.Workspace.Activate(groupA, one);
+        one.EditorDocument!.Insert(one.EditorDocument.TextLength, "Typed by the reader.\n");
+        SaveNow(h, one);
+        WorkspaceTabViewModel two = h.OpenNow(Two);
+        WorkspaceTabViewModel plain = h.OpenNow(Plain);
+        foreach (WorkspaceTabViewModel tab in new[] { one, onePeer })
+        {
+            Assert.False(tab.IsDirty, "premise: a tab is dirty after the save");
+            Assert.True(tab.EditorDocument!.UndoStack.CanUndo, "premise: a tab holds no saved undo history");
+        }
+        FilesSidebarViewModel sidebar = h.Sidebar();
+        CheckForATagEdit(h, sidebar, One, Two, Plain);
+        string[] indexedBefore = [IndexedHash(h, One), IndexedHash(h, Two)];
+        try
+        {
+            TagWhileWritesLandUnindexed(h, sidebar, "several-landed-");
+            Assert.True(
+                indexedBefore.SequenceEqual([IndexedHash(h, One), IndexedHash(h, Two)]),
+                "premise: the index moved, so the after-write fault never fired");
+            foreach ((string name, WorkspaceTabViewModel tab) in new[]
+                { ("the first note", one), ("its split peer", onePeer), ("the second note", two), ("the note tagged normally", plain) })
+            {
+                string disk = h.Read(tab.Path);
+                Assert.Contains("probe", disk, StringComparison.Ordinal);
+                Assert.True(
+                    string.Equals(disk, tab.Text, StringComparison.Ordinal),
+                    $"{name} keeps the bytes from before the tag edit; it shows "
+                    + tab.Text.Replace("\n", "\\n", StringComparison.Ordinal));
+                Assert.False(tab.IsDirty, $"{name} is dirty");
+                Assert.False(tab.IsExternallyStale, $"{name} is stale");
+                Assert.False(tab.EditorDocument!.UndoStack.CanUndo, $"{name} can undo back across the tag edit");
+            }
+            Assert.DoesNotContain(h.Events, IsThePropertySentence);
+            A11yEvent.HostComposed summary = Assert.IsType<A11yEvent.HostComposed>(Assert.Single(h.Events, IsTagSummary));
+            Assert.Equal("Tagged 3 files with #probe.", summary.Text);
+        }
+        finally
+        {
+            h.ReleaseAndDrain();
+        }
+    });
+
+    /// <summary>#1955 (6978967335.A12, 46-12c). One tag edit is refused for one
+    /// note (its <c>tags:</c> is a mapping, not a tag list) and lands for
+    /// another without its index commit. The landed note's tab and its split
+    /// peer take the bytes on disk with no undo step back; the refused note's
+    /// tab keeps its text, its saved hash and its undo history, and is not
+    /// marked stale. The summary counts the landed note: "Tagged 1 file with
+    /// #probe.". Windows says no more than that; the refused note is in the
+    /// report's skipped list, whose count only the Mac speaks. Red before the
+    /// Windows half: the landed note's tabs keep the bytes from before the
+    /// edit.</summary>
+    [Fact]
+    public void ATagEditRefusedForOneNoteAndLandedForAnotherReconcilesOnlyTheLandedNote() => RunSta(() =>
+    {
+        const string Landed = "mixed-landed.md";
+        const string Refused = "mixed-refused.md";
+        const string Mapping = "---\ntags:\n  nested: x\n---\n\nMapped body.\n";
+        using var h = new Vault("tag-mixed-landed", (Landed, Note), (Refused, Mapping));
+        WorkspaceTabViewModel landed = h.OpenNow(Landed);
+        WorkspaceGroupViewModel groupA = h.Workspace.ActiveGroup;
+        WorkspaceTabViewModel landedPeer = OpenSplitPeer(h, Landed);
+        h.Workspace.Activate(groupA, landed);
+        landed.EditorDocument!.Insert(landed.EditorDocument.TextLength, "Typed by the reader.\n");
+        SaveNow(h, landed);
+        WorkspaceTabViewModel refused = h.OpenNow(Refused);
+        refused.EditorDocument!.Insert(refused.EditorDocument.TextLength, "Typed in the refused note.\n");
+        SaveNow(h, refused);
+        string refusedText = refused.Text;
+        string? refusedHash = refused.SavedContentHash;
+        Assert.True(refused.EditorDocument.UndoStack.CanUndo, "premise: the refused note's tab holds no saved undo history");
+        FilesSidebarViewModel sidebar = h.Sidebar();
+        CheckForATagEdit(h, sidebar, Landed, Refused);
+        string indexedBefore = IndexedHash(h, Landed);
+        try
+        {
+            TagWhileWritesLandUnindexed(h, sidebar, "mixed-landed");
+            Assert.True(
+                string.Equals(indexedBefore, IndexedHash(h, Landed), StringComparison.Ordinal),
+                "premise: the index moved, so the after-write fault never fired");
+            string disk = h.Read(Landed);
+            Assert.Contains("probe", disk, StringComparison.Ordinal);
+            foreach ((string name, WorkspaceTabViewModel tab) in new[] { ("the landed note", landed), ("its split peer", landedPeer) })
+            {
+                Assert.True(
+                    string.Equals(disk, tab.Text, StringComparison.Ordinal),
+                    $"{name} keeps the bytes from before the tag edit; it shows "
+                    + tab.Text.Replace("\n", "\\n", StringComparison.Ordinal));
+                Assert.False(tab.IsDirty, $"{name} is dirty");
+                Assert.False(tab.IsExternallyStale, $"{name} is stale");
+                Assert.False(tab.EditorDocument!.UndoStack.CanUndo, $"{name} can undo back across the tag edit");
+            }
+            Assert.Equal(refusedText, h.Read(Refused));
+            Assert.Equal(refusedText, refused.Text);
+            Assert.Equal(refusedHash, refused.SavedContentHash);
+            Assert.False(refused.IsExternallyStale, "the refused note's tab was marked stale");
+            Assert.True(refused.EditorDocument.UndoStack.CanUndo, "the refused note's tab lost its undo history");
+            Assert.DoesNotContain(h.Events, IsThePropertySentence);
+            A11yEvent.HostComposed summary = Assert.IsType<A11yEvent.HostComposed>(Assert.Single(h.Events, IsTagSummary));
+            Assert.Equal("Tagged 1 file with #probe.", summary.Text);
+        }
+        finally
+        {
+            h.ReleaseAndDrain();
+        }
+    });
+
+    /// <summary>#1955 (6978967335.A12, 46-12c). Two notes land unindexed in one
+    /// tag edit, each with a dirty tab. Each tab keeps the reader's edit and
+    /// is marked stale, and the property sentence is said once for each note,
+    /// both before the summary "Tagged 2 files with #probe.". Red before the
+    /// Windows half: neither tab is told or marked stale.</summary>
+    [Fact]
+    public void ATagEditWhereNotesLandUnindexedUnderDirtyTabsMarksEachStaleAndSaysItOncePerNote() => RunSta(() =>
+    {
+        const string One = "dirty-landed-1.md";
+        const string Two = "dirty-landed-2.md";
+        using var h = new Vault("tag-dirty-landed", (One, Note), (Two, Note));
+        WorkspaceTabViewModel one = h.OpenNow(One);
+        WorkspaceTabViewModel two = h.OpenNow(Two);
+        FilesSidebarViewModel sidebar = h.Sidebar();
+        CheckForATagEdit(h, sidebar, One, Two);
+        one.Text = NoteEdited;
+        two.Text = NoteEdited;
+        string[] indexedBefore = [IndexedHash(h, One), IndexedHash(h, Two)];
+        h.Events.Clear();
+        try
+        {
+            TagWhileWritesLandUnindexed(h, sidebar, "dirty-landed-");
+            Assert.True(
+                indexedBefore.SequenceEqual([IndexedHash(h, One), IndexedHash(h, Two)]),
+                "premise: the index moved, so the after-write fault never fired");
+            foreach (WorkspaceTabViewModel tab in new[] { one, two })
+            {
+                Assert.Contains("probe", h.Read(tab.Path), StringComparison.Ordinal);
+                Assert.True(tab.IsExternallyStale, $"{tab.Path}'s dirty tab is not stale over the landed edit");
+                Assert.True(tab.IsDirty, $"{tab.Path}'s tab lost the reader's edit");
+                Assert.Equal(NoteEdited, tab.Text);
+            }
+            Assert.Equal(2, h.Events.Count(IsThePropertySentence));
+            int lastSentence = h.Events.FindLastIndex(IsThePropertySentence);
+            int summary = h.Events.FindIndex(IsTagSummary);
+            Assert.True(summary > lastSentence, $"expected the property sentences and then the tag edit's summary; heard {Heard(h)}");
+            Assert.Equal("Tagged 2 files with #probe.", ((A11yEvent.HostComposed)h.Events[summary]).Text);
+        }
+        finally
+        {
+            h.ReleaseAndDrain();
+        }
+    });
+
+    /// <summary>#1955 (6978967335.A12, 46-12c), a guard. A checked note that
+    /// already carries the tag is one core leaves as it was: counted nowhere,
+    /// skipped nowhere, its index hash unmoved, like a note that landed
+    /// unindexed. Its dirty tab keeps the reader's edit and is not marked
+    /// stale, and no property sentence is said: the read of the disk finds
+    /// the bytes the index holds. Green before the Windows half; red by
+    /// mutation: mark every such note's tabs stale. Its tab's baseline is the
+    /// index's, so a reconcile without a read changes nothing here;
+    /// <see cref="ANoteTheTagEditLeftAsItWasKeepsADirtyTabOnOlderBytesUntold"/>
+    /// is the guard against that.</summary>
+    [Fact]
+    public void ANoteTheTagEditLeftAsItWasKeepsItsDirtyTab() => RunSta(() =>
+    {
+        const string Tagged = "---\ntags: [probe]\n---\n\nBody.\n";
+        const string Edited = Tagged + "An unsaved edit.\n";
+        using var h = new Vault("tag-left-as-it-was", ("already.md", Tagged), ("b.md", "# B\n"));
+        WorkspaceTabViewModel tab = h.OpenNow("already.md");
+        FilesSidebarViewModel sidebar = h.Sidebar();
+        CheckForATagEdit(h, sidebar, "already.md", "b.md");
+        tab.Text = Edited;
+        h.Events.Clear();
+        try
+        {
+            sidebar.AddTagCommand.Execute(null);
+            h.PumpUntil(() => h.Workspace.SavesIdle && TagSummaries(h) > 0, "the tag edit");
+            Assert.Equal(Tagged, h.Read("already.md"));
+            Assert.True(tab.IsDirty, "the tab lost the reader's edit");
+            Assert.Equal(Edited, tab.Text);
+            Assert.False(tab.IsExternallyStale, "the tab on a note the edit left as it was is stale");
+            Assert.DoesNotContain(h.Events, IsThePropertySentence);
+            A11yEvent.HostComposed summary = Assert.IsType<A11yEvent.HostComposed>(Assert.Single(h.Events, IsTagSummary));
+            Assert.Equal("Tagged 1 file with #probe.", summary.Text);
+        }
+        finally
+        {
+            h.ReleaseAndDrain();
+        }
+    });
+
+    /// <summary>#1955 (6978967335.A12, 46-12c; the red team's finding 2). A
+    /// tag edit lands a note unindexed under a dirty tab whose header is
+    /// shown, and the announcer throws at the property sentence. The tab is
+    /// still marked stale, the header still refreshes to the bytes on disk,
+    /// and the summary is still spoken. Red before the fix: the failed
+    /// sentence skipped the header's refresh.</summary>
+    [Fact]
+    public void ATagEditWhoseLandedNotesSentenceThrowsStillRefreshesItsHeader() => RunSta(() =>
+    {
+        const string Landed = "sentence-throws-landed.md";
+        using var h = new Vault("tag-landed-sentence-throws", (Landed, Note), ("b.md", "# B\n"));
+        WorkspaceTabViewModel tab = h.OpenNow(Landed);
+        NotePropertiesViewModel properties = h.Workspace.EnsureActiveTabProperties()!;
+        h.PumpUntil(() => properties.Rows.Count > 0 && !properties.IsLoading, "the header loading");
+        FilesSidebarViewModel sidebar = h.Sidebar();
+        CheckForATagEdit(h, sidebar, Landed, "b.md");
+        tab.Text = NoteEdited;
+        string indexedBefore = IndexedHash(h, Landed);
+        h.Events.Clear();
+        int thrown = 0;
+        h.BeforeAnnounce = spoken =>
+        {
+            if (IsThePropertySentence(spoken))
+            {
+                thrown++;
+                throw new System.Runtime.InteropServices.COMException("the announcer failed (test seam)");
+            }
+        };
+        try
+        {
+            TagWhileWritesLandUnindexed(h, sidebar, "sentence-throws-landed");
+            Assert.True(
+                string.Equals(indexedBefore, IndexedHash(h, Landed), StringComparison.Ordinal),
+                "premise: the index moved, so the after-write fault never fired");
+            Assert.True(thrown > 0, "premise: no property sentence was told");
+            Assert.True(tab.IsExternallyStale, "the dirty tab on the landed note is not stale");
+            Assert.Equal(NoteEdited, tab.Text);
+            A11yEvent.HostComposed summary = Assert.IsType<A11yEvent.HostComposed>(Assert.Single(h.Events, IsTagSummary));
+            Assert.Equal("Tagged 2 files with #probe.", summary.Text);
+            string hash = h.Session.ReadNoteParts(Landed).ContentHash;
+            h.PumpUntil(
+                () => !properties.IsLoading && properties.ContentHash == hash,
+                "the header refreshing to the bytes the tag edit left");
+        }
+        finally
+        {
+            h.BeforeAnnounce = null;
+            h.ReleaseAndDrain();
+        }
+    });
+
+    /// <summary>#1955 (6978967335.A12, 46-12c; the red team's finding 1). A tag
+    /// edit leaves one checked note as it was (it already has the tag) and
+    /// tags another, and the read of the first note's disk fails: the file
+    /// is held open with no sharing just before it. The note may have been
+    /// left as it was, so its clean tab is not marked stale and no property
+    /// sentence is said; only the summary is. Red before the fix: the failed
+    /// read marked the tab stale and said the sentence about a note nothing
+    /// wrote.</summary>
+    [Fact]
+    public void ANoteTheTagEditLeftAsItWasStaysUntoldWhenItsReadFails() => RunSta(() =>
+    {
+        const string Tagged = "---\ntags: [probe]\n---\n\nBody.\n";
+        using var h = new Vault("tag-left-unread", ("already.md", Tagged), ("b.md", "# B\n"));
+        WorkspaceTabViewModel tab = h.OpenNow("already.md");
+        FilesSidebarViewModel sidebar = h.Sidebar();
+        CheckForATagEdit(h, sidebar, "already.md", "b.md");
+        FileStream? hold = null;
+        int reads = 0;
+        h.Workspace.ReadBackHookForTests = path =>
+        {
+            reads++;
+            hold ??= new FileStream(Path.Combine(h.Root, path), FileMode.Open, FileAccess.Read, FileShare.None);
+        };
+        try
+        {
+            sidebar.AddTagCommand.Execute(null);
+            h.PumpUntil(() => h.Workspace.SavesIdle && TagSummaries(h) > 0, "the tag edit");
+            Assert.True(reads > 0, "premise: the note's disk was not read");
+            hold?.Dispose();
+            hold = null;
+            Assert.Equal(Tagged, h.Read("already.md"));
+            Assert.False(tab.IsExternallyStale, "the tab on a note the edit left as it was was marked stale");
+            Assert.False(tab.IsDirty);
+            Assert.Equal(Tagged, tab.Text);
+            Assert.DoesNotContain(h.Events, IsThePropertySentence);
+            A11yEvent.HostComposed summary = Assert.IsType<A11yEvent.HostComposed>(Assert.Single(h.Events, IsTagSummary));
+            Assert.Equal("Tagged 1 file with #probe.", summary.Text);
+        }
+        finally
+        {
+            hold?.Dispose();
+            h.Workspace.ReadBackHookForTests = null;
+            h.ReleaseAndDrain();
+        }
+    });
+
+    /// <summary>#1955 (6978967335.A12, 46-12c; the red team's finding 3), a
+    /// guard with teeth. A note was rewritten outside Slate with the tag
+    /// already in it and re-indexed, while its tab holds an unsaved edit of
+    /// the older bytes. The tag edit leaves the note as it was, so its index
+    /// hash does not move and core does not skip it; the disk holds the bytes
+    /// the index holds, so the tab keeps the reader's edit and no property
+    /// sentence is said. Green before the fix; red by mutation: reconcile
+    /// every note core did not skip and whose index hash did not move
+    /// without reading the disk, or take a read whatever it holds (the dirty
+    /// tab's baseline is not the index's, so either speaks the
+    /// sentence).</summary>
+    [Fact]
+    public void ANoteTheTagEditLeftAsItWasKeepsADirtyTabOnOlderBytesUntold() => RunSta(() =>
+    {
+        const string Seeded = "seeded-outside.md";
+        // Not Note's length: core's rescan passes a file whose size and
+        // modified time match the index.
+        const string Tagged = "---\ntags: [probe]\n---\n\nBody, rewritten outside.\n";
+        using var h = new Vault("tag-left-dirty-older", (Seeded, Note), ("b.md", "# B\n"));
+        WorkspaceTabViewModel tab = h.OpenNow(Seeded);
+        tab.Text = NoteEdited;
+        File.WriteAllText(Path.Combine(h.Root, Seeded), Tagged);
+        using (var scan = new CancelToken())
+        {
+            _ = h.Session.Rescan(scan);
+        }
+        h.Settle();
+        Assert.Equal(SlateUniffiMethods.EditorTextContentHash(Tagged), IndexedHash(h, Seeded));
+        Assert.True(tab.IsDirty, "premise: the tab is not dirty");
+        Assert.NotEqual(IndexedHash(h, Seeded), tab.SavedContentHash);
+        FilesSidebarViewModel sidebar = h.Sidebar();
+        CheckForATagEdit(h, sidebar, Seeded, "b.md");
+        try
+        {
+            sidebar.AddTagCommand.Execute(null);
+            h.PumpUntil(() => h.Workspace.SavesIdle && TagSummaries(h) > 0, "the tag edit");
+            Assert.Equal(Tagged, h.Read(Seeded));
+            Assert.True(tab.IsDirty, "the tab lost the reader's edit");
+            Assert.Equal(NoteEdited, tab.Text);
+            Assert.DoesNotContain(h.Events, IsThePropertySentence);
+            A11yEvent.HostComposed summary = Assert.IsType<A11yEvent.HostComposed>(Assert.Single(h.Events, IsTagSummary));
+            Assert.Equal("Tagged 1 file with #probe.", summary.Text);
+        }
+        finally
+        {
+            h.ReleaseAndDrain();
+        }
+    });
+
+    /// <summary>Runs the checked tag edit with core's after-write fault seam on
+    /// every path holding <paramref name="label"/>: those notes' bytes land
+    /// and their index commit fails.</summary>
+    private static void TagWhileWritesLandUnindexed(Vault h, FilesSidebarViewModel sidebar, string label)
+    {
+        using (EnvFaultLock.Acquire())
+        {
+            Environment.SetEnvironmentVariable("SLATE_TEST_FAULT_AFTER_WRITE", label);
+            try
+            {
+                sidebar.AddTagCommand.Execute(null);
+                h.PumpUntil(() => h.Workspace.SavesIdle && TagSummaries(h) > 0, "the tag edit");
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable("SLATE_TEST_FAULT_AFTER_WRITE", null);
+            }
+        }
+    }
 
     /// <summary>Design 4 (the red team's finding 4). The index read after the
     /// core call fails: the open tabs on the checked notes are reconciled
