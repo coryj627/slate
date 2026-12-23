@@ -3125,7 +3125,10 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
         _announce(new A11yEvent.HostComposed(message, A11yPriority.High));
     }
 
-    private void ReportResult(string message)
+    /// <summary>A result, shown and said. <paramref name="priority"/> is
+    /// Medium for every result but one that answers the press that asked for
+    /// it, as the trash's Stopping line does (#2062).</summary>
+    private void ReportResult(string message, A11yPriority priority = A11yPriority.Medium)
     {
         Status = message;
         // Codex round 2: the in-flight refresh's publication arms
@@ -3133,7 +3136,7 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
         HoldStatusForPendingPublication();
 
         // W0.5-3 residue: Windows sidebar action-result copy.
-        _announce(new A11yEvent.HostComposed(message, A11yPriority.Medium));
+        _announce(new A11yEvent.HostComposed(message, priority));
     }
 
     /// <summary>Write every pin in memory. #1435: a write that lands carries
