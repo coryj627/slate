@@ -832,6 +832,41 @@ public sealed class BasesDocumentTests : IDisposable
         }
     }
 
+    /// <summary>Plan 47 CB-46 (#1955), the red team's F4: a builder save that landed
+    /// unindexed reopens the handle from the file, and the reopen drops the engine's transient
+    /// sort with the old handle. A newer generation can supersede the save's publication (here
+    /// a Refresh, as a vault event makes, started inside the save's body through its edit
+    /// hook), and the sort indicator must still fall with the engine's sort, as a load's does:
+    /// a kept indicator over unsorted rows would let Save Sort to View persist a sort the rows
+    /// do not show.</summary>
+    [Fact]
+    public void ASupersededBuilderSaveThatLandedUnindexedDropsTheSortIndicator()
+    {
+        string name = CopyOfNotes("Landed Superseded.base");
+        var document = NewDocument(name);
+        document.Load();
+        Assert.True(document.ApplySortFromGrid(0, ascending: false), "premise: the base refused the sort");
+        BaseQueryBuilderViewModel builder = BuilderFor(document);
+        builder.AddCondition().Expression = "file.ext == \"md\"";
+        int refreshes = 0;
+        document.ApplyEditsHookForTests = _ =>
+        {
+            refreshes++;
+            document.Refresh();
+        };
+        bool? saved = null;
+
+        SaveWithTheIndexCommitFailing("Landed Superseded", () => builder.SaveToView(document, result => saved = result));
+
+        document.ApplyEditsHookForTests = null;
+        Assert.Equal(1, refreshes);
+        Assert.Contains("file.ext", File.ReadAllText(Path.Combine(_fixture.Root, name)), StringComparison.Ordinal);
+        Assert.True(saved == true, $"the landed save completed {saved?.ToString() ?? "never"}, not true");
+        Assert.Null(document.SortState);
+        builder.Shutdown();
+        document.Shutdown();
+    }
+
     [Fact]
     public void BaseWikilinkMatchesTheMacShape()
     {
