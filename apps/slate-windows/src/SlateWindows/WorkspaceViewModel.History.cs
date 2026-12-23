@@ -197,8 +197,8 @@ internal sealed partial class WorkspaceViewModel
 
     /// <summary>The admitted restore: its write and its continuation, as one
     /// operation. Its Task completes at the end of the continuation, except
-    /// when core refused the restore (a conflict, or an unavailable history):
-    /// then it completes before the continuation's alert.</summary>
+    /// when the restore failed: then it completes before the continuation's
+    /// alert.</summary>
     private Task RestoreAdmitted(
         HistoryRestoreRequest request, WorkspaceSaveCoordinator.SaveTicket ticket)
     {
@@ -326,12 +326,14 @@ internal sealed partial class WorkspaceViewModel
         {
             return;
         }
-        // Plan 47 CB-46 (#1955, 6934738955.2): a restore core refused wrote
-        // nothing, so its operation ends BEFORE its alert, as a failed
-        // recover's does. The alert is a modal box in the shell: a close
-        // that arrives inside its loop settles the saves from a frame above
-        // the box, and a ticket still open then could end only when the box
-        // returns, which waits for that frame.
+        // Plan 47 CB-46 (#1955, 6934738955.2): a failed restore publishes
+        // nothing but its alert, so its operation ends BEFORE the alert, as a
+        // failed recover's does. The alert is a modal box in the shell: a
+        // close that arrives inside its loop settles the saves from a frame
+        // above the box, and a ticket still open then could end only when the
+        // box returns, which waits for that frame. A fault that came after
+        // the write (a core panic) leaves its repair pending already, and a
+        // later save of the tab is refused by its stale hash.
         if (conflict)
         {
             endOperation();
@@ -353,6 +355,7 @@ internal sealed partial class WorkspaceViewModel
         }
         if (failure is not null)
         {
+            endOperation();
             HistoryAlert("Restore failed", failure);
             return;
         }

@@ -434,7 +434,7 @@ public sealed class SaveChainAdmissionCensus
         new(
             "WorkspaceViewModel.History.cs",
             "FinishRestore",
-            "the restore's publication: run only by RestoreAdmitted, inside its ticket until a refused "
+            "the restore's publication: run only by RestoreAdmitted, inside its ticket until a failed "
             + "restore ends its operation before its alert"),
         new(
             "WorkspaceViewModel.History.cs",
