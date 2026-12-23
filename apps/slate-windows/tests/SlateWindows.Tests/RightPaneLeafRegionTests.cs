@@ -706,6 +706,107 @@ public sealed class RightPaneLeafRegionTests
         Assert.Empty(host.RenderedAnnounced.Skip(renderedBefore));
     });
 
+    /// <summary>Plan 47 CB-46 (#1955, red team F2): the rescan's Bases step refreshed the
+    /// Queries leaf's lists on every change-feed window, a Markdown-only one too, and the
+    /// refresh rebuilds each list (Clear and Add), which destroys the row the keys are on, so
+    /// the screen reader heard a focus change for a note it never touched. A window whose
+    /// records name no base file leaves the registry unread and the reader's row, the same
+    /// element, under the keys.</summary>
+    [Fact]
+    public void AMarkdownChangeOutsideSlateLeavesTheQueriesListAndItsKeysAloneOnTheRescan() => RunSta(() =>
+    {
+        using var host = new ShownShell(startInteractionBackgroundWork: false, ("Notes.base", NotesBase), ("Other.base", NotesBase), ("a.md", "# A\n"));
+        using var sidebar = new ShownShellSidebar(host);
+        ListBox list = ShowTheQueries(host, "QueriesBaseFilesList");
+        IInputElement before = PutTheKeysOnTheBaseFileRow(list, host, "Notes.base");
+        int refreshes = host.Workspace.BaseQueriesRefreshCountForTests;
+
+        File.WriteAllText(Path.Combine(host.Root, "a.md"), "# A, changed outside Slate\n");
+        using (var cancel = new CancelToken())
+        {
+            _ = host.Session.Rescan(cancel);
+        }
+        int announcedBefore = host.Announced.Count;
+        RunTheRescanDependents(host, new WorkspaceViewModel.RescanTouch(
+            new HashSet<string>(StringComparer.Ordinal) { "a.md" },
+            AnyRecord: true,
+            new HashSet<RescanSurface>(),
+            Recover: false));
+
+        Assert.Equal(refreshes, host.Workspace.BaseQueriesRefreshCountForTests);
+        Assert.True(
+            ReferenceEquals(before, Keyboard.FocusedElement),
+            $"after the Markdown-only rescan the keys were on {Describe(Keyboard.FocusedElement)}, not the Notes.base row they were on");
+        Assert.Equal("Notes.base", Assert.IsType<BaseFileSummary>(list.SelectedItem).Path);
+        Assert.Empty(host.Announced.Skip(announcedBefore));
+    });
+
+    /// <summary>Plan 47 CB-46 (#1955, red team F2): a base file rewritten outside Slate is a
+    /// window the Queries leaf's lists must be re-read for, and a rewrite that keeps the base's
+    /// listing (its path, name, views and warnings) changes nothing a reader can see there.
+    /// The refresh runs and rebuilds nothing, so the rewritten base's own row, the same
+    /// element, keeps the keys and says nothing.</summary>
+    [Fact]
+    public void ABaseFileRewrittenOutsideSlateWithItsListingUnchangedKeepsTheKeysOnItsRow() => RunSta(() =>
+    {
+        using var host = new ShownShell(startInteractionBackgroundWork: false, ("Notes.base", NotesBase), ("Other.base", NotesBase), ("a.md", "# A\n"));
+        using var sidebar = new ShownShellSidebar(host);
+        ListBox list = ShowTheQueries(host, "QueriesBaseFilesList");
+        IInputElement before = PutTheKeysOnTheBaseFileRow(list, host, "Notes.base");
+        int refreshes = host.Workspace.BaseQueriesRefreshCountForTests;
+
+        File.WriteAllText(Path.Combine(host.Root, "Notes.base"), NotesBase + "# rewritten outside Slate\n");
+        using (var cancel = new CancelToken())
+        {
+            _ = host.Session.Rescan(cancel);
+        }
+        int announcedBefore = host.Announced.Count;
+        RunTheRescanDependents(host, new WorkspaceViewModel.RescanTouch(
+            new HashSet<string>(StringComparer.Ordinal) { "Notes.base" },
+            AnyRecord: true,
+            new HashSet<RescanSurface>(),
+            Recover: false));
+
+        Assert.Equal(refreshes + 1, host.Workspace.BaseQueriesRefreshCountForTests);
+        string[] listed = ["Notes.base", "Other.base"];
+        Assert.Equal(listed, host.Workspace.BaseFiles.Select(file => file.Path).ToArray());
+        Assert.True(
+            ReferenceEquals(before, Keyboard.FocusedElement),
+            $"after the rewrite's rescan the keys were on {Describe(Keyboard.FocusedElement)}, not the Notes.base row they were on");
+        Assert.Equal("Notes.base", Assert.IsType<BaseFileSummary>(list.SelectedItem).Path);
+        Assert.Empty(host.Announced.Skip(announcedBefore));
+    });
+
+    /// <summary>Selects <paramref name="path"/>'s row in the base files list and puts the
+    /// keys on it; returns the element that holds them.</summary>
+    private static IInputElement PutTheKeysOnTheBaseFileRow(ListBox list, ShownShell host, string path)
+    {
+        list.SelectedItem = host.Workspace.BaseFiles.Single(file => file.Path == path);
+        list.UpdateLayout();
+        Assert.True(
+            ((UIElement)list.ItemContainerGenerator.ContainerFromItem(list.SelectedItem)).Focus(),
+            $"premise: the {path} row refused the keys.");
+        PumpedDispatcher.Drain();
+        Assert.True(
+            Keyboard.FocusedElement is ListBoxItem item && item.DataContext is BaseFileSummary summary && summary.Path == path,
+            $"premise: the keys were on {Describe(Keyboard.FocusedElement)}, not the {path} row");
+        return Keyboard.FocusedElement;
+    }
+
+    /// <summary>Runs the workspace's rescan dependents for <paramref name="touch"/> to their
+    /// end, as the lifecycle does after a rescan, and settles the window.</summary>
+    private static void RunTheRescanDependents(ShownShell host, WorkspaceViewModel.RescanTouch touch)
+    {
+        Task<ulong> dependents = host.Workspace.ReSyncDependentsAsync(
+            WorkspaceViewModel.RescanDocumentsOutcome.Empty,
+            new Dictionary<string, WorkspaceViewModel.IndexedPath>(StringComparer.Ordinal),
+            CancellationToken.None,
+            touch);
+        Assert.True(PumpedDispatcher.PumpUntil(() => dependents.IsCompleted, TimeSpan.FromSeconds(10)), "the rescan's dependents never ended");
+        host.Settle();
+        Assert.True(dependents.IsCompletedSuccessfully, "the rescan's dependents faulted");
+    }
+
     private const string NotesBase = "filters: 'file.ext == \"md\"'\nviews:\n  - type: table\n    name: Main\n    order:\n      - file.name\n";
 
     /// <summary>A saved query over the vault's base, as BasesQueriesTests seeds one.</summary>
