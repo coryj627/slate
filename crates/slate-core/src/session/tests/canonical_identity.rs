@@ -2313,13 +2313,13 @@ fn a_stray_row_whose_new_path_has_a_row_already_is_left_to_the_sweep() {
     assert_eq!(index_paths(&session, "dirs"), strings(&["heap1955"]));
 }
 
-/// 46-03 red team round 1, finding 2: the sweep's bind step moves the rows
-/// of a folder only where the volume answers that folder's spelling with
-/// the stored folder's. A path under an in-vault junction binds to the
-/// junction target's spelling, which is no alias of the junction: the
-/// folder rows under the junction's name stay where they are. Before, the
-/// bind step took every same-depth folder that differed for an alias, and
-/// moved `proj1955`'s rows onto `arch1955`.
+/// 46-03 red team round 1, finding 2: the sweep's bind step never moves a
+/// junction's rows onto its target. A path under an in-vault junction binds
+/// to the target's spelling; the junction itself is a link, which no scan
+/// lists, so its rows stay while a note stands under them (here the old
+/// `proj1955/sub1955/Note.md`) and would otherwise go (Codex round 5).
+/// Before, the bind step took every same-depth folder that differed for an
+/// alias, and moved `proj1955`'s rows onto `arch1955`.
 #[cfg(windows)]
 #[test]
 fn a_bind_through_an_in_vault_junction_moves_no_folder_rows() {
@@ -3055,9 +3055,10 @@ fn a_bind_below_a_junction_to_a_dot_folder_moves_no_row_under_the_dot_folder() {
 
 /// 46-03 Codex round 4: a junction whose target lies deeper than the
 /// junction's own name changes the bound path's depth. The bind step walks
-/// the folders the two paths share in depth, so a case-renamed folder above
-/// the junction still moves, or stays for a note under it, and the stored
-/// folders get their rows down to the bound note's folder. Run once with
+/// every folder of the alias path, whatever the stored path's depth, so a
+/// case-renamed folder above the junction still moves, or stays for a note
+/// under it, and the stored folders get their rows down to the bound note's
+/// folder. Run once with
 /// the renamed folder's rows moving and once with a sibling note keeping
 /// them. Before, a path whose depth changed skipped the walk: the old
 /// folder's rows stayed after its only note bound, and the stored folders
