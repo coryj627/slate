@@ -302,6 +302,53 @@ public sealed class SaveChainAdmissionTests
         Assert.Equal(Edit, h.Read("a.md"));
     });
 
+    /// <summary>Plan 47 CB-46 (#1955): a clean restore whose sentence throws
+    /// skips no step. The open tab still reloads once onto the restored
+    /// bytes, the History list still asks for focus on its head, and the
+    /// list shows the restore's new version. Main ran the steps as plain
+    /// statements, so the throw skipped the reload and everything after
+    /// it.</summary>
+    [Fact]
+    public void AHistoryRestoreWhoseSentenceThrowsStillReloadsTheTabAndAsksForTheHead() => RunSta(() =>
+    {
+        using var h = new Vault("cb46-restore-sentence-throws", ("a.md", "v0\n"));
+        (WorkspaceTabViewModel tab, HistoryVersionRow v1, List<string> alerts) = RestoreSetup(h);
+        int document = tab.ItemIdentity;
+        int rowsBefore = h.Workspace.History.DayGroups.SelectMany(group => group.Rows).Count();
+        int headRequests = 0;
+        void HeadRequested() => headRequests++;
+        h.Workspace.History.FocusHeadRequested += HeadRequested;
+        h.BeforeAnnounce = spoken =>
+        {
+            if (spoken is A11yEvent.RestoredVersionFrom)
+            {
+                throw new InvalidOperationException("the announcer failed (test seam)");
+            }
+        };
+        try
+        {
+            h.Workspace.RequestRestoreVersion(v1);
+            h.PumpUntil(() => h.Workspace.SavesIdle && h.Read("a.md") == V1, "the restore's write and its end");
+            Assert.Equal(V1, tab.Text);
+            Assert.False(tab.IsDirty);
+            Assert.Equal(document + 1, tab.ItemIdentity);
+            Assert.Equal(1, headRequests);
+            Assert.Empty(alerts);
+            // NotePersisted reloads the History list. A Modified echo of the
+            // write may reload it too, so this shows the list current, not
+            // which of the two reloaded it.
+            h.PumpUntil(
+                () => !h.Workspace.History.IsLoading
+                    && h.Workspace.History.DayGroups.SelectMany(group => group.Rows).Count() == rowsBefore + 1,
+                "the History list showing the restore's version");
+        }
+        finally
+        {
+            h.BeforeAnnounce = null;
+            h.Workspace.History.FocusHeadRequested -= HeadRequested;
+        }
+    });
+
     /// <summary>Plan 47 CB-46 (#1955): a restore core refused ends its
     /// operation before its alert, so a fault the alert throws can no longer
     /// ride the restore's ticket. It reaches the host log exactly once, as
