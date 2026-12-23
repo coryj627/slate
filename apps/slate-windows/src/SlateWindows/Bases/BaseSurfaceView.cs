@@ -1233,7 +1233,8 @@ internal sealed class BaseSurfaceView : UserControl
     /// covering moves are those whose source is the path or one of its folders: the path and
     /// each prefix that ends before a '/' are looked up, and the lowest list position among them
     /// wins. Paths are compared as <c>TryRetargetPath</c> compares them (ordinal, the path
-    /// normalized as <c>NormalizeWorkspacePath</c> does, the sources as they are).</summary>
+    /// normalized as <c>NormalizeWorkspacePath</c> does, the sources as they are), and a path
+    /// no move covers comes back as it is, as <c>TryMovePath</c> returns it.</summary>
     private sealed class HeldMoves
     {
         private readonly IReadOnlyList<BaseDocumentViewModel.RowMove> _moves;
@@ -1253,7 +1254,8 @@ internal sealed class BaseSurfaceView : UserControl
         }
 
         /// <summary><paramref name="path"/> at its moved path, by the first held move that
-        /// covers it, if any does; else the path normalized.</summary>
+        /// covers it, if any does; else the path as it is, as <c>TryMovePath</c> hands it
+        /// back (the red team's nit).</summary>
         public bool TryMove(string path, out string moved)
         {
             t_matchPathWalks++;
@@ -1279,7 +1281,7 @@ internal sealed class BaseSurfaceView : UserControl
 
             if (first == int.MaxValue)
             {
-                moved = normalized;
+                moved = path;
                 return false;
             }
 
