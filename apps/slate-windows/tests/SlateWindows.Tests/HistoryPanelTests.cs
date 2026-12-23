@@ -1,6 +1,10 @@
 // Copyright (C) 2026 Cory Joseph
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Automation.Peers;
+using System.Windows.Controls;
 using SlateWindows.Panels;
 using uniffi.slate_uniffi;
 
@@ -96,7 +100,9 @@ public sealed class HistoryPanelTests : IDisposable
 
         public VaultSession Session { get; }
 
-        public DeletedVaultScenario(Action<VaultSession> firstSession)
+        /// <param name="prepare">Runs on the vault's folder before the
+        /// first session opens (a folder a deleted note lived in).</param>
+        public DeletedVaultScenario(Action<VaultSession> firstSession, Action<string>? prepare = null)
         {
             Root = Path.Combine(
                 Path.GetTempPath(),
@@ -104,6 +110,7 @@ public sealed class HistoryPanelTests : IDisposable
             Directory.CreateDirectory(Root);
             File.WriteAllText(
                 Path.Combine(Root, "keeper.md"), "# Keeper\n\nStays.\n");
+            prepare?.Invoke(Root);
             using (VaultSession first = VaultSession.OpenFilesystem(Root))
             {
                 using var cancel = new CancelToken();
@@ -1000,5 +1007,129 @@ public sealed class HistoryPanelTests : IDisposable
         history.OpenRestoreAsStaging(head, "note0 (restored).md");
         Assert.Null(history.DestinationStaging);
         history.Shutdown();
+    }
+
+    // ---- The surface, shown ---------------------------------------------
+
+    /// <summary>
+    /// #2050 (the Panels cut): a deleted file's Restore button is named
+    /// "Restore, " and the file's path. With the string "Restore" as its
+    /// content, the button's automation peer read an underscore in that name
+    /// as an access-key marker and dropped it, so a deleted
+    /// <c>my_notes/old_file.md</c> was "Restore, mynotes/old_file.md". The
+    /// label also paints its presenter's colour, as the string's did, so the
+    /// template's disabled colour still reaches it.
+    /// </summary>
+    [Fact]
+    public void ADeletedFilesRestoreButtonKeepsThePathsUnderscores()
+    {
+        const string deletedPath = "my_notes/old_file.md";
+        const string name = "Restore, " + deletedPath;
+        using var scenario = new DeletedVaultScenario(
+            first =>
+            {
+                _ = first.SaveText(
+                    deletedPath, "# Old file\n\nSaved before deletion.\n",
+                    expectedContentHash: null);
+                DeleteOnSta(first, deletedPath);
+            },
+            prepare: root => Directory.CreateDirectory(Path.Combine(root, "my_notes")));
+        StaThread.RunPumped(() =>
+        {
+            using var host = new ShownHistory(new HistoryViewModel(scenario.Session, synchronousForTests: true));
+            host.ElementWithId<RadioButton>("HistorySegmentDeleted").IsChecked = true;
+            Assert.True(
+                PumpedDispatcher.PumpUntil(() => !host.History.IsDeletedLoading && host.History.DeletedRows.Count > 0),
+                "premise: the Deleted segment never listed its rows.");
+            PumpedDispatcher.Drain();
+            HistoryDeletedRow deleted = Assert.Single(
+                host.History.DeletedRows,
+                row => string.Equals(row.Path, deletedPath, StringComparison.Ordinal));
+            Assert.True(deleted.Recoverable, $"premise: {deletedPath} is listed but not restorable.");
+            Button restore = ShownShell.Descendants(host.View).OfType<Button>()
+                .Single(button => AutomationProperties.GetName(button) == name);
+
+            var misreads = new List<string>();
+            string? spoken = UIElementAutomationPeer.CreatePeerForElement(restore)?.GetName();
+            if (spoken != name)
+            {
+                misreads.Add($"the Restore button's peer is named \"{spoken}\", not \"{name}\"");
+            }
+
+            restore.IsEnabled = false;
+            PumpedDispatcher.Drain();
+            misreads.AddRange(LabelMisreads(restore, "the Restore button, disabled"));
+
+            Assert.True(misreads.Count == 0, string.Join("\n", misreads));
+        });
+    }
+
+    /// <summary>Where the text a button's presenter draws does not paint the
+    /// colour the presenter holds (the <c>DataHeaderAccessKeyTests</c>
+    /// reading). Premise: in that state the presenter's colour is not the
+    /// button's own, which a label whose logical parent is the button would
+    /// inherit; else the reading proves nothing.</summary>
+    private static List<string> LabelMisreads(Button owner, string what)
+    {
+        ContentPresenter presenter = ShownShell.Descendants(owner).OfType<ContentPresenter>()
+            .FirstOrDefault(candidate => ReferenceEquals(candidate.TemplatedParent, owner))
+            ?? throw new Xunit.Sdk.XunitException($"{what}: the button's template has no presenter of its own");
+        TextBlock label = presenter.Content as TextBlock
+            ?? ShownShell.Descendants(presenter).OfType<TextBlock>().FirstOrDefault()
+            ?? throw new Xunit.Sdk.XunitException($"{what}: its presenter draws no text");
+        System.Windows.Media.Color held = ColorOf(System.Windows.Documents.TextElement.GetForeground(presenter));
+        System.Windows.Media.Color inherited = ColorOf(owner.Foreground);
+        Assert.True(
+            held != inherited,
+            $"premise: {what}: its presenter holds {held}, the button's own colour too, so the state is not seen");
+        System.Windows.Media.Color painted = ColorOf(label.Foreground);
+        return painted == held
+            ? []
+            : [$"{what}: the label paints {painted} where its presenter holds {held} (the button has {inherited})"];
+    }
+
+    private static System.Windows.Media.Color ColorOf(System.Windows.Media.Brush brush) =>
+        brush is System.Windows.Media.SolidColorBrush solid
+            ? solid.Color
+            : throw new Xunit.Sdk.XunitException($"a {brush.GetType().Name}, not a solid colour");
+
+    /// <summary>The history surface in a window of its own, shown and never
+    /// activated, over <paramref name="history"/>.</summary>
+    private sealed class ShownHistory : IDisposable
+    {
+        private readonly Window _window;
+
+        public ShownHistory(HistoryViewModel history)
+        {
+            History = history;
+            View = new HistorySurfaceView { Model = history };
+            _window = new Window
+            {
+                Content = View,
+                Width = 900,
+                Height = 700,
+                ShowInTaskbar = false,
+                WindowStyle = WindowStyle.None,
+                ShowActivated = false,
+            };
+            _window.Show();
+            _window.UpdateLayout();
+            PumpedDispatcher.Drain();
+        }
+
+        public HistoryViewModel History { get; }
+
+        public HistorySurfaceView View { get; }
+
+        public T ElementWithId<T>(string automationId)
+            where T : FrameworkElement =>
+            ShownShell.Descendants(View).OfType<T>()
+                .First(element => AutomationProperties.GetAutomationId(element) == automationId);
+
+        public void Dispose()
+        {
+            _window.Close();
+            History.Shutdown();
+        }
     }
 }
