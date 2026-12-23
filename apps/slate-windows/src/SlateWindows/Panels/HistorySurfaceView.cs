@@ -793,12 +793,17 @@ internal sealed class HistorySurfaceView : UserControl
             var restore = new Button
             {
                 // The DIRECT primary flow — no follow-up prompt, so no
-                // ellipsis (the mac label).
-                Content = "Restore",
+                // ellipsis (the mac label). #2050: a TextBlock, not a
+                // string. With a string content the button's peer reads an
+                // underscore in the name below as an access-key marker and
+                // drops it: a deleted my_notes/old_file.md was named
+                // "Restore, mynotes/old_file.md".
+                Content = new TextBlock { Text = "Restore" },
                 HorizontalAlignment = HorizontalAlignment.Left,
                 Margin = new Thickness(0, 2, 0, 0),
                 Padding = new Thickness(8, 1, 8, 1),
             };
+            TakesItsPresentersColour((TextBlock)restore.Content);
             AutomationProperties.SetName(restore, $"Restore, {row.Path}");
             AutomationProperties.SetHelpText(restore, "Restore this deleted file.");
             restore.Click += (_, _) =>
@@ -1081,6 +1086,20 @@ internal sealed class HistorySurfaceView : UserControl
         }
         return null;
     }
+
+    /// <summary>#2050, after plan 47 CB-22b: a TextBlock set as a button's
+    /// Content is its logical child and would inherit the button's
+    /// Foreground, but the template puts its state colours (pointer over,
+    /// pressed, disabled; High Contrast's Highlight and GrayText) on the
+    /// ContentPresenter that draws it. So the text takes the presenter's
+    /// colour, as a string's generated TextBlock does.</summary>
+    private static void TakesItsPresentersColour(TextBlock text) =>
+        text.SetBinding(TextBlock.ForegroundProperty, new System.Windows.Data.Binding
+        {
+            Path = new PropertyPath(System.Windows.Documents.TextElement.ForegroundProperty),
+            RelativeSource = new System.Windows.Data.RelativeSource(
+                System.Windows.Data.RelativeSourceMode.FindAncestor, typeof(ContentPresenter), 1),
+        });
 
     private static AutomationPresentationTextBlock PresentationCaption(string text)
     {
