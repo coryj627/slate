@@ -1651,62 +1651,114 @@ internal sealed partial class WorkspaceViewModel
             });
             return;
         }
-        RunOnDispatcher(() =>
+        RunOnDispatcher(() => PublishQueriesRegistry(generation, savedQueries, baseFiles, dashboards));
+    }
+
+    /// <summary>Publishes one registry read into the Queries leaf's three
+    /// lists, on the dispatcher, unless a newer refresh was started or the
+    /// workspace is gone.</summary>
+    /// <remarks>Plan 47 CB-46 (#1955, red team F2): a list is rebuilt
+    /// (Clear and Add) only when its listing changed. The rebuild replaces
+    /// every row, the one under the keys too, which the screen reader hears
+    /// as a focus change, so a list the read leaves unchanged keeps every
+    /// row the same element. A base file's index time is not part of its
+    /// listing: a rewrite outside Slate moves it, and nothing reads it. The
+    /// republish events are raised around every publication, so the window's
+    /// re-seat runs whichever lists were rebuilt.</remarks>
+    private void PublishQueriesRegistry(
+        int generation,
+        SavedQuerySummary[] savedQueries,
+        BaseFileSummary[] baseFiles,
+        DashboardSummary[] dashboards)
+    {
+        if (_workspaceDisposed
+            || Volatile.Read(ref _queriesRefreshGeneration) != generation)
         {
-            if (_workspaceDisposed
-                || Volatile.Read(ref _queriesRefreshGeneration) != generation)
+            return;
+        }
+
+        // The list's order, which the spoken-name authority composes
+        // over too (SavedQueriesInListOrder).
+        Dictionary<string, SavedQuerySummary> savedById = savedQueries.ToDictionary(s => s.Id, StringComparer.Ordinal);
+        SavedQuerySummary[] savedListed =
+        [
+            .. SavedQueriesInListOrder(savedQueries.Select(s => (s.Id, s.Name)))
+                .Select(entry => savedById[entry.Id]),
+        ];
+        BaseFileSummary[] filesListed = [.. baseFiles.OrderBy(f => f.Path, StringComparer.OrdinalIgnoreCase)];
+        Dictionary<string, DashboardSummary> dashboardById = dashboards.ToDictionary(d => d.Id, StringComparer.Ordinal);
+        DashboardSummary[] dashboardsListed =
+        [
+            .. DashboardsInListOrder(dashboards.Select(d => (d.Id, d.Name)))
+                .Select(entry => dashboardById[entry.Id]),
+        ];
+        // W7-7 PR 4 (#1247, R-5; the completeness sweep's G5): the view
+        // re-seats its selection by identity in THIS dispatcher
+        // operation, before WPF re-evaluates a focused element the
+        // rebuild disabled (every action button follows the selection)
+        // or removed (a row).
+        BaseQueriesRepublishing?.Invoke();
+        // Plan 47 CB-17b (red team F4): the end is said whatever happens between, so
+        // the window's flag, which holds the three action groups on through the
+        // rebuild, always falls.
+        try
+        {
+            if (!SavedQueries.SequenceEqual(savedListed))
             {
-                return;
+                Republish(SavedQueries, savedListed);
             }
-            // W7-7 PR 4 (#1247, R-5; the completeness sweep's G5): the view
-            // re-seats its selection by identity in THIS dispatcher
-            // operation, before WPF re-evaluates a focused element the
-            // rebuild disabled (every action button follows the selection)
-            // or removed (a row).
-            BaseQueriesRepublishing?.Invoke();
-            // Plan 47 CB-17b (red team F4): the end is said whatever happens between, so
-            // the window's flag, which holds the three action groups on through the
-            // rebuild, always falls.
-            try
+
+            if (!BaseFiles.SequenceEqual(filesListed, BaseFileListing.Comparer))
             {
-                // The list's order, which the spoken-name authority composes
-                // over too (SavedQueriesInListOrder).
-                SavedQueries.Clear();
-                Dictionary<string, SavedQuerySummary> savedById = savedQueries.ToDictionary(s => s.Id, StringComparer.Ordinal);
-                foreach ((string id, string _) in SavedQueriesInListOrder(savedQueries.Select(s => (s.Id, s.Name))))
-                {
-                    SavedQueries.Add(savedById[id]);
-                }
-                BaseFiles.Clear();
-                foreach (BaseFileSummary file in baseFiles
-                    .OrderBy(f => f.Path, StringComparer.OrdinalIgnoreCase))
-                {
-                    BaseFiles.Add(file);
-                }
-                Dashboards.Clear();
-                Dictionary<string, DashboardSummary> dashboardById = dashboards.ToDictionary(d => d.Id, StringComparer.Ordinal);
-                foreach ((string id, string _) in DashboardsInListOrder(dashboards.Select(d => (d.Id, d.Name))))
-                {
-                    Dashboards.Add(dashboardById[id]);
-                }
-                // Pins prune to live ids (the mac rule).
-                _pinnedSavedQueryIds.RemoveWhere(id =>
-                    !savedQueries.Any(s => string.Equals(s.Id, id, StringComparison.Ordinal)));
+                Republish(BaseFiles, filesListed);
             }
-            finally
+
+            if (!Dashboards.SequenceEqual(dashboardsListed))
             {
-                BaseQueriesRepublished?.Invoke();
+                Republish(Dashboards, dashboardsListed);
             }
-        });
+        }
+        finally
+        {
+            BaseQueriesRepublished?.Invoke();
+        }
+
+        // Pins prune to live ids (the mac rule).
+        _pinnedSavedQueryIds.RemoveWhere(id => !savedById.ContainsKey(id));
+    }
+
+    /// <summary>Rebuilds <paramref name="list"/> as <paramref name="items"/>.</summary>
+    private static void Republish<T>(System.Collections.ObjectModel.ObservableCollection<T> list, IEnumerable<T> items)
+    {
+        list.Clear();
+        foreach (T item in items)
+        {
+            list.Add(item);
+        }
+    }
+
+    /// <summary>A base file's listing in the Queries leaf: every field of
+    /// its summary but the time it was indexed.</summary>
+    private sealed class BaseFileListing : IEqualityComparer<BaseFileSummary>
+    {
+        internal static BaseFileListing Comparer { get; } = new();
+
+        public bool Equals(BaseFileSummary? x, BaseFileSummary? y) =>
+            x is null || y is null
+                ? ReferenceEquals(x, y)
+                : x with { IndexedAtMs = y.IndexedAtMs } == y;
+
+        public int GetHashCode(BaseFileSummary obj) => StringComparer.Ordinal.GetHashCode(obj.Path);
     }
 
     /// <summary>W7-7 PR 4 (#1247; G5): raised on the dispatcher just before
-    /// the Queries leaf's three registry lists are rebuilt (Clear + Add),
-    /// in the same dispatcher operation as <see cref="BaseQueriesRepublished"/>.</summary>
+    /// a registry read is published into the Queries leaf's three lists,
+    /// each rebuilt (Clear + Add) when its listing changed, in the same
+    /// dispatcher operation as <see cref="BaseQueriesRepublished"/>.</summary>
     internal event Action? BaseQueriesRepublishing;
 
-    /// <summary>Raised on the dispatcher just after the three lists are
-    /// rebuilt, in the rebuild's own dispatcher operation.</summary>
+    /// <summary>Raised on the dispatcher just after a registry read is
+    /// published, in the publication's own dispatcher operation.</summary>
     internal event Action? BaseQueriesRepublished;
 
     internal void ToggleSavedQueryPin(string id)
