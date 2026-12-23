@@ -93,19 +93,25 @@ internal sealed partial class FilesSidebarViewModel
             .Count();
     }
 
+    /// <summary>Plan 47 CB-46 (#1955 comment 6978967335 A13): the start of
+    /// the detail core gives a landed rewrite's bookkeeping failure (session.rs,
+    /// <c>classify_rewrite_after_save_error</c>).</summary>
+    internal const string LandedRewriteBookkeepingFailure = "rewrite reached disk but bookkeeping failed";
+
     /// <summary>Plan 47 CB-46 (#1955 comment 6978967335 A13): the report's
-    /// failures less each landed rewrite. A rewrite that reached disk and
-    /// whose bookkeeping then failed is listed twice by core: once in
-    /// <c>Rewritten</c> and once in <c>Failed</c> as an <c>other</c>
-    /// failure for the same path (session.rs,
-    /// <c>classify_rewrite_after_save_error</c>). Its links were updated, so
-    /// it is counted in the suffix and not said to have failed. Each
-    /// <c>Rewritten</c> entry takes away one <c>other</c> failure for its
-    /// path, matched by path and kind, never by the failure's text. Any
-    /// further failure for that path still surfaces: a landed rewrite whose
-    /// op-log anchor then failed carries a second <c>other</c> failure, and
-    /// a write conflict, malformed frontmatter or a cancel never comes with
-    /// a <c>Rewritten</c> entry.</summary>
+    /// failures less each landed rewrite's bookkeeping failure. A rewrite that
+    /// reached disk and whose bookkeeping then failed is listed twice by core:
+    /// once in <c>Rewritten</c> and once in <c>Failed</c>, as an <c>other</c>
+    /// failure for the same path whose detail starts with
+    /// <see cref="LandedRewriteBookkeepingFailure"/>. Its links were updated,
+    /// so it is counted in the suffix and not said to have failed. Each
+    /// <c>Rewritten</c> entry takes away at most one failure for its path, and
+    /// only one of kind <c>other</c> with core's landed words (the lead's
+    /// text match). Every other failure for that path still surfaces: a landed
+    /// rewrite whose op-log anchor then failed carries a second <c>other</c>
+    /// failure in other words, a compound folder-note rename whose second hop
+    /// genuinely failed a note its first hop rewrote carries one too, and a
+    /// write conflict, malformed frontmatter or a cancel is never matched.</summary>
     private static List<RewriteFailure> FailuresNotLanded(StructuralReport report)
     {
         var failed = new List<RewriteFailure>(report.Failed);
@@ -113,7 +119,8 @@ internal sealed partial class FilesSidebarViewModel
         {
             int index = failed.FindIndex(failure =>
                 string.Equals(failure.Path, landed.Path, StringComparison.Ordinal)
-                && string.Equals(failure.Kind.Kind, "other", StringComparison.Ordinal));
+                && string.Equals(failure.Kind.Kind, "other", StringComparison.Ordinal)
+                && failure.Kind.Detail.StartsWith(LandedRewriteBookkeepingFailure, StringComparison.Ordinal));
             if (index >= 0)
             {
                 failed.RemoveAt(index);
