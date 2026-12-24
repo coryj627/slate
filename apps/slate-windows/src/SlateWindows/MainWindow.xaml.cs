@@ -1484,12 +1484,19 @@ public partial class MainWindow : Window
         });
     }
 
-    /// <summary>#2103: F10 with nothing held, or Alt by itself (either Alt; AltGr comes with
-    /// Ctrl), the two keys whose unhandled press enters the system menu's mode.</summary>
-    private static bool IsAMenuModeKeyAlone(KeyEventArgs e, ModifierKeys modifiers) =>
+    /// <summary>#2103: F10 pressed with nothing held. Its press left unhandled reaches
+    /// DefWindowProc, which enters the system menu's mode.</summary>
+    private static bool IsF10PressedAlone(KeyEventArgs e, ModifierKeys modifiers) =>
+        e.Key == Key.System && e.SystemKey == Key.F10 && modifiers == ModifierKeys.None;
+
+    /// <summary>#2103: F10 or either Alt released with nothing held. A bare Alt is released
+    /// with nothing held; AltGr's release comes with Ctrl held, so it is not one. A release
+    /// left unhandled reaches WPF's menu mode, which enters the logo's menu after a bare Alt
+    /// or F10, and DefWindowProc, which enters the system menu's mode.</summary>
+    private static bool IsAMenuModeKeyReleasedAlone(KeyEventArgs e, ModifierKeys modifiers) =>
         e.Key == Key.System
-        && ((e.SystemKey == Key.F10 && modifiers == ModifierKeys.None)
-            || ((e.SystemKey is Key.LeftAlt or Key.RightAlt) && modifiers == ModifierKeys.Alt));
+        && (e.SystemKey is Key.F10 or Key.LeftAlt or Key.RightAlt)
+        && modifiers == ModifierKeys.None;
 
     /// <summary>#2093: a pane boundary's queued landing gives way to a sheet or an overlay,
     /// or a modal loop, that opened before it ran: the surface holds the keys. Not to the
@@ -1498,6 +1505,30 @@ public partial class MainWindow : Window
     /// modal, where the chord said they would go.</summary>
     private bool BoundaryLandingStandsDown() =>
         IsASheetOrAnOverlay(OpenModalSurface) || _modalLoops.IsModalLoopActive;
+
+    /// <summary>The window's bubbling key-up route, after every element's own handlers.
+    /// #2103: under a modal surface it takes the release of F10 alone and of a bare Alt,
+    /// read by the surface open at the release. A release taken here reaches neither WPF's
+    /// menu mode, which skips a handled release and stops tracking the key, nor
+    /// DefWindowProc, whose system menu mode would give the next arrow or letter to a menu
+    /// no one sees, out of the surface. The release is taken on the way up, not in the
+    /// preview: a release taken in the preview raises no key-up, so WPF would still track
+    /// the Alt as pressed and read the next press as a second key. A bare Alt's press is
+    /// not taken, so WPF shows the access-key cues and the focus rectangle as on main.
+    /// While the palette is sealed the preview route takes every release first (#1275,
+    /// <see cref="SealTakes"/>).</summary>
+    private void Window_KeyUp(object sender, KeyEventArgs e)
+    {
+        if (SealTakes(e))
+        {
+            return;
+        }
+
+        if (OpenModalSurface is not null && IsAMenuModeKeyReleasedAlone(e, Keyboard.Modifiers))
+        {
+            e.Handled = true;
+        }
+    }
 
     /// <summary>The window's tunnelling key route, ahead of every focused
     /// control's own handlers. An unmodified Escape during an import
@@ -1531,12 +1562,13 @@ public partial class MainWindow : Window
             return;
         }
 
-        // #2103: F10 alone, or Alt alone, left unhandled under a modal surface reaches
-        // DefWindowProc, which enters the system menu's mode: the next arrow or letter goes to
-        // a menu no one sees, out of the surface. The surface keeps them. Handled on the way
-        // down, the key never reaches DefWindowProc, so its release opens nothing either.
-        // Shift+F10 (the context menu) and Alt+Space (the window menu) still pass.
-        if (OpenModalSurface is not null && IsAMenuModeKeyAlone(e, modifiers))
+        // #2103: F10 alone left unhandled under a modal surface reaches DefWindowProc, which
+        // enters the system menu's mode: the next arrow or letter goes to a menu no one sees,
+        // out of the surface. The surface keeps it, and Window_KeyUp takes its release. A
+        // bare Alt's press passes, so WPF shows the access-key cues as on main, and
+        // Window_KeyUp takes its release. Shift+F10 (the context menu) and Alt+Space (the
+        // window menu) pass.
+        if (OpenModalSurface is not null && IsF10PressedAlone(e, modifiers))
         {
             e.Handled = true;
             return;
