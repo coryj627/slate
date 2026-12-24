@@ -308,6 +308,48 @@ public sealed partial class FilesRegionLandingTests
         AssertNothingOpenedOrSaid(host, opened, arm);
     });
 
+    /// <summary>Plan 47 CB-46 (#1955, 7287169201.1): the reader selects a
+    /// folder's "Loading…" row while the folder loads, and the folder's own
+    /// load replaces it. The selection is then a row no list and no tree
+    /// holds, so the next publication lets go of it, silently: nothing
+    /// opens and nothing is said. Before, the publication took it for a
+    /// list's row, whose file it looks up, and a placeholder has no file,
+    /// so no publication ever let go of it.</summary>
+    [Fact]
+    public void APlaceholderTheFoldersLoadReplacedLetsGoOfTheSelection() => RunSta(() =>
+    {
+        using var host = new Host();
+        SeedNotes(host, ("docs/a.md", DateTime.Now), ("docs/b.md", DateTime.Now), ("m.md", DateTime.Now), ("z.md", DateTime.Now));
+        host.Initialize();
+        List<string> opened = TrackOpens(host);
+        FileTreeNodeViewModel docs = host.Sidebar.RootNodes.Single(node => node.Path == "docs");
+        host.HoldTreeWork();
+        docs.IsExpanded = true;
+        host.Pane.UpdateLayout();
+        PumpedDispatcher.Drain();
+        FileTreeNodeViewModel loading = Assert.Single(docs.Children);
+        Assert.True(loading is { IsPlaceholder: true, Name: "Loading…" }, $"premise: docs shows {loading.Name}, not its Loading… row");
+        host.Sidebar.SelectedNode = loading;
+        loading.IsSelected = true;
+        PumpedDispatcher.Drain();
+        Assert.Same(loading, host.Sidebar.SelectedNode);
+        ResetLog(host, opened);
+
+        host.ReleaseTreeWork();
+        Assert.True(PumpedDispatcher.PumpUntil(() => docs.HasLoadedChildren), "premise: docs never listed its rows");
+        PumpedDispatcher.PumpUntilDrained(host.Sidebar.ChildExpansionCompletion);
+        Assert.DoesNotContain(loading, EveryRow(host.Sidebar.RootNodes));
+        Assert.True(ReferenceEquals(loading, host.Sidebar.SelectedNode), $"premise: the folder's load moved the selection to {host.Sidebar.SelectedNode?.Path ?? "nothing"}");
+
+        host.Sidebar.Refresh();
+        Settle(host);
+
+        Assert.False(
+            ReferenceEquals(loading, host.Sidebar.SelectedNode),
+            "the selection is still the Loading… row docs' own load replaced, which no list and no tree holds");
+        AssertNothingOpenedOrSaid(host, opened, "the publication");
+    });
+
     /// <summary>D7: the reader clears the filter (the field emptied, the field
     /// left with only spaces, Escape in the field, or Clear filter, which the
     /// button and the palette run) after picking a result, as picked or after
