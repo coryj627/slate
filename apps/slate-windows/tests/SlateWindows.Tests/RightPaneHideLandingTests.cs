@@ -142,8 +142,8 @@ public sealed class RightPaneHideLandingTests
     /// keys to a panel with no body lands them on its line, the placeholder's stop,
     /// and not on the rail: the leaves' host's landing finds the placeholder as the
     /// leaf now shown. The keys start on a row of Outline; on its notice, Outline's
-    /// own notice keeper lands them first (on the rail, for any leaf switched to;
-    /// #2054).</summary>
+    /// own notice keeper lands them first, in the leaf now shown too (#2054's fact
+    /// below).</summary>
     [Theory]
     [InlineData("math")]
     [InlineData("code")]

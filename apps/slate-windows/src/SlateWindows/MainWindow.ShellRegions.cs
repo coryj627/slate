@@ -1403,10 +1403,16 @@ public partial class MainWindow : IShellRegionHost
     }
 
     /// <summary>A leaf's own landing — the reveal's and the ring's: its
-    /// first stop, else the pane's stable stop, the rail's row.</summary>
-    private bool LandInLeaf(FrameworkElement body) =>
-        (body.IsVisible && FirstFocusable(body) is { } stop && SelectorFocus.LandOnStop(stop))
-        || LandOnRail();
+    /// first stop, else the pane's stable stop, the rail's row. Asked for a
+    /// leaf gone from view (its notice's keeper hears it go, ahead of WPF's
+    /// re-evaluation), it is the landing of the leaf now shown, as the
+    /// leaves' host's is (#2054).</summary>
+    private bool LandInLeaf(FrameworkElement body)
+    {
+        FrameworkElement shown = body.IsVisible ? body : VisibleLeafBody() ?? body;
+        return (shown.IsVisible && FirstFocusable(shown) is { } stop && SelectorFocus.LandOnStop(stop))
+            || LandOnRail();
+    }
 
     /// <summary>
     /// W7-7 PR 4 (#1247, R-5, spec §5.2.2; codex round 5): the leaves'
