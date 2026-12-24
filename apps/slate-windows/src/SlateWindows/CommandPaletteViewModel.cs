@@ -871,9 +871,11 @@ internal sealed class CommandPaletteViewModel : BindableBase
     }
 
     /// <summary>
-    /// Close the palette and drop the ranked rows. Rows are cleared
-    /// while the overlay is still realised so UIA clients do not retain
-    /// orphaned children (the Quick Open precedent).
+    /// Close the palette and drop the ranked rows. The list does not
+    /// take the change: it keeps its rows and selection, collapsed and
+    /// out of the control view, until the palette opens again and its
+    /// field has the keys (#1955,
+    /// <see cref="CommandPaletteResultsPresenter.ReplaceTheRowsTheCloseKept"/>).
     /// </summary>
     public void Dismiss()
     {

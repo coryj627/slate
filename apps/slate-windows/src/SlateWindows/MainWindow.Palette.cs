@@ -281,9 +281,9 @@ public partial class MainWindow
             {
                 case Key.Escape:
                     // #1955: from a results row, the keys go to the field first, as Enter's
-                    // do (P9 step 1). Back and the dismissal both empty the list, and the
-                    // dismissal collapses the overlay too, in this call: a row holding the
-                    // keys would go off screen and out of the list under them.
+                    // do (P9 step 1). Back empties the list and the dismissal collapses the
+                    // overlay, in this call: a row holding the keys would go out of the list
+                    // or off screen under them.
                     if (Keyboard.FocusedElement is DependencyObject keys && IsInThePaletteResults(keys))
                     {
                         _ = CommandPaletteSearchTextBox.Focus();
