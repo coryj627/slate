@@ -1419,6 +1419,12 @@ public partial class MainWindow : Window
     {
         _ = _focusRequests.Post(Dispatcher, DispatcherPriority.Normal, () =>
         {
+            // #2093: a surface or a box that opened while this waited owns the keys.
+            if (BoundaryLandingStandsDown())
+            {
+                return;
+            }
+
             if (boundary == WorkspaceFocusBoundary.Files)
             {
                 WorkspaceColumns.UpdateLayout();
@@ -1448,10 +1454,17 @@ public partial class MainWindow : Window
                 // callback must not move the keys); a pane whose controls are
                 // disabled (Term I7) falls through to the rail.
                 _ = _focusRequests.Post(Dispatcher, DispatcherPriority.Background, () =>
+                {
+                    if (BoundaryLandingStandsDown())
+                    {
+                        return;
+                    }
+
                     Graph.GraphInspectorView.LandBoundary(
                         _viewModel.Workspace is WorkspaceViewModel current && current.IsGraphInspectorShown,
                         GraphInspectorSurface.FocusFirstStop,
-                        () => _ = LandOnRail()));
+                        () => _ = LandOnRail());
+                });
             }
             else if (boundary == WorkspaceFocusBoundary.RightPaneEdge)
             {
@@ -1470,6 +1483,12 @@ public partial class MainWindow : Window
             }
         });
     }
+
+    /// <summary>#2093: a pane boundary's queued landing gives way to a modal surface, or a
+    /// modal loop, that opened before it ran: the surface holds the keys, as the editor's
+    /// landing gives way (<see cref="FocusEditorPane"/>).</summary>
+    private bool BoundaryLandingStandsDown() =>
+        OpenModalSurface is not null || _modalLoops.IsModalLoopActive;
 
     /// <summary>The window's tunnelling key route, ahead of every focused
     /// control's own handlers. An unmodified Escape during an import
