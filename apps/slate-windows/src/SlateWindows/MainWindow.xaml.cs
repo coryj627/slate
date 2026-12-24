@@ -534,9 +534,24 @@ public partial class MainWindow : Window
         RecentVaultJumpList.Apply(_viewModel.RecentVaults);
     }
 
+    /// <summary>A return to the welcome view gives Open Vault the keys once the return's
+    /// own notifications have run. While a sheet or an overlay is open over the view,
+    /// Settings over an open that failed for one, the topmost surface keeps them instead:
+    /// Open Vault lies behind it, where an Enter would press it and Escape would not reach
+    /// the sheet.</summary>
     private void ViewModel_ReturnedToWelcome(object? sender, EventArgs e)
     {
-        _ = Dispatcher.InvokeAsync(() => OpenVaultButton.Focus());
+        _ = Dispatcher.InvokeAsync(() =>
+        {
+            if (IsASheetOrAnOverlay(OpenModalSurface))
+            {
+                _ = LandTheTopmostOpeningAgain();
+            }
+            else
+            {
+                _ = OpenVaultButton.Focus();
+            }
+        });
     }
 
     private void ViewModel_WorkspaceReady(object? sender, EventArgs e)

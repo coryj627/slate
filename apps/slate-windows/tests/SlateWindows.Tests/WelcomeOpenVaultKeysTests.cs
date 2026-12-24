@@ -99,10 +99,10 @@ public sealed class WelcomeOpenVaultKeysTests
     /// <summary>The keys on the window itself, the welcome view showing: an Enter raises no
     /// folder picker. This pins what the window does once Open Vault is no default button.
     /// It is no resting place a reader reaches: the window hands keys given to it on to the
-    /// element it remembers, Open Vault, and every return to the welcome view lands them
-    /// there (WindowTabWrapTests), so the window keeps no Enter binding of its own for it.
-    /// That includes an open that fails while Settings is open over the view: the keys land
-    /// on Open Vault behind the sheet, as on main, and an Enter there presses it.
+    /// element it remembers, Open Vault, and every return to the welcome view with no sheet
+    /// open lands them there (WindowTabWrapTests), so the window keeps no Enter binding of
+    /// its own for it. Under a sheet a return leaves them in the sheet
+    /// (<see cref="AnOpenThatFailsUnderSettingsLeavesTheKeysInSettings"/>).
     /// On main the Enter is read as the access key "\r" in the window's scope and presses
     /// Open Vault.</summary>
     [Fact]
