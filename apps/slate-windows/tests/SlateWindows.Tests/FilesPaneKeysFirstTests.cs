@@ -1117,6 +1117,57 @@ public sealed class FilesPaneKeysFirstTests
         _ = pane.Node("docs/inner.md");
     });
 
+    /// <summary>Plan 47 CB-46 (Codoki on #2225): a handler that throws as Collapse all
+    /// turns Expand loaded folders off does not keep the run from being cancelled. The
+    /// run's held read ends by the cancellation alone, nothing leaves the command, and
+    /// nothing counts as a folder load after it. Before the fix the throw came ahead of
+    /// the cancel, which was then never made: the read ran on with no way left to
+    /// cancel it, and every close was refused until it returned.</summary>
+    [Fact]
+    public void AThrowAsCollapseAllTurnsExpandLoadedOffStillCancelsTheRun() => RunSta(() =>
+    {
+        using var host = new ShownShell(("a.md", "# A\n"), ("docs/inner.md", "# Inner\n"));
+        var tree = new HeldTreeWorker();
+        using var pane = new FilesPane(host, treeWorker: tree.Run);
+        Button expand = Assert.IsAssignableFrom<Button>(host.Body("SidebarExpandLoaded"));
+        Button collapse = Assert.IsAssignableFrom<Button>(host.Body("SidebarCollapseAll"));
+        pane.TakeTheKeys(expand);
+        tree.Hold = true;
+        bool threw = false;
+        void ThrowAsTheRunTurnsOff(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+        {
+            if (!threw && e.PropertyName == nameof(FilesSidebarViewModel.IsExpandingLoaded) && !pane.Sidebar.IsExpandingLoaded)
+            {
+                threw = true;
+                throw new InvalidOperationException("a handler throws as Expand loaded folders turns off");
+            }
+        }
+
+        try
+        {
+            Press(expand);
+            Assert.True(PumpedDispatcher.PumpUntil(() => tree.Held == 1, TimeSpan.FromSeconds(10)), "the run never reached its folder read");
+            host.Settle();
+            Task run = pane.Sidebar.ExpandLoadedCompletion;
+            pane.Sidebar.PropertyChanged += ThrowAsTheRunTurnsOff;
+            Exception? escaped = Record.Exception(() => Press(collapse));
+
+            Assert.True(threw, "premise: the handler never threw");
+            Assert.True(
+                PumpedDispatcher.PumpUntil(() => run.IsCompleted, TimeSpan.FromSeconds(10)),
+                "the run was never cancelled: its read is still held");
+            host.Settle();
+            Assert.Null(escaped);
+            Assert.False(pane.Sidebar.IsExpandingLoaded, "Expand loaded folders still reads as running");
+            Assert.False(pane.Sidebar.IsLoadingChildren, "the cancelled run still counts as a folder load, so every close would be refused");
+        }
+        finally
+        {
+            pane.Sidebar.PropertyChanged -= ThrowAsTheRunTurnsOff;
+            tree.Release();
+        }
+    });
+
     /// <summary>Plan 47 CB-46 (#1955 comment 7080803604, item 5; the lead's option (i)):
     /// Collapse all cancels a live Expand loaded folders run whose folder read has not
     /// returned, and a close then is refused as it always was, with the same sentence, while
