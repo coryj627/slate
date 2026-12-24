@@ -34,6 +34,11 @@ internal sealed partial class FilesSidebarViewModel
     /// anything, judged by its path at the next run that decides.</summary>
     private FileTreeNodeViewModel? _detachedResult;
 
+    /// <summary>Plan 47 CB-46 (#1955, 7287169201.3): the detached pick, read
+    /// by the fact that it does not outlive the filter. It cannot misfire, so
+    /// only the record itself shows it pinned.</summary>
+    internal FileTreeNodeViewModel? DetachedResultForTests => _detachedResult;
+
     /// <summary>Plan 47 CB-46 (#1955, 7287169201.2): the picked note's tree
     /// row that a run's hand-off seated when the run dropped the reader's
     /// result (<see cref="HandAnUnshownSelectionToTheTree"/>). A later run

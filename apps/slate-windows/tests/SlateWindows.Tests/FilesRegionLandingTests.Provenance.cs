@@ -1544,6 +1544,105 @@ public sealed partial class FilesRegionLandingTests
         AssertNothingOpenedOrSaid(host, opened, "the runs");
     });
 
+    /// <summary>Plan 47 CB-46 (#1955, 7287169201.3): a refused query leaves
+    /// the reader's result detached, and the filter's end (the field emptied,
+    /// the field left with only spaces, or Clear filter) hands the selection
+    /// to the note's tree row. The detached pick goes with the filter: no
+    /// record keeps that row object once the filter has ended. Before, only
+    /// the next run that decided let go of it, possibly never in the
+    /// session.</summary>
+    [Theory]
+    [InlineData("emptied")]
+    [InlineData("whitespace")]
+    [InlineData("clear filter")]
+    public void TheFiltersEndForgetsADetachedPick(string route) => RunSta(() =>
+    {
+        using var host = new Host();
+        SeedNotes(host, ("m.md", DateTime.Now), ("alpha a.md", DateTime.Now), ("alpha b.md", DateTime.Now));
+        host.Initialize();
+        FileTreeNodeViewModel m = host.Sidebar.RootNodes.Single(node => node.Path == "m.md");
+        SelectAndLand(host, m);
+        FilterFor(host, "alpha", 2);
+        FileTreeNodeViewModel result = PickInList(host, "SidebarFilterResults", host.Sidebar.FilterResults, "alpha a.md");
+        host.Sidebar.FilterText = "alpha #";
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => host.Sidebar.FilterCompletion.IsCompleted && host.Sidebar.FilterResults.Count == 0 && host.Sidebar.Status == "Filter could not be applied."),
+            $"premise: the run did not fail (status '{host.Sidebar.Status}', {host.Sidebar.FilterResults.Count} results)");
+        Assert.True(ReferenceEquals(result, host.Sidebar.DetachedResultForTests), "premise: the failed run did not hold the pick detached");
+
+        EndTheFilter(host, route);
+        Settle(host);
+
+        Assert.False(host.Sidebar.IsFilterActive, "premise: the filter is still on");
+        Assert.True(
+            host.Sidebar.DetachedResultForTests is null,
+            $"{route}: the detached pick {host.Sidebar.DetachedResultForTests?.Path} outlived the filter");
+    });
+
+    /// <summary>Plan 47 CB-46 (#1955, 7287169201.2 and .3): the hand-off's
+    /// record goes with the filter too. A run drops the reader's result and
+    /// the hand-off seats the note's tree row; the filter ends, and the
+    /// reader, on that tree row now shown, filters again for a query that
+    /// lists the note. The selection stays the tree's row and the list marks
+    /// nothing, as for any tree row selected when a filter starts. A record
+    /// kept past the filter's end would make the note's results row the
+    /// selection.</summary>
+    [Theory]
+    [InlineData("emptied")]
+    [InlineData("whitespace")]
+    [InlineData("clear filter")]
+    public void AFilterAfterTheFiltersEndLeavesAHandedOffNoteOnItsTreeRow(string route) => RunSta(() =>
+    {
+        using var host = new Host();
+        SeedNotes(host, ("m.md", DateTime.Now), ("alpha a.md", DateTime.Now), ("alpha b.md", DateTime.Now));
+        File.WriteAllText(Path.Combine(host.Root, "alpha b.md"), "# alpha b\n\n#todo\n");
+        host.Initialize();
+        List<string> opened = TrackOpens(host);
+        FileTreeNodeViewModel m = host.Sidebar.RootNodes.Single(node => node.Path == "m.md");
+        SelectAndLand(host, m);
+        FilterFor(host, "alpha", 2);
+        ListBox list = host.ElementWithId<ListBox>("SidebarFilterResults");
+        _ = PickInList(host, "SidebarFilterResults", host.Sidebar.FilterResults, "alpha a.md");
+        host.Sidebar.FilterText = "alpha #todo";
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => host.Sidebar.FilterCompletion.IsCompleted && host.Sidebar.FilterResults.Count == 1 && host.Sidebar.FilterResults[0].Path == "alpha b.md"),
+            $"premise: the run did not list alpha b.md alone ({string.Join(", ", host.Sidebar.FilterResults.Select(row => row.Path))})");
+        FileTreeNodeViewModel note = host.Sidebar.RootNodes.Single(node => node.Path == "alpha a.md");
+        Assert.True(ReferenceEquals(note, host.Sidebar.SelectedNode), "premise: the drop did not hand the pick to its tree row");
+        EndTheFilter(host, route);
+        Settle(host);
+        Assert.False(host.Sidebar.IsFilterActive, "premise: the filter is still on");
+        Assert.True(ReferenceEquals(note, host.Sidebar.SelectedNode), "premise: the filter's end moved the selection off the tree's row");
+        ResetLog(host, opened);
+
+        FilterFor(host, "alpha", 2);
+        Settle(host);
+
+        Assert.True(
+            ReferenceEquals(note, host.Sidebar.SelectedNode),
+            $"{route}: the selection is {host.Sidebar.SelectedNode?.Path ?? "nothing"} ({(host.Sidebar.SelectedNode is { } now && host.Sidebar.FilterResults.Contains(now) ? "a results row" : "not the tree's row")}), not the tree's row of alpha a.md");
+        Assert.Null(list.SelectedItem);
+        AssertNothingOpenedOrSaid(host, opened, "the new filter");
+    });
+
+    /// <summary>The reader ends the filter by <paramref name="route"/>: the
+    /// field emptied, the field left with only spaces, or Clear filter.</summary>
+    private static void EndTheFilter(Host host, string route)
+    {
+        switch (route)
+        {
+            case "emptied":
+                host.Sidebar.FilterText = string.Empty;
+                break;
+            case "whitespace":
+                host.Sidebar.FilterText = " ";
+                break;
+            default:
+                host.Sidebar.ClearFilterCommand.Execute(null);
+                break;
+        }
+    }
+
     // ---- helpers --------------------------------------------------------
 
     private sealed record Held(Dictionary<string, TreeViewItem> Containers, Dictionary<string, AutomationPeer> Peers, AutomationPeer Tree);
