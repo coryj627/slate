@@ -1192,7 +1192,17 @@ internal sealed partial class FilesSidebarViewModel
             // counts as a folder load until the run's last step, so a close is
             // still refused under it (the lead's option (i)).
             _ = Interlocked.Increment(ref _cancelledBulkRunsReading);
-            IsExpandingLoaded = false;
+            try
+            {
+                IsExpandingLoaded = false;
+            }
+            catch (Exception exception)
+            {
+                // A handler that throws on the state change must not keep the
+                // run from being cancelled below: nothing else holds its
+                // cancellation any more (Codoki on #2225).
+                HostLog.Write(HostDiagnosticEvent.SidebarBulkExpansionShutdownFailed, exception);
+            }
         }
 
         CancelAndDisposeWithoutThrowing(
