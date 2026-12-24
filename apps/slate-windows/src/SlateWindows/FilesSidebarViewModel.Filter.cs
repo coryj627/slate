@@ -34,6 +34,16 @@ internal sealed partial class FilesSidebarViewModel
     /// anything, judged by its path at the next run that decides.</summary>
     private FileTreeNodeViewModel? _detachedResult;
 
+    /// <summary>Plan 47 CB-46 (#1955, 7287169201.2): the picked note's tree
+    /// row that a run's hand-off seated when the run dropped the reader's
+    /// result (<see cref="HandAnUnshownSelectionToTheTree"/>). A later run
+    /// that decides and lists the note again while that row is still the
+    /// selection makes the note's new row the selection, silently, marked
+    /// in the list, as the refused-query route does for
+    /// <see cref="_detachedResult"/>. Dropped by that run, by a run that finds
+    /// the selection moved, and by the reader's own selection.</summary>
+    private FileTreeNodeViewModel? _handedOffSeat;
+
     /// <summary>The last spoken count, de-duplicated on (query, scope,
     /// total) — mac's (key, total) with its <c>tagScopeAnnounceKey</c>: the
     /// same request published again with the same total (a refresh) is not
@@ -623,6 +633,23 @@ internal sealed partial class FilesSidebarViewModel
             : desired.FirstOrDefault(row => string.Equals(row.Path, pickedResult.Path, StringComparison.Ordinal));
         bool dropsTheSelection = decidesMatching && pickedResult is not null && listedAgain is null;
         bool comesBack = decidesMatching && pickedResult is not null && listedAgain is not null && !ReferenceEquals(listedAgain, pickedResult);
+
+        // Plan 47 CB-46 (#1955, 7287169201.2): after a hand-off the selection
+        // is the note's tree row, which is no result, so the judgement above
+        // never sees it. A run that decides and lists the note again while
+        // that row is still the selection gives it back to the list. A
+        // record whose row is no longer the selection is dropped.
+        FileTreeNodeViewModel? handedOff = _handedOffSeat is { } recorded && ReferenceEquals(SelectedNode, recorded)
+            ? recorded
+            : null;
+        if (handedOff is null)
+        {
+            _handedOffSeat = null;
+        }
+
+        FileTreeNodeViewModel? handedBack = decidesMatching && handedOff is not null
+            ? desired.FirstOrDefault(row => string.Equals(row.Path, handedOff.Path, StringComparison.Ordinal))
+            : null;
         if (!decidesMatching && pickedResult is not null)
         {
             _detachedResult = pickedResult;
@@ -665,6 +692,10 @@ internal sealed partial class FilesSidebarViewModel
         if (dropsTheSelection)
         {
             HandAnUnshownSelectionToTheTree(pickedRowOnly: true);
+            // Plan 47 CB-46 (#1955, 7287169201.2): the note's own tree row the
+            // hand-off seated, if it seated one, for a later run that lists the
+            // note again.
+            _handedOffSeat = SelectedNode is { } seatedRow && InTree(seatedRow) ? seatedRow : null;
         }
         else if (comesBack && listedAgain is not null)
         {
@@ -677,6 +708,21 @@ internal sealed partial class FilesSidebarViewModel
             }
 
             ResultsMarkSetter?.Invoke(listedAgain);
+        }
+        else if (handedBack is not null && handedOff is not null)
+        {
+            // Plan 47 CB-46 (#1955, 7287169201.2): the note a hand-off seated
+            // in the tree, listed again: its new row is the selection, as the
+            // pick was, and the list marks it, silently, as above. The tree's
+            // row gives back the tree's selection the hand-off gave it.
+            _handedOffSeat = null;
+            if (SetField(ref _selectedNode, handedBack, nameof(SelectedNode)))
+            {
+                RaiseCommandStates();
+            }
+
+            handedOff.IsSelected = false;
+            ResultsMarkSetter?.Invoke(handedBack);
         }
     }
 

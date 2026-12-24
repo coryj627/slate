@@ -824,6 +824,9 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
 
             // Plan 47 CB-39: a new selection ends a silent seat's claim on its row.
             _silentSeat = null;
+            // Plan 47 CB-46 (#1955, 7287169201.2): and a hand-off's claim on its
+            // seat, so a later run never takes the reader's own pick back.
+            _handedOffSeat = null;
 
             // Plan 47 CB-39: the reader's own selection (an arrow, a click, a
             // row taking the keys, a list's row) is the newest intent: a
