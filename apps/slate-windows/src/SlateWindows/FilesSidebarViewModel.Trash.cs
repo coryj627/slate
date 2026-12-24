@@ -56,7 +56,12 @@ internal sealed partial class FilesSidebarViewModel
         ((RelayCommand)CancelTrashCommand).RaiseCanExecuteChanged();
         if (!SessionShutdownStarted && phase != TrashPhase.Confirming)
         {
-            ReportResult(TrashStatus);
+            // #2062: Stopping answers the Cancel's own press, which moved the
+            // keys back to where they came from, so it is said at High and
+            // cuts the focus line of that landing, as ImportCancelling does.
+            ReportResult(
+                TrashStatus,
+                phase == TrashPhase.Stopping ? A11yPriority.High : A11yPriority.Medium);
         }
     }
 

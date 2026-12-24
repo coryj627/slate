@@ -726,7 +726,12 @@ public sealed class FileManagementTests
         Assert.Equal(batch ? 1 : 0, rig.Sidebar.BatchSelectionCount);
         Assert.Equal("keep", File.ReadAllText(Path.Combine(fixture.Root, "after.md")));
         Assert.Equal("Cancelled. No items were moved to the Recycle Bin.", rig.Sidebar.Status);
-        Assert.Single(announced.OfType<A11yEvent.HostComposed>(), item => item.Text.StartsWith("Stopping.", StringComparison.Ordinal));
+        A11yEvent.HostComposed stopping = Assert.Single(
+            announced.OfType<A11yEvent.HostComposed>(), item => item.Text.StartsWith("Stopping.", StringComparison.Ordinal));
+        // #2062: the Cancel's own line answers its press at High, as the
+        // import's ImportCancelling does, so it cuts the focus line of the
+        // keys' landing instead of queueing behind it.
+        Assert.Equal(A11yPriority.High, stopping.Priority);
         Assert.NotNull(token);
         Assert.ThrowsAny<VaultException>(() => session.DeleteFileStaged("after.md", token.Value));
         rig.Sidebar.UndoStructural();
