@@ -168,7 +168,11 @@ internal sealed class AppPreferencesStore
         try
         {
             File.WriteAllBytes(temporaryPath, json);
-            File.Move(temporaryPath, _filePath, overwrite: true);
+            // #1869: another process with the file open (an indexer,
+            // antivirus, a sync client), whatever it shares, refuses the
+            // replacing rename for a moment, so the save waits it out briefly
+            // before it fails.
+            SafeFile.ReplaceWhileHeld(temporaryPath, _filePath, HeldAttemptForTests);
         }
         finally
         {

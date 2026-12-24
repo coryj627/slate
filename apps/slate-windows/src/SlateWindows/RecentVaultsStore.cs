@@ -140,7 +140,9 @@ internal sealed class RecentVaultsStore
         try
         {
             File.WriteAllBytes(temporaryPath, json);
-            File.Move(temporaryPath, _filePath, overwrite: true);
+            // #1869: another process with the file open, whatever it shares,
+            // refuses the replacing rename for a moment; wait it out briefly.
+            SafeFile.ReplaceWhileHeld(temporaryPath, _filePath, HeldAttemptForTests);
         }
         finally
         {

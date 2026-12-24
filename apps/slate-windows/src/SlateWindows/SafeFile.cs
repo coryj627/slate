@@ -22,6 +22,16 @@ internal static class SafeFile
 {
     private const int ReadChunkBytes = 64 * 1024;
 
+    /// <summary>The HRESULT of a sharing violation (Win32 32).</summary>
+    private const int SharingViolation = unchecked((int)0x80070020);
+
+    /// <summary>#1869 for the device stores, which name their files by path:
+    /// the waits between a step's attempts while another process holds its
+    /// file, the first three of <see cref="AnchoredVaultStore.BriefHeldFileBackoff"/>
+    /// (70 ms). A device store's rename waits this ladder.</summary>
+    internal static IReadOnlyList<TimeSpan> HeldPathBackoff { get; } =
+        [.. AnchoredVaultStore.BriefHeldFileBackoff.Take(3)];
+
     public static byte[] ReadAllBytesBounded(
         string path,
         long maximumBytes,
@@ -102,6 +112,47 @@ internal static class SafeFile
             }
 
             offset += read;
+        }
+    }
+
+    /// <summary>A refusal another process's handle explains, for a step that
+    /// names its file by path: access denied, which .NET raises as
+    /// <see cref="UnauthorizedAccessException"/>, is a replacing rename over a
+    /// file another process has open, whatever that handle shares, and a
+    /// sharing violation the open of a file opened with no sharing. The
+    /// anchored store reads the same two codes inside its own exception
+    /// (<see cref="AnchoredVaultStore.IsHeld"/>).</summary>
+    internal static bool IsHeld(Exception exception) =>
+        exception is UnauthorizedAccessException or IOException { HResult: SharingViolation };
+
+    /// <summary>Moves <paramref name="temporaryPath"/> over
+    /// <paramref name="destinationPath"/>, waiting out a hold as
+    /// <see cref="HeldPathBackoff"/> says; after its last wait the hold's
+    /// failure is the answer. <paramref name="heldAttempt"/> runs at each held
+    /// attempt, with its index, before the wait.</summary>
+    public static void ReplaceWhileHeld(string temporaryPath, string destinationPath, Action<int>? heldAttempt) =>
+        _ = WhileHeld(
+            () =>
+            {
+                File.Move(temporaryPath, destinationPath, overwrite: true);
+                return true;
+            },
+            heldAttempt);
+
+    private static T WhileHeld<T>(Func<T> step, Action<int>? heldAttempt)
+    {
+        for (int wait = 0; ; wait++)
+        {
+            try
+            {
+                return step();
+            }
+            catch (Exception exception) when (wait < HeldPathBackoff.Count && IsHeld(exception))
+            {
+                // Waited here, not in the filter, as the anchored store waits.
+                heldAttempt?.Invoke(wait);
+                AnchoredVaultStore.WaitOutHold(HeldPathBackoff[wait]);
+            }
         }
     }
 

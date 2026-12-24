@@ -161,9 +161,10 @@ internal sealed class AnchoredVaultStore : IDisposable
     }
 
     /// <summary>A refused open or rename that another process's handle
-    /// explains: access denied (5) is the rename over a file open without
-    /// delete sharing, a sharing violation (32) the open of a file opened
-    /// with no sharing. The anchored store reports the Win32 code inside its
+    /// explains: access denied (5) is a replacing rename over a file another
+    /// handle has open, whatever that handle shares, and a sharing violation
+    /// (32) the open of a file opened with no sharing. The anchored store
+    /// reports the Win32 code inside its
     /// <see cref="IOException"/>; any other is not a hold.</summary>
     internal static bool IsHeld(IOException exception) =>
         exception.InnerException is Win32Exception { NativeErrorCode: ErrorAccessDenied or ErrorSharingViolation };
