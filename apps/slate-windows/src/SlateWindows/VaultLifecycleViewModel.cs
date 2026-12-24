@@ -727,7 +727,13 @@ internal sealed partial class VaultLifecycleViewModel
                 // after the open scan.
                 RegisterChangeFeed(activeSession, registerChangeFeed);
                 // WB-29 §2: what the store kept, before the workspace is built.
-                _hotExitOpenForAssembly = ReadHotExitForOpen(activeSession, activeCancel);
+                // #1934: then the layout, read once, and core's plan of the
+                // kept entries over its tabs: here, never on the dispatcher.
+                _hotExitOpenForAssembly = PlanHotExitForOpen(
+                    activeSession,
+                    root,
+                    ReadHotExitForOpen(activeSession, activeCancel),
+                    activeCancel);
                 hotExitRead?.Invoke();
                 return report;
             });
@@ -1611,9 +1617,9 @@ internal sealed partial class VaultLifecycleViewModel
         VaultSession session,
         string root)
     {
-        WorkspaceSnapshot? persisted = new WorkspacePersistence(
-            root,
-            root: VaultRootAnchor.Of(session)).Load();
+        // #1934: the load worker read the layout (PlanHotExitForOpen); the
+        // Files sidebar's expanded folders come from that one read.
+        WorkspaceSnapshot? persisted = _hotExitOpenForAssembly.Layout;
         FilesSidebarViewModel? sidebar = null;
         var workspace = new WorkspaceViewModel(
             session,
@@ -1633,6 +1639,8 @@ internal sealed partial class VaultLifecycleViewModel
             lifecycleGeneration: () => _generation,
             hotExitHost: ActiveHotExitHost,
             hotExitOpen: _hotExitOpenForAssembly);
+        // The workspace took the plan; the lifecycle keeps none of its texts.
+        _hotExitOpenForAssembly = HotExitOpen.None(null);
         // W4-8 (SD6/SDR-5): hand the workspace an admission gate over
         // the LIFECYCLE's per-path set instead of letting it keep its
         // own flag, which would die with it. Installed before the
@@ -2005,7 +2013,8 @@ internal sealed partial class VaultLifecycleViewModel
 
     /// <summary>WB-29 §2: on the load worker, after the open scan: the hold,
     /// the wait for this process's last session, the read. Core classifies the
-    /// entries when the workspace plans their restore (#1934).</summary>
+    /// entries when <see cref="PlanHotExitForOpen"/> plans their restore
+    /// (#1934).</summary>
     private HotExitOpen ReadHotExitForOpen(VaultSession session, CancelToken cancel)
     {
         HotExitStoreHost host = ActiveHotExitHost;
@@ -2054,6 +2063,29 @@ internal sealed partial class VaultLifecycleViewModel
             snapshot.Claims,
             null,
             Damaged: false);
+    }
+
+    /// <summary>#1934: on the load worker, after the hot-exit read: the
+    /// layout's one read, and core's plan of the kept entries over its tabs.
+    /// The plan reads and hashes every kept note's file, so it never runs on
+    /// the dispatcher. Every open carries the layout, so the workspace and the
+    /// Files sidebar restore from one read. An open a close has cancelled
+    /// builds nothing, and the close waits for this worker on the dispatcher,
+    /// so it reads and plans nothing more.</summary>
+    private HotExitOpen PlanHotExitForOpen(VaultSession session, string root, HotExitOpen read, CancelToken cancel)
+    {
+        if (cancel.IsCancelled())
+        {
+            return read;
+        }
+        WorkspaceSnapshot? layout = new WorkspacePersistence(
+            root,
+            root: VaultRootAnchor.Of(session)).Load();
+        return read with
+        {
+            Layout = layout,
+            Plan = HotExitAdoptedPlan.For(ActiveHotExitHost, session, read, layout),
+        };
     }
 
     /// <summary>WB-29 §4: Windows is ending the session.</summary>

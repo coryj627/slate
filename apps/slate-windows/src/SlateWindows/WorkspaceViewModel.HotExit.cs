@@ -28,6 +28,18 @@ internal sealed record HotExitOpen(
         new(key, 0, [], [], reason, Damaged: true);
 
     internal bool IsInert => Key is null || Damaged;
+
+    /// <summary>#1934: the layout the load worker read for this open, its one
+    /// read: the Files sidebar's expanded folders come from it, and
+    /// <see cref="Plan"/> restores the tabs from it. Null when the vault keeps
+    /// none or it could not be read.</summary>
+    internal WorkspaceSnapshot? Layout { get; init; }
+
+    /// <summary>#1934: core's plan of the kept entries over
+    /// <see cref="Layout"/>'s tabs, made on the load worker (an inert open's
+    /// plan is the layout alone). Null for an open no load planned: such a
+    /// workspace plans over its own read.</summary>
+    internal HotExitAdoptedPlan? Plan { get; init; }
 }
 
 /// <summary>§2, §5: how the store's entries map to the layout's tabs, decided
