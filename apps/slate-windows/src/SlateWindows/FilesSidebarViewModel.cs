@@ -2419,34 +2419,36 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
             }
         }
 
-        if (!TryBeginSessionWork(out SessionWorkLease? lease))
-        {
-            return;
-        }
-
         if (_treeUiContext is not { } context)
         {
             // Headless: no dispatcher to come back to, so the read and its
             // outcome run here, in order.
-            string? link = null;
-            VaultException? failure = null;
-            using (lease)
+            string? link;
+            try
             {
-                try
+                if (!TryRunSessionWork(() => _session.WikilinkForPath(path), out link))
                 {
-                    link = _session.WikilinkForPath(path);
-                }
-                catch (VaultException exception)
-                {
-                    failure = exception;
+                    return;
                 }
             }
+            catch (VaultException exception)
+            {
+                Publish(null, exception);
+                return;
+            }
 
-            Publish(link, failure);
+            Publish(link, null);
             return;
         }
 
-        _copyWikilinkCompletion = ReadWikilinkOffTheDispatcherAsync(path, lease!, context, Publish);
+        // Shutdown has closed admission: no worker is started for a read the
+        // worker would only be refused.
+        if (SessionShutdownStarted)
+        {
+            return;
+        }
+
+        _copyWikilinkCompletion = ReadWikilinkOffTheDispatcherAsync(path, context, Publish);
     }
 
     /// <summary>#2039: the clipboard's sequence number, which moves on every
@@ -2454,29 +2456,34 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     private static extern uint GetClipboardSequenceNumber();
 
-    /// <summary>#2039: Copy link's read, on the tree worker under the lease
-    /// taken at the press, which ends when the read does; its outcome is
-    /// posted to the UI thread, and the task ends after the post has
-    /// run.</summary>
+    /// <summary>#2039: Copy link's read, on the tree worker. The worker takes
+    /// session admission under its gate, as the tree's admitted work does,
+    /// and the admission's lease covers the native call and ends with it.
+    /// A read the worker was refused (shutdown closed admission after the
+    /// press) posts nothing. Otherwise its outcome is posted to the UI thread,
+    /// and the task ends after the post has run.</summary>
     private async Task ReadWikilinkOffTheDispatcherAsync(
         string path,
-        SessionWorkLease lease,
         SynchronizationContext context,
         Action<string?, Exception?> publish)
     {
+        bool admitted = false;
         string? link = null;
         Exception? failure = null;
-        using (lease)
+        try
         {
-            try
-            {
-                await _runTreeWorker(() => link = _session.WikilinkForPath(path), CancellationToken.None)
-                    .ConfigureAwait(false);
-            }
-            catch (Exception exception)
-            {
-                failure = exception;
-            }
+            await _runTreeWorker(
+                () => admitted = TryRunSessionWork(() => _session.WikilinkForPath(path), out link),
+                CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            failure = exception;
+        }
+
+        if (!admitted && failure is null)
+        {
+            return;
         }
 
         var published = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
