@@ -1484,6 +1484,13 @@ public partial class MainWindow : Window
         });
     }
 
+    /// <summary>#2103: F10 with nothing held, or Alt by itself (either Alt; AltGr comes with
+    /// Ctrl), the two keys whose unhandled press enters the system menu's mode.</summary>
+    private static bool IsAMenuModeKeyAlone(KeyEventArgs e, ModifierKeys modifiers) =>
+        e.Key == Key.System
+        && ((e.SystemKey == Key.F10 && modifiers == ModifierKeys.None)
+            || ((e.SystemKey is Key.LeftAlt or Key.RightAlt) && modifiers == ModifierKeys.Alt));
+
     /// <summary>#2093: a pane boundary's queued landing gives way to a modal surface, or a
     /// modal loop, that opened before it ran: the surface holds the keys, as the editor's
     /// landing gives way (<see cref="FocusEditorPane"/>).</summary>
@@ -1517,6 +1524,17 @@ public partial class MainWindow : Window
         // surfaces' own routes, some of which return without looking at a modified key, and
         // closing the tab would retire the document a canvas card editor holds a draft for.
         if (OpenModalSurface is not null && modifiers == ModifierKeys.Control && e.Key is Key.W or Key.F4)
+        {
+            e.Handled = true;
+            return;
+        }
+
+        // #2103: F10 alone, or Alt alone, left unhandled under a modal surface reaches
+        // DefWindowProc, which enters the system menu's mode: the next arrow or letter goes to
+        // a menu no one sees, out of the surface. The surface keeps them. Handled on the way
+        // down, the key never reaches DefWindowProc, so its release opens nothing either.
+        // Shift+F10 (the context menu) and Alt+Space (the window menu) still pass.
+        if (OpenModalSurface is not null && IsAMenuModeKeyAlone(e, modifiers))
         {
             e.Handled = true;
             return;
