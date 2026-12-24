@@ -289,6 +289,19 @@ internal sealed partial class WorkspaceViewModel
                     () => _announce(new A11yEvent.PropertyChanged(key, false)));
                 return;
             }
+            if (failure is VaultException.SavedButUnindexed landed)
+            {
+                // Plan 47 CB-46 (#1955, A3): the bytes landed and only the
+                // index commit failed, so the sheet closes as a success's
+                // does. Its focus move is posted, so the success line and
+                // the caveat are raised before it.
+                if (ReferenceEquals(AddPropertySheet, sheet))
+                {
+                    AddPropertySheet = null;
+                }
+                PublishALandedPropertyWrite(path, landed, key, deleted: false);
+                return;
+            }
             sheet?.MarkAddFailed();
             if (failure is VaultException.WriteConflict)
             {
@@ -630,6 +643,14 @@ internal sealed partial class WorkspaceViewModel
                     () => _announce(new A11yEvent.PropertyChanged(row.Key, deleted)));
                 return;
             }
+            if (failure is VaultException.SavedButUnindexed landed)
+            {
+                // Plan 47 CB-46 (#1955, A2): the bytes landed and only the
+                // index commit failed, so the row's value is committed.
+                row.MarkCommitted(dispatched);
+                PublishALandedPropertyWrite(path, landed, row.Key, deleted);
+                return;
+            }
             if (failure is VaultException.WriteConflict)
             {
                 if (FindTabForPath(path) is { } conflictTab)
@@ -655,6 +676,20 @@ internal sealed partial class WorkspaceViewModel
                     failure is null ? "unknown failure" : FailureDetail.Of(failure))),
                 () => ReconcileAfterReadBack(path, postFailureDiskHash));
         };
+
+    /// <summary>Plan 47 CB-46 (#1955, A2 and A3): a property write whose
+    /// bytes landed and whose index commit failed. Core documents that as a
+    /// commit, so it publishes as a success does, on the hash it wrote, and
+    /// core's caveat follows straight after the success line. Every step
+    /// runs even when one before it throws.</summary>
+    private void PublishALandedPropertyWrite(
+        string path, VaultException.SavedButUnindexed landed, string key, bool deleted) =>
+        AdmittedPublication.RunEvery(
+            () => _ = ReconcileTabsAfterPropertyWrite(path, landed.newContentHash),
+            () => RefreshPropertiesFor(path),
+            () => NotePersisted(path),
+            () => _announce(new A11yEvent.PropertyChanged(key, deleted)),
+            () => _announce(LandedCaveat(path, landed)));
 
     /// <summary>The W4-3 read-back rule: a non-conflict failure whose
     /// disk hash moved re-baselines tabs and re-derives headers. Plan 47
@@ -1821,7 +1856,10 @@ internal sealed partial class WorkspaceViewModel
     }
 
     /// <summary>Dispatch the write on <paramref name="target"/>, the row the
-    /// header shows now; the committed-from row is no longer in flight.</summary>
+    /// header shows now; the committed-from row is no longer in flight. A
+    /// set raises PropertyRowWriteStarting for the target only when it is
+    /// not the committed-from row: that row was raised for at its press, and
+    /// a second raise for one row could move the keys twice.</summary>
     private void StartRowWrite(
         WorkspaceTabViewModel tab,
         string path,
@@ -1834,6 +1872,14 @@ internal sealed partial class WorkspaceViewModel
         TaskCompletionSource done)
     {
         committedFrom.WriteInFlight = false;
+        if (!deleted && !ReferenceEquals(target, committedFrom))
+        {
+            // Plan 47 CB-46 (#1955, 7080803604.4): the row the header
+            // rebuilt, before its Save turns off, as the first press raised
+            // it for the row it was made on. The same row was raised for at
+            // its press and has been in flight since.
+            PropertyRowWriteStarting?.Invoke(target);
+        }
         target.WriteInFlight = true;
         Task worker = tab.WriteProperty(
             expectedHash,

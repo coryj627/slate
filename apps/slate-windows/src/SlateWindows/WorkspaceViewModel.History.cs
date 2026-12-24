@@ -196,7 +196,9 @@ internal sealed partial class WorkspaceViewModel
     }
 
     /// <summary>The admitted restore: its write and its continuation, as one
-    /// operation whose Task completes at the end of the continuation.</summary>
+    /// operation. Its Task completes at the end of the continuation, except
+    /// when the restore failed: then it completes before the continuation's
+    /// alert.</summary>
     private Task RestoreAdmitted(
         HistoryRestoreRequest request, WorkspaceSaveCoordinator.SaveTicket ticket)
     {
@@ -231,23 +233,46 @@ internal sealed partial class WorkspaceViewModel
             string? failure = null;
             bool conflict = false;
             bool unavailable = false;
+            VaultException.SavedButUnindexed? landed = null;
+            // Plan 47 CB-46 (#1955): the task-index repair lease brackets the
+            // restore's write, as it does a property write's. A restore
+            // rewrites the note and re-indexes it, tasks included, so no task
+            // query takes a clean ticket across it. The lease ends consistent
+            // unless the restore may have written without indexing: core's
+            // SavedButUnindexed is the one failure it returns after a durable
+            // write, so every other VaultException wrote nothing. A fault of
+            // another type (a core panic arrives as the binding's
+            // PanicException), or one the catches leave alone, may have come
+            // after a write and leaves the note waiting for a repair.
+            bool indexConsistent = false;
+            _taskIndexRepairs.BeginMutation(request.Path);
             try
             {
                 hook?.Invoke();
                 _ = _session.RestoreVersion(
                     request.Path, request.VersionHash, expectedHash);
+                indexConsistent = true;
+            }
+            catch (VaultException.SavedButUnindexed unindexed)
+            {
+                // Plan 47 CB-46 (#1955, A10): the bytes landed and only the
+                // index commit failed. Core documents that as a commit.
+                landed = unindexed;
             }
             catch (VaultException.WriteConflict)
             {
                 conflict = true;
+                indexConsistent = true;
             }
             catch (VaultException.HistoryUnavailable)
             {
                 unavailable = true;
+                indexConsistent = true;
             }
             catch (VaultException exception)
             {
                 failure = FailureDetail.Of(exception);
+                indexConsistent = true;
             }
             catch (Exception exception) when (
                 exception is not OutOfMemoryException
@@ -259,16 +284,29 @@ internal sealed partial class WorkspaceViewModel
                 // a ticket left holding the note's chain.
                 failure = FailureDetail.Of(exception);
             }
+            finally
+            {
+                // The lease never leaks, whatever ended the call.
+                _taskIndexRepairs.EndMutation(request.Path, indexConsistent);
+            }
             RunOnSaveDispatcher(() =>
             {
                 try
                 {
-                    FinishRestore(request, ticket, conflict, unavailable, failure);
+                    FinishRestore(
+                        request, ticket, conflict, unavailable, failure, landed,
+                        endOperation: () => _ = restored.TrySetResult());
                     restored.TrySetResult();
                 }
                 catch (Exception exception)
                 {
-                    _ = restored.TrySetException(exception);
+                    if (!restored.TrySetException(exception))
+                    {
+                        // The operation ended before its alert, so its
+                        // ticket can no longer carry the fault. It is logged
+                        // once here, as a failed ticket's would be.
+                        HostLog.Write(HostDiagnosticEvent.VaultCommandFailed, exception);
+                    }
                 }
             });
         });
@@ -280,14 +318,25 @@ internal sealed partial class WorkspaceViewModel
         WorkspaceSaveCoordinator.SaveTicket ticket,
         bool conflict,
         bool unavailable,
-        string? failure)
+        string? failure,
+        VaultException.SavedButUnindexed? landed,
+        Action endOperation)
     {
         if (_workspaceDisposed)
         {
             return;
         }
+        // Plan 47 CB-46 (#1955, 6934738955.2): a failed restore publishes
+        // nothing but its alert, so its operation ends BEFORE the alert, as a
+        // failed recover's does. The alert is a modal box in the shell: a
+        // close that arrives inside its loop settles the saves from a frame
+        // above the box, and a ticket still open then could end only when the
+        // box returns, which waits for that frame. A fault that came after
+        // the write (a core panic) leaves its repair pending already, and a
+        // later save of the tab is refused by its stale hash.
         if (conflict)
         {
+            endOperation();
             HistoryAlert(
                 "Restore failed",
                 "The file changed after history was loaded. The list "
@@ -297,6 +346,7 @@ internal sealed partial class WorkspaceViewModel
         }
         if (unavailable)
         {
+            endOperation();
             HistoryAlert(
                 "Restore failed",
                 "This version can't be restored: its history failed an "
@@ -305,17 +355,33 @@ internal sealed partial class WorkspaceViewModel
         }
         if (failure is not null)
         {
+            endOperation();
             HistoryAlert("Restore failed", failure);
             return;
         }
-        _announce(new A11yEvent.RestoredVersionFrom(request.FormattedDate));
-        ReloadOpenTabFromDiskAdmitted(request.Path, ticket);
+        if (landed is { } unindexed)
+        {
+            // A landed restore is a restore: its line, then core's caveat
+            // straight after it, and no alert. The success's tail follows,
+            // and every step runs even when one before it throws.
+            AdmittedPublication.RunEvery(
+                () => _announce(new A11yEvent.RestoredVersionFrom(request.FormattedDate)),
+                () => _announce(LandedCaveat(request.Path, unindexed)),
+                () => ReloadOpenTabFromDiskAdmitted(request.Path, ticket),
+                () => NotePersisted(request.Path),
+                () => History.RequestFocusHead());
+            return;
+        }
         // A restore IS a save (core fires Modified): route the
         // ONE post-save funnel so tasks/links/citations panels
         // never show the pre-restore snapshot (red team round
-        // 1) — it reloads the history list too.
-        NotePersisted(request.Path);
-        History.RequestFocusHead();
+        // 1); it reloads the history list too. Plan 47 CB-46 (#1955):
+        // every step runs even when one before it throws.
+        AdmittedPublication.RunEvery(
+            () => _announce(new A11yEvent.RestoredVersionFrom(request.FormattedDate)),
+            () => ReloadOpenTabFromDiskAdmitted(request.Path, ticket),
+            () => NotePersisted(request.Path),
+            () => History.RequestFocusHead());
     }
 
     /// <summary>The admitted restore's worker: tracked by the save
@@ -503,23 +569,27 @@ internal sealed partial class WorkspaceViewModel
                 }
                 if (failure is not null)
                 {
-                    HistoryAlert("Can't restore", failure);
-                    completed(false, null);
+                    FailRestoreAs(completed, failure);
                     return;
                 }
-                _announce(new A11yEvent.RestoredFileAs(
-                    $"version from {formattedDate}",
-                    System.IO.Path.GetFileName(trimmed)));
-                if (caveat is not null)
-                {
-                    // Landed but unindexed (#1123): the restore happened
-                    // and the note opens; the panel's alert seam carries
-                    // the caveat so it is not mistaken for a failure.
-                    HistoryAlert("Restored, not yet indexed", caveat);
-                }
-
-                completed(true, null);
-                OpenPath(trimmed);
+                // Plan 47 CB-46 (#1955, 6934738955.4): every step runs even
+                // when one before it throws (a sentence, say).
+                AdmittedPublication.RunEvery(
+                    () => _announce(new A11yEvent.RestoredFileAs(
+                        $"version from {formattedDate}",
+                        System.IO.Path.GetFileName(trimmed))),
+                    () =>
+                    {
+                        if (caveat is not null)
+                        {
+                            // Landed but unindexed (#1123): the restore happened
+                            // and the note opens; the panel's alert seam carries
+                            // the caveat so it is not mistaken for a failure.
+                            HistoryAlert("Restored, not yet indexed", caveat);
+                        }
+                    },
+                    () => completed(true, null),
+                    () => OpenPath(trimmed));
             });
         });
     }
@@ -788,19 +858,33 @@ internal sealed partial class WorkspaceViewModel
                 }
                 if (failure is not null)
                 {
-                    HistoryAlert("Can't restore", failure);
-                    completed(false, null);
+                    FailRestoreAs(completed, failure);
                     return;
                 }
-                _announce(new A11yEvent.RestoredFileAs(
-                    System.IO.Path.GetFileName(sourcePath),
-                    System.IO.Path.GetFileName(trimmed)));
-                History.ReloadDeletedFilesIfLoaded();
-                completed(true, null);
-                OpenPath(trimmed);
+                // Plan 47 CB-46 (#1955, 6934738955.4): every step runs even
+                // when one before it throws (a sentence, say).
+                AdmittedPublication.RunEvery(
+                    () => _announce(new A11yEvent.RestoredFileAs(
+                        System.IO.Path.GetFileName(sourcePath),
+                        System.IO.Path.GetFileName(trimmed))),
+                    () => History.ReloadDeletedFilesIfLoaded(),
+                    () => completed(true, null),
+                    () => OpenPath(trimmed));
             });
         });
     }
+
+    /// <summary>Plan 47 CB-46 (#1955, 6934738955.4): a failed Restore As
+    /// answers its row that nothing happened, and then raises "Can't
+    /// restore". The row is answered before the modal box, so an answer the
+    /// surface acts on can never be held behind the box. Today the surface
+    /// takes no action on that answer: focus stays in the destination box,
+    /// and the modal box gives it back there when it closes. Each step runs
+    /// even when the other throws.</summary>
+    private void FailRestoreAs(Action<bool, string?> completed, string failure) =>
+        AdmittedPublication.RunEvery(
+            () => completed(false, null),
+            () => HistoryAlert("Can't restore", failure));
 
     /// <summary>History work runs off the dispatcher in production
     /// (HINV-6: log-length-proportional, uncancellable) and inline in

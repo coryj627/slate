@@ -434,7 +434,8 @@ public sealed class SaveChainAdmissionCensus
         new(
             "WorkspaceViewModel.History.cs",
             "FinishRestore",
-            "the restore's publication: run only by RestoreAdmitted, inside its ticket"),
+            "the restore's publication: run only by RestoreAdmitted, inside its ticket until a failed "
+            + "restore ends its operation before its alert"),
         new(
             "WorkspaceViewModel.History.cs",
             "ReloadOpenTabFromDiskAdmitted",
@@ -492,6 +493,10 @@ public sealed class SaveChainAdmissionCensus
             + "before its operation ends"),
         new(
             "WorkspaceViewModel.Properties.cs",
+            "PublishALandedPropertyWrite",
+            "a property write that landed unindexed, its publication: called only by the two completions"),
+        new(
+            "WorkspaceViewModel.Properties.cs",
             "ReconcileAfterReadBack",
             "a failed property write's reconcile after its read-back: called only by the two completions"),
         new(
@@ -527,8 +532,8 @@ public sealed class SaveChainAdmissionCensus
             "WorkspaceViewModel.Properties.cs",
             "ReconcileTabsAfterPropertyWrite",
             "the property write's fan-out over a note's tabs (contract 8): called only by the two property "
-            + "completions, the read-back reconcile, the bulk rename's reconcile, the tag edit's turn and the "
-            + "reconcile from a read, each inside its ticket"),
+            + "completions, the landed write's publication, the read-back reconcile, the bulk rename's "
+            + "reconcile, the tag edit's turn and the reconcile from a read, each inside its ticket"),
         new(
             "WorkspaceViewModel.Properties.cs",
             "ReconcileTabsFromARead",

@@ -243,6 +243,241 @@ public sealed class SaveChainAdmissionTests
         Assert.Equal(Edit, h.Read("a.md"));
     });
 
+    /// <summary>Plan 47 CB-46 (#1955, 6934738955.2), the recover's F2 for a
+    /// restore. In the shell the "Restore failed" alert is a modal box, and a
+    /// close that arrives inside its loop settles the saves from a frame
+    /// nested above the box; that settle returns only when every ticket has
+    /// ended. A failed restore ends its operation first and then shows its
+    /// alert, whatever failed: the file changed, the version's history failed
+    /// its check, any other core error (io), or a fault outside
+    /// VaultException (panic). The alert here stands for that close: it pumps
+    /// until the saves are idle, with a bound, and then settles them. Main
+    /// raised the alert inside the open ticket.</summary>
+    [Theory]
+    [InlineData("conflict")]
+    [InlineData("unavailable")]
+    [InlineData("io")]
+    [InlineData("panic")]
+    public void AHistoryRestoreCoreRefusedEndsItsOperationBeforeItsAlert(string how) => RunSta(() =>
+    {
+        using var h = new Vault("cb46-restore-ends-before-alert-" + how, ("a.md", "v0\n"));
+        (WorkspaceTabViewModel tab, HistoryVersionRow v1, _) = RestoreSetup(h);
+        var alerts = new List<string>();
+        bool idleInsideTheAlert = false;
+        bool settledInsideTheAlert = false;
+        h.Workspace.HistoryAlert = (title, message) =>
+        {
+            alerts.Add($"{title}: {message}");
+            idleInsideTheAlert = PumpedDispatcher.PumpUntil(() => h.Workspace.SavesIdle, TimeSpan.FromSeconds(10));
+            settledInsideTheAlert = idleInsideTheAlert && h.Workspace.SettleSaves();
+        };
+        h.Workspace.HistoryRestoreHookForTests = () => throw FailedRestore(how);
+        try
+        {
+            h.Events.Clear();
+            h.Workspace.RequestRestoreVersion(v1);
+            h.PumpUntil(() => alerts.Count == 1 && h.Workspace.SavesIdle, "the refused restore's alert");
+            Assert.True(idleInsideTheAlert, "the restore's operation was still open while its alert stood");
+            Assert.True(settledInsideTheAlert, "a settle inside the alert did not return true");
+            PumpedDispatcher.Drain();
+            Assert.StartsWith("Restore failed: ", Assert.Single(alerts), StringComparison.Ordinal);
+            Assert.DoesNotContain(h.Events, e => e is A11yEvent.RestoredVersionFrom);
+            Assert.Equal(V2, h.Read("a.md"));
+        }
+        finally
+        {
+            h.Workspace.HistoryRestoreHookForTests = null;
+        }
+
+        tab.Text = Edit;
+        Task<bool> later = tab.SaveAsync(announce: true);
+        h.PumpUntil(() => later.IsCompleted, "a save after the refused restore");
+        Assert.True(later.Result);
+        Assert.Equal(Edit, h.Read("a.md"));
+    });
+
+    /// <summary>Plan 47 CB-46 (#1955): core's SavedButUnindexed is the one
+    /// failure it returns after a durable write, so a restore whose core call
+    /// fails with any other VaultException wrote nothing. It says "Restore
+    /// failed", and the note is not left waiting for a task-index repair: a
+    /// later task query gets a clean ticket. A fault of another type (a core
+    /// panic arrives as the binding's PanicException) may have come after a
+    /// write, so it still leaves the note waiting for a repair. The setup's
+    /// task loads end before the restore starts: each sweeps the repair
+    /// coordinator when its body starts, so one whose body ran late could
+    /// repair the note after the restore's lease ended and before the read,
+    /// the race behind run 51495282861's failure of the editor save.</summary>
+    [Theory]
+    [InlineData("a VaultException", false)]
+    [InlineData("a fault of another type", true)]
+    public void AFailedHistoryRestoreLeavesARepairPendingOnlyWhenItMayHaveWritten(string fault, bool pending) => RunSta(() =>
+    {
+        using var h = new Vault("cb46-restore-failure-repair-" + (pending ? "other" : "vault"), ("a.md", "v0\n"));
+        (_, HistoryVersionRow v1, List<string> alerts) = RestoreSetup(h);
+        TaskLoadsEnded(h);
+        TaskIndexRepairCoordinator repairs = h.Workspace.TaskIndexRepairsForTests;
+        Assert.True(repairs.TryBeginCleanQuery(out _, out _), "premise: the index was not clean before the restore");
+        if (fault == "a VaultException")
+        {
+            h.Workspace.HistoryRestoreHookForTests = () =>
+                throw new VaultException.Io("the note is held by another process (test seam)");
+        }
+        else
+        {
+            h.Workspace.HistoryRestoreHookForTests = () =>
+                throw new InvalidOperationException("the restore's core call panicked (test seam)");
+        }
+        try
+        {
+            h.Workspace.RequestRestoreVersion(v1);
+            h.PumpUntil(() => alerts.Count > 0 && h.Workspace.SavesIdle, "the failed restore ending");
+            Assert.StartsWith("Restore failed: ", Assert.Single(alerts), StringComparison.Ordinal);
+            Assert.Equal(V2, h.Read("a.md"));
+            Assert.Equal(pending, repairs.HasPendingFor("a.md"));
+            Assert.Equal(!pending, repairs.TryBeginCleanQuery(out _, out bool onlyALeaseBars));
+            Assert.False(onlyALeaseBars, "the restore's repair lease was left held");
+        }
+        finally
+        {
+            h.Workspace.HistoryRestoreHookForTests = null;
+        }
+    });
+
+    /// <summary>Plan 47 CB-46 (#1955): a clean restore whose sentence throws
+    /// skips no step. The open tab still reloads once onto the restored
+    /// bytes, the History list still asks for focus on its head, and the
+    /// list shows the restore's new version. Main ran the steps as plain
+    /// statements, so the throw skipped the reload and everything after
+    /// it.</summary>
+    [Fact]
+    public void AHistoryRestoreWhoseSentenceThrowsStillReloadsTheTabAndAsksForTheHead() => RunSta(() =>
+    {
+        using var h = new Vault("cb46-restore-sentence-throws", ("a.md", "v0\n"));
+        (WorkspaceTabViewModel tab, HistoryVersionRow v1, List<string> alerts) = RestoreSetup(h);
+        int document = tab.ItemIdentity;
+        // RestoreSetup waits only for v1's row, and v2's own History reload
+        // can still be pending then. Count the rows once v2's row is listed
+        // and no load runs, so the count below is the restore's row alone.
+        string v2 = tab.SavedContentHash!;
+        h.PumpUntil(
+            () => !h.Workspace.History.IsLoading && Version(h, v2) is not null,
+            "premise: the History list showing v2 with no load running");
+        int rowsBefore = h.Workspace.History.DayGroups.SelectMany(group => group.Rows).Count();
+        int headRequests = 0;
+        void HeadRequested() => headRequests++;
+        h.Workspace.History.FocusHeadRequested += HeadRequested;
+        h.BeforeAnnounce = spoken =>
+        {
+            if (spoken is A11yEvent.RestoredVersionFrom)
+            {
+                throw new InvalidOperationException("the announcer failed (test seam)");
+            }
+        };
+        try
+        {
+            h.Workspace.RequestRestoreVersion(v1);
+            h.PumpUntil(() => h.Workspace.SavesIdle && h.Read("a.md") == V1, "the restore's write and its end");
+            Assert.Equal(V1, tab.Text);
+            Assert.False(tab.IsDirty);
+            Assert.Equal(document + 1, tab.ItemIdentity);
+            Assert.Equal(1, headRequests);
+            Assert.Empty(alerts);
+            // NotePersisted reloads the History list. This harness registers
+            // no vault event listener and no watcher, so no file event
+            // follows the write: the reload is NotePersisted's alone, and
+            // the fact stands on no file event.
+            h.PumpUntil(
+                () => !h.Workspace.History.IsLoading
+                    && h.Workspace.History.DayGroups.SelectMany(group => group.Rows).Count() == rowsBefore + 1,
+                "the History list showing the restore's version");
+        }
+        finally
+        {
+            h.BeforeAnnounce = null;
+            h.Workspace.History.FocusHeadRequested -= HeadRequested;
+        }
+    });
+
+    /// <summary>What core throws for each way a restore fails and says
+    /// "Restore failed".</summary>
+    private static Exception FailedRestore(string how) => how switch
+    {
+        "conflict" => new VaultException.WriteConflict("current (test seam)", "expected (test seam)", 42),
+        "unavailable" => new VaultException.HistoryUnavailable("a.md", "its history failed a check (test seam)"),
+        "io" => new VaultException.Io("the note is held by another process (test seam)"),
+        "panic" => new InvalidOperationException("the restore's core call panicked (test seam)"),
+        _ => throw new ArgumentOutOfRangeException(nameof(how), how, null),
+    };
+
+    /// <summary>Plan 47 CB-46 (#1955): a failed restore ends its
+    /// operation before its alert, so a fault the alert throws can no longer
+    /// ride the restore's ticket. It reaches the host log exactly once, as
+    /// VaultCommandFailed, nothing is written, and the note's chain goes
+    /// idle, so a later save writes.</summary>
+    [Theory]
+    [InlineData("conflict")]
+    [InlineData("unavailable")]
+    [InlineData("io")]
+    [InlineData("panic")]
+    public void AHistoryRestoreWhoseRefusalAlertThrowsLogsTheFaultOnce(string how) => RunSta(() =>
+    {
+        using var h = new Vault("cb46-restore-alert-throws-" + how, ("a.md", "v0\n"));
+        (WorkspaceTabViewModel tab, HistoryVersionRow v1, _) = RestoreSetup(h);
+        int alerts = 0;
+        h.Workspace.HistoryAlert = (_, _) =>
+        {
+            alerts++;
+            throw new RestoreAlertFault();
+        };
+        h.Workspace.HistoryRestoreHookForTests = () => throw FailedRestore(how);
+        using var log = new RestoreAlertFaultLog();
+        try
+        {
+            h.Workspace.RequestRestoreVersion(v1);
+            h.PumpUntil(() => alerts == 1 && h.Workspace.SavesIdle, "the refused restore's alert and its end");
+            PumpedDispatcher.Drain();
+            Assert.Equal(1, alerts);
+            Assert.Equal(1, log.Logged);
+            Assert.Equal(V2, h.Read("a.md"));
+        }
+        finally
+        {
+            h.Workspace.HistoryRestoreHookForTests = null;
+        }
+
+        tab.Text = Edit;
+        Task<bool> later = tab.SaveAsync(announce: true);
+        h.PumpUntil(() => later.IsCompleted, "a save after the refused restore");
+        Assert.True(later.Result);
+        Assert.Equal(Edit, h.Read("a.md"));
+    });
+
+    /// <summary>The fault a restore's refusal alert throws: its own type, so
+    /// the log line it produces is this fact's and no other.</summary>
+    private sealed class RestoreAlertFault() : Exception("the alert failed (test seam)");
+
+    /// <summary>Counts <see cref="RestoreAlertFault"/>'s VaultCommandFailed
+    /// lines, from any thread, through HostLog's observer.</summary>
+    private sealed class RestoreAlertFaultLog : IDisposable
+    {
+        private readonly Action<string>? _previous = HostLog.ObserverForTests;
+        private int _logged;
+
+        internal RestoreAlertFaultLog() =>
+            HostLog.ObserverForTests = message =>
+            {
+                _previous?.Invoke(message);
+                if (message == "SlateWindows.VaultCommandFailed (RestoreAlertFault)")
+                {
+                    Interlocked.Increment(ref _logged);
+                }
+            };
+
+        internal int Logged => Volatile.Read(ref _logged);
+
+        public void Dispose() => HostLog.ObserverForTests = _previous;
+    }
+
     /// <summary>Queue direction 2, a save behind a restore: the restore's
     /// worker parks; the clean tab requests a save, which waits. After
     /// release the continuation reloads the tab despite that successor,
@@ -1554,6 +1789,67 @@ public sealed class SaveChainAdmissionTests
         }
     });
 
+    /// <summary>Plan 47 CB-46 (#1955, 7080803604.4): a held row write starts
+    /// on the row the header rebuilt from the saved bytes. For a set it
+    /// raises PropertyRowWriteStarting for that row before the row goes in
+    /// flight, as the first press does for its own row, so the window moves
+    /// the keys off that row's Save before it turns off. A delete raises
+    /// nothing, at its press or at its start. Main raised nothing for the
+    /// rebuilt row.</summary>
+    [Theory]
+    [InlineData("set")]
+    [InlineData("delete")]
+    public void AHeldRowWriteRaisesItsStartForTheRowItWritesOnlyForASet(string write) => RunSta(() =>
+    {
+        using var peers = new Peers("cb46-held-write-start-" + write);
+        PropertyRowViewModel status = peers.Row("status");
+        var starts = new List<(PropertyRowViewModel Row, bool InFlight)>();
+        void Starting(PropertyRowViewModel row) => starts.Add((row, row.WriteInFlight));
+        peers.H.Workspace.PropertyRowWriteStarting += Starting;
+        Task<bool> save = peers.ParkBsSave(NoteEdited);
+        try
+        {
+            peers.TakeBack(Note);
+            if (write == "set")
+            {
+                status.EditorText = "done";
+                Assert.True(peers.H.Workspace.SetPanelProperty(status));
+            }
+            else
+            {
+                Assert.True(peers.H.Workspace.DeletePanelProperty(status));
+            }
+            peers.Retype(NoteEdited);
+            peers.ParkHeaderRead();
+
+            peers.ReleaseSave();
+            peers.H.PumpUntil(() => save.IsCompleted, "the save's publication");
+            peers.H.Wait(peers.HeaderReadParked, "the save's header refresh never read");
+            peers.ReleaseHeaderRead();
+            peers.H.PumpUntil(
+                () => peers.H.Events.Any(e => e is A11yEvent.PropertyChanged) && peers.H.Workspace.SavesIdle,
+                "the held write after the header refresh");
+            Assert.Equal(1, peers.Writes);
+            if (write == "delete")
+            {
+                Assert.Empty(starts);
+                return;
+            }
+            Assert.Equal(2, starts.Count);
+            Assert.Same(status, starts[0].Row);
+            Assert.False(starts[0].InFlight);
+            Assert.NotSame(status, starts[1].Row);
+            Assert.Equal("status", starts[1].Row.Key);
+            Assert.False(starts[1].InFlight, "the rebuilt row was in flight before its start was raised");
+        }
+        finally
+        {
+            peers.H.Workspace.PropertyRowWriteStarting -= Starting;
+            peers.ReleaseSave();
+            peers.ReleaseHeaderRead();
+        }
+    });
+
     /// <summary>#1673's sibling: the fixture's teardown waits for a header
     /// read it let go. The read is parked, then released by the teardown,
     /// and stands in the hook, before its session call, until the teardown
@@ -2243,6 +2539,96 @@ public sealed class SaveChainAdmissionTests
             h.ReleaseAndDrain();
         }
     });
+
+    /// <summary>Plan 47 CB-46 (#1955, 6934738955.4): a Restore As that failed
+    /// answers its row that nothing happened before its "Can't restore"
+    /// alert, so the alert takes focus from a row that has its answer and
+    /// gives it back there. Main raised the alert first.</summary>
+    [Theory]
+    [InlineData("version")]
+    [InlineData("deleted")]
+    public void AFailedRestoreAsAnswersItsRowBeforeItsAlert(string what) => RunSta(() =>
+    {
+        const string Destination = "cb46 restored copy.md";
+        using Vault h = what == "version"
+            ? new Vault("cb46-restore-as-answers-first-version", ("a.md", "v0\n"))
+            : Vault.WithADeletedNote("cb46-restore-as-answers-first-deleted", "gone.md", Gone);
+        var answers = new ConcurrentQueue<(bool Ok, string? Refusal)>();
+        var answeredAtTheAlert = new List<bool>();
+        HistoryVersionRow? version = what == "version" ? AnOlderVersion(h) : null;
+        h.Workspace.HistoryAlert = (_, _) => answeredAtTheAlert.Add(!answers.IsEmpty);
+        h.Workspace.HistoryCreateHookForTests = () =>
+            throw new InvalidOperationException("the create's core call panicked (test seam)");
+        try
+        {
+            CommitRestoreAs(h, version, Destination, answers);
+            h.PumpUntil(() => !answers.IsEmpty && answeredAtTheAlert.Count == 1, "the failed Restore As's answer and alert");
+            Assert.Equal([(false, null)], answers);
+            Assert.Equal([true], answeredAtTheAlert);
+            Assert.False(File.Exists(Path.Combine(h.Root, Destination)));
+        }
+        finally
+        {
+            h.Workspace.HistoryCreateHookForTests = null;
+            h.ReleaseAndDrain();
+        }
+    });
+
+    /// <summary>Plan 47 CB-46 (#1955, 6934738955.4): a Restore As that wrote
+    /// its copy and whose sentence throws still answers its row and opens
+    /// the copy; a deleted file's Restore As also reloads the Deleted list
+    /// in a step of its own. Main skipped every step after the sentence.</summary>
+    [Theory]
+    [InlineData("version")]
+    [InlineData("deleted")]
+    public void ARestoreAsWhoseSentenceThrowsStillAnswersItsRowAndOpensTheCopy(string what) => RunSta(() =>
+    {
+        const string Destination = "cb46 restored copy.md";
+        using Vault h = what == "version"
+            ? new Vault("cb46-restore-as-sentence-throws-version", ("a.md", "v0\n"))
+            : Vault.WithADeletedNote("cb46-restore-as-sentence-throws-deleted", "gone.md", Gone);
+        var answers = new ConcurrentQueue<(bool Ok, string? Refusal)>();
+        HistoryVersionRow? version = what == "version" ? AnOlderVersion(h) : null;
+        h.BeforeAnnounce = spoken =>
+        {
+            if (spoken is A11yEvent.RestoredFileAs)
+            {
+                throw new InvalidOperationException("the announcer failed (test seam)");
+            }
+        };
+        try
+        {
+            CommitRestoreAs(h, version, Destination, answers);
+            h.PumpUntil(() => !answers.IsEmpty, "the Restore As answering its row");
+            Assert.Equal([(true, null)], answers);
+            h.PumpUntil(
+                () => h.Workspace.Groups.SelectMany(group => group.Tabs).Any(tab => tab.Path == Destination),
+                "the restored copy opening");
+            Assert.True(File.Exists(Path.Combine(h.Root, Destination)));
+        }
+        finally
+        {
+            h.BeforeAnnounce = null;
+            h.ReleaseAndDrain();
+        }
+    });
+
+    /// <summary>A Restore As of <paramref name="version"/> to
+    /// <paramref name="destination"/>, or of the deleted gone.md when it is
+    /// null, its row's answers queued.</summary>
+    private static void CommitRestoreAs(
+        Vault h, HistoryVersionRow? version, string destination, ConcurrentQueue<(bool Ok, string? Refusal)> answers)
+    {
+        if (version is not null)
+        {
+            h.Workspace.CommitRestoreAsVersion(
+                version.ContentHashAfter, version.AbsoluteDate, destination, (ok, refusal) => answers.Enqueue((ok, refusal)));
+        }
+        else
+        {
+            h.Workspace.CommitRestoreAsDeleted("gone.md", destination, (ok, refusal) => answers.Enqueue((ok, refusal)));
+        }
+    }
 
     // ---- A Bases cell edit on a note with no tab (plan 47 CB-9a, #1889) -------
 
@@ -5524,6 +5910,65 @@ public sealed class SaveChainAdmissionTests
         held.AssertHeldUntilReleased();
     });
 
+    /// <summary>Plan 47 CB-46 (#1955), the guard on A2: only core's
+    /// SavedButUnindexed is a landed write. A property set whose write fails
+    /// before it writes, or that lands and then meets a fault that is not
+    /// core's, still says "Property edit failed" once, with no change line
+    /// and no caveat, and reconciles by read-back: both clean tabs and the
+    /// header hold what the disk holds. A guard: it passes before and after
+    /// the landed arm.</summary>
+    [Theory]
+    [InlineData("before its write")]
+    [InlineData("after its write, with a fault that is not core's")]
+    public void APropertyWriteThatFailsStillSaysItFailedAndReconcilesByReadBack(string when) => RunSta(() =>
+    {
+        using var peers = new Peers("cb46-failed-write-guard-" + (when == "before its write" ? "before" : "after"));
+        if (when == "before its write")
+        {
+            peers.A.PropertyWriteHookForTests = () => throw new VaultException.InvalidArgument("refused before the write (test seam)");
+            peers.B.PropertyWriteHookForTests = peers.A.PropertyWriteHookForTests;
+        }
+        else
+        {
+            peers.A.PropertyWriteFaultForTests = () => throw new InvalidOperationException("the write landed and then failed (test seam)");
+            peers.B.PropertyWriteFaultForTests = peers.A.PropertyWriteFaultForTests;
+        }
+        try
+        {
+            PropertyRowViewModel status = peers.Row("status");
+            status.EditorText = "done";
+            Assert.True(peers.H.Workspace.SetPanelProperty(status));
+            peers.H.PumpUntil(
+                () => peers.H.Workspace.SavesIdle && !peers.H.Workspace.PropertyWriteInFlightFor("a.md"),
+                "the failed write's completion");
+            string disk = peers.H.Read("a.md");
+            string hash = peers.H.Session.ReadNoteParts("a.md").ContentHash;
+
+            _ = Assert.Single(peers.H.Events, e => e is A11yEvent.PropertyEditFailed);
+            Assert.DoesNotContain(
+                peers.H.Events,
+                e => e is A11yEvent.PropertyChanged or A11yEvent.CreatePublishedUnindexed or A11yEvent.PropertyEditConflict);
+            Assert.Equal(when != "before its write", disk.Contains("status: done", StringComparison.Ordinal));
+            Assert.False(status.WriteInFlight);
+            foreach (WorkspaceTabViewModel tab in new[] { peers.A, peers.B })
+            {
+                Assert.Equal(disk, tab.Text);
+                Assert.False(tab.IsDirty);
+                Assert.Equal(hash, tab.SavedContentHash);
+            }
+            peers.H.PumpUntil(
+                () => !peers.Properties.IsLoading && peers.Properties.ContentHash == hash,
+                "the header holding the bytes on disk");
+        }
+        finally
+        {
+            peers.A.PropertyWriteHookForTests = null;
+            peers.B.PropertyWriteHookForTests = null;
+            peers.A.PropertyWriteFaultForTests = null;
+            peers.B.PropertyWriteFaultForTests = null;
+        }
+    });
+
     // ---- A tag edit in the notes' chains (plan 47 CB-9b, Design 4) ------------
 
     /// <summary>Design 4 (CD5(a); M3). A save of an open note is admitted and
@@ -5750,16 +6195,19 @@ public sealed class SaveChainAdmissionTests
 
     /// <summary>Codex round 3, finding 1. Core writes a note and then fails its
     /// index commit (SavedButUnindexed, through core's after-write fault
-    /// seam): the bulk rename reports the note as failed, the tag edit (since
-    /// 46-12c) counts it, and the index still holds the old hash, so neither
-    /// read of it moved. The note's clean tab and its split peer, which hold saved
-    /// undo history, are still brought up to the bytes on disk, with no undo
-    /// step back across them, as the index-read fallback brings them. Red
-    /// today: both tabs keep the bytes from before the write over a changed
-    /// file. #1955 (6978967335.A12, 46-12c): the tag edit counts the landed
-    /// note, so its summary is "Tagged 1 file with #probe.", not "Tagged 0
-    /// files", and core no longer skips the note, so the tabs follow it
-    /// without a skip reason.</summary>
+    /// seam): the bulk rename (since 46-14a) and the tag edit (since 46-12c)
+    /// count the note, and the index still holds the old hash. The note's
+    /// clean tab and its split peer, which hold saved undo history, are still
+    /// brought up to the bytes on disk, with no undo step back across them.
+    /// Red at its first commit: both tabs kept the bytes from before the
+    /// write over a changed file. #1955 (6978967335.A12, 46-12c): the tag
+    /// edit counts the landed note, so its summary is "Tagged 1 file with
+    /// #probe.", not "Tagged 0 files", and core no longer skips the note, so
+    /// the tabs follow it without a skip reason. #1955 (6978967335.A11,
+    /// 46-14a): core reports the bulk rename's landed note as renamed with
+    /// the landed bytes' hash, so its tabs follow it by the success route,
+    /// and the summary is "1 renamed, 0 skipped, 0 failed.", not "0 renamed,
+    /// 0 skipped, 1 failed."</summary>
     [Theory]
     [InlineData("tag edit")]
     [InlineData("bulk rename")]
@@ -5837,6 +6285,13 @@ public sealed class SaveChainAdmissionTests
                 A11yEvent.HostComposed summary = Assert.IsType<A11yEvent.HostComposed>(Assert.Single(h.Events, IsTagSummary));
                 Assert.Equal("Tagged 1 file with #probe.", summary.Text);
             }
+            else
+            {
+                // #1955 (6978967335.A11): core counts the landed note as renamed.
+                Assert.Equal(
+                    new A11yEvent.RenameSummary(Applied: true, Renamed: 1, Skipped: 0, Failed: 0),
+                    Assert.Single(h.Events, e => e is A11yEvent.RenameSummary { Applied: true }));
+            }
         }
         finally
         {
@@ -5852,12 +6307,16 @@ public sealed class SaveChainAdmissionTests
     /// matches it. Save or reopen the note to reconcile." once for the note
     /// (Call 2(b)'s occasion: a re-read that fails); the summary is still
     /// spoken, and the tab's next save is refused, so nothing the write left
-    /// is overwritten. Red today: the failed read leaves both tabs clean on
-    /// their old bytes, silently.</summary>
-    [Theory]
-    [InlineData("tag edit")]
-    [InlineData("bulk rename")]
-    public void AWriteWhoseIndexCommitAndReadBackBothFailMarksTheNotesTabsStaleAndSaysSo(string route) => RunSta(() =>
+    /// is overwritten. Red at its first commit: the failed read left both
+    /// tabs clean on their old bytes, silently. The tag edit is its only
+    /// route since 46-14a (#1955, 6978967335.A11): core now reports the bulk
+    /// rename's landed note as renamed with the landed bytes' hash, so its
+    /// tabs follow it by the success route, which this fact's read-back seam
+    /// does not precede, and no read back is left to fail. That route's
+    /// outcome is the bulk rename row of
+    /// <see cref="AWriteWhoseIndexCommitFailedStillBringsTheNotesCleanTabsUpToDisk"/>.</summary>
+    [Fact]
+    public void AWriteWhoseIndexCommitAndReadBackBothFailMarksTheNotesTabsStaleAndSaysSo() => RunSta(() =>
     {
         const string Faulted = "faulted-readback.md";
         using var h = new Vault("write-landed-unread", (Faulted, Note));
@@ -5865,18 +6324,8 @@ public sealed class SaveChainAdmissionTests
         WorkspaceGroupViewModel groupA = h.Workspace.ActiveGroup;
         WorkspaceTabViewModel b = OpenSplitPeer(h, Faulted);
         h.Workspace.Activate(groupA, a);
-        FilesSidebarViewModel? sidebar = null;
-        BulkRenameViewModel? sheet = null;
-        if (route == "tag edit")
-        {
-            sidebar = h.Sidebar();
-            CheckForATagEdit(h, sidebar, Faulted);
-        }
-        else
-        {
-            sheet = ArmedBulkRename(h);
-        }
-        string expected = route == "tag edit" ? "probe" : "state: draft";
+        FilesSidebarViewModel sidebar = h.Sidebar();
+        CheckForATagEdit(h, sidebar, Faulted);
         FileStream? hold = null;
         h.Workspace.ReadBackHookForTests = path =>
             hold ??= new FileStream(Path.Combine(h.Root, path), FileMode.Open, FileAccess.Read, FileShare.None);
@@ -5887,19 +6336,8 @@ public sealed class SaveChainAdmissionTests
                 Environment.SetEnvironmentVariable("SLATE_TEST_FAULT_AFTER_WRITE", "faulted-readback");
                 try
                 {
-                    if (sidebar is not null)
-                    {
-                        sidebar.AddTagCommand.Execute(null);
-                        h.PumpUntil(() => h.Workspace.SavesIdle && TagSummaries(h) > 0, "the tag edit");
-                    }
-                    else
-                    {
-                        Assert.True(sheet!.Apply(), "premise: the apply was refused");
-                        h.PumpUntil(
-                            () => !sheet.WorkInFlight && h.Workspace.SavesIdle
-                                && h.Events.Any(e => e is A11yEvent.RenameSummary { Applied: true }),
-                            "the apply");
-                    }
+                    sidebar.AddTagCommand.Execute(null);
+                    h.PumpUntil(() => h.Workspace.SavesIdle && TagSummaries(h) > 0, "the tag edit");
                 }
                 finally
                 {
@@ -5910,23 +6348,16 @@ public sealed class SaveChainAdmissionTests
             hold.Dispose();
             hold = null;
             string disk = h.Read(Faulted);
-            Assert.Contains(expected, disk, StringComparison.Ordinal);
+            Assert.Contains("probe", disk, StringComparison.Ordinal);
             foreach ((string name, WorkspaceTabViewModel tab) in new[] { ("the source", a), ("the split peer", b) })
             {
                 Assert.True(tab.IsExternallyStale, $"{name} was left clean on its old bytes after the read back failed");
                 Assert.Equal(Note, tab.Text);
             }
             _ = Assert.Single(h.Events, IsThePropertySentence);
-            if (route == "tag edit")
-            {
-                // #1955 (6978967335.A12): the landed note is counted.
-                A11yEvent.HostComposed summary = Assert.IsType<A11yEvent.HostComposed>(Assert.Single(h.Events, IsTagSummary));
-                Assert.Equal("Tagged 1 file with #probe.", summary.Text);
-            }
-            else
-            {
-                _ = Assert.Single(h.Events, e => e is A11yEvent.RenameSummary { Applied: true });
-            }
+            // #1955 (6978967335.A12): the landed note is counted.
+            A11yEvent.HostComposed summary = Assert.IsType<A11yEvent.HostComposed>(Assert.Single(h.Events, IsTagSummary));
+            Assert.Equal("Tagged 1 file with #probe.", summary.Text);
 
             a.Text = Note + "An edit after the read back failed.\n";
             Task<bool> save = a.SaveAsync(announce: true);
@@ -6897,12 +7328,76 @@ public sealed class SaveChainAdmissionTests
         [.. spoken.Skip(spoken.IndexOf(first))
             .Where(line => SlateUniffiMethods.A11yRender(line).Priority == A11yPriority.High)];
 
+    /// <summary>Plan 47 CB-46 (#1955; run 51495282861, job 159140784554): a
+    /// witness, which no repair can erase, that a write left a task-index
+    /// repair pending for one note. The repair is the product's to take: a
+    /// task load sweeps the shared coordinator on the pool before it queries
+    /// (RightPanePanelsViewModel.LoadTasks), and the publication of a landed
+    /// save starts one (the tab's documentChanged runs NotePersisted), so a
+    /// read of HasPendingFor at the publication can find the entry repaired
+    /// and removed already. A sweep runs the coordinator's seam after its
+    /// repair and before it removes the entry, and the seam records the entry
+    /// it finds there. The publication reads the entry or, failing that, a
+    /// sweep's record made before that read, so a sweep after the publication
+    /// counts for nothing. A lease that ends with indexConsistent: true leaves
+    /// no entry, so neither finds one. The note's write is the only thing in
+    /// these facts that can leave an entry.</summary>
+    private sealed class PendingRepairWitness
+    {
+        private readonly TaskIndexRepairCoordinator _repairs;
+        private readonly string _path;
+        private int _seenBySweep;
+
+        public PendingRepairWitness(Vault h, string path)
+        {
+            _repairs = h.Workspace.TaskIndexRepairsForTests;
+            _path = path;
+            Assert.False(_repairs.HasPendingFor(path), "premise: a repair was pending for the note before its write");
+            Assert.Null(_repairs.BetweenRepairAndRemovalForTests);
+            _repairs.BetweenRepairAndRemovalForTests = () =>
+            {
+                if (_repairs.HasPendingFor(_path))
+                {
+                    _ = Interlocked.Exchange(ref _seenBySweep, 1);
+                }
+            };
+        }
+
+        /// <summary>A sweep, any sweep, saw the note's entry after its repair
+        /// and before its removal.</summary>
+        private bool SeenBySweep => Volatile.Read(ref _seenBySweep) == 1;
+
+        /// <summary>Read at the publication: the entry is there, or a sweep saw
+        /// it before then. The entry is read first. A sweep writes its record
+        /// under the note's path lock, before its removal takes the
+        /// coordinator's lock, and the read takes that lock, so a read that
+        /// finds no entry because a sweep removed it sees that sweep's
+        /// record.</summary>
+        public bool PendingNow() => _repairs.HasPendingFor(_path) || SeenBySweep;
+    }
+
+    /// <summary>Plan 47 CB-46 (run 51495282861): every task load started so
+    /// far has ended. Each sweeps the shared repair coordinator when its body
+    /// starts (the right pane's tasks leaf, the Tasks Review), so a load the
+    /// setup started could otherwise sweep after the fact's write and repair
+    /// what that write left pending. A fact that starts no task load after
+    /// this reads the coordinator with no sweep beside it.</summary>
+    private static void TaskLoadsEnded(Vault h)
+    {
+        Task panel = h.Workspace.Panels.WhenAllWorkDrained();
+        Task review = h.Workspace.TasksReview.WhenAllWorkDrained();
+        h.PumpUntil(() => panel.IsCompleted && review.IsCompleted, "premise: the setup's task loads ending");
+        Assert.True(panel.IsCompletedSuccessfully && review.IsCompletedSuccessfully, "premise: the setup's task loads ended without a fault");
+    }
+
     /// <summary>Plan 47 CB-46 (#1955, 6978967335.A1): an editor save whose
     /// write landed and whose index commit failed is a save. It says "Saved"
     /// and then core's caveat, the status shows both sentences, the tab is
     /// clean on the bytes it wrote, and the save's task-index repair lease
-    /// ends as a pending repair. The next save is no false conflict. Main
-    /// spoke "Save blocked" (High) and kept the tab dirty on its old hash.</summary>
+    /// ends as a pending repair at its publication: the entry is there, or a
+    /// task load's sweep saw it there before the publication and repaired it
+    /// first (run 51495282861). The next save is no false conflict. Main spoke "Save
+    /// blocked" (High) and kept the tab dirty on its old hash.</summary>
     [Fact]
     public void AnEditorSaveThatLandedUnindexedSaysSavedThenTheCaveatAndLeavesTheTabCleanOnTheWrittenBytes() => RunSta(() =>
     {
@@ -6912,13 +7407,14 @@ public sealed class SaveChainAdmissionTests
         WorkspaceTabViewModel tab = h.Open(path);
         tab.Text = Edit;
         h.Events.Clear();
+        var pendingRepair = new PendingRepairWitness(h, path);
         bool? pendingAtPublication = null;
         Task<bool> save;
         Environment.SetEnvironmentVariable("SLATE_TEST_FAULT_AFTER_WRITE", "cb46-save-landed");
         try
         {
             save = tab.SaveAsync(
-                onSaved: () => pendingAtPublication = h.Workspace.TaskIndexRepairsForTests.HasPendingFor(path),
+                onSaved: () => pendingAtPublication = pendingRepair.PendingNow(),
                 announce: true);
             h.PumpUntil(() => save.IsCompleted && h.Workspace.SavesIdle, "the landed save's publication");
         }
@@ -6941,7 +7437,10 @@ public sealed class SaveChainAdmissionTests
         Assert.Equal(Rendered(saved) + " " + Rendered(caveat), tab.Status);
         Assert.False(tab.IsDirty, "the landed save left the tab dirty");
         Assert.Equal(h.Session.ReadNoteParts(path).ContentHash, tab.SavedContentHash);
-        Assert.True(pendingAtPublication, "the save's repair lease ended as if the index held the write");
+        Assert.True(pendingAtPublication.HasValue, "the save's publication never ran its callback");
+        Assert.True(
+            pendingAtPublication == true,
+            "the save's repair lease ended as if the index held the write");
 
         tab.Text = Edit + "Another edit.\n";
         h.Events.Clear();
@@ -7098,7 +7597,8 @@ public sealed class SaveChainAdmissionTests
     /// <summary>Plan 47 CB-46 (#1955, 6978967335.A1, the hashless arm): a tab
     /// with no saved hash saves by an exclusive create. A create that landed
     /// unindexed says the same two lines as a save that did, in the same
-    /// order. Main showed the caveat in the status and spoke only "Saved".</summary>
+    /// order, and its lease ends as a pending repair, read as the save's is.
+    /// Main showed the caveat in the status and spoke only "Saved".</summary>
     [Fact]
     public void AGhostTabsSaveThatLandedUnindexedSaysSavedThenTheCaveatAsASaveDoes() => RunSta(() =>
     {
@@ -7109,13 +7609,14 @@ public sealed class SaveChainAdmissionTests
         Assert.Null(ghost.SavedContentHash);
         ghost.Text = Edit;
         h.Events.Clear();
+        var pendingRepair = new PendingRepairWitness(h, path);
         bool? pendingAtPublication = null;
         Task<bool> save;
         Environment.SetEnvironmentVariable("SLATE_TEST_FAULT_AFTER_WRITE", "cb46-ghost-landed");
         try
         {
             save = ghost.SaveAsync(
-                onSaved: () => pendingAtPublication = h.Workspace.TaskIndexRepairsForTests.HasPendingFor(path),
+                onSaved: () => pendingAtPublication = pendingRepair.PendingNow(),
                 announce: true);
             h.PumpUntil(() => save.IsCompleted && h.Workspace.SavesIdle, "the landed create's publication");
         }
@@ -7138,7 +7639,10 @@ public sealed class SaveChainAdmissionTests
         Assert.Equal(Rendered(saved) + " " + Rendered(caveat), ghost.Status);
         Assert.False(ghost.IsDirty, "the landed create left the tab dirty");
         Assert.Equal(h.Session.ReadNoteParts(path).ContentHash, ghost.SavedContentHash);
-        Assert.True(pendingAtPublication, "the create's repair lease ended as if the index held the write");
+        Assert.True(pendingAtPublication.HasValue, "the create's publication never ran its callback");
+        Assert.True(
+            pendingAtPublication == true,
+            "the create's repair lease ended as if the index held the write");
     });
 
     /// <summary>Plan 47 CB-46 (#1955, the lead's ruling, rule 5): a save that
@@ -7263,6 +7767,216 @@ public sealed class SaveChainAdmissionTests
             h.ReleaseAndDrain();
         }
     });
+
+    /// <summary>Plan 47 CB-46 (#1955, A2): a row's set or delete whose bytes
+    /// landed and whose index commit failed is a property change. It says the
+    /// property changed and then core's caveat, nothing High after that line,
+    /// and never "Property edit failed". Both tabs on the note hold the
+    /// written bytes, clean and not stale, and the header reads them. Main
+    /// spoke "Property edit failed" and reconciled by read-back.</summary>
+    [Theory]
+    [InlineData("set")]
+    [InlineData("delete")]
+    public void APropertyRowWriteThatLandedUnindexedSaysTheChangeThenTheCaveat(string write) => RunSta(() =>
+    {
+        const string path = "cb46-landed-row.md";
+        using Peers peers = Peers.On("cb46-landed-row-" + write, path);
+        PropertyRowViewModel status = peers.Row("status");
+        WhileWritesLandUnindexed(
+            peers.H,
+            "cb46-landed-row",
+            () =>
+            {
+                if (write == "set")
+                {
+                    status.EditorText = "done";
+                    Assert.True(peers.H.Workspace.SetPanelProperty(status));
+                }
+                else
+                {
+                    Assert.True(peers.H.Workspace.DeletePanelProperty(status));
+                }
+            },
+            () => peers.H.Workspace.SavesIdle && !peers.H.Workspace.PropertyWriteInFlightFor(path),
+            "the landed row write's completion");
+        string disk = peers.H.Read(path);
+        string hash = peers.H.Session.ReadNoteParts(path).ContentHash;
+
+        Assert.DoesNotContain(peers.H.Events, e => e is A11yEvent.PropertyEditFailed or A11yEvent.PropertyEditConflict);
+        A11yEvent.PropertyChanged changed = Assert.IsType<A11yEvent.PropertyChanged>(
+            Assert.Single(peers.H.Events, e => e is A11yEvent.PropertyChanged));
+        Assert.Equal("status", changed.Key);
+        Assert.Equal(write == "delete", changed.Deleted);
+        A11yEvent.CreatePublishedUnindexed caveat = Assert.IsType<A11yEvent.CreatePublishedUnindexed>(
+            Assert.Single(peers.H.Events, e => e is A11yEvent.CreatePublishedUnindexed));
+        Assert.Equal(path, caveat.Name);
+        Assert.Equal(LandedUnindexedDetail, caveat.Reason);
+        Assert.True(peers.H.Events.IndexOf(changed) < peers.H.Events.IndexOf(caveat), "the caveat came before the change's own line");
+        Assert.Empty(HighAtOrAfter(peers.H.Events, changed));
+        if (write == "set")
+        {
+            Assert.Contains("status: done", disk, StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.DoesNotContain("status:", disk, StringComparison.Ordinal);
+        }
+        Assert.Equal(1, peers.Writes);
+        Assert.False(status.WriteInFlight);
+        foreach (WorkspaceTabViewModel tab in new[] { peers.A, peers.B })
+        {
+            Assert.Equal(disk, tab.Text);
+            Assert.False(tab.IsDirty);
+            Assert.False(tab.IsExternallyStale);
+            Assert.Equal(hash, tab.SavedContentHash);
+        }
+        peers.H.PumpUntil(
+            () => !peers.Properties.IsLoading && peers.Properties.ContentHash == hash,
+            "the header's refresh to the written bytes");
+    });
+
+    /// <summary>Plan 47 CB-46 (#1955, A3): an add whose bytes landed and whose
+    /// index commit failed is an added property. The sheet closes as a
+    /// normal add's does, with no "draft kept" error, so the reader is never
+    /// offered the same add again. It says the property changed and then
+    /// core's caveat, nothing High after that line, and never "Property edit
+    /// failed". Both tabs hold the written bytes, clean, and the header
+    /// shows the new row. Main kept the sheet open on its draft and spoke
+    /// "Property edit failed".</summary>
+    [Fact]
+    public void APropertyAddThatLandedUnindexedClosesTheSheetAndSaysTheChangeThenTheCaveat() => RunSta(() =>
+    {
+        const string path = "cb46-landed-add.md";
+        using Peers peers = Peers.On("cb46-landed-add", path);
+        AddPropertyViewModel? sheet = null;
+        WhileWritesLandUnindexed(
+            peers.H,
+            "cb46-landed-add",
+            () =>
+            {
+                peers.ActivateA();
+                peers.H.Workspace.OpenAddPropertySheet();
+                sheet = peers.H.Workspace.AddPropertySheet!;
+                sheet.Key = "owner";
+                sheet.Value = "alice";
+                Assert.True(sheet.Add(), "premise: the add was refused at commit");
+            },
+            () => peers.H.Workspace.SavesIdle && !peers.H.Workspace.PropertyWriteInFlightFor(path),
+            "the landed add's completion");
+        string disk = peers.H.Read(path);
+        string hash = peers.H.Session.ReadNoteParts(path).ContentHash;
+
+        Assert.DoesNotContain(peers.H.Events, e => e is A11yEvent.PropertyEditFailed or A11yEvent.PropertyEditConflict);
+        Assert.Null(peers.H.Workspace.AddPropertySheet);
+        Assert.Null(sheet!.ValidationError);
+        A11yEvent.PropertyChanged changed = Assert.IsType<A11yEvent.PropertyChanged>(
+            Assert.Single(peers.H.Events, e => e is A11yEvent.PropertyChanged));
+        Assert.Equal("owner", changed.Key);
+        Assert.False(changed.Deleted);
+        A11yEvent.CreatePublishedUnindexed caveat = Assert.IsType<A11yEvent.CreatePublishedUnindexed>(
+            Assert.Single(peers.H.Events, e => e is A11yEvent.CreatePublishedUnindexed));
+        Assert.Equal(path, caveat.Name);
+        Assert.Equal(LandedUnindexedDetail, caveat.Reason);
+        Assert.True(peers.H.Events.IndexOf(changed) < peers.H.Events.IndexOf(caveat), "the caveat came before the change's own line");
+        Assert.Empty(HighAtOrAfter(peers.H.Events, changed));
+        Assert.Contains("owner: alice", disk, StringComparison.Ordinal);
+        Assert.Equal(1, peers.Writes);
+        foreach (WorkspaceTabViewModel tab in new[] { peers.A, peers.B })
+        {
+            Assert.Equal(disk, tab.Text);
+            Assert.False(tab.IsDirty);
+            Assert.False(tab.IsExternallyStale);
+            Assert.Equal(hash, tab.SavedContentHash);
+        }
+        peers.H.PumpUntil(
+            () => !peers.Properties.IsLoading
+                && peers.Properties.ContentHash == hash
+                && peers.Properties.Rows.Any(row => row.Key == "owner"),
+            "the header's refresh to the written bytes");
+    });
+
+    /// <summary>Plan 47 CB-46 (#1955, A10): a history restore whose bytes
+    /// landed and whose index commit failed is a restore. It says the
+    /// version was restored and then core's caveat, raises no alert, and
+    /// says nothing High after the restore's own line. The tab is reloaded once
+    /// onto the restored bytes, clean, and the note waits for a task-index
+    /// repair when the restore publishes, since its index lags the file: found
+    /// at the publication, or seen there by a task load's sweep that repaired it first
+    /// (the restore's lease ends on its worker, before the publication's hop
+    /// to the dispatcher). Main raised "Restore failed" and left the tab on
+    /// the replaced text.</summary>
+    [Fact]
+    public void AHistoryRestoreThatLandedUnindexedSaysRestoredThenTheCaveatAndRaisesNoAlert() => RunSta(() =>
+    {
+        const string path = "cb46-landed-restore.md";
+        using var h = new Vault("cb46-landed-restore", (path, "v0\n"));
+        (WorkspaceTabViewModel tab, HistoryVersionRow v1, List<string> alerts) = RestoreSetup(h, path);
+        int document = tab.ItemIdentity;
+        h.Events.Clear();
+        var pendingRepair = new PendingRepairWitness(h, path);
+        bool? pendingAtPublication = null;
+        h.BeforeAnnounce = spoken =>
+        {
+            if (spoken is A11yEvent.RestoredVersionFrom)
+            {
+                pendingAtPublication = pendingRepair.PendingNow();
+            }
+        };
+        try
+        {
+            WhileWritesLandUnindexed(
+                h,
+                "cb46-landed-restore",
+                () => h.Workspace.RequestRestoreVersion(v1),
+                () => h.Workspace.SavesIdle
+                    && (alerts.Count > 0 || h.Events.Any(e => e is A11yEvent.RestoredVersionFrom)),
+                "the landed restore's publication");
+        }
+        finally
+        {
+            h.BeforeAnnounce = null;
+        }
+
+        Assert.Empty(alerts);
+        A11yEvent restored = Assert.Single(h.Events, e => e is A11yEvent.RestoredVersionFrom);
+        A11yEvent.CreatePublishedUnindexed caveat = Assert.IsType<A11yEvent.CreatePublishedUnindexed>(
+            Assert.Single(h.Events, e => e is A11yEvent.CreatePublishedUnindexed));
+        Assert.Equal(path, caveat.Name);
+        Assert.Equal(LandedUnindexedDetail, caveat.Reason);
+        Assert.True(h.Events.IndexOf(restored) < h.Events.IndexOf(caveat), "the caveat came before the restore's own line");
+        // Core gives the restore's own line High; nothing after it is.
+        Assert.Equal([restored], HighAtOrAfter(h.Events, restored));
+        Assert.Equal(V1, h.Read(path));
+        Assert.Equal(V1, tab.Text);
+        Assert.False(tab.IsDirty);
+        Assert.Equal(document + 1, tab.ItemIdentity);
+        Assert.Equal(h.Session.ReadNoteParts(path).ContentHash, tab.SavedContentHash);
+        Assert.True(pendingAtPublication.HasValue, "the restore's publication never said its line");
+        Assert.True(
+            pendingAtPublication == true,
+            "the landed restore left no task-index repair pending at its publication");
+    });
+
+    /// <summary>Runs <paramref name="act"/> with core's after-write fault seam
+    /// on every path holding <paramref name="label"/>, and pumps until
+    /// <paramref name="ended"/>: those notes' bytes land and their index
+    /// commit fails.</summary>
+    private static void WhileWritesLandUnindexed(Vault h, string label, Action act, Func<bool> ended, string what)
+    {
+        using (EnvFaultLock.Acquire())
+        {
+            Environment.SetEnvironmentVariable("SLATE_TEST_FAULT_AFTER_WRITE", label);
+            try
+            {
+                act();
+                h.PumpUntil(ended, what);
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable("SLATE_TEST_FAULT_AFTER_WRITE", null);
+            }
+        }
+    }
 
     /// <summary>The base's row for <paramref name="path"/> and its status
     /// column.</summary>
@@ -7498,9 +8212,10 @@ public sealed class SaveChainAdmissionTests
 
     /// <summary>A note with two saved versions — v1, then v2 on disk — its
     /// tab open and clean, and the History panel listing it; v1's row.</summary>
-    private static (WorkspaceTabViewModel Tab, HistoryVersionRow V1, List<string> Alerts) RestoreSetup(Vault h)
+    private static (WorkspaceTabViewModel Tab, HistoryVersionRow V1, List<string> Alerts) RestoreSetup(
+        Vault h, string path = "a.md")
     {
-        WorkspaceTabViewModel tab = h.Open("a.md");
+        WorkspaceTabViewModel tab = h.Open(path);
         tab.Text = V1;
         SaveNow(h, tab);
         string v1 = tab.SavedContentHash!;
@@ -7509,7 +8224,7 @@ public sealed class SaveChainAdmissionTests
         var alerts = new List<string>();
         h.Workspace.HistoryAlert = (title, message) => alerts.Add($"{title}: {message}");
         h.Workspace.HistoryRestoreConfirmation = _ => true;
-        h.Workspace.History.NoteChanged("a.md");
+        h.Workspace.History.NoteChanged(path);
         h.PumpUntil(() => Version(h, v1) is not null, "the history rows loading");
         return (tab, Version(h, v1)!, alerts);
     }
@@ -7548,16 +8263,21 @@ public sealed class SaveChainAdmissionTests
 
         /// <summary>With a.md holding <paramref name="note"/>.</summary>
         public Peers(string label, string note, params (string Path, string Text)[] extra)
+            : this(label, note, "a.md", extra)
         {
-            H = new Vault(label, [("a.md", note), ("b.md", "# B\n"), .. extra]);
-            A = H.Open("a.md");
+        }
+
+        private Peers(string label, string note, string notePath, (string Path, string Text)[] extra)
+        {
+            H = new Vault(label, [(notePath, note), ("b.md", "# B\n"), .. extra]);
+            A = H.Open(notePath);
             _groupA = H.Workspace.ActiveGroup;
-            H.Workspace.OpenPath("a.md", WorkspaceOpenTarget.SplitRight);
+            H.Workspace.OpenPath(notePath, WorkspaceOpenTarget.SplitRight);
             H.Settle();
             _groupB = H.Workspace.ActiveGroup;
             B = _groupB.ActiveTab!;
             Assert.NotSame(A, B);
-            Assert.Equal("a.md", B.Path);
+            Assert.Equal(notePath, B.Path);
             ActivateA();
             Properties = H.Workspace.EnsureActiveTabProperties()!;
             H.PumpUntil(() => Properties.Rows.Count > 0 && !Properties.IsLoading, "A's header loading");
@@ -7566,6 +8286,12 @@ public sealed class SaveChainAdmissionTests
             B.PropertyWriteHookForTests = () => Interlocked.Increment(ref _writes);
             H.Events.Clear();
         }
+
+        /// <summary>With the note at <paramref name="notePath"/> in place of
+        /// a.md: core's after-write fault seam matches a path by its text, so
+        /// a fact that lands a write unindexed names a note no other test
+        /// uses.</summary>
+        public static Peers On(string label, string notePath) => new(label, Note, notePath, []);
 
         public Vault H { get; }
 
