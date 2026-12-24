@@ -171,6 +171,116 @@ public sealed class HeldVaultStoreFileTests
         Assert.Equal(["two", "one"], new SearchRecentsStore(fixture.Root).Load());
     }
 
+    /// <summary>A preference write reads, changes one value and saves. A
+    /// reader that shares nothing, met at the read, used to make it read the
+    /// defaults and write them over every other preference; the read now
+    /// waits the hold out as the rename does.</summary>
+    [Fact]
+    public void APreferenceWriteKeepsTheOthersWhenItsReadMeetsAHoldThatLetsGoInTime()
+    {
+        using FixtureVault fixture = FixtureVault.Create(0, "held-preferences-read");
+        string path = Path.Combine(fixture.Root, "preferences.json");
+        var store = new AppPreferencesStore(path);
+        var chosen = new AppPreferencesState(ReadingLinksOpenInNewTab: false, MathVerbosity: "verbose", Theme: ThemeChoice.Light);
+        store.Save(chosen);
+        var held = new List<int>();
+        using (FileStream hold = Hold(path, FileShare.None))
+        using (new RecordedHeldWaits())
+        {
+            store.HeldAttemptForTests = attempt =>
+            {
+                held.Add(attempt);
+                hold.Dispose();
+            };
+
+            store.Save(store.Load() with { CanvasVerbosity = "terse" });
+        }
+
+        Assert.Equal(chosen with { CanvasVerbosity = "terse" }, new AppPreferencesStore(path).Load());
+        Assert.Equal([0], held);
+    }
+
+    /// <summary>An open adds its vault to the list it reads first. A reader
+    /// that shares nothing, met at the read, used to make it read no vaults
+    /// and save the new one alone over the others; the read now waits the
+    /// hold out as the rename does.</summary>
+    [Fact]
+    public void AnAddedRecentVaultKeepsTheOthersWhenItsReadMeetsAHoldThatLetsGoInTime()
+    {
+        using FixtureVault fixture = FixtureVault.Create(0, "held-recent-vaults-read");
+        string path = Path.Combine(fixture.Root, "recent-vaults.json");
+        var store = new RecentVaultsStore(path);
+        var alpha = new RecentVault(@"C:\Vaults\Alpha", "Alpha", 1_700_000_000_000);
+        var beta = new RecentVault(@"C:\Vaults\Beta", "Beta", 1_700_000_500_000);
+        var gamma = new RecentVault(@"C:\Vaults\Gamma", "Gamma", 1_700_001_000_000);
+        store.Save([alpha, beta]);
+        var held = new List<int>();
+        IReadOnlyList<RecentVault> returned;
+        using (FileStream hold = Hold(path, FileShare.None))
+        using (new RecordedHeldWaits())
+        {
+            store.HeldAttemptForTests = attempt =>
+            {
+                held.Add(attempt);
+                hold.Dispose();
+            };
+
+            returned = store.Add(gamma);
+        }
+
+        Assert.Equal([gamma, alpha, beta], returned);
+        Assert.Equal([gamma, alpha, beta], new RecentVaultsStore(path).Load());
+        Assert.Equal([0], held);
+    }
+
+    /// <summary>The owner's 150 ms for the UI thread (#1869), as a device
+    /// store keeps it: a preference write whose read and rename each meet a
+    /// hold for their whole ladder waits each ladder once, 140 ms in all, and
+    /// leaves the file. The read's holder shares nothing and lets go at the
+    /// read's last wait, where a reader that shares reading takes its place:
+    /// the read then lands, and the rename stays held.</summary>
+    [Fact]
+    public void APreferenceWriteHeldAtItsReadAndItsRenameWaitsBothLaddersAndNoMore()
+    {
+        using FixtureVault fixture = FixtureVault.Create(0, "held-preferences-budget");
+        string path = Path.Combine(fixture.Root, "preferences.json");
+        var store = new AppPreferencesStore(path);
+        store.Save(new AppPreferencesState(MathVerbosity: "verbose"));
+        byte[] before = File.ReadAllBytes(path);
+        var held = new List<int>();
+        FileStream noSharing = Hold(path, FileShare.None);
+        FileStream? reader = null;
+        store.HeldAttemptForTests = attempt =>
+        {
+            held.Add(attempt);
+            if (held.Count == DeviceStoreLadder.Length)
+            {
+                noSharing.Dispose();
+                reader = Hold(path, FileShare.Read);
+            }
+        };
+        Exception? failure;
+        List<TimeSpan> waits;
+        try
+        {
+            using var recorded = new RecordedHeldWaits();
+            failure = Capture(() => store.Save(store.Load() with { CanvasVerbosity = "terse" }));
+            waits = recorded.Waits;
+        }
+        finally
+        {
+            noSharing.Dispose();
+            reader?.Dispose();
+        }
+
+        TimeSpan[] bothLadders = [.. DeviceStoreLadder, .. DeviceStoreLadder];
+        Assert.True(IsPathHold(failure), $"the held write failed with {failure}");
+        Assert.Equal(bothLadders, waits);
+        Assert.Equal(TimeSpan.FromMilliseconds(140), waits.Aggregate(TimeSpan.Zero, (sum, wait) => sum + wait));
+        Assert.Equal([0, 1, 2, 0, 1, 2], held);
+        Assert.Equal(before, File.ReadAllBytes(path));
+    }
+
     [Fact]
     public void TheSidebarsOpeningReadWaitsForANoSharingHoldInsteadOfGoingReadOnly()
     {
