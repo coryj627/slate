@@ -60,6 +60,11 @@ public sealed partial class ShellAccessibilityTests
                 return WaitForAppMenu(window, "FileMenu", TimeSpan.FromSeconds(10));
             });
             WaitForSettledPixels(file, "the File row", onScreen: true);
+            // #2183: the same wait on the menu at rest, where no slide or late frame can
+            // help it. It passes only while the wait sets the screen against the window
+            // under the menu: set against the menu's own popup, a painted row is equal to
+            // itself and the wait runs out.
+            WaitForPopupOnScreen(file, "the File row, at rest", logo);
             AssertReadable(file, "the File row");
             logo.Patterns.ExpandCollapse.Pattern.Collapse();
             Assert.True(
