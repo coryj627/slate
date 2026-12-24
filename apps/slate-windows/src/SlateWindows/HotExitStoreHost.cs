@@ -271,8 +271,17 @@ internal sealed class HotExitStoreHost
     }
 
     /// <summary>Plan 47 46-43a: how many calls of <paramref name="kind"/> the
-    /// key has been asked for. A stub until the ledger counts them.</summary>
-    internal int CallsAskedForTests(HotExitVaultKey key, HotExitCallKind kind) => 0;
+    /// key has been asked for, each counted as it joins the ledger, before
+    /// any entry's queue holds it. <see cref="BeforeCallForTests"/> sees a
+    /// call only once it is issued, so it cannot see a claim queued behind a
+    /// held one.</summary>
+    internal int CallsAskedForTests(HotExitVaultKey key, HotExitCallKind kind)
+    {
+        lock (_gate)
+        {
+            return LedgerFor(key).Asked.GetValueOrDefault(kind);
+        }
+    }
 
     /// <summary>Whether any vault discard of the key is unresolved (O6).</summary>
     internal bool HasUnresolvedDiscard(HotExitVaultKey key)
@@ -432,6 +441,7 @@ internal sealed class HotExitStoreHost
         {
             VaultLedger ledger = LedgerFor(key);
             ledger.Add(obligation);
+            ledger.NoteAsked(call.Kind);
             if (isDiscard)
             {
                 ledger.UnresolvedDiscards++;
@@ -481,6 +491,7 @@ internal sealed class HotExitStoreHost
         {
             VaultLedger ledger = LedgerFor(key);
             ledger.Add(obligation);
+            ledger.NoteAsked(call.Kind);
             EntryQueue queue = ledger.QueueFor(entryId);
             QueuedCall queued = new(ledger, queue, obligation);
             queued.Run = () =>
@@ -772,6 +783,10 @@ internal sealed class HotExitStoreHost
 
         internal TaskCompletionSource? Settled { get; set; }
 
+        /// <summary>Every call the key has been asked for, by kind (a test
+        /// seam's count; nothing decides on it).</summary>
+        internal Dictionary<HotExitCallKind, int> Asked { get; } = [];
+
         /// <summary>A call that can change the store is still out. A read
         /// (Epoch, Read) is recorded (O1) but changes nothing, so no settle,
         /// reopen wait or hold waits on it (red team PR 2: a stalled read made
@@ -784,6 +799,8 @@ internal sealed class HotExitStoreHost
         internal void Add(Obligation obligation) => Unresolved.Add(obligation);
 
         internal void Remove(Obligation obligation) => Unresolved.Remove(obligation);
+
+        internal void NoteAsked(HotExitCallKind kind) => Asked[kind] = Asked.GetValueOrDefault(kind) + 1;
 
         internal EntryQueue QueueFor(string entryId)
         {
