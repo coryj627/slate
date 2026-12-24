@@ -96,16 +96,16 @@ public sealed class ModalPopoverTests
         Assert.False(bench.Shell.MainMenu.IsEnabled, "the menu stayed on with the keys in the hovered popover");
     });
 
-    /// <summary>The control for the refusals above: with no popover, F10 is the menu's.
-    /// A desktop with no foreground window refuses a menu the keys (#1680), and there the
-    /// fact says it measured nothing.</summary>
+    /// <summary>The control for the popover's F10 above, which is taken and opens nothing
+    /// (#2103): with no popover, F10 opens the menu. A desktop with no foreground window
+    /// refuses a menu the keys (#1680), and there the fact says it measured nothing.</summary>
     [Fact]
     public void F10OpensTheMenuWithNoPopover() => RunSta(() =>
     {
         using var bench = new Bench();
         bench.FocusTheEditor();
 
-        Assert.True(bench.PressSystem(Key.F10, ModifierKeys.None), "F10 with no popover was not taken, so its refusal in the popover proves nothing");
+        Assert.True(bench.PressSystem(Key.F10, ModifierKeys.None), "F10 with no popover was not taken by the menu's route");
         bench.Settle();
         if (!KeysFirstRecorder.TheKeysAreIn(bench.Shell.MainMenu))
         {
