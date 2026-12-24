@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 using SlateWindows.Search;
+using A11yEvent = uniffi.slate_uniffi.A11yEvent;
+using VaultSession = uniffi.slate_uniffi.VaultSession;
 
 namespace SlateWindows.Tests;
 
@@ -279,6 +281,306 @@ public sealed class HeldVaultStoreFileTests
         Assert.Equal(TimeSpan.FromMilliseconds(140), waits.Aggregate(TimeSpan.Zero, (sum, wait) => sum + wait));
         Assert.Equal([0, 1, 2, 0, 1, 2], held);
         Assert.Equal(before, File.ReadAllBytes(path));
+    }
+
+    /// <summary>A preference write whose read gave up on a hold writes
+    /// nothing, even when the hold has ended by the save: what it would save
+    /// is the defaults and one change, over every other preference. The save
+    /// fails with the read's own exception, which DevicePreference and the
+    /// editor's setters log, and the next write after the hold lands.</summary>
+    [Fact]
+    public void APreferenceWriteWhoseReadGaveUpOnAHoldWritesNothingWhenTheHoldEndsBeforeTheSave()
+    {
+        using FixtureVault fixture = FixtureVault.Create(0, "held-preferences-unread");
+        string path = Path.Combine(fixture.Root, "preferences.json");
+        var store = new AppPreferencesStore(path);
+        var chosen = new AppPreferencesState(ReadingLinksOpenInNewTab: false, MathVerbosity: "verbose", Theme: ThemeChoice.Light);
+        store.Save(chosen);
+        byte[] before = File.ReadAllBytes(path);
+        var held = new List<int>();
+        store.HeldAttemptForTests = held.Add;
+        Exception? failure;
+        FileStream hold = Hold(path, FileShare.None);
+        try
+        {
+            using var recorded = new RecordedHeldWaits();
+            AppPreferencesState state = store.Load();
+            // The file is free again before the save: a refusal now comes
+            // from the read the store remembers, not from a held rename.
+            hold.Dispose();
+            failure = Capture(() => store.Save(state with { CanvasVerbosity = "terse" }));
+        }
+        finally
+        {
+            hold.Dispose();
+        }
+
+        Assert.Equal(before, File.ReadAllBytes(path));
+        Assert.Equal(chosen, new AppPreferencesStore(path).Load());
+        Assert.True(IsPathHold(failure), $"the write whose read gave up answered {failure}");
+        Assert.Equal([0, 1, 2], held);
+        store.Save(store.Load() with { CanvasVerbosity = "terse" });
+        Assert.Equal(chosen with { CanvasVerbosity = "terse" }, new AppPreferencesStore(path).Load());
+    }
+
+    /// <summary>Guard: the refusal is the next save's only. A save after a
+    /// refused one writes what it is given, so a store that kept refusing
+    /// would turn this red.</summary>
+    [Fact]
+    public void APlainSaveAfterARefusedOneLands()
+    {
+        using FixtureVault fixture = FixtureVault.Create(0, "held-preferences-after-refusal");
+        string path = Path.Combine(fixture.Root, "preferences.json");
+        var store = new AppPreferencesStore(path);
+        store.Save(new AppPreferencesState(MathVerbosity: "verbose"));
+        FileStream hold = Hold(path, FileShare.None);
+        try
+        {
+            using var recorded = new RecordedHeldWaits();
+            AppPreferencesState state = store.Load();
+            hold.Dispose();
+            _ = Capture(() => store.Save(state with { CanvasVerbosity = "terse" }));
+        }
+        finally
+        {
+            hold.Dispose();
+        }
+
+        var chosen = new AppPreferencesState(CanvasVerbosity: "verbose", Theme: ThemeChoice.Dark);
+        store.Save(chosen);
+        Assert.Equal(chosen, new AppPreferencesStore(path).Load());
+    }
+
+    /// <summary>Guard: the last read decides. A read that gave up, then one
+    /// that lands, leaves nothing to refuse, so the save after them lands.</summary>
+    [Fact]
+    public void ASaveAfterAHeldReadAndThenAGoodReadLands()
+    {
+        using FixtureVault fixture = FixtureVault.Create(0, "held-preferences-reread");
+        string path = Path.Combine(fixture.Root, "preferences.json");
+        var store = new AppPreferencesStore(path);
+        var chosen = new AppPreferencesState(MathVerbosity: "verbose", Theme: ThemeChoice.Light);
+        store.Save(chosen);
+        FileStream hold = Hold(path, FileShare.None);
+        try
+        {
+            using var recorded = new RecordedHeldWaits();
+            Assert.Equal(new AppPreferencesState(), store.Load());
+        }
+        finally
+        {
+            hold.Dispose();
+        }
+
+        AppPreferencesState state = store.Load();
+        store.Save(state with { CanvasVerbosity = "terse" });
+        Assert.Equal(chosen with { CanvasVerbosity = "terse" }, new AppPreferencesStore(path).Load());
+    }
+
+    /// <summary>An add whose read gave up on a hold writes nothing, even when
+    /// the hold has ended by the save: it would save the new vault alone over
+    /// the others. It fails with the read's own exception, which the open
+    /// reports as "Could not save recent vaults", and the next add lands.</summary>
+    [Fact]
+    public void ARecentVaultAddWhoseReadGaveUpOnAHoldWritesNothingWhenTheHoldEndsBeforeTheSave()
+    {
+        using FixtureVault fixture = FixtureVault.Create(0, "held-recent-vaults-unread");
+        string path = Path.Combine(fixture.Root, "recent-vaults.json");
+        var store = new RecentVaultsStore(path);
+        var alpha = new RecentVault(@"C:\Vaults\Alpha", "Alpha", 1_700_000_000_000);
+        var beta = new RecentVault(@"C:\Vaults\Beta", "Beta", 1_700_000_500_000);
+        var gamma = new RecentVault(@"C:\Vaults\Gamma", "Gamma", 1_700_001_000_000);
+        store.Save([alpha, beta]);
+        byte[] before = File.ReadAllBytes(path);
+        var held = new List<int>();
+        store.HeldAttemptForTests = held.Add;
+        Exception? failure;
+        FileStream hold = Hold(path, FileShare.None);
+        try
+        {
+            using var recorded = new RecordedHeldWaits();
+            // The file is free again once the read has answered.
+            store.AfterUpdateReadForTests = hold.Dispose;
+            failure = Capture(() => store.Add(gamma));
+        }
+        finally
+        {
+            hold.Dispose();
+        }
+
+        Assert.Equal(before, File.ReadAllBytes(path));
+        Assert.Equal([alpha, beta], new RecentVaultsStore(path).Load());
+        Assert.True(IsPathHold(failure), $"the add whose read gave up answered {failure}");
+        Assert.Equal([0, 1, 2], held);
+        store.HeldAttemptForTests = null;
+        store.AfterUpdateReadForTests = null;
+        Assert.Equal([gamma, alpha, beta], store.Add(gamma));
+        Assert.Equal([gamma, alpha, beta], new RecentVaultsStore(path).Load());
+    }
+
+    /// <summary>A removal whose read gave up on a hold fails instead of
+    /// answering no vaults, which emptied the welcome's list and said the
+    /// vault was removed while the file kept it. The removal reports "Could
+    /// not update recent vaults", and the next removal lands.</summary>
+    [Fact]
+    public void ARecentVaultRemovalWhoseReadGaveUpOnAHoldFailsAndLeavesTheList()
+    {
+        using FixtureVault fixture = FixtureVault.Create(0, "held-recent-vaults-remove");
+        string path = Path.Combine(fixture.Root, "recent-vaults.json");
+        var store = new RecentVaultsStore(path);
+        var alpha = new RecentVault(@"C:\Vaults\Alpha", "Alpha", 1_700_000_000_000);
+        var beta = new RecentVault(@"C:\Vaults\Beta", "Beta", 1_700_000_500_000);
+        store.Save([alpha, beta]);
+        byte[] before = File.ReadAllBytes(path);
+        Exception? failure;
+        FileStream hold = Hold(path, FileShare.None);
+        try
+        {
+            using var recorded = new RecordedHeldWaits();
+            failure = Capture(() => store.Remove(alpha.Path));
+        }
+        finally
+        {
+            hold.Dispose();
+        }
+
+        Assert.True(IsPathHold(failure), $"the removal whose read gave up answered {failure}");
+        Assert.Equal(before, File.ReadAllBytes(path));
+        Assert.Equal([beta], store.Remove(alpha.Path));
+        Assert.Equal([beta], new RecentVaultsStore(path).Load());
+    }
+
+    /// <summary>The welcome's removal of a missing recent vault, through Open
+    /// Recent, while another process holds the list past the read. It used to
+    /// empty the welcome's list and say the vault was removed while the file
+    /// kept it; it now says the existing failure sentence, with the read's
+    /// detail, and keeps the list.</summary>
+    [Fact]
+    public void RemovingAMissingRecentVaultWhileTheListIsHeldSaysSoAndKeepsTheList()
+    {
+        using FixtureVault fixture = FixtureVault.Create(0, "held-recent-vaults-welcome-remove");
+        string path = Path.Combine(fixture.Root, "device-state", "recent-vaults.json");
+        var store = new RecentVaultsStore(path);
+        var gone = new RecentVault(Path.Combine(fixture.Root, "Gone"), "Gone", 1_700_000_000_000);
+        var beta = new RecentVault(@"C:\Vaults\Beta", "Beta", 1_700_000_500_000);
+        store.Save([gone, beta]);
+        byte[] before = File.ReadAllBytes(path);
+        var announced = new List<A11yEvent>();
+        using var lifecycle = new VaultLifecycleViewModel(
+            pickVault: () => Task.FromResult<string?>(null),
+            enqueueUi: action => action(),
+            confirmRemoveMissingRecent: _ => Task.FromResult(true),
+            recentVaultsStore: store,
+            announce: announced.Add);
+        Assert.Equal([gone, beta], lifecycle.RecentVaults);
+        int listChanges = 0;
+        lifecycle.RecentVaultsChanged += (_, _) => listChanges++;
+        FileStream hold = Hold(path, FileShare.None);
+        try
+        {
+            using var recorded = new RecordedHeldWaits();
+            // Open Recent finds the folder gone, asks, and removes the entry,
+            // all before its first wait, so the command ends here.
+            lifecycle.OpenRecentCommand.Execute(gone);
+        }
+        finally
+        {
+            hold.Dispose();
+        }
+
+        A11yEvent.HostComposed spoken = Assert.IsType<A11yEvent.HostComposed>(Assert.Single(announced));
+        Assert.StartsWith("Could not update recent vaults: ", spoken.Text, StringComparison.Ordinal);
+        Assert.Contains(path, spoken.Text, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(spoken.Text, lifecycle.StatusText);
+        Assert.Equal([gone, beta], lifecycle.RecentVaults);
+        Assert.Equal(0, listChanges);
+        Assert.Equal(before, File.ReadAllBytes(path));
+    }
+
+    /// <summary>An open whose recent-vault add meets a hold past its read:
+    /// the hold ends before the add decides, where the add used to save the
+    /// opened vault alone over the list. The open still succeeds, says "Could
+    /// not save recent vaults" once, and the list keeps its entries. The
+    /// session opens synchronously, so the open runs on this thread up to and
+    /// through the add, and the read's waits go to this thread's seam; only
+    /// the rest of the open is awaited outside it.</summary>
+    [Fact]
+    public async Task OpeningAVaultWhileTheRecentListIsHeldPastItsReadOpensAndKeepsTheList()
+    {
+        using FixtureVault fixture = FixtureVault.Create(0, "held-recent-vaults-welcome-open");
+        string vault = Path.Combine(fixture.Root, "Opened");
+        Directory.CreateDirectory(vault);
+        string path = Path.Combine(fixture.Root, "device-state", "recent-vaults.json");
+        var store = new RecentVaultsStore(path);
+        var alpha = new RecentVault(@"C:\Vaults\Alpha", "Alpha", 1_700_000_000_000);
+        var beta = new RecentVault(@"C:\Vaults\Beta", "Beta", 1_700_000_500_000);
+        store.Save([alpha, beta]);
+        byte[] before = File.ReadAllBytes(path);
+        // The scan after the open may announce from another thread.
+        var announced = new System.Collections.Concurrent.ConcurrentQueue<A11yEvent>();
+        using var lifecycle = new VaultLifecycleViewModel(
+            pickVault: () => Task.FromResult<string?>(null),
+            enqueueUi: action => action(),
+            confirmRemoveMissingRecent: _ => Task.FromResult(true),
+            recentVaultsStore: store,
+            announce: announced.Enqueue,
+            openSession: root => Task.FromResult(VaultSession.OpenFilesystem(root)));
+        Task opening;
+        List<TimeSpan> waits;
+        FileStream hold = Hold(path, FileShare.None);
+        try
+        {
+            store.AfterUpdateReadForTests = hold.Dispose;
+            using var recorded = new RecordedHeldWaits();
+            // Runs to its first incomplete await, past the recent-vault add,
+            // before it returns; the seam is cleared on this thread.
+            opening = lifecycle.OpenVaultAsync(vault);
+            waits = recorded.Waits;
+        }
+        finally
+        {
+            store.AfterUpdateReadForTests = null;
+            hold.Dispose();
+        }
+
+        await opening;
+        Assert.True(lifecycle.IsVaultOpen);
+        Assert.Equal(before, File.ReadAllBytes(path));
+        Assert.Equal(DeviceStoreLadder, waits);
+        Assert.Single(
+            announced.OfType<A11yEvent.HostComposed>(),
+            spoken => spoken.Text.StartsWith("Could not save recent vaults: ", StringComparison.Ordinal));
+        Assert.Equal([alpha, beta], new RecentVaultsStore(path).Load());
+    }
+
+    /// <summary>Access denied at a device store's read is a permission or a
+    /// file being deleted, not a hold: the read answers at once instead of
+    /// waiting the hold ladder. A folder where the file should be is the
+    /// planted case.</summary>
+    [Theory]
+    [InlineData("preferences")]
+    [InlineData("recent-vaults")]
+    public void ADeviceStoreReadRefusedForAccessIsNotWaitedOn(string kind)
+    {
+        using FixtureVault fixture = FixtureVault.Create(0, $"held-device-access-{kind}");
+        string path = Path.Combine(fixture.Root, $"{kind}.json");
+        Directory.CreateDirectory(path);
+        var held = new List<int>();
+        using (new RecordedHeldWaits())
+        {
+            if (kind == "preferences")
+            {
+                var store = new AppPreferencesStore(path) { HeldAttemptForTests = held.Add };
+                Assert.Equal(new AppPreferencesState(), store.Load());
+            }
+            else
+            {
+                var store = new RecentVaultsStore(path) { HeldAttemptForTests = held.Add };
+                Assert.Empty(store.Load());
+            }
+        }
+
+        Assert.Empty(held);
     }
 
     [Fact]

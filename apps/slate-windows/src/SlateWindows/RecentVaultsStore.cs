@@ -85,6 +85,10 @@ internal sealed class RecentVaultsStore
     /// held, with the attempt's index, before the wait.</summary>
     internal Action<int>? HeldAttemptForTests { get; set; }
 
+    /// <summary>Test seam (46-19a): runs once an update's read has answered,
+    /// before the update decides what to write.</summary>
+    internal Action? AfterUpdateReadForTests { get; set; }
+
     public IReadOnlyList<RecentVault> Load()
     {
         try
@@ -157,6 +161,7 @@ internal sealed class RecentVaultsStore
     public IReadOnlyList<RecentVault> Add(RecentVault entry)
     {
         List<RecentVault> entries = Load().ToList();
+        AfterUpdateReadForTests?.Invoke();
         entries.RemoveAll(candidate =>
             StringComparer.OrdinalIgnoreCase.Equals(candidate.Path, entry.Path));
         entries.Insert(0, entry);
@@ -168,6 +173,7 @@ internal sealed class RecentVaultsStore
     public IReadOnlyList<RecentVault> Remove(string path)
     {
         List<RecentVault> entries = Load().ToList();
+        AfterUpdateReadForTests?.Invoke();
         int removed = entries.RemoveAll(candidate =>
             StringComparer.OrdinalIgnoreCase.Equals(candidate.Path, path));
         if (removed > 0)
