@@ -583,6 +583,61 @@ public sealed class HeldVaultStoreFileTests
         Assert.Empty(held);
     }
 
+    /// <summary>The canvas verbosity menu pick over a preferences file another
+    /// process holds: past the rename (access denied), or through the read,
+    /// where the store refuses to write (46-19a). The pick holds for the
+    /// session and notifies as before, the failure is logged as the other
+    /// preference setters log it, nothing leaves the command, and the file
+    /// keeps its bytes.</summary>
+    [Theory]
+    [InlineData(FileShare.Read, "UnauthorizedAccessException")]
+    [InlineData(FileShare.None, "IOException")]
+    public void TheCanvasVerbosityPickHoldsAndIsLoggedWhenItsSaveIsHeld(FileShare share, string failure)
+    {
+        using FixtureVault fixture = FixtureVault.Create(0, $"held-canvas-verbosity-{share}");
+        string path = Path.Combine(fixture.Root, "preferences.json");
+        var store = new AppPreferencesStore(path);
+        store.Save(new AppPreferencesState(CanvasVerbosity: "standard", Theme: ThemeChoice.Light));
+        byte[] before = File.ReadAllBytes(path);
+        var preferences = new global::SlateWindows.Canvas.CanvasPreferencesViewModel(store);
+        var raised = new List<string?>();
+        preferences.PropertyChanged += (_, args) => raised.Add(args.PropertyName);
+        using var log = new ObservedLog();
+        Exception? escaped;
+        FileStream hold = Hold(path, share);
+        try
+        {
+            using var recorded = new RecordedHeldWaits();
+            escaped = Capture(() => preferences.SetVerbosityCommand.Execute("terse"));
+        }
+        finally
+        {
+            hold.Dispose();
+        }
+
+        Assert.Null(escaped);
+        Assert.True(preferences.IsVerbosityTerse);
+        Assert.Equal(["Verbosity", "IsVerbosityTerse", "IsVerbosityStandard", "IsVerbosityVerbose"], raised);
+        Assert.Single(log.Lines, line => line == $"SlateWindows.AppPreferencesPersistFailed ({failure})");
+        Assert.Equal(before, File.ReadAllBytes(path));
+    }
+
+    /// <summary>The History menu's Show Changes Since Last Open over a
+    /// preferences file whose rename stays held: the toggle holds for the
+    /// session, the workspace is told, the toggle's sentence is said, the
+    /// failure is logged, and nothing leaves the command.</summary>
+    [Fact]
+    public void TheHistoryChangesToggleHoldsSpeaksAndIsLoggedWhenItsRenameStaysHeld() =>
+        ToggleHistoryChangesSinceOpenOverAHold(FileShare.Read, "UnauthorizedAccessException");
+
+    /// <summary>Guard: the same toggle over a file held through its read,
+    /// where the store refuses to write (46-19a). The setter already caught
+    /// IOException, so this is green before its fix too; it would go red if
+    /// the refusal raised another type.</summary>
+    [Fact]
+    public void TheHistoryChangesToggleAlreadyCatchesTheRefusalAfterAHeldRead() =>
+        ToggleHistoryChangesSinceOpenOverAHold(FileShare.None, "IOException");
+
     [Fact]
     public void TheSidebarsOpeningReadWaitsForANoSharingHoldInsteadOfGoingReadOnly()
     {
@@ -840,6 +895,69 @@ public sealed class HeldVaultStoreFileTests
             Capture(() => _store.Add(new RecentVault($@"C:\Vaults\{marker}", marker, 1_700_000_000_000)));
 
         public string? Read() => new RecentVaultsStore(FilePath).Load().FirstOrDefault()?.DisplayName;
+    }
+
+    /// <summary>Runs Show Changes Since Last Open through its command over a
+    /// preferences file held with <paramref name="share"/>, and asserts what
+    /// the reader keeps: the toggle, its notification and the workspace's
+    /// mirror, the toggle's sentence, one <paramref name="failure"/> log line
+    /// and the file's bytes.</summary>
+    private static void ToggleHistoryChangesSinceOpenOverAHold(FileShare share, string failure)
+    {
+        using FixtureVault fixture = FixtureVault.Create(0, $"held-history-toggle-{share}");
+        string path = Path.Combine(fixture.Root, "preferences.json");
+        var store = new AppPreferencesStore(path);
+        store.Save(new AppPreferencesState(CanvasVerbosity: "verbose", Theme: ThemeChoice.Light));
+        byte[] before = File.ReadAllBytes(path);
+        var announced = new List<A11yEvent>();
+        using var preferences = new EditorPreferencesViewModel(
+            announced.Add,
+            new FakeEditorSpellingService(),
+            preferencesStore: store);
+        var mirrored = new List<bool>();
+        preferences.HistoryShowChangesSinceOpenChanged += mirrored.Add;
+        var raised = new List<string?>();
+        preferences.PropertyChanged += (_, args) => raised.Add(args.PropertyName);
+        announced.Clear();
+        using var log = new ObservedLog();
+        Exception? escaped;
+        FileStream hold = Hold(path, share);
+        try
+        {
+            using var recorded = new RecordedHeldWaits();
+            escaped = Capture(() => preferences.ToggleHistoryChangesSinceOpenCommand.Execute(null));
+        }
+        finally
+        {
+            hold.Dispose();
+        }
+
+        Assert.Null(escaped);
+        Assert.True(preferences.HistoryShowChangesSinceOpen);
+        Assert.Equal(["HistoryShowChangesSinceOpen"], raised);
+        Assert.Equal([true], mirrored);
+        A11yEvent.HostComposed spoken = Assert.IsType<A11yEvent.HostComposed>(Assert.Single(announced));
+        Assert.Equal("Changes since last open shown in History.", spoken.Text);
+        Assert.Single(log.Lines, line => line == $"SlateWindows.AppPreferencesPersistFailed ({failure})");
+        Assert.Equal(before, File.ReadAllBytes(path));
+    }
+
+    /// <summary>The diagnostics written while it lives, through HostLog's
+    /// observer, chained and restored as GraphConfigWriterTests does: lines
+    /// may be written on other threads.</summary>
+    private sealed class ObservedLog : IDisposable
+    {
+        private readonly Action<string>? _previous = HostLog.ObserverForTests;
+
+        public ObservedLog() => HostLog.ObserverForTests = line =>
+        {
+            _previous?.Invoke(line);
+            Lines.Enqueue(line);
+        };
+
+        public System.Collections.Concurrent.ConcurrentQueue<string> Lines { get; } = new();
+
+        public void Dispose() => HostLog.ObserverForTests = _previous;
     }
 
     /// <summary>Takes this thread's held-file waits in place of their sleeps
