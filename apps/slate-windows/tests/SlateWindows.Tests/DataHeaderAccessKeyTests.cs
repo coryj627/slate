@@ -292,7 +292,9 @@ public sealed class DataHeaderAccessKeyTests
         var editor = Assert.IsType<Bases.DashboardEditorViewModel>(host.Workspace.DashboardEditorSheet);
         editor.Sections.Add(new Bases.DashboardEditorSection("q1", "due_date"));
         host.Settle();
-        Button[] buttons =
+        // Read afresh for each theme: a theme's layers rebuild the sections' rows, and a
+        // button of the old rows has no presenter and no name.
+        Button[] SectionButtons() =>
         [
             .. new[] { "Move due_date (section 1) up", "Move due_date (section 1) down", "Remove due_date (section 1)" }
                 .Select(name => ShownShell.Descendants(host.Shell.DashboardEditorOverlay).OfType<Button>()
@@ -303,7 +305,7 @@ public sealed class DataHeaderAccessKeyTests
             ?? throw new InvalidOperationException("ButtonBase.SetIsPressed is gone");
 
         var misreads = new List<string>();
-        foreach (Button button in buttons)
+        foreach (Button button in SectionButtons())
         {
             string what = AutomationProperties.GetName(button);
             _ = setPressed.Invoke(button, [true]);
@@ -322,7 +324,7 @@ public sealed class DataHeaderAccessKeyTests
         }
 
         host.Settle();
-        foreach (Button button in buttons)
+        foreach (Button button in SectionButtons())
         {
             string what = AutomationProperties.GetName(button);
             misreads.AddRange(PaintsItsPresenter(button, $"{what}, High Contrast"));
