@@ -384,10 +384,11 @@ public partial class MainWindow : Window
     }
 
     /// <summary>The "Vault Not Found" box's question for a recent vault whose
-    /// folder is missing, among <paramref name="all"/> the recent
-    /// vaults.</summary>
+    /// folder is missing, among <paramref name="all"/> the recent vaults: the
+    /// vault as its welcome button names it (<see cref="RecentVault.SpokenName"/>),
+    /// never its path (plan 47 CB-46, PR 46-19c).</summary>
     internal static string MissingRecentQuestion(RecentVault recent, IReadOnlyList<RecentVault> all) =>
-        $"{recent.DisplayName} is no longer at {recent.Path}.\n\nRemove it from Recent Vaults?";
+        $"Slate can't find the folder for {RecentVault.SpokenName(recent, all)}.\n\nRemove it from Recent Vaults?";
 
     /// <summary>
     /// The unsaved-changes prompt's display boundary: the native message
