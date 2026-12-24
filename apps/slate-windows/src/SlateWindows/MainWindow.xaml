@@ -2442,6 +2442,7 @@
                                                  ItemsSource="{Binding SavedQueries}"
                                                  ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                                                  MouseDoubleClick="QueriesSavedList_DoubleClick"
+                                                 PreviewKeyDown="QueriesSavedList_PreviewKeyDown"
                                                  AutomationProperties.AutomationId="QueriesSavedList" local:SiblingNames.NamePath="Name" local:SiblingNames.Noun="query"
                                                  AutomationProperties.Name="Saved queries">
                                             <!-- #1790: a long row wraps, rather than running under the leaf's scroll bar. -->
@@ -2524,6 +2525,7 @@
                                                  ItemsSource="{Binding BaseFiles}"
                                                  ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                                                  MouseDoubleClick="QueriesBaseFilesList_DoubleClick"
+                                                 PreviewKeyDown="QueriesBaseFilesList_PreviewKeyDown"
                                                  AutomationProperties.AutomationId="QueriesBaseFilesList"
                                                  AutomationProperties.Name="Base files">
                                             <!-- #1790: a long row wraps, rather than running under the leaf's scroll bar. -->
@@ -2586,6 +2588,7 @@
                                                  ItemsSource="{Binding Dashboards}"
                                                  ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                                                  MouseDoubleClick="QueriesDashboardsList_DoubleClick"
+                                                 PreviewKeyDown="QueriesDashboardsList_PreviewKeyDown"
                                                  AutomationProperties.AutomationId="QueriesDashboardsList" local:SiblingNames.NamePath="Name" local:SiblingNames.Noun="dashboard"
                                                  AutomationProperties.Name="Dashboards">
                                             <!-- #1790: a long row wraps, rather than running under the leaf's scroll bar. -->

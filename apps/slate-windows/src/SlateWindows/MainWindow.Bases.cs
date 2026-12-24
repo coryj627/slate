@@ -341,6 +341,31 @@ public partial class MainWindow
         }
     }
 
+    // #1955 (comment 7753102934): Enter on a row of the three Queries lists opens it, as its
+    // double-click does. A keyboard action acts on the row that holds the keys, and on the
+    // selection only when the keys are on no row (FocusedRowCensus). Enter held down opens
+    // nothing: one press, one open, by the keyboard's own account (HeldKey). The open moves the
+    // keys to the new tab, and the repeats that follow are that tab's (#2222).
+    private void QueriesSavedList_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter)
+        {
+            return;
+        }
+
+        if (HeldKey.IsRepeating(e))
+        {
+            e.Handled = true;
+            return;
+        }
+
+        if (SelectorFocus.FocusedOrSelectedItem(QueriesSavedList) is SavedQuerySummary summary)
+        {
+            BasesWorkspace?.RunSavedQuery(summary.Id);
+            e.Handled = true;
+        }
+    }
+
     private void QueriesPin_Click(object sender, RoutedEventArgs e)
     {
         if (SelectedSavedQuery is { } summary)
@@ -463,6 +488,27 @@ public partial class MainWindow
         }
     }
 
+    // Ctrl+Enter opens the file in a new tab, as on a Backlinks row (PanelModifierTarget).
+    private void QueriesBaseFilesList_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter)
+        {
+            return;
+        }
+
+        if (HeldKey.IsRepeating(e))
+        {
+            e.Handled = true;
+            return;
+        }
+
+        if (SelectorFocus.FocusedOrSelectedItem(QueriesBaseFilesList) is BaseFileSummary file)
+        {
+            BasesWorkspace?.OpenPath(file.Path, PanelModifierTarget());
+            e.Handled = true;
+        }
+    }
+
     private void QueriesDockBaseFile_Click(object sender, RoutedEventArgs e)
     {
         if (SelectedBaseFile is { } file)
@@ -484,6 +530,26 @@ public partial class MainWindow
         if (SelectorFocus.ClickedItem(QueriesDashboardsList, e.OriginalSource) is not null)
         {
             QueriesOpenDashboard_Click(sender, e);
+        }
+    }
+
+    private void QueriesDashboardsList_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter)
+        {
+            return;
+        }
+
+        if (HeldKey.IsRepeating(e))
+        {
+            e.Handled = true;
+            return;
+        }
+
+        if (SelectorFocus.FocusedOrSelectedItem(QueriesDashboardsList) is DashboardSummary dashboard)
+        {
+            BasesWorkspace?.OpenDashboard(dashboard.Id, dashboard.Name);
+            e.Handled = true;
         }
     }
 
