@@ -1062,10 +1062,13 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
     /// are <see cref="WriteTreeStatus"/>; every other write, the setter's,
     /// clears the mark, so no writer can leave it standing by forgetting it.
     /// The mark is set before the change is raised, so a write a listener
-    /// makes in answer is the one that counts.</summary>
-    private void WriteStatus(string value, bool writtenByTree)
+    /// makes in answer is the one that counts. Plan 47 CB-46 (#1955,
+    /// 7167250354.3): the filter's mark is kept the same way
+    /// (<see cref="WriteFilterStatus"/>).</summary>
+    private void WriteStatus(string value, bool writtenByTree, bool writtenByFilter = false)
     {
         _statusWrittenByTree = writtenByTree;
+        _statusWrittenByFilter = writtenByFilter;
         SetField(ref _status, value, nameof(Status));
     }
 

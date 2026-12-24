@@ -266,6 +266,17 @@ internal sealed partial class FilesSidebarViewModel
             // here: a field that starts with a space is typing (the setter's
             // rule), and a clear speaks for itself after this.
             EndTransientStatus(FilteringFilesStatus);
+            if (_statusWrittenByFilter)
+            {
+                // Plan 47 CB-46 (#1955, 7167250354.3; the lead's call (g)): a
+                // run's summary still on the line, written by the filter and by
+                // no one since, is stale once the filter ends, so the line is
+                // left empty, silently. A field of spaces ends the filter with
+                // no clear sentence of its own; a clear writes its sentence
+                // after this.
+                Status = string.Empty;
+            }
+
             return;
         }
 
@@ -728,7 +739,7 @@ internal sealed partial class FilesSidebarViewModel
             // A USER-driven filter supersedes any pending mutation
             // reassert — the user asked for the summary.
             _statusToReassert = null;
-            Status = outcome.AudioSummary;
+            WriteFilterStatus(outcome.AudioSummary);
             if (_lastFilterAnnouncement != (query, scopeTag, outcome.Total))
             {
                 _lastFilterAnnouncement = (query, scopeTag, outcome.Total);
@@ -741,6 +752,13 @@ internal sealed partial class FilesSidebarViewModel
             }
         }
     }
+
+    /// <summary>Plan 47 CB-46 (#1955, 7167250354.3): a line the filter writes,
+    /// a run's summary, marked as the filter's
+    /// (<see cref="_statusWrittenByFilter"/>), so the filter's end can leave
+    /// the line empty while no one else has written it since.</summary>
+    private void WriteFilterStatus(string text) =>
+        WriteStatus(text, writtenByTree: false, writtenByFilter: true);
 
     private sealed record FilterOutcome(
         IReadOnlyList<FileSummary> Files,

@@ -173,13 +173,23 @@ internal sealed partial class FilesSidebarViewModel
     /// words.</summary>
     private bool _statusWrittenByTree;
 
+    /// <summary>Plan 47 CB-46 (#1955, 7167250354.3; the lead's call (g)):
+    /// whether the filter wrote the line now shown, a run's summary. Set only
+    /// through <see cref="WriteStatus"/>, by <see cref="WriteFilterStatus"/>
+    /// and by a transient's put-back of such a line; every other write clears
+    /// it, as it clears <see cref="_statusWrittenByTree"/>, so a line someone
+    /// else wrote since is never taken for the filter's.</summary>
+    private bool _statusWrittenByFilter;
+
     /// <summary>The transient line now shown ("Loading files…", "Filtering
     /// files…"), from <see cref="ShowTransientStatus"/> until a put-back; the
-    /// line it replaced; and whether the tree wrote that line.</summary>
+    /// line it replaced; and whether the tree, or the filter, wrote that
+    /// line.</summary>
     private string? _transientStatus;
 
     private string _statusBeforeTransient = string.Empty;
     private bool _treeWroteStatusBeforeTransient;
+    private bool _filterWroteStatusBeforeTransient;
 
     /// <summary>A line the tree writes: see <see cref="_statusWrittenByTree"/>.</summary>
     private void WriteTreeStatus(string text) => WriteStatus(text, writtenByTree: true);
@@ -206,6 +216,7 @@ internal sealed partial class FilesSidebarViewModel
         {
             _statusBeforeTransient = Status;
             _treeWroteStatusBeforeTransient = _statusWrittenByTree;
+            _filterWroteStatusBeforeTransient = _statusWrittenByFilter;
         }
 
         _transientStatus = text;
@@ -220,7 +231,9 @@ internal sealed partial class FilesSidebarViewModel
     /// that line: an old count, overflow line, notice or failure is stale once
     /// the tree has moved, and putting back a count is the count CD10 forbids
     /// a plain refresh. An end that does not match leaves the memory alone;
-    /// only a put-back clears it.</summary>
+    /// only a put-back clears it. Plan 47 CB-46 (#1955, 7167250354.3): a
+    /// filter's summary put back keeps the filter's mark, so the filter's
+    /// end still finds it the filter's own.</summary>
     private void EndTransientStatus(string text)
     {
         if (!string.Equals(_transientStatus, text, StringComparison.Ordinal)
@@ -230,10 +243,12 @@ internal sealed partial class FilesSidebarViewModel
         }
 
         string restored = _treeWroteStatusBeforeTransient ? string.Empty : _statusBeforeTransient;
+        bool restoresTheFiltersLine = !_treeWroteStatusBeforeTransient && _filterWroteStatusBeforeTransient;
         _transientStatus = null;
         _statusBeforeTransient = string.Empty;
         _treeWroteStatusBeforeTransient = false;
-        Status = restored;
+        _filterWroteStatusBeforeTransient = false;
+        WriteStatus(restored, writtenByTree: false, writtenByFilter: restoresTheFiltersLine);
     }
 
     private void ReassertStatusAfterPublication()
