@@ -858,7 +858,15 @@ internal sealed partial class FilesSidebarViewModel
                 // selects while the keys are in the tree, from whichever row
                 // they were on. Hidden in a collapsed group or folder, it takes
                 // no keys, so a keys' row that moved, was rebuilt or is gone
-                // lands them instead (the diff red team's Minor 1).
+                // lands them instead (the diff red team's Minor 1). Plan 47
+                // CB-46 (#1955, 7287169201.2; the round-2 red team's N1): a row
+                // a filter run's hand-off seated stays the hand-off's seat on
+                // its rebuilt row, so the note still comes back to the list.
+                if (ReferenceEquals(_handedOffSeat, place.Row))
+                {
+                    _handedOffSeat = replacement;
+                }
+
                 SelectSilently(replacement, reseatOf: place.SelectedPath);
                 FileTreeNodeViewModel holder = ShownRowHolding(replacement, RootNodes);
                 RecordSelectionLanding(ReferenceEquals(holder, replacement) || !keysLanding.Lands ? holder : keysLanding.Row);
