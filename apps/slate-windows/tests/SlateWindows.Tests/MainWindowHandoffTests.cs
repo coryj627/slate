@@ -248,14 +248,18 @@ public sealed class MainWindowHandoffTests
     });
 
     /// <summary>#1955 (7001021616.1): an overlay is no hold, so a handoff with a path over
-    /// the open palette runs at once, as it did before.</summary>
+    /// the open palette runs at once, as it did before. With no vault the palette opens
+    /// only for its choices (Switch Theme, the welcome view's route).</summary>
     [Fact]
     public void AHandoffWithAPathOverAnOpenOverlayRunsAsToday() => RunSta(() =>
     {
         using var other = FixtureVault.Create(1, "handoff-over-overlay");
+        using var preferences = FixtureVault.Create(0, "handoff-over-overlay-preferences");
         using var shell = new WelcomeShell();
         shell.ReleaseParks();
-        shell.Lifecycle.Palette.Open();
+        shell.Lifecycle.ThemePreference = new ThemePreference(new AppPreferencesStore(Path.Combine(preferences.Root, "preferences.json")), _ => { });
+        shell.Lifecycle.SwitchThemeCommand.Execute(null);
+        Assert.True(PumpedDispatcher.PumpUntil(() => shell.Lifecycle.Palette.Rows.Count == 3, Bound), "the themes never published");
         shell.Settle();
         Assert.Equal(ModalSurface.CommandPalette, shell.Shell.OpenModalSurface);
 
