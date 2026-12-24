@@ -998,14 +998,16 @@ public partial class MainWindow : IShellRegionHost
         // Plan 47 CB-39 (#1955): a narrow window that steps the right pane
         // aside for a Reveal hands the gesture's keys on here, and the Reveal
         // records where they went: where this landing put them, and where a
-        // seat it holds for the tab puts them later.
+        // seat it holds for the tab puts them later, unless the reader enters
+        // that seat's surface first (Codex round 1 on 46-18a).
         RegionFocusGuard.SetLanding(WorkspaceColumns, () =>
         {
-            Action? recordHandOn = RevealHandOnRecorder();
-            bool landed = EditorRegionLanding(onSeated: recordHandOn);
-            if (landed)
+            RevealHandOnRecording? recording = RevealHandOnRecorder();
+            bool landed = EditorRegionLanding(onSeated: recording?.Seated);
+            if (landed && recording is not null)
             {
-                recordHandOn?.Invoke();
+                recording.Record();
+                recording.Watch(_editorLandings.Held?.Target() as UIElement);
             }
 
             return landed;

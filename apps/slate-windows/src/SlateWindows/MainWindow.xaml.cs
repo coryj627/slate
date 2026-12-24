@@ -934,14 +934,15 @@ public partial class MainWindow : Window
     /// <summary>Plan 47 CB-39 (#1955, CB-39's loop): the workspace columns' landing asks
     /// this before it places keys whose region went from view. When those keys are the
     /// ones a Reveal's gesture left on its place, the landing is their hand-on, where WPF's
-    /// focus machinery completes it, and the answer records where the keys are: once the
-    /// landing has placed them, and again when a seat the landing holds for the tab (a
+    /// focus machinery completes it, and the answer is the recording of where the keys go:
+    /// where the landing places them, and where a seat the landing holds for the tab (a
     /// reading view waiting for its projection, a canvas or a graph for its content) lands
     /// them later. Null for any other keys. A press the reader made in the same pass moves
     /// the keys after the landing, or took them off the hidden place before WPF's hand-on
-    /// came; a move the reader makes before a held seat lands withdraws that seat. None of
-    /// them is the hand-on.</summary>
-    private Action? RevealHandOnRecorder()
+    /// came; a move the reader makes out of a held seat's surface withdraws that seat; and
+    /// the reader's own entry into that surface ends the recording (Codex round 1 on
+    /// 46-18a). None of them is the hand-on.</summary>
+    private RevealHandOnRecording? RevealHandOnRecorder()
     {
         if (_revealHandOn is not { } handOn || !ReferenceEquals(RegionFocusGuard.Holder, handOn.From))
         {
@@ -949,13 +950,111 @@ public partial class MainWindow : Window
         }
 
         _revealHandOn = null;
-        return () =>
+        _revealHandOnRecording?.End();
+        _revealHandOnRecording = new RevealHandOnRecording(handOn, Dispatcher);
+        return _revealHandOnRecording;
+    }
+
+    /// <summary>The window's latest recording of a Reveal's hand-on, kept so the next one
+    /// ends its watch; null before the first.</summary>
+    private RevealHandOnRecording? _revealHandOnRecording;
+
+    /// <summary>Plan 47 CB-39 (#1955; Codex round 1 on 46-18a): one Reveal's record of its
+    /// hand-on, from the guard's landing to the seat that landing holds for the tab. Only a
+    /// move the landing or the seat makes is recorded. While the seat waits, the reader can
+    /// enter its surface: the window's slot keeps the seat for that first entry, and the
+    /// seat then lands on keys already there, so the reader's own entry ends the recording
+    /// and the seat records nothing over it.</summary>
+    private sealed class RevealHandOnRecording
+    {
+        private readonly RevealHandOn _handOn;
+        private readonly Dispatcher _dispatcher;
+        private UIElement? _watched;
+        private bool _seated;
+        private bool _ended;
+
+        internal RevealHandOnRecording(RevealHandOn handOn, Dispatcher dispatcher)
         {
-            if (Keyboard.FocusedElement is { } handedTo and not Window)
+            _handOn = handOn;
+            _dispatcher = dispatcher;
+            Seated = () =>
             {
-                handOn.Record(handedTo);
+                if (_ended)
+                {
+                    return;
+                }
+
+                _seated = true;
+                Record();
+                End();
+            };
+        }
+
+        /// <summary>What the held seat runs once it has landed the keys.</summary>
+        internal Action Seated { get; }
+
+        /// <summary>Records where the keys are now, unless the recording ended.</summary>
+        internal void Record()
+        {
+            if (!_ended && Keyboard.FocusedElement is { } handedTo and not Window)
+            {
+                _handOn.Record(handedTo);
             }
-        };
+        }
+
+        /// <summary>Watches <paramref name="surface"/>, where a held seat waits, for the
+        /// reader's own entry. Nothing to watch when there is no surface yet, or when the
+        /// keys are already in it.</summary>
+        internal void Watch(UIElement? surface)
+        {
+            if (_ended || surface is null || surface.IsKeyboardFocusWithin)
+            {
+                return;
+            }
+
+            _watched = surface;
+            surface.IsKeyboardFocusWithinChanged += KeysEntered;
+        }
+
+        /// <summary>Ends the recording and its watch.</summary>
+        internal void End()
+        {
+            _ended = true;
+            if (_watched is { } watched)
+            {
+                watched.IsKeyboardFocusWithinChanged -= KeysEntered;
+                _watched = null;
+            }
+        }
+
+        private void KeysEntered(object sender, DependencyPropertyChangedEventArgs e)
+        {
+            if (e.NewValue is not true)
+            {
+                return;
+            }
+
+            // A reading view lets go of its seat before it moves the keys in, so keys that
+            // enter it while it still holds the seat are the reader's.
+            if (sender is Reading.ReadingSurface { IsFocusLandingPending: true })
+            {
+                End();
+                return;
+            }
+
+            // A canvas or graph seat moves the keys and then completes its landing, which
+            // runs Seated in the same turn. An entry that no seat follows in its turn is the
+            // reader's.
+            _ = _dispatcher.InvokeAsync(
+                () =>
+                {
+                    if (!_seated)
+                    {
+                        End();
+                    }
+                },
+                DispatcherPriority.Send);
+        }
     }
 
     /// <summary>The F2 arm, shared by the chord and the create
