@@ -44,6 +44,7 @@ internal sealed record HotExitOpen(
 internal sealed class HotExitAdoptedPlan
 {
     private readonly Dictionary<Guid, HotExitPlannedTab> _byLayoutTab = [];
+    private readonly List<(Guid Id, HotExitPlannedTab Plan)> _layoutLandings = [];
 
     private HotExitAdoptedPlan(WorkspaceSnapshot? layout) => Layout = layout;
 
@@ -63,7 +64,8 @@ internal sealed class HotExitAdoptedPlan
     /// retired at the landing.</summary>
     internal IReadOnlyList<HotExitRedundantEntry> Redundant { get; private set; } = [];
 
-    internal IReadOnlyDictionary<Guid, HotExitPlannedTab> ByLayoutTab => _byLayoutTab;
+    /// <summary>The layout's tabs with entries, in the order they land.</summary>
+    internal IReadOnlyList<(Guid Id, HotExitPlannedTab Plan)> LayoutLandings => _layoutLandings;
 
     /// <summary>What a kept note's tab loads instead of reading disk: nothing
     /// for a note still at its baseline, empty for a new note.</summary>
@@ -94,15 +96,12 @@ internal sealed class HotExitAdoptedPlan
         HotExitRestorePlan plan = session.PlanHotExitRestore(
             new HotExitSnapshot(open.Epoch, [.. open.Entries], [.. open.Claims]),
             [.. layoutTabs.Keys]);
-        foreach (HotExitPlannedTab planned in plan.Layout)
-        {
-            if (layoutTabs.TryGetValue(planned.EntryId, out Guid id))
-            {
-                adopted._byLayoutTab[id] = planned;
-            }
-        }
         // A displaced tab's id went to a recovered peer's new tab: it takes a
-        // fresh one, and shows the latest text, as a peer does.
+        // fresh one, and shows the latest text, as a peer does. Tabs land in
+        // this order, and each hands its state to the other tabs on its note:
+        // a displaced tab carries the latest's baseline under the older peer's
+        // decision, so it lands before the latest's own tab, which sets the
+        // note's staleness last.
         var displaced = new Dictionary<Guid, Guid>();
         foreach (HotExitPlannedTab planned in plan.Displaced)
         {
@@ -110,7 +109,14 @@ internal sealed class HotExitAdoptedPlan
             {
                 Guid fresh = Guid.NewGuid();
                 displaced[holder] = fresh;
-                adopted._byLayoutTab[fresh] = planned;
+                adopted.LandsInLayout(fresh, planned);
+            }
+        }
+        foreach (HotExitPlannedTab planned in plan.Layout)
+        {
+            if (layoutTabs.TryGetValue(planned.EntryId, out Guid id))
+            {
+                adopted.LandsInLayout(id, planned);
             }
         }
         foreach (HotExitPlannedTab planned in plan.NewTabs)
@@ -124,6 +130,14 @@ internal sealed class HotExitAdoptedPlan
             adopted.Layout = layout with { Root = Rewrite(layout.Root, adopted, displaced) };
         }
         return adopted;
+    }
+
+    private void LandsInLayout(Guid id, HotExitPlannedTab planned)
+    {
+        if (_byLayoutTab.TryAdd(id, planned))
+        {
+            _layoutLandings.Add((id, planned));
+        }
     }
 
     private void AddNewTab(HotExitPlannedTab planned)
@@ -1267,7 +1281,7 @@ internal sealed partial class WorkspaceViewModel
         var byId = Groups.SelectMany(group => group.Tabs).ToDictionary(tab => tab.Id);
         List<A11yEvent> notices = [];
         int restored = 0;
-        foreach ((Guid id, HotExitPlannedTab planned) in plan.ByLayoutTab)
+        foreach ((Guid id, HotExitPlannedTab planned) in plan.LayoutLandings)
         {
             if (byId.TryGetValue(id, out WorkspaceTabViewModel? tab))
             {
