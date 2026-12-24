@@ -421,6 +421,95 @@ public sealed class ModalPopoverTests
         Assert.False(bench.Shell.AppMenuItem.IsSubmenuOpen, "the Alt's release opened the menu");
     });
 
+    /// <summary>#2103's red team, H1: an Alt+numpad entry under Quick Open makes its
+    /// character, as on main. WPF counts the numpad digits typed under a held Alt itself
+    /// and makes the character when the Alt is let go and the release reaches it unhandled.
+    /// A release taken cancels the entry, and Windows makes no character either: a release
+    /// the window reports handled is never translated. So the Alt let go to end an entry
+    /// passes, and a bare Alt's release under the same surface, before the entry and after
+    /// it, is still taken. Every key goes through the input manager, each digit with the
+    /// scan code its numpad key sends. The bench makes no WM_CHAR, so the fact reads WPF's
+    /// own step at the release, the character in the composition WPF began for the entry,
+    /// and not the field's text; the desktop list types Alt+0233 for real.</summary>
+    [Fact]
+    public void UnderQuickOpenAnAltNumpadEntryMakesItsCharacterAndABareAltIsStillTaken() => RunSta(() =>
+    {
+        using var bench = new Bench();
+        bench.FocusTheEditor();
+        TextBox field = bench.OpenQuickOpenWithTheKeysInItsField();
+        Assert.False(bench.SystemKeyDown(Key.LeftAlt, ModifierKeys.Alt), "premise: a bare Alt's press under Quick Open was taken");
+        Assert.True(bench.SystemKeyUp(Key.LeftAlt), "a bare Alt's release under Quick Open, before the entry, was not taken");
+
+        TextComposition entry = bench.AltNumpad233(field)
+            ?? throw new Xunit.Sdk.XunitException("premise: WPF counted no digit of Alt+2+3+3 under Quick Open");
+        bool released = bench.SystemKeyUp(Key.LeftAlt);
+
+        Assert.False(released, $"the Alt let go to end Alt+2+3+3 under Quick Open was taken, so WPF cancelled the entry (it reads '{entry.Text}')");
+        Assert.True(entry.Text.Length == 1, $"WPF made no character of Alt+2+3+3 at the Alt's release under Quick Open (the entry reads '{entry.Text}')");
+        Assert.Equal(ModalSurface.QuickOpen, bench.Shell.OpenModalSurface);
+        Assert.True(ReferenceEquals(field, Keyboard.FocusedElement), $"the entry moved the keys from Quick Open's field to {bench.Where}");
+        Assert.False(KeysFirstRecorder.TheKeysAreIn(bench.Shell.MainMenu), "the entry's release put the keys in the menu");
+
+        Assert.False(bench.SystemKeyDown(Key.LeftAlt, ModifierKeys.Alt), "a bare Alt's press under Quick Open, after the entry, was taken");
+        Assert.True(bench.SystemKeyUp(Key.LeftAlt), "a bare Alt's release under Quick Open, after the entry, was not taken");
+    });
+
+    /// <summary>#2103's red team, H1: an Alt+numpad entry begun under Quick Open and let go
+    /// once Settings has opened in its place ends on that release, which passes, whatever
+    /// surface is open at it. A later bare Alt's release under Settings is taken as before.
+    /// Settings opens through its command, not a key, so nothing in between ends the
+    /// entry.</summary>
+    [Fact]
+    public void AnAltNumpadEntryBegunUnderQuickOpenEndsOnItsReleaseUnderSettings() => RunSta(() =>
+    {
+        using var bench = new Bench();
+        bench.FocusTheEditor();
+        TextBox field = bench.OpenQuickOpenWithTheKeysInItsField();
+        TextComposition entry = bench.AltNumpad233(field)
+            ?? throw new Xunit.Sdk.XunitException("premise: WPF counted no digit of Alt+2+3+3 under Quick Open");
+
+        bench.Host.Lifecycle.OpenSettingsCommand.Execute(null);
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => bench.IsOpen(ModalSurface.Settings) && bench.KeysInSettings, TimeSpan.FromSeconds(10)),
+            $"premise: Settings did not open with the keys in it (they are on {bench.Where})");
+        bench.Settle();
+        Assert.Equal(ModalSurface.Settings, bench.Shell.OpenModalSurface);
+        IInputElement keys = Keyboard.FocusedElement;
+        Assert.NotNull(keys);
+
+        bool released = bench.SystemKeyUp(Key.LeftAlt);
+
+        Assert.False(released, $"the Alt let go under Settings to end Alt+2+3+3 begun under Quick Open was taken (the entry reads '{entry.Text}')");
+        Assert.True(entry.Text.Length == 1, $"WPF made no character of Alt+2+3+3 at the Alt's release under Settings (the entry reads '{entry.Text}')");
+        Assert.Equal(ModalSurface.Settings, bench.Shell.OpenModalSurface);
+        Assert.True(ReferenceEquals(keys, Keyboard.FocusedElement), $"the entry's release moved the keys from {Bench.Describe(keys)} to {bench.Where}");
+        Assert.False(KeysFirstRecorder.TheKeysAreIn(bench.Shell.MainMenu), "the entry's release put the keys in the menu");
+
+        Assert.False(bench.SystemKeyDown(Key.LeftAlt, ModifierKeys.Alt), "a later bare Alt's press under Settings was taken");
+        Assert.True(bench.SystemKeyUp(Key.LeftAlt), "a later bare Alt's release under Settings, after the entry ended, was not taken");
+    });
+
+    /// <summary>#2103's red team, H1: an entry whose Alt was let go where the window never
+    /// saw it (Alt+Tab mid-entry takes the Alt away) leaves nothing behind it. The next Alt
+    /// pressed begins afresh, so a later bare Alt under Quick Open is taken on its release
+    /// as before. A guard: green at 58e1c6f3, which counts no entry.</summary>
+    [Fact]
+    public void AnAltNumpadEntryWhoseAltWasNeverLetGoHereLetsNoLaterBareAltThrough() => RunSta(() =>
+    {
+        using var bench = new Bench();
+        bench.FocusTheEditor();
+        TextBox field = bench.OpenQuickOpenWithTheKeysInItsField();
+        Assert.True(bench.AltNumpad233(field) is not null, "premise: WPF counted no digit of Alt+2+3+3 under Quick Open");
+
+        Assert.False(bench.SystemKeyDown(Key.LeftAlt, ModifierKeys.Alt), "a later bare Alt's press under Quick Open was taken");
+        Assert.True(
+            bench.SystemKeyUp(Key.LeftAlt),
+            "a later bare Alt's release under Quick Open, after an entry whose Alt was never let go here, was not taken");
+        Assert.Equal(ModalSurface.QuickOpen, bench.Shell.OpenModalSurface);
+        Assert.True(ReferenceEquals(field, Keyboard.FocusedElement), $"the bare Alt moved the keys from Quick Open's field to {bench.Where}");
+        Assert.False(KeysFirstRecorder.TheKeysAreIn(bench.Shell.MainMenu), "the bare Alt put the keys in the menu");
+    });
+
     /// <summary>Main's behaviour, kept: rule A keeps contract 30 TR-7 (CB-38b's Call 9), so
     /// a pane chord from inside the popover acts behind it, as it acts behind every sheet,
     /// and the popover the keys left stays open and stops being a modal surface (CB-38b's
@@ -844,6 +933,50 @@ public sealed class ModalPopoverTests
             where T : DependencyObject =>
             Layer is { } layer ? ShownShell.Descendants(layer).OfType<T>().FirstOrDefault(predicate) : null;
 
+        /// <summary>Whether the keys are inside Settings.</summary>
+        public bool KeysInSettings =>
+            Keyboard.FocusedElement is DependencyObject keys && IsWithin(keys, Shell.SettingsOverlay);
+
+        /// <summary>Ctrl+O, waited until Quick Open is open with the keys in its field.</summary>
+        public TextBox OpenQuickOpenWithTheKeysInItsField()
+        {
+            Open(ModalSurface.QuickOpen);
+            TextBox field = Shell.QuickSwitcherSearchTextBox;
+            Assert.True(
+                PumpedDispatcher.PumpUntil(() => IsOpen(ModalSurface.QuickOpen) && ReferenceEquals(Keyboard.FocusedElement, field), TimeSpan.FromSeconds(10)),
+                $"premise: Ctrl+O did not open Quick Open with the keys in its field (they are on {Where})");
+            Settle();
+            Assert.Equal(ModalSurface.QuickOpen, Shell.OpenModalSurface);
+            return field;
+        }
+
+        /// <summary>Alt pressed and held, and the numpad's 2, 3 and 3 pressed and let go under
+        /// it, through the input manager, each with the scan code its numpad key sends (NumLock
+        /// on, so the key reads NumPad2; WPF counts a numpad key by its scan code, not
+        /// extended). The Alt is not let go. The composition WPF begins for the entry, as
+        /// <paramref name="field"/> hears it begin, or null when WPF counted no digit.</summary>
+        public TextComposition? AltNumpad233(UIElement field)
+        {
+            TextComposition? entry = null;
+            TextCompositionEventHandler begun = (_, e) => entry ??= e.TextComposition;
+            field.AddHandler(TextCompositionManager.PreviewTextInputStartEvent, begun, handledEventsToo: true);
+            try
+            {
+                Assert.False(SystemKeyDown(Key.LeftAlt, ModifierKeys.Alt), $"the entry's Alt was taken on its press (the keys are on {Where})");
+                foreach ((Key digit, int scanCode) in new[] { (Key.NumPad2, 0x50), (Key.NumPad3, 0x51), (Key.NumPad3, 0x51) })
+                {
+                    _ = SystemKeyDown(digit, ModifierKeys.Alt, scanCode);
+                    _ = SystemKeyUp(digit, ModifierKeys.Alt);
+                }
+            }
+            finally
+            {
+                field.RemoveHandler(TextCompositionManager.PreviewTextInputStartEvent, begun);
+            }
+
+            return entry;
+        }
+
         /// <summary>One of the eight surfaces opened by the route its chord or button takes.</summary>
         public void Open(ModalSurface surface)
         {
@@ -929,12 +1062,13 @@ public sealed class ModalPopoverTests
         /// <summary>A system key's press through the input manager, with
         /// <paramref name="held"/> in the thread's key state, so WPF's own steps after the
         /// routes (the key-down it raises for an unhandled press, its access-key cues, its
-        /// menu mode) run as for a real key. The key's arguments are the shipped shell host's
-        /// own, a system key marked as the input manager marks one, raised from the element
-        /// that holds the keys. Whether the press was handled, by a route or by WPF; settled
+        /// menu mode, its Alt+numpad entry) run as for a real key. The key's arguments are the
+        /// shipped shell host's own, a system key marked as the input manager marks one, with
+        /// <paramref name="scanCode"/> when one is given, raised from the element that holds
+        /// the keys. Whether the press was handled, by a route or by WPF; settled
         /// after.</summary>
-        public bool SystemKeyDown(Key key, ModifierKeys held) =>
-            ThroughTheInputManager(key, Keyboard.PreviewKeyDownEvent, held);
+        public bool SystemKeyDown(Key key, ModifierKeys held, int scanCode = 0) =>
+            ThroughTheInputManager(key, Keyboard.PreviewKeyDownEvent, held, scanCode);
 
         /// <summary>A system key's release the same way, with <paramref name="held"/> still
         /// down: nothing, for a key let go last (at a bare Alt's release Keyboard.Modifiers
@@ -975,19 +1109,28 @@ public sealed class ModalPopoverTests
             return said;
         }
 
-        private bool ThroughTheInputManager(Key key, RoutedEvent routed, ModifierKeys held)
+        private bool ThroughTheInputManager(Key key, RoutedEvent routed, ModifierKeys held, int scanCode = 0)
         {
             PresentationSource source = PresentationSource.FromVisual(Shell)!;
             bool handled = false;
-            CommandPaletteTests.ThreadModifiers.Hold(held, () => handled = InputManager.Current.ProcessInput(SystemKeyArgs(source, key, routed)));
+            CommandPaletteTests.ThreadModifiers.Hold(held, () => handled = InputManager.Current.ProcessInput(SystemKeyArgs(source, key, routed, scanCode)));
             Settle();
             return handled;
         }
 
-        private static KeyEventArgs SystemKeyArgs(PresentationSource source, Key key, RoutedEvent routed)
+        private static KeyEventArgs SystemKeyArgs(PresentationSource source, Key key, RoutedEvent routed, int scanCode)
         {
             KeyEventArgs args = CommandPaletteTests.ShippedShellHost.KeyArgs(source, key, system: true, routed);
             args.Source = (object?)Keyboard.FocusedElement ?? source.RootVisual;
+            if (scanCode != 0)
+            {
+                // KeyEventArgs.ScanCode is internal; WPF's keyboard sets it from the message's
+                // lParam, and its Alt+numpad entry reads it (TextCompositionManager).
+                (typeof(KeyEventArgs).GetProperty("ScanCode", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)
+                        ?? throw new InvalidOperationException("KeyEventArgs.ScanCode is gone"))
+                    .SetValue(args, scanCode);
+            }
+
             return args;
         }
 
