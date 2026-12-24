@@ -385,4 +385,69 @@ public sealed partial class RescanTests
             Assert.IsType<A11yEvent.VaultRescanIncomplete>(Assert.Single(h.Events));
         Assert.Equal(2UL, incomplete.Errors);
     });
+
+    /// <summary>Plan 47 CB-46 (#1955), the lead's ruling on the delta pass, (a): a base save
+    /// that landed unindexed raises no vault event (core returns <c>SavedButUnindexed</c>
+    /// before <c>notify_file_change</c>), so it must register no echo either; an echo would
+    /// swallow the next Slate-owned change at that path for five seconds. Within that window a
+    /// Slate-owned write to the base, made through the session the host holds, raises its
+    /// Modified event through the lifecycle's real listener
+    /// (<c>VaultLifecycleViewModel.ApplyFileChangeEffects</c>), and the document reloads and
+    /// shows the written definition. An edit made outside Slate reaches a base only through a
+    /// rescan's hash comparison, which no echo touches, so a Slate-owned write is the route
+    /// the echo can swallow.</summary>
+    [Fact]
+    public void ASlateWriteAfterALandedBaseSaveIsTakenNotSwallowedAsItsEcho() => RunSta(() =>
+    {
+        const string name = "Landed Window.base";
+        using var h = new Harness(
+            "landed-echo-window",
+            (name, "filters: 'file.ext == \"md\"'\nviews:\n  - type: table\n    name: Main\n    order:\n      - file.name\n"),
+            ("a.md", "# A\n"),
+            ("b.md", "# B\n"));
+        WorkspaceTabViewModel tab = h.Open(name);
+        h.PumpUntil(() => tab.Base?.State == BaseLoadState.Ready, "the base's first load");
+        BaseDocumentViewModel document = tab.Base!;
+        Assert.True(document.ApplySortFromGrid(0, ascending: false), "premise: the base refused the sort");
+        h.PumpUntil(() => document.SortState is not null, "the transient sort");
+        using (EnvFaultLock.Acquire())
+        {
+            Environment.SetEnvironmentVariable("SLATE_TEST_FAULT_AFTER_WRITE", "Landed Window");
+            try
+            {
+                document.SaveSortToView();
+                h.PumpUntil(() => document.WhenAllWorkDrained().IsCompleted, "the landed save");
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable("SLATE_TEST_FAULT_AFTER_WRITE", null);
+            }
+        }
+
+        h.Settle();
+        Assert.Contains("direction: DESC", File.ReadAllText(Path.Combine(h.Root, name)), StringComparison.Ordinal);
+
+        _ = h.Lifecycle.SessionForTests!.SaveText(
+            name,
+            "filters: 'file.ext == \"md\"'\nviews:\n  - type: table\n    name: Written\n    order:\n      - file.name\n",
+            null);
+        bool reloaded = false;
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        while (clock.Elapsed < TimeSpan.FromSeconds(10))
+        {
+            h.Context.Drain();
+            PumpedDispatcher.Drain();
+            if (document.ActiveViewName == "Written" && document.State == BaseLoadState.Ready)
+            {
+                reloaded = true;
+                break;
+            }
+
+            Thread.Sleep(5);
+        }
+
+        Assert.True(
+            reloaded,
+            $"a Slate write to {name} just after its landed save was swallowed: the base shows the view {document.ActiveViewName}, {document.State}, not the written view Written");
+    });
 }

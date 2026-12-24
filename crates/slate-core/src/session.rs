@@ -635,10 +635,12 @@ pub struct RenameAffected {
     /// Same excerpt computed from the post-edit source.
     pub after_excerpt: String,
     /// `false` for dry-run results, `true` when the per-file save
-    /// succeeded.
+    /// succeeded or its bytes landed and only the index commit failed
+    /// (#1955, 6978967335.A11).
     pub applied: bool,
-    /// Exact whole-file hash returned by the successful apply. Dry-run rows
-    /// have no committed version and therefore carry `None`.
+    /// Exact whole-file hash of the applied bytes, including landed bytes
+    /// whose index commit failed. Dry-run rows have no committed version
+    /// and therefore carry `None`.
     pub new_content_hash: Option<String>,
 }
 
@@ -10893,6 +10895,19 @@ impl VaultSession {
                     after_excerpt,
                     applied: true,
                     new_content_hash: Some(save_report.new_content_hash),
+                }),
+                // #1955 (6978967335.A11, plan 47 CB-46): the bytes landed and
+                // only the index commit failed. The note holds the rename, so
+                // it is applied, with the landed bytes' hash; the write-intent
+                // marker and the next scan bring the index to it.
+                Err(VaultError::SavedButUnindexed {
+                    new_content_hash, ..
+                }) => report.affected.push(RenameAffected {
+                    path,
+                    before_excerpt,
+                    after_excerpt,
+                    applied: true,
+                    new_content_hash: Some(new_content_hash),
                 }),
                 Err(e) => {
                     report.failed.push(RenameFailed {

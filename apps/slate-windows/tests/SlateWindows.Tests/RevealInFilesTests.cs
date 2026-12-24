@@ -1832,6 +1832,274 @@ public sealed class RevealInFilesTests
         shell.AssertNeverSeated(revealed);
     });
 
+    /// <summary>Plan 47 CB-46 (#1955 comment 7247345922, item 2): a restore
+    /// handler asks a second Reveal from inside the seat's question, while
+    /// that Reveal's folder is held, and then throws. The second Reveal took a
+    /// newer intent, so the caught throw ends only the seat that threw. The
+    /// second Reveal's deferred pass runs and starts its folder's load, and it
+    /// seats once its folder lists. Main ended it with the first: its folder
+    /// never loaded and nothing seated.</summary>
+    [Fact]
+    public void ARevealAskedFromAThrowingSeatSeatsWhenItsFolderLists() => StaThread.RunPumped(() =>
+    {
+        using var shell = new RevealShell(heldTreeWork: true);
+        shell.SelectAndFocusRow("a.md");
+        FileTreeNodeViewModel deep = shell.Row("deep");
+        shell.HoldTreeWork();
+        Assert.True(shell.Host.Workspace.RevealConnectionsRowFromSurface("docs/n.md"));
+        shell.Mark();
+        bool asked = false;
+        void AskAndThrow()
+        {
+            if (asked)
+            {
+                return;
+            }
+
+            asked = true;
+            shell.HoldTreeWork();
+            Assert.True(shell.Host.Workspace.RevealConnectionsRowFromSurface("deep/sibling.md"));
+            throw new InvalidOperationException("a restore handler asks a Reveal, then throws inside the seat");
+        }
+
+        shell.Sidebar.TreeSelectionRestored += AskAndThrow;
+        try
+        {
+            shell.ReleaseTreeWork();
+            Assert.True(PumpedDispatcher.PumpUntil(() => asked), "premise: docs never listed, so its seat never asked");
+            Assert.True(
+                PumpedDispatcher.PumpUntil(() => deep.ChildLoadState == FileTreeChildLoadState.Loading),
+                $"the second Reveal's folder never started its load; it is {deep.ChildLoadState}");
+            shell.ReleaseTreeWork();
+            shell.SettleLoads();
+        }
+        finally
+        {
+            shell.Sidebar.TreeSelectionRestored -= AskAndThrow;
+        }
+
+        Assert.Equal(FileTreeChildLoadState.Loaded, shell.Row("docs").ChildLoadState);
+        shell.AssertNeverSeated("docs/n.md");
+        shell.AssertLandedOnceOn("deep/sibling.md", opens: "deep/sibling.md", said: "Selected: sibling.md");
+    });
+
+    /// <summary>Plan 47 CB-46 (the red team's L1 on 27ae92b3..88f5d31a): docs/n.md
+    /// seats when docs lists, and its open asks a second Reveal, of
+    /// deep/mid/n2.md. That Reveal's deferred pass runs in the same step, and
+    /// its own walk throws as it opens deep, before deep's load starts. The
+    /// Reveal whose own walk threw ends there: deep's load never starts and
+    /// deep/mid/n2.md never seats. Before the fix the helper saw a newer intent
+    /// and ran the pass again, so the second Reveal survived its own throw,
+    /// loaded deep and went on down its path.</summary>
+    [Fact]
+    public void ARevealWhoseOwnDeferredPassThrowsEndsThere() => StaThread.RunPumped(() =>
+    {
+        using var shell = new RevealShell(heldTreeWork: true);
+        shell.SelectAndFocusRow("a.md");
+        FileTreeNodeViewModel deep = shell.Row("deep");
+        shell.HoldTreeWork();
+        Assert.True(shell.Host.Workspace.RevealConnectionsRowFromSurface("docs/n.md"));
+        shell.Mark();
+        bool asked = false;
+        bool threw = false;
+        void AskFromTheOpen(object? sender, (string Path, WorkspaceOpenTarget Target, bool FocusEditor) request)
+        {
+            if (!asked && request.Path == "docs/n.md")
+            {
+                asked = true;
+                Assert.True(shell.Host.Workspace.RevealConnectionsRowFromSurface("deep/mid/n2.md"));
+            }
+        }
+
+        void ThrowAsDeepOpens(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+        {
+            if (!threw && e.PropertyName == nameof(FileTreeNodeViewModel.IsExpanded))
+            {
+                threw = true;
+                throw new InvalidOperationException("a handler throws as deep opens");
+            }
+        }
+
+        shell.Sidebar.OpenTargetRequested += AskFromTheOpen;
+        deep.PropertyChanged += ThrowAsDeepOpens;
+        try
+        {
+            shell.ReleaseTreeWork();
+            shell.SettleLoads();
+        }
+        finally
+        {
+            shell.Sidebar.OpenTargetRequested -= AskFromTheOpen;
+            deep.PropertyChanged -= ThrowAsDeepOpens;
+        }
+
+        Assert.True(asked, "premise: docs/n.md never seated, so its open never asked the second Reveal");
+        Assert.True(threw, "premise: the second Reveal's walk never opened deep, so nothing threw");
+        Assert.Equal("docs/n.md", shell.Sidebar.SelectedNode?.Path);
+        Assert.True(
+            deep.ChildLoadState == FileTreeChildLoadState.Unloaded,
+            $"the Reveal whose own walk threw went on and loaded deep; deep is {deep.ChildLoadState}");
+        shell.AssertNeverSeated("deep/mid/n2.md");
+    });
+
+    /// <summary>Plan 47 CB-46 (#1955 comment 7247345922, item 3): a step of a
+    /// waiting Reveal throws inside the whole-tree publication or inside
+    /// Expand loaded folders, which had no catch of their own for it. In "the
+    /// whole-tree refresh", a refresh that cancelled the Reveal's folder load
+    /// lists the folder and its seat throws. In "Expand loaded folders' step",
+    /// the run lists the folder and its seat throws. In "Expand loaded
+    /// folders' last step", the run lists deep, and the step after the run
+    /// opens deep/mid, whose handler throws as it opens. Each throw is logged
+    /// and the Reveal ends: no failure line is said or shown, the refresh's
+    /// waiter and the run complete, and a later publication that lists the
+    /// row neither seats it nor moves the keys. Main said "Could not load
+    /// files." and faulted the refresh's waiter, said "Could not expand loaded
+    /// folders.", or let the last step's throw fault the run.</summary>
+    [Theory]
+    [InlineData("the whole-tree refresh")]
+    [InlineData("Expand loaded folders' step")]
+    [InlineData("Expand loaded folders' last step")]
+    public void AStepThatThrowsInTheWholeTreeOrExpandLoadedKeepsWhatItPublishedAndEndsTheReveal(string step) => StaThread.RunPumped(() =>
+    {
+        bool lastStep = step == "Expand loaded folders' last step";
+        string revealed = lastStep ? "deep/mid/n2.md" : "docs/n.md";
+        using var shell = new RevealShell(heldTreeWork: true);
+        shell.SelectAndFocusRow("a.md");
+        FileTreeNodeViewModel deep = shell.Row("deep");
+        shell.HoldTreeWork();
+        Assert.True(shell.Host.Workspace.RevealConnectionsRowFromSurface(revealed));
+        shell.Mark();
+        FileTreeNodeViewModel? mid = null;
+        bool threw = false;
+        void ThrowInTheSeat()
+        {
+            if (!threw)
+            {
+                threw = true;
+                throw new InvalidOperationException("a restore handler throws inside the seat");
+            }
+        }
+
+        void ThrowAsItOpens(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+        {
+            if (!threw && e.PropertyName == nameof(FileTreeNodeViewModel.IsExpanded))
+            {
+                threw = true;
+                throw new InvalidOperationException("a handler throws as deep/mid opens");
+            }
+        }
+
+        void WatchTheNextFolder(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+        {
+            if (mid is null
+                && e.PropertyName == nameof(FileTreeNodeViewModel.Children)
+                && deep.Children.FirstOrDefault(child => child.Path == "deep/mid") is { } next)
+            {
+                mid = next;
+                mid.PropertyChanged += ThrowAsItOpens;
+            }
+        }
+
+        Task work;
+        if (step == "the whole-tree refresh")
+        {
+            work = shell.Sidebar.RefreshAsync();
+        }
+        else
+        {
+            shell.Sidebar.ExpandLoadedCommand.Execute(null);
+            work = shell.Sidebar.ExpandLoadedCompletion;
+        }
+
+        if (lastStep)
+        {
+            deep.PropertyChanged += WatchTheNextFolder;
+        }
+        else
+        {
+            shell.Sidebar.TreeSelectionRestored += ThrowInTheSeat;
+        }
+
+        try
+        {
+            Assert.False(work.IsCompleted, $"premise: {step} finished before its tree work was released");
+            shell.ReleaseTreeWork();
+            Assert.True(PumpedDispatcher.PumpUntil(() => work.IsCompleted), $"{step} never finished");
+        }
+        finally
+        {
+            shell.Sidebar.TreeSelectionRestored -= ThrowInTheSeat;
+            deep.PropertyChanged -= WatchTheNextFolder;
+            if (mid is not null)
+            {
+                mid.PropertyChanged -= ThrowAsItOpens;
+            }
+        }
+
+        Assert.True(threw, $"premise: nothing threw in {step}");
+        Assert.True(
+            work.IsCompletedSuccessfully,
+            $"{step} ended {work.Status}: {work.Exception?.GetBaseException().Message}");
+        Assert.DoesNotContain(
+            shell.SaidSinceMark.Select(line => SlateUniffiMethods.A11yRender(line).Text),
+            text => text.Contains("Could not", StringComparison.Ordinal));
+        Assert.DoesNotContain("Could not", shell.Sidebar.Status, StringComparison.Ordinal);
+        Assert.False(shell.Sidebar.IsExpandingLoaded, "Expand loaded folders still reads as running");
+
+        shell.SettleLoads();
+        shell.Sidebar.Refresh();
+        shell.SettleLoads();
+
+        _ = shell.Row(revealed);
+        shell.AssertNeverSeated(revealed);
+    });
+
+    /// <summary>Plan 47 CB-46 (#1955 comment 7247345922, found on the way): a
+    /// seat that throws inside the whole-tree publication leaves the rest of
+    /// that publication to run. b.md is checked and then deleted; the refresh
+    /// that lists the Reveal's folder no longer lists b.md, so its check
+    /// projection drops the check, and the count says no file is checked.
+    /// Main's throw skipped the projection (and the selection's reconcile
+    /// before it), so the count still said one file was checked for a row
+    /// the tree no longer showed.</summary>
+    [Fact]
+    public void AThrowingSeatInTheWholeTreePublicationLetsItsCheckProjectionRun() => StaThread.RunPumped(() =>
+    {
+        using var shell = new RevealShell(heldTreeWork: true);
+        shell.SelectAndFocusRow("a.md");
+        Assert.True(shell.Sidebar.ToggleBatchSelection(shell.Row("b.md")));
+        Assert.Equal(1, shell.Sidebar.BatchSelectionCount);
+        shell.Host.Session.DeleteFile("b.md");
+        shell.HoldTreeWork();
+        Assert.True(shell.Host.Workspace.RevealConnectionsRowFromSurface("docs/n.md"));
+        shell.Mark();
+        bool threw = false;
+        void ThrowInTheSeat()
+        {
+            if (!threw)
+            {
+                threw = true;
+                throw new InvalidOperationException("a restore handler throws inside the seat");
+            }
+        }
+
+        Task refresh = shell.Sidebar.RefreshAsync();
+        shell.Sidebar.TreeSelectionRestored += ThrowInTheSeat;
+        try
+        {
+            shell.ReleaseTreeWork();
+            Assert.True(PumpedDispatcher.PumpUntil(() => refresh.IsCompleted), "the refresh never finished");
+        }
+        finally
+        {
+            shell.Sidebar.TreeSelectionRestored -= ThrowInTheSeat;
+        }
+
+        Assert.True(threw, "premise: the refresh never listed docs/n.md, so its seat never threw");
+        Assert.DoesNotContain(shell.Sidebar.RootNodes, node => node.Path == "b.md");
+        Assert.Equal(0, shell.Sidebar.BatchSelectionCount);
+    });
+
     /// <summary>A canvas of one text card, for the convert facts.</summary>
     private const string CardsCanvas =
         """{"nodes":[{"id":"card","type":"text","text":"A card.","x":0,"y":0,"width":240,"height":140}],"edges":[]}""";

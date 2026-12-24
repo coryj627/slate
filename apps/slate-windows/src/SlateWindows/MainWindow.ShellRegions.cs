@@ -1392,6 +1392,25 @@ public partial class MainWindow : IShellRegionHost
         // page's on the leaf's landing — its checked filter.
         FrameworkElement review = LeafBodyOf(PanelReviewList);
         SelectorFocus.KeepKeysThroughPublications(review, [PanelReviewList], [], () => LandInLeaf(review));
+        // #2004: a toggle's own page one names the row to keep (the toggled
+        // task's, else a neighbour's). Selecting it makes it the row the
+        // keeper lands those keys on; the selection moves no keys.
+        review.DataContextChanged += (_, e) =>
+        {
+            if (e.OldValue is WorkspaceViewModel old)
+            {
+                old.TasksReview.FirstPagePublished -= SelectTheReviewRowToKeep;
+            }
+
+            if (e.NewValue is WorkspaceViewModel shown)
+            {
+                shown.TasksReview.FirstPagePublished += SelectTheReviewRowToKeep;
+            }
+        };
+        if (review.DataContext is WorkspaceViewModel current)
+        {
+            current.TasksReview.FirstPagePublished += SelectTheReviewRowToKeep;
+        }
         // The Queries leaf's three registry lists are rebuilt on every
         // refresh (G5): a removed row's keys land on the fresh row of the
         // same item, which the window re-selects by identity.
@@ -1416,6 +1435,14 @@ public partial class MainWindow : IShellRegionHost
             [QuickSwitcherResultsList],
             [],
             () => SelectorFocus.FocusFirstOrSelectedItem(QuickSwitcherResultsList) || QuickSwitcherSearchTextBox.Focus());
+    }
+
+    private void SelectTheReviewRowToKeep(object? sender, EventArgs e)
+    {
+        if (sender is Panels.TasksReviewViewModel { RowToKeep: { } row })
+        {
+            PanelReviewList.SelectedItem = row;
+        }
     }
 
     /// <summary>The leaf body — a direct child of the leaf host — that
