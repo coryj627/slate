@@ -270,10 +270,15 @@ public sealed class MainWindowHandoffTests
     });
 
     /// <summary>#1955 (7001021616.1): a second launch or a jump-list open while an overlay
-    /// holds the keys brings the window forward and leaves them in the overlay. The window's
-    /// own Focus() took them out of the overlay's field to the bare window, where no key
-    /// reaches the overlay and the workspace beneath stays off. With a surface open, its own
-    /// landing answers for the keys: a surface whose stop holds them keeps them.</summary>
+    /// holds the keys brings the window forward and leaves them in the overlay. With a surface
+    /// open, the handoff answers for the keys by the surface's own landing, which leaves them
+    /// where they are when a stop in it holds them, instead of the window's Focus(). Each
+    /// overlay is a focus scope of its own, so the element the window remembers is the one the
+    /// reader left in the editor, which the overlay has turned off: WPF's hand-on from the
+    /// window refuses it and would leave the keys on the bare window. On this plain route the
+    /// sheet guard (#2041) is a second line: it declines a request to hand the keys to the
+    /// window while a live stop in an overlay holds them. The window is active throughout; the
+    /// handoff that arrives while Slate is in the background is the desktop list's.</summary>
     [Theory]
     [InlineData("Palette")]
     [InlineData("QuickSwitcher")]
@@ -282,29 +287,126 @@ public sealed class MainWindowHandoffTests
     {
         using var host = new CommandPaletteTests.ShippedShellHost(shown: true);
         QuickSwitcherViewModel switcher = host.AttachQuickOpen();
-        _ = host.AttachWorkspace(_ => { }, "note0.md");
+        WorkspaceViewModel workspace = host.AttachWorkspace(_ => { }, "note0.md");
+        (System.Windows.Controls.TextBox field, ModalSurface surface, _) = OpenOverTheEditor(host, switcher, workspace, overlay);
+        int activations = host.Shell.WindowActivationsForTests;
+
+        _ = host.Shell.ActivateFromExternalRequestAsync(null);
+        IInputElement? inTheTurn = Keyboard.FocusedElement;
+        Settle(host);
+
+        Assert.True(
+            ReferenceEquals(field, inTheTurn),
+            $"in the turn the handoff ran the keys were on {inTheTurn?.ToString() ?? "nothing"}, not in the {overlay} field");
+        Assert.Equal(activations + 1, host.Shell.WindowActivationsForTests);
+        Assert.Equal(surface, host.Shell.OpenModalSurface);
+        Assert.True(
+            ReferenceEquals(field, Keyboard.FocusedElement),
+            $"once the handoff settled the keys were on {Keyboard.FocusedElement?.ToString() ?? "nothing"}, not in the {overlay} field");
+    });
+
+    /// <summary>#1955 (7001021616.1), the route the sheet guard does not cover: the keys are on
+    /// a row of the overlay field's context menu (Shift+F10 or a right click opens the field's
+    /// editor menu; this fact plants one in its place) when the handoff arrives. The menu is a
+    /// focus scope of its own with no guard landing, so the guard does not decline the window's
+    /// Focus(): the keys would go to the bare window and the menu would close without giving
+    /// them back. WPF counts the menu as within the overlay (the popup's parent is the field),
+    /// so the overlay's own landing finds a stop holding them and leaves them in the menu. On a
+    /// desktop that refuses the menu the keys (#1680) the row skips.</summary>
+    [Theory]
+    [InlineData("Palette")]
+    [InlineData("QuickSwitcher")]
+    [InlineData("Search")]
+    public void AHandoffOverAnOpenOverlaysContextMenuLeavesTheKeysInTheOverlay(string overlay) => RunSta(() =>
+    {
+        using var host = new CommandPaletteTests.ShippedShellHost(shown: true);
+        QuickSwitcherViewModel switcher = host.AttachQuickOpen();
+        WorkspaceViewModel workspace = host.AttachWorkspace(_ => { }, "note0.md");
+        (System.Windows.Controls.TextBox field, ModalSurface surface, FrameworkElement scope) = OpenOverTheEditor(host, switcher, workspace, overlay);
+        var item = new System.Windows.Controls.MenuItem { Header = "Copy" };
+        var menu = new System.Windows.Controls.ContextMenu();
+        _ = menu.Items.Add(item);
+        field.ContextMenu = menu;
+        menu.PlacementTarget = field;
+        menu.IsOpen = true;
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => item.IsLoaded, Bound),
+            $"premise: the {overlay} field's context menu did not open");
+        if (!item.Focus())
+        {
+            Assert.True(
+                ReferenceEquals(field, Keyboard.FocusedElement),
+                $"premise: the refused menu moved the keys to {Keyboard.FocusedElement?.ToString() ?? "nothing"}");
+            menu.IsOpen = false;
+            Assert.Skip($"this desktop refused the {overlay} field's context menu the keys (#1680), so the menu route was not exercised on it");
+        }
+
+        Assert.True(
+            ReferenceEquals(item, Keyboard.FocusedElement),
+            $"keyboard premise: the menu row does not hold the keys (they are on {Keyboard.FocusedElement?.ToString() ?? "nothing"})");
+        DependencyObject menuScope = FocusManager.GetFocusScope(item);
+        Assert.True(
+            ReferenceEquals(menu, menuScope),
+            $"premise: the menu row's focus scope is {menuScope?.ToString() ?? "nothing"}, not the menu, so the sheet guard would answer for it");
+        Assert.True(scope.IsKeyboardFocusWithin, $"premise: WPF does not count the field's context menu as within the {overlay}");
+        int activations = host.Shell.WindowActivationsForTests;
+
+        _ = host.Shell.ActivateFromExternalRequestAsync(null);
+        IInputElement? inTheTurn = Keyboard.FocusedElement;
+        Settle(host);
+
+        Assert.True(
+            ReferenceEquals(item, inTheTurn) || ReferenceEquals(field, inTheTurn),
+            $"in the turn the handoff ran the keys were on {inTheTurn?.ToString() ?? "nothing"}, not in the {overlay}'s menu or field");
+        Assert.Equal(activations + 1, host.Shell.WindowActivationsForTests);
+        Assert.Equal(surface, host.Shell.OpenModalSurface);
+        IInputElement? settled = Keyboard.FocusedElement;
+        Assert.True(
+            settled is not null and not Window && scope.IsKeyboardFocusWithin,
+            $"once the handoff settled the keys were on {settled?.ToString() ?? "nothing"}, not in the {overlay}");
+        menu.IsOpen = false;
+    });
+
+    /// <summary>The reader's route to an open overlay: the window active, the keys in the
+    /// editor, then the overlay, whose field takes them. Asserts the premises under which the
+    /// window's own Focus() would leave the keys on the bare window: the field's focus scope is
+    /// the row's overlay, and the element the window remembers is the editor the reader left,
+    /// which the overlay has turned off.</summary>
+    private static (System.Windows.Controls.TextBox Field, ModalSurface Surface, FrameworkElement Scope) OpenOverTheEditor(
+        CommandPaletteTests.ShippedShellHost host, QuickSwitcherViewModel switcher, WorkspaceViewModel workspace, string overlay)
+    {
         Settle(host);
         host.Shell.Activate();
         Settle(host);
+        workspace.RequestActiveEditorFocus();
+        Settle(host);
+        IInputElement? behind = Keyboard.FocusedElement;
+        Assert.True(
+            behind is not null && IsWithin(behind, host.Shell.WorkspaceColumns),
+            $"keyboard premise: the workspace does not hold the keys before the {overlay} opens (they are on {behind?.ToString() ?? "nothing"})");
         System.Windows.Controls.TextBox field;
         ModalSurface surface;
+        FrameworkElement expected;
         switch (overlay)
         {
             case "QuickSwitcher":
                 switcher.Open();
                 field = host.Shell.QuickSwitcherSearchTextBox;
                 surface = ModalSurface.QuickOpen;
+                expected = host.Shell.QuickSwitcherOverlay;
                 break;
             case "Search":
                 host.Lifecycle.Search.Open();
                 field = host.Shell.SearchOverlaySearchTextBox;
                 surface = ModalSurface.SearchOverlay;
+                expected = host.Shell.SearchOverlay;
                 break;
             default:
                 host.Palette.Open();
                 Assert.True(PumpedDispatcher.PumpUntil(() => !host.Palette.IsRankPending, Bound), "the palette's rows never published");
                 field = host.Shell.CommandPaletteSearchTextBox;
                 surface = ModalSurface.CommandPalette;
+                expected = host.Shell.CommandPaletteOverlay;
                 break;
         }
 
@@ -313,21 +415,49 @@ public sealed class MainWindowHandoffTests
         Assert.True(
             ReferenceEquals(field, Keyboard.FocusedElement),
             $"keyboard premise: the {overlay} field does not hold the keys (they are on {Keyboard.FocusedElement?.ToString() ?? "nothing"})");
-        int activations = host.Shell.WindowActivationsForTests;
-
-        _ = host.Shell.ActivateFromExternalRequestAsync(null);
-        IInputElement? inTheTurn = Keyboard.FocusedElement;
-        Settle(host);
-
-        Assert.Equal(activations + 1, host.Shell.WindowActivationsForTests);
-        Assert.Equal(surface, host.Shell.OpenModalSurface);
+        DependencyObject scope = FocusManager.GetFocusScope(field);
         Assert.True(
-            ReferenceEquals(field, inTheTurn),
-            $"in the turn the handoff ran the keys were on {inTheTurn?.ToString() ?? "nothing"}, not in the {overlay} field");
+            ReferenceEquals(expected, scope),
+            $"premise: the {overlay} field's focus scope is {scope?.ToString() ?? "nothing"}, not the {overlay}'s overlay");
+        IInputElement? remembered = FocusManager.GetFocusedElement(host.Shell);
         Assert.True(
-            ReferenceEquals(field, Keyboard.FocusedElement),
-            $"once the handoff settled the keys were on {Keyboard.FocusedElement?.ToString() ?? "nothing"}, not in the {overlay} field");
-    });
+            remembered is not null && IsWithin(remembered, host.Shell.WorkspaceColumns),
+            $"premise: the window remembers {remembered?.ToString() ?? "nothing"}, not an element in the workspace");
+        Assert.True(
+            ReferenceEquals(behind, remembered),
+            $"premise: the window remembers {remembered}, not {behind}, the element the reader left");
+        Assert.False(
+            CanTakeTheKeys(remembered),
+            $"premise: the window remembers {remembered}, which WPF's hand-on from the window would give the keys to");
+        return (field, surface, expected);
+    }
+
+    /// <summary>Whether <paramref name="element"/> is <paramref name="scope"/> or lies inside
+    /// it.</summary>
+    private static bool IsWithin(IInputElement element, DependencyObject scope)
+    {
+        DependencyObject? at = element as DependencyObject;
+        while (at is not null)
+        {
+            if (ReferenceEquals(at, scope))
+            {
+                return true;
+            }
+
+            at = (at is System.Windows.Media.Visual ? System.Windows.Media.VisualTreeHelper.GetParent(at) : null) ?? LogicalTreeHelper.GetParent(at);
+        }
+
+        return false;
+    }
+
+    /// <summary>Whether WPF could give <paramref name="element"/> the keys now: shown,
+    /// enabled and focusable.</summary>
+    private static bool CanTakeTheKeys(IInputElement element) => element switch
+    {
+        UIElement visual => visual.IsVisible && visual.IsEnabled && visual.Focusable,
+        ContentElement content => content.IsEnabled && content.Focusable,
+        _ => false,
+    };
 
     private static void Settle(CommandPaletteTests.ShippedShellHost host)
     {
