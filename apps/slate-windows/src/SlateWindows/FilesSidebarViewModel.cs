@@ -2382,6 +2382,13 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
         {
             if (SessionShutdownStarted)
             {
+                // Nothing is said after shutdown, but an unexpected failure
+                // still reaches the app log rather than vanishing.
+                if (failure is not null and not VaultException)
+                {
+                    HostLog.Write(HostDiagnosticEvent.ClipboardCopyFailed, failure);
+                }
+
                 return;
             }
 
