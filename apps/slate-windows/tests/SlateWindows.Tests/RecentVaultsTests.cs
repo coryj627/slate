@@ -18,8 +18,8 @@ namespace SlateWindows.Tests;
 /// Yes opens it (a vault opened and left empty is the same shape). A folder
 /// with any other entry opens as before, and a missing one still asks
 /// whether to remove it. Plan 47 CB-46 (PR 46-19c): the sentence and the box
-/// for a missing one name the vault as its welcome button does, never by its
-/// path.
+/// for a missing one, and for one that holds only Slate's data, name the
+/// vault as its welcome button does, never by its path.
 /// </summary>
 public sealed class RecentVaultsTests
 {
@@ -39,8 +39,9 @@ public sealed class RecentVaultsTests
         shell.Lifecycle.OpenRecentCommand.Execute(recent);
         shell.WaitForTheOpenToEnd();
 
-        string expected = $"This folder holds only Slate's data (.slate); the vault's files are not here: {emptied}";
+        string expected = "The folder for emptied holds only Slate's data (.slate); the vault's files are not here.";
         Assert.Equal(expected, shell.Lifecycle.StatusText);
+        Assert.DoesNotContain(emptied, shell.Lifecycle.StatusText, StringComparison.OrdinalIgnoreCase);
         RenderedAnnouncement spoken = Assert.Single(shell.Posted);
         Assert.Equal(expected, spoken.Text);
         Assert.Empty(shell.OpenRequests);
@@ -167,6 +168,67 @@ public sealed class RecentVaultsTests
 
         Assert.Equal("Slate can't find the folder for Notes.\n\nRemove it from Recent Vaults?", question);
         Assert.DoesNotContain(notes.Path, question, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>Two recent vaults called Notes whose folders each hold only
+    /// Slate's data: the refusal names the opened one among the recent vaults,
+    /// as its button does, so a name composed from no list fails here.</summary>
+    [Fact]
+    public void ARecentFolderThatHoldsOnlySlateDataAndSharesItsNameIsNamedAsItsButtonIs() => RunSta(() =>
+    {
+        using FixtureVault parent = FixtureVault.Create(0, "slate-only-namesakes");
+        string documents = Path.Combine(parent.Root, "Documents", "Notes");
+        string dropbox = Path.Combine(parent.Root, "Dropbox", "Notes");
+        Directory.CreateDirectory(Path.Combine(documents, ".slate"));
+        Directory.CreateDirectory(Path.Combine(dropbox, ".slate"));
+        using var shell = new WelcomeShell(documents, dropbox);
+        shell.ReleaseParks();
+        RecentVault recent = Assert.Single(
+            shell.Lifecycle.RecentVaults,
+            vault => string.Equals(vault.Path, dropbox, StringComparison.OrdinalIgnoreCase));
+        shell.Posted.Clear();
+
+        shell.Lifecycle.OpenRecentCommand.Execute(recent);
+        shell.WaitForTheOpenToEnd();
+
+        const string expected = "The folder for Notes, in Dropbox holds only Slate's data (.slate); the vault's files are not here.";
+        Assert.Equal(1, shell.SlateOnlyAsks);
+        Assert.Equal(expected, shell.Lifecycle.StatusText);
+        Assert.Equal(expected, Assert.Single(shell.Posted).Text);
+        Assert.DoesNotContain(parent.Root, shell.Lifecycle.StatusText, StringComparison.OrdinalIgnoreCase);
+        Assert.Empty(shell.OpenRequests);
+    });
+
+    /// <summary>The slate-only box's question names the vault as its button
+    /// does and names no path.</summary>
+    [Fact]
+    public void TheSlateOnlyBoxAsksByTheVaultsNameAndNamesNoPath()
+    {
+        var notes = new RecentVault(@"C:\Users\me\Documents\Notes", "Notes", 1);
+        var alpha = new RecentVault(@"C:\Vaults\Alpha", "Alpha", 2);
+
+        string question = MainWindow.SlateOnlyRecentQuestion(notes, [notes, alpha]);
+
+        Assert.Equal(
+            "The folder for Notes holds only Slate's data (.slate); the vault's files are not here.\n\nOpen it anyway?",
+            question);
+        Assert.DoesNotContain(notes.Path, question, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>The slate-only box tells two vaults called Notes apart as
+    /// their buttons do.</summary>
+    [Fact]
+    public void TheSlateOnlyBoxTellsTwoVaultsCalledNotesApart()
+    {
+        var documents = new RecentVault(@"C:\Users\me\Documents\Notes", "Notes", 1);
+        var dropbox = new RecentVault(@"C:\Users\me\Dropbox\Notes", "Notes", 2);
+
+        string question = MainWindow.SlateOnlyRecentQuestion(dropbox, [documents, dropbox]);
+
+        Assert.Equal(
+            "The folder for Notes, in Dropbox holds only Slate's data (.slate); the vault's files are not here.\n\nOpen it anyway?",
+            question);
+        Assert.DoesNotContain(dropbox.Path, question, StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>The box tells two vaults called Notes apart as their buttons

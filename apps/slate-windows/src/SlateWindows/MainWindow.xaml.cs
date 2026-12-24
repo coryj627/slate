@@ -363,13 +363,19 @@ public partial class MainWindow : Window
     {
         MessageBoxResult result = MessageBox.Show(
             this,
-            $"The folder at {recent.Path} holds only Slate's data (.slate); the vault's files are not here.\n\nOpen it anyway?",
+            SlateOnlyRecentQuestion(recent, _viewModel.RecentVaults),
             "Vault Not Found",
             MessageBoxButton.YesNo,
             MessageBoxImage.Warning,
             MessageBoxResult.No);
         return Task.FromResult(result == MessageBoxResult.Yes);
     }
+
+    /// <summary>The slate-only "Vault Not Found" box's question for a recent
+    /// vault whose folder holds only Slate's data, among <paramref name="all"/>
+    /// the recent vaults.</summary>
+    internal static string SlateOnlyRecentQuestion(RecentVault recent, IReadOnlyList<RecentVault> all) =>
+        $"The folder at {recent.Path} holds only Slate's data (.slate); the vault's files are not here.\n\nOpen it anyway?";
 
     private Task<bool> ConfirmRemoveMissingRecentAsync(RecentVault recent)
     {
