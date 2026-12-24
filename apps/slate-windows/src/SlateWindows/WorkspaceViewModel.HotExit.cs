@@ -314,6 +314,7 @@ internal sealed class HotExitWriter
     private bool _postPending;
     private bool _detached;
     private bool _fenced;
+    private int _outcomesOwed;
 
     internal HotExitWriter(
         HotExitStoreHost host,
@@ -333,9 +334,14 @@ internal sealed class HotExitWriter
     internal bool IsInertForTests => _open.IsInert;
 
     /// <summary>Plan 47 46-43a: whether an outcome posted through
-    /// <c>PostResult</c> has yet to run its handler. A stub until the writer
-    /// counts them.</summary>
-    internal bool HasOutcomeInFlightForTests => true;
+    /// <c>PostResult</c> (a claim, a write, a discard, an epoch read) has yet
+    /// to run its handler. A handler that issues another call posts that
+    /// call's outcome before its own is paid, so the count never passes
+    /// through zero between them. It counts nothing else: a retirement posts
+    /// no outcome (the store host's HasUnresolved covers it), and a pending
+    /// debounce or re-evaluation post is not counted. An outcome whose post
+    /// the dispatcher aborts at shut-down is never paid.</summary>
+    internal bool HasOutcomeInFlightForTests => Volatile.Read(ref _outcomesOwed) > 0;
 
     /// <summary>The vault's key, kept for a damaged vault's repair too.</summary>
     internal HotExitVaultKey? Key => _open.Key;
@@ -761,6 +767,7 @@ internal sealed class HotExitWriter
 
     private void PostResult<T>(Task<T> task, Action<T> onResolved)
     {
+        _ = Interlocked.Increment(ref _outcomesOwed);
         _ = task.ContinueWith(
             finished =>
             {
@@ -771,11 +778,22 @@ internal sealed class HotExitWriter
                         DispatcherPriority.Background,
                         new Action(() =>
                         {
-                            if (!_detached)
+                            try
                             {
-                                onResolved(finished.Result);
+                                if (!_detached)
+                                {
+                                    onResolved(finished.Result);
+                                }
+                            }
+                            finally
+                            {
+                                _ = Interlocked.Decrement(ref _outcomesOwed);
                             }
                         }));
+                }
+                else
+                {
+                    _ = Interlocked.Decrement(ref _outcomesOwed);
                 }
             },
             CancellationToken.None,
