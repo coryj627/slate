@@ -301,6 +301,16 @@ internal sealed partial class FilesSidebarViewModel
                 Status = string.Empty;
             }
 
+            if (_transientStatus is not null && _filterWroteStatusBeforeTransient)
+            {
+                // The round-2 red team's L1: another transient ("Loading
+                // files…", a tree refresh's) owns the line and remembers that
+                // summary, so its end would put the stale summary back. The
+                // memory is forgotten, and that end leaves the line empty.
+                _statusBeforeTransient = string.Empty;
+                _filterWroteStatusBeforeTransient = false;
+            }
+
             return;
         }
 
