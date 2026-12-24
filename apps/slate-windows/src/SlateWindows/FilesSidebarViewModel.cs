@@ -827,6 +827,9 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
 
             // Plan 47 CB-39: a new selection ends a silent seat's claim on its row.
             _silentSeat = null;
+            // Plan 47 CB-46 (#1955, 7287169201.2): and a hand-off's claim on its
+            // seat, so a later run never takes the reader's own pick back.
+            _handedOffSeat = null;
 
             // Plan 47 CB-39: the reader's own selection (an arrow, a click, a
             // row taking the keys, a list's row) is the newest intent: a
@@ -1065,10 +1068,13 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
     /// are <see cref="WriteTreeStatus"/>; every other write, the setter's,
     /// clears the mark, so no writer can leave it standing by forgetting it.
     /// The mark is set before the change is raised, so a write a listener
-    /// makes in answer is the one that counts.</summary>
-    private void WriteStatus(string value, bool writtenByTree)
+    /// makes in answer is the one that counts. Plan 47 CB-46 (#1955,
+    /// 7167250354.3): the filter's mark is kept the same way
+    /// (<see cref="WriteFilterStatus"/>).</summary>
+    private void WriteStatus(string value, bool writtenByTree, bool writtenByFilter = false)
     {
         _statusWrittenByTree = writtenByTree;
+        _statusWrittenByFilter = writtenByFilter;
         SetField(ref _status, value, nameof(Status));
     }
 
@@ -3241,10 +3247,12 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
 
     /// <summary>A failure, shown and said. Plan 47 CB-16 (#1791, Codex round 2):
     /// <paramref name="writtenByTree"/> marks a read's failure as the tree's own line before
-    /// it is held for a pending publication, so its reassertion keeps the mark.</summary>
-    private void ReportFailure(string message, bool writtenByTree = false)
+    /// it is held for a pending publication, so its reassertion keeps the mark. Plan 47
+    /// CB-46 (#1955, the round-2 red team's N2): <paramref name="writtenByFilter"/> marks a
+    /// filter run's failure as the filter's line the same way.</summary>
+    private void ReportFailure(string message, bool writtenByTree = false, bool writtenByFilter = false)
     {
-        WriteStatus(message, writtenByTree);
+        WriteStatus(message, writtenByTree, writtenByFilter);
         // Codex round 2: same reassert discipline as results.
         HoldStatusForPendingPublication();
 
