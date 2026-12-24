@@ -45,6 +45,13 @@ internal sealed class AnchoredVaultStore : IDisposable
         TimeSpan.FromMilliseconds(80),
     ];
 
+    /// <summary>Test seam: when set, a held file's wait on this thread hands
+    /// the interval to it instead of sleeping, so a fact observes what a held
+    /// operation really waited. Per thread, as each store operation waits on
+    /// its caller's thread.</summary>
+    [field: ThreadStatic]
+    internal static Action<TimeSpan>? HeldWaitForTests { get; set; }
+
     private const int ErrorAccessDenied = 5;
     private const int ErrorSharingViolation = 32;
 

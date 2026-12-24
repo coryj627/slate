@@ -1,7 +1,6 @@
 // Copyright (C) 2026 Cory Joseph
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-using System.Diagnostics;
 using SlateWindows.Search;
 
 namespace SlateWindows.Tests;
@@ -13,7 +12,9 @@ namespace SlateWindows.Tests;
 /// fail with access denied (5); one that shares nothing makes the read fail
 /// with a sharing violation (32). Each store tries again for a short while;
 /// its <c>HeldAttemptForTests</c> seam runs at each held attempt, so a fact
-/// lets the file go there instead of racing the retries' timing.
+/// lets the file go there instead of racing the retries' timing, and
+/// <see cref="AnchoredVaultStore.HeldWaitForTests"/> takes each wait in place
+/// of its sleep, so a fact reads what a held save really waited.
 /// </summary>
 public sealed class HeldVaultStoreFileTests
 {
@@ -54,18 +55,20 @@ public sealed class HeldVaultStoreFileTests
         byte[] before = File.ReadAllBytes(store.FilePath);
         var held = new List<int>();
         store.HeldAttempt = held.Add;
-        var clock = Stopwatch.StartNew();
         Exception? failure;
+        List<TimeSpan> waits;
         using (Hold(store.FilePath, FileShare.Read))
+        using (var recorded = new RecordedHeldWaits())
         {
             failure = store.Save("after");
+            waits = recorded.Waits;
         }
 
-        clock.Stop();
         Assert.IsAssignableFrom<IOException>(failure);
         Assert.Equal(Enumerable.Range(0, AnchoredVaultStore.BriefHeldFileBackoff.Count), held);
-        // The UI thread waits at most the brief budget, plus the attempts.
-        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(2), $"a held save took {clock.Elapsed}");
+        // The UI thread waits the brief budget and no more: what the save
+        // waited, read through the wait seam, is the backoff.
+        Assert.Equal(AnchoredVaultStore.BriefHeldFileBackoff, waits);
         Assert.Equal(before, File.ReadAllBytes(store.FilePath));
     }
 
@@ -330,6 +333,17 @@ public sealed class HeldVaultStoreFileTests
             new SidebarSettingsStore(root).Load().Shortcuts.SingleOrDefault()?.Path is string path
                 ? Path.GetFileNameWithoutExtension(path)
                 : null;
+    }
+
+    /// <summary>Takes this thread's held-file waits in place of their sleeps
+    /// and keeps them, until disposed.</summary>
+    private sealed class RecordedHeldWaits : IDisposable
+    {
+        public RecordedHeldWaits() => AnchoredVaultStore.HeldWaitForTests = Waits.Add;
+
+        public List<TimeSpan> Waits { get; } = [];
+
+        public void Dispose() => AnchoredVaultStore.HeldWaitForTests = null;
     }
 
     private static Exception? Capture(Action action)
