@@ -53,7 +53,13 @@ For each elapsed ceiling: name the state that shows the call did not wait, asser
 - **#3.** Delete the stopwatch and `:1439-1441`. The witness is already there: the constructor returned while the worker was held, on another thread, with an empty tree.
 - **#4.** Delete `:155-157`; the witness is the fire arriving inside the `Churn` scope, which a trailing-only debounce cannot produce. The nine settle sleeps stay, `late-arrival`: nothing the watcher exposes says a burst has ended.
 - **#9.** Register a second recorder before the unregister. After the post-unregister save, save a sentinel note and wait (10 s) until the second recorder holds the sentinel's change; the first save's fan-out is complete by then. Then assert the sealed count.
-- **#10.** `GraphDocumentTests`: delete both ceilings; `:1347` and `:1387` are the witness and stay ahead of `PumpedDispatcher.Drain()`. `HeldVaultStoreFileTests`: the ceiling stays, pinned in rule 2's list with the reason `no-wait-witness`. The configured schedule's sum would not observe what the save really waited, so it is no witness; a real one needs a delay seam in `AnchoredVaultStore`, which is one line on "Plan 47 deferred finds". `W2…`: delete `:181-183`. `RescanTests`: the seam counts its returns (`held.Wait(…)`, then `Interlocked.Increment(ref untracked)`); both facts assert `untracked == 0` straight after the call under test and drop the ceiling.
+- **#10.** `GraphDocumentTests`: delete both ceilings; `:1347` and `:1387` are the witness and stay ahead of
+  `PumpedDispatcher.Drain()`. `HeldVaultStoreFileTests`: the ceiling was pinned in rule 2's list with the reason
+  `no-wait-witness`, because the configured schedule's sum would not observe what the save really waited. Plan 47
+  46-19a added the delay seam, `AnchoredVaultStore.HeldWaitForTests`: the fact now asserts the waits the seam
+  recorded, and its row is gone. `W2…`: delete `:181-183`. `RescanTests`: the seam counts its returns
+  (`held.Wait(…)`, then `Interlocked.Increment(ref untracked)`); both facts assert `untracked == 0` straight after the
+  call under test and drop the ceiling.
 - **The found ones.** `ConnectionsLeafTests.Rescan.cs`: delete both ceilings; `observed()` read straight after `Dispose` is the witness. `PumpedDispatcherTests.cs:82`: delete; the `TimeoutException` and the runner's 30 s bound are the witnesses. `SingleInstanceCoordinatorTests.cs:66`: delete the `Assert.InRange`; `send.WaitAsync` with its 3 s bound at `:63` and `delivered == false` are the witness. The bound loosens from about 2.3 s after the send began to 3 s after the connection, as `PumpedDispatcherTests.cs:82`'s loosens to its runner's bound. `HotExitTests.cs:1300`: replace with `Assert.Equal(0, host.DiscardPrompts)`; a wait that ran out its budget asks the "not discarded" prompt (`S/VaultLifecycleViewModel.cs:1939-1954`). `HotExitTests.cs:684`: find what a cancelled open leaves that a timed-out one does not; if nothing does without a product seam, pin it in rule 2's list. `WeakEventExitTests.cs:43-45`: compare the two readings with each other (`with < without / 2`); keep the floor. `AvalonDocumentBufferCensus.cs:586`: pump until the count moves, bound 10 s. `CitationAsyncInterleavingTests.cs:956`: delete the delay; the completed drain is the witness.
 - **Every other fixed pump, counted loop and settle sleep:** apply Design 1. By reading, most are `late-arrival` (a 750 ms pump, then an exact list) or `quiesce`.
 
@@ -128,9 +134,14 @@ Each mutation is made, run with its one fact, and reverted. CI lanes: `windows.y
 ## Acceptance
 
 - [ ] Rules 1 and 2 are in `TestWaitCensus.cs` beside rule 3, each a pure function whose planted cases answer as listed; the pinned-list fact rejects a new site, a stale entry and a missing or unknown reason.
-- [ ] #1 reads four warm medians; #2 and #9 wait on conditions; #3, #4's ceiling, #10 and the found ceilings assert a witness and no elapsed time, except `HeldVaultStoreFileTests.cs:68` in #10, whose ceiling stays, pinned as `no-wait-witness` (Design #10).
+- [ ] #1 reads four warm medians; #2 and #9 wait on conditions; #3, #4's ceiling, #10 and the found ceilings assert a
+  witness and no elapsed time. `HeldVaultStoreFileTests.cs:68` in #10 was pinned as `no-wait-witness` until 46-19a's
+  seam let it assert the waits it made (Design #10).
 - [ ] Each deleted ceiling's mutation was seen red at its witness, or the ceiling is pinned with the reason; the PR body lists them.
-- [ ] Rule 1's unit list is 76 sites or fewer, every entry with a reason word from Design 2 and none `unswept`; the gate list holds the gate's sites as they stand. Rule 2's unit list holds `HeldVaultStoreFileTests.cs:68` (`no-wait-witness`) and at most `HotExitTests.cs:684`. The PR body gives the census's numbers at the first commit and at merge.
+- [ ] Rule 1's unit list is 76 sites or fewer, every entry with a reason word from Design 2 and none `unswept`; the
+  gate list holds the gate's sites as they stand. Rule 2's unit list holds at most `HotExitTests.cs:684`;
+  `HeldVaultStoreFileTests.cs:68` (`no-wait-witness`) left it with 46-19a's seam. The PR body gives the census's
+  numbers at the first commit and at merge.
 - [ ] The touched facts pass three loaded runs; the format gate passes; the app job is green on the PR.
 - [ ] No file outside `T/` and `BENCHMARKS.md` changed.
 - [ ] The PR body has "Found and fixed here" (each fix with its failing test, or "none"), `not delivered: a failing test for each sleep replaced by a wait (none exists but the flake)`, and ends with the count: found on the way, fixed here, deferred, filed.
