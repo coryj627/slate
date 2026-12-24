@@ -10,7 +10,8 @@
 // grows: the seal is read nowhere but the check (and the reviewed waits
 // that admit no input, SealReadersAllowed); every input handler the
 // window declares, in XAML or in code, is the check and nothing else (the
-// two key routes call it first and return); and nothing in the shell listens
+// two key routes call it first and return, and the Alt+numpad record is
+// pinned to its body); and nothing in the shell listens
 // past a handled input or ahead of the routed events, where the check could
 // not reach it.
 //
@@ -29,7 +30,9 @@
 // read before a press, pinned with every part of its own code.
 // #2103 adds the window's bubbling key-up route, the second key route: it
 // takes a bare Alt's or F10's release under a modal surface, and calls the
-// admission first as the preview key route does.
+// admission first as the preview key route does. Its red team's H1 adds the
+// one window input handler that neither is the admission nor calls it: the
+// Alt+numpad record, pinned to its whole body, which marks nothing handled.
 
 using System.Reflection;
 using System.Runtime.CompilerServices;
@@ -53,6 +56,20 @@ public sealed class ShellSealAdmissionCensus
     /// or F10's release under a modal surface (#2103), which a release must reach unhandled
     /// for WPF's menu mode to see it.</summary>
     private static readonly string[] KeyRoutes = ["Window_PreviewKeyDown", "Window_KeyUp"];
+
+    /// <summary>#2103's red team, H1: the window's input handlers that record and do nothing
+    /// else, each pinned to its whole body. The Alt+numpad record hears the composition WPF
+    /// begins or updates for a counted key of an Alt+numpad entry and sets one field; it marks
+    /// nothing handled, so the composition goes on as it came, sealed or not, and the key's
+    /// release is what the key routes decide. Under the seal the admission takes every key,
+    /// so WPF counts none. Any other body under its name is an offender.</summary>
+    private static readonly Dictionary<string, string> RecordOnlyHandlers = new()
+    {
+        ["Window_AltNumpadEntryCounted"] =
+            "{if(e.TextComposition.GetType()==typeof(TextComposition)"
+            + "&&e.TextComposition.AutoComplete==TextCompositionAutoComplete.Off"
+            + "&&(Keyboard.Modifiers&ModifierKeys.Alt)!=0){_altNumpadEntry=true;}}",
+    };
 
     /// <summary>The window's preview input routes the admission must hold at
     /// least: keys down and up (the Apps key opens a context menu on its
@@ -384,6 +401,9 @@ public sealed class ShellSealAdmissionCensus
     [InlineData("code-subscription", "class MainWindow { void M() { PreviewKeyDown += Bypass; } }")]
     [InlineData("code-add-handler", "class MainWindow { void M() { AddHandler(Keyboard.KeyDownEvent, new KeyEventHandler(Bypass)); } }")]
     [InlineData("code-lambda", "class MainWindow { void M() { AddHandler(Mouse.MouseUpEvent, new MouseButtonEventHandler((s, e) => { })); } }")]
+    // #2103's red team, H1: the Alt+numpad record is admitted in its pinned body only, and
+    // not once it also marks the composition handled.
+    [InlineData("code-record-marks-handled", "partial class MainWindow { void M() { AddHandler(TextCompositionManager.PreviewTextInputStartEvent, new TextCompositionEventHandler(Window_AltNumpadEntryCounted)); } private void Window_AltNumpadEntryCounted(object sender, TextCompositionEventArgs e) { if (e.TextComposition.GetType() == typeof(TextComposition) && e.TextComposition.AutoComplete == TextCompositionAutoComplete.Off && (Keyboard.Modifiers & ModifierKeys.Alt) != 0) { _altNumpadEntry = true; } e.Handled = true; } }")]
     [InlineData("second-seal-read", "class MainWindow { bool M() => _viewModel.Palette.IsSealed; }")]
     [InlineData("past-handled", "class Other { void M(UIElement u) { u.AddHandler(Keyboard.KeyDownEvent, new KeyEventHandler(X), true); } }")]
     [InlineData("class-handler", "class Other { static void M() { EventManager.RegisterClassHandler(typeof(Window), Keyboard.PreviewKeyDownEvent, new KeyEventHandler(X)); } }")]
@@ -575,7 +595,7 @@ public sealed class ShellSealAdmissionCensus
         {
             "xaml-attribute" or "xaml-late-check" or "xaml-key-up-route-late" or "xaml-drop-attribute" or "xaml-prefixed-drop-attribute" =>
                 WindowRouteOffenders(XElement.Parse(source), [handlers]).Offenders,
-            "code-subscription" or "code-add-handler" or "code-lambda" =>
+            "code-subscription" or "code-add-handler" or "code-lambda" or "code-record-marks-handled" =>
                 WindowRouteOffenders(
                     XElement.Parse("<Window xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\" />"),
                     [handlers, new Unit("MainWindow.Extra.cs", Parse(source))]).Offenders,
@@ -945,7 +965,9 @@ public sealed class ShellSealAdmissionCensus
     /// <summary>Every input handler the window declares — attributes on the
     /// XAML root, subscriptions and registrations on the window in code —
     /// must be the admission: each of the two key routes calls it first and
-    /// returns, and every other handler is nothing but the call.</summary>
+    /// returns, a record-only handler is exactly its pinned body
+    /// (<see cref="RecordOnlyHandlers"/>), and every other handler is nothing
+    /// but the call.</summary>
     private static (List<string> Offenders, HashSet<string> Gated) WindowRouteOffenders(
         XElement window, IReadOnlyList<Unit> sources)
     {
@@ -1056,10 +1078,14 @@ public sealed class ShellSealAdmissionCensus
         bool callsItFirst = KeyRoutes.Contains(name)
             && handler.Body?.Statements.FirstOrDefault() is { } first
             && CSharpSource.Normalize(first) == $"if({call}){{return;}}";
-        if (!isTheAdmission && !callsItFirst)
+        bool isThePinnedRecord = RecordOnlyHandlers.TryGetValue(name, out string? pinned)
+            && handler.Body is { } recordBody
+            && CSharpSource.Normalize(recordBody) == pinned;
+        if (!isTheAdmission && !callsItFirst && !isThePinnedRecord)
         {
             offenders.Add($"{where}: {name} is not the seal's admission (it must be `_ = {call}`, one "
-                + $"`if ({call})`, or, for a key route, begin `if ({call}) {{ return; }}`)");
+                + $"`if ({call})`, or, for a key route, begin `if ({call}) {{ return; }}`, or, for a "
+                + "record-only handler, be exactly its pinned body)");
             return false;
         }
 

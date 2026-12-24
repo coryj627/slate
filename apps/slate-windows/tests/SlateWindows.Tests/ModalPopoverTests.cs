@@ -213,10 +213,10 @@ public sealed class ModalPopoverTests
     /// Alt's press passes, so WPF shows the access-key cues for it as on main
     /// (<see cref="UnderSettingsABareAltShowsTheAccessKeyCuesAsOnMain"/>). Shift+F10, the
     /// context menu's key, still passes on its press, and Alt+Space, the window menu a reader
-    /// asks for, on its press and on its release. The keys stay where they were. The press
-    /// of F10 and of Shift+F10 is raised on the element that holds the keys; every other key
-    /// goes through the input manager, so a release reaches WPF's menu mode as a real one
-    /// does.</summary>
+    /// asks for, on its press and on its release. The keys stay where they were. The presses
+    /// of F10, Shift+F10 and Alt+Space are raised on the element that holds the keys; the
+    /// bare Alt's press and every release go through the input manager, so a release
+    /// reaches WPF's menu mode as a real one does.</summary>
     [Theory]
     [InlineData("EditorPopover")]
     [InlineData("Settings")]
@@ -273,8 +273,10 @@ public sealed class ModalPopoverTests
         using var bench = new Bench();
         bench.FocusTheEditor();
         bench.Open(ModalSurface.Settings);
-        Assert.True(PumpedDispatcher.PumpUntil(() => bench.IsOpen(ModalSurface.Settings), TimeSpan.FromSeconds(10)), "premise: Settings did not open");
-        bench.Wait(300);
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => bench.IsOpen(ModalSurface.Settings) && bench.KeysInSettings, TimeSpan.FromSeconds(10)),
+            $"premise: Settings did not open with the keys in it (they are on {bench.Where})");
+        bench.Settle();
         Assert.Equal(ModalSurface.Settings, bench.Shell.OpenModalSurface);
         DependencyObject keys = Keyboard.FocusedElement as DependencyObject
             ?? throw new Xunit.Sdk.XunitException($"premise: nothing in Settings holds the keys ({bench.Where})");
@@ -285,7 +287,7 @@ public sealed class ModalPopoverTests
 
         bool down = bench.SystemKeyDown(Key.LeftAlt, ModifierKeys.Alt);
         bool up = bench.SystemKeyUp(Key.LeftAlt);
-        bench.Wait(300);
+        _ = PumpedDispatcher.PumpUntil(() => (bool)bench.Shell.GetValue(cues) && (bool)keys.GetValue(cues), TimeSpan.FromSeconds(2));
 
         Assert.True((bool)bench.Shell.GetValue(cues), $"a bare Alt under Settings (press handled {down}) left the access-key cues off at the window");
         Assert.True((bool)keys.GetValue(cues), $"a bare Alt under Settings (press handled {down}) left the access-key cues off at {Bench.Describe(keys)}");
@@ -336,15 +338,19 @@ public sealed class ModalPopoverTests
         Assert.False(KeysFirstRecorder.TheKeysAreIn(bench.Shell.MainMenu), $"premise: the keys stayed in the menu after Escape ({bench.Where})");
 
         bench.Open(ModalSurface.Settings);
-        Assert.True(PumpedDispatcher.PumpUntil(() => bench.IsOpen(ModalSurface.Settings), TimeSpan.FromSeconds(10)), "premise: Settings did not open");
-        bench.Wait(300);
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => bench.IsOpen(ModalSurface.Settings) && bench.KeysInSettings, TimeSpan.FromSeconds(10)),
+            $"premise: Settings did not open with the keys in it (they are on {bench.Where})");
+        bench.Settle();
         Assert.Equal(ModalSurface.Settings, bench.Shell.OpenModalSurface);
         Assert.False(bench.SystemKeyDown(Key.LeftAlt, ModifierKeys.Alt), "a bare Alt's press under Settings was taken");
         Assert.True(bench.SystemKeyUp(Key.LeftAlt), "a bare Alt's release under Settings, after a release WPF's menu mode took, was not taken");
 
         bench.Host.Lifecycle.CloseSettings();
-        Assert.True(PumpedDispatcher.PumpUntil(() => !bench.IsOpen(ModalSurface.Settings), TimeSpan.FromSeconds(10)), "premise: Settings did not close");
-        bench.Wait(300);
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => !bench.IsOpen(ModalSurface.Settings) && bench.Shell.OpenModalSurface is null && !bench.KeysInSettings, TimeSpan.FromSeconds(10)),
+            $"premise: Settings did not close with the keys out of it (they are on {bench.Where})");
+        bench.Settle();
         bench.FocusTheEditor();
         Assert.Null(bench.Shell.OpenModalSurface);
 
@@ -359,15 +365,20 @@ public sealed class ModalPopoverTests
     /// nothing is said. The chord is Alt+Down on the row Settings opens on. Ctrl+Alt+Left
     /// does not pass Settings: its route takes every chord with Ctrl held (DS-10). An Alt
     /// chord passes it, for a combo box's list, and Alt+Down on a list's row moves nothing.
-    /// Every key goes through the input manager, as a real chord does.</summary>
+    /// Every key goes through the input manager, as a real chord does. A guard: what a
+    /// reader sees was the same at bd9b8d69, which took the bare Alt's press. It also pins
+    /// that the release after a chord with no numpad digit in it is still taken, which
+    /// leaving an Alt+numpad entry's release alone must not change.</summary>
     [Fact]
     public void UnderSettingsAnAltLetGoAfterAChordChangesNothingAReaderSees() => RunSta(() =>
     {
         using var bench = new Bench();
         bench.FocusTheEditor();
         bench.Open(ModalSurface.Settings);
-        Assert.True(PumpedDispatcher.PumpUntil(() => bench.IsOpen(ModalSurface.Settings), TimeSpan.FromSeconds(10)), "premise: Settings did not open");
-        bench.Wait(300);
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => bench.IsOpen(ModalSurface.Settings) && bench.KeysInSettings, TimeSpan.FromSeconds(10)),
+            $"premise: Settings did not open with the keys in it (they are on {bench.Where})");
+        bench.Settle();
 
         _ = bench.SystemKeyDown(Key.LeftAlt, ModifierKeys.Alt);
         bool chord = bench.SystemKeyDown(Key.Down, ModifierKeys.Alt);
@@ -390,6 +401,7 @@ public sealed class ModalPopoverTests
         Assert.False(KeysFirstRecorder.TheKeysAreIn(bench.Shell.MainMenu), $"{what} put the keys in the menu");
         Assert.False(bench.Shell.AppMenuItem.IsSubmenuOpen, $"{what} opened the menu");
         Assert.True(said.Count == 0, $"{what} said: {string.Join(" | ", said)}");
+        Assert.True(released, $"{what}: the release was not taken");
     });
 
     /// <summary>#2103's red team, L1's first route: an Alt pressed with no surface open and
@@ -407,8 +419,10 @@ public sealed class ModalPopoverTests
         Assert.False(bench.SystemKeyDown(Key.LeftAlt, ModifierKeys.Alt), "premise: a bare Alt's press with no surface was taken");
 
         bench.Host.Lifecycle.OpenSettingsCommand.Execute(null);
-        Assert.True(PumpedDispatcher.PumpUntil(() => bench.IsOpen(ModalSurface.Settings), TimeSpan.FromSeconds(10)), "premise: Settings did not open");
-        bench.Wait(300);
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => bench.IsOpen(ModalSurface.Settings) && bench.KeysInSettings, TimeSpan.FromSeconds(10)),
+            $"premise: Settings did not open with the keys in it (they are on {bench.Where})");
+        bench.Settle();
         Assert.Equal(ModalSurface.Settings, bench.Shell.OpenModalSurface);
         IInputElement keys = Keyboard.FocusedElement;
         Assert.NotNull(keys);

@@ -213,6 +213,10 @@ public partial class MainWindow : Window
         _viewModel.ModalSurfaceOpen = modalSurfaceOpen;
         Activated += (_, _) => _ = _foregroundRescan.OnActivated();
         Deactivated += (_, _) => _foregroundRescan.OnDeactivated();
+        // #2103: an Alt+numpad entry, counted where WPF counts it: on the composition WPF
+        // begins for the entry's first digit and updates for each one after it.
+        AddHandler(TextCompositionManager.PreviewTextInputStartEvent, new TextCompositionEventHandler(Window_AltNumpadEntryCounted));
+        AddHandler(TextCompositionManager.PreviewTextInputUpdateEvent, new TextCompositionEventHandler(Window_AltNumpadEntryCounted));
     }
 
     /// <summary>The shell's modal-loop monitor, for the facts that drive a
@@ -1489,14 +1493,21 @@ public partial class MainWindow : Window
     private static bool IsF10PressedAlone(KeyEventArgs e, ModifierKeys modifiers) =>
         e.Key == Key.System && e.SystemKey == Key.F10 && modifiers == ModifierKeys.None;
 
-    /// <summary>#2103: F10 or either Alt released with nothing held. A bare Alt is released
-    /// with nothing held; AltGr's release comes with Ctrl held, so it is not one. A release
-    /// left unhandled reaches WPF's menu mode, which enters the logo's menu after a bare Alt
-    /// or F10, and DefWindowProc, which enters the system menu's mode.</summary>
+    /// <summary>#2103: F10 or either Alt released with nothing held. A release left unhandled
+    /// reaches WPF's menu mode, which enters the logo's menu after a bare Alt or F10, and
+    /// DefWindowProc, which enters the system menu's mode. AltGr's right Alt can be one too:
+    /// Windows lets go of the left Ctrl it sends with AltGr ahead of the right Alt, so
+    /// nothing is held at that release, and it may be taken. That costs nothing, since
+    /// AltGr's character came with its press.</summary>
     private static bool IsAMenuModeKeyReleasedAlone(KeyEventArgs e, ModifierKeys modifiers) =>
         e.Key == Key.System
         && (e.SystemKey is Key.F10 or Key.LeftAlt or Key.RightAlt)
         && modifiers == ModifierKeys.None;
+
+    /// <summary>#2103: either Alt, as a system key, or as a plain one, which is how AltGr's
+    /// right Alt comes under the Ctrl it sends.</summary>
+    private static bool IsEitherAlt(KeyEventArgs e) =>
+        (e.Key == Key.System ? e.SystemKey : e.Key) is Key.LeftAlt or Key.RightAlt;
 
     /// <summary>#2093: a pane boundary's queued landing gives way to a sheet or an overlay,
     /// or a modal loop, that opened before it ran: the surface holds the keys. Not to the
@@ -1513,9 +1524,13 @@ public partial class MainWindow : Window
     /// DefWindowProc, whose system menu mode would give the next arrow or letter to a menu
     /// no one sees, out of the surface. The release is taken on the way up, not in the
     /// preview: a release taken in the preview raises no key-up, so WPF would still track
-    /// the Alt as pressed and read the next press as a second key. A bare Alt's press is
-    /// not taken, so WPF shows the access-key cues and the focus rectangle as on main.
-    /// While the palette is sealed the preview route takes every release first (#1275,
+    /// the Alt as pressed and read the next press as a second key. The preview route does
+    /// not take a bare Alt's press, so WPF shows the access-key cues and the focus
+    /// rectangle as on main; under the palette and the search overlay their own arms take
+    /// it, as on main. The Alt let go to end an Alt+numpad entry WPF counted passes, for WPF
+    /// to make its character: a release taken cancels the entry, and Windows translates no
+    /// release the window reports handled (<see cref="_altNumpadEntry"/>). While the palette
+    /// is sealed the preview route takes every release first (#1275,
     /// <see cref="SealTakes"/>).</summary>
     private void Window_KeyUp(object sender, KeyEventArgs e)
     {
@@ -1524,9 +1539,42 @@ public partial class MainWindow : Window
             return;
         }
 
-        if (OpenModalSurface is not null && IsAMenuModeKeyReleasedAlone(e, Keyboard.Modifiers))
+        ModifierKeys modifiers = Keyboard.Modifiers;
+        if (_altNumpadEntry && IsEitherAlt(e) && (modifiers & ModifierKeys.Alt) == 0)
+        {
+            _altNumpadEntry = false;
+            return;
+        }
+
+        if (OpenModalSurface is not null && IsAMenuModeKeyReleasedAlone(e, modifiers))
         {
             e.Handled = true;
+        }
+    }
+
+    /// <summary>#2103: whether WPF has counted a key of an Alt+numpad entry since the last
+    /// Alt went down. Set by <see cref="Window_AltNumpadEntryCounted"/>; cleared by the
+    /// release that leaves no Alt held, which <see cref="Window_KeyUp"/> then leaves
+    /// unhandled, and by the next Alt pressed, so an entry whose Alt was let go where the
+    /// window never saw it (Alt+Tab mid-entry) lets no later bare Alt's release through.</summary>
+    private bool _altNumpadEntry;
+
+    /// <summary>#2103: records that WPF counted a key of an Alt+numpad entry. WPF counts one
+    /// itself, after every route has left the key's press unhandled, by beginning or
+    /// updating a composition of its own: a plain TextComposition that does not complete by
+    /// itself, raised while an Alt is held (TextCompositionManager). A key WPF does not
+    /// count, one a route took, an extended key or a key off the numpad, raises none. An
+    /// input method's composition, a dead key's and a typed character's do not match: each
+    /// is of a type of its own or completes by itself. Marks nothing handled; the census
+    /// pins it to this body (ShellSealAdmissionCensus). Under the seal the admission takes
+    /// every key, so WPF counts none.</summary>
+    private void Window_AltNumpadEntryCounted(object sender, TextCompositionEventArgs e)
+    {
+        if (e.TextComposition.GetType() == typeof(TextComposition)
+            && e.TextComposition.AutoComplete == TextCompositionAutoComplete.Off
+            && (Keyboard.Modifiers & ModifierKeys.Alt) != 0)
+        {
+            _altNumpadEntry = true;
         }
     }
 
@@ -1552,6 +1600,13 @@ public partial class MainWindow : Window
 
         ModifierKeys modifiers = Keyboard.Modifiers;
 
+        // #2103: an Alt pressed begins afresh. WPF counts an entry's digits from here, so an
+        // entry whose Alt was let go where the window never saw it ends here.
+        if (!e.IsRepeat && IsEitherAlt(e))
+        {
+            _altNumpadEntry = false;
+        }
+
         // DS-8 (#1809): a tab's close chords are bare KeyBindings, which no surface stops by
         // itself, so a clean tab would close, or a dirty tab prompt, behind it. Ahead of the
         // surfaces' own routes, some of which return without looking at a modified key, and
@@ -1565,7 +1620,7 @@ public partial class MainWindow : Window
         // #2103: F10 alone left unhandled under a modal surface reaches DefWindowProc, which
         // enters the system menu's mode: the next arrow or letter goes to a menu no one sees,
         // out of the surface. The surface keeps it, and Window_KeyUp takes its release. A
-        // bare Alt's press passes, so WPF shows the access-key cues as on main, and
+        // bare Alt's press passes this arm, so WPF shows the access-key cues as on main, and
         // Window_KeyUp takes its release. Shift+F10 (the context menu) and Alt+Space (the
         // window menu) pass.
         if (OpenModalSurface is not null && IsF10PressedAlone(e, modifiers))
