@@ -918,9 +918,21 @@ public sealed class HotExitTests
         host.PumpUntil(() => Volatile.Read(ref claims) == 1, "C1 never started");
         tab.Text = first;
         host.PumpUntil(() => !tab.IsDirty, "the tab never turned clean");
-        host.PumpFor(TimeSpan.FromMilliseconds(50));
+        // The clean tab ends episode one: its retirement is asked for, and
+        // queued behind C1.
+        host.PumpUntil(
+            () => host.Store.CallsAskedForTests(host.Key, HotExitCallKind.Retire) == 1,
+            "episode one's retirement was never asked for");
         tab.Text = first + "second";
-        host.PumpFor(TimeSpan.FromMilliseconds(100));
+        // Episode two asks for C2 at once; the store issues it only once C1
+        // and the retirement resolve (O2).
+        host.PumpUntil(
+            () => host.Store.CallsAskedForTests(host.Key, HotExitCallKind.Claim) == 2,
+            "C2 was never asked for");
+        // A probe, not the proof: were C2 issued without the queue, its
+        // thread could still be on its way to BeforeCallForTests here, and
+        // this count would race it. The order assertion below
+        // (retire < secondClaim) is what catches that.
         Assert.Equal(1, Volatile.Read(ref claims));
 
         gate.Set();

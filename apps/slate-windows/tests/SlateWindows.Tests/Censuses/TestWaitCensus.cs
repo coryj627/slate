@@ -2863,15 +2863,15 @@ public sealed class TestWaitCensus
     /// Thread.Sleep, 42 Task.Delay, 32 PumpFor and 5 RunDispatcherFor in the
     /// unit project. The gate's project calls none of the other three; it
     /// held 51 Thread.Sleep then and 36 after its own sweep (plan 47 CB-7),
-    /// most of them the pause of a poll. Plan 47's 46-43a turned four of
-    /// HotExitTests' pumps into waits on a seam, which left 30 PumpFor, so
+    /// most of them the pause of a poll. Plan 47's 46-43a turned six of
+    /// HotExitTests' pumps into waits on a seam, which left 28 PumpFor, so
     /// that floor sits two below the count, as it did at 32. Fewer means the
     /// rule lost sight of that name, not that the project waits less.</summary>
     private static readonly (string Project, string Name, int Calls)[] DelayCallsAtLeast =
     [
         (UnitProject, "Thread.Sleep", 60),
         (UnitProject, "Task.Delay", 39),
-        (UnitProject, "PumpFor", 28),
+        (UnitProject, "PumpFor", 26),
         (UnitProject, "RunDispatcherFor", 4),
         (GateProject, "Thread.Sleep", 33),
     ];
@@ -2940,9 +2940,6 @@ public sealed class TestWaitCensus
         ("HotExitTests.cs", "ASessionEndFlushClaimsAsTheTabsOwnClaim", 1, "late-arrival: a refused claim stores nothing"),
         ("HotExitTests.cs", "PeersSharingAnOlderTextMakeOneRecoveredNoteUnderAFreeName", 2,
             "distinct-timestamp: the three kept entries need different times"),
-        ("HotExitTests.cs", "ALateClaimNeverDisplacesANewerEpisode", 1,
-            "deliberate-hold: a gap between the clean tab and the next edit while the first claim is held"),
-        ("HotExitTests.cs", "ALateClaimNeverDisplacesANewerEpisode", 1, "late-arrival: no second claim starts while the first is held"),
         ("HotExitTests.cs", "AClaimForAReaderEndedEpisodeIsRetired", 1, "deliberate-hold: the claim stays held while the reader ends the episode"),
         ("HotExitTests.cs", "AnOldClaimsLateOutcomeNeverCountsForANewOne", 1,
             "deliberate-hold: a gap between the episode's end and the next edit while the old write is held"),

@@ -270,6 +270,10 @@ internal sealed class HotExitStoreHost
         }
     }
 
+    /// <summary>Plan 47 46-43a: how many calls of <paramref name="kind"/> the
+    /// key has been asked for. A stub until the ledger counts them.</summary>
+    internal int CallsAskedForTests(HotExitVaultKey key, HotExitCallKind kind) => 0;
+
     /// <summary>Whether any vault discard of the key is unresolved (O6).</summary>
     internal bool HasUnresolvedDiscard(HotExitVaultKey key)
     {
