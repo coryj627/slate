@@ -97,8 +97,12 @@ public partial class App : Application
         // startup path — trigger the deterministic palette-recents warn
         // and exit before any window shows, so the census can assert the
         // diagnostic reached the app log of the production binary.
+        // 7602404452.1: a managed line, then the native warn again, so the
+        // census also sees each writer's lines land after the other's.
         if (e.Args.Contains("--census-log-probe"))
         {
+            _ = SlateUniffiMethods.PaletteRecentsDecode(new byte[(1 << 16) + 1]);
+            Console.Error.WriteLine("census-log-probe: a managed line after the native warn");
             _ = SlateUniffiMethods.PaletteRecentsDecode(new byte[(1 << 16) + 1]);
             Shutdown(0);
             return;

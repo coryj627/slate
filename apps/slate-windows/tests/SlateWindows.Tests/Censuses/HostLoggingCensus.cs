@@ -149,6 +149,59 @@ public class HostLoggingCensus
         }
     }
 
+    /// <summary>7602404452.1: the real WinExe's log keeps what an earlier
+    /// session wrote, then the native warn, the managed line the probe arm
+    /// writes after it and the native warn again, in that order. Native
+    /// stderr and managed Console.Error share one file handle, and a .NET
+    /// FileStream keeps its own cached offset: unless every write goes to
+    /// the end of the file, the managed line lands over the native bytes
+    /// written before it.</summary>
+    [Fact]
+    public void ProductionWinExeStartupPath_TheAppLogKeepsEveryLineInOrder()
+    {
+        const string sentinel = "census-sentinel: a line an earlier session wrote";
+        string exe = SlateWindowsExe();
+
+        string logDir = Path.Combine(Path.GetTempPath(), $"slate-log-order-census-{Guid.NewGuid():N}");
+        try
+        {
+            Directory.CreateDirectory(logDir);
+            string logFile = Path.Combine(logDir, "slate-windows.log");
+            File.WriteAllText(logFile, sentinel + "\n");
+            var psi = new ProcessStartInfo(exe, "--census-log-probe")
+            {
+                UseShellExecute = false,
+            };
+            psi.Environment["SLATE_LOG_DIR"] = logDir;
+            using var app = Process.Start(psi)!;
+            Assert.True(app.WaitForExit(60_000), "SlateWindows.exe log probe did not exit");
+            Assert.Equal(0, app.ExitCode);
+
+            string[] lines = [.. File.ReadAllText(logFile).Split('\n').Select(line => line.TrimEnd('\r'))];
+            string read = string.Join(" | ", lines);
+            static bool IsWarn(string line) =>
+                line.Contains("slate[warn]", StringComparison.Ordinal)
+                && line.Contains("palette recents input exceeds", StringComparison.Ordinal);
+            int warn = Array.FindIndex(lines, IsWarn);
+            int managed = Array.IndexOf(lines, "census-log-probe: a managed line after the native warn");
+            int lastWarn = Array.FindLastIndex(lines, IsWarn);
+            Assert.True(lines[0] == sentinel, $"the earlier session's line is gone: {read}");
+            Assert.True(warn > 0, $"the native warn is missing or written over: {read}");
+            Assert.True(managed > warn, $"the managed line does not follow the native warn: {read}");
+            Assert.True(lastWarn > managed, $"the second native warn does not follow the managed line: {read}");
+        }
+        finally
+        {
+            try
+            {
+                Directory.Delete(logDir, recursive: true);
+            }
+            catch (IOException)
+            {
+            }
+        }
+    }
+
     [Fact]
     public void NonFatalCoreDiagnostic_SurfacesThroughTheInstalledSink()
     {
