@@ -385,6 +385,52 @@ public sealed partial class SearchFieldPublicationTests
         findings.AssertNone("The inspector's name query left layout pending as a publication ended");
     });
 
+    /// <summary>The Bulk Rename sheet's Tab cycle, with a preview shown, starts on Old property
+    /// key and ends on Close. The preview grid's summary has TabIndex 1 (AccessibleDataGrid), and
+    /// with no tab group between the grid and the sheet's own (BulkRenameOverlay, a Cycle scope)
+    /// it sorted first in the sheet's cycle: Tab from Close wrapped to the summary, and Shift+Tab
+    /// from Old property key went back to it. With the grid a tab group of its own, the summary
+    /// sorts first beside its own cells, after the sheet's fields, as #2165 has the dock's and
+    /// the bibliography's.</summary>
+    [Theory]
+    [InlineData("Tab from Close")]
+    [InlineData("Shift+Tab from Old property key")]
+    public void TabLanding_TheBulkRenameSheetsCycleStartsOnOldPropertyKeyWithAPreview(string route) => Sta(() =>
+    {
+        using var host = new ShownShell(BulkRenameFixture());
+        using var sidebar = new ShownShellSidebar(host);
+        WindowActivation.Activate(host.Shell);
+        BulkRenameViewModel sheet = OpenBulkRename(host);
+        AccessibleDataGrid grid = host.Shell.BulkRenamePreviewGrid;
+        TextBox oldKey = host.Shell.BulkRenameOldKeyTextBox;
+        Button close = Descendants<Button>(host.Shell.BulkRenameOverlay)
+            .Single(button => AutomationProperties.GetAutomationId(button) == "BulkRenameClose");
+        sheet.OldKey = "status";
+        sheet.NewKey = "state";
+        int published = 0;
+        sheet.RunPublished += () => published++;
+        sheet.Preview();
+        SettleUntil(host, () => published == 1 && !sheet.WorkInFlight, "premise: the preview never published");
+        Assert.True(grid.IsVisible && grid.Grid.Items.Count > 0, "premise: the preview shows no rows");
+        bool backward = route.StartsWith("Shift", StringComparison.Ordinal);
+        Control start = backward ? oldKey : close;
+        Control expected = backward ? close : oldKey;
+        Assert.True(
+            start.Focus() && ReferenceEquals(start, Keyboard.FocusedElement),
+            $"premise: {StopName(start)} refused the keys (they are on {Describe(Keyboard.FocusedElement)})");
+        host.Settle();
+
+        PressThroughTheWindow(host, Key.Tab, backward ? ModifierKeys.Shift : ModifierKeys.None);
+        host.Settle();
+
+        IInputElement? landed = Keyboard.FocusedElement;
+        TellTheRun($"{route}: the keys landed on {StopName(landed)}");
+        Assert.True(
+            ReferenceEquals(landed, expected),
+            $"{route} left the keys on {StopName(landed)}, not on {StopName(expected)}"
+            + (ReferenceEquals(landed, grid.SummaryRegion) ? "; the preview's summary sorts first in the sheet's cycle" : string.Empty));
+    });
+
     /// <summary>Bulk Rename's every publication into its preview grid, each raising
     /// <c>RunPublished</c>: Enter's preview, a failed preview, an apply whose worker never ran,
     /// and an apply that ran (the keys moved to Old property key first). The reader fills the
