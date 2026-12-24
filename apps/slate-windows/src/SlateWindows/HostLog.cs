@@ -133,22 +133,34 @@ internal static class HostLog
     /// diagnostics then behave as before (lost without a console), which
     /// is the pre-existing floor, not a new failure mode.
     /// </summary>
-    public static void RedirectNativeStderrToAppLog()
+    public static void RedirectNativeStderrToAppLog() =>
+        RedirectNativeStderrToAppLog(LogDirectory, SetStdHandle, Console.SetError);
+
+    /// <summary>The redirect with its two process-wide calls handed in, so a
+    /// fact runs it over a folder of its own without touching the test
+    /// host's stderr or <see cref="Console.Error"/>. One process-wide effect
+    /// stays: a <paramref name="setStdHandle"/> that answers true makes the
+    /// opened stream the process's <c>_sink</c>, so a fact hands one that
+    /// answers false.</summary>
+    internal static void RedirectNativeStderrToAppLog(
+        string logDirectory,
+        Func<int, IntPtr, bool> setStdHandle,
+        Action<TextWriter> setError)
     {
         try
         {
-            Directory.CreateDirectory(LogDirectory);
+            Directory.CreateDirectory(logDirectory);
             var stream = new FileStream(
-                Path.Combine(LogDirectory, "slate-windows.log"),
+                Path.Combine(logDirectory, "slate-windows.log"),
                 FileMode.Append, FileAccess.Write, FileShare.ReadWrite);
-            if (!SetStdHandle(StdErrorHandle, stream.SafeFileHandle.DangerousGetHandle()))
+            if (!setStdHandle(StdErrorHandle, stream.SafeFileHandle.DangerousGetHandle()))
             {
                 stream.Dispose();
                 return;
             }
             _sink = stream;
             // Managed Console.Error joins the same sink for symmetry.
-            Console.SetError(new StreamWriter(stream) { AutoFlush = true });
+            setError(new StreamWriter(stream) { AutoFlush = true });
         }
         catch (IOException)
         {
