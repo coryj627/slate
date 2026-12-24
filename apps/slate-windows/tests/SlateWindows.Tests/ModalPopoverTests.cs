@@ -241,6 +241,40 @@ public sealed class ModalPopoverTests
         Assert.False(bench.Shell.AppMenuItem.IsSubmenuOpen, $"a key under {surface} opened the menu");
     });
 
+    /// <summary>Main's behaviour, kept: rule A keeps contract 30 TR-7 (CB-38b's Call 9), so
+    /// a pane chord from inside the popover acts behind it, as it acts behind every sheet,
+    /// and the popover the keys left stays open and stops being a modal surface (CB-38b's
+    /// row 2). Ctrl+Alt+Left says "Files" and the keys go to the Files region;
+    /// Ctrl+Alt+Right shows the right pane and the keys go to its rail; Ctrl+R shows the
+    /// tasks review and the keys go into the right pane. A boundary landing that stood
+    /// down for the popover left the keys on its Close after the move had been said (the
+    /// red team on #2093's first fix, H1).</summary>
+    [Theory]
+    [InlineData("Ctrl+Alt+Left")]
+    [InlineData("Ctrl+Alt+Right")]
+    [InlineData("Ctrl+R")]
+    public void APaneChordFromThePopoverMovesTheKeysWhereItSays(string chord) => RunSta(() =>
+    {
+        using var bench = new Bench();
+        bench.RelayFocusBoundaries();
+        bench.OpenTheEmbedPreview();
+        Assert.Equal(ModalSurface.EditorPopover, bench.Shell.OpenModalSurface);
+
+        _ = chord switch
+        {
+            "Ctrl+Alt+Left" => bench.Press(Key.Left, ModifierKeys.Control | ModifierKeys.Alt),
+            "Ctrl+Alt+Right" => bench.Press(Key.Right, ModifierKeys.Control | ModifierKeys.Alt),
+            _ => bench.Press(Key.R, ModifierKeys.Control),
+        };
+        bench.Wait(300);
+
+        FrameworkElement region = chord == "Ctrl+Alt+Left" ? bench.Shell.FilesPaneBorder : bench.Shell.RightPaneBorder;
+        Assert.True(region.IsKeyboardFocusWithin, $"{chord} from the popover left the keys on {bench.Where}, not in {Bench.Describe(region)}");
+        Assert.True(bench.Interactions.IsPopoverOpen, $"{chord} closed the popover");
+        Assert.True(bench.Layer is { IsVisible: true }, $"{chord} left the popover open with nothing on screen");
+        Assert.Null(bench.Shell.OpenModalSurface);
+    });
+
     /// <summary>The window coming back while the keys are in the popover does not rescan, as
     /// under every surface: at its Activated, with the keys on nothing yet, the popover still
     /// counts by the window's own memory of where they were. The control: with the popover
@@ -560,6 +594,20 @@ public sealed class ModalPopoverTests
         {
             Assert.True(Editor.FocusInputOwner(), "premise: the editor refused the keys");
             Settle();
+        }
+
+        /// <summary>The lifecycle's relay of the workspace's focus boundaries to the window,
+        /// as <c>VaultLifecycleViewModel.InitializeWorkspace</c> subscribes it (a workspace
+        /// attached through the setter has none; ShownShell's helper of the same name).</summary>
+        public void RelayFocusBoundaries()
+        {
+            var relay = (EventHandler<WorkspaceFocusBoundary>)Delegate.CreateDelegate(
+                typeof(EventHandler<WorkspaceFocusBoundary>),
+                Host.Lifecycle,
+                typeof(VaultLifecycleViewModel).GetMethod(
+                    "Workspace_FocusBoundaryRequested", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)
+                    ?? throw new InvalidOperationException("The lifecycle's boundary relay is gone"));
+            Workspace.FocusBoundaryRequested += relay;
         }
 
         /// <summary>Ctrl+E on the embed, waited until the preview has resolved with the keys
