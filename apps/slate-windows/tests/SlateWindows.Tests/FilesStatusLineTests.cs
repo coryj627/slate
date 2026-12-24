@@ -505,6 +505,140 @@ public sealed class FilesStatusLineTests
     }
 
     /// <summary>Plan 47 CB-46 (#1955, 7167250354.3; the round-2 red team's
+    /// N2): the filter's own failure lines are the filter's line too. A run
+    /// that fails, refused by the grammar ("Filter could not be applied.")
+    /// or faulting in its worker ("Could not filter files."), leaves its
+    /// failure on the line; the field set to spaces ends the filter, and the
+    /// failure is stale with it: the line is left empty, and nothing is
+    /// spoken. Before, only a run's summary was marked, so the failure stayed
+    /// on the Files line until another line was written.</summary>
+    [Theory]
+    [InlineData("refused")]
+    [InlineData("worker")]
+    public async Task AFieldOfSpacesAfterAFailedFilterLeavesTheLineEmptySilently(string failure)
+    {
+        using FixtureVault fixture = FixtureVault.Create(2, $"files-line-filter-failed-{failure}");
+        using VaultSession session = OpenScanned(fixture.Root);
+        FailingFilter filter = await AFailedFilter(session, failure);
+
+        filter.Said.Clear();
+        filter.Sidebar.FilterText = " ";
+        await filter.Sidebar.FilterCompletion.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.False(filter.Sidebar.IsFilterActive);
+        Assert.True(filter.Sidebar.Status.Length == 0, $"{failure}: the line still says \"{filter.Sidebar.Status}\" after the filter ended");
+        Assert.Empty(filter.Said);
+    }
+
+    /// <summary>The round-2 red team's N2, the guard (the lead's rule): a
+    /// failure line goes only when the filter ends. While the failing text
+    /// still stands in the field, a publication (whose automatic run fails
+    /// again) or the reader's own run of the same text (a trailing space
+    /// typed) leaves the failure on the line.</summary>
+    [Theory]
+    [InlineData("refused", "publication")]
+    [InlineData("refused", "re-run")]
+    [InlineData("worker", "publication")]
+    [InlineData("worker", "re-run")]
+    public async Task AFailedFiltersLineStaysWhileItsTextStands(string failure, string next)
+    {
+        using FixtureVault fixture = FixtureVault.Create(2, $"files-line-filter-stands-{failure}-{next}");
+        using VaultSession session = OpenScanned(fixture.Root);
+        FailingFilter filter = await AFailedFilter(session, failure);
+
+        if (next == "publication")
+        {
+            // The sidebar's tree is synchronous here: the publication runs in
+            // this call and schedules the filter's automatic run.
+            filter.Sidebar.Refresh();
+        }
+        else
+        {
+            filter.Sidebar.FilterText = filter.Query + " ";
+        }
+
+        Assert.True(filter.Sidebar.IsFilterActive);
+        await ReleaseNextRun(filter);
+
+        Assert.True(filter.Sidebar.IsFilterActive);
+        Assert.Equal(filter.Line, filter.Sidebar.Status);
+    }
+
+    /// <summary>A sidebar whose filter's runs wait for the fact
+    /// (<see cref="FailingFilter.Delays"/>), sorted so its line is a sort's
+    /// sentence, and then a filter that failed as <paramref name="failure"/>
+    /// says: refused by the grammar, or faulting in its worker.</summary>
+    private static async Task<FailingFilter> AFailedFilter(VaultSession session, string failure)
+    {
+        var delays = Channel.CreateUnbounded<TaskCompletionSource>();
+        Task Delay(CancellationToken token)
+        {
+            var delay = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            Assert.True(delays.Writer.TryWrite(delay));
+            return delay.Task.WaitAsync(token);
+        }
+
+        bool workerFails = failure == "worker";
+        var said = new List<A11yEvent>();
+        var sidebar = new FilesSidebarViewModel(
+            session,
+            said.Add,
+            localAppDataRoot: DeviceStateForTests.FreshFileRecentsRoot(),
+            filterUiContext: new ThreadPoolContext(),
+            filterDelay: Delay,
+            filterWorker: (work, token) =>
+            {
+                token.ThrowIfCancellationRequested();
+                if (workerFails)
+                {
+                    return Task.FromException(new IOException("injected filter worker failure"));
+                }
+
+                work();
+                return Task.CompletedTask;
+            });
+        sidebar.SortMode = SidebarSortMode.NameDescending;
+        Assert.Equal(SortedZToA, sidebar.Status);
+        var filter = new FailingFilter(
+            sidebar,
+            said,
+            delays,
+            workerFails ? "note" : "note #",
+            workerFails ? "Could not filter files." : "Filter could not be applied.");
+        sidebar.FilterText = filter.Query;
+        await ReleaseNextRun(filter);
+        Assert.True(filter.Line == sidebar.Status, $"premise: the {failure} run left the line \"{sidebar.Status}\", not \"{filter.Line}\"");
+        return filter;
+    }
+
+    /// <summary>The filter's next run passes its debounce, and its outcome or
+    /// failure is applied.</summary>
+    private static async Task ReleaseNextRun(FailingFilter filter)
+    {
+        TaskCompletionSource delay = await filter.Delays.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+        delay.SetResult();
+        await filter.Sidebar.FilterCompletion.WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
+    private static VaultSession OpenScanned(string root)
+    {
+        VaultSession session = VaultSession.OpenFilesystem(root);
+        using (var cancel = new CancelToken())
+        {
+            session.ScanInitial(cancel);
+        }
+
+        return session;
+    }
+
+    private sealed record FailingFilter(
+        FilesSidebarViewModel Sidebar,
+        List<A11yEvent> Said,
+        Channel<TaskCompletionSource> Delays,
+        string Query,
+        string Line);
+
+    /// <summary>Plan 47 CB-46 (#1955, 7167250354.3; the round-2 red team's
     /// L1): the same field of spaces while a tree refresh owns the line. A
     /// finished filter's summary is on the line; a refresh's "Loading files…"
     /// replaces it and remembers it, with a user's run's "Filtering files…"
