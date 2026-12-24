@@ -90,6 +90,17 @@ public partial class MainWindow
                 }
 
                 break;
+            case nameof(CommandPaletteViewModel.IsChoosing):
+                // #1955: Esc from choices puts the reader's query back through the Text
+                // binding, which leaves the caret at 0. Query is raised before the level, so
+                // the field holds the query by now: the caret goes back to its end, where
+                // their typing left it.
+                if (palette.IsOpen && !palette.IsChoosing)
+                {
+                    CommandPaletteSearchTextBox.CaretIndex = CommandPaletteSearchTextBox.Text.Length;
+                }
+
+                break;
         }
     }
 
