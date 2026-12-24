@@ -3062,7 +3062,7 @@ internal sealed partial class WorkspaceViewModel : BindableBase, IDisposable
         SeedBibliographySources(synchronousForTests: !_startInteractionBackgroundWork);
         // #1934: core plans the restore (plan 43 PR 29 §7); the host maps it
         // onto its tab ids.
-        HotExitAdoptedPlan hotExitPlan = HotExitAdoptedPlan.For(session, _hotExitOpen, _persistence.Load());
+        HotExitAdoptedPlan hotExitPlan = HotExitAdoptedPlan.For(_hotExitHost, session, _hotExitOpen, _persistence.Load());
         _hotExitPlan = hotExitPlan;
         (_root, _activeGroup) = Restore(hotExitPlan.Layout);
         _hotExitPlan = null;

@@ -2883,6 +2883,32 @@ public sealed class HotExitTests
         Assert.All(onNote, tab => Assert.True(tab.IsExternallyStale, $"tab {tab.Id} on a.md is not stale"));
     }
 
+    /// <summary>#1934: core's plan reads and hashes every kept note's file, so
+    /// an open asks for it on the vault's load worker, where the open read the
+    /// store and the base classified the entries, and never on the dispatcher.
+    /// The store host's seam records, at the moment core is asked, whether the
+    /// asking thread is the dispatcher's.</summary>
+    [Fact]
+    public void CorePlansTheRestoreOffTheDispatcher()
+    {
+        using var host = new HotExitHost();
+        host.Open();
+        WorkspaceTabViewModel tab = host.OpenNote("a.md");
+        tab.Text += "typed";
+        string kept = tab.Text;
+        Assert.Equal(WorkspaceTeardown.ClosedKept, host.Close(TeardownRoute.ApplicationClose));
+        host.Crash();
+        var askedOnDispatcher = new List<bool>();
+        host.Store.BeforePlanForTests = () => askedOnDispatcher.Add(host.Dispatcher.CheckAccess());
+
+        host.Open();
+        host.AssertRead();
+
+        bool onDispatcher = Assert.Single(askedOnDispatcher);
+        Assert.False(onDispatcher, "core planned the restore on the dispatcher's thread");
+        Assert.Equal(kept, host.TabOn("a.md").Text);
+    }
+
     /// <summary>Makes <paramref name="folder"/> an empty folder that keeps names
     /// apart by case, with <c>fsutil</c> (no elevation on an empty folder, where
     /// Windows has the feature), and writes <c>A.md</c> and <c>a.md</c> into it.

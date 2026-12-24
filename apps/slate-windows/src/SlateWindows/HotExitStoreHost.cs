@@ -101,6 +101,12 @@ internal sealed class HotExitStoreHost
     /// fault replaces the store's result.</summary>
     internal Func<HotExitStoreCall, HotExitFault?>? AfterCallForTests { get; set; }
 
+    /// <summary>#1934: runs on the thread that asks core to plan an open's
+    /// restore, right before it asks (<see cref="HotExitAdoptedPlan.For"/>).
+    /// Core's plan reads and hashes every kept note's file, so a fact shows
+    /// that thread is not the dispatcher's.</summary>
+    internal Action? BeforePlanForTests { get; set; }
+
     /// <summary>A failed retirement's first retry delay; doubles to the cap
     /// (§1). Facts shorten it.</summary>
     internal TimeSpan RetirementRetryDelay { get; set; } = TimeSpan.FromSeconds(1);

@@ -77,8 +77,14 @@ internal sealed class HotExitAdoptedPlan
 
     /// <summary>Core's plan for <paramref name="open"/>'s snapshot over
     /// <paramref name="layout"/>'s tabs. An inert open plans nothing and asks
-    /// core nothing.</summary>
-    internal static HotExitAdoptedPlan For(VaultSession session, HotExitOpen open, WorkspaceSnapshot? layout)
+    /// core nothing. <paramref name="host"/>'s
+    /// <see cref="HotExitStoreHost.BeforePlanForTests"/> runs right before core
+    /// is asked, on the thread that asks.</summary>
+    internal static HotExitAdoptedPlan For(
+        HotExitStoreHost host,
+        VaultSession session,
+        HotExitOpen open,
+        WorkspaceSnapshot? layout)
     {
         var adopted = new HotExitAdoptedPlan(layout);
         if (open.IsInert)
@@ -93,6 +99,7 @@ internal sealed class HotExitAdoptedPlan
                 layoutTabs[tab.Id.ToString("D")] = tab.Id;
             }
         }
+        host.BeforePlanForTests?.Invoke();
         HotExitRestorePlan plan = session.PlanHotExitRestore(
             new HotExitSnapshot(open.Epoch, [.. open.Entries], [.. open.Claims]),
             [.. layoutTabs.Keys]);
