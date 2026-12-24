@@ -131,9 +131,12 @@ public sealed partial class SheetOpeningTests
     /// <summary>#2093: a pane boundary's landing is queued, and a sheet that opens before it
     /// runs owns the keys. Ctrl+Alt+Left's Files landing, with Settings opened in the same
     /// turn, leaves the keys in Settings; on main it took them to the Files region beneath
-    /// the sheet, and Settings' own late landing took them back.</summary>
-    [Fact]
-    public void ABoundaryLandingQueuedBeforeASheetOpensStandsDown() => RunSta(() =>
+    /// the sheet, and Settings' own late landing took them back. The control, with no sheet,
+    /// shows the landing does move the keys to the Files region.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void TheFilesBoundaryLandingLandsUnlessASheetOpenedFirst(bool sheet) => RunSta(() =>
     {
         using var bench = new Bench();
         bench.Host.RelayFocusBoundaries();
@@ -142,9 +145,18 @@ public sealed partial class SheetOpeningTests
         bench.Host.Settle();
         Assert.True(bench.Host.Land(ShellRegionKind.Editor), $"keyboard premise: the editor refused the keys (they are on {Describe(Keyboard.FocusedElement)})");
         bench.Host.Settle();
+        Assert.False(bench.Shell.FilesPaneBorder.IsKeyboardFocusWithin, "premise: the keys are in the Files region before the chord");
         List<IInputElement> changes = bench.Host.RecordFocusChanges();
 
         bench.Workspace.FocusDirectionalPane("horizontal", -1);
+        if (!sheet)
+        {
+            bench.Host.Settle();
+            bench.Host.Settle();
+            Assert.True(bench.Shell.FilesPaneBorder.IsKeyboardFocusWithin, $"with no sheet the Files boundary's landing left the keys on {Describe(Keyboard.FocusedElement)}");
+            return;
+        }
+
         bench.Host.Lifecycle.OpenSettingsCommand.Execute(null);
         int opened = changes.Count;
         Assert.Equal(ModalSurface.Settings, bench.Shell.OpenModalSurface);
@@ -158,9 +170,12 @@ public sealed partial class SheetOpeningTests
     /// <summary>#2093: the graph inspector's boundary lands in two steps, the second queued
     /// after the layout pass. Settings opening between them owns the keys: the second step
     /// stands down too, where on main it took the keys to the inspector's first stop beneath
-    /// the sheet.</summary>
-    [Fact]
-    public void TheInspectorsLaterBoundaryStepStandsDownBeneathASheet() => RunSta(() =>
+    /// the sheet. The control, with no sheet, shows the second step does move the keys into
+    /// the inspector.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void TheInspectorsLaterBoundaryStepLandsUnlessASheetOpenedFirst(bool sheet) => RunSta(() =>
     {
         using var bench = new Bench();
         bench.Host.RelayFocusBoundaries();
@@ -179,7 +194,11 @@ public sealed partial class SheetOpeningTests
         _ = Dispatcher.CurrentDispatcher.InvokeAsync(
             () =>
             {
-                bench.Host.Lifecycle.OpenSettingsCommand.Execute(null);
+                if (sheet)
+                {
+                    bench.Host.Lifecycle.OpenSettingsCommand.Execute(null);
+                }
+
                 opened = changes.Count;
             },
             DispatcherPriority.Normal);
@@ -187,7 +206,15 @@ public sealed partial class SheetOpeningTests
         bench.Host.Settle();
 
         Assert.True(bench.Workspace.IsGraphInspectorShown, "premise: the inspector is not the shown leaf");
-        Assert.True(opened >= 0, "Settings never opened");
+        Assert.True(opened >= 0, "the step behind the boundary's first never ran");
+        if (!sheet)
+        {
+            Assert.True(
+                bench.Shell.GraphInspectorSurface.IsKeyboardFocusWithin,
+                $"with no sheet the inspector's boundary landing left the keys on {Describe(Keyboard.FocusedElement)}");
+            return;
+        }
+
         Assert.Equal(ModalSurface.Settings, bench.Shell.OpenModalSurface);
         AssertTheKeysStayedIn(bench.Shell.SettingsOverlay, changes.Skip(opened), "the inspector's queued boundary landing");
     });
