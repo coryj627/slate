@@ -375,13 +375,19 @@ public partial class MainWindow : Window
     {
         MessageBoxResult result = MessageBox.Show(
             this,
-            $"{recent.DisplayName} is no longer at {recent.Path}.\n\nRemove it from Recent Vaults?",
+            MissingRecentQuestion(recent, _viewModel.RecentVaults),
             "Vault Not Found",
             MessageBoxButton.YesNo,
             MessageBoxImage.Warning,
             MessageBoxResult.No);
         return Task.FromResult(result == MessageBoxResult.Yes);
     }
+
+    /// <summary>The "Vault Not Found" box's question for a recent vault whose
+    /// folder is missing, among <paramref name="all"/> the recent
+    /// vaults.</summary>
+    internal static string MissingRecentQuestion(RecentVault recent, IReadOnlyList<RecentVault> all) =>
+        $"{recent.DisplayName} is no longer at {recent.Path}.\n\nRemove it from Recent Vaults?";
 
     /// <summary>
     /// The unsaved-changes prompt's display boundary: the native message
