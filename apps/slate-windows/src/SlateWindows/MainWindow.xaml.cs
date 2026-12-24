@@ -259,7 +259,17 @@ public partial class MainWindow : Window
         // released hold has not yet run is older, and never runs after it.
         _parkedExternalActivation = null;
         _externalActivationParked = false;
-        Focus();
+        if (OpenModalSurface is not null)
+        {
+            // #1955: an open surface answers for the keys by its own landing, which leaves
+            // them where they are when a stop in it holds them. The window's Focus() would
+            // take them out of it to the bare window.
+            _ = LandTheTopmostOpeningAgain();
+        }
+        else
+        {
+            Focus();
+        }
 
         if (!string.IsNullOrWhiteSpace(vaultPath))
         {
