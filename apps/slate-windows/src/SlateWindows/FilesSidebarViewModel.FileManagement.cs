@@ -842,10 +842,25 @@ internal sealed partial class FilesSidebarViewModel
                 // tree's selection, the keys nor what the File actions act on
                 // moves with it. WB-6's S2 re-bound it by path, and the next
                 // publication read it as a tree row (Codex round 3). A list's
-                // row lets go, silently, only when its file is gone.
+                // row lets go, silently, only when its file is gone. Plan 47
+                // CB-46 (#1955, 7287169201.1): a placeholder that neither list
+                // holds has no file to look up, so it lets go here too,
+                // silently, or it would be kept indefinitely. It is a
+                // "Loading…" row its folder's own load replaced while the
+                // recycling panel held no container for the folder: with the
+                // folder's row shown, WPF itself moves the selection to the
+                // folder (TreeViewItem.OnItemsChanged). Only the sidebar's
+                // half lets go here. WPF's TreeView.SelectedItem still names
+                // the row, through a container no tree level shows, and a
+                // root row leaving, in this publication or a later one, makes
+                // WPF select the tree's first row when that row has a
+                // container (TreeView.OnItemsChanged), and the sidebar takes
+                // it as the reader's selection, before this step runs or after
+                // it let go.
                 if (ReferenceEquals(SelectedNode, place.Row)
-                    && listRowFile is { Indexed: false } file
-                    && string.Equals(file.Path, place.SelectedPath, StringComparison.Ordinal)
+                    && ((listRowFile is { Indexed: false } file
+                            && string.Equals(file.Path, place.SelectedPath, StringComparison.Ordinal))
+                        || (place.Row.IsPlaceholder && !IsListRow(place.Row)))
                     && SetField(ref _selectedNode, null, nameof(SelectedNode)))
                 {
                     RaiseCommandStates();
