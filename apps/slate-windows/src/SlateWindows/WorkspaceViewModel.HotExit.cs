@@ -29,10 +29,10 @@ internal sealed record HotExitOpen(
 
     internal bool IsInert => Key is null || Damaged;
 
-    /// <summary>#1934: the layout the load worker read for this open, its one
-    /// read: the Files sidebar's expanded folders come from it, and
+    /// <summary>#1934: the layout the load worker read for this open: the
+    /// Files sidebar's expanded folders come from it, and
     /// <see cref="Plan"/> restores the tabs from it. Null when the vault keeps
-    /// none or it could not be read.</summary>
+    /// none or neither of the worker's reads could read it.</summary>
     internal WorkspaceSnapshot? Layout { get; init; }
 
     /// <summary>#1934: core's plan of the kept entries over

@@ -728,7 +728,8 @@ internal sealed partial class VaultLifecycleViewModel
                 // after the open scan.
                 RegisterChangeFeed(activeSession, registerChangeFeed);
                 // WB-29 §2: what the store kept, before the workspace is built.
-                // #1934: then the layout, read once, and core's plan of the
+                // #1934: then the layout (read a second time when another
+                // writer held it through the first) and core's plan of the
                 // kept entries over its tabs: here, never on the dispatcher.
                 _hotExitOpenForAssembly = PlanHotExitForOpen(
                     activeSession,
@@ -2068,12 +2069,15 @@ internal sealed partial class VaultLifecycleViewModel
     }
 
     /// <summary>#1934: on the load worker, after the hot-exit read: the
-    /// layout's one read, and core's plan of the kept entries over its tabs.
+    /// layout's read (a second one when the first finds none), and core's
+    /// plan of the kept entries over its tabs.
     /// The plan reads and hashes every kept note's file, so it never runs on
     /// the dispatcher. Every open carries the layout, so the workspace and the
     /// Files sidebar restore from one read. An open a close has cancelled
-    /// builds nothing, and the close waits for this worker on the dispatcher,
-    /// so it reads and plans nothing more.</summary>
+    /// builds nothing, and the close waits for this worker on the dispatcher:
+    /// a close that lands before the reads stops it before it reads, and one
+    /// that lands during them stops it before the plan. A read or a plan
+    /// already started runs to its end.</summary>
     private HotExitOpen PlanHotExitForOpen(
         VaultSession session,
         string root,
@@ -2085,10 +2089,18 @@ internal sealed partial class VaultLifecycleViewModel
         {
             return read;
         }
-        WorkspaceSnapshot? layout = new WorkspacePersistence(root, root: VaultRootAnchor.Of(session))
+        var persistence = new WorkspacePersistence(root, root: VaultRootAnchor.Of(session))
         {
             HeldAttemptForTests = layoutHeld,
-        }.Load();
+        };
+        // A layout another writer held past the first read's backoff gets a
+        // second read, as the base's two dispatcher reads gave it; the wait
+        // is the worker's. Each read opens its own store, with its own budget.
+        WorkspaceSnapshot? layout = persistence.Load() ?? persistence.Load();
+        if (cancel.IsCancelled())
+        {
+            return read;
+        }
         return read with
         {
             Layout = layout,
