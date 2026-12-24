@@ -89,10 +89,14 @@ internal sealed class RecentVaultsStore
     {
         try
         {
-            byte[] buffer = SafeFile.ReadAllBytesBounded(
+            // #1869: a reader that shares nothing refuses the open for a
+            // moment. Waiting it out keeps an add from saving its vault alone
+            // over the others.
+            byte[] buffer = SafeFile.ReadAllBytesBoundedWhileHeld(
                 _filePath,
                 MaxFileBytes,
-                FileShare.ReadWrite | FileShare.Delete);
+                FileShare.ReadWrite | FileShare.Delete,
+                HeldAttemptForTests);
 
             List<RecentVault>? decoded = JsonSerializer.Deserialize<List<RecentVault>>(
                 buffer,

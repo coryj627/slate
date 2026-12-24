@@ -80,10 +80,14 @@ internal sealed class AppPreferencesStore
     {
         try
         {
-            byte[] buffer = SafeFile.ReadAllBytesBounded(
+            // #1869: a reader that shares nothing refuses the open for a
+            // moment. Waiting it out keeps a preference write, which saves
+            // what this read answers, from writing the defaults over the file.
+            byte[] buffer = SafeFile.ReadAllBytesBoundedWhileHeld(
                 _filePath,
                 MaxFileBytes,
-                FileShare.ReadWrite | FileShare.Delete);
+                FileShare.ReadWrite | FileShare.Delete,
+                HeldAttemptForTests);
 
             AppPreferencesState state =
                 JsonSerializer.Deserialize<AppPreferencesState>(buffer, JsonOptions)

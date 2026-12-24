@@ -28,7 +28,9 @@ internal static class SafeFile
     /// <summary>#1869 for the device stores, which name their files by path:
     /// the waits between a step's attempts while another process holds its
     /// file, the first three of <see cref="AnchoredVaultStore.BriefHeldFileBackoff"/>
-    /// (70 ms). A device store's rename waits this ladder.</summary>
+    /// (70 ms). A device store's read and its rename each wait this ladder,
+    /// so a write that meets a hold at both waits 140 ms in all, inside the
+    /// 150 ms the vault stores keep for the UI thread.</summary>
     internal static IReadOnlyList<TimeSpan> HeldPathBackoff { get; } =
         [.. AnchoredVaultStore.BriefHeldFileBackoff.Take(3)];
 
@@ -114,6 +116,17 @@ internal static class SafeFile
             offset += read;
         }
     }
+
+    /// <summary><see cref="ReadAllBytesBounded(string, long, FileShare, CancellationToken)"/>,
+    /// waiting out a hold as <see cref="HeldPathBackoff"/> says; after its
+    /// last wait the hold's failure is the answer. <paramref name="heldAttempt"/>
+    /// runs at each held attempt, with its index, before the wait.</summary>
+    public static byte[] ReadAllBytesBoundedWhileHeld(
+        string path,
+        long maximumBytes,
+        FileShare fileShare,
+        Action<int>? heldAttempt) =>
+        WhileHeld(() => ReadAllBytesBounded(path, maximumBytes, fileShare), heldAttempt);
 
     /// <summary>A refusal another process's handle explains, for a step that
     /// names its file by path: access denied, which .NET raises as
