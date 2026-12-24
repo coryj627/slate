@@ -633,8 +633,33 @@ public partial class MainWindow
         };
     }
 
-    private void BuilderAddCondition_Click(object sender, RoutedEventArgs e) =>
-        BasesWorkspace?.BaseQueryBuilderSheet?.AddCondition();
+    // #2027: Add condition puts the keys on the new condition's expression field, where the
+    // reader types it, in the press's own turn. Add group keeps the keys on its button.
+    private void BuilderAddCondition_Click(object sender, RoutedEventArgs e)
+    {
+        if (BasesWorkspace?.BaseQueryBuilderSheet?.AddCondition() is { } row)
+        {
+            LandOnTheNewCondition(row);
+        }
+    }
+
+    /// <summary>#2027: the keys on <paramref name="row"/>'s expression field, once the
+    /// conditions have laid out its container. Nothing moves when the row shows no enabled
+    /// field.</summary>
+    private void LandOnTheNewCondition(Bases.BuilderConditionRow row)
+    {
+        if (FindWithAutomationId<ItemsControl>(BaseQueryBuilderOverlay, "BuilderConditions") is not { } conditions)
+        {
+            return;
+        }
+
+        conditions.UpdateLayout();
+        if (conditions.ItemContainerGenerator.ContainerFromItem(row) is DependencyObject container
+            && FindVisualDescendants<TextBox>(container).FirstOrDefault() is { IsEnabled: true } field)
+        {
+            _ = field.Focus();
+        }
+    }
 
     private void BuilderAddGroup_Click(object sender, RoutedEventArgs e) =>
         BasesWorkspace?.BaseQueryBuilderSheet?.AddGroup();
