@@ -161,6 +161,14 @@ internal sealed class AnchoredVaultStore : IDisposable
     internal static bool IsHeld(IOException exception) =>
         exception.InnerException is Win32Exception { NativeErrorCode: ErrorAccessDenied or ErrorSharingViolation };
 
+    /// <summary>#1934: a sharing violation (32) at an open: another process
+    /// has the file open in a way this open's sharing refuses (a writer, a
+    /// deleter, or a reader that shares nothing), so a read's answer is
+    /// unknown. Access denied (5) at an open is a permission or a file being
+    /// deleted, so it is not one.</summary>
+    internal static bool IsHeldOpen(IOException exception) =>
+        exception.InnerException is Win32Exception { NativeErrorCode: ErrorSharingViolation };
+
     public byte[]? ReadAllBytesBounded(string fileName, long maximumBytes)
     {
         ThrowIfDisposed();

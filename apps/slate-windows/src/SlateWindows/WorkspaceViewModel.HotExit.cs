@@ -35,6 +35,11 @@ internal sealed record HotExitOpen(
     /// none or neither of the worker's reads could read it.</summary>
     internal WorkspaceSnapshot? Layout { get; init; }
 
+    /// <summary>#1934: the exception of the worker's last layout read when it
+    /// gave up on a sharing violation, so <see cref="Layout"/> is unknown, not
+    /// absent. The workspace then writes no layout for the session.</summary>
+    internal System.IO.IOException? LayoutHeld { get; init; }
+
     /// <summary>#1934: core's plan of the kept entries over
     /// <see cref="Layout"/>'s tabs, made on the load worker (an inert open's
     /// plan is the layout alone). Null for an open no load planned: such a

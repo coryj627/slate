@@ -25,6 +25,13 @@ internal sealed partial class WorkspaceViewModel
 
     internal int LayoutHeldLogsForTests { get; private set; }
 
+    /// <summary>#1934: the open's layout read gave up on a sharing violation,
+    /// another process's open that the read could not share, so the layout on
+    /// disk is unknown. A save would write this session's arrangement over it;
+    /// the session saves none.</summary>
+    private readonly IOException? _layoutHeld;
+    private bool _layoutHeldLogged;
+
     private (WorkspacePaneNodeViewModel Root, WorkspaceGroupViewModel Active) Restore(
         WorkspaceSnapshot? snapshot)
     {
@@ -222,6 +229,20 @@ internal sealed partial class WorkspaceViewModel
     {
         if (_restoring)
         {
+            return;
+        }
+
+        if (_layoutHeld is not null)
+        {
+            LayoutHeldRefusalsForTests++;
+            // Logged once, with the read's own exception, not at every save.
+            if (!_layoutHeldLogged)
+            {
+                _layoutHeldLogged = true;
+                HostLog.Write(HostDiagnosticEvent.WorkspacePersistFailed, _layoutHeld);
+                LayoutHeldLogsForTests++;
+            }
+
             return;
         }
 

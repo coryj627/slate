@@ -3064,10 +3064,14 @@ internal sealed partial class WorkspaceViewModel : BindableBase, IDisposable
         // worker, over the layout read there, and the host maps the plan onto
         // its tab ids. Only a workspace no load built plans here, over its own
         // read.
+        IOException? layoutHeld = _hotExitOpen.LayoutHeld;
         HotExitAdoptedPlan hotExitPlan = _hotExitOpen.Plan
-            ?? HotExitAdoptedPlan.For(_hotExitHost, session, _hotExitOpen, _persistence.Load());
+            ?? HotExitAdoptedPlan.For(_hotExitHost, session, _hotExitOpen, _persistence.Load(out layoutHeld));
+        // A layout read that gave up on a sharing violation left the layout
+        // unknown: this session writes none over it (PersistCore).
+        _layoutHeld = layoutHeld;
         // The writer keeps the open's key and epoch, not the plan's texts.
-        _hotExitOpen = _hotExitOpen with { Layout = null, Plan = null };
+        _hotExitOpen = _hotExitOpen with { Layout = null, LayoutHeld = null, Plan = null };
         _hotExitPlan = hotExitPlan;
         (_root, _activeGroup) = Restore(hotExitPlan.Layout);
         _hotExitPlan = null;

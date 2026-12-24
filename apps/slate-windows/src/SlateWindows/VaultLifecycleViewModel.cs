@@ -2096,7 +2096,10 @@ internal sealed partial class VaultLifecycleViewModel
         // A layout another writer held past the first read's backoff gets a
         // second read, as the base's two dispatcher reads gave it; the wait
         // is the worker's. Each read opens its own store, with its own budget.
-        WorkspaceSnapshot? layout = persistence.Load() ?? persistence.Load();
+        // The last read's sharing violation, if it gave up on one, goes with
+        // the layout.
+        WorkspaceSnapshot? layout = persistence.Load(out IOException? heldRead)
+            ?? persistence.Load(out heldRead);
         if (cancel.IsCancelled())
         {
             return read;
@@ -2104,6 +2107,7 @@ internal sealed partial class VaultLifecycleViewModel
         return read with
         {
             Layout = layout,
+            LayoutHeld = heldRead,
             Plan = HotExitAdoptedPlan.For(ActiveHotExitHost, session, read, layout),
         };
     }
