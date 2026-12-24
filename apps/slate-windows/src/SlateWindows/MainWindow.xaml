@@ -1114,7 +1114,6 @@
                             AutomationProperties.AutomationId="OpenVaultButton"
                             Content="_Open Vault…"
                             Command="{Binding OpenVaultCommand}"
-                            IsDefault="True"
                             HorizontalAlignment="Left"
                             Padding="16,8"
                             AutomationProperties.HelpText="Choose a folder to open as a Slate vault." />
@@ -1403,7 +1402,8 @@
                                         <WrapPanel Margin="0,4,0,0">
                                             <Button Margin="0,0,4,4" Content="Import…" Command="{Binding ImportCommand}"
                                                     PreviewKeyDown="EnterRepeatPressesNothing_PreviewKeyDown" />
-                                            <Button Margin="0,0,4,4" Content="Cancel import" Command="{Binding CancelImportCommand}" />
+                                            <Button Margin="0,0,4,4" Content="Cancel import" Command="{Binding CancelImportCommand}"
+                                                    AutomationProperties.AutomationId="FilesSidebarCancelImport" />
                                         </WrapPanel>
                                     </StackPanel>
                                 </Expander>
@@ -4205,13 +4205,30 @@
                         <ListBox.ItemTemplate>
                             <DataTemplate>
                                 <DockPanel Margin="0,2">
+                                    <!-- #2050: each label is a TextBlock, so the button's peer keeps
+                                         an underscore in the query's name in the name below; with a
+                                         string content it strips the first one as an access-key
+                                         marker. The label takes its presenter's colour, as a
+                                         string's generated TextBlock does. It is no element of its
+                                         own in UI Automation, where the generated one was a Text
+                                         child of the button; the button's name is all a reader
+                                         meets. -->
                                     <WrapPanel DockPanel.Dock="Bottom" HorizontalAlignment="Right" Margin="0,4,0,0">
-                                        <Button Content="Up" Margin="0,0,4,0" Click="DashboardEditorMoveUp_Click"
-                                                AutomationProperties.Name="{Binding AutomationName, StringFormat=Move {0} up}" />
-                                        <Button Content="Down" Margin="0,0,4,0" Click="DashboardEditorMoveDown_Click"
-                                                AutomationProperties.Name="{Binding AutomationName, StringFormat=Move {0} down}" />
-                                        <Button Content="Remove" Click="DashboardEditorRemoveSection_Click"
-                                                AutomationProperties.Name="{Binding AutomationName, StringFormat=Remove {0}}" />
+                                        <Button Margin="0,0,4,0" Click="DashboardEditorMoveUp_Click"
+                                                AutomationProperties.Name="{Binding AutomationName, StringFormat=Move {0} up}">
+                                            <local:AutomationPresentationTextBlock Text="Up"
+                                                    Foreground="{Binding (TextElement.Foreground), RelativeSource={RelativeSource AncestorType=ContentPresenter}}" />
+                                        </Button>
+                                        <Button Margin="0,0,4,0" Click="DashboardEditorMoveDown_Click"
+                                                AutomationProperties.Name="{Binding AutomationName, StringFormat=Move {0} down}">
+                                            <local:AutomationPresentationTextBlock Text="Down"
+                                                    Foreground="{Binding (TextElement.Foreground), RelativeSource={RelativeSource AncestorType=ContentPresenter}}" />
+                                        </Button>
+                                        <Button Click="DashboardEditorRemoveSection_Click"
+                                                AutomationProperties.Name="{Binding AutomationName, StringFormat=Remove {0}}">
+                                            <local:AutomationPresentationTextBlock Text="Remove"
+                                                    Foreground="{Binding (TextElement.Foreground), RelativeSource={RelativeSource AncestorType=ContentPresenter}}" />
+                                        </Button>
                                     </WrapPanel>
                                     <!-- #1790: one label column, so the fields start together. -->
                                     <Grid>
