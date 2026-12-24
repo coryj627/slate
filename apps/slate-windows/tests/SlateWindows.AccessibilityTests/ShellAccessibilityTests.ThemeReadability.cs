@@ -38,7 +38,8 @@ public sealed partial class ShellAccessibilityTests
             // So the journey waits for the row to be on the screen, then for it to stop,
             // and measures once. It is watched on the screen, against the main window's own
             // pixels, which show what lies under the popup. The main window is the journey's
-            // own: walking up from the row finds the popup's window first (#2183).
+            // own: walking up from the row finds the popup's window first on the CI
+            // runners, though not on every desktop (#2183).
             // The logo is held as an element: a logo that cannot be found is "not yet",
             // never "collapsed". #2183's probe looks it up before the menu opens, so
             // nothing new stands between the open and the first capture.
@@ -63,7 +64,8 @@ public sealed partial class ShellAccessibilityTests
             // #2183: the same wait on the menu at rest, where no slide or late frame can
             // help it. It passes only while the wait sets the screen against the window
             // under the menu: set against the menu's own popup, a painted row is equal to
-            // itself and the wait runs out.
+            // itself and the wait runs out. Only a machine whose UI Automation answers the
+            // popup for the row, as the CI runners' does, can show that failure.
             WaitForPopupOnScreen(window, file, "the File row, at rest", logo);
             AssertReadable(file, "the File row");
             logo.Patterns.ExpandCollapse.Pattern.Collapse();

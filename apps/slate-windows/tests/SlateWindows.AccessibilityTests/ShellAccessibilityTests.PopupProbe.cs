@@ -45,9 +45,10 @@ public sealed partial class ShellAccessibilityTests
     /// first, then for a settled frame, then measures.
     /// <para><paramref name="main"/> is the journey's own window, the one the
     /// popup opens over. It is never looked up from <paramref name="surface"/>:
-    /// the nearest handle above an app menu's row is the popup's own window,
-    /// so the wait set the painted menu against itself, and ended only when a
-    /// capture caught the screen and the popup's print apart (#2183).</para>
+    /// on the CI runners the nearest handle above an app menu's row is the
+    /// popup's own window (a Windows 11 desktop answered the main one), so the
+    /// wait set the painted menu against itself, and ended only when a capture
+    /// caught the screen and the popup's print apart (#2183).</para>
     /// <para>#2183's probe: <paramref name="expander"/> is the element whose
     /// ExpandCollapse state opened the popup (the logo for an app menu, the
     /// combo box for its list), read on every capture. When the first wait

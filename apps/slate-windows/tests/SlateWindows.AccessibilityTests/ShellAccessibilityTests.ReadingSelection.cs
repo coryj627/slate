@@ -188,8 +188,9 @@ public sealed partial class ShellAccessibilityTests
     /// nearest element at or above it that has a window handle, or zero when
     /// UI Automation faulted on the way up. For an element in a WPF popup it
     /// is not one answer: a combo box's row answers the main window, and an
-    /// app menu's row the popup's own (#2183). So a popup's surface is watched
-    /// on the screen, and never set against the window this answers.</summary>
+    /// app menu's row the popup's own on the CI runners and the main window on
+    /// a Windows 11 desktop (#2183). So a popup's surface is watched on the
+    /// screen, and never set against the window this answers.</summary>
     private static IntPtr OwnWindowOf(AutomationElement element)
     {
         try
