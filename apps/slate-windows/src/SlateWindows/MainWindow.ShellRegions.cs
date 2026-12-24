@@ -289,11 +289,38 @@ public partial class MainWindow : IShellRegionHost
 
         // The canvas's overlay probe reads any surface, the popover included (W6-1
         // contract C8): a graph or canvas tooltip in another group hides under it.
+        // A surface opening tells the popups at once. A surface closing tells them
+        // at Background priority, once the keys have settled: a sheet or an overlay
+        // over the popover gives the keys back to it in a restore it queues as it
+        // closes, and until then the popover does not count, so the popups were
+        // told every surface had gone and reopened for a render (#1955, CB-38b's
+        // merge judge, nit 2). The probe reads the surfaces as they are, so a popup
+        // asked while a close waits opens; a surface that opens in that wait ends
+        // it and is told at once, and the popup closes under it (#1790).
         bool anything = topmost is not null;
-        if (anything != _anythingModalWasOpen)
+        if (anything)
         {
-            _anythingModalWasOpen = anything;
-            Canvas.CanvasSurfaceView.RaiseShellOverlayChanged();
+            bool closeOvertaken = _anythingModalClose?.Abort() == true;
+            _anythingModalClose = null;
+            if (!_anythingModalWasOpen || closeOvertaken)
+            {
+                _anythingModalWasOpen = true;
+                Canvas.CanvasSurfaceView.RaiseShellOverlayChanged();
+            }
+        }
+        else if (_anythingModalWasOpen && _anythingModalClose is null)
+        {
+            _anythingModalClose = Dispatcher.InvokeAsync(
+                () =>
+                {
+                    _anythingModalClose = null;
+                    if (_anythingModalWasOpen && OpenModalSurface is null)
+                    {
+                        _anythingModalWasOpen = false;
+                        Canvas.CanvasSurfaceView.RaiseShellOverlayChanged();
+                    }
+                },
+                DispatcherPriority.Background);
         }
     }
 
@@ -369,8 +396,12 @@ public partial class MainWindow : IShellRegionHost
     private bool _modalSurfaceWasOpen;
 
     /// <summary>Plan 47 CB-38b: whether any surface, the editor popover included, was
-    /// open at the last recompute (the canvas overlay probe's edge).</summary>
+    /// open at the last edge the canvas overlay probe was told of.</summary>
     private bool _anythingModalWasOpen;
+
+    /// <summary>#1955: the close of every surface, waiting at Background priority to be
+    /// told to the canvas overlay probe; null while none waits.</summary>
+    private DispatcherOperation? _anythingModalClose;
 
     /// <summary>#1275's monitor reporting a modal loop over the shell — a
     /// message box the shell owns (the History alert, the Bases questions, the
