@@ -1226,6 +1226,82 @@ public sealed class RevealInFilesTests
         }
     });
 
+    /// <summary>Codex round 2 on 46-18a: as in the stepped-aside fact, the Reveal shows
+    /// Files, the right pane steps aside and WPF hands the keys to start.md's editor, where
+    /// the guard's landing records them with the note's document. Then the Reveal ends: its
+    /// late seat lands on its row, or an open from elsewhere ends it before its row is
+    /// listed. The reader opens park/here.md in a new tab and closes the others. The window
+    /// then holds no recording of the hand-on, and start.md's document is collected. Before,
+    /// the window kept its last recording until the next hand-on, and the recording kept the
+    /// closed note's text and undo history.</summary>
+    [Theory]
+    [InlineData("the Reveal seats")]
+    [InlineData("an open from elsewhere ends it")]
+    public void ARevealsHandOnRecordingEndsWithTheReveal(string end) => StaThread.RunPumped(() =>
+    {
+        using var shell = new RevealShell(heldTreeWork: true);
+        shell.Host.Workspace.IsFilesSidebarVisible = false;
+        shell.Host.Workspace.WorkspaceRowWidth = 700;
+        shell.Host.Settle();
+        ConnectionsLeafView surface = shell.KeysOnTheConnectionsRowOf("start.md", "docs/n.md", out _);
+        shell.HoldTreeWork();
+        Assert.True(shell.Host.Workspace.RevealConnectionsRowFromSurface("docs/n.md"));
+        shell.Host.Settle();
+        Assert.False(surface.IsVisible, "premise: the Connections leaf is still shown");
+        Assert.True(shell.Editor.IsKeyboardFocusWithin, $"premise: the keys are on {shell.KeysAt}, not in the editor");
+        WeakReference document = DocumentIn(shell.Editor);
+
+        if (end == "the Reveal seats")
+        {
+            shell.ReleaseTreeWork();
+            shell.SettleLoads();
+            Assert.True(shell.KeysAt == "tree row docs/n.md", $"premise: the late Reveal did not seat; the keys are on {shell.KeysAt}");
+            shell.Host.Workspace.OpenPath("park/here.md", WorkspaceOpenTarget.NewTab);
+            shell.Host.Settle();
+        }
+        else
+        {
+            shell.Host.Workspace.OpenPath("park/here.md", WorkspaceOpenTarget.NewTab);
+            shell.Host.Settle();
+            shell.ReleaseTreeWork();
+            shell.SettleLoads();
+            Assert.True(shell.Sidebar.SelectedNode?.Path != "docs/n.md", "premise: the open from elsewhere left the Reveal to seat");
+        }
+
+        foreach (WorkspaceTabViewModel other in shell.Host.Workspace.ActiveGroup.Tabs.Where(tab => tab.Path != "park/here.md").ToList())
+        {
+            shell.Host.Workspace.CloseTabCommand.Execute(other);
+        }
+
+        shell.Host.Settle();
+        Assert.True(shell.Tabs == "*park/here.md", $"premise: the tabs left are {shell.Tabs}");
+
+        FieldInfo recording = typeof(MainWindow).GetField("_revealHandOnRecording", BindingFlags.NonPublic | BindingFlags.Instance)
+            ?? throw new InvalidOperationException("The window's recording of a Reveal's hand-on is gone");
+        Assert.True(
+            recording.GetValue(shell.Host.Shell) is null,
+            "the window still holds the Reveal's hand-on recording after the Reveal ended and its tab closed");
+        for (int round = 0; round < 6 && document.IsAlive; round++)
+        {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+            shell.Host.Settle();
+        }
+
+        Assert.False(document.IsAlive, "start.md's document outlived its tab and the Reveal that recorded its hand-on");
+    });
+
+    /// <summary>A weak reference to the document <paramref name="editor"/> shows, made where
+    /// no local of the fact keeps the document.</summary>
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static WeakReference DocumentIn(UIElement editor)
+    {
+        ICSharpCode.AvalonEdit.Document.TextDocument? document = ((ICSharpCode.AvalonEdit.Editing.TextArea)editor).Document;
+        Assert.True(document is not null, "premise: the editor shows no document");
+        return new WeakReference(document);
+    }
+
     /// <summary>The red team's minor 1 on round 19: as in the stepped-aside
     /// fact, the Reveal shows Files, the right pane steps aside and WPF hands
     /// the keys to the editor. The reader then works in that editor: types a
