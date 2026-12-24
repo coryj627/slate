@@ -304,9 +304,9 @@ public sealed class SaveChainAdmissionTests
     /// panic arrives as the binding's PanicException) may have come after a
     /// write, so it still leaves the note waiting for a repair. The setup's
     /// task loads end before the restore starts: each sweeps the repair
-    /// coordinator when its body starts, so one that started late could repair
-    /// the note after the restore's lease ended and before the read (run
-    /// 51495282861).</summary>
+    /// coordinator when its body starts, so one whose body ran late could
+    /// repair the note after the restore's lease ended and before the read,
+    /// the race behind run 51495282861's failure of the editor save.</summary>
     [Theory]
     [InlineData("a VaultException", false)]
     [InlineData("a fault of another type", true)]
@@ -7337,39 +7337,43 @@ public sealed class SaveChainAdmissionTests
     /// read of HasPendingFor at the publication can find the entry repaired
     /// and removed already. A sweep runs the coordinator's seam after its
     /// repair and before it removes the entry, and the seam records the entry
-    /// it finds there. A pending repair is then the read at the publication or
-    /// a sweep's record. A lease that ends with indexConsistent: true leaves
+    /// it finds there. The publication reads the entry or, failing that, a
+    /// sweep's record made before that read, so a sweep after the publication
+    /// counts for nothing. A lease that ends with indexConsistent: true leaves
     /// no entry, so neither finds one. The note's write is the only thing in
     /// these facts that can leave an entry.</summary>
     private sealed class PendingRepairWitness
     {
         private readonly TaskIndexRepairCoordinator _repairs;
         private readonly string _path;
-        private int _takenBySweep;
+        private int _seenBySweep;
 
         public PendingRepairWitness(Vault h, string path)
         {
             _repairs = h.Workspace.TaskIndexRepairsForTests;
             _path = path;
             Assert.False(_repairs.HasPendingFor(path), "premise: a repair was pending for the note before its write");
+            Assert.Null(_repairs.BetweenRepairAndRemovalForTests);
             _repairs.BetweenRepairAndRemovalForTests = () =>
             {
                 if (_repairs.HasPendingFor(_path))
                 {
-                    _ = Interlocked.Exchange(ref _takenBySweep, 1);
+                    _ = Interlocked.Exchange(ref _seenBySweep, 1);
                 }
             };
         }
 
-        /// <summary>A sweep found the note's entry after its repair, before it
-        /// removed it.</summary>
-        public bool TakenBySweep => Volatile.Read(ref _takenBySweep) == 1;
+        /// <summary>A sweep, any sweep, saw the note's entry after its repair
+        /// and before its removal.</summary>
+        private bool SeenBySweep => Volatile.Read(ref _seenBySweep) == 1;
 
-        /// <summary>The read at the publication found the entry, or a sweep
-        /// took it. A sweep's record is written before its removal, under the
-        /// coordinator's lock that the read takes after it, so a read that
-        /// found no entry sees the record.</summary>
-        public bool Pending(bool? atPublication) => atPublication == true || TakenBySweep;
+        /// <summary>Read at the publication: the entry is there, or a sweep saw
+        /// it before then. The entry is read first. A sweep writes its record
+        /// under the note's path lock, before its removal takes the
+        /// coordinator's lock, and the read takes that lock, so a read that
+        /// finds no entry because a sweep removed it sees that sweep's
+        /// record.</summary>
+        public bool PendingNow() => _repairs.HasPendingFor(_path) || SeenBySweep;
     }
 
     /// <summary>Plan 47 CB-46 (run 51495282861): every task load started so
@@ -7383,15 +7387,16 @@ public sealed class SaveChainAdmissionTests
         Task panel = h.Workspace.Panels.WhenAllWorkDrained();
         Task review = h.Workspace.TasksReview.WhenAllWorkDrained();
         h.PumpUntil(() => panel.IsCompleted && review.IsCompleted, "premise: the setup's task loads ending");
+        Assert.True(panel.IsCompletedSuccessfully && review.IsCompletedSuccessfully, "premise: the setup's task loads ended without a fault");
     }
 
     /// <summary>Plan 47 CB-46 (#1955, 6978967335.A1): an editor save whose
     /// write landed and whose index commit failed is a save. It says "Saved"
     /// and then core's caveat, the status shows both sentences, the tab is
     /// clean on the bytes it wrote, and the save's task-index repair lease
-    /// ends as a pending repair: found at the publication, or by the sweep of
-    /// the task load the publication starts, which may repair it first (run
-    /// 51495282861). The next save is no false conflict. Main spoke "Save
+    /// ends as a pending repair at its publication: the entry is there, or a
+    /// task load's sweep saw it there before the publication and repaired it
+    /// first (run 51495282861). The next save is no false conflict. Main spoke "Save
     /// blocked" (High) and kept the tab dirty on its old hash.</summary>
     [Fact]
     public void AnEditorSaveThatLandedUnindexedSaysSavedThenTheCaveatAndLeavesTheTabCleanOnTheWrittenBytes() => RunSta(() =>
@@ -7409,7 +7414,7 @@ public sealed class SaveChainAdmissionTests
         try
         {
             save = tab.SaveAsync(
-                onSaved: () => pendingAtPublication = h.Workspace.TaskIndexRepairsForTests.HasPendingFor(path),
+                onSaved: () => pendingAtPublication = pendingRepair.PendingNow(),
                 announce: true);
             h.PumpUntil(() => save.IsCompleted && h.Workspace.SavesIdle, "the landed save's publication");
         }
@@ -7434,7 +7439,7 @@ public sealed class SaveChainAdmissionTests
         Assert.Equal(h.Session.ReadNoteParts(path).ContentHash, tab.SavedContentHash);
         Assert.True(pendingAtPublication.HasValue, "the save's publication never ran its callback");
         Assert.True(
-            pendingRepair.Pending(pendingAtPublication),
+            pendingAtPublication == true,
             "the save's repair lease ended as if the index held the write");
 
         tab.Text = Edit + "Another edit.\n";
@@ -7611,7 +7616,7 @@ public sealed class SaveChainAdmissionTests
         try
         {
             save = ghost.SaveAsync(
-                onSaved: () => pendingAtPublication = h.Workspace.TaskIndexRepairsForTests.HasPendingFor(path),
+                onSaved: () => pendingAtPublication = pendingRepair.PendingNow(),
                 announce: true);
             h.PumpUntil(() => save.IsCompleted && h.Workspace.SavesIdle, "the landed create's publication");
         }
@@ -7636,7 +7641,7 @@ public sealed class SaveChainAdmissionTests
         Assert.Equal(h.Session.ReadNoteParts(path).ContentHash, ghost.SavedContentHash);
         Assert.True(pendingAtPublication.HasValue, "the create's publication never ran its callback");
         Assert.True(
-            pendingRepair.Pending(pendingAtPublication),
+            pendingAtPublication == true,
             "the create's repair lease ended as if the index held the write");
     });
 
@@ -7896,7 +7901,7 @@ public sealed class SaveChainAdmissionTests
     /// says nothing High after the restore's own line. The tab is reloaded once
     /// onto the restored bytes, clean, and the note waits for a task-index
     /// repair when the restore publishes, since its index lags the file: found
-    /// at the publication, or by a task load's sweep that repaired it first
+    /// at the publication, or seen there by a task load's sweep that repaired it first
     /// (the restore's lease ends on its worker, before the publication's hop
     /// to the dispatcher). Main raised "Restore failed" and left the tab on
     /// the replaced text.</summary>
@@ -7914,7 +7919,7 @@ public sealed class SaveChainAdmissionTests
         {
             if (spoken is A11yEvent.RestoredVersionFrom)
             {
-                pendingAtPublication = h.Workspace.TaskIndexRepairsForTests.HasPendingFor(path);
+                pendingAtPublication = pendingRepair.PendingNow();
             }
         };
         try
@@ -7948,7 +7953,7 @@ public sealed class SaveChainAdmissionTests
         Assert.Equal(h.Session.ReadNoteParts(path).ContentHash, tab.SavedContentHash);
         Assert.True(pendingAtPublication.HasValue, "the restore's publication never said its line");
         Assert.True(
-            pendingRepair.Pending(pendingAtPublication),
+            pendingAtPublication == true,
             "the landed restore left no task-index repair pending at its publication");
     });
 
