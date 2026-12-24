@@ -1724,17 +1724,21 @@ public sealed class FileManagementTests
         rig.Sidebar.FilterText = "linker";
         await rig.Sidebar.FilterCompletion;
 
-        // A faulted rewrite under an ACTIVE filter: the automatic
-        // refilter the mutation's publication schedules must preserve
-        // the final status (the failed path stays inspectable) and
-        // must not speak a redundant count (codex round 5). The env
-        // lock releases BEFORE any await — Monitor.Exit must run on
-        // the acquiring thread, and the fault is already cleared by
-        // scope end.
+        // A rewrite that failed before its write, under an ACTIVE
+        // filter: the rename lands, the linker keeps its bytes, and the
+        // automatic refilter the mutation's publication schedules must
+        // preserve the final status (the failed path stays inspectable)
+        // and must not speak a redundant count (codex round 5). Plan 47
+        // CB-46 (#1955 comment 6978967335 A13): the fault is the one
+        // before the write, since a rewrite that reached disk and whose
+        // bookkeeping then failed is a landed rewrite, counted and not
+        // said to have failed. The env lock releases BEFORE any await:
+        // Monitor.Exit must run on the acquiring thread, and the fault
+        // is already cleared by scope end.
         using (EnvFaultLock.Acquire())
         {
             Environment.SetEnvironmentVariable(
-                "SLATE_TEST_FAULT_AFTER_WRITE", "linker");
+                "SLATE_TEST_FAULT_PRE_WRITE", "linker");
             try
             {
                 rig.Sidebar.SelectedNode = Node(rig, "a.md");
@@ -1744,13 +1748,15 @@ public sealed class FileManagementTests
             finally
             {
                 Environment.SetEnvironmentVariable(
-                    "SLATE_TEST_FAULT_AFTER_WRITE", null);
+                    "SLATE_TEST_FAULT_PRE_WRITE", null);
             }
         }
 
         await rig.Settle();
         await rig.Sidebar.FilterCompletion;
         int countsBefore = announced.OfType<A11yEvent.FileListCount>().Count();
+        Assert.Equal(
+            "See [[a]].\n", File.ReadAllText(Path.Combine(fixture.Root, "linker.md")));
         Assert.StartsWith(
             "Renamed a.md to b.md", rig.Sidebar.Status, StringComparison.Ordinal);
         Assert.Contains("linker.md", rig.Sidebar.Status, StringComparison.Ordinal);
