@@ -17,6 +17,8 @@
 
 using System.Diagnostics;
 using System.Text.Json;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace SlateWindows.Tests.Censuses;
 
@@ -200,6 +202,33 @@ public class HostLoggingCensus
             {
             }
         }
+    }
+
+    /// <summary>The redirect is <c>App.OnStartup</c>'s first statement, so
+    /// every diagnostic startup writes reaches the log. Three can be written
+    /// before any window: the MathML bridge's
+    /// (<c>MathMlUiaPropertyUnavailable</c>), the DPI probe's
+    /// (<c>DpiCensusFailed</c>) and startup's own <c>DpiAwarenessFailed</c>.
+    /// Two of them are written inside the calls they report on, so the fact
+    /// holds the redirect ahead of every call, not only of the first
+    /// <c>HostLog</c> one.</summary>
+    [Fact]
+    public void TheAppLogRedirectIsOnStartupsFirstStatement()
+    {
+        string path = Path.Combine(SourceText.ShellSourceRoot(), "App.xaml.cs");
+        CompilationUnitSyntax root = CSharpSyntaxTree.ParseText(File.ReadAllText(path), path: path).GetCompilationUnitRoot();
+        MethodDeclarationSyntax onStartup = Assert.Single(
+            root.DescendantNodes().OfType<MethodDeclarationSyntax>(),
+            method => method.Identifier.ValueText == "OnStartup");
+        BlockSyntax body = onStartup.Body
+            ?? throw new Xunit.Sdk.XunitException("premise: App.OnStartup has no block body");
+        Assert.NotEmpty(body.Statements);
+
+        StatementSyntax first = body.Statements[0];
+        string called = first is ExpressionStatementSyntax { Expression: InvocationExpressionSyntax call }
+            ? call.Expression.ToString()
+            : first.ToString();
+        Assert.Equal("HostLog.RedirectNativeStderrToAppLog", called);
     }
 
     [Fact]
