@@ -350,8 +350,22 @@ internal sealed class AnchoredVaultStore : IDisposable
 
         int wait = _heldWaits++;
         _heldAttempt?.Invoke(wait);
-        Thread.Sleep(_heldBackoff[wait]);
+        WaitOutHold(_heldBackoff[wait]);
         return true;
+    }
+
+    /// <summary>Waits one held-file interval on this thread: hands it to
+    /// <see cref="HeldWaitForTests"/> when a fact has set that, and sleeps it
+    /// otherwise.</summary>
+    internal static void WaitOutHold(TimeSpan wait)
+    {
+        if (HeldWaitForTests is { } observe)
+        {
+            observe(wait);
+            return;
+        }
+
+        Thread.Sleep(wait);
     }
 
     private SafeFileHandle OpenChild(
