@@ -18,6 +18,13 @@ internal sealed partial class WorkspaceViewModel
     private int _persistenceBatchDepth;
     private bool _persistencePending;
 
+    /// <summary>Test seam (#1934): how many saves this workspace refused because
+    /// the open's layout read gave up on a sharing violation, and how many
+    /// times it logged that. Production never reads them.</summary>
+    internal int LayoutHeldRefusalsForTests { get; private set; }
+
+    internal int LayoutHeldLogsForTests { get; private set; }
+
     private (WorkspacePaneNodeViewModel Root, WorkspaceGroupViewModel Active) Restore(
         WorkspaceSnapshot? snapshot)
     {

@@ -2964,6 +2964,77 @@ public sealed class HotExitTests
         Assert.Equal(waits, held);
     }
 
+    /// <summary>#1934: a layout another writer held past both of the open's
+    /// reads is unknown, not absent. That session writes nothing over
+    /// workspace.json however often it persists, after the hold too, and logs
+    /// WorkspacePersistFailed once. The next open, the file free, restores
+    /// the old layout's tabs and expanded folder and writes as normal. The
+    /// workspace counts its refusals and that log itself: HostLog's observer
+    /// is process-wide, and other classes chain it in parallel.</summary>
+    [Fact]
+    public void ASessionWhoseLayoutReadsGaveUpOnAHoldWritesNothingOverTheLayout()
+    {
+        using var host = new HotExitHost();
+        Directory.CreateDirectory(Path.Combine(host.Root, "notes"));
+        File.WriteAllText(Path.Combine(host.Root, "notes", "c.md"), "# c\n");
+        host.Open();
+        host.OpenNote("a.md");
+        host.Workspace.OpenPath("b.md", WorkspaceOpenTarget.SplitRight);
+        PumpedDispatcher.Drain();
+        Assert.Equal(WorkspaceTeardown.Closed, host.Close(TeardownRoute.ApplicationClose));
+        host.Crash();
+        string path = Path.Combine(host.Root, ".slate", "workspace.json");
+        var layoutStore = new WorkspacePersistence(host.Root);
+        WorkspaceSnapshot layout = Assert.IsType<WorkspaceSnapshot>(layoutStore.Load());
+        Assert.IsType<WorkspaceSplitState>(layout.Root);
+        layoutStore.Save(layout with { ExpandedDirPaths = ["notes"] });
+        byte[] before = File.ReadAllBytes(path);
+        var held = new List<int>();
+        using (HeldVaultStoreFileTests.Hold(path, FileShare.None))
+        {
+            host.Open(configure: lifecycle => lifecycle.LayoutHeldAttemptForTests = held.Add);
+        }
+
+        // The hold is over: each of these persists the layout, and so does the
+        // close.
+        WorkspaceViewModel heldSession = host.Workspace;
+        host.OpenNote("a.md");
+        host.Workspace.OpenPath("b.md", WorkspaceOpenTarget.NewTab);
+        PumpedDispatcher.Drain();
+        Assert.Equal(WorkspaceTeardown.Closed, host.Close(TeardownRoute.ApplicationClose));
+
+        int backoff = AnchoredVaultStore.BriefHeldFileBackoff.Count;
+        int[] bothReads = [.. Enumerable.Range(0, backoff), .. Enumerable.Range(0, backoff)];
+        Assert.Equal(bothReads, held);
+        Assert.Equal(before, File.ReadAllBytes(path));
+        int refusals = heldSession.LayoutHeldRefusalsForTests;
+        Assert.True(refusals > 1, $"the held session refused {refusals} saves; it should have refused every one");
+        Assert.Equal(1, heldSession.LayoutHeldLogsForTests);
+
+        host.Crash();
+        host.Open();
+        WorkspaceGroupViewModel[] groups = [.. host.Workspace.Groups];
+        Assert.Equal(2, groups.Length);
+        Assert.Single(groups, group => group.Tabs.Any(tab => tab.Path == "a.md"));
+        Assert.Single(groups, group => group.Tabs.Any(tab => tab.Path == "b.md"));
+        Assert.Contains("notes", host.Lifecycle.FileSidebar!.RestoredExpandedPaths);
+        host.Workspace.OpenPath("notes/c.md", WorkspaceOpenTarget.NewTab);
+        PumpedDispatcher.Drain();
+        Assert.Equal(0, host.Workspace.LayoutHeldRefusalsForTests);
+        Assert.NotEqual(before, File.ReadAllBytes(path));
+        string[] open = [.. host.Workspace.Groups.SelectMany(group => group.Tabs).Select(tab => tab.Path).Order(StringComparer.Ordinal)];
+        Assert.Equal(3, open.Length);
+        WorkspaceSnapshot written = Assert.IsType<WorkspaceSnapshot>(new WorkspacePersistence(host.Root).Load());
+        Assert.Equal(open, TabsOf(written.Root).Select(tab => tab.Item.Path).Order(StringComparer.Ordinal));
+
+        static IEnumerable<WorkspaceTabState> TabsOf(WorkspaceNodeState node) => node switch
+        {
+            WorkspaceGroupState group => group.Tabs,
+            WorkspaceSplitState split => split.Children.SelectMany(TabsOf),
+            _ => [],
+        };
+    }
+
     /// <summary>Makes <paramref name="folder"/> an empty folder that keeps names
     /// apart by case, with <c>fsutil</c> (no elevation on an empty folder, where
     /// Windows has the feature), and writes <c>A.md</c> and <c>a.md</c> into it.
