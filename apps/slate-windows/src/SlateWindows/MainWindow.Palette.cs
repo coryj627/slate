@@ -90,6 +90,17 @@ public partial class MainWindow
                 }
 
                 break;
+            case nameof(CommandPaletteViewModel.IsChoosing):
+                // #1955: Esc from choices puts the reader's query back through the Text
+                // binding, which leaves the caret at 0. Query is raised before the level, so
+                // the field holds the query by now: the caret goes back to its end, where
+                // their typing left it.
+                if (palette.IsOpen && !palette.IsChoosing)
+                {
+                    CommandPaletteSearchTextBox.CaretIndex = CommandPaletteSearchTextBox.Text.Length;
+                }
+
+                break;
         }
     }
 
@@ -266,6 +277,15 @@ public partial class MainWindow
             switch (e.Key)
             {
                 case Key.Escape:
+                    // #1955: from a results row, the keys go to the field first, as Enter's
+                    // do (P9 step 1). Back and the dismissal both empty the list, and the
+                    // dismissal collapses the overlay too, in this call: a row holding the
+                    // keys would go off screen and out of the list under them.
+                    if (Keyboard.FocusedElement is DependencyObject keys && IsInThePaletteResults(keys))
+                    {
+                        _ = CommandPaletteSearchTextBox.Focus();
+                    }
+
                     palette.BackOrDismiss();
                     e.Handled = true;
                     return;
@@ -392,6 +412,21 @@ public partial class MainWindow
         // Focus still inside the (now collapsed) overlay means nothing
         // claimed it — this is the ordinary Escape and success path.
         return !IsDescendantOfPaletteOverlay(focused);
+    }
+
+    /// <summary>Whether <paramref name="node"/> is the palette's results list or inside
+    /// it: a row, or an element of a row.</summary>
+    private bool IsInThePaletteResults(DependencyObject? node)
+    {
+        for (; node is not null; node = FocusAncestry.Parent(node))
+        {
+            if (ReferenceEquals(node, CommandPaletteResultsList))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private bool IsDescendantOfPaletteOverlay(DependencyObject? node)

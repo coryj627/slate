@@ -326,6 +326,75 @@ public sealed partial class CommandPaletteTests
         Assert.False(overlay.Focusable, "the palette stayed a stop once it let the keys go");
     });
 
+    /// <summary>#1955 (7148412636.2): Esc with the keys on a results row closes the palette
+    /// with the keys off that row first. The dismissal collapses the overlay and empties the
+    /// list in the same call, and a row still holding the keys goes off screen and out of the
+    /// list under them: its peer then reads as unavailable, and the queued restore can take a
+    /// row that left the tree for a claim from outside the palette. The keys-first witness of
+    /// the palette's Escape from a row. The recorder's reading, a root that goes off with the
+    /// keys inside, can't see this one: a row taken out of a list stays enabled, so the row's
+    /// own IsVisible is read instead.</summary>
+    [Fact]
+    public void EscapeWithTheKeysOnARowTakesThemOffItBeforeItGoes() => RunSta(() =>
+    {
+        using var host = new ShownShell(("a.md", "# A\n"));
+        host.Workspace.OpenPath("a.md");
+        host.Settle();
+        var editor = ShownShell.Descendants(host.Shell.WorkspaceRoot).OfType<ICSharpCode.AvalonEdit.Editing.TextArea>().First(area => area.IsVisible);
+        host.Shell.Activate();
+        host.Settle();
+        TakeTheKeys(editor);
+        host.Settle();
+        CommandPaletteViewModel palette = host.Lifecycle.Palette;
+        palette.Open();
+        Assert.True(PumpedDispatcher.PumpUntil(() => !palette.IsRankPending, TimeSpan.FromSeconds(10)), "the palette's rows never published");
+        host.Settle();
+        ListBox list = host.Shell.CommandPaletteResultsList;
+        var row = Assert.IsType<ListBoxItem>(list.ItemContainerGenerator.ContainerFromItem(palette.SelectedRow));
+        TakeTheKeys(row);
+        host.Settle();
+        Assert.True(palette.IsOpen, "premise: the palette closed as its row took the keys");
+
+        var withTheKeys = new List<string>();
+        bool wentOff = false;
+        DependencyPropertyChangedEventHandler off = (_, e) =>
+        {
+            if (e.NewValue is false)
+            {
+                wentOff = true;
+                if (KeysFirstRecorder.TheKeysAreIn(row))
+                {
+                    withTheKeys.Add($"went off screen (in the list {list.Items.Contains(row.DataContext)}, in the tree {System.Windows.Media.VisualTreeHelper.GetParent(row) is not null})");
+                }
+            }
+        };
+        row.IsVisibleChanged += off;
+        IInputElement? afterTheKey;
+        try
+        {
+            InputManager.Current.ProcessInput(
+                new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(host.Shell)!, Environment.TickCount, Key.Escape)
+                {
+                    RoutedEvent = Keyboard.PreviewKeyDownEvent,
+                });
+            afterTheKey = Keyboard.FocusedElement;
+        }
+        finally
+        {
+            row.IsVisibleChanged -= off;
+        }
+
+        host.Settle();
+
+        Assert.False(palette.IsOpen, "Esc on a row left the palette open");
+        Assert.True(wentOff, "premise: the row never went off screen as the palette closed");
+        Assert.True(withTheKeys.Count == 0, $"the keys were on the row as it {string.Join("; ", withTheKeys)}");
+        Assert.False(
+            afterTheKey is ListBoxItem held && System.Windows.Media.VisualTreeHelper.GetParent(held) is null,
+            "Esc left the keys on a row the dismissal took out of the list");
+        Assert.True(ReferenceEquals(editor, Keyboard.FocusedElement), $"once the palette closed the keys were on {Keyboard.FocusedElement?.ToString() ?? "nothing"}, not back in the editor");
+    });
+
     private static Button LauncherAction(PaletteShellHost host, string id) => Assert.Single(
         ShownShell.Descendants(host.Shell.WorkspaceRoot).OfType<Button>(),
         button => System.Windows.Automation.AutomationProperties.GetAutomationId(button) == id && button.IsVisible);
