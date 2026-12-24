@@ -3253,8 +3253,9 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
     }
 
     /// <summary>A result, shown and said. <paramref name="priority"/> is
-    /// Medium for every result but one that answers the press that asked for
-    /// it, as the trash's Stopping line does (#2062).</summary>
+    /// Medium unless the press that asked for the result also moved the keys,
+    /// so the result would queue behind the focus line of their landing; the
+    /// trash's Stopping line is High for that reason (#2062).</summary>
     private void ReportResult(string message, A11yPriority priority = A11yPriority.Medium)
     {
         Status = message;
