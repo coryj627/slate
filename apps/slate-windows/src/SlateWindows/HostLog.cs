@@ -99,6 +99,7 @@ internal enum HostDiagnosticEvent
     AppPreferencesPersistFailed,
     MathMlUiaPropertyUnavailable,
     WorkspacePersistFailed,
+    NativeStderrRedirectFailed,
 }
 
 internal static class HostLog
@@ -129,9 +130,12 @@ internal static class HostLog
     /// <summary>
     /// Redirect native stderr (fd 2) into the durable app log so
     /// slate-core diagnostics survive in a windowed process. Call before
-    /// InitHostLogging. Failure to redirect must not stop the app —
-    /// diagnostics then behave as before (lost without a console), which
-    /// is the pre-existing floor, not a new failure mode.
+    /// InitHostLogging. Failure to redirect must not stop the app. When
+    /// Windows refuses the native redirect, managed Console.Error still
+    /// joins the log and a <c>NativeStderrRedirectFailed</c> line gives the
+    /// Win32 error, so the log says why native lines are missing. When the
+    /// log cannot be opened, diagnostics behave as before (lost without a
+    /// console), which is the pre-existing floor, not a new failure mode.
     /// </summary>
     public static void RedirectNativeStderrToAppLog() =>
         RedirectNativeStderrToAppLog(LogDirectory, SetStdHandle, Console.SetError);
@@ -153,14 +157,23 @@ internal static class HostLog
             var stream = new FileStream(
                 Path.Combine(logDirectory, "slate-windows.log"),
                 FileMode.Append, FileAccess.Write, FileShare.ReadWrite);
-            if (!setStdHandle(StdErrorHandle, stream.SafeFileHandle.DangerousGetHandle()))
+            bool redirected = setStdHandle(StdErrorHandle, stream.SafeFileHandle.DangerousGetHandle());
+            // Read at once: the next P/Invoke on this thread replaces it.
+            int refusal = redirected ? 0 : Marshal.GetLastPInvokeError();
+            if (redirected)
             {
-                stream.Dispose();
-                return;
+                _sink = stream;
             }
-            _sink = stream;
-            // Managed Console.Error joins the same sink for symmetry.
-            setError(new StreamWriter(stream) { AutoFlush = true });
+            // Managed Console.Error joins the same file, and does so even
+            // when native stderr could not (7602404452.2): managed
+            // diagnostics still reach the log, and the line below says why
+            // native ones do not. The writer then keeps the stream alive.
+            var writer = new StreamWriter(stream) { AutoFlush = true };
+            setError(writer);
+            if (!redirected)
+            {
+                WriteDetail(HostDiagnosticEvent.NativeStderrRedirectFailed, $"win32={refusal}", writer);
+            }
         }
         catch (IOException)
         {
@@ -193,6 +206,15 @@ internal static class HostLog
     /// budgets), never document or payload text.</summary>
     public static void WriteDetail(HostDiagnosticEvent diagnosticEvent, string detail) =>
         WriteWithoutThrowing($"SlateWindows.{diagnosticEvent} ({detail})");
+
+    /// <summary><see cref="WriteDetail(HostDiagnosticEvent, string)"/> into
+    /// a given writer: the redirect's own line goes into the file it opened.
+    /// In the app the writer is the StreamWriter just handed to
+    /// <see cref="Console.SetError"/>, not the synchronized wrapper
+    /// <see cref="Console.Error"/> returns around it; a fact hands its own
+    /// and never swaps Console.Error.</summary>
+    internal static void WriteDetail(HostDiagnosticEvent diagnosticEvent, string detail, TextWriter sink) =>
+        WriteWithoutThrowing($"SlateWindows.{diagnosticEvent} ({detail})", sink);
 
     /// <summary>Whether <c>SLATE_UIA_DIAGNOSTICS=1</c> is set. A diagnostic
     /// that must do work to exist — read a clock, queue a callback — asks
@@ -239,12 +261,12 @@ internal static class HostLog
     /// which facts in other classes, running in parallel, swap too.</summary>
     internal static volatile Action<string>? ObserverForTests;
 
-    private static void WriteWithoutThrowing(string message)
+    private static void WriteWithoutThrowing(string message, TextWriter? sink = null)
     {
         ObserverForTests?.Invoke(message);
         try
         {
-            Console.Error.WriteLine(message);
+            (sink ?? Console.Error).WriteLine(message);
         }
         catch (Exception)
         {
