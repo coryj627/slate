@@ -1,6 +1,12 @@
 // Copyright (C) 2026 Cory Joseph
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Automation.Peers;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
 using SlateWindows.Panels;
 using uniffi.slate_uniffi;
 
@@ -96,7 +102,9 @@ public sealed class HistoryPanelTests : IDisposable
 
         public VaultSession Session { get; }
 
-        public DeletedVaultScenario(Action<VaultSession> firstSession)
+        /// <param name="prepare">Runs on the vault's folder before the
+        /// first session opens (a folder a deleted note lived in).</param>
+        public DeletedVaultScenario(Action<VaultSession> firstSession, Action<string>? prepare = null)
         {
             Root = Path.Combine(
                 Path.GetTempPath(),
@@ -104,6 +112,7 @@ public sealed class HistoryPanelTests : IDisposable
             Directory.CreateDirectory(Root);
             File.WriteAllText(
                 Path.Combine(Root, "keeper.md"), "# Keeper\n\nStays.\n");
+            prepare?.Invoke(Root);
             using (VaultSession first = VaultSession.OpenFilesystem(Root))
             {
                 using var cancel = new CancelToken();
@@ -1000,5 +1009,372 @@ public sealed class HistoryPanelTests : IDisposable
         history.OpenRestoreAsStaging(head, "note0 (restored).md");
         Assert.Null(history.DestinationStaging);
         history.Shutdown();
+    }
+
+    // ---- The surface, shown ---------------------------------------------
+
+    /// <summary>
+    /// #2050 (the Panels cut): a deleted file's Restore button is named
+    /// "Restore, " and the file's path. With the string "Restore" as its
+    /// content, the button's automation peer read an underscore in that name
+    /// as an access-key marker and dropped it, so a deleted
+    /// <c>my_notes/old_file.md</c> was "Restore, mynotes/old_file.md".
+    /// The label paints its presenter's colour through
+    /// <c>TakesItsPresentersColour</c>, a copy of the binding #2055 added to
+    /// the embed card (<c>EditorEmbedPreview</c>), and
+    /// <c>DataHeaderAccessKeyTests</c> proves that binding there under the
+    /// app's Fluent layers, pressed and disabled. This bare window's theme
+    /// gives the presenter and the button the same colour in every state it
+    /// can reach, so the colour cannot be read here.
+    /// </summary>
+    [Fact]
+    public void ADeletedFilesRestoreButtonKeepsThePathsUnderscores()
+    {
+        const string deletedPath = "my_notes/old_file.md";
+        const string name = "Restore, " + deletedPath;
+        using var scenario = new DeletedVaultScenario(
+            first =>
+            {
+                _ = first.SaveText(
+                    deletedPath, "# Old file\n\nSaved before deletion.\n",
+                    expectedContentHash: null);
+                DeleteOnSta(first, deletedPath);
+            },
+            prepare: root => Directory.CreateDirectory(Path.Combine(root, "my_notes")));
+        StaThread.RunPumped(() =>
+        {
+            using var host = new ShownHistory(new HistoryViewModel(scenario.Session, synchronousForTests: true));
+            host.ElementWithId<RadioButton>("HistorySegmentDeleted").IsChecked = true;
+            Assert.True(
+                PumpedDispatcher.PumpUntil(() => !host.History.IsDeletedLoading && host.History.DeletedRows.Count > 0),
+                "premise: the Deleted segment never listed its rows.");
+            PumpedDispatcher.Drain();
+            HistoryDeletedRow deleted = Assert.Single(
+                host.History.DeletedRows,
+                row => string.Equals(row.Path, deletedPath, StringComparison.Ordinal));
+            Assert.True(deleted.Recoverable, $"premise: {deletedPath} is listed but not restorable.");
+            Button restore = ShownShell.Descendants(host.View).OfType<Button>()
+                .Single(button => AutomationProperties.GetName(button) == name);
+
+            string? spoken = UIElementAutomationPeer.CreatePeerForElement(restore)?.GetName();
+            Assert.True(spoken == name, $"the Restore button's peer is named \"{spoken}\", not \"{name}\"");
+        });
+    }
+
+    /// <summary>
+    /// 1955/7062231830.1: Restore As on a version row opens the "Destination
+    /// path" box and puts the keys in it, its text selected. The box's Loaded
+    /// handler focused it, and the render's own focus restore, queued at Input
+    /// before the rebuild, ran after Loaded and put the keys back on the
+    /// rebuilt "Restore As…" button.
+    /// </summary>
+    [Fact]
+    public void RestoreAsPutsTheKeysInTheDestinationBox() => StaThread.RunPumped(() =>
+    {
+        using ShownHistory host = HistoryWithTwoVersions();
+        Button restoreAs = host.FirstRestoreAsButton();
+        Assert.True(restoreAs.Focus(), "premise: the Restore As button refused the keys.");
+
+        restoreAs.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        PumpedDispatcher.Drain();
+
+        Assert.True(host.History.DestinationStaging is not null, "premise: Restore As opened no destination row.");
+        IInputElement focused = Keyboard.FocusedElement;
+        Assert.True(
+            focused is TextBox { } held && AutomationProperties.GetAutomationId(held) == "HistoryRestoreAsRow",
+            $"Restore As opened its destination row, but {Describe(focused)} holds the keys, not the Destination path box");
+        var box = (TextBox)focused;
+        Assert.True(
+            box.Text.Length > 0 && box.SelectionLength == box.Text.Length,
+            $"the box holds the keys with \"{box.SelectedText}\" of \"{box.Text}\" selected, not its whole text");
+    });
+
+    /// <summary>1955/7062231830.1's other half: the box takes the keys once,
+    /// when its row opens. With the row open, the reader moves the keys
+    /// elsewhere in the surface and a save republishes the list: the keys
+    /// stay where the reader put them.</summary>
+    [Fact]
+    public void ARepublishUnderAnOpenDestinationRowLeavesTheKeysWhereTheReaderPutThem() => StaThread.RunPumped(() =>
+    {
+        using ShownHistory host = HistoryWithTwoVersions();
+        Button restoreAs = host.FirstRestoreAsButton();
+        Assert.True(restoreAs.Focus(), "premise: the Restore As button refused the keys.");
+        restoreAs.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        PumpedDispatcher.Drain();
+        Assert.True(host.History.DestinationStaging is not null, "premise: Restore As opened no destination row.");
+        CheckBox markers = host.ElementWithId<CheckBox>("HistoryShowMarkers");
+        Assert.True(markers.Focus(), "premise: the Show markers box refused the keys.");
+        int publications = 0;
+        host.History.Published += (_, _) => publications++;
+
+        _ = SaveVersion("note0.md", "# Note 0\n\nC.\n");
+        host.History.NoteSaved("note0.md");
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => publications > 0 && !host.History.IsLoading),
+            "premise: the save's reload never republished the list.");
+        PumpedDispatcher.Drain();
+
+        Assert.True(host.History.DestinationStaging is not null, "premise: the republish closed the destination row.");
+        IInputElement focused = Keyboard.FocusedElement;
+        Assert.True(
+            focused is CheckBox { } kept && AutomationProperties.GetAutomationId(kept) == "HistoryShowMarkers",
+            $"the republish moved the keys from Show markers to {Describe(focused)}");
+    });
+
+    /// <summary>A guard for 1955/7062231830.1's fix: a refusal staged on an
+    /// open destination row still takes the keys first, on its own named
+    /// block (<c>TryFocusFreshRefusal</c>), never the box.</summary>
+    [Fact]
+    public void ARefusalOnAnOpenDestinationRowStillTakesTheKeys() => StaThread.RunPumped(() =>
+    {
+        using ShownHistory host = HistoryWithTwoVersions();
+        Button restoreAs = host.FirstRestoreAsButton();
+        Assert.True(restoreAs.Focus(), "premise: the Restore As button refused the keys.");
+        restoreAs.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        PumpedDispatcher.Drain();
+        Assert.True(host.History.DestinationStaging is not null, "premise: Restore As opened no destination row.");
+
+        host.History.SetDestinationRefusal("A file already exists at note0 (restored).md.");
+        PumpedDispatcher.Drain();
+
+        IInputElement focused = Keyboard.FocusedElement;
+        Assert.True(
+            focused is TextBlock { } refusal && AutomationProperties.GetAutomationId(refusal) == "HistoryRestoreAsRowRefusal",
+            $"the refusal was staged, but {Describe(focused)} holds the keys, not the refusal");
+    });
+
+    /// <summary>
+    /// Plan 47 CB-46 red team F1: Restore on a deleted file whose Recover As
+    /// row is already open stages an equal row, so nothing renders, and the
+    /// box's focus request stayed armed. The next republish of the Deleted
+    /// segment took the keys into the box from wherever the reader had put
+    /// them. Now a request whose open renders nothing is dropped: the
+    /// republish never hands the box the keys.
+    /// </summary>
+    [Fact]
+    public void ASecondRestoreOnAnOpenRecoverAsRowArmsNoLaterLanding()
+    {
+        using DeletedVaultScenario scenario = DeletedFileScenario("gone.md");
+        StaThread.RunPumped(() =>
+        {
+            using ShownHistory host = ShownDeleted(scenario, "gone.md");
+            host.History.RecoverFromSurface = (_, done) => done(false, true);
+            Button restore = host.RestoreButtonFor("gone.md");
+            Assert.True(restore.Focus(), "premise: the Restore button refused the keys.");
+            restore.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            PumpedDispatcher.Drain();
+            Assert.True(
+                host.History.DestinationStaging is { ForDeletedFile: true },
+                "premise: the collision opened no Recover As row.");
+            RadioButton segment = host.ElementWithId<RadioButton>("HistorySegmentDeleted");
+            Assert.True(segment.Focus(), "premise: the Deleted segment refused the keys.");
+            host.RestoreButtonFor("gone.md").RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            PumpedDispatcher.Drain();
+            var trail = new List<string>();
+            Keyboard.AddGotKeyboardFocusHandler(host.Window, (_, e) => trail.Add(Describe(e.NewFocus)));
+
+            host.History.LoadDeletedFiles();
+            Assert.True(
+                PumpedDispatcher.PumpUntil(() => !host.History.IsDeletedLoading),
+                "premise: the Deleted segment never republished.");
+            PumpedDispatcher.Drain();
+
+            Assert.True(
+                !trail.Any(entry => entry.Contains("'HistoryRecoverAsRow'", StringComparison.Ordinal)),
+                $"the republish took the keys into the Recover As box; trail: {string.Join(" → ", trail)}");
+            Assert.True(
+                ReferenceEquals(segment, Keyboard.FocusedElement),
+                $"the republish moved the keys from the Deleted segment to {Describe(Keyboard.FocusedElement)}");
+        });
+    }
+
+    /// <summary>
+    /// Plan 47 CB-46 red team F5: a republish renders, and its focus step is
+    /// queued; before it runs, the reader presses Restore As. The older step
+    /// spent the box's request on the box, and the newer one then restored
+    /// its own focus key, the Restore As button. Now only the newest render's
+    /// step acts, so the keys end in the box.
+    /// </summary>
+    [Fact]
+    public void ARepublishQueuedJustBeforeRestoreAsLeavesTheKeysInTheBox() => StaThread.RunPumped(() =>
+    {
+        using ShownHistory host = HistoryWithTwoVersions();
+        Button before = host.FirstRestoreAsButton();
+        Assert.True(before.Focus(), "premise: the Restore As button refused the keys.");
+        _ = SaveVersion("note0.md", "# Note 0\n\nC.\n");
+
+        // Synchronous: the reload publishes inline and its renders queue
+        // their focus steps; none has run yet.
+        host.History.NoteSaved("note0.md");
+        Assert.False(host.History.IsLoading, "premise: the synchronous reload did not publish inline.");
+
+        // The rebuilt rows sit in the day groups' Expanders, whose content
+        // enters the visual tree when a layout pass applies their
+        // templates. The layout pass realizes them and runs no queued
+        // dispatcher work, so the focus steps still have not run.
+        host.Window.UpdateLayout();
+        Button restoreAs = host.FirstRestoreAsButton();
+        Assert.False(ReferenceEquals(before, restoreAs), "premise: the republish did not rebuild the rows.");
+        Assert.True(restoreAs.Focus(), "premise: the rebuilt Restore As button refused the keys.");
+        restoreAs.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        PumpedDispatcher.Drain();
+
+        Assert.True(host.History.DestinationStaging is not null, "premise: Restore As opened no destination row.");
+        IInputElement focused = Keyboard.FocusedElement;
+        Assert.True(
+            focused is TextBox { } held && AutomationProperties.GetAutomationId(held) == "HistoryRestoreAsRow",
+            $"a republish queued before Restore As left the keys on {Describe(focused)}, not the Destination path box");
+    });
+
+    /// <summary>
+    /// Plan 47 CB-46 red team F3: Restore on a deleted file runs the recover,
+    /// and a destination that exists opens the Recover As row when the
+    /// recover answers, later. By then the reader may have moved on; the
+    /// row's box took the keys back from wherever they were. Now the box
+    /// takes them only while they are still in the History surface.
+    /// </summary>
+    [Fact]
+    public void ARecoverAsRowThatOpensAfterTheKeysLeftTheSurfaceLeavesThemThere()
+    {
+        using DeletedVaultScenario scenario = DeletedFileScenario("gone.md");
+        StaThread.RunPumped(() =>
+        {
+            using ShownHistory host = ShownDeleted(scenario, "gone.md");
+            Action<bool, bool>? answer = null;
+            host.History.RecoverFromSurface = (_, done) => answer = done;
+            Button restore = host.RestoreButtonFor("gone.md");
+            Assert.True(restore.Focus(), "premise: the Restore button refused the keys.");
+            restore.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            PumpedDispatcher.Drain();
+            Assert.True(answer is not null, "premise: Restore started no recover.");
+            Assert.True(host.Outside.Focus(), "premise: the stop outside the surface refused the keys.");
+
+            answer!(false, true);
+            PumpedDispatcher.Drain();
+
+            Assert.True(
+                host.History.DestinationStaging is { ForDeletedFile: true },
+                "premise: the collision opened no Recover As row.");
+            Assert.True(
+                ReferenceEquals(host.Outside, Keyboard.FocusedElement),
+                $"the Recover As row took the keys from outside the surface to {Describe(Keyboard.FocusedElement)}");
+        });
+    }
+
+    /// <summary>A vault whose <paramref name="path"/> was saved through Slate
+    /// and then deleted, listed in the second session.</summary>
+    private static DeletedVaultScenario DeletedFileScenario(string path) =>
+        new(first =>
+        {
+            _ = first.SaveText(path, "# Gone\n\nSaved before deletion.\n", expectedContentHash: null);
+            DeleteOnSta(first, path);
+        });
+
+    /// <summary>The surface over <paramref name="scenario"/> on its Deleted
+    /// segment, once its rows list <paramref name="path"/> as restorable.</summary>
+    private static ShownHistory ShownDeleted(DeletedVaultScenario scenario, string path)
+    {
+        var host = new ShownHistory(new HistoryViewModel(scenario.Session, synchronousForTests: true));
+        try
+        {
+            host.ElementWithId<RadioButton>("HistorySegmentDeleted").IsChecked = true;
+            Assert.True(
+                PumpedDispatcher.PumpUntil(() => !host.History.IsDeletedLoading
+                    && host.History.DeletedRows.Any(row => row.Path == path && row.Recoverable)),
+                $"premise: the Deleted segment never listed {path} as restorable.");
+            PumpedDispatcher.Drain();
+            return host;
+        }
+        catch
+        {
+            host.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>note0.md with two saved versions, its history loaded and
+    /// shown.</summary>
+    private ShownHistory HistoryWithTwoVersions()
+    {
+        _ = SaveVersion("note0.md", "# Note 0\n\nA.\n");
+        _ = SaveVersion("note0.md", "# Note 0\n\nB.\n");
+        HistoryViewModel history = NewHistory();
+        history.NoteChanged("note0.md");
+        var host = new ShownHistory(history);
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => !history.IsLoading && history.DayGroups.Count > 0),
+            "premise: note0.md's history never loaded its versions.");
+        PumpedDispatcher.Drain();
+        return host;
+    }
+
+    private static string Describe(IInputElement? element) => element switch
+    {
+        null => "nothing",
+        FrameworkElement framework =>
+            $"{framework.GetType().Name} '{AutomationProperties.GetAutomationId(framework)}' {AutomationProperties.GetName(framework)}".TrimEnd(),
+        _ => element.GetType().Name,
+    };
+
+    /// <summary>The history surface in a window of its own, shown and never
+    /// activated, over <paramref name="history"/>.</summary>
+    private sealed class ShownHistory : IDisposable
+    {
+        private readonly Window _window;
+
+        public ShownHistory(HistoryViewModel history)
+        {
+            History = history;
+            View = new HistorySurfaceView { Model = history };
+            Outside = new Button { Content = "Outside" };
+            var content = new DockPanel();
+            DockPanel.SetDock(Outside, Dock.Top);
+            content.Children.Add(Outside);
+            content.Children.Add(View);
+            _window = new Window
+            {
+                Content = content,
+                Width = 900,
+                Height = 700,
+                ShowInTaskbar = false,
+                WindowStyle = WindowStyle.None,
+                ShowActivated = false,
+            };
+            _window.Show();
+            _window.UpdateLayout();
+            PumpedDispatcher.Drain();
+        }
+
+        public HistoryViewModel History { get; }
+
+        public HistorySurfaceView View { get; }
+
+        /// <summary>A stop in the window outside the surface (the editor's
+        /// or another leaf's place).</summary>
+        public Button Outside { get; }
+
+        public Window Window => _window;
+
+        /// <summary>A deleted file's "Restore" button, by its path.</summary>
+        public Button RestoreButtonFor(string path) =>
+            ShownShell.Descendants(View).OfType<Button>()
+                .Single(button => AutomationProperties.GetName(button) == $"Restore, {path}");
+
+        public T ElementWithId<T>(string automationId)
+            where T : FrameworkElement =>
+            ShownShell.Descendants(View).OfType<T>()
+                .First(element => AutomationProperties.GetAutomationId(element) == automationId);
+
+        /// <summary>The newest shown version row's "Restore As…" button.</summary>
+        public Button FirstRestoreAsButton() =>
+            ShownShell.Descendants(View).OfType<Button>()
+                .First(button => AutomationProperties.GetAutomationId(button)
+                    .StartsWith("HistoryRowRestoreAs", StringComparison.Ordinal));
+
+        public void Dispose()
+        {
+            _window.Close();
+            History.Shutdown();
+        }
     }
 }
