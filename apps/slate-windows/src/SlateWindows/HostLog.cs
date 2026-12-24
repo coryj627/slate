@@ -141,8 +141,17 @@ internal static class HostLog
     /// unless SLATE_LOCAL_APP_DATA moves it).
     /// </summary>
     public static string LogDirectory =>
-        Environment.GetEnvironmentVariable("SLATE_LOG_DIR")
-        ?? Path.Combine(SlateDeviceState.Root, "logs");
+        ResolveLogDirectory(Environment.GetEnvironmentVariable("SLATE_LOG_DIR"));
+
+    /// <summary>An empty or whitespace SLATE_LOG_DIR is unset, as
+    /// <see cref="SlateDeviceState.Resolve"/> treats SLATE_LOCAL_APP_DATA:
+    /// <c>Directory.CreateDirectory</c> refuses a blank path with an
+    /// <c>ArgumentException</c>, which the redirect's catch arms do not take,
+    /// so a blank value stopped the app at startup.</summary>
+    internal static string ResolveLogDirectory(string? overrideValue) =>
+        string.IsNullOrWhiteSpace(overrideValue)
+            ? Path.Combine(SlateDeviceState.Root, "logs")
+            : overrideValue;
 
     /// <summary>
     /// Redirect native stderr (fd 2) into the durable app log so
