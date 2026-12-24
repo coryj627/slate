@@ -43,6 +43,12 @@ public sealed partial class ShellAccessibilityTests
     /// while it is still moving into place, and the screen in the row's
     /// rectangle is then the main window, at rest. A journey waits here
     /// first, then for a settled frame, then measures.
+    /// <para><paramref name="main"/> is the journey's own window, the one the
+    /// popup opens over. It is never looked up from <paramref name="surface"/>:
+    /// on the CI runners the nearest handle above an app menu's row is the
+    /// popup's own window (a Windows 11 desktop answered the main one), so the
+    /// wait set the painted menu against itself, and ended only when a capture
+    /// caught the screen and the popup's print apart (#2183).</para>
     /// <para>#2183's probe: <paramref name="expander"/> is the element whose
     /// ExpandCollapse state opened the popup (the logo for an app menu, the
     /// combo box for its list), read on every capture. When the first wait
@@ -51,9 +57,9 @@ public sealed partial class ShellAccessibilityTests
     /// with the same lines. The fact fails whenever the first wait timed out,
     /// and its message says how the second ended.</para></summary>
     private static void WaitForPopupOnScreen(
-        AutomationElement surface, string what, AutomationElement? expander, Func<AutomationElement>? reopen = null)
+        Window main, AutomationElement surface, string what, AutomationElement? expander, Func<AutomationElement>? reopen = null)
     {
-        SettledPixels.Outcome first = WaitOncePopupOnScreen(surface, what, " (the popup's paint)", expander);
+        SettledPixels.Outcome first = WaitOncePopupOnScreen(main, surface, what, " (the popup's paint)", expander);
         if (first.Settled)
         {
             return;
@@ -84,7 +90,7 @@ public sealed partial class ShellAccessibilityTests
             }
             else
             {
-                SettledPixels.Outcome after = WaitOncePopupOnScreen(again, what, " (the popup's paint, opened again)", expander);
+                SettledPixels.Outcome after = WaitOncePopupOnScreen(main, again, what, " (the popup's paint, opened again)", expander);
                 second = after.Settled ? "settled" : "not settled";
             }
         }
@@ -110,7 +116,7 @@ public sealed partial class ShellAccessibilityTests
     /// line for every capture, a line on the popup's own print at its end,
     /// and, when it times out, the images of its last capture.</summary>
     private static SettledPixels.Outcome WaitOncePopupOnScreen(
-        AutomationElement surface, string what, string label, AutomationElement? expander)
+        Window main, AutomationElement surface, string what, string label, AutomationElement? expander)
     {
         bool probe = !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("SLATE_ACCESSIBILITY_EVIDENCE_DIR"));
         IntPtr window = IntPtr.Zero;
@@ -124,7 +130,7 @@ public sealed partial class ShellAccessibilityTests
             captures++;
             if (window == IntPtr.Zero)
             {
-                window = OwnWindowOf(surface);
+                window = HandleOf(main);
             }
 
             // The part of the row that lies over the main window: only there can the
@@ -162,6 +168,21 @@ public sealed partial class ShellAccessibilityTests
         }
 
         return outcome;
+    }
+
+    /// <summary>The journey window's own handle, or zero when UI Automation
+    /// faulted: such a capture is no observation, and the next one asks
+    /// again.</summary>
+    private static IntPtr HandleOf(Window main)
+    {
+        try
+        {
+            return main.Properties.NativeWindowHandle.ValueOrDefault;
+        }
+        catch (Exception exception) when (IsTransientUiaFault(exception))
+        {
+            return IntPtr.Zero;
+        }
     }
 
     /// <summary>One capture's line in <c>settled-pixels.log</c>: the
