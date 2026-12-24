@@ -49,7 +49,9 @@ public sealed class ModalPopoverTests
         Assert.False(bench.Shell.MainMenu.IsEnabled, $"the menu is on with the keys in the popover ({bench.Where})");
         Assert.Equal(ModalSurface.EditorPopover, bench.Shell.OpenModalSurface);
         Assert.False(bench.Shell.IsModalSurfaceOpen, "the popover turned on the sheets' presentation: the row scrims and the title bar's buttons");
-        Assert.False(bench.PressSystem(Key.F10, ModifierKeys.None), "F10 inside the popover was taken");
+        // #2103: taken, so it never reaches DefWindowProc, whose system menu mode would take
+        // the next key out of the popover.
+        Assert.True(bench.PressSystem(Key.F10, ModifierKeys.None), "F10 inside the popover was not taken");
         Assert.False(bench.Shell.AppMenuItem.IsSubmenuOpen, "F10 inside the popover opened the menu");
         Assert.Same(bench.Close, Keyboard.FocusedElement);
 
@@ -202,6 +204,41 @@ public sealed class ModalPopoverTests
         Assert.False(bench.Tab.FindInNote.IsOpen, $"{chord} opened the find bar behind the popover");
         Assert.False(bench.Shell.AppMenuItem.IsSubmenuOpen, $"{chord} opened the menu behind the popover");
         Assert.Equal(ModalSurface.EditorPopover, bench.Shell.OpenModalSurface);
+    });
+
+    /// <summary>#2103: under a modal surface, the popover and a sheet over it, F10 alone and
+    /// Alt alone are taken by the window, so neither reaches DefWindowProc unhandled, which
+    /// would enter the system menu's mode and give the next arrow or letter to a menu no one
+    /// sees. Shift+F10, the context menu's key, and Alt+Space, the window menu a reader asks
+    /// for, still pass. The keys stay where they were.</summary>
+    [Theory]
+    [InlineData("EditorPopover")]
+    [InlineData("Settings")]
+    public void UnderAModalSurfaceF10AndAltAloneAreTakenAndAltSpaceIsNot(string surfaceName) => RunSta(() =>
+    {
+        ModalSurface surface = Enum.Parse<ModalSurface>(surfaceName);
+        using var bench = new Bench();
+        bench.OpenTheEmbedPreview();
+        if (surface != ModalSurface.EditorPopover)
+        {
+            bench.Open(surface);
+            Assert.True(PumpedDispatcher.PumpUntil(() => bench.IsOpen(surface), TimeSpan.FromSeconds(10)), $"{surface} did not open over the popover");
+            bench.Wait(300);
+        }
+
+        Assert.Equal(surface, bench.Shell.OpenModalSurface);
+        IInputElement keys = Keyboard.FocusedElement;
+        Assert.NotNull(keys);
+
+        Assert.True(bench.PressSystem(Key.F10, ModifierKeys.None), $"F10 under {surface} was not taken");
+        Assert.True(bench.AltAlone(), $"Alt alone under {surface} was not taken");
+        Assert.False(bench.PressSystem(Key.F10, ModifierKeys.Shift), $"Shift+F10 under {surface} was taken");
+        Assert.False(bench.PressSystem(Key.Space, ModifierKeys.Alt), $"Alt+Space under {surface} was taken");
+        bench.Wait(300);
+
+        Assert.Equal(surface, bench.Shell.OpenModalSurface);
+        Assert.True(ReferenceEquals(keys, Keyboard.FocusedElement), $"the keys moved from {Bench.Describe(keys)} to {bench.Where}");
+        Assert.False(bench.Shell.AppMenuItem.IsSubmenuOpen, $"a key under {surface} opened the menu");
     });
 
     /// <summary>The window coming back while the keys are in the popover does not rescan, as
