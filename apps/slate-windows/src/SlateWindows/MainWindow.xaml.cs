@@ -692,6 +692,10 @@ public partial class MainWindow : Window
         FilesSidebarViewModel.VanishedSelection? vanished = _observedFileSidebar?.TakeVanishedSelection();
         if (vanished is { RevealAsked: true })
         {
+            // A newer Reveal's gesture ends the recording of an older one's hand-on
+            // (Codex round 2 on 46-18a).
+            EndRevealHandOnRecording();
+
             // Plan 47 CB-39: a Reveal's gesture records where the keys are;
             // nothing lands here. When the gesture's place is hidden (a narrow
             // window steps its pane aside to show Files), WPF hands its keys on
@@ -742,6 +746,8 @@ public partial class MainWindow : Window
             // Plan 47 CB-39: a Reveal seating after its gesture's own turn asks
             // where the keys may go; nothing lands here.
             vanished.Answer = AnswerLateReveal(vanished.GesturePlace);
+            // Answered, the Reveal reads its hand-on no more (Codex round 2 on 46-18a).
+            EndRevealHandOnRecording();
             return;
         }
 
@@ -950,33 +956,62 @@ public partial class MainWindow : Window
         }
 
         _revealHandOn = null;
-        _revealHandOnRecording?.End();
-        _revealHandOnRecording = new RevealHandOnRecording(handOn, Dispatcher);
+        EndRevealHandOnRecording();
+        _revealHandOnRecording = new RevealHandOnRecording(
+            handOn.Record,
+            Dispatcher,
+            () => _editorLandings.Held,
+            ended =>
+            {
+                if (ReferenceEquals(_revealHandOnRecording, ended))
+                {
+                    _revealHandOnRecording = null;
+                }
+            });
         return _revealHandOnRecording;
     }
 
-    /// <summary>The window's latest recording of a Reveal's hand-on, kept so the next one
-    /// ends its watch; null before the first.</summary>
+    /// <summary>The window's recording of a Reveal's hand-on while it records; null once it
+    /// has ended, and before the first.</summary>
     private RevealHandOnRecording? _revealHandOnRecording;
 
-    /// <summary>Plan 47 CB-39 (#1955; Codex round 1 on 46-18a): one Reveal's record of its
-    /// hand-on, from the guard's landing to the seat that landing holds for the tab. Only a
-    /// move the landing or the seat makes is recorded. While the seat waits, the reader can
-    /// enter its surface: the window's slot keeps the seat for that first entry, and the
-    /// seat then lands on keys already there, so the reader's own entry ends the recording
-    /// and the seat records nothing over it.</summary>
+    /// <summary>Plan 47 CB-39 (#1955; Codex round 2 on 46-18a): ends the recording of a
+    /// Reveal's hand-on, if one still records: the Reveal it records was answered, a newer
+    /// Reveal's gesture came, or the workspace it records on went.</summary>
+    private void EndRevealHandOnRecording() => _revealHandOnRecording?.End();
+
+    /// <summary>Plan 47 CB-39 (#1955; Codex rounds 1 and 2 on 46-18a): one Reveal's record
+    /// of its hand-on, from the guard's landing to the seat that landing holds for the tab.
+    /// Only a move the landing or the seat makes is recorded. While the seat waits, the
+    /// reader can enter its surface: the window's slot keeps the seat for that first entry,
+    /// and the seat then lands on keys already there, so the reader's own entry ends the
+    /// recording and the seat records nothing over it. The recording ends with the landing
+    /// when the landing holds no seat for the tab. Otherwise it ends when its seat lands, is
+    /// refused, or is no longer held where it was asked, or when the window ends it. Ended,
+    /// it keeps nothing it recorded with, watches nothing and leaves the window's
+    /// slot.</summary>
     private sealed class RevealHandOnRecording
     {
-        private readonly RevealHandOn _handOn;
         private readonly Dispatcher _dispatcher;
+        private readonly Func<HeldEditorLanding?> _heldNow;
+        private Action<IInputElement>? _record;
+        private Action<RevealHandOnRecording>? _onEnded;
+        private HeldEditorLanding? _seat;
+        private IReadOnlyList<System.ComponentModel.INotifyPropertyChanged> _scope = [];
         private UIElement? _watched;
         private bool _seated;
         private bool _ended;
 
-        internal RevealHandOnRecording(RevealHandOn handOn, Dispatcher dispatcher)
+        internal RevealHandOnRecording(
+            Action<IInputElement> record,
+            Dispatcher dispatcher,
+            Func<HeldEditorLanding?> heldNow,
+            Action<RevealHandOnRecording> onEnded)
         {
-            _handOn = handOn;
+            _record = record;
             _dispatcher = dispatcher;
+            _heldNow = heldNow;
+            _onEnded = onEnded;
             Seated = () =>
             {
                 if (_ended)
@@ -996,34 +1031,74 @@ public partial class MainWindow : Window
         /// <summary>Records where the keys are now, unless the recording ended.</summary>
         internal void Record()
         {
-            if (!_ended && Keyboard.FocusedElement is { } handedTo and not Window)
+            if (_record is { } record && Keyboard.FocusedElement is { } handedTo and not Window)
             {
-                _handOn.Record(handedTo);
+                record(handedTo);
             }
         }
 
-        /// <summary>Watches <paramref name="surface"/>, where a held seat waits, for the
-        /// reader's own entry. Nothing to watch when there is no surface yet, or when the
-        /// keys are already in it.</summary>
-        internal void Watch(UIElement? surface)
+        /// <summary>Watches <paramref name="seat"/>, which the landing holds for the tab,
+        /// and <paramref name="scope"/>, which announces a change of its group or tab. The
+        /// seat's surface is watched for the reader's own entry, unless there is no surface
+        /// yet or the keys are already in it.</summary>
+        internal void Watch(HeldEditorLanding seat, IReadOnlyList<System.ComponentModel.INotifyPropertyChanged> scope)
         {
-            if (_ended || surface is null || surface.IsKeyboardFocusWithin)
+            if (_ended)
             {
                 return;
             }
 
-            _watched = surface;
-            surface.IsKeyboardFocusWithinChanged += KeysEntered;
+            _seat = seat;
+            _scope = scope;
+            foreach (System.ComponentModel.INotifyPropertyChanged source in scope)
+            {
+                source.PropertyChanged += ScopeChanged;
+            }
+
+            if (seat.Target() is UIElement surface && !surface.IsKeyboardFocusWithin)
+            {
+                _watched = surface;
+                surface.IsKeyboardFocusWithinChanged += KeysEntered;
+            }
         }
 
-        /// <summary>Ends the recording and its watch.</summary>
+        /// <summary>Ends the recording and its watch, lets go of what it recorded with, and
+        /// leaves the window's slot.</summary>
         internal void End()
         {
+            if (_ended)
+            {
+                return;
+            }
+
             _ended = true;
+            _record = null;
+            _seat = null;
+            foreach (System.ComponentModel.INotifyPropertyChanged source in _scope)
+            {
+                source.PropertyChanged -= ScopeChanged;
+            }
+
+            _scope = [];
             if (_watched is { } watched)
             {
                 watched.IsKeyboardFocusWithinChanged -= KeysEntered;
                 _watched = null;
+            }
+
+            Action<RevealHandOnRecording>? onEnded = _onEnded;
+            _onEnded = null;
+            onEnded?.Invoke(this);
+        }
+
+        // The window's slot withdraws a seat whose group or tab is no longer the active one
+        // (a tab switched or closed). A seat the slot no longer holds, by any route, or no
+        // longer where it was asked, lands nothing for this recording.
+        private void ScopeChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+        {
+            if (_seat is { } seat && (!ReferenceEquals(_heldNow(), seat) || !seat.StillWhereAsked()))
+            {
+                End();
             }
         }
 
@@ -1114,6 +1189,11 @@ public partial class MainWindow : Window
         {
             return;
         }
+
+        // Plan 47 CB-39 (#1955; Codex round 2 on 46-18a): a Reveal's hand-on is recorded on
+        // the workspace shown, and ends when that workspace goes, to another or with the
+        // window.
+        EndRevealHandOnRecording();
 
         if (_observedWorkspace is not null)
         {

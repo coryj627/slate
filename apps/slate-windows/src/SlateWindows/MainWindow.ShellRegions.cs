@@ -999,15 +999,32 @@ public partial class MainWindow : IShellRegionHost
         // aside for a Reveal hands the gesture's keys on here, and the Reveal
         // records where they went: where this landing put them, and where a
         // seat it holds for the tab puts them later, unless the reader enters
-        // that seat's surface first (Codex round 1 on 46-18a).
+        // that seat's surface first (Codex round 1 on 46-18a). The recording
+        // ends here when the landing holds no seat of its own for the tab, and
+        // otherwise with that seat (Codex round 2 on 46-18a).
         RegionFocusGuard.SetLanding(WorkspaceColumns, () =>
         {
-            RevealHandOnRecording? recording = RevealHandOnRecorder();
-            bool landed = EditorRegionLanding(onSeated: recording?.Seated);
-            if (landed && recording is not null)
+            if (RevealHandOnRecorder() is not { } recording)
+            {
+                return EditorRegionLanding();
+            }
+
+            HeldEditorLanding? before = _editorLandings.Held;
+            bool landed = EditorRegionLanding(onSeated: recording.Seated, onRefused: recording.End);
+            if (landed)
             {
                 recording.Record();
-                recording.Watch(_editorLandings.Held?.Target() as UIElement);
+            }
+
+            if (_editorLandings.Held is { } seat
+                && !ReferenceEquals(seat, before)
+                && _viewModel.Workspace is WorkspaceViewModel workspace)
+            {
+                recording.Watch(seat, LandingScope(workspace.ActiveGroup));
+            }
+            else
+            {
+                recording.End();
             }
 
             return landed;
@@ -1093,9 +1110,11 @@ public partial class MainWindow : IShellRegionHost
     /// (<see cref="EditorLandingSlot.Park"/>). Nothing lands under a modal.
     /// Answers whether the keys are on a stop now. <paramref name="onSeated"/>
     /// runs when a seat the landing holds for the tab lands the keys later
-    /// (plan 47 CB-39, #1955: a Reveal records its hand-on there).
+    /// (plan 47 CB-39, #1955: a Reveal records its hand-on there), and
+    /// <paramref name="onRefused"/> when that seat is refused later (Codex
+    /// round 2 on 46-18a: the recording ends there).
     /// </summary>
-    private bool EditorRegionLanding(Action? onSeated)
+    private bool EditorRegionLanding(Action? onSeated, Action? onRefused)
     {
         if (_viewModel.Workspace is not WorkspaceViewModel workspace
             || OpenModalSurface is not null
@@ -1114,7 +1133,7 @@ public partial class MainWindow : IShellRegionHost
         {
             _ = _editorLandings.Withdraw();
             ShellRegionLanding landing = FocusEditorPane(
-                group, onLanded: onSeated, onRefused: static () => { }, forTheRing: false);
+                group, onLanded: onSeated, onRefused: onRefused ?? (static () => { }), forTheRing: false);
             if (landing == ShellRegionLanding.Landed
                 || (landing == ShellRegionLanding.Pending && RegionFocusGuard.HolderLanded))
             {
@@ -1128,8 +1147,8 @@ public partial class MainWindow : IShellRegionHost
     }
 
     /// <summary>The editor region's landing, with nothing to run when a held
-    /// seat lands later.</summary>
-    private bool EditorRegionLanding() => EditorRegionLanding(onSeated: null);
+    /// seat lands or is refused later.</summary>
+    private bool EditorRegionLanding() => EditorRegionLanding(onSeated: null, onRefused: null);
 
     /// <summary>An arrow in the rail is choosing the leaf, for the length of
     /// its key press.</summary>
