@@ -51,6 +51,65 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
     private readonly Action<A11yEvent> _announce;
     private readonly object _ffiLock = new();
     private ulong? _handle;
+
+    /// <summary>Plan 47 CB-46 (#1955), Codex round 1: the views of the definition
+    /// <see cref="_handle"/> holds, guarded by <c>_ffiLock</c>: written wherever a body reads
+    /// them from the handle, emptied when the handle closes. A run executes these, never the
+    /// published <see cref="Views"/>, which a publication superseded by a newer generation
+    /// leaves stale: a Refresh over a first view's save would otherwise report no executable
+    /// view over a definition that has one, and the builder's next save would add that first
+    /// view again.</summary>
+    private IReadOnlyList<BaseViewSummary> _handleViews = [];
+
+    /// <summary>Plan 47 CB-46 (#1955), Codex round 1: changed under <c>_ffiLock</c> wherever
+    /// <see cref="_handle"/> is set or closed. A save captures it with the views it read, and
+    /// publishes them even when a newer generation superseded it, provided no other handle has
+    /// replaced the one it wrote through: a run that went ahead of the write found the views
+    /// the write replaced (<see cref="ApplyBuilderEdits"/>).</summary>
+    private int _handleEpoch;
+
+    /// <summary>Plan 47 CB-46 (#1955), Codex round 5: the generation of the last run to start
+    /// on the handle, guarded by <c>_ffiLock</c>. A save reads it after its write: a newer
+    /// command that is already there ran ahead of the write, on the definition the write
+    /// replaced (<see cref="ApplyBuilderEdits"/>).</summary>
+    private int _lastRunGeneration;
+
+    /// <summary>Plan 47 CB-46 (#1955): a transient sort: the generation of the command that
+    /// applied it, the view it sorts, and the <see cref="_definitionEpoch"/> it ran on.</summary>
+    private sealed record TransientSort(
+        int Generation, uint View, string ColumnId, bool Ascending, int Definition);
+
+    /// <summary>Plan 47 CB-46 (#1955): the sort the engine holds, guarded by <c>_ffiLock</c>;
+    /// null when it holds none.</summary>
+    private TransientSort? _engineSort;
+
+    /// <summary>Plan 47 CB-46 (#1955): the sort the indicator shows, null when it shows none.
+    /// Written on the UI thread and read by workers.</summary>
+    private volatile TransientSort? _shownSort;
+
+    /// <summary>Plan 47 CB-46 (#1955): the generation of the last sort ever shown. Written on the
+    /// UI thread. A sort on the engine that is newer than it, and is not the newest command's,
+    /// was superseded before it was shown (<see cref="DropASortNeverShownLocked"/>).</summary>
+    private int _lastShownSortGeneration;
+
+    /// <summary>Plan 47 CB-46 (#1955), Codex round 14: changed under <c>_ffiLock</c> when the base
+    /// is opened on a definition this document neither held nor wrote, so another program
+    /// changed it: view indices taken before then name nothing.</summary>
+    private int _definitionEpoch;
+
+    /// <summary>Plan 47 CB-46 (#1955), Codex round 16: the <see cref="_definitionEpoch"/> of the
+    /// definition the document last published, the one the reader's edits are made over. UI
+    /// thread.</summary>
+    private int _publishedDefinition;
+
+    /// <summary>Plan 47 CB-46 (#1955), Codex round 10: a sort save as the reader asked for it.
+    /// Every one is written or said to have failed, so they are written in the order asked:
+    /// each save's worker takes the oldest from <see cref="_sortSaves"/> under
+    /// <c>_ffiLock</c>.</summary>
+    private sealed record SortSave(
+        int Generation, uint View, int Definition, BasesColumn Column, bool Ascending);
+
+    private readonly System.Collections.Concurrent.ConcurrentQueue<SortSave> _sortSaves = new();
     private int _generation;
     private BaseLoadState _state = BaseLoadState.Loading;
     private string? _stateMessage;
@@ -148,6 +207,10 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
     /// <c>BaseExecute</c> runs — the view's own execute and the sort's.</summary>
     internal Func<VaultException>? ExecuteFaultForTests { get; set; }
 
+    /// <summary>Test seam (plan 47 CB-46, #1955): runs on the worker as a run starts, before
+    /// it takes the FFI lock.</summary>
+    internal Action? BeforeExecuteForTests { get; set; }
+
     /// <summary>Test seam (WB-14): a fault thrown where a failed sort rolls
     /// the engine back — the C6 rollback detach.</summary>
     internal Func<VaultException>? RollbackFaultForTests { get; set; }
@@ -155,6 +218,15 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
     /// <summary>Test seam (WB-14): sees the builder's edit batch just before
     /// <c>BaseApplyEdits</c> applies it.</summary>
     internal Action<IReadOnlyList<BaseEdit>>? ApplyEditsHookForTests { get; set; }
+
+    /// <summary>Test seam (plan 47 CB-46, #1955): a fault thrown where a
+    /// definition save that landed unindexed reopens its handle from the file
+    /// (<see cref="ReopenAfterALandedWriteLocked"/>).</summary>
+    internal Func<VaultException>? ReopenFaultForTests { get; set; }
+
+    /// <summary>Test seam (plan 47 CB-46, #1955): runs inside a sort save's
+    /// body, under the lock, just before the save's edit is applied.</summary>
+    internal Action? SaveSortHookForTests { get; set; }
 
     /// <summary>Test seam (WB-14): runs inside <see cref="Refresh()"/>'s
     /// availability probe, just before the core read of the definition; a
@@ -288,7 +360,14 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
     public (int ColumnIndex, bool Ascending)? SortState
     {
         get => _sortState;
-        private set => SetField(ref _sortState, value);
+        private set
+        {
+            if (value is null)
+            {
+                _shownSort = null;
+            }
+            SetField(ref _sortState, value);
+        }
     }
 
     /// <summary>Rows + columns republished — the view rebinds the grid
@@ -558,7 +637,12 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
     /// state, clear the engine sort, reload views, re-execute. The
     /// YAML fragment is mac's host-composed shape byte-for-byte.
     /// Announces BaseSortSavedToView on success, BasesSortSaveFailed
-    /// on failure; silent when no sort is applied (mac returns nil).</summary>
+    /// on failure, each even when a newer command superseded the save's
+    /// publication or ran ahead of its write; silent when no sort is applied
+    /// (mac returns nil) and once the document has shut down.
+    /// Plan 47 CB-46 (#1955), A8: a write that landed while the index
+    /// commit failed is a save, said as one with core's caveat after it
+    /// (<see cref="ReopenAfterALandedWriteLocked"/>).</summary>
     public void SaveSortToView()
     {
         if (IsSavedQuery)
@@ -576,66 +660,183 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
             return;
         }
         BasesColumn column = result.Columns[sort.ColumnIndex];
-        // The TARGET VIEW is a dispatch-time capture (codex round 6):
-        // the worker's generation check passes BEFORE a view switch
-        // lands on the UI thread, and a field read after it would
-        // persist this view's sort into the OTHER view — silent .base
-        // corruption no publication guard can undo.
-        uint view = (uint)_activeViewIndex;
-        int generation = Interlocked.Increment(ref _generation);
+        // The TARGET VIEW is a dispatch-time capture (codex round 6): a
+        // view switch can land on the UI thread before the worker writes,
+        // and a field read there would persist this view's sort into the
+        // OTHER view — silent .base corruption no publication guard can
+        // undo. The definition its sort ran on goes with it, for an open of
+        // the base on another before the write.
+        _sortSaves.Enqueue(new SortSave(
+            Interlocked.Increment(ref _generation),
+            (uint)_activeViewIndex,
+            _shownSort?.Definition ?? 0,
+            column,
+            sort.Ascending));
         StartWork(() =>
         {
-            BaseViewSummary[] views;
-            try
+            SortSave? save;
+            BaseViewSummary[] views = [];
+            int ranBefore = 0;
+            bool reload = false;
+            lock (_ffiLock)
             {
-                lock (_ffiLock)
-                {
-                    if (Volatile.Read(ref _generation) != generation
-                        || _handle is not { } handle)
-                    {
-                        return;
-                    }
-                    DrainPendingSortClearsLocked(handle);
-                    _session.BaseApplyEdit(
-                        handle,
-                        new BaseEdit.SetSlateSort(
-                            view,
-                            SlateSortYaml(column.Id, sort.Ascending)));
-                    _session.BaseSetTransientSort(
-                        handle, view, columnId: null, ascending: true);
-                    Volatile.Write(ref _loadedDefinitionHash, _session.BaseDefinitionHash(handle));
-                    views = _session.BaseViews(handle);
-                }
-            }
-            catch (VaultException failure)
-            {
-                Post(() =>
-                {
-                    if (Volatile.Read(ref _generation) == generation)
-                    {
-                        _announce(new A11yEvent.BasesSortSaveFailed(
-                            SlateUniffiMethods.VaultErrorDetail(failure)));
-                        // No publish follows a failed save — queued
-                        // funnel outcomes settle here (round 2).
-                        SettleFunnelOutcomes(null);
-                    }
-                });
-                return;
-            }
-            // The write LANDED (even if a newer generation supersedes
-            // the publish below) — the watcher echo is coming.
-            Post(() => DefinitionSelfSaved?.Invoke(Path));
-            Post(() =>
-            {
-                if (Volatile.Read(ref _generation) != generation)
+                // The oldest save asked for, not this worker's own: workers take
+                // the lock in any order, and a later save of the view must be the
+                // one that stands (Codex round 10). Its outcome is posted under
+                // the lock too, so the saves are said in that order.
+                if (!_sortSaves.TryDequeue(out save))
                 {
                     return;
                 }
-                Views = views;
-                SortState = null;
-                _announce(new A11yEvent.BaseSortSavedToView(column.Label, sort.Ascending));
-            });
-            ExecuteBody(generation, view, freshViews: views);
+                VaultException.SavedButUnindexed? landed = null;
+                string? refusal = null;
+                try
+                {
+                    // Plan 47 CB-46 (#1955), the owner's call: the sort is saved
+                    // whatever the generation, as a builder save is, so a
+                    // refresh after a change elsewhere in the vault no longer
+                    // drops it unsaid. A load may have opened the base again
+                    // meanwhile: with no open base, or a definition another
+                    // program changed, whose view at this index may be another,
+                    // nothing is written, and the save says so.
+                    if (_handle is not { } handle)
+                    {
+                        refusal = "the base is not open";
+                    }
+                    else if (_definitionEpoch != save.Definition || _handleViews.Count <= save.View)
+                    {
+                        refusal = "the base is not ready to accept edits";
+                    }
+                    else
+                    {
+                        DrainPendingSortClearsLocked(handle);
+                        SaveSortHookForTests?.Invoke();
+                        // A sort applied after this save was asked for, whose
+                        // run went ahead of it, outlasts the write, which
+                        // clears the engine's one sort: when the reader was
+                        // shown it, or is about to be, as the newest command's
+                        // sort. One superseded before it was shown does not; one
+                        // superseded from here on is dropped by the next run
+                        // (DropASortNeverShownLocked).
+                        int definition = _definitionEpoch;
+                        TransientSort? newerSort =
+                            _engineSort is { } applied
+                                && applied.Generation > save.Generation
+                                && (applied.Generation == _shownSort?.Generation
+                                    || applied.Generation == Volatile.Read(ref _generation))
+                                ? applied
+                                : null;
+                        try
+                        {
+                            _session.BaseApplyEdit(
+                                handle,
+                                new BaseEdit.SetSlateSort(
+                                    save.View,
+                                    SlateSortYaml(save.Column.Id, save.Ascending)));
+                        }
+                        catch (VaultException.SavedButUnindexed unindexed)
+                        {
+                            landed = unindexed;
+                            if (ReopenAfterALandedWriteLocked(unindexed.newContentHash) is { } reopened)
+                            {
+                                handle = reopened;
+                            }
+                            else
+                            {
+                                reload = true;
+                            }
+                        }
+                        // The reopen found another program's definition: a load
+                        // settles the view, the rows and the indicator on it,
+                        // whatever the reader did since this save was asked for
+                        // (Codex rounds 4 and 15).
+                        bool changed = _definitionEpoch != definition;
+                        reload |= changed;
+                        if (!changed && (landed is null || reload))
+                        {
+                            // A reopened handle holds no transient sort.
+                            _session.BaseSetTransientSort(
+                                handle, save.View, columnId: null, ascending: true);
+                        }
+                        _engineSort = null;
+                        if (newerSort is null || changed || !TrySetTheEngineSortLocked(handle, newerSort))
+                        {
+                            PostTheSortIndicatorClearLocked();
+                        }
+                        Volatile.Write(ref _loadedDefinitionHash, _session.BaseDefinitionHash(handle));
+                        views = _session.BaseViews(handle);
+                        _handleViews = views;
+                        ranBefore = _lastRunGeneration;
+                    }
+                }
+                catch (VaultException failure)
+                {
+                    refusal = SlateUniffiMethods.VaultErrorDetail(failure);
+                }
+                if (refusal is not null)
+                {
+                    Post(() =>
+                    {
+                        // Said whatever the generation, as below.
+                        if (!IsShutDown)
+                        {
+                            _announce(new A11yEvent.BasesSortSaveFailed(refusal));
+                        }
+                        if (Volatile.Read(ref _generation) == save.Generation)
+                        {
+                            // No publish follows a failed save — queued
+                            // funnel outcomes settle here (round 2).
+                            SettleFunnelOutcomes(null);
+                        }
+                    });
+                    return;
+                }
+                // The write LANDED (even if a newer generation supersedes
+                // the publish below) — the watcher echo is coming. Plan 47
+                // CB-46 (#1955, the lead's ruling (a)): not for a write that
+                // landed unindexed, which raises no vault event, so an echo
+                // registered for it would swallow the next change at the path.
+                if (landed is null)
+                {
+                    Post(() => DefinitionSelfSaved?.Invoke(Path));
+                }
+                int epoch = _handleEpoch;
+                Post(() =>
+                {
+                    if (Volatile.Read(ref _generation) == save.Generation)
+                    {
+                        Views = views;
+                        SortState = null;
+                    }
+                    else
+                    {
+                        PublishTheSavedViews(views, epoch);
+                    }
+                    // Plan 47 CB-46 (#1955), Codex round 3 and the owner's call: the
+                    // file changed, so the save is said even when a newer command
+                    // superseded its publication, as a builder save is. A write that
+                    // landed unindexed raises no vault event, so nothing else would
+                    // say core's caveat. A document that shut down says nothing.
+                    if (!IsShutDown)
+                    {
+                        _announce(new A11yEvent.BaseSortSavedToView(save.Column.Label, save.Ascending));
+                        if (landed is not null)
+                        {
+                            _announce(WorkspaceViewModel.LandedCaveat(Path, landed));
+                        }
+                    }
+                });
+            }
+            if (reload)
+            {
+                ReloadAfterTheSavesPublication();
+                return;
+            }
+            // As the builder save's run: the newest command's own again when
+            // it ran ahead of this write.
+            ExecuteBody(
+                Volatile.Read(ref _generation) == ranBefore ? ranBefore : save.Generation,
+                (uint)ClampedViewIndex(views.Length));
         });
     }
 
@@ -721,7 +922,10 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
     /// (INV-6 — apply-edits shares the FFI lock with executes); every
     /// refusal path announces BasesViewSaveFailed before the
     /// UI-context continuation gets false, so a save is never a
-    /// silent no-op (red team round 1).</summary>
+    /// silent no-op (red team round 1). Plan 47 CB-46 (#1955), A9: a
+    /// write that landed while the index commit failed is a save; it
+    /// completes true and core's caveat follows the builder's own line
+    /// (<see cref="ReopenAfterALandedWriteLocked"/>).</summary>
     public void ApplyBuilderEdits(IReadOnlyList<BaseEdit> edits, Action<bool> completed)
     {
         // WB-14 (#1397): a Failed document whose definition was read accepts
@@ -738,27 +942,88 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
         }
         int generation = Interlocked.Increment(ref _generation);
         BaseEdit[] batch = edits.ToArray();
+        int editedDefinition = _publishedDefinition;
         StartWork(() =>
         {
             BaseViewSummary[] views;
+            int ranBefore;
+            VaultException.SavedButUnindexed? landed = null;
+            bool reload = false;
             try
             {
                 lock (_ffiLock)
                 {
-                    if (_handle is not { } handle)
+                    // The edits name views by index, so they are written only over
+                    // the definition they were made on (Codex round 16).
+                    if (_handle is not { } handle || _definitionEpoch != editedDefinition)
                     {
+                        string refusal = _handle is null
+                            ? "the base is not open"
+                            : "the base is not ready to accept edits";
                         Post(() =>
                         {
-                            _announce(new A11yEvent.BasesViewSaveFailed(
-                                "the base is not open"));
+                            _announce(new A11yEvent.BasesViewSaveFailed(refusal));
                             completed(false);
                         });
                         return;
                     }
                     ApplyEditsHookForTests?.Invoke(batch);
-                    _session.BaseApplyEdits(handle, batch);
+                    int definition = _definitionEpoch;
+                    try
+                    {
+                        _session.BaseApplyEdits(handle, batch);
+                    }
+                    catch (VaultException.SavedButUnindexed unindexed)
+                    {
+                        landed = unindexed;
+                        if (ReopenAfterALandedWriteLocked(unindexed.newContentHash) is { } reopened)
+                        {
+                            handle = reopened;
+                            // The reopen dropped the engine's transient sort with
+                            // the old handle (the red team's F4).
+                            PostTheSortIndicatorClearLocked();
+                        }
+                        else
+                        {
+                            reload = true;
+                        }
+                    }
                     Volatile.Write(ref _loadedDefinitionHash, _session.BaseDefinitionHash(handle));
                     views = _session.BaseViews(handle);
+                    // As the sort save's: the reopen found another program's
+                    // definition.
+                    reload |= _definitionEpoch != definition;
+                    _handleViews = views;
+                    int epoch = _handleEpoch;
+                    ranBefore = _lastRunGeneration;
+                    // Posted under the lock, so an older save's views never
+                    // publish over a newer one's (Codex round 15).
+                    //
+                    // The write LANDED — the watcher echo is coming, unless it
+                    // landed unindexed, which raises no vault event (plan 47 CB-46,
+                    // the lead's ruling (a)).
+                    if (landed is null)
+                    {
+                        Post(() => DefinitionSelfSaved?.Invoke(Path));
+                    }
+                    Post(() =>
+                    {
+                        if (Volatile.Read(ref _generation) == generation)
+                        {
+                            PublishDefinitionAvailability(unavailable: false);
+                            Views = views;
+                            SortState = null;
+                        }
+                        else
+                        {
+                            PublishTheSavedViews(views, epoch);
+                        }
+                        completed(true);
+                        if (landed is not null)
+                        {
+                            _announce(WorkspaceViewModel.LandedCaveat(Path, landed));
+                        }
+                    });
                 }
             }
             catch (VaultException failure)
@@ -774,20 +1039,176 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                 });
                 return;
             }
-            // The write LANDED — the watcher echo is coming.
-            Post(() => DefinitionSelfSaved?.Invoke(Path));
-            Post(() =>
+            if (reload)
             {
-                if (Volatile.Read(ref _generation) == generation)
-                {
-                    PublishDefinitionAvailability(unavailable: false);
-                    Views = views;
-                    SortState = null;
-                }
-                completed(true);
-            });
-            ExecuteBody(generation, (uint)ClampedViewIndex(views.Length), freshViews: views);
+                ReloadAfterTheSavesPublication();
+                return;
+            }
+            // Plan 47 CB-46 (#1955), Codex round 5: this save writes whatever
+            // the generation, so a newer command can run ahead of its write.
+            // That command's rows (or its "no executable views") are the
+            // replaced definition's, and no vault event brings the written
+            // one, since the save's echo swallows it. When it is still the
+            // newest, the run here is its own again, under its generation, so
+            // nothing it still has to say, as "Base refreshed.", is dropped.
+            // Runs post their outcomes under the lock, so its first outcome
+            // is published before this one. A command newer than that one
+            // runs after the write, and this run declines as superseded.
+            ExecuteBody(
+                Volatile.Read(ref _generation) == ranBefore ? ranBefore : generation,
+                (uint)ClampedViewIndex(views.Length));
         });
+    }
+
+    /// <summary>Plan 47 CB-46 (#1955), A8 and A9: core answers
+    /// <c>SavedButUnindexed</c> from <c>base_apply_edits</c> when the
+    /// definition's bytes landed and the index commit failed, and it answers
+    /// before it moves the handle to the new definition, so the handle keeps
+    /// the superseded parse and hash and its next edit would be refused as a
+    /// conflict with the bytes on disk. The write landed, so the handle is
+    /// reopened from the file as a load opens it (<see cref="LoadBody"/>), in
+    /// the save's own body under the lock: the save's publication follows, and
+    /// nothing a load resets on the way (Loading, the quick filter, the active
+    /// view) is touched. The rows come from the index of notes, which the
+    /// write does not change. A reopen that fails (the file gone or unreadable
+    /// since the write) returns null and leaves the handle open on the
+    /// superseded definition; the save then says what it would have said, as
+    /// the bytes landed, and reloads the document after its own publication
+    /// (<see cref="ReloadAfterTheSavesPublication"/>), since a write that
+    /// landed unindexed raises no vault event to reload it. The save reloads
+    /// the same way when the reopen found another program's definition
+    /// (<see cref="_definitionEpoch"/> moved). The caller holds
+    /// <c>_ffiLock</c>.</summary>
+    private ulong? ReopenAfterALandedWriteLocked(string landedHash)
+    {
+        OpenedBase opened;
+        using (var cancel = new CancelToken())
+        {
+            _executeCancel = cancel;
+            try
+            {
+                if (ReopenFaultForTests?.Invoke() is { } fault)
+                {
+                    throw fault;
+                }
+                opened = _session.OpenBaseCancellable(Path, cancel);
+            }
+            catch (VaultException)
+            {
+                return null;
+            }
+            finally
+            {
+                _executeCancel = null;
+            }
+        }
+        CloseHandleLocked();
+        _handle = opened.Handle;
+        if (!string.Equals(opened.ContentHash, landedHash, StringComparison.Ordinal))
+        {
+            _definitionEpoch++;
+        }
+        _ = Interlocked.Increment(ref _handleEpoch);
+        _ = Interlocked.Increment(ref _opensForTests);
+        // The reopened handle's views, at once: the caller's own read comes after other calls
+        // that could fail, and a run must never find the empty list the close left.
+        _handleViews = _session.BaseViews(opened.Handle);
+        return opened.Handle;
+    }
+
+    /// <summary>Plan 47 CB-46 (#1955), the lead's ruling (b): a save that
+    /// landed unindexed and whose reopen failed holds the superseded
+    /// definition, and no vault event follows the write, so the save reloads
+    /// the document itself, posted after its own publication so the reader
+    /// hears the save's line and core's caveat first. The save runs no
+    /// execute of its own over the superseded definition. The reload is
+    /// <see cref="Load()"/>: silent, through Loading (which lands the keys
+    /// out of the quick filter and the view picker it turns off, and clears
+    /// the quick filter), onto the landed bytes; when its open fails too,
+    /// the document is Failed with the open's sentence, as any load's.</summary>
+    private void ReloadAfterTheSavesPublication() => Post(Load);
+
+    /// <summary>Plan 47 CB-46 (#1955), Codex round 1: a save's views, published whatever the
+    /// generation while the handle it wrote through is still the document's (the
+    /// <paramref name="epoch"/> it captured with them is current) and the document is not
+    /// shut down. UI thread.</summary>
+    private void PublishTheSavedViews(IReadOnlyList<BaseViewSummary> views, int epoch)
+    {
+        if (!IsShutDown && Volatile.Read(ref _handleEpoch) == epoch)
+        {
+            PublishViewsIfChanged(views);
+        }
+    }
+
+    /// <summary>Sets <see cref="Views"/> only when the list differs from the published one:
+    /// an equal list in a new array would rebuild the view picker for nothing. UI
+    /// thread.</summary>
+    private void PublishViewsIfChanged(IReadOnlyList<BaseViewSummary> views)
+    {
+        if (!ReferenceEquals(views, _views) && !views.SequenceEqual(_views))
+        {
+            Views = views;
+        }
+    }
+
+    /// <summary>Plan 47 CB-46 (#1955), the red team's F4 and its shape on
+    /// the sort save's ordinary path: the engine's transient sort was just
+    /// cleared (a sort saved to the view clears it, and a landed builder
+    /// save's reopen drops it with the old handle), so the sort indicator
+    /// falls with it whatever the generation, as a load's does. A newer
+    /// generation's publication skips the save's own generation-checked
+    /// clear, and a kept indicator over rows run without the sort would let
+    /// Save Sort to View persist a sort the rows do not show. Posted under
+    /// the lock, so a sort a later body applies to the handle posts its
+    /// indicator after this clear. The caller holds <c>_ffiLock</c>.</summary>
+    private void PostTheSortIndicatorClearLocked() => Post(() => SortState = null);
+
+    /// <summary>Plan 47 CB-46 (#1955): puts <paramref name="sort"/> back on the engine: a sort
+    /// that ran ahead of a sort save, after the save's write cleared it, or the one the
+    /// indicator shows. False when the engine refuses it. The caller holds
+    /// <c>_ffiLock</c>.</summary>
+    private bool TrySetTheEngineSortLocked(ulong handle, TransientSort sort)
+    {
+        try
+        {
+            _session.BaseSetTransientSort(handle, sort.View, sort.ColumnId, sort.Ascending);
+        }
+        catch (VaultException)
+        {
+            return false;
+        }
+        _engineSort = sort;
+        return true;
+    }
+
+    /// <summary>Plan 47 CB-46 (#1955), Codex round 14: a sort that ran and was superseded before
+    /// it published was never said or shown, so <paramref name="generation"/>'s run, which
+    /// superseded it, must not show its order. The engine goes back to the sort the indicator
+    /// shows, or to none. Every command starts on the UI thread, where a sort publishes, so by
+    /// the time a newer command runs the sort has been shown or never will be. The caller
+    /// holds <c>_ffiLock</c>.</summary>
+    private void DropASortNeverShownLocked(ulong handle, int generation)
+    {
+        if (_engineSort is not { } held
+            || held.Generation == generation
+            || held.Generation <= Volatile.Read(ref _lastShownSortGeneration))
+        {
+            return;
+        }
+        if (_shownSort is { } shown && TrySetTheEngineSortLocked(handle, shown))
+        {
+            return;
+        }
+        try
+        {
+            _session.BaseSetTransientSort(handle, held.View, columnId: null, ascending: true);
+        }
+        catch (VaultException)
+        {
+            // A refused clear on a dying handle is survivable, as a pending
+            // clear's is.
+        }
+        _engineSort = null;
     }
 
     /// <summary>Mac's slateSortYAML shape.</summary>
@@ -1208,6 +1629,7 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
     private void LoadBody(int generation, CancellationToken cancellation)
     {
         ulong handle;
+        int definition;
         BaseViewSummary[] views;
         try
         {
@@ -1250,10 +1672,18 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                     }
                 }
                 _handle = handle;
+                // The hash held is that of the last definition opened or written.
+                if (!string.Equals(definitionHash, _loadedDefinitionHash, StringComparison.Ordinal))
+                {
+                    _definitionEpoch++;
+                }
+                _ = Interlocked.Increment(ref _handleEpoch);
                 _ = Interlocked.Increment(ref _opensForTests);
                 Volatile.Write(ref _loadedDefinitionHash, definitionHash);
+                definition = _definitionEpoch;
                 AfterOpenForTests?.Invoke();
                 views = _session.BaseViews(handle);
+                _handleViews = views;
             }
         }
         catch (VaultException exception)
@@ -1280,20 +1710,22 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
             }
             PublishDefinitionAvailability(unavailable: false);
             Views = views;
+            _publishedDefinition = definition;
             if (ActiveViewIndex >= views.Length)
             {
                 ActiveViewIndex = 0;
             }
         });
-        // The fresh view list rides as a PARAMETER: the posted Views
-        // assignment above may not have landed yet, and reading the
-        // field here published the wrong "no executable views" banner
-        // on every first asynchronous load (red team round 1 blocker —
-        // masked by synchronous test mode, where Post runs inline).
+        // The run executes the views of the handle it holds, read under the
+        // lock it takes (plan 47 CB-46, #1955), never the published field:
+        // the posted Views assignment above may not have landed yet, and
+        // reading the field here published the wrong "no executable views"
+        // banner on every first asynchronous load (red team round 1 blocker,
+        // masked by synchronous test mode, where Post runs inline). Nor this
+        // body's own list: a save can write between this lock and the run's.
         ExecuteBody(
             generation,
             (uint)ClampedViewIndex(views.Length),
-            freshViews: views,
             cancellation: cancellation);
     }
 
@@ -1459,66 +1891,93 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
         int generation,
         uint view,
         bool announceQuickFilterCount = false,
-        IReadOnlyList<BaseViewSummary>? freshViews = null,
         CancellationToken cancellation = default)
     {
+        BeforeExecuteForTests?.Invoke();
         // Captured once per body: the executed filter and the ACTIVE
         // flag must describe the same run (contract C5).
         string? quickFilter = NormalizedFilter();
-        BasesResultSet result;
-        BaseViewSummary? summary;
-        try
+        lock (_ffiLock)
         {
-            lock (_ffiLock)
+            // A superseded body publishes nothing: its successor does.
+            if (Volatile.Read(ref _generation) != generation)
             {
-                // A superseded body publishes nothing: its successor does.
-                if (Volatile.Read(ref _generation) != generation)
-                {
-                    return;
-                }
-
-                if (_handle is not { } handle)
-                {
-                    PostDeclinedRun(generation, cancellation);
-                    return;
-                }
-                IReadOnlyList<BaseViewSummary> viewList = freshViews ?? _views;
-                if (viewList.Count == 0)
-                {
-                    // WB-14 (#1397; contract 25 C4 as amended): a definition
-                    // with no executable view is a failed load — nothing is
-                    // executed (core would refuse view 0 as out of range), and
-                    // the handle stays open, since the definition was read
-                    // and is what the repair edits.
-                    PostNoExecutableViews(generation, cancellation);
-                    return;
-                }
-                summary = viewList.Count > view ? viewList[(int)view] : null;
-                DrainPendingSortClearsLocked(handle);
-                using var cancel = new CancelToken();
-                _executeCancel = cancel;
-                // W7-7 PR 7: the rescan's cancellation trips this execute's
-                // token, as Shutdown does. Declared after the token, so it
-                // is disposed first — a running callback completes before
-                // the token goes away.
-                using CancellationTokenRegistration link = cancellation.Register(cancel.Cancel);
-                try
-                {
-                    if (ExecuteFaultForTests?.Invoke() is { } fault)
-                    {
-                        throw fault;
-                    }
-                    result = _session.BaseExecute(
-                        handle, view, ThisPath, quickFilter, cancel);
-                }
-                finally
-                {
-                    _executeCancel = null;
-                }
+                return;
             }
-        }
-        catch (VaultException exception)
-        {
+
+            if (_handle is not { } handle)
+            {
+                PostDeclinedRun(generation, cancellation);
+                return;
+            }
+            _lastRunGeneration = generation;
+            // Plan 47 CB-46 (#1955), Codex round 1: the views of the handle this run
+            // holds, read under this lock, never the published list a superseded
+            // publication left stale, nor a caller's list read before a save that wrote
+            // since (the delta pass's route (b)).
+            IReadOnlyList<BaseViewSummary> viewList = _handleViews;
+            int definition = _definitionEpoch;
+            if (viewList.Count == 0)
+            {
+                // WB-14 (#1397; contract 25 C4 as amended): a definition
+                // with no executable view is a failed load — nothing is
+                // executed (core would refuse view 0 as out of range), and
+                // the handle stays open, since the definition was read
+                // and is what the repair edits.
+                PostNoExecutableViews(generation, definition, cancellation);
+                return;
+            }
+            BaseViewSummary? summary = viewList.Count > view ? viewList[(int)view] : null;
+            DrainPendingSortClearsLocked(handle);
+            DropASortNeverShownLocked(handle, generation);
+            using var cancel = new CancelToken();
+            _executeCancel = cancel;
+            // W7-7 PR 7: the rescan's cancellation trips this execute's
+            // token, as Shutdown does. Declared after the token, so it
+            // is disposed first — a running callback completes before
+            // the token goes away.
+            using CancellationTokenRegistration link = cancellation.Register(cancel.Cancel);
+            BasesResultSet result;
+            try
+            {
+                if (ExecuteFaultForTests?.Invoke() is { } fault)
+                {
+                    throw fault;
+                }
+                result = _session.BaseExecute(
+                    handle, view, ThisPath, quickFilter, cancel);
+            }
+            catch (VaultException exception)
+            {
+                Post(() =>
+                {
+                    if (Volatile.Read(ref _generation) != generation
+                        || cancellation.IsCancellationRequested)
+                    {
+                        return;
+                    }
+                    _publishedDefinition = definition;
+                    // Previous rows and handle stay in place — a failed
+                    // refresh must never blank the pane (contract C9).
+                    string message = BasePhrase.ExecuteFailed(exception);
+                    PublishDegraded(message);
+                    // Codex PR 7 round 5, fix 1: a terminal outcome, and an
+                    // operation failure.
+                    RecordTerminalOutcome(message);
+                    // The write-outcome continuations still run: each
+                    // outcome describes its WRITE (which landed), and the
+                    // retained rows are what the row-presence check reads
+                    // — the mac degraded-refresh shape.
+                    SettleFunnelOutcomes(null);
+                });
+                return;
+            }
+            finally
+            {
+                _executeCancel = null;
+            }
+            // Posted under the lock, as the failure above is, so outcomes
+            // publish in the order they ran (ApplyBuilderEdits relies on it).
             Post(() =>
             {
                 if (Volatile.Read(ref _generation) != generation
@@ -1526,45 +1985,30 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                 {
                     return;
                 }
-                // Previous rows and handle stay in place — a failed
-                // refresh must never blank the pane (contract C9).
-                string message = BasePhrase.ExecuteFailed(exception);
-                PublishDegraded(message);
-                // Codex PR 7 round 5, fix 1: a terminal outcome, and an
-                // operation failure.
-                RecordTerminalOutcome(message);
-                // The write-outcome continuations still run: each
-                // outcome describes its WRITE (which landed), and the
-                // retained rows are what the row-presence check reads
-                // — the mac degraded-refresh shape.
-                SettleFunnelOutcomes(null);
+                QuickFilterActive = quickFilter is not null;
+                _executedQuickFilter = quickFilter;
+                // The run executed views the published list does not hold (a newer generation
+                // superseded the publication that carried them): they are published with the
+                // result they produced.
+                PublishViewsIfChanged(viewList);
+                _publishedDefinition = definition;
+                PublishResult(result, summary, generation);
+                if (announceQuickFilterCount)
+                {
+                    _announce(new A11yEvent.BaseQuickFilterResult(
+                        result.ShownCount, result.UnfilteredShownCount));
+                }
             });
-            return;
         }
-        Post(() =>
-        {
-            if (Volatile.Read(ref _generation) != generation
-                || cancellation.IsCancellationRequested)
-            {
-                return;
-            }
-            QuickFilterActive = quickFilter is not null;
-            _executedQuickFilter = quickFilter;
-            PublishResult(result, summary, generation);
-            if (announceQuickFilterCount)
-            {
-                _announce(new A11yEvent.BaseQuickFilterResult(
-                    result.ShownCount, result.UnfilteredShownCount));
-            }
-        });
     }
 
-    private void PostNoExecutableViews(int generation, CancellationToken cancellation) =>
+    private void PostNoExecutableViews(int generation, int definition, CancellationToken cancellation) =>
         Post(() =>
         {
             if (Volatile.Read(ref _generation) == generation
                 && !cancellation.IsCancellationRequested)
             {
+                _publishedDefinition = definition;
                 PublishFailed(BasePhrase.NoExecutableViews);
                 _failedWithItsHandle = true;
             }
@@ -1689,9 +2133,10 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
             previous is { } p && p.ColumnIndex < result.Columns.Length
                 ? result.Columns[p.ColumnIndex].Id
                 : null;
+        TransientSort? shown = _shownSort;
         StartWork(() => SortBody(
             generation, (uint)_activeViewIndex, column, columnIndex, ascending,
-            previousColumnId, previous));
+            previousColumnId, previous, shown));
         return true;
     }
 
@@ -1702,9 +2147,9 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
         int columnIndex,
         bool ascending,
         string? previousColumnId,
-        (int ColumnIndex, bool Ascending)? previousSort)
+        (int ColumnIndex, bool Ascending)? previousSort,
+        TransientSort? shown)
     {
-        BasesResultSet result;
         try
         {
             lock (_ffiLock)
@@ -1714,7 +2159,15 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                 {
                     return;
                 }
+                BasesResultSet result;
+                _lastRunGeneration = generation;
                 DrainPendingSortClearsLocked(handle);
+                // A save that wrote since this sort was asked for cleared the
+                // sort it would roll back to, and its indicator: then there is
+                // nothing to restore (Codex round 13).
+                bool restores = _engineSort is not null
+                    && shown is not null
+                    && previousColumnId is not null;
                 _session.BaseSetTransientSort(handle, view, column.Id, ascending);
                 try
                 {
@@ -1748,8 +2201,9 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                         }
                         _session.BaseSetTransientSort(
                             handle, view,
-                            previousSort is null ? null : previousColumnId,
+                            restores ? previousColumnId : null,
                             previousSort?.Ascending ?? true);
+                        _engineSort = restores ? shown : null;
                     }
                     catch (VaultException)
                     {
@@ -1799,6 +2253,25 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                     });
                     return;
                 }
+                var applied = new TransientSort(generation, view, column.Id, ascending, _definitionEpoch);
+                _engineSort = applied;
+                // Posted under the lock, as ExecuteBody's result is.
+                Post(() =>
+                {
+                    if (Volatile.Read(ref _generation) != generation)
+                    {
+                        return;
+                    }
+                    Result = result;
+                    SortState = (columnIndex, ascending);
+                    _shownSort = applied;
+                    Volatile.Write(ref _lastShownSortGeneration, generation);
+                    RecordTerminalOutcome(null);
+                    RetireTheArrivedMoves(result.Rows.Select(row => row.FilePath), generation);
+                    ResultPublished?.Invoke(this, EventArgs.Empty);
+                    _announce(new A11yEvent.BaseSortedByColumn(column.Label, ascending));
+                    SettleFunnelOutcomes(result);
+                });
             }
         }
         catch (VaultException)
@@ -1815,22 +2288,7 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                     SettleFunnelOutcomes(null);
                 }
             });
-            return;
         }
-        Post(() =>
-        {
-            if (Volatile.Read(ref _generation) != generation)
-            {
-                return;
-            }
-            Result = result;
-            SortState = (columnIndex, ascending);
-            RecordTerminalOutcome(null);
-            RetireTheArrivedMoves(result.Rows.Select(row => row.FilePath), generation);
-            ResultPublished?.Invoke(this, EventArgs.Empty);
-            _announce(new A11yEvent.BaseSortedByColumn(column.Label, ascending));
-            SettleFunnelOutcomes(result);
-        });
     }
 
     /// <summary>Non-blocking in production: the close runs off the
@@ -1904,6 +2362,9 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
     private void CloseHandleLocked()
     {
         _pendingSortClears.Clear();
+        _engineSort = null;
+        _handleViews = [];
+        _ = Interlocked.Increment(ref _handleEpoch);
         if (_handle is { } handle)
         {
             _handle = null;
@@ -1933,6 +2394,7 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
             {
                 // A refused clear on a dying handle is survivable.
             }
+            _engineSort = null;
         }
         _pendingSortClears.Clear();
     }

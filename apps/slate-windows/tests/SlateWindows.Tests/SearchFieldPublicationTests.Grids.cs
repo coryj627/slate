@@ -663,6 +663,156 @@ public sealed partial class SearchFieldPublicationTests
         findings.AssertNone("A Bases publication with the keys in the quick filter did not keep the reader's row as the grid's current cell");
     });
 
+    /// <summary>Plan 47 CB-46 (#1955), the lead's ruling 3: a sort saved to the view keeps the
+    /// reader's place, and so does one whose bytes landed while the index commit failed (core's
+    /// <c>SavedButUnindexed</c>, through the <c>SLATE_TEST_FAULT_AFTER_WRITE</c> seam), which
+    /// reopens the definition from disk. The reader filters to topic-4, sorts by name descending
+    /// and takes topic-45 in the grid. After the save the keys are on topic-45 in the same
+    /// column, the grid's current row is topic-45 and the base keeps it selected, the quick
+    /// filter and its ten rows stay, the base never passed through Loading, the grid said
+    /// nothing, and the shell said the save's line (and, for the landed save, core's caveat
+    /// after it) and nothing else. The first case is the normal save's baseline.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ASortSavedToTheViewKeepsTheReadersPlace(bool landedUnindexed) => Sta(() =>
+    {
+        const string basePath = "Landed Place.base";
+        using var host = new ShownShell([.. BaseFixture().Select(file => file.Path == "Notes.base" ? (basePath, file.Text) : file)]);
+        WindowActivation.Activate(host.Shell);
+        (BaseSurfaceView surface, BaseDocumentViewModel model) = OpenTheBase(host, basePath: basePath);
+        AccessibleDataGrid grid = surface.GridForTests;
+        TextBox field = surface.QuickFilterForTests;
+        field.Text = "topic-4";
+        SettleUntil(host, () => model.QuickFilterActive && grid.Grid.Items.Count == 10, "premise: the filter 'topic-4' never published");
+        DrainTheBase(host, model);
+        Assert.True(model.ApplySortFromGrid(0, ascending: false), "premise: the base refused the sort");
+        SettleUntil(host, () => model.SortState is { } sort && !sort.Ascending, "premise: the sort never published");
+        DrainTheBase(host, model);
+        Assert.True(model.QuickFilterActive && grid.Grid.Items.Count == 10, "premise: the sort dropped the quick filter");
+        SeatTheReader(host, grid, model);
+        int? column = grid.Grid.CurrentCell.Column?.DisplayIndex;
+        Assert.NotNull(column);
+        var states = new List<BaseLoadState>();
+        model.PropertyChanged += (_, changed) =>
+        {
+            if (changed.PropertyName == nameof(BaseDocumentViewModel.State))
+            {
+                states.Add(model.State);
+            }
+        };
+        List<A11yEvent> said = Tap(grid);
+        int before = host.Announced.Count;
+
+        using (EnvFaultLock.Acquire())
+        {
+            Environment.SetEnvironmentVariable("SLATE_TEST_FAULT_AFTER_WRITE", landedUnindexed ? "Landed Place" : null);
+            try
+            {
+                model.SaveSortToView();
+                DrainTheBase(host, model);
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable("SLATE_TEST_FAULT_AFTER_WRITE", null);
+            }
+        }
+
+        DrainTheBase(host, model);
+        string label = landedUnindexed ? "the save that landed unindexed" : "the save";
+        Assert.True(
+            File.ReadAllText(Path.Combine(host.Root, basePath)).Contains("direction: DESC", StringComparison.Ordinal),
+            $"premise: {label} never wrote the sort");
+        var findings = new Findings();
+        A11yEvent[] spoken = [.. host.Announced.Skip(before)];
+        Type[] expected = landedUnindexed
+            ? [typeof(A11yEvent.BaseSortSavedToView), typeof(A11yEvent.CreatePublishedUnindexed)]
+            : [typeof(A11yEvent.BaseSortSavedToView)];
+        findings.Expect(
+            spoken.Select(line => line.GetType()).SequenceEqual(expected),
+            $"{label} said [{string.Join(" | ", spoken)}], not [{string.Join(" | ", expected.Select(type => type.Name))}]");
+        findings.Expect(model.SortState is null, $"after {label} the transient sort is still {model.SortState}");
+        findings.Expect(!states.Contains(BaseLoadState.Loading), $"{label} took the base through {string.Join(", ", states)}");
+        findings.Expect(model.State == BaseLoadState.Ready, $"after {label} the base is {model.State}, not Ready");
+        findings.Expect(KeysOnKeptRow(grid), $"after {label} the keys are on {KeysAt(grid)}, not {KeptNote}");
+        findings.Expect(
+            grid.Grid.CurrentCell.Column?.DisplayIndex == column,
+            $"after {label} the current column is {grid.Grid.CurrentCell.Column?.DisplayIndex.ToString() ?? "none"}, not {column}");
+        findings.Expect(CurrentIsKeptRow(grid), $"after {label} the grid's current row is {CurrentAt(grid)}, not {KeptNote}");
+        findings.Expect(model.SelectedRow?.FilePath == KeptNote, $"after {label} the base keeps {model.SelectedRow?.FilePath ?? "no row"} selected, not {KeptNote}");
+        findings.Expect(
+            field.Text == "topic-4" && model.QuickFilterActive && grid.Grid.Items.Count == 10,
+            $"after {label} the quick filter reads '{field.Text}' (active {model.QuickFilterActive}) over {grid.Grid.Items.Count} rows, not 'topic-4' over 10");
+        findings.Expect(!said.Any(line => line is A11yEvent.GridRowMoved or A11yEvent.GridCellMoved), $"{label} moved the grid aloud: {string.Join(" | ", said)}");
+        findings.AssertNone($"A sort saved to the view ({label}) cost the reader their place");
+    });
+
+    /// <summary>Plan 47 CB-46 (#1955), the lead's ruling (b): a sort save that landed
+    /// unindexed and whose reopen from the file failed reloads the document after its own
+    /// publication. The reload passes through Loading, which takes the keys out of the quick
+    /// filter and the view picker it turns off (<c>RegionFocusGuard.LandBeforeLeaving</c>), so
+    /// the reader's keys start in the quick filter. After the reload settles the keys are on a
+    /// live element inside the surface, the base is Ready on the landed bytes, and the shell
+    /// said the save's line and core's caveat and nothing else.</summary>
+    [Fact]
+    public void ALandedSortSaveWhoseReopenFailedReloadsWithTheKeysOnALiveElement() => Sta(() =>
+    {
+        const string basePath = "Landed Reload.base";
+        using var host = new ShownShell([.. BaseFixture().Select(file => file.Path == "Notes.base" ? (basePath, file.Text) : file)]);
+        WindowActivation.Activate(host.Shell);
+        (BaseSurfaceView surface, BaseDocumentViewModel model) = OpenTheBase(host, basePath: basePath);
+        AccessibleDataGrid grid = surface.GridForTests;
+        TextBox field = surface.QuickFilterForTests;
+        Assert.True(model.ApplySortFromGrid(0, ascending: false), "premise: the base refused the sort");
+        SettleUntil(host, () => model.SortState is { } sort && !sort.Ascending, "premise: the sort never published");
+        DrainTheBase(host, model);
+        Assert.True(field.Focus(), "premise: the quick filter refused the keys");
+        host.Settle();
+        var states = new List<BaseLoadState>();
+        model.PropertyChanged += (_, changed) =>
+        {
+            if (changed.PropertyName == nameof(BaseDocumentViewModel.State))
+            {
+                states.Add(model.State);
+            }
+        };
+        int before = host.Announced.Count;
+        model.ReopenFaultForTests = () => new VaultException.Io("reopen refused");
+
+        using (EnvFaultLock.Acquire())
+        {
+            Environment.SetEnvironmentVariable("SLATE_TEST_FAULT_AFTER_WRITE", "Landed Reload");
+            try
+            {
+                model.SaveSortToView();
+                DrainTheBase(host, model);
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable("SLATE_TEST_FAULT_AFTER_WRITE", null);
+                model.ReopenFaultForTests = null;
+            }
+        }
+
+        DrainTheBase(host, model);
+        string landed = File.ReadAllText(Path.Combine(host.Root, basePath));
+        Assert.True(landed.Contains("direction: DESC", StringComparison.Ordinal), "premise: the landed save never wrote the sort");
+        var findings = new Findings();
+        A11yEvent[] spoken = [.. host.Announced.Skip(before)];
+        findings.Expect(
+            spoken.Select(line => line.GetType()).SequenceEqual([typeof(A11yEvent.BaseSortSavedToView), typeof(A11yEvent.CreatePublishedUnindexed)]),
+            $"the landed save whose reopen failed said [{string.Join(" | ", spoken)}], not the save's line and core's caveat alone");
+        findings.Expect(states.Contains(BaseLoadState.Loading), $"the landed save whose reopen failed never reloaded the base: its states were [{string.Join(", ", states)}]");
+        findings.Expect(model.State == BaseLoadState.Ready, $"after the reload the base is {model.State}, not Ready");
+        findings.Expect(
+            model.LoadedDefinitionHash == SlateUniffiMethods.EditorTextContentHash(landed),
+            "after the reload the base does not hold the landed bytes' hash");
+        findings.Expect(
+            Keyboard.FocusedElement is UIElement { IsVisible: true, IsEnabled: true } && surface.IsKeyboardFocusWithin,
+            $"after the reload the keys are on {Keyboard.FocusedElement?.GetType().Name ?? "nothing"} ({KeysAt(grid)}), not a live element inside the surface");
+        findings.AssertNone("A landed sort save whose reopen failed did not reload with the keys on a live element");
+    });
+
     /// <summary>The red team's M1 (CB-35b; the lead keeps the broad landing): the surface's one
     /// landing, <c>BaseSurfaceView.LandInSurface</c>, serves Escape from the quick filter, the
     /// tab landing (<c>MainWindow</c>'s editor region, F6's ring) and the region guard's
@@ -2166,6 +2316,185 @@ public sealed partial class SearchFieldPublicationTests
             spent <= bound,
             $"{spent:N0} path comparisons spent matching the kept row over {shown.Length} shown rows with {count} held moves, past the bound of the exact count, {exact:N0}, plus 5%, {bound:N0}");
     }
+
+    /// <summary>Plan 47 CB-46 (#1955), the lead's ruling 5: the kept row's match brings each
+    /// shown row through an index of the held moves built once per match, not through the whole
+    /// list of moves row by row. <see cref="TheKeptRowsMatchOverThousandsOfShownRowsAndHeldMovesStaysCheap"/>'s
+    /// fixture: 6,000 rows, 3,000 of them under per-file moves, 3,000 held moves, and a kept row
+    /// current through every move. The match still takes the last row, and the walk of the held
+    /// moves through <c>WorkspaceViewModel.TryMovePath</c> is the kept row's alone: at most M
+    /// path comparisons (here none, since no move comes after its sequence), where the row by
+    /// row walk made 13,501,500. The index's own walks (<c>BaseSurfaceView.MatchPathWalksForTests</c>)
+    /// are one per held move indexed and one per row looked up: N + M, 9,000, exactly.</summary>
+    [Fact]
+    public void TheKeptRowsMatchWalksTheHeldMovesOnceNotOncePerRow()
+    {
+        const int count = 3000;
+        BasesRow[] moving = [.. Enumerable.Range(0, count).Select(index => new BasesRow($"Projects/topic-{index:D4}.md", null, [], string.Empty))];
+        BasesRow[] staying = [.. Enumerable.Range(0, count).Select(index => new BasesRow($"Other/note-{index:D4}.md", null, [], string.Empty))];
+        BasesRow[] shown = [.. staying, .. moving];
+        BaseDocumentViewModel.RowMove[] moves = [.. moving.Select((row, index) => new BaseDocumentViewModel.RowMove(
+            row.FilePath, "Archive/" + row.FilePath["Projects/".Length..], index + 1, 1))];
+        var kept = new BasesRow(moves[^1].Destination, null, [], string.Empty);
+
+        long before = WorkspaceViewModel.PathComparisonsForTests;
+        long walksBefore = BaseSurfaceView.MatchPathWalksForTests;
+        BasesRow? match = BaseSurfaceView.MatchOf(shown, row => row, kept, count, moves);
+        long spent = WorkspaceViewModel.PathComparisonsForTests - before;
+        long walks = BaseSurfaceView.MatchPathWalksForTests - walksBefore;
+
+        Assert.True(ReferenceEquals(match, shown[^1]), $"the match took {match?.FilePath ?? "no row"}, not {shown[^1].FilePath}");
+        Assert.True(
+            walks == shown.Length + moves.Length,
+            $"the match made {walks:N0} path walks through its index of held moves over {shown.Length} shown rows and {moves.Length} held moves, not one per row and one per move, {shown.Length + moves.Length:N0}");
+        Assert.True(
+            spent <= count,
+            $"{spent:N0} path comparisons through the held moves' walk to match the kept row over {shown.Length} shown rows with {count} held moves; the kept row's own walk is at most {count}, and the rows go through the index");
+    }
+
+    /// <summary>Plan 47 CB-46 (#1955), the lead's ruling 5: the kept row's match through the
+    /// index of held moves gives the answer the row by row walk gave, pinned against a copy of
+    /// that walk (<see cref="MatchOfAsItWalked"/>) and against today's answers: chains (a to b,
+    /// then b to c), a swap, a folder move over a file, a file move listed before or after the
+    /// folder move that covers it (the first in the list wins), case-only moves of a file and a
+    /// folder, the kept row brought only through the moves after its sequence, a row no move
+    /// covers taken before one a move covers, task rows told apart by their ordinal, and no
+    /// match. The red team's nit: a row path with a trailing slash or a backslash, which the
+    /// walk compares as it is when no move covers it and normalized when one does.</summary>
+    [Fact]
+    public void TheKeptRowsMatchThroughTheIndexGivesTheWalksAnswer()
+    {
+        (string, string)[] chain = [("a.md", "b.md"), ("b.md", "c.md")];
+        (string, string)[] swap = [("x.md", "y.md"), ("y.md", "x.md")];
+        (string, string)[] folder = [("Projects", "Archive")];
+        (string, string)[] fileFirst = [("Projects/a.md", "Elsewhere/a.md"), ("Projects", "Archive")];
+        (string, string)[] folderFirst = [("Projects", "Archive"), ("Projects/a.md", "Elsewhere/a.md")];
+        (string Name, string[] Rows, (string Source, string Destination)[] Moves, string Kept, long KeptSeq, string? Expected)[] cases =
+        [
+            ("no moves", ["a.md", "b.md"], [], "b.md", 0, "b.md"),
+            ("no moves and no match", ["a.md", "b.md"], [], "c.md", 0, null),
+            ("a chain, the kept row through both", ["a.md", "b.md", "c.md"], chain, "c.md", 2, "c.md"),
+            ("a chain, only the moved rows shown", ["a.md", "b.md"], chain, "c.md", 2, "b.md"),
+            ("a chain, the kept row through neither", ["a.md", "b.md", "c.md"], chain, "a.md", 0, "a.md"),
+            ("a chain, the kept row through the first only", ["c.md", "a.md"], chain, "b.md", 1, "c.md"),
+            ("a chain, the kept row through both at the middle path", ["a.md", "b.md"], chain, "b.md", 2, "a.md"),
+            ("the kept row through the moves after its sequence", ["b.md", "c.md"], chain, "b.md", 1, "c.md"),
+            ("the kept row through no move after its sequence", ["b.md", "c.md"], chain, "b.md", 2, null),
+            ("a swap, the kept row current", ["x.md", "y.md"], swap, "y.md", 2, "x.md"),
+            ("a swap, the kept row through neither", ["y.md", "x.md"], swap, "x.md", 0, "x.md"),
+            ("a folder move, the new row listed after the old", ["Projects/a.md", "Archive/a.md", "Other/a.md"], folder, "Archive/a.md", 1, "Archive/a.md"),
+            ("a folder move, only the old rows shown", ["Projects/b.md", "Projects/a.md"], folder, "Archive/a.md", 1, "Projects/a.md"),
+            ("a note made again at the old path", ["Projects/a.md", "Archive/a.md"], folder, "Projects/a.md", 1, null),
+            ("a file move listed before the folder move", ["Projects/a.md", "Archive/a.md"], fileFirst, "Elsewhere/a.md", 2, "Projects/a.md"),
+            ("a file move listed before the folder move, kept at the folder's path", ["Projects/a.md"], fileFirst, "Archive/a.md", 2, null),
+            ("a folder move listed before the file move", ["Projects/a.md"], folderFirst, "Archive/a.md", 2, "Projects/a.md"),
+            ("a folder move listed before the file move, kept at the file's path", ["Projects/a.md"], folderFirst, "Elsewhere/a.md", 2, null),
+            ("a case-only file move", ["Notes/a.md"], [("Notes/a.md", "Notes/A.md")], "Notes/A.md", 1, "Notes/a.md"),
+            ("a case-only file move, both spellings shown", ["Notes/a.md", "Notes/A.md"], [("Notes/a.md", "Notes/A.md")], "Notes/A.md", 1, "Notes/A.md"),
+            ("a case-only folder move", ["notes/a.md", "Notes/a.md"], [("notes", "Notes")], "Notes/a.md", 1, "Notes/a.md"),
+            ("a case-only folder move, the kept row through it", ["notes/a.md"], [("notes", "Notes")], "notes/a.md", 0, "notes/a.md"),
+            ("task rows told apart by ordinal", ["a.md#0", "a.md#1"], [], "a.md#1", 0, "a.md#1"),
+            ("task rows under a folder move", ["Projects/a.md#0", "Projects/a.md#1"], folder, "Archive/a.md#1", 1, "Projects/a.md#1"),
+            ("a trailing slash on a row, with no moves", ["a.md/"], [], "a.md", 0, null),
+            ("a backslash on a row no move covers", ["Notes\\a.md"], [("Other", "Moved")], "Notes/a.md", 1, null),
+            ("a backslash on a row a folder move covers", ["Projects\\a.md"], folder, "Archive/a.md", 1, "Projects\\a.md"),
+            ("a trailing slash on the kept row", ["a.md"], [], "a.md/", 0, null),
+        ];
+        var findings = new Findings();
+        foreach ((string name, string[] rows, (string Source, string Destination)[] pairs, string keptAt, long keptSeq, string? expected) in cases)
+        {
+            BasesRow[] shown = [.. rows.Select(TaskRow)];
+            BaseDocumentViewModel.RowMove[] moves = [.. pairs.Select((pair, index) => new BaseDocumentViewModel.RowMove(pair.Source, pair.Destination, index + 1, 1))];
+            BasesRow kept = TaskRow(keptAt);
+            BasesRow? walked = MatchOfAsItWalked(shown, kept, keptSeq, moves);
+            BasesRow? indexed = BaseSurfaceView.MatchOf(shown, row => row, kept, keptSeq, moves);
+            findings.Expect(ReferenceEquals(indexed, walked), $"{name}: the index took {RowName(indexed)}, the walk {RowName(walked)}");
+            findings.Expect(RowName(walked) == (expected ?? "no row"), $"{name}: the walk took {RowName(walked)}, not {expected ?? "no row"}");
+        }
+
+        findings.AssertNone("The kept row's match through the index of held moves did not give the walk's answer");
+    }
+
+    /// <summary>Plan 47 CB-46 (#1955), the lead's ruling 5: the same pin over 2,000 cases drawn
+    /// from a fixed seed, over two folders and their case-only twins, nested once, three file
+    /// names with a case-only pair, task ordinals, up to six moves of a file or a folder (a
+    /// source may repeat, and a path may move onto another's), up to eight rows, and a kept row
+    /// at any sequence. Each case's answer through the index is the very row the walk took. A
+    /// guard: it holds before the index too.</summary>
+    [Fact]
+    public void TheKeptRowsMatchThroughTheIndexGivesTheWalksAnswerOverDrawnCases()
+    {
+        var random = new Random(4613);
+        string[] folders = ["P", "p", "Q", "P/R", "p/R", "Q/R"];
+        string[] files = ["a.md", "A.md", "b.md"];
+        string AnyFile() => (random.Next(3) == 0 ? string.Empty : folders[random.Next(folders.Length)] + "/") + files[random.Next(files.Length)];
+        string AnySource() => random.Next(2) == 0 ? folders[random.Next(folders.Length)] : AnyFile();
+        ulong? AnyOrdinal() => random.Next(3) switch { 0 => null, 1 => 0UL, _ => 1UL };
+        var findings = new Findings();
+        for (int draw = 0; draw < 2000; draw++)
+        {
+            var moves = new List<BaseDocumentViewModel.RowMove>();
+            for (int index = random.Next(7); index > 0; index--)
+            {
+                string source = AnySource();
+                string destination = folders.Contains(source) ? folders[random.Next(folders.Length)] : AnyFile();
+                moves.Add(new BaseDocumentViewModel.RowMove(source, destination, moves.Count + 1, 1));
+            }
+
+            BasesRow[] shown = [.. Enumerable.Range(0, random.Next(9)).Select(_ => new BasesRow(AnyFile(), AnyOrdinal(), [], string.Empty))];
+            var kept = new BasesRow(AnyFile(), AnyOrdinal(), [], string.Empty);
+            long keptSeq = random.Next(moves.Count + 1);
+            BasesRow? walked = MatchOfAsItWalked(shown, kept, keptSeq, moves);
+            BasesRow? indexed = BaseSurfaceView.MatchOf(shown, row => row, kept, keptSeq, moves);
+            findings.Expect(
+                ReferenceEquals(indexed, walked),
+                $"draw {draw}: rows [{string.Join(", ", shown.Select(RowName))}], moves [{string.Join(", ", moves.Select(move => $"{move.Source}->{move.Destination}"))}], kept {RowName(kept)} at {keptSeq}: the index took {RowName(indexed)}, the walk {RowName(walked)}");
+        }
+
+        findings.AssertNone("Over drawn cases the kept row's match through the index of held moves did not give the walk's answer");
+    }
+
+    /// <summary>The kept row's match as <c>BaseSurfaceView.MatchOf</c> made it before plan 47
+    /// CB-46: the kept row brought through the moves after its sequence, then each candidate
+    /// row through every held move with <c>WorkspaceViewModel.TryMovePath</c>, row by row.</summary>
+    private static BasesRow? MatchOfAsItWalked(
+        IEnumerable<BasesRow> candidates, BasesRow selected, long selectedSeq, IReadOnlyList<BaseDocumentViewModel.RowMove> moved)
+    {
+        _ = WorkspaceViewModel.TryMovePath(selected.FilePath, moved, selectedSeq, out string keptNow);
+        BasesRow? underAMove = null;
+        foreach (BasesRow row in candidates)
+        {
+            if (row.TaskOrdinal != selected.TaskOrdinal)
+            {
+                continue;
+            }
+
+            bool movesTheRow = WorkspaceViewModel.TryMovePath(row.FilePath, moved, long.MinValue, out string rowNow);
+            if (!string.Equals(rowNow, keptNow, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            if (!movesTheRow)
+            {
+                return row;
+            }
+
+            underAMove ??= row;
+        }
+
+        return underAMove;
+    }
+
+    /// <summary>A row at <paramref name="spec"/>'s path, with the task ordinal after its '#'
+    /// when it has one.</summary>
+    private static BasesRow TaskRow(string spec) =>
+        spec.Split('#') is [string path, string ordinal]
+            ? new BasesRow(path, ulong.Parse(ordinal, System.Globalization.CultureInfo.InvariantCulture), [], string.Empty)
+            : new BasesRow(spec, null, [], string.Empty);
+
+    private static string RowName(BasesRow? row) =>
+        row is null ? "no row" : row.TaskOrdinal is { } ordinal ? $"{row.FilePath}#{ordinal}" : row.FilePath;
 
     /// <summary>CB-35b, the merge judge's review of #2174, its blocker: another Slate session's
     /// rename, heard through the change feed (<c>WorkspaceViewModel.RetargetPathsForFeedRenames</c>),

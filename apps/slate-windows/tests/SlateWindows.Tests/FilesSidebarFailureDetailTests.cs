@@ -763,12 +763,16 @@ public sealed class FilesSidebarFailureDetailTests
                 localAppDataRoot: Path.Combine(rig._deviceState.Root, "device-state"),
                 treeUiContext: new PumpSynchronizationContext(),
                 treeWorker: treeWorker?.Invoke(session),
-                writeJournal: new SidebarWriteJournal(Path.Combine(rig._deviceState.Root, "journal")));
+                writeJournal: new SidebarWriteJournal(Path.Combine(rig._deviceState.Root, "journal")),
+                clipboardSequence: () => 0u);
             await rig.Settle();
             return rig;
         }
 
-        public Task Settle() => Sidebar.TreeRefreshCompletion.WaitAsync(Wait);
+        /// <summary>The tree's refresh and Copy link's publication, which
+        /// runs after its read on the tree worker (#2039).</summary>
+        public Task Settle() =>
+            Task.WhenAll(Sidebar.TreeRefreshCompletion, Sidebar.CopyWikilinkCompletion).WaitAsync(Wait);
 
         public FileTreeNodeViewModel Node(string path) =>
             Assert.Single(Sidebar.RootNodes, node => node.Path == path);

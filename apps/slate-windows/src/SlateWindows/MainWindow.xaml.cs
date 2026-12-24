@@ -591,6 +591,9 @@ public partial class MainWindow : Window
         // DS-6: what held a surface's flag can go without a word from it, when a vault
         // closes with a surface open, so a replaced source is a change to what's open too.
         ModalSource_PropertyChanged(sender, eventArgs);
+        // #2053: no word to Move To's held line here. Settings, the one surface this source
+        // holds that ranks above Move To, refuses to open over it, and Move To over Settings
+        // (ModalSurfaceTests.OnlyTheCanvasSheetsAndSettingsRankAboveMoveTo).
     }
 
     private void ObserveFileSidebar(FilesSidebarViewModel? sidebar)
@@ -989,6 +992,7 @@ public partial class MainWindow : Window
             _observedWorkspace.CanvasNodeLandingRequested -= Workspace_CanvasNodeLandingRequested;
             _observedWorkspace.PropertyChanged -= Workspace_CanvasSheetChanged;
             _observedWorkspace.PropertyChanged -= ModalSource_PropertyChanged;
+            _observedWorkspace.PropertyChanged -= Workspace_MoveToMayBeOnTopAgain;
             _observedWorkspace.PropertyChanged -= Workspace_CanvasPickerOpened;
             UnwireWorkspaceProperties(_observedWorkspace);
             UnwireWorkspaceCitations(_observedWorkspace);
@@ -1011,6 +1015,9 @@ public partial class MainWindow : Window
             workspace.CanvasNodeLandingRequested += Workspace_CanvasNodeLandingRequested;
             workspace.PropertyChanged += Workspace_CanvasSheetChanged;
             workspace.PropertyChanged += ModalSource_PropertyChanged;
+            // #2053: after ModalSource_PropertyChanged, so a canvas sheet closing over Move To
+            // has landed Move To before the sidebar hears it is on top again.
+            workspace.PropertyChanged += Workspace_MoveToMayBeOnTopAgain;
             // #1275: the workspace's message boxes are owned by the shell,
             // so they disable it — the signal the modal-loop monitor reads —
             // even when the shell is not the active window.
