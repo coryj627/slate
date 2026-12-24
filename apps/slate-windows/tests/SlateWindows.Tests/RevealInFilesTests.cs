@@ -1034,6 +1034,177 @@ public sealed class RevealInFilesTests
         shell.AssertSilentlySelected("docs/n.md", tabs);
     });
 
+    /// <summary>#1955 (CB-39's loop, which the owner's call of 2026-11-28 stopped and
+    /// recorded): as in the stepped-aside fact, the Reveal shows Files and the right pane
+    /// steps aside. The reader's Ctrl+F comes in the same pass; the fact runs the command
+    /// the window's Ctrl+F binding runs, not a key press. With the bar shut, the press is
+    /// queued behind WPF's re-evaluation, and the bar's query takes the keys behind WPF's
+    /// hand-on to the editor. With the bar still open from an earlier Ctrl+F, the press
+    /// runs ahead of the re-evaluation, and the open bar's query takes the keys off the
+    /// hidden row at once. Either way the query is the reader's own choice and no hand-on,
+    /// so the late seat selects its row silently: the query keeps the keys, nothing opens
+    /// and nothing is said. A capture made after the pass read the query as the hand-on,
+    /// and the late seat landed over Find.</summary>
+    [Theory]
+    [InlineData("behind the hand-on")]
+    [InlineData("ahead of the hand-on")]
+    public void AFindAskedInTheStepAsidePassKeepsTheKeysFromTheLateReveal(string order) => StaThread.RunPumped(() =>
+    {
+        using var shell = new RevealShell(heldTreeWork: true);
+        shell.Host.Workspace.IsFilesSidebarVisible = false;
+        shell.Host.Workspace.WorkspaceRowWidth = 700;
+        shell.Host.Settle();
+        ConnectionsLeafView surface = shell.KeysOnTheConnectionsRowOf("start.md", "docs/n.md", out TreeViewItem row);
+        Assert.True(shell.Host.Workspace.IsRightPaneVisible, "premise: the narrow window does not show the right pane alone");
+        UIElement editor = shell.Editor;
+        ICommand ctrlF = shell.Host.Lifecycle.FindInNoteChordCommand;
+
+        TextBox Query() => ShownShell.Descendants(shell.Host.Shell).OfType<TextBox>()
+            .Single(box => box.IsVisible && AutomationProperties.GetAutomationId(box) == "FindInNoteQuery");
+
+        if (order == "ahead of the hand-on")
+        {
+            // An earlier Ctrl+F left the bar open, and the reader went back to the row.
+            ctrlF.Execute(null);
+            shell.Host.Settle();
+            Assert.True(Query().IsKeyboardFocused, $"premise: the earlier Ctrl+F left the keys on {shell.KeysAt}, not in the find query");
+            Assert.True(row.Focus(), "premise: the Connections row did not take the keys back");
+            shell.Mark();
+        }
+
+        shell.HoldTreeWork();
+        Assert.True(shell.Host.Workspace.RevealConnectionsRowFromSurface("docs/n.md"));
+        Assert.False(shell.Host.Workspace.IsRightPaneVisible, "premise: the narrow window kept the right pane beside Files");
+        Assert.False(surface.IsVisible, "premise: the Connections leaf is still shown");
+        if (order == "behind the hand-on")
+        {
+            // The step-aside queued WPF's re-evaluation at Input priority; the press,
+            // queued after it in the same pass, runs once the keys are in the editor.
+            _ = Dispatcher.CurrentDispatcher.InvokeAsync(() => ctrlF.Execute(null), DispatcherPriority.Input);
+        }
+        else
+        {
+            // The press runs ahead of the re-evaluation: the open bar's query takes the
+            // keys off the hidden row at once.
+            ctrlF.Execute(null);
+        }
+
+        shell.Host.Settle();
+        TextBox query = Query();
+        Assert.True(query.IsKeyboardFocused, $"premise: the keys are on {shell.KeysAt}, not in the find query");
+        IReadOnlyList<IInputElement> moves = shell.FocusChanges;
+        string seen = string.Join(" -> ", moves.Select(move => move.GetType().Name));
+        Assert.True(moves.Count > 0 && ReferenceEquals(moves[^1], query), $"premise: the find query was not the last to take the keys ({seen})");
+        int handedOn = moves.ToList().IndexOf(editor);
+        Assert.True(
+            order == "behind the hand-on" ? handedOn >= 0 && handedOn < moves.Count - 1 : handedOn < 0,
+            $"premise: the editor's part in the keys' moves ({seen}) is not {order}'s");
+        shell.Mark();
+        string tabs = shell.Tabs;
+
+        shell.ReleaseTreeWork();
+        shell.SettleLoads();
+
+        Assert.True(query.IsKeyboardFocused, $"the late seat took the keys out of the find query; they are on {shell.KeysAt}");
+        shell.AssertSilentlySelected("docs/n.md", tabs);
+    });
+
+    /// <summary>#1955 (CB-39's loop; the red team's L1 on 46-18a): as in the stepped-aside
+    /// fact, the Reveal shows Files and the right pane steps aside, but the note is in
+    /// reading mode with its projection still to come. The guard's landing parks the keys
+    /// on the tab's item and holds the reading view's seat for the projection. When the
+    /// seat lands, WPF's hand-on is complete there, so the late seat takes the keys from
+    /// the reading view, as it takes them from the editor. When the reader moves on first
+    /// (to a folder in the note's header), their move withdraws the seat, and the late seat
+    /// selects its row silently: the keys stay where the reader put them, and nothing opens
+    /// or is said. A record made where the guard parked the keys read the seat's own
+    /// arrival as a move of the reader's, and the late seat selected silently over
+    /// it.</summary>
+    [Theory]
+    [InlineData("the seat lands")]
+    [InlineData("the reader moves on first")]
+    public void ALateRevealWhoseHandOnWaitsForAReadingSeat(string then) => StaThread.RunPumped(() =>
+    {
+        const string Note = "hub/reading.md";
+        using var shell = new RevealShell(true, (Note, "# Reading\n\nLinks to [[n]].\n"));
+        shell.Host.Workspace.IsFilesSidebarVisible = false;
+        shell.Host.Workspace.WorkspaceRowWidth = 700;
+        shell.Host.Settle();
+        shell.Host.Workspace.OpenPath(Note);
+        shell.Host.Settle();
+        WorkspaceTabViewModel tab = Assert.IsType<WorkspaceTabViewModel>(shell.Host.Workspace.ActiveGroup.ActiveTab);
+        using var projection = new ManualResetEventSlim(false);
+        try
+        {
+            // The reading view's first projection waits in its fetch until the fact lets
+            // it go.
+            tab.ReadingCreatedForTests = created => created.FetchFaultForTests = () =>
+            {
+                _ = projection.Wait(Parks.Bound);
+                return null;
+            };
+            shell.Host.Workspace.SetViewMode(tab, reading: true, landFocus: false);
+            tab.ReadingCreatedForTests = null;
+            shell.Host.Settle();
+            SlateWindows.Reading.ReadingContentViewModel model = Assert.IsType<SlateWindows.Reading.ReadingContentViewModel>(tab.Reading);
+            Assert.True(model.RefreshInFlight, "premise: the reading projection is not in flight");
+            ConnectionsLeafView surface = shell.KeysOnTheConnectionsRowOf(Note, "docs/n.md", out _);
+            Assert.True(shell.Host.Workspace.IsRightPaneVisible, "premise: the narrow window does not show the right pane alone");
+            SlateWindows.Reading.ReadingSurface reading = ShownShell.Descendants(shell.Host.Shell)
+                .OfType<SlateWindows.Reading.ReadingSurface>().Single(candidate => candidate.IsVisible);
+            shell.HoldTreeWork();
+
+            Assert.True(shell.Host.Workspace.RevealConnectionsRowFromSurface("docs/n.md"));
+            shell.Host.Settle();
+            Assert.False(shell.Host.Workspace.IsRightPaneVisible, "premise: the narrow window kept the right pane beside Files");
+            Assert.False(surface.IsVisible, "premise: the Connections leaf is still shown");
+            Assert.True(reading.IsFocusLandingPending, "premise: the guard's landing holds no seat in the reading view");
+            Assert.True(Keyboard.FocusedElement is TabItem, $"premise: the guard parked the keys on {shell.KeysAt}, not on the tab's item");
+            Button? segment = null;
+            if (then == "the reader moves on first")
+            {
+                segment = shell.KeysOnTheSegment(Note, "hub");
+                Assert.False(reading.IsFocusLandingPending, "premise: the reader's move left the reading view's seat held");
+            }
+
+            projection.Set();
+            Assert.True(
+                PumpedDispatcher.PumpUntil(() => !model.RefreshInFlight && !reading.IsFocusLandingPending, TimeSpan.FromSeconds(30)),
+                "premise: the reading projection never settled");
+            model.FetchFaultForTests = null;
+            shell.Host.Settle();
+            if (segment is null)
+            {
+                Assert.True(reading.IsKeyboardFocusWithin, $"premise: the reading view's seat put the keys on {shell.KeysAt}");
+            }
+            else
+            {
+                Assert.True(segment.IsKeyboardFocused, $"premise: the keys left the reader's folder for {shell.KeysAt}");
+            }
+
+            shell.Mark();
+            string tabs = shell.Tabs;
+
+            shell.ReleaseTreeWork();
+            shell.SettleLoads();
+
+            if (segment is null)
+            {
+                Assert.Equal("tree row docs/n.md", shell.KeysAt);
+                shell.AssertSelectedOnBothHalves("docs/n.md");
+            }
+            else
+            {
+                Assert.True(segment.IsKeyboardFocused, $"the late seat pulled the keys off the reader's folder; they are on {shell.KeysAt}");
+                shell.AssertSilentlySelected("docs/n.md", tabs);
+            }
+        }
+        finally
+        {
+            projection.Set();
+        }
+    });
+
     /// <summary>The red team's minor 1 on round 19: as in the stepped-aside
     /// fact, the Reveal shows Files, the right pane steps aside and WPF hands
     /// the keys to the editor. The reader then works in that editor: types a
