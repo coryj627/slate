@@ -1019,29 +1019,30 @@ internal sealed partial class FilesSidebarViewModel
         }
         catch (Exception exception)
         {
-            // Plan 47 CB-46 (the red team's L-A on ec891975): a read that did
-            // not stop at the run's cancel can still fail afterwards. A
-            // cancelled run's failure is logged only: the reader cancelled it
-            // (Collapse all, a folder opened by hand, a refresh, a refused
-            // close) and it says no failure line. When a newer run owns the
-            // work, that run lists the folders, so a Reveal waiting through the
-            // folder this run was reading is that run's to seat or end.
-            bool newerRunOwns = ANewerBulkRunOwns(cancellation);
-            if (token.IsCancellationRequested || newerRunOwns)
+            // Plan 47 CB-46 (the red team's L-A on ec891975; Codex round 1 on
+            // 27ae92b3..43258678): a read that did not stop at the run's cancel
+            // can still fail afterwards. A cancelled run's failure is logged
+            // only: the reader cancelled it (Collapse all, a folder opened by
+            // hand, a refresh, a refused close, a newer run), so it says no
+            // failure line and ends no Reveal. A Reveal still waiting then is
+            // one its canceller left or one asked after the cancel: a newer run
+            // or the folder's own load lists the folder for it, or the step
+            // below loads it afresh. A newer run owns the work only after its
+            // cancel, so it is counted as cancelled too.
+            if (token.IsCancellationRequested || ANewerBulkRunOwns(cancellation))
             {
                 HostLog.Write(HostDiagnosticEvent.SidebarBulkExpansionFailed, exception);
             }
-
-            // Plan 47 CB-39: a Reveal waiting through the folder whose read
-            // failed ends, as it does when that folder's own load fails. A
-            // Reveal waiting through any other folder keeps its step below.
-            if (reading is not null && !newerRunOwns)
+            else
             {
-                EndWaitingRevealThrough(reading);
-            }
+                // Plan 47 CB-39: a Reveal waiting through the folder whose read
+                // failed ends, as it does when that folder's own load fails. A
+                // Reveal waiting through any other folder keeps its step below.
+                if (reading is not null)
+                {
+                    EndWaitingRevealThrough(reading);
+                }
 
-            if (!token.IsCancellationRequested && !newerRunOwns)
-            {
                 ReportExpansionFailure(exception);
             }
         }
@@ -1053,11 +1054,13 @@ internal sealed partial class FilesSidebarViewModel
             // own folder unlisted, and that folder's load lists nothing on the
             // Reveal's path (and may fail), so this step is what lists it. A
             // refused close, the shutdown, a close's cancelled refresh, Collapse
-            // all and a failed read of the Reveal's own folder have ended the
-            // wait already, so the step finds nothing. After a refresh, the load
-            // the step may start is the one that lists the folder: the refresh
-            // leaves a folder whose own load runs to that load
-            // (ListsItsRowsAgain). Plan 47 CB-46 (#1955): a step that throws
+            // all and a live run's failed read of the Reveal's own folder have
+            // ended the wait already, so the step finds nothing; a Reveal asked
+            // after one of them is the reader's, and the step walks it (a
+            // folder whose own load is running is left to that load). After a
+            // refresh, the load the step may start is the one that lists the
+            // folder: the refresh leaves a folder whose own load runs to that
+            // load (ListsItsRowsAgain). Plan 47 CB-46 (#1955): a step that throws
             // is logged and ends the wait.
             //
             // Plan 47 CB-46 (#1955 comment 7080803604, item 5; the lead's
