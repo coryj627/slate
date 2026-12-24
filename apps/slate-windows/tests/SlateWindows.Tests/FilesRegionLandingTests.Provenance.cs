@@ -1544,6 +1544,61 @@ public sealed partial class FilesRegionLandingTests
         AssertNothingOpenedOrSaid(host, opened, "the runs");
     });
 
+    /// <summary>Plan 47 CB-46 (#1955, 7287169201.2; the round-2 red team's
+    /// N1): the same return when a publication rebuilt the seated row in
+    /// between. Under date groups, the hand-off seats the note's row in
+    /// Older; the note is rewritten outside Slate, so the rescan's
+    /// publication rebuilds its row under Today and re-seats the selection
+    /// there, silently. Typing back to a query that lists the note still
+    /// makes its new results row the selection, marked in the list, and the
+    /// rebuilt tree row lets go of the tree's selection. Before, the record
+    /// named the row the publication replaced, so the next run dropped it
+    /// and the note came back unmarked.</summary>
+    [Fact]
+    public void ANoteAHandOffSeatedComesBackAfterAPublicationRebuiltItsRow() => RunSta(() =>
+    {
+        using var host = new Host();
+        SeedNotes(host, ("m.md", DateTime.Today.AddMinutes(1)), ("alpha a.md", DaysBack(60)), ("alpha b.md", DaysBack(61)));
+        string tagged = Path.Combine(host.Root, "alpha b.md");
+        File.WriteAllText(tagged, "# alpha b\n\n#todo\n");
+        File.SetLastWriteTime(tagged, DaysBack(61));
+        host.Initialize();
+        UseDateGroups(host);
+        List<string> opened = TrackOpens(host);
+        FileTreeNodeViewModel m = RowIn(GroupHeader(host, "Today"), "m.md");
+        SelectAndLand(host, m);
+        FilterFor(host, "alpha", 2);
+        ListBox list = host.ElementWithId<ListBox>("SidebarFilterResults");
+        _ = PickInList(host, "SidebarFilterResults", host.Sidebar.FilterResults, "alpha a.md");
+        host.Sidebar.FilterText = "alpha #todo";
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => host.Sidebar.FilterCompletion.IsCompleted && host.Sidebar.FilterResults.Count == 1 && host.Sidebar.FilterResults[0].Path == "alpha b.md"),
+            $"premise: the run did not list alpha b.md alone ({string.Join(", ", host.Sidebar.FilterResults.Select(row => row.Path))})");
+        FileTreeNodeViewModel seated = RowIn(GroupHeader(host, "Older"), "alpha a.md");
+        Assert.True(ReferenceEquals(seated, host.Sidebar.SelectedNode), $"premise: the drop left the selection on {host.Sidebar.SelectedNode?.Path ?? "nothing"}, not the tree's row of alpha a.md");
+        ResetLog(host, opened);
+
+        RewriteOutsideSlate(host, "alpha a.md", DateTime.Now);
+        RescanAndRefresh(host);
+        Assert.True(PumpedDispatcher.PumpUntil(() => host.Sidebar.FilterCompletion.IsCompleted), "premise: the publication's run never ended");
+        FileTreeNodeViewModel rebuilt = RowIn(GroupHeader(host, "Today"), "alpha a.md");
+        Assert.False(ReferenceEquals(rebuilt, seated), "premise: the publication kept the seated row");
+        Assert.True(ReferenceEquals(rebuilt, host.Sidebar.SelectedNode), $"premise: the publication did not re-seat the selection on the rebuilt row ({host.Sidebar.SelectedNode?.Path ?? "nothing"})");
+        host.Sidebar.FilterText = "alpha";
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => host.Sidebar.FilterCompletion.IsCompleted && host.Sidebar.FilterResults.Count == 2),
+            "premise: the run did not list both notes again");
+        Settle(host);
+
+        FileTreeNodeViewModel back = host.Sidebar.FilterResults.Single(row => row.Path == "alpha a.md");
+        Assert.True(
+            ReferenceEquals(back, host.Sidebar.SelectedNode),
+            $"the selection is {(ReferenceEquals(host.Sidebar.SelectedNode, rebuilt) ? "the rebuilt tree row of alpha a.md" : host.Sidebar.SelectedNode?.Path ?? "nothing")}, not the note's listed row");
+        Assert.Same(back, list.SelectedItem);
+        Assert.False(rebuilt.IsSelected, "the rebuilt tree row of alpha a.md still holds the tree's selection");
+        AssertNothingOpenedOrSaid(host, opened, "the publication and the runs");
+    });
+
     /// <summary>Plan 47 CB-46 (#1955, 7287169201.3): a refused query leaves
     /// the reader's result detached, and the filter's end (the field emptied,
     /// the field left with only spaces, or Clear filter) hands the selection
