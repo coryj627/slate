@@ -2909,6 +2909,61 @@ public sealed class HotExitTests
         Assert.Equal(kept, host.TabOn("a.md").Text);
     }
 
+    /// <summary>#1934: the open reads the layout once, on the load worker. When
+    /// another writer holds workspace.json through that read's whole backoff
+    /// and lets it go during a second read's first wait, the layout still
+    /// restores: its split, a tab no kept entry holds, and the Files sidebar's
+    /// expanded folder. The base's two dispatcher reads gave the layout that
+    /// second wait. The fact lets the file go from the read's own held-wait
+    /// seam (as <see cref="HeldVaultStoreFileTests"/> does), so it never races
+    /// the backoff's timing.</summary>
+    [Fact]
+    public void ALayoutHeldThroughTheFirstReadRestoresWhenTheSecondReadFindsItFree()
+    {
+        using var host = new HotExitHost();
+        Directory.CreateDirectory(Path.Combine(host.Root, "notes"));
+        File.WriteAllText(Path.Combine(host.Root, "notes", "c.md"), "# c\n");
+        host.Open();
+        WorkspaceTabViewModel left = host.OpenNote("a.md");
+        host.Workspace.OpenPath("b.md", WorkspaceOpenTarget.SplitRight);
+        PumpedDispatcher.Drain();
+        left.Text += "typed";
+        string kept = left.Text;
+        Assert.Equal(WorkspaceTeardown.ClosedKept, host.Close(TeardownRoute.ApplicationClose));
+        host.Crash();
+        var layoutStore = new WorkspacePersistence(host.Root);
+        WorkspaceSnapshot layout = Assert.IsType<WorkspaceSnapshot>(layoutStore.Load());
+        Assert.IsType<WorkspaceSplitState>(layout.Root);
+        layoutStore.Save(layout with { ExpandedDirPaths = ["notes"] });
+        var held = new List<int>();
+        using (FileStream hold = HeldVaultStoreFileTests.Hold(
+            Path.Combine(host.Root, ".slate", "workspace.json"),
+            FileShare.None))
+        {
+            host.Open(configure: lifecycle => lifecycle.LayoutHeldAttemptForTests = wait =>
+            {
+                held.Add(wait);
+                // The first read has spent its backoff: the file goes at the
+                // second read's first wait.
+                if (held.Count == AnchoredVaultStore.BriefHeldFileBackoff.Count + 1)
+                {
+                    hold.Dispose();
+                }
+            });
+        }
+        host.AssertRead();
+
+        WorkspaceGroupViewModel[] groups = [.. host.Workspace.Groups];
+        Assert.Equal(2, groups.Length);
+        WorkspaceGroupViewModel keptGroup = Assert.Single(groups, group => group.Tabs.Any(tab => tab.Path == "a.md"));
+        WorkspaceGroupViewModel cleanGroup = Assert.Single(groups, group => group.Tabs.Any(tab => tab.Path == "b.md"));
+        Assert.NotSame(keptGroup, cleanGroup);
+        Assert.Equal(kept, host.TabOn("a.md").Text);
+        Assert.Contains("notes", host.Lifecycle.FileSidebar!.RestoredExpandedPaths);
+        int[] waits = [.. Enumerable.Range(0, AnchoredVaultStore.BriefHeldFileBackoff.Count), 0];
+        Assert.Equal(waits, held);
+    }
+
     /// <summary>Makes <paramref name="folder"/> an empty folder that keeps names
     /// apart by case, with <c>fsutil</c> (no elevation on an empty folder, where
     /// Windows has the feature), and writes <c>A.md</c> and <c>a.md</c> into it.
@@ -3020,15 +3075,20 @@ public sealed class HotExitTests
         private const string WeakRootSeam = "SLATE_TEST_ROOT_FILE_ID_INFO_UNSUPPORTED";
         private readonly string? _priorWeakRoot = Environment.GetEnvironmentVariable(WeakRootSeam);
 
-        internal void Open(Action<IReadOnlyList<A11yEvent>>? onReady = null) =>
-            OpenCore(onReady, expectKey: true);
+        internal void Open(
+            Action<IReadOnlyList<A11yEvent>>? onReady = null,
+            Action<VaultLifecycleViewModel>? configure = null) =>
+            OpenCore(onReady, expectKey: true, configure);
 
         /// <summary>The same open, for a vault or host that has no key.</summary>
         internal void OpenWithoutKey() => OpenCore(null, expectKey: false);
 
-        private void OpenCore(Action<IReadOnlyList<A11yEvent>>? onReady, bool expectKey)
+        private void OpenCore(
+            Action<IReadOnlyList<A11yEvent>>? onReady,
+            bool expectKey,
+            Action<VaultLifecycleViewModel>? configure = null)
         {
-            Task open = BeginOpen(onReady);
+            Task open = BeginOpen(onReady, configure);
             Assert.True(PumpedDispatcher.PumpUntil(() => open.IsCompleted, TimeSpan.FromSeconds(60)), "never opened");
             open.GetAwaiter().GetResult();
             Assert.True(

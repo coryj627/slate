@@ -711,6 +711,7 @@ internal sealed partial class VaultLifecycleViewModel
             Action<CancelToken>? scanStarting = OpenScanStartingForTests;
             Func<VaultSession, ulong>? registerChangeFeed = RegisterChangeFeedForTests;
             Action? hotExitRead = HotExitReadForTests;
+            Action<int>? layoutHeld = LayoutHeldAttemptForTests;
             Task<ScanReport> loadTask = _runSessionLoad(() =>
             {
                 // Plan 43 PR 20b (#1267, design §4.3): the vault watcher arms
@@ -733,7 +734,8 @@ internal sealed partial class VaultLifecycleViewModel
                     activeSession,
                     root,
                     ReadHotExitForOpen(activeSession, activeCancel),
-                    activeCancel);
+                    activeCancel,
+                    layoutHeld);
                 hotExitRead?.Invoke();
                 return report;
             });
@@ -2072,15 +2074,21 @@ internal sealed partial class VaultLifecycleViewModel
     /// Files sidebar restore from one read. An open a close has cancelled
     /// builds nothing, and the close waits for this worker on the dispatcher,
     /// so it reads and plans nothing more.</summary>
-    private HotExitOpen PlanHotExitForOpen(VaultSession session, string root, HotExitOpen read, CancelToken cancel)
+    private HotExitOpen PlanHotExitForOpen(
+        VaultSession session,
+        string root,
+        HotExitOpen read,
+        CancelToken cancel,
+        Action<int>? layoutHeld)
     {
         if (cancel.IsCancelled())
         {
             return read;
         }
-        WorkspaceSnapshot? layout = new WorkspacePersistence(
-            root,
-            root: VaultRootAnchor.Of(session)).Load();
+        WorkspaceSnapshot? layout = new WorkspacePersistence(root, root: VaultRootAnchor.Of(session))
+        {
+            HeldAttemptForTests = layoutHeld,
+        }.Load();
         return read with
         {
             Layout = layout,
@@ -2513,6 +2521,12 @@ internal sealed partial class VaultLifecycleViewModel
     /// before the open's scan — the load's one core call now that Quick Open
     /// lists nothing — with the open's token. Production never sets it.</summary>
     internal Action<CancelToken>? OpenScanStartingForTests { get; set; }
+
+    /// <summary>Test seam (#1934): the open's layout read on the load's worker
+    /// runs it at each wait that finds workspace.json held, with the wait's
+    /// index, as <see cref="WorkspacePersistence.HeldAttemptForTests"/> does.
+    /// Production never sets it.</summary>
+    internal Action<int>? LayoutHeldAttemptForTests { get; set; }
 
     /// <summary>Test seam (WB-29): runs on the load's worker right after the
     /// open's hot-exit read, the vault held. Production never sets it.</summary>

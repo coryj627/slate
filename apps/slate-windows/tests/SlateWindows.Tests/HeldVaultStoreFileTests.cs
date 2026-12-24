@@ -239,7 +239,7 @@ public sealed class HeldVaultStoreFileTests
         Assert.Equal(Enumerable.Range(0, AnchoredVaultStore.BriefHeldFileBackoff.Count), held);
     }
 
-    private static FileStream Hold(string path, FileShare share) =>
+    internal static FileStream Hold(string path, FileShare share) =>
         new(path, FileMode.Open, FileAccess.Read, share);
 
     private static IHeldStore StoreOf(string kind, string root) => kind switch
