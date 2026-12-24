@@ -83,6 +83,9 @@ public partial class MainWindow
                         CommandPaletteSearchTextBox,
                         () => LandOnField(CommandPaletteSearchTextBox),
                         () => _viewModel.Palette.IsOpen);
+                    // #1955: the rows the closed palette kept give way only now, with the keys
+                    // landed, in the turn that shows the list.
+                    _paletteResults?.ReplaceTheRowsTheCloseKept();
                 }
                 else
                 {

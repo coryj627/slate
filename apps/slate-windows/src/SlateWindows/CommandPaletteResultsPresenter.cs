@@ -30,6 +30,10 @@ internal sealed class CommandPaletteResultsPresenter : IDisposable
     private readonly CommandPaletteViewModel _palette;
     private bool _syncingSelection;
 
+    /// <summary>The list still shows what the palette showed as it closed
+    /// (<see cref="ReplaceTheRowsTheCloseKept"/>).</summary>
+    private bool _keptFromTheClose;
+
     internal CommandPaletteResultsPresenter(ListBox list, CommandPaletteViewModel palette)
     {
         ArgumentNullException.ThrowIfNull(list);
@@ -51,6 +55,7 @@ internal sealed class CommandPaletteResultsPresenter : IDisposable
     /// <summary>Detaches from the list and the view model.</summary>
     public void Dispose()
     {
+        _keptFromTheClose = false;
         _palette.PropertyChanged -= Palette_PropertyChanged;
         _list.SelectionChanged -= List_SelectionChanged;
         _list.RemoveHandler(Keyboard.GotKeyboardFocusEvent, new KeyboardFocusChangedEventHandler(List_GotKeyboardFocus));
@@ -59,15 +64,58 @@ internal sealed class CommandPaletteResultsPresenter : IDisposable
 
     private void Palette_PropertyChanged(object? sender, PropertyChangedEventArgs eventArgs)
     {
-        switch (eventArgs.PropertyName)
+        string? name = eventArgs.PropertyName;
+        if (name is not (nameof(CommandPaletteViewModel.Rows) or nameof(CommandPaletteViewModel.SelectedRow)))
         {
-            case nameof(CommandPaletteViewModel.Rows):
-                Refresh();
-                break;
+            return;
+        }
 
-            case nameof(CommandPaletteViewModel.SelectedRow):
-                SyncSelection();
-                break;
+        // #1955: a closed palette's changes wait, and so does a reopening's selection until its
+        // landing (ReplaceTheRowsTheCloseKept). Its rows publish after the landing.
+        if (!_palette.IsOpen)
+        {
+            _keptFromTheClose = true;
+            return;
+        }
+
+        if (name is nameof(CommandPaletteViewModel.Rows))
+        {
+            Refresh();
+        }
+        else if (!_keptFromTheClose)
+        {
+            SyncSelection();
+        }
+    }
+
+    /// <summary>
+    /// #1955: the reopened palette's list gives up the rows and selection the closed palette
+    /// kept, for the view model's current ones. The window calls this in the opening's own
+    /// notification, once the opening has landed the keys: in the field, or, when a surface
+    /// above the palette holds them, on that surface, since a collapsed row can't. Nothing when
+    /// the list kept nothing. A host with no landing to wait for takes the rows the reopening
+    /// publishes instead.
+    /// </summary>
+    /// <remarks>
+    /// The list raises a row's SelectionItem events from its selection change:
+    /// <c>ElementRemovedFromSelection</c> for the row the close would deselect. With the keys
+    /// on a row as the palette closes, NVDA still has that row as its focus: the field holds
+    /// the keys for an instant on the way out, and NVDA ignores a focus event whose element has
+    /// lost the keys by the time it reads it. NVDA answers the deselection of the row it holds
+    /// by reading the row, which has left the list, and says "unavailable" (the lead's NVDA run
+    /// of 2026-12-24). So a closed palette changes nothing in its list: the row stays,
+    /// selected, and raises nothing, whatever order NVDA takes its events in. The collapsed
+    /// list is out of the control view meanwhile (the palette's list in MainWindow.xaml). The
+    /// reopening's focus event is raised before the row lets go, and the field keeps the keys,
+    /// so NVDA takes the field even if it never took the close's destination. The replacement
+    /// runs in the same dispatcher turn as the landing, so no frame paints the old rows, and no
+    /// key or click reaches them.
+    /// </remarks>
+    internal void ReplaceTheRowsTheCloseKept()
+    {
+        if (_keptFromTheClose && _palette.IsOpen)
+        {
+            Refresh();
         }
     }
 
@@ -98,6 +146,7 @@ internal sealed class CommandPaletteResultsPresenter : IDisposable
     /// </remarks>
     private void Refresh()
     {
+        _keptFromTheClose = false;
         CommandPaletteRecomputeTiming? timing = _palette.LastRecomputeTiming;
         long swapStarted = timing is null ? 0 : Stopwatch.GetTimestamp();
         var grouped = new CollectionViewSource { Source = _palette.Rows };
