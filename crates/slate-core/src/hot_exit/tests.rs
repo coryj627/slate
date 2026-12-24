@@ -196,6 +196,11 @@ impl Fixture {
         *now += by;
     }
 
+    /// Sets the store's clock to `at`.
+    fn set_now(&self, at: SystemTime) {
+        *self.clock.lock().unwrap() = at;
+    }
+
     fn vault_dir(&self, key: &HotExitVaultKey) -> PathBuf {
         self.store.vault_dir(key)
     }
@@ -1003,7 +1008,9 @@ fn a_cut_short_write_keeps_the_previous_entry() {
         "previous"
     );
     assert!(temp.exists(), "a young temp may be a live write's");
-    f.advance(ORPHAN_TEMP_AGE + Duration::from_secs(1));
+    // The age is counted from the temp's own mtime, read as the store reads
+    // it, so the time setup takes cannot leave it short of the orphan age.
+    f.set_now(f.fs.modified(&temp).unwrap() + ORPHAN_TEMP_AGE);
     assert_eq!(
         f.store.read_buffers(&k).unwrap().entries[0].text,
         "previous"

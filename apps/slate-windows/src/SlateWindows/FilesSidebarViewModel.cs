@@ -492,6 +492,7 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
     private readonly VaultSession _session;
     private readonly Action<A11yEvent> _announce;
     private readonly Action<string> _copyText;
+    private readonly Func<uint> _clipboardSequence;
     private readonly Func<string, bool> _confirmDestructive;
     private readonly SidebarSettingsStore? _settingsStore;
     private readonly FileRecentsStore? _recentsStore;
@@ -539,7 +540,8 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
         Func<Action, CancellationToken, Task>? moveToWorker = null,
         Func<CancellationToken, Task>? filterDelay = null,
         SidebarWriteJournal? writeJournal = null,
-        Func<Action, CancellationToken, Task>? pinPruneWorker = null)
+        Func<Action, CancellationToken, Task>? pinPruneWorker = null,
+        Func<uint>? clipboardSequence = null)
     {
         // DS-17: the Sort and group button's name says the order; every write
         // of either raises its own change.
@@ -559,6 +561,7 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
         _session = session;
         _announce = announce;
         _copyText = copyText ?? (_ => { });
+        _clipboardSequence = clipboardSequence ?? GetClipboardSequenceNumber;
         _confirmDestructive = confirmDestructive ?? (_ => true);
         _pickImportSources = pickImportSources ?? (() => Task.FromResult<IReadOnlyList<string>>([]));
         SynchronizationContext? currentUiContext = SynchronizationContext.Current;
@@ -2349,6 +2352,21 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
         node is { IsDirectory: false, IsPlaceholder: false, IsGroupHeader: false }
         && (node.Summary?.IsMarkdown ?? CoreDocumentClassification.IsMarkdown(node.Path));
 
+    /// <summary>#2039: the latest Copy link's read and its publication.</summary>
+    private Task _copyWikilinkCompletion = Task.CompletedTask;
+
+    /// <summary>#2039: moves on every Copy link press; a read publishes only
+    /// while it is still the latest press's.</summary>
+    private int _copyWikilinkGeneration;
+
+    internal Task CopyWikilinkCompletion => _copyWikilinkCompletion;
+
+    /// <summary>Copy link. #2039: core's <c>wikilink_for_path</c> takes the
+    /// session's connection, which a scan holds to its end (CB-45c keeps it
+    /// there, so the link resolves against the index the scan leaves). The
+    /// read runs on the tree worker under a session lease, and its outcome
+    /// is published on the UI thread, so a press during a scan no longer
+    /// freezes the window.</summary>
     private void CopyWikilink()
     {
         if (SelectedNode is not { } node || !IsOneMarkdownFile(node))
@@ -2356,19 +2374,49 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
             return;
         }
 
-        try
+        string path = node.Path;
+        string name = node.DisplayName;
+        int generation = ++_copyWikilinkGeneration;
+        // #2039: the reader's later copy wins. A copy made anywhere while the
+        // link waits for a scan moves the clipboard's sequence number, and
+        // then the link is neither written nor said.
+        uint askedAt = _clipboardSequence();
+
+        // On the UI thread. A later press, or a later copy anywhere, makes
+        // this one stale, and shutdown ends what it would say.
+        void Publish(string? link, Exception? failure)
         {
-            if (!TryRunSessionWork(
-                () => _session.WikilinkForPath(node.Path),
-                out string? link))
+            if (SessionShutdownStarted)
+            {
+                // Nothing is said after shutdown, but an unexpected failure
+                // still reaches the app log rather than vanishing.
+                if (failure is not null and not VaultException)
+                {
+                    HostLog.Write(HostDiagnosticEvent.ClipboardCopyFailed, failure);
+                }
+
+                return;
+            }
+
+            if (failure is not null and not VaultException)
+            {
+                // Surfaces on the dispatcher, as it did when the read ran there.
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(failure);
+            }
+
+            if (generation != _copyWikilinkGeneration || _clipboardSequence() != askedAt)
             {
                 return;
             }
 
-            if (link is not null)
+            if (failure is VaultException exception)
+            {
+                ReportFailure($"Could not copy wikilink: {FailureDetail.Of(exception)}");
+            }
+            else if (link is not null)
             {
                 _copyText(link);
-                ReportResult($"Copied wikilink for {node.DisplayName}.");
+                ReportResult($"Copied wikilink for {name}.");
                 _announce(new A11yEvent.SelectionCopied());
             }
             else
@@ -2383,10 +2431,89 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
                 ReportFailure("Could not create a wikilink for this file.");
             }
         }
-        catch (VaultException exception)
+
+        if (_treeUiContext is not { } context)
         {
-            ReportFailure($"Could not copy wikilink: {FailureDetail.Of(exception)}");
+            // Headless: no dispatcher to come back to, so the read and its
+            // outcome run here, in order.
+            string? link;
+            try
+            {
+                if (!TryRunSessionWork(() => _session.WikilinkForPath(path), out link))
+                {
+                    return;
+                }
+            }
+            catch (VaultException exception)
+            {
+                Publish(null, exception);
+                return;
+            }
+
+            Publish(link, null);
+            return;
         }
+
+        // Shutdown has closed admission: no worker is started for a read the
+        // worker would only be refused.
+        if (SessionShutdownStarted)
+        {
+            return;
+        }
+
+        _copyWikilinkCompletion = ReadWikilinkOffTheDispatcherAsync(path, context, Publish);
+    }
+
+    /// <summary>#2039: the clipboard's sequence number, which moves on every
+    /// change of its contents, by any process.</summary>
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern uint GetClipboardSequenceNumber();
+
+    /// <summary>#2039: Copy link's read, on the tree worker. The worker takes
+    /// session admission under its gate, as the tree's admitted work does,
+    /// and the admission's lease covers the native call and ends with it.
+    /// A read the worker was refused (shutdown closed admission after the
+    /// press) posts nothing. Otherwise its outcome is posted to the UI thread,
+    /// and the task ends after the post has run.</summary>
+    private async Task ReadWikilinkOffTheDispatcherAsync(
+        string path,
+        SynchronizationContext context,
+        Action<string?, Exception?> publish)
+    {
+        bool admitted = false;
+        string? link = null;
+        Exception? failure = null;
+        try
+        {
+            await _runTreeWorker(
+                () => admitted = TryRunSessionWork(() => _session.WikilinkForPath(path), out link),
+                CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            failure = exception;
+        }
+
+        if (!admitted && failure is null)
+        {
+            return;
+        }
+
+        var published = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        context.Post(
+            _ =>
+            {
+                try
+                {
+                    publish(link, failure);
+                }
+                finally
+                {
+                    published.TrySetResult();
+                }
+            },
+            null);
+        await published.Task.ConfigureAwait(false);
     }
 
     private void PinSelected()
@@ -3133,7 +3260,11 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
         _announce(new A11yEvent.HostComposed(message, A11yPriority.High));
     }
 
-    private void ReportResult(string message)
+    /// <summary>A result, shown and said. <paramref name="priority"/> is
+    /// Medium unless the press that asked for the result also moved the keys,
+    /// so the result would queue behind the focus line of their landing; the
+    /// trash's Stopping line is High for that reason (#2062).</summary>
+    private void ReportResult(string message, A11yPriority priority = A11yPriority.Medium)
     {
         Status = message;
         // Codex round 2: the in-flight refresh's publication arms
@@ -3141,7 +3272,7 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
         HoldStatusForPendingPublication();
 
         // W0.5-3 residue: Windows sidebar action-result copy.
-        _announce(new A11yEvent.HostComposed(message, A11yPriority.Medium));
+        _announce(new A11yEvent.HostComposed(message, priority));
     }
 
     /// <summary>Write every pin in memory. #1435: a write that lands carries

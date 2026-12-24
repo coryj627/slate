@@ -704,12 +704,13 @@ public sealed partial class SheetOpeningTests
 
         /// <summary>The Files sidebar attached through the lifecycle's own setter, so the
         /// window wires it (SheetOpenListKeyTests' shape), with <paramref name="path"/>
-        /// selected in its tree.</summary>
-        public void AttachASidebarAndSelect(string path)
+        /// selected in its tree. <paramref name="announce"/> hears what the sidebar says;
+        /// nothing does by default.</summary>
+        public void AttachASidebarAndSelect(string path, Action<uniffi.slate_uniffi.A11yEvent>? announce = null)
         {
             var sidebar = new FilesSidebarViewModel(
                 Host.Session,
-                _ => { },
+                announce ?? (_ => { }),
                 vaultRoot: Host.Root,
                 localAppDataRoot: Path.Combine(Host.Root, "device-state"));
             PumpedDispatcher.PumpUntilDrained(sidebar.TreeRefreshCompletion);
