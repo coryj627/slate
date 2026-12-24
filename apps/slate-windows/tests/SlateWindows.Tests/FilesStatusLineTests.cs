@@ -436,6 +436,74 @@ public sealed class FilesStatusLineTests
         Assert.Empty(said);
     }
 
+    /// <summary>Plan 47 CB-46 (#1955, 7167250354.3; the lead's call (g)):
+    /// fact 25's twin whose run finishes first. A field set to spaces after
+    /// a finished filter ends it, and the run's summary, the line the filter
+    /// wrote, is stale with it: the line is left empty, and nothing is
+    /// spoken, since a field that starts with a space is typing. With a
+    /// second run waiting, its "Filtering files…" would put that summary
+    /// back, so the line is left empty there too. Before, the summary stayed
+    /// on the Files line until another line was written.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AFieldOfSpacesAfterAFinishedFilterLeavesTheLineEmptySilently(bool aSecondRunWaits)
+    {
+        using FixtureVault fixture = FixtureVault.Create(2, "files-line-filter-space-done");
+        using VaultSession session = VaultSession.OpenFilesystem(fixture.Root);
+        using (var cancel = new CancelToken())
+        {
+            session.ScanInitial(cancel);
+        }
+
+        var delays = Channel.CreateUnbounded<TaskCompletionSource>();
+        Task Delay(CancellationToken token)
+        {
+            var delay = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            Assert.True(delays.Writer.TryWrite(delay));
+            return delay.Task.WaitAsync(token);
+        }
+
+        var said = new List<A11yEvent>();
+        var sidebar = new FilesSidebarViewModel(
+            session,
+            said.Add,
+            localAppDataRoot: DeviceStateForTests.FreshFileRecentsRoot(),
+            filterUiContext: new ThreadPoolContext(),
+            filterDelay: Delay,
+            filterWorker: (work, token) =>
+            {
+                token.ThrowIfCancellationRequested();
+                work();
+                return Task.CompletedTask;
+            });
+        sidebar.SortMode = SidebarSortMode.NameDescending;
+        Assert.Equal(SortedZToA, sidebar.Status);
+
+        sidebar.FilterText = "note";
+        TaskCompletionSource first = await delays.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+        first.SetResult();
+        await sidebar.FilterCompletion.WaitAsync(TimeSpan.FromSeconds(10));
+        string summary = sidebar.Status;
+        Assert.False(
+            string.IsNullOrEmpty(summary) || summary == Filtering || summary == SortedZToA,
+            $"premise: the finished run left the line \"{summary}\", not its summary");
+        if (aSecondRunWaits)
+        {
+            sidebar.FilterText = "notes";
+            _ = await delays.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(Filtering, sidebar.Status);
+        }
+
+        said.Clear();
+        sidebar.FilterText = " ";
+        await sidebar.FilterCompletion.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.False(sidebar.IsFilterActive);
+        Assert.True(sidebar.Status.Length == 0, $"the line still says \"{sidebar.Status}\" after the filter ended (its summary was \"{summary}\")");
+        Assert.Empty(said);
+    }
+
     /// <summary>A harness on the asynchronous tree whose line is a mutation's
     /// own sentence (a sort's), settled: the line a transient puts back.</summary>
     private static RescanTests.Harness SortedHarness(string label)
