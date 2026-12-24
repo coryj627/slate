@@ -206,11 +206,17 @@ public sealed class ModalPopoverTests
         Assert.Equal(ModalSurface.EditorPopover, bench.Shell.OpenModalSurface);
     });
 
-    /// <summary>#2103: under a modal surface, the popover and a sheet over it, F10 alone and
-    /// Alt alone are taken by the window, so neither reaches DefWindowProc unhandled, which
-    /// would enter the system menu's mode and give the next arrow or letter to a menu no one
-    /// sees. Shift+F10, the context menu's key, and Alt+Space, the window menu a reader asks
-    /// for, still pass. The keys stay where they were.</summary>
+    /// <summary>#2103: under a modal surface, the popover and a sheet over it, the window
+    /// takes F10 alone on its press and on its release, and a bare Alt on its release only.
+    /// Neither release reaches WPF's menu mode or DefWindowProc unhandled, either of which
+    /// would enter a menu and give the next arrow or letter to a menu no one sees. A bare
+    /// Alt's press passes, so WPF shows the access-key cues for it as on main
+    /// (<see cref="UnderSettingsABareAltShowsTheAccessKeyCuesAsOnMain"/>). Shift+F10, the
+    /// context menu's key, still passes on its press, and Alt+Space, the window menu a reader
+    /// asks for, on its press and on its release. The keys stay where they were. The press
+    /// of F10 and of Shift+F10 is raised on the element that holds the keys; every other key
+    /// goes through the input manager, so a release reaches WPF's menu mode as a real one
+    /// does.</summary>
     [Theory]
     [InlineData("EditorPopover")]
     [InlineData("Settings")]
@@ -230,15 +236,189 @@ public sealed class ModalPopoverTests
         IInputElement keys = Keyboard.FocusedElement;
         Assert.NotNull(keys);
 
-        Assert.True(bench.PressSystem(Key.F10, ModifierKeys.None), $"F10 under {surface} was not taken");
-        Assert.True(bench.AltAlone(), $"Alt alone under {surface} was not taken");
-        Assert.False(bench.PressSystem(Key.F10, ModifierKeys.Shift), $"Shift+F10 under {surface} was taken");
-        Assert.False(bench.PressSystem(Key.Space, ModifierKeys.Alt), $"Alt+Space under {surface} was taken");
+        Assert.True(bench.PressSystem(Key.F10, ModifierKeys.None), $"F10's press under {surface} was not taken");
+        Assert.True(bench.SystemKeyUp(Key.F10), $"F10's release under {surface} was not taken");
+        Assert.False(
+            bench.SystemKeyDown(Key.LeftAlt, ModifierKeys.Alt),
+            $"a bare Alt's press under {surface} was taken: WPF shows the access-key cues only for a press it sees unhandled");
+        Assert.True(bench.SystemKeyUp(Key.LeftAlt), $"a bare Alt's release under {surface} was not taken");
+        Assert.False(bench.PressSystem(Key.F10, ModifierKeys.Shift), $"Shift+F10's press under {surface} was taken");
+        Assert.False(bench.PressSystem(Key.Space, ModifierKeys.Alt), $"Alt+Space's press under {surface} was taken");
+        Assert.False(bench.SystemKeyUp(Key.Space, ModifierKeys.Alt), $"Alt+Space's release under {surface} was taken");
         bench.Wait(300);
 
         Assert.Equal(surface, bench.Shell.OpenModalSurface);
         Assert.True(ReferenceEquals(keys, Keyboard.FocusedElement), $"the keys moved from {Bench.Describe(keys)} to {bench.Where}");
         Assert.False(bench.Shell.AppMenuItem.IsSubmenuOpen, $"a key under {surface} opened the menu");
+    });
+
+    /// <summary>#2103's red team: under a sheet a bare Alt shows the access-key cues, as it
+    /// does on main. WPF shows them, and the focus rectangle, when Alt's press reaches its
+    /// key-down step unhandled (KeyboardNavigation's Alt case); a press taken on the way
+    /// down raises no key-down, so the cues stayed off. The press passes and only the
+    /// release is taken: Settings stays open, the keys stay where they were and the logo's
+    /// menu stays shut. The cues are read through WPF's own internal property, set off
+    /// first on the window, at the window and on the element that holds the keys. A desktop
+    /// that shows the cues always (SystemParameters.KeyboardCues) measures nothing, and the
+    /// fact says so.</summary>
+    [Fact]
+    public void UnderSettingsABareAltShowsTheAccessKeyCuesAsOnMain() => RunSta(() =>
+    {
+        if (SystemParameters.KeyboardCues)
+        {
+            Assert.Skip("this desktop shows the access-key cues always (SystemParameters.KeyboardCues), so whether a bare Alt shows them was not measured");
+        }
+
+        DependencyProperty cues = ShowKeyboardCues();
+        using var bench = new Bench();
+        bench.FocusTheEditor();
+        bench.Open(ModalSurface.Settings);
+        Assert.True(PumpedDispatcher.PumpUntil(() => bench.IsOpen(ModalSurface.Settings), TimeSpan.FromSeconds(10)), "premise: Settings did not open");
+        bench.Wait(300);
+        Assert.Equal(ModalSurface.Settings, bench.Shell.OpenModalSurface);
+        DependencyObject keys = Keyboard.FocusedElement as DependencyObject
+            ?? throw new Xunit.Sdk.XunitException($"premise: nothing in Settings holds the keys ({bench.Where})");
+
+        bench.Shell.SetValue(cues, false);
+        Assert.False((bool)bench.Shell.GetValue(cues), "premise: the cues read on at the window after they were set off");
+        Assert.False((bool)keys.GetValue(cues), $"premise: the cues read on at {Bench.Describe(keys)} after they were set off");
+
+        bool down = bench.SystemKeyDown(Key.LeftAlt, ModifierKeys.Alt);
+        bool up = bench.SystemKeyUp(Key.LeftAlt);
+        bench.Wait(300);
+
+        Assert.True((bool)bench.Shell.GetValue(cues), $"a bare Alt under Settings (press handled {down}) left the access-key cues off at the window");
+        Assert.True((bool)keys.GetValue(cues), $"a bare Alt under Settings (press handled {down}) left the access-key cues off at {Bench.Describe(keys)}");
+        Assert.False(down, "a bare Alt's press under Settings was taken");
+        Assert.True(up, "a bare Alt's release under Settings was not taken");
+        Assert.Equal(ModalSurface.Settings, bench.Shell.OpenModalSurface);
+        Assert.True(ReferenceEquals(keys, Keyboard.FocusedElement), $"a bare Alt under Settings moved the keys from {Bench.Describe(keys)} to {bench.Where}");
+        Assert.False(KeysFirstRecorder.TheKeysAreIn(bench.Shell.MainMenu), "a bare Alt under Settings put the keys in the menu");
+        Assert.False(bench.Shell.AppMenuItem.IsSubmenuOpen, "a bare Alt under Settings opened the menu");
+    });
+
+    /// <summary>#2103's red team: a bare Alt under a sheet leaves WPF's menu mode as it found
+    /// it, so once the sheet has closed the next bare Alt does what a bare Alt does with no
+    /// surface: the logo's menu takes the keys on its release. The window takes the release
+    /// on the way up, where WPF sees it handled and stops tracking the Alt. A release taken
+    /// in the preview raises no key-up: WPF would still hold the Alt pressed under the sheet,
+    /// read the next press as a second key and enter no menu at its release. The release
+    /// before the sheet is one WPF's menu mode took, so the bare Alt under the sheet follows
+    /// a release DefWindowProc never saw, and its own release is taken all the same.
+    /// Settings closes through its view model, not a key, so no key in between resets what
+    /// WPF tracks. A desktop that refuses a menu the keys (#1680) measures nothing, and the
+    /// fact says so.</summary>
+    [Fact]
+    public void AfterABareAltUnderASheetTheNextBareAltDoesWhatItDoesWithNoSurface() => RunSta(() =>
+    {
+        using var bench = new Bench();
+        bench.FocusTheEditor();
+        Assert.Null(bench.Shell.OpenModalSurface);
+
+        string BareAlt()
+        {
+            bool down = bench.SystemKeyDown(Key.LeftAlt, ModifierKeys.Alt);
+            bool up = bench.SystemKeyUp(Key.LeftAlt);
+            bench.Wait(300);
+            return $"press handled {down}, release handled {up}, the keys on {bench.Where}, "
+                + $"the keys in the menu {KeysFirstRecorder.TheKeysAreIn(bench.Shell.MainMenu)}, "
+                + $"the menu's list open {bench.Shell.AppMenuItem.IsSubmenuOpen}";
+        }
+
+        string withNoSurface = BareAlt();
+        if (!KeysFirstRecorder.TheKeysAreIn(bench.Shell.MainMenu))
+        {
+            _ = KeysFirstRecorder.SkipWhereTheDesktopRefusesTheMenu($"a bare Alt with no surface left the keys on {bench.Where}");
+        }
+
+        _ = bench.Press(Key.Escape);
+        bench.FocusTheEditor();
+        Assert.False(KeysFirstRecorder.TheKeysAreIn(bench.Shell.MainMenu), $"premise: the keys stayed in the menu after Escape ({bench.Where})");
+
+        bench.Open(ModalSurface.Settings);
+        Assert.True(PumpedDispatcher.PumpUntil(() => bench.IsOpen(ModalSurface.Settings), TimeSpan.FromSeconds(10)), "premise: Settings did not open");
+        bench.Wait(300);
+        Assert.Equal(ModalSurface.Settings, bench.Shell.OpenModalSurface);
+        Assert.False(bench.SystemKeyDown(Key.LeftAlt, ModifierKeys.Alt), "a bare Alt's press under Settings was taken");
+        Assert.True(bench.SystemKeyUp(Key.LeftAlt), "a bare Alt's release under Settings, after a release WPF's menu mode took, was not taken");
+
+        bench.Host.Lifecycle.CloseSettings();
+        Assert.True(PumpedDispatcher.PumpUntil(() => !bench.IsOpen(ModalSurface.Settings), TimeSpan.FromSeconds(10)), "premise: Settings did not close");
+        bench.Wait(300);
+        bench.FocusTheEditor();
+        Assert.Null(bench.Shell.OpenModalSurface);
+
+        Assert.Equal(withNoSurface, BareAlt());
+        _ = bench.Press(Key.Escape);
+    });
+
+    /// <summary>#2103's red team: Alt let go last after a chord under a sheet changes nothing
+    /// a reader sees. The window takes an Alt released with nothing held, and a chord's Alt
+    /// let go after the rest is released the same way, so the take must not act on a chord:
+    /// Settings stays open, the keys stay where they were, the logo's menu stays shut and
+    /// nothing is said. The chord is Alt+Down on the row Settings opens on. Ctrl+Alt+Left
+    /// does not pass Settings: its route takes every chord with Ctrl held (DS-10). An Alt
+    /// chord passes it, for a combo box's list, and Alt+Down on a list's row moves nothing.
+    /// Every key goes through the input manager, as a real chord does.</summary>
+    [Fact]
+    public void UnderSettingsAnAltLetGoAfterAChordChangesNothingAReaderSees() => RunSta(() =>
+    {
+        using var bench = new Bench();
+        bench.FocusTheEditor();
+        bench.Open(ModalSurface.Settings);
+        Assert.True(PumpedDispatcher.PumpUntil(() => bench.IsOpen(ModalSurface.Settings), TimeSpan.FromSeconds(10)), "premise: Settings did not open");
+        bench.Wait(300);
+
+        _ = bench.SystemKeyDown(Key.LeftAlt, ModifierKeys.Alt);
+        bool chord = bench.SystemKeyDown(Key.Down, ModifierKeys.Alt);
+        _ = bench.SystemKeyUp(Key.Down, ModifierKeys.Alt);
+        bench.Wait(300);
+        Assert.Equal(ModalSurface.Settings, bench.Shell.OpenModalSurface);
+        IInputElement keys = Keyboard.FocusedElement;
+        Assert.NotNull(keys);
+
+        bool released = false;
+        List<string> said = bench.SaidDuring(() =>
+        {
+            released = bench.SystemKeyUp(Key.LeftAlt);
+            bench.Wait(300);
+        });
+
+        string what = $"letting Alt go after Alt+Down (handled {chord}) under Settings (the release handled {released})";
+        Assert.Equal(ModalSurface.Settings, bench.Shell.OpenModalSurface);
+        Assert.True(ReferenceEquals(keys, Keyboard.FocusedElement), $"{what} moved the keys from {Bench.Describe(keys)} to {bench.Where}");
+        Assert.False(KeysFirstRecorder.TheKeysAreIn(bench.Shell.MainMenu), $"{what} put the keys in the menu");
+        Assert.False(bench.Shell.AppMenuItem.IsSubmenuOpen, $"{what} opened the menu");
+        Assert.True(said.Count == 0, $"{what} said: {string.Join(" | ", said)}");
+    });
+
+    /// <summary>#2103's red team, L1's first route: an Alt pressed with no surface open and
+    /// let go once Settings is up. Its press passed, so WPF tracks it as a menu key, and its
+    /// release would enter WPF's menu mode, which the menu turned off under the sheet
+    /// refuses, leaving the release unhandled for DefWindowProc. The window takes the
+    /// release by the surface open at the release, whoever saw the press. Settings opens
+    /// through its command, not a key, so no key in between resets what WPF tracks.</summary>
+    [Fact]
+    public void AnAltPressedBeforeSettingsOpensIsTakenOnItsReleaseUnderIt() => RunSta(() =>
+    {
+        using var bench = new Bench();
+        bench.FocusTheEditor();
+        Assert.Null(bench.Shell.OpenModalSurface);
+        Assert.False(bench.SystemKeyDown(Key.LeftAlt, ModifierKeys.Alt), "premise: a bare Alt's press with no surface was taken");
+
+        bench.Host.Lifecycle.OpenSettingsCommand.Execute(null);
+        Assert.True(PumpedDispatcher.PumpUntil(() => bench.IsOpen(ModalSurface.Settings), TimeSpan.FromSeconds(10)), "premise: Settings did not open");
+        bench.Wait(300);
+        Assert.Equal(ModalSurface.Settings, bench.Shell.OpenModalSurface);
+        IInputElement keys = Keyboard.FocusedElement;
+        Assert.NotNull(keys);
+
+        Assert.True(bench.SystemKeyUp(Key.LeftAlt), "the release under Settings of an Alt pressed before it opened was not taken");
+        bench.Wait(300);
+        Assert.Equal(ModalSurface.Settings, bench.Shell.OpenModalSurface);
+        Assert.True(ReferenceEquals(keys, Keyboard.FocusedElement), $"the Alt's release moved the keys from {Bench.Describe(keys)} to {bench.Where}");
+        Assert.False(KeysFirstRecorder.TheKeysAreIn(bench.Shell.MainMenu), "the Alt's release put the keys in the menu");
+        Assert.False(bench.Shell.AppMenuItem.IsSubmenuOpen, "the Alt's release opened the menu");
     });
 
     /// <summary>Main's behaviour, kept: rule A keeps contract 30 TR-7 (CB-38b's Call 9), so
@@ -521,6 +701,13 @@ public sealed class ModalPopoverTests
         Assert.True(loading.Interactions.IsPopoverOpen, "Move To's cancel closed the popover");
     });
 
+    /// <summary>WPF's access-key cue property, internal to KeyboardNavigation: on while the
+    /// cues show, inherited from the window down.</summary>
+    private static DependencyProperty ShowKeyboardCues() =>
+        typeof(KeyboardNavigation).GetField(
+            "ShowKeyboardCuesProperty", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)?.GetValue(null) as DependencyProperty
+        ?? throw new InvalidOperationException("KeyboardNavigation.ShowKeyboardCuesProperty is gone");
+
     private static void RunSta(Action body) =>
         StaThread.RunPumped(body, TimeSpan.FromSeconds(180), "the CB-38b popover fact timed out.");
 
@@ -553,7 +740,7 @@ public sealed class ModalPopoverTests
 
             Switcher = Host.AttachQuickOpen();
             Sidebar = Host.AttachFilesSidebar();
-            Workspace = Host.AttachWorkspace(_ => { }, "source.md");
+            Workspace = Host.AttachWorkspace(said => WorkspaceSaid.Add(said.ToString() ?? string.Empty), "source.md");
             Workspace.ShellRegionHost = Host.Shell;
             Settle();
             Tab = Workspace.ActiveGroup.ActiveTab!;
@@ -576,6 +763,9 @@ public sealed class ModalPopoverTests
         public FilesSidebarViewModel Sidebar { get; }
 
         public QuickSwitcherViewModel Switcher { get; }
+
+        /// <summary>What the workspace has announced, in order.</summary>
+        public List<string> WorkspaceSaid { get; } = [];
 
         public WorkspaceTabViewModel Tab { get; }
 
@@ -727,23 +917,76 @@ public sealed class ModalPopoverTests
         }
 
         /// <summary>Alt pressed and released alone through the input manager, as step 0 drove
-        /// it, so WPF's menu mode, which starts on the release, runs as for a real key. The
-        /// key's arguments are the shipped shell host's own, a system key marked as the input
-        /// manager marks Alt, raised from the element that holds the keys.</summary>
+        /// it, so WPF's menu mode, which starts on the release, runs as for a real key.
+        /// Whether either was handled.</summary>
         public bool AltAlone()
         {
-            PresentationSource source = PresentationSource.FromVisual(Shell)!;
-            bool down = false;
-            CommandPaletteTests.ThreadModifiers.Hold(ModifierKeys.Alt, () => down = InputManager.Current.ProcessInput(SystemAlt(source, Keyboard.PreviewKeyDownEvent)));
-            Settle();
-            bool up = InputManager.Current.ProcessInput(SystemAlt(source, Keyboard.PreviewKeyUpEvent));
-            Settle();
+            bool down = SystemKeyDown(Key.LeftAlt, ModifierKeys.Alt);
+            bool up = SystemKeyUp(Key.LeftAlt);
             return down || up;
         }
 
-        private static KeyEventArgs SystemAlt(PresentationSource source, RoutedEvent routed)
+        /// <summary>A system key's press through the input manager, with
+        /// <paramref name="held"/> in the thread's key state, so WPF's own steps after the
+        /// routes (the key-down it raises for an unhandled press, its access-key cues, its
+        /// menu mode) run as for a real key. The key's arguments are the shipped shell host's
+        /// own, a system key marked as the input manager marks one, raised from the element
+        /// that holds the keys. Whether the press was handled, by a route or by WPF; settled
+        /// after.</summary>
+        public bool SystemKeyDown(Key key, ModifierKeys held) =>
+            ThroughTheInputManager(key, Keyboard.PreviewKeyDownEvent, held);
+
+        /// <summary>A system key's release the same way, with <paramref name="held"/> still
+        /// down: nothing, for a key let go last (at a bare Alt's release Keyboard.Modifiers
+        /// reads nothing). Whether the release was handled, by a route or by WPF's menu
+        /// mode.</summary>
+        public bool SystemKeyUp(Key key, ModifierKeys held = ModifierKeys.None) =>
+            ThroughTheInputManager(key, Keyboard.PreviewKeyUpEvent, held);
+
+        /// <summary>What the shell says while <paramref name="act"/> runs: the lines the
+        /// window's announcer posts, and what the palette, the Files sidebar and the
+        /// workspace announce.</summary>
+        public List<string> SaidDuring(Action act)
         {
-            KeyEventArgs args = CommandPaletteTests.ShippedShellHost.KeyArgs(source, Key.LeftAlt, system: true, routed);
+            AccessibilityNotificationDispatcher announcer = AccessibilityNotificationDispatcher.GetAnnouncer(Shell)
+                ?? throw new Xunit.Sdk.XunitException("the window has no announcer");
+            var prior = announcer.PostedForTests;
+            var said = new List<string>();
+            int palette = Host.Heard.Count;
+            int sidebar = Host.SidebarHeard.Count;
+            int workspace = WorkspaceSaid.Count;
+            announcer.PostedForTests = rendered =>
+            {
+                prior?.Invoke(rendered);
+                said.Add($"window: {rendered.Text}");
+            };
+            try
+            {
+                act();
+            }
+            finally
+            {
+                announcer.PostedForTests = prior;
+            }
+
+            said.AddRange(Host.Heard.Skip(palette).Select(heard => $"palette: {heard}"));
+            said.AddRange(Host.SidebarHeard.Skip(sidebar).Select(heard => $"sidebar: {heard}"));
+            said.AddRange(WorkspaceSaid.Skip(workspace).Select(heard => $"workspace: {heard}"));
+            return said;
+        }
+
+        private bool ThroughTheInputManager(Key key, RoutedEvent routed, ModifierKeys held)
+        {
+            PresentationSource source = PresentationSource.FromVisual(Shell)!;
+            bool handled = false;
+            CommandPaletteTests.ThreadModifiers.Hold(held, () => handled = InputManager.Current.ProcessInput(SystemKeyArgs(source, key, routed)));
+            Settle();
+            return handled;
+        }
+
+        private static KeyEventArgs SystemKeyArgs(PresentationSource source, Key key, RoutedEvent routed)
+        {
+            KeyEventArgs args = CommandPaletteTests.ShippedShellHost.KeyArgs(source, key, system: true, routed);
             args.Source = (object?)Keyboard.FocusedElement ?? source.RootVisual;
             return args;
         }
