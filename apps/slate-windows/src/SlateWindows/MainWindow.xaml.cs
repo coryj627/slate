@@ -1419,7 +1419,7 @@ public partial class MainWindow : Window
     {
         _ = _focusRequests.Post(Dispatcher, DispatcherPriority.Normal, () =>
         {
-            // #2093: a surface or a box that opened while this waited owns the keys.
+            // #2093: a sheet, an overlay or a box that opened while this waited owns the keys.
             if (BoundaryLandingStandsDown())
             {
                 return;
@@ -1491,11 +1491,13 @@ public partial class MainWindow : Window
         && ((e.SystemKey == Key.F10 && modifiers == ModifierKeys.None)
             || ((e.SystemKey is Key.LeftAlt or Key.RightAlt) && modifiers == ModifierKeys.Alt));
 
-    /// <summary>#2093: a pane boundary's queued landing gives way to a modal surface, or a
-    /// modal loop, that opened before it ran: the surface holds the keys, as the editor's
-    /// landing gives way (<see cref="FocusEditorPane"/>).</summary>
+    /// <summary>#2093: a pane boundary's queued landing gives way to a sheet or an overlay,
+    /// or a modal loop, that opened before it ran: the surface holds the keys. Not to the
+    /// editor popover: a pane chord acts behind it, as behind every sheet (contract 30 TR-7,
+    /// CB-38b's Call 9), and the keys it sends out leave the popover open and no longer
+    /// modal, where the chord said they would go.</summary>
     private bool BoundaryLandingStandsDown() =>
-        OpenModalSurface is not null || _modalLoops.IsModalLoopActive;
+        IsASheetOrAnOverlay(OpenModalSurface) || _modalLoops.IsModalLoopActive;
 
     /// <summary>The window's tunnelling key route, ahead of every focused
     /// control's own handlers. An unmodified Escape during an import
