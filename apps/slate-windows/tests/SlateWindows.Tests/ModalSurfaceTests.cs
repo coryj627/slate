@@ -538,6 +538,29 @@ public sealed class ModalSurfaceTests
             Settings: surface == ModalSurface.Settings);
 
     /// <summary>
+    /// #2053: the surfaces that can sit over an open Move To are exactly the three canvas
+    /// sheets and Settings. A Move To listing that lands beneath one holds its line, and the
+    /// window releases it on a change from the workspace, which holds the canvas sheets
+    /// (<c>MainWindow.MoveToMayBeOnTopAgain</c>). Settings refuses to open over Move To and
+    /// Move To over Settings, so the release path does not listen to Settings. A surface
+    /// added above Move To fails this fact, and whoever adds it must give the release path
+    /// that surface's holder.
+    /// </summary>
+    [Fact]
+    public void OnlyTheCanvasSheetsAndSettingsRankAboveMoveTo()
+    {
+        ModalSurface[] above = [.. Enum.GetValues<ModalSurface>()
+            .Where(surface => surface != ModalSurface.MoveTo
+                && ModalSurfaces.TopmostOpen(open => open == ModalSurface.MoveTo || open == surface) == surface)];
+
+        Assert.Equal(
+            new[] { ModalSurface.CanvasCardEditor, ModalSurface.CanvasCardPicker, ModalSurface.CanvasPrompt, ModalSurface.Settings },
+            above);
+        Assert.Equal(PaletteOpenDecision.Refuse, ModalSurfaces.DecideSettingsOpen(ModalSurface.MoveTo));
+        Assert.Equal(PaletteOpenDecision.Refuse, ModalSurfaces.DecideMoveToOpen(ModalSurface.Settings));
+    }
+
+    /// <summary>
     /// The topmost-open walk returns the LAST open surface in paint order,
     /// which is the one that owns the screen and the keyboard.
     /// </summary>
