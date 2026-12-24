@@ -504,6 +504,64 @@ public sealed class FilesStatusLineTests
         Assert.Empty(said);
     }
 
+    /// <summary>Plan 47 CB-46 (#1955, 7167250354.3; the round-2 red team's
+    /// L1): the same field of spaces while a tree refresh owns the line. A
+    /// finished filter's summary is on the line; a refresh's "Loading files…"
+    /// replaces it and remembers it, with a user's run's "Filtering files…"
+    /// between them in the second arm. The field set to spaces ends the
+    /// filter before the refresh publishes, or before the close's cancel
+    /// ends it in the third arm. The refresh's end must not put the stale
+    /// summary back: the line is left empty, and nothing is spoken. Before,
+    /// the filter's end saw only "Loading files…" on the line, and the
+    /// refresh's end put the summary back.</summary>
+    [Theory]
+    [InlineData("published")]
+    [InlineData("published over a run")]
+    [InlineData("cancelled")]
+    public void AFieldOfSpacesUnderARefreshLeavesTheLineEmptySilently(string arm) => RunSta(() =>
+    {
+        using RescanTests.Harness h = SortedHarness($"files-line-space-under-refresh-{arm.Replace(' ', '-')}");
+        h.Sidebar.FilterText = "alpha";
+        h.Context.RunUntil(() => !h.Sidebar.IsFiltering && h.Sidebar.FilterResults.Count == 1, "the filter's run");
+        string summary = h.Sidebar.Status;
+        Assert.False(
+            string.IsNullOrEmpty(summary) || summary == Filtering || summary == SortedZToA,
+            $"premise: the finished run left the line \"{summary}\", not its summary");
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        h.TreeWorker = async (work, token) =>
+        {
+            await release.Task.WaitAsync(token).ConfigureAwait(false);
+            work();
+        };
+        if (arm == "published over a run")
+        {
+            h.Sidebar.FilterText = "alph";
+            Assert.Equal(Filtering, h.Sidebar.Status);
+        }
+
+        // Every step below runs in this turn, so neither the refresh nor a
+        // run publishes before the field of spaces.
+        h.Sidebar.Refresh();
+        Assert.Equal(Loading, h.Sidebar.Status);
+        h.Events.Clear();
+        h.Sidebar.FilterText = " ";
+        Assert.False(h.Sidebar.IsFilterActive);
+        if (arm == "cancelled")
+        {
+            Assert.True(h.Sidebar.CancelTreeRefresh());
+        }
+        else
+        {
+            release.SetResult();
+        }
+
+        h.Context.RunUntil(() => !h.Sidebar.IsRefreshingTree, "the refresh's end");
+        h.TreeWorker = null;
+
+        Assert.True(h.Sidebar.Status.Length == 0, $"{arm}: the line says \"{h.Sidebar.Status}\" after the filter ended (its summary was \"{summary}\")");
+        Assert.True(h.Events.Count == 0, $"{arm}: said {string.Join(" | ", h.Spoken)}");
+    });
+
     /// <summary>A harness on the asynchronous tree whose line is a mutation's
     /// own sentence (a sort's), settled: the line a transient puts back.</summary>
     private static RescanTests.Harness SortedHarness(string label)
