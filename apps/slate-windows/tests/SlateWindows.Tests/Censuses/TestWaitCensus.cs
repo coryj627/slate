@@ -2936,7 +2936,6 @@ public sealed class TestWaitCensus
         ("HotExitTests.cs", "AnOlderClaimsOutcomeNeverForgetsTheNewerClaim", 1,
             "late-arrival: the older claim's outcome arrives and the newer claim stays"),
         ("HotExitTests.cs", "ASessionEndFlushClaimsAsTheTabsOwnClaim", 1, "late-arrival: a refused claim stores nothing"),
-        ("HotExitTests.cs", "AClosedOpenStopsWaitingForTheLastSession", 1, "late-arrival: a second on, the open still waits for the held retirement"),
         ("HotExitTests.cs", "PeersSharingAnOlderTextMakeOneRecoveredNoteUnderAFreeName", 2,
             "distinct-timestamp: the three kept entries need different times"),
         ("HotExitTests.cs", "ALateClaimNeverDisplacesANewerEpisode", 1,
@@ -3417,15 +3416,14 @@ public sealed class TestWaitCensus
     /// <summary>The unit project's elapsed-time ceilings as they stand. The
     /// census first read 19 here, on 2026-11-16; the sweep that followed
     /// (plan 47 CB-6) gave 17 of them a witness or a warm median and left
-    /// these two, each kept because no seam observes what the call really
-    /// waited. Its entry names the seam that would.</summary>
+    /// two, each kept because no seam observed what the call really waited.
+    /// Plan 47's 46-43a gave HotExitTests' one its witness (the reopen's
+    /// answer says whether a cancel or the wait's end stopped it), which
+    /// leaves this one. Its entry names the seam that would.</summary>
     private static readonly (string File, string Member, int Count, string Reason)[] UnitElapsedCeilings =
     [
         ("HeldVaultStoreFileTests.cs", "ASaveThatStaysHeldFailsAfterAShortWaitAndLeavesTheFile", 1,
             "no-wait-witness: AnchoredVaultStore has no delay seam, so nothing observes what a held save's backoff really waited"),
-        ("HotExitTests.cs", "AClosedOpenStopsWaitingForTheLastSession", 1,
-            "no-wait-witness: the hot-exit open answers HotExitReasonEarlierWorkPending whether the close cancelled its wait or "
-            + "HotExitReopenWait ran out; a seam that says which ended the wait would be the witness"),
     ];
 
     /// <summary>The gate's elapsed-time ceilings: none. The one the census
@@ -3434,7 +3432,7 @@ public sealed class TestWaitCensus
     /// CB-7). With this list empty rule 2 finds nothing in the gate's
     /// project, so nothing there shows it still sees a ceiling: its planted
     /// cases (TheClockRulesSeeAPlantedFact) are its control, and the unit
-    /// project's two entries are its live ones.</summary>
+    /// project's entry is its live one.</summary>
     private static readonly (string File, string Member, int Count, string Reason)[] GateElapsedCeilings = [];
 
     [Fact]

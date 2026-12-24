@@ -208,6 +208,17 @@ internal sealed class HotExitStoreHost
         }
     }
 
+    /// <summary>Plan 47 46-43a: how many open sessions the key's hold
+    /// serves. A reopen's session counts from <see cref="AcquireHold"/>,
+    /// before it waits for the last session's obligations.</summary>
+    internal int OpenSessionsForTests(HotExitVaultKey key)
+    {
+        lock (_gate)
+        {
+            return LedgerFor(key).OpenSessions;
+        }
+    }
+
     /// <summary>The crash shape's "new process": drops every hold as the OS
     /// does at exit, and resolves every call still held in
     /// <see cref="BeforeCallForTests"/> unissued (a dead process never issues

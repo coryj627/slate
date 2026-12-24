@@ -2486,6 +2486,11 @@ internal sealed partial class VaultLifecycleViewModel
     /// open's hot-exit read, the vault held. Production never sets it.</summary>
     internal Action? HotExitReadForTests { get; set; }
 
+    /// <summary>Test seam (plan 47 46-43a): what the open's hot-exit read
+    /// answered. <see cref="HotExitReadForTests"/> reads it on the load's
+    /// worker, before a close resets it.</summary>
+    internal HotExitOpen HotExitOpenForTests => _hotExitOpenForAssembly;
+
     private void QuickSwitcher_OpenRequested(
         object? sender,
         (string Path, WorkspaceOpenTarget Target) request)
