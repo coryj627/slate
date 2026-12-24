@@ -278,6 +278,79 @@ public sealed class DataHeaderAccessKeyTests
         Assert.True(misreads.Count == 0, string.Join("\n", misreads));
     });
 
+    /// <summary>#2050, a guard: the dashboard editor's Up, Down and Remove labels are
+    /// TextBlocks, so that each button's peer keeps an underscore in its name, and each
+    /// paints what its button's presenter holds, as the string it replaced did: pressed and
+    /// disabled, and under High Contrast too. Under High Contrast the presenter and the
+    /// button may hold one colour, so there the reading is checked without the premise that
+    /// they differ.</summary>
+    [Fact]
+    public void TheDashboardSectionButtonLabelsPaintWhatTheirPresenterHolds() => StaThread.RunPumped(() =>
+    {
+        using var host = new ShownShell(("Lecture.md", "# Lecture\n"));
+        host.Workspace.OpenDashboardEditor(dashboardId: null);
+        var editor = Assert.IsType<Bases.DashboardEditorViewModel>(host.Workspace.DashboardEditorSheet);
+        editor.Sections.Add(new Bases.DashboardEditorSection("q1", "due_date"));
+        host.Settle();
+        Button[] buttons =
+        [
+            .. new[] { "Move due_date (section 1) up", "Move due_date (section 1) down", "Remove due_date (section 1)" }
+                .Select(name => ShownShell.Descendants(host.Shell.DashboardEditorOverlay).OfType<Button>()
+                    .Single(button => AutomationProperties.GetName(button) == name)),
+        ];
+        System.Reflection.MethodInfo setPressed = typeof(ButtonBase).GetMethod(
+                "SetIsPressed", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)
+            ?? throw new InvalidOperationException("ButtonBase.SetIsPressed is gone");
+
+        var misreads = new List<string>();
+        foreach (Button button in buttons)
+        {
+            string what = AutomationProperties.GetName(button);
+            _ = setPressed.Invoke(button, [true]);
+            host.Settle();
+            misreads.AddRange(LabelMisreads(button, $"{what}, pressed"));
+            _ = setPressed.Invoke(button, [false]);
+            button.IsEnabled = false;
+            host.Settle();
+            misreads.AddRange(LabelMisreads(button, $"{what}, disabled"));
+            button.IsEnabled = true;
+        }
+
+        foreach (ResourceDictionary layer in ThemeManager.DictionariesFor(SlateTheme.Light, highContrast: true))
+        {
+            host.Shell.Resources.MergedDictionaries.Add(layer);
+        }
+
+        host.Settle();
+        foreach (Button button in buttons)
+        {
+            string what = AutomationProperties.GetName(button);
+            misreads.AddRange(PaintsItsPresenter(button, $"{what}, High Contrast"));
+            _ = setPressed.Invoke(button, [true]);
+            host.Settle();
+            misreads.AddRange(PaintsItsPresenter(button, $"{what}, High Contrast, pressed"));
+            _ = setPressed.Invoke(button, [false]);
+            button.IsEnabled = false;
+            host.Settle();
+            misreads.AddRange(PaintsItsPresenter(button, $"{what}, High Contrast, disabled"));
+            button.IsEnabled = true;
+        }
+
+        Assert.True(misreads.Count == 0, string.Join("\n", misreads));
+    });
+
+    /// <summary>Where the TextBlock a button's presenter draws does not paint the colour the
+    /// presenter holds, whatever its logical parent holds.</summary>
+    private static List<string> PaintsItsPresenter(Button owner, string what)
+    {
+        ContentPresenter presenter = ShownShell.Descendants(owner).OfType<ContentPresenter>()
+            .FirstOrDefault(candidate => ReferenceEquals(candidate.TemplatedParent, owner) && candidate.Content is TextBlock)
+            ?? throw new Xunit.Sdk.XunitException($"{what}: no presenter of the button draws a TextBlock");
+        Color held = ColorOf(System.Windows.Documents.TextElement.GetForeground(presenter));
+        Color painted = ColorOf(((TextBlock)presenter.Content).Foreground);
+        return painted == held ? [] : [$"{what}: the label paints {painted} where its presenter holds {held}"];
+    }
+
     /// <summary>Where the TextBlock a control's presenter draws does not paint the colour
     /// the presenter holds. Premise: in that state the presenter's colour is not the
     /// colour of the label's logical parent (the Expander for the title, the Button for
