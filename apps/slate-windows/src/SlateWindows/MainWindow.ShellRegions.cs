@@ -962,7 +962,21 @@ public partial class MainWindow : IShellRegionHost
         // The keys land in the editor region, as the pane's own Left boundary
         // does. A modal overlay (it disables the workspace) and the welcome
         // view (it collapses it) leave this scope dead, and it takes nothing.
-        RegionFocusGuard.SetLanding(WorkspaceColumns, EditorRegionLanding);
+        // Plan 47 CB-39 (#1955): a narrow window that steps the right pane
+        // aside for a Reveal hands the gesture's keys on here, and the Reveal
+        // records where they went: where this landing put them, and where a
+        // seat it holds for the tab puts them later.
+        RegionFocusGuard.SetLanding(WorkspaceColumns, () =>
+        {
+            Action? recordHandOn = RevealHandOnRecorder();
+            bool landed = EditorRegionLanding(onSeated: recordHandOn);
+            if (landed)
+            {
+                recordHandOn?.Invoke();
+            }
+
+            return landed;
+        });
         RegionFocusGuard.SetLanding(FilesPaneBorder, () => LandRegion(ShellRegionKind.Files));
         RegionFocusGuard.SetLanding(ContentPaneBorder, EditorRegionLanding);
         RegionFocusGuard.SetLanding(RightPaneLeavesList, LandOnRail);
@@ -1042,9 +1056,11 @@ public partial class MainWindow : IShellRegionHost
     /// whose own <c>Focus()</c> answers true while it still holds them; the
     /// park is a recovery, which withdraws nothing
     /// (<see cref="EditorLandingSlot.Park"/>). Nothing lands under a modal.
-    /// Answers whether the keys are on a stop now.
+    /// Answers whether the keys are on a stop now. <paramref name="onSeated"/>
+    /// runs when a seat the landing holds for the tab lands the keys later
+    /// (plan 47 CB-39, #1955: a Reveal records its hand-on there).
     /// </summary>
-    private bool EditorRegionLanding()
+    private bool EditorRegionLanding(Action? onSeated)
     {
         if (_viewModel.Workspace is not WorkspaceViewModel workspace
             || OpenModalSurface is not null
@@ -1063,7 +1079,7 @@ public partial class MainWindow : IShellRegionHost
         {
             _ = _editorLandings.Withdraw();
             ShellRegionLanding landing = FocusEditorPane(
-                group, onLanded: null, onRefused: static () => { }, forTheRing: false);
+                group, onLanded: onSeated, onRefused: static () => { }, forTheRing: false);
             if (landing == ShellRegionLanding.Landed
                 || (landing == ShellRegionLanding.Pending && RegionFocusGuard.HolderLanded))
             {
@@ -1075,6 +1091,10 @@ public partial class MainWindow : IShellRegionHost
             (FallBackFromEditor(group, tab) != EditorFallback.None && RegionFocusGuard.HolderLanded)
             || (LandOnFilesTree() && RegionFocusGuard.HolderLanded));
     }
+
+    /// <summary>The editor region's landing, with nothing to run when a held
+    /// seat lands later.</summary>
+    private bool EditorRegionLanding() => EditorRegionLanding(onSeated: null);
 
     /// <summary>An arrow in the rail is choosing the leaf, for the length of
     /// its key press.</summary>

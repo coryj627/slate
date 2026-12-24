@@ -695,21 +695,34 @@ public partial class MainWindow : Window
             // Plan 47 CB-39: a Reveal's gesture records where the keys are;
             // nothing lands here. When the gesture's place is hidden (a narrow
             // window steps its pane aside to show Files), WPF hands its keys on
-            // at Input priority; a one-shot capture after that records where
-            // they went, on which tab, and what they hold there (Codex round 10;
-            // the red team's minor 1 on round 19). It listens to no input:
-            // the seal's admission is the window's only input route.
+            // at Input priority and the guard lands them in the workspace
+            // columns. That landing records where they went, on which tab, and
+            // what they hold there (Codex round 10; the red team's minor 1 on
+            // round 19), so a press the reader made in the same pass, ahead of
+            // the hand-on or behind it, is never read as the hand-on (#1955,
+            // CB-39's loop). The record waits for this pass only. It listens to
+            // no input: the seal's admission is the window's only input route.
             IInputElement? gestureKeys = RevealKeys();
             object place = RevealPlaceOf(gestureKeys);
             var handoff = new System.Runtime.CompilerServices.StrongBox<object?>();
-            if (place is (UIElement region, _, _))
+            if (gestureKeys is not null && place is (UIElement region, _, _))
             {
+                var handOn = new RevealHandOn(
+                    gestureKeys,
+                    handedTo =>
+                    {
+                        if (!region.IsVisible)
+                        {
+                            handoff.Value = (handedTo, _viewModel.Workspace?.ActiveGroup.ActiveTab, HeldIn(handedTo).Held);
+                        }
+                    });
+                _revealHandOn = handOn;
                 _ = Dispatcher.InvokeAsync(
                     () =>
                     {
-                        if (!region.IsVisible && RevealKeys() is { } handedTo)
+                        if (ReferenceEquals(_revealHandOn, handOn))
                         {
-                            handoff.Value = (handedTo, _viewModel.Workspace?.ActiveGroup.ActiveTab, HeldIn(handedTo).Held);
+                            _revealHandOn = null;
                         }
                     },
                     DispatcherPriority.Background);
@@ -908,6 +921,41 @@ public partial class MainWindow : Window
                 ? FilesSidebarViewModel.LateRevealAnswer.Land
                 : FilesSidebarViewModel.LateRevealAnswer.SelectSilently;
         }
+    }
+
+    /// <summary>Plan 47 CB-39 (#1955, CB-39's loop): the keys a Reveal's gesture left on its
+    /// place, and what records where they are handed on while that place is hidden. Set for
+    /// the gesture's own pass; null otherwise.</summary>
+    private RevealHandOn? _revealHandOn;
+
+    /// <summary>The gesture's keys, and the record of their hand-on.</summary>
+    private sealed record RevealHandOn(IInputElement From, Action<IInputElement> Record);
+
+    /// <summary>Plan 47 CB-39 (#1955, CB-39's loop): the workspace columns' landing asks
+    /// this before it places keys whose region went from view. When those keys are the
+    /// ones a Reveal's gesture left on its place, the landing is their hand-on, where WPF's
+    /// focus machinery completes it, and the answer records where the keys are: once the
+    /// landing has placed them, and again when a seat the landing holds for the tab (a
+    /// reading view waiting for its projection, a canvas or a graph for its content) lands
+    /// them later. Null for any other keys. A press the reader made in the same pass moves
+    /// the keys after the landing, or took them off the hidden place before WPF's hand-on
+    /// came; a move the reader makes before a held seat lands withdraws that seat. None of
+    /// them is the hand-on.</summary>
+    private Action? RevealHandOnRecorder()
+    {
+        if (_revealHandOn is not { } handOn || !ReferenceEquals(RegionFocusGuard.Holder, handOn.From))
+        {
+            return null;
+        }
+
+        _revealHandOn = null;
+        return () =>
+        {
+            if (Keyboard.FocusedElement is { } handedTo and not Window)
+            {
+                handOn.Record(handedTo);
+            }
+        };
     }
 
     /// <summary>The F2 arm, shared by the chord and the create
