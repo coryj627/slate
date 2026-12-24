@@ -836,10 +836,15 @@ internal sealed partial class FilesSidebarViewModel
                 // tree's selection, the keys nor what the File actions act on
                 // moves with it. WB-6's S2 re-bound it by path, and the next
                 // publication read it as a tree row (Codex round 3). A list's
-                // row lets go, silently, only when its file is gone.
+                // row lets go, silently, only when its file is gone. Plan 47
+                // CB-46 (#1955, 7287169201.1): a placeholder that neither list
+                // holds (a "Loading…" row a folder's own load replaced) has no
+                // file to look up, so it lets go here too, silently, or it
+                // would be kept indefinitely.
                 if (ReferenceEquals(SelectedNode, place.Row)
-                    && listRowFile is { Indexed: false } file
-                    && string.Equals(file.Path, place.SelectedPath, StringComparison.Ordinal)
+                    && ((listRowFile is { Indexed: false } file
+                            && string.Equals(file.Path, place.SelectedPath, StringComparison.Ordinal))
+                        || (place.Row.IsPlaceholder && !IsListRow(place.Row)))
                     && SetField(ref _selectedNode, null, nameof(SelectedNode)))
                 {
                     RaiseCommandStates();
