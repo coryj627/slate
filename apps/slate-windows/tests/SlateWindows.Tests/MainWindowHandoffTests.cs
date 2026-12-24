@@ -247,6 +247,93 @@ public sealed class MainWindowHandoffTests
         shell.WaitForTheOpenToEnd();
     });
 
+    /// <summary>#1955 (7001021616.1): an overlay is no hold, so a handoff with a path over
+    /// the open palette runs at once, as it did before.</summary>
+    [Fact]
+    public void AHandoffWithAPathOverAnOpenOverlayRunsAsToday() => RunSta(() =>
+    {
+        using var other = FixtureVault.Create(1, "handoff-over-overlay");
+        using var shell = new WelcomeShell();
+        shell.ReleaseParks();
+        shell.Lifecycle.Palette.Open();
+        shell.Settle();
+        Assert.Equal(ModalSurface.CommandPalette, shell.Shell.OpenModalSurface);
+
+        _ = shell.Shell.ActivateFromExternalRequestAsync(other.Root);
+
+        Assert.Equal([other.Root], shell.OpenRequests);
+        shell.WaitForTheOpenToEnd();
+    });
+
+    /// <summary>#1955 (7001021616.1): a second launch or a jump-list open while an overlay
+    /// holds the keys brings the window forward and leaves them in the overlay. The window's
+    /// own Focus() took them out of the overlay's field to the bare window, where no key
+    /// reaches the overlay and the workspace beneath stays off. With a surface open, its own
+    /// landing answers for the keys: a surface whose stop holds them keeps them.</summary>
+    [Theory]
+    [InlineData("Palette")]
+    [InlineData("QuickSwitcher")]
+    [InlineData("Search")]
+    public void AHandoffOverAnOpenOverlayLeavesTheKeysInIt(string overlay) => RunSta(() =>
+    {
+        using var host = new CommandPaletteTests.ShippedShellHost(shown: true);
+        QuickSwitcherViewModel switcher = host.AttachQuickOpen();
+        _ = host.AttachWorkspace(_ => { }, "note0.md");
+        Settle(host);
+        host.Shell.Activate();
+        Settle(host);
+        System.Windows.Controls.TextBox field;
+        ModalSurface surface;
+        switch (overlay)
+        {
+            case "QuickSwitcher":
+                switcher.Open();
+                field = host.Shell.QuickSwitcherSearchTextBox;
+                surface = ModalSurface.QuickOpen;
+                break;
+            case "Search":
+                host.Lifecycle.Search.Open();
+                field = host.Shell.SearchOverlaySearchTextBox;
+                surface = ModalSurface.SearchOverlay;
+                break;
+            default:
+                host.Palette.Open();
+                Assert.True(PumpedDispatcher.PumpUntil(() => !host.Palette.IsRankPending, Bound), "the palette's rows never published");
+                field = host.Shell.CommandPaletteSearchTextBox;
+                surface = ModalSurface.CommandPalette;
+                break;
+        }
+
+        Settle(host);
+        Assert.Equal(surface, host.Shell.OpenModalSurface);
+        Assert.True(
+            ReferenceEquals(field, Keyboard.FocusedElement),
+            $"keyboard premise: the {overlay} field does not hold the keys (they are on {Keyboard.FocusedElement?.ToString() ?? "nothing"})");
+        int activations = host.Shell.WindowActivationsForTests;
+
+        _ = host.Shell.ActivateFromExternalRequestAsync(null);
+        IInputElement? inTheTurn = Keyboard.FocusedElement;
+        Settle(host);
+
+        Assert.Equal(activations + 1, host.Shell.WindowActivationsForTests);
+        Assert.Equal(surface, host.Shell.OpenModalSurface);
+        Assert.True(
+            ReferenceEquals(field, inTheTurn),
+            $"in the turn the handoff ran the keys were on {inTheTurn?.ToString() ?? "nothing"}, not in the {overlay} field");
+        Assert.True(
+            ReferenceEquals(field, Keyboard.FocusedElement),
+            $"once the handoff settled the keys were on {Keyboard.FocusedElement?.ToString() ?? "nothing"}, not in the {overlay} field");
+    });
+
+    private static void Settle(CommandPaletteTests.ShippedShellHost host)
+    {
+        for (int turn = 0; turn < 3; turn++)
+        {
+            host.Shell.UpdateLayout();
+            PumpedDispatcher.Drain();
+        }
+    }
+
     /// <summary>Run <paramref name="prompt"/>; inside its loop run
     /// <paramref name="inside"/>, then — a pass later — <paramref name="then"/>,
     /// and close it.</summary>
