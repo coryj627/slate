@@ -118,15 +118,16 @@ internal static class SafeFile
     }
 
     /// <summary><see cref="ReadAllBytesBounded(string, long, FileShare, CancellationToken)"/>,
-    /// waiting out a hold as <see cref="HeldPathBackoff"/> says; after its
-    /// last wait the hold's failure is the answer. <paramref name="heldAttempt"/>
-    /// runs at each held attempt, with its index, before the wait.</summary>
+    /// waiting out a held open (<see cref="IsHeldOpen"/>) as
+    /// <see cref="HeldPathBackoff"/> says; after its last wait the hold's
+    /// failure is the answer. <paramref name="heldAttempt"/> runs at each held
+    /// attempt, with its index, before the wait.</summary>
     public static byte[] ReadAllBytesBoundedWhileHeld(
         string path,
         long maximumBytes,
         FileShare fileShare,
         Action<int>? heldAttempt) =>
-        WhileHeld(() => ReadAllBytesBounded(path, maximumBytes, fileShare), heldAttempt);
+        WhileHeld(() => ReadAllBytesBounded(path, maximumBytes, fileShare), IsHeldOpen, heldAttempt);
 
     /// <summary>A refusal another process's handle explains, for a step that
     /// names its file by path: access denied, which .NET raises as
@@ -138,8 +139,17 @@ internal static class SafeFile
     internal static bool IsHeld(Exception exception) =>
         exception is UnauthorizedAccessException or IOException { HResult: SharingViolation };
 
+    /// <summary>A read's hold: an open refused because another process
+    /// shares nothing. A device store's read waits only for this, and an
+    /// update whose read gave up on one writes nothing over the file. Access
+    /// denied at an open is a permission or a file being deleted, not a hold:
+    /// the read answers at once, and the store replaces that file as
+    /// before.</summary>
+    internal static bool IsHeldOpen(Exception exception) =>
+        exception is IOException { HResult: SharingViolation };
+
     /// <summary>Moves <paramref name="temporaryPath"/> over
-    /// <paramref name="destinationPath"/>, waiting out a hold as
+    /// <paramref name="destinationPath"/>, waiting out a hold (<see cref="IsHeld"/>) as
     /// <see cref="HeldPathBackoff"/> says; after its last wait the hold's
     /// failure is the answer. <paramref name="heldAttempt"/> runs at each held
     /// attempt, with its index, before the wait.</summary>
@@ -150,9 +160,10 @@ internal static class SafeFile
                 File.Move(temporaryPath, destinationPath, overwrite: true);
                 return true;
             },
+            IsHeld,
             heldAttempt);
 
-    private static T WhileHeld<T>(Func<T> step, Action<int>? heldAttempt)
+    private static T WhileHeld<T>(Func<T> step, Func<Exception, bool> isHeld, Action<int>? heldAttempt)
     {
         for (int wait = 0; ; wait++)
         {
@@ -160,7 +171,7 @@ internal static class SafeFile
             {
                 return step();
             }
-            catch (Exception exception) when (wait < HeldPathBackoff.Count && IsHeld(exception))
+            catch (Exception exception) when (wait < HeldPathBackoff.Count && isHeld(exception))
             {
                 // Waited here, not in the filter, as the anchored store waits.
                 heldAttempt?.Invoke(wait);

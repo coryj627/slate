@@ -89,8 +89,16 @@ internal sealed class RecentVaultsStore
     /// before the update decides what to write.</summary>
     internal Action? AfterUpdateReadForTests { get; set; }
 
-    public IReadOnlyList<RecentVault> Load()
+    /// <summary>The list, or none when the file is missing or cannot be
+    /// read.</summary>
+    public IReadOnlyList<RecentVault> Load() => Read(out _);
+
+    /// <summary><see cref="Load"/>, also answering the held open when another
+    /// process shared nothing past the read's wait: an empty list then means
+    /// "unknown", not "none".</summary>
+    private IReadOnlyList<RecentVault> Read(out Exception? held)
     {
+        held = null;
         try
         {
             // #1869: a reader that shares nothing refuses the open for a
@@ -120,8 +128,9 @@ internal sealed class RecentVaultsStore
         {
             return [];
         }
-        catch (IOException)
+        catch (IOException exception)
         {
+            held = SafeFile.IsHeldOpen(exception) ? exception : null;
             return [];
         }
         catch (UnauthorizedAccessException)
@@ -160,8 +169,7 @@ internal sealed class RecentVaultsStore
 
     public IReadOnlyList<RecentVault> Add(RecentVault entry)
     {
-        List<RecentVault> entries = Load().ToList();
-        AfterUpdateReadForTests?.Invoke();
+        List<RecentVault> entries = ReadForUpdate();
         entries.RemoveAll(candidate =>
             StringComparer.OrdinalIgnoreCase.Equals(candidate.Path, entry.Path));
         entries.Insert(0, entry);
@@ -172,8 +180,7 @@ internal sealed class RecentVaultsStore
 
     public IReadOnlyList<RecentVault> Remove(string path)
     {
-        List<RecentVault> entries = Load().ToList();
-        AfterUpdateReadForTests?.Invoke();
+        List<RecentVault> entries = ReadForUpdate();
         int removed = entries.RemoveAll(candidate =>
             StringComparer.OrdinalIgnoreCase.Equals(candidate.Path, path));
         if (removed > 0)
@@ -182,5 +189,21 @@ internal sealed class RecentVaultsStore
         }
 
         return entries;
+    }
+
+    /// <summary>The list an update starts from. A read that gave up on a hold
+    /// fails the update with the read's own exception, as a held save fails:
+    /// an add would save its vault alone over the others, and a removal
+    /// would answer no vaults while the file keeps them.</summary>
+    private List<RecentVault> ReadForUpdate()
+    {
+        IReadOnlyList<RecentVault> entries = Read(out Exception? held);
+        AfterUpdateReadForTests?.Invoke();
+        if (held is not null)
+        {
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(held);
+        }
+
+        return [.. entries];
     }
 }
