@@ -925,7 +925,9 @@ public partial class MainWindow : IShellRegionHost
 
     /// <summary>
     /// A leaf's first stop, in visual order. Layout is no stop: a border
-    /// never is, and every scroll viewer the code builds is unfocusable
+    /// never is (the Connections leaf's anchor aside: the leaf's own stop,
+    /// whose own peer names its state; #1955, CB-17b's find), and every
+    /// scroll viewer the code builds is unfocusable
     /// (W7-7 PR 4b, the sweep's G19 — the Sync leaf's first stop was an
     /// unnamed scroll viewer; <c>ScrollViewerStopCensus</c>). An EMPTY list
     /// gives way to a populated list that follows it (the owner's S5, the
@@ -941,7 +943,7 @@ public partial class MainWindow : IShellRegionHost
         foreach (DependencyObject candidate in FindVisualDescendants<DependencyObject>(root))
         {
             if (candidate is not UIElement { Focusable: true, IsEnabled: true, IsVisible: true } element
-                || candidate is Border
+                || candidate is Border and not Graph.ConnectionsAnchor
                 || RegionFocusGuard.IsLeaving(element))
             {
                 continue;
