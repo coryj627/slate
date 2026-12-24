@@ -511,6 +511,9 @@ public sealed class FilesSidebarReadConnectionTests
             rig.Announced.Clear();
             rig.Sidebar.CopyWikilinkCommand.Execute(null);
             Assert.True(held.IsHeld, "premise: Copy link waited for the scan, so nothing could copy in between");
+            Assert.False(
+                rig.Sidebar.CopyWikilinkCompletion.IsCompleted,
+                "premise: Copy link's read is pending when the clipboard moves");
             rig.ClipboardSequence++;
             held.Release();
         }
