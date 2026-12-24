@@ -195,6 +195,52 @@ public sealed class WelcomeOpenVaultKeysTests
         Assert.Same(close, Keyboard.FocusedElement);
     });
 
+    /// <summary>An open that fails while Settings is open over the welcome view leaves the
+    /// keys in Settings: an Enter there raises no folder picker, and Escape still closes the
+    /// sheet. Settings opens after the open began, while its session is still to come; the
+    /// failure returns to the welcome view, which gave Open Vault the keys behind the sheet,
+    /// so an Enter pressed it and Escape no longer reached Settings. With no sheet open a
+    /// failed open still lands the keys on Open Vault (WelcomeOpenTests).</summary>
+    [Fact]
+    public void AnOpenThatFailsUnderSettingsLeavesTheKeysInSettings() => RunSta(() =>
+    {
+        using var shell = new WelcomeShell();
+        GiveItPreferencesOfItsOwn(shell);
+        shell.PickAnswer = shell.StateFolder("not-a-folder", create: false);
+        TakeTheKeys(shell.Shell.OpenVaultButton);
+        shell.Lifecycle.OpenVaultCommand.Execute(null);
+        shell.WaitForTheOpenSessionPark();
+        shell.Settle();
+        Assert.True(shell.PickCount == 1, $"premise: the open raised the folder picker {shell.PickCount} time(s), not once");
+        shell.Lifecycle.OpenSettingsCommand.Execute(null);
+        shell.Settle();
+        Assert.NotNull(shell.Lifecycle.SettingsSheet);
+        Assert.True(
+            shell.Shell.SettingsOverlay.IsKeyboardFocusWithin,
+            $"premise: the keys are on {Keyboard.FocusedElement?.ToString() ?? "nothing"}, outside Settings");
+        shell.PickAnswer = null;
+
+        shell.ReleaseOpenSession();
+        shell.WaitForTheOpenToEnd();
+
+        Assert.StartsWith("Could not open vault", shell.Lifecycle.StatusText, StringComparison.Ordinal);
+        Assert.NotNull(shell.Lifecycle.SettingsSheet);
+        Assert.True(
+            shell.Shell.SettingsOverlay.IsKeyboardFocusWithin,
+            $"the failed open moved the keys to {Keyboard.FocusedElement?.ToString() ?? "nothing"}, outside Settings");
+
+        Press(shell, Key.Enter);
+        shell.Settle();
+
+        Assert.True(shell.PickCount == 1, $"an Enter after the failed open raised the folder picker behind Settings ({shell.PickCount} picks in all, not one)");
+        _ = Assert.Single(shell.OpenRequests);
+
+        Press(shell, Key.Escape);
+        shell.Settle();
+
+        Assert.Null(shell.Lifecycle.SettingsSheet);
+    });
+
     private static AutomationPeer PeerOf(UIElement element) => UIElementAutomationPeer.CreatePeerForElement(element);
 
     private static void TakeTheKeys(UIElement element)
