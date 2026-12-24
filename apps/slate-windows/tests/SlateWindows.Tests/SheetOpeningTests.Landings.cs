@@ -128,6 +128,81 @@ public sealed partial class SheetOpeningTests
             $"once Settings closed over Files Citing the keys were on {Describe(Keyboard.FocusedElement)}, not on its Close");
     });
 
+    /// <summary>#2093: a pane boundary's landing is queued, and a sheet that opens before it
+    /// runs owns the keys. Ctrl+Alt+Left's Files landing, with Settings opened in the same
+    /// turn, leaves the keys in Settings; on main it took them to the Files region beneath
+    /// the sheet, and Settings' own late landing took them back.</summary>
+    [Fact]
+    public void ABoundaryLandingQueuedBeforeASheetOpensStandsDown() => RunSta(() =>
+    {
+        using var bench = new Bench();
+        bench.Host.RelayFocusBoundaries();
+        bench.OpenTheTab(Note);
+        bench.Shell.Activate();
+        bench.Host.Settle();
+        Assert.True(bench.Host.Land(ShellRegionKind.Editor), $"keyboard premise: the editor refused the keys (they are on {Describe(Keyboard.FocusedElement)})");
+        bench.Host.Settle();
+        List<IInputElement> changes = bench.Host.RecordFocusChanges();
+
+        bench.Workspace.FocusDirectionalPane("horizontal", -1);
+        bench.Host.Lifecycle.OpenSettingsCommand.Execute(null);
+        int opened = changes.Count;
+        Assert.Equal(ModalSurface.Settings, bench.Shell.OpenModalSurface);
+        Assert.True(KeysFirstRecorder.TheKeysAreIn(bench.Shell.SettingsOverlay), $"premise: Settings took no keys in the turn it opened (they are on {Describe(Keyboard.FocusedElement)})");
+        bench.Host.Settle();
+        bench.Host.Settle();
+
+        AssertTheKeysStayedIn(bench.Shell.SettingsOverlay, changes.Skip(opened), "the Files boundary's queued landing");
+    });
+
+    /// <summary>#2093: the graph inspector's boundary lands in two steps, the second queued
+    /// after the layout pass. Settings opening between them owns the keys: the second step
+    /// stands down too, where on main it took the keys to the inspector's first stop beneath
+    /// the sheet.</summary>
+    [Fact]
+    public void TheInspectorsLaterBoundaryStepStandsDownBeneathASheet() => RunSta(() =>
+    {
+        using var bench = new Bench();
+        bench.Host.RelayFocusBoundaries();
+        bench.Workspace.OpenGraph();
+        var graph = bench.Workspace.GraphDocument!;
+        PumpedDispatcher.PumpUntilDrained(graph.WhenAllWorkDrained());
+        bench.Host.Settle();
+        bench.Shell.Activate();
+        bench.Host.Settle();
+        List<IInputElement> changes = bench.Host.RecordFocusChanges();
+        int opened = -1;
+
+        bench.Workspace.ToggleGraphInspector();
+        // Behind the boundary's first step, at its priority: Settings opens once that step
+        // has queued the inspector's landing, before the landing runs.
+        _ = Dispatcher.CurrentDispatcher.InvokeAsync(
+            () =>
+            {
+                bench.Host.Lifecycle.OpenSettingsCommand.Execute(null);
+                opened = changes.Count;
+            },
+            DispatcherPriority.Normal);
+        bench.Host.Settle();
+        bench.Host.Settle();
+
+        Assert.True(bench.Workspace.IsGraphInspectorShown, "premise: the inspector is not the shown leaf");
+        Assert.True(opened >= 0, "Settings never opened");
+        Assert.Equal(ModalSurface.Settings, bench.Shell.OpenModalSurface);
+        AssertTheKeysStayedIn(bench.Shell.SettingsOverlay, changes.Skip(opened), "the inspector's queued boundary landing");
+    });
+
+    /// <summary>Every place the keys went after <paramref name="sheet"/> opened is inside it,
+    /// and they are in it now.</summary>
+    private static void AssertTheKeysStayedIn(FrameworkElement sheet, IEnumerable<IInputElement> since, string what)
+    {
+        IInputElement[] moves = since.ToArray();
+        Assert.True(
+            moves.All(move => move is DependencyObject element && (ReferenceEquals(element, sheet) || sheet.IsAncestorOf(element))),
+            $"{what} moved the keys out of the open sheet: {string.Join(" -> ", moves.Select(Describe))}");
+        Assert.True(KeysFirstRecorder.TheKeysAreIn(sheet), $"with the sheet open and settled the keys are on {Describe(Keyboard.FocusedElement)}");
+    }
+
     /// <summary>Files Citing presents while the window is away (the reader switched to
     /// another window while the lookup ran): when the window comes back the keys are in the
     /// sheet, not on what held them under it before.</summary>
