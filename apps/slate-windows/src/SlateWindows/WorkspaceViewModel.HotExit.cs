@@ -9,12 +9,12 @@ namespace SlateWindows;
 /// <summary>Plan 44 WB-29 §2: what the open read of a vault's store found.
 /// Without a key, after a failed read, or with the vault held elsewhere the
 /// writer is inert; only a damaged read keeps the key, for Discard All's
-/// repair (§6).</summary>
+/// repair (§6). Core classifies the entries when it plans the restore
+/// (<see cref="HotExitAdoptedPlan"/>).</summary>
 internal sealed record HotExitOpen(
     HotExitVaultKey? Key,
     ulong Epoch,
     IReadOnlyList<HotExitEntry> Entries,
-    IReadOnlyList<HotExitRestore> Decisions,
     IReadOnlyList<HotExitCurrentClaim> Claims,
     string? Reason,
     bool Damaged)
@@ -22,216 +22,118 @@ internal sealed record HotExitOpen(
     /// <summary>A host never installed has a null reason: it keeps today's
     /// prompt silently (§6).</summary>
     internal static HotExitOpen None(string? reason) =>
-        new(null, 0, [], [], [], reason, Damaged: false);
+        new(null, 0, [], [], reason, Damaged: false);
 
     internal static HotExitOpen DamagedVault(HotExitVaultKey key, string reason) =>
-        new(key, 0, [], [], [], reason, Damaged: true);
+        new(key, 0, [], [], reason, Damaged: true);
 
     internal bool IsInert => Key is null || Damaged;
 }
 
 /// <summary>§2, §5: how the store's entries map to the layout's tabs, decided
-/// before any tab is built. A new note's text is preloaded so nothing is read
-/// for it, and the layout it restores from names the ids the entries keep.
-/// </summary>
-internal sealed class HotExitRestorePlan
+/// before any tab is built. Core plans it (plan 43 PR 29 §7,
+/// <c>plan_hot_exit_restore</c>; #1934): each entry's decision, the peers,
+/// which are the entries whose paths name one file by the filesystem's
+/// stored spelling and never by a case rule (contract 32 I1), the latest
+/// text they share, the <c>{stem} (recovered).md</c> notes, the redundant
+/// peers, the displaced layout tabs and the orphan claims. This host keeps
+/// only its id format: a layout tab is named by its id's "D" form, a
+/// displaced tab takes a fresh id, and a new tab adopts a canonical entry
+/// id. A new note's text is preloaded so nothing is read for it, and the
+/// layout it restores from names the ids the entries keep.</summary>
+internal sealed class HotExitAdoptedPlan
 {
-    internal sealed record Planned(
-        HotExitEntry Entry,
-        HotExitRestore Decision,
-        string Path,
-        string? ObservedClaim,
-        string? Text);
+    private readonly Dictionary<Guid, HotExitPlannedTab> _byLayoutTab = [];
 
-    private readonly Dictionary<Guid, Planned> _byLayoutTab = [];
-
-    private HotExitRestorePlan(WorkspaceSnapshot? layout) => Layout = layout;
+    private HotExitAdoptedPlan(WorkspaceSnapshot? layout) => Layout = layout;
 
     /// <summary>The layout to restore: the persisted one, with any tab that
     /// lost its id to a recovered peer holding a fresh one.</summary>
     internal WorkspaceSnapshot? Layout { get; private set; }
 
-    /// <summary>Entries with no layout tab, in written order.</summary>
-    internal List<(Guid Id, string EntryId, Planned Plan)> NewTabs { get; } = [];
+    /// <summary>Entries with no layout tab, in core's order (written order,
+    /// then the snapshot's), each with the id its tab takes.</summary>
+    internal List<(Guid Id, HotExitPlannedTab Plan)> NewTabs { get; } = [];
 
     /// <summary>Current claims with no payload (§2).</summary>
-    internal List<HotExitCurrentClaim> OrphanClaims { get; } = [];
+    internal IReadOnlyList<HotExitCurrentClaim> OrphanClaims { get; private set; } = [];
 
     /// <summary>Peers' entries whose text another peer's recovered note
     /// already carries (red team PR 2: one recovered note per distinct text);
     /// retired at the landing.</summary>
-    internal List<(string EntryId, List<string> Incarnations)> Redundant { get; } = [];
+    internal IReadOnlyList<HotExitRedundantEntry> Redundant { get; private set; } = [];
 
-    internal IReadOnlyDictionary<Guid, Planned> ByLayoutTab => _byLayoutTab;
+    internal IReadOnlyDictionary<Guid, HotExitPlannedTab> ByLayoutTab => _byLayoutTab;
 
     /// <summary>What a kept note's tab loads instead of reading disk: nothing
     /// for a note still at its baseline, empty for a new note.</summary>
     internal string? PreloadFor(Guid tabId) =>
-        _byLayoutTab.TryGetValue(tabId, out Planned? planned) && planned.Decision
+        _byLayoutTab.TryGetValue(tabId, out HotExitPlannedTab? planned) && planned.Decision
             is HotExitRestore.ExistsNow or HotExitRestore.Gone or HotExitRestore.Recovered
             ? string.Empty
             : null;
 
-    /// <param name="occupied">Whether a vault-relative path already holds a
-    /// file: a recovered note's name never lands on one (red team PR 2).</param>
-    internal static HotExitRestorePlan For(
-        HotExitOpen open,
-        WorkspaceSnapshot? layout,
-        Func<string, bool>? occupied = null)
+    /// <summary>Core's plan for <paramref name="open"/>'s snapshot over
+    /// <paramref name="layout"/>'s tabs. An inert open plans nothing and asks
+    /// core nothing.</summary>
+    internal static HotExitAdoptedPlan For(VaultSession session, HotExitOpen open, WorkspaceSnapshot? layout)
     {
-        occupied ??= static _ => false;
-        var plan = new HotExitRestorePlan(layout);
+        var adopted = new HotExitAdoptedPlan(layout);
         if (open.IsInert)
         {
-            return plan;
+            return adopted;
         }
-        List<(HotExitEntry Entry, HotExitRestore Decision, string Path)> kept = [];
-        for (int index = 0; index < open.Entries.Count && index < open.Decisions.Count; index++)
-        {
-            kept.Add((open.Entries[index], open.Decisions[index], PathOf(open.Decisions[index])));
-        }
-        var entryIds = new HashSet<string>(kept.Select(item => item.Entry.EntryId), StringComparer.Ordinal);
-        plan.OrphanClaims.AddRange(open.Claims.Where(claim => !entryIds.Contains(claim.EntryId)));
-        string? ObservedClaim(HotExitEntry entry) =>
-            open.Claims.FirstOrDefault(claim =>
-                string.Equals(claim.EntryId, entry.EntryId, StringComparison.Ordinal))?.Incarnation;
-        var layoutTabs = new Dictionary<string, WorkspaceTabState>(StringComparer.Ordinal);
+        var layoutTabs = new Dictionary<string, Guid>(StringComparer.Ordinal);
         if (layout is not null)
         {
             foreach (WorkspaceTabState tab in TabsOf(layout.Root))
             {
-                layoutTabs[tab.Id.ToString("D")] = tab;
+                layoutTabs[tab.Id.ToString("D")] = tab.Id;
             }
         }
-        // §5, WB-29a §3: peers whose texts differ. The latest goes to every
-        // tab on the path; each other distinct text becomes a recovered note
-        // keeping its entry's id, and the tab that held that id takes a fresh
-        // one, since its own text is the latest's.
-        var taken = new HashSet<string>(kept.Select(item => item.Path), StringComparer.OrdinalIgnoreCase);
+        HotExitRestorePlan plan = session.PlanHotExitRestore(
+            new HotExitSnapshot(open.Epoch, [.. open.Entries], [.. open.Claims]),
+            [.. layoutTabs.Keys]);
+        foreach (HotExitPlannedTab planned in plan.Layout)
+        {
+            if (layoutTabs.TryGetValue(planned.EntryId, out Guid id))
+            {
+                adopted._byLayoutTab[id] = planned;
+            }
+        }
+        // A displaced tab's id went to a recovered peer's new tab: it takes a
+        // fresh one, and shows the latest text, as a peer does.
         var displaced = new Dictionary<Guid, Guid>();
-        var recovered = new HashSet<string>(StringComparer.Ordinal);
-        foreach (IGrouping<string, (HotExitEntry Entry, HotExitRestore Decision, string Path)> peers in kept
-            .Where(item => item.Decision is HotExitRestore.Restore or HotExitRestore.RestoreStale)
-            .GroupBy(item => item.Path, StringComparer.OrdinalIgnoreCase))
+        foreach (HotExitPlannedTab planned in plan.Displaced)
         {
-            string latest = peers
-                .OrderBy(peer => peer.Entry.WrittenAt, StringComparer.Ordinal)
-                .Last().Entry.Text;
-            var recoveredByText = new Dictionary<string, string>(StringComparer.Ordinal);
-            foreach ((HotExitEntry Entry, HotExitRestore Decision, string Path) peer in peers)
+            if (layoutTabs.TryGetValue(planned.EntryId, out Guid holder))
             {
-                if (string.Equals(peer.Entry.Text, latest, StringComparison.Ordinal))
-                {
-                    if (layoutTabs.TryGetValue(peer.Entry.EntryId, out WorkspaceTabState? state))
-                    {
-                        plan._byLayoutTab[state.Id] = new Planned(
-                            peer.Entry, peer.Decision, peer.Path, ObservedClaim(peer.Entry), peer.Entry.Text);
-                    }
-                    else
-                    {
-                        plan.AddNewTab(peer.Entry, peer.Decision, peer.Path, ObservedClaim(peer.Entry));
-                    }
-                    continue;
-                }
-                bool redundant = recoveredByText.ContainsKey(peer.Entry.Text);
-                if (redundant)
-                {
-                    List<string> incarnations = [peer.Entry.Incarnation];
-                    if (ObservedClaim(peer.Entry) is { } observed && observed != peer.Entry.Incarnation)
-                    {
-                        incarnations.Add(observed);
-                    }
-                    plan.Redundant.Add((peer.Entry.EntryId, incarnations));
-                }
-                string name = redundant
-                    ? recoveredByText[peer.Entry.Text]
-                    : FreeRecoveredName(peer.Path, taken, occupied);
-                recoveredByText[peer.Entry.Text] = name;
-                taken.Add(name);
-                recovered.Add(peer.Entry.EntryId);
-                if (layoutTabs.TryGetValue(peer.Entry.EntryId, out WorkspaceTabState? holder))
-                {
-                    Guid fresh = Guid.NewGuid();
-                    displaced[holder.Id] = fresh;
-                    // The displaced tab shows the latest text, as a peer does.
-                    plan._byLayoutTab[fresh] = new Planned(
-                        peers.OrderBy(other => other.Entry.WrittenAt, StringComparer.Ordinal).Last().Entry,
-                        peer.Decision,
-                        peer.Path,
-                        null,
-                        latest);
-                    layoutTabs.Remove(peer.Entry.EntryId);
-                }
-                if (redundant)
-                {
-                    continue;
-                }
-                plan.AddNewTab(
-                    peer.Entry,
-                    new HotExitRestore.Recovered(name),
-                    name,
-                    ObservedClaim(peer.Entry));
+                Guid fresh = Guid.NewGuid();
+                displaced[holder] = fresh;
+                adopted._byLayoutTab[fresh] = planned;
             }
         }
-        foreach ((HotExitEntry Entry, HotExitRestore Decision, string Path) item in kept)
+        foreach (HotExitPlannedTab planned in plan.NewTabs)
         {
-            if (item.Decision is HotExitRestore.Restore or HotExitRestore.RestoreStale)
-            {
-                continue;
-            }
-            if (layoutTabs.TryGetValue(item.Entry.EntryId, out WorkspaceTabState? state))
-            {
-                plan._byLayoutTab[state.Id] = new Planned(
-                    item.Entry, item.Decision, item.Path, ObservedClaim(item.Entry), item.Entry.Text);
-            }
-            else
-            {
-                plan.AddNewTab(item.Entry, item.Decision, item.Path, ObservedClaim(item.Entry));
-            }
+            adopted.AddNewTab(planned);
         }
+        adopted.OrphanClaims = plan.OrphanClaims;
+        adopted.Redundant = plan.Redundant;
         if (layout is not null)
         {
-            plan.Layout = layout with { Root = Rewrite(layout.Root, plan, displaced) };
+            adopted.Layout = layout with { Root = Rewrite(layout.Root, adopted, displaced) };
         }
-        return plan;
+        return adopted;
     }
 
-    private void AddNewTab(HotExitEntry entry, HotExitRestore decision, string path, string? observedClaim)
+    private void AddNewTab(HotExitPlannedTab planned)
     {
         // A canonical id becomes the tab's Id, so the next layout names it and
         // a kept close reopens one tab, not two. Anything else (no id this
         // host writes) keeps the entry's id beside a fresh Id (§2).
-        bool canonical = Guid.TryParse(entry.EntryId, out Guid parsed)
-            && string.Equals(parsed.ToString("D"), entry.EntryId, StringComparison.Ordinal);
-        NewTabs.Add((
-            canonical ? parsed : Guid.NewGuid(),
-            entry.EntryId,
-            new Planned(entry, decision, path, observedClaim, entry.Text)));
-    }
-
-    private static string PathOf(HotExitRestore decision) => decision switch
-    {
-        HotExitRestore.Restore restore => restore.Path,
-        HotExitRestore.RestoreStale stale => stale.Path,
-        HotExitRestore.ExistsNow exists => exists.Path,
-        HotExitRestore.Gone gone => gone.Path,
-        HotExitRestore.Recovered recovered => recovered.Path,
-        _ => throw new InvalidOperationException("unknown restore decision"),
-    };
-
-    /// <summary>{stem} (recovered).md, numbered when taken by this restore
-    /// or by a file already in the vault.</summary>
-    private static string FreeRecoveredName(string path, HashSet<string> taken, Func<string, bool> occupied)
-    {
-        string directory = System.IO.Path.GetDirectoryName(path)?.Replace('\\', '/') ?? string.Empty;
-        string stem = System.IO.Path.GetFileNameWithoutExtension(path);
-        string prefix = directory.Length == 0 ? string.Empty : directory + "/";
-        string candidate = $"{prefix}{stem} (recovered).md";
-        for (int number = 2; taken.Contains(candidate) || occupied(candidate); number++)
-        {
-            candidate = $"{prefix}{stem} (recovered {number}).md";
-        }
-        return candidate;
+        bool canonical = Guid.TryParse(planned.EntryId, out Guid parsed)
+            && string.Equals(parsed.ToString("D"), planned.EntryId, StringComparison.Ordinal);
+        NewTabs.Add((canonical ? parsed : Guid.NewGuid(), planned));
     }
 
     private static IEnumerable<WorkspaceTabState> TabsOf(WorkspaceNodeState node) => node switch
@@ -245,7 +147,7 @@ internal sealed class HotExitRestorePlan
     /// displaced tab's fresh id and remaps its group's active tab with it.</summary>
     private static WorkspaceNodeState Rewrite(
         WorkspaceNodeState node,
-        HotExitRestorePlan plan,
+        HotExitAdoptedPlan plan,
         Dictionary<Guid, Guid> displaced) => node switch
         {
             WorkspaceGroupState group => group with
@@ -258,7 +160,7 @@ internal sealed class HotExitRestorePlan
                     .. group.Tabs.Select(tab =>
                     {
                         Guid id = displaced.TryGetValue(tab.Id, out Guid fresh) ? fresh : tab.Id;
-                        return plan._byLayoutTab.TryGetValue(id, out Planned? planned)
+                        return plan._byLayoutTab.TryGetValue(id, out HotExitPlannedTab? planned)
                             ? tab with
                             {
                                 Id = id,
@@ -1339,7 +1241,7 @@ internal sealed partial class WorkspaceViewModel
     private HotExitWriter? _hotExit;
 
     /// <summary>Read by <c>RestoreNode</c> while the layout is built.</summary>
-    private HotExitRestorePlan? _hotExitPlan;
+    private HotExitAdoptedPlan? _hotExitPlan;
 
     /// <summary>WB-29 §3: this workspace's writer, null for a workspace built
     /// with no way to reach a dispatcher.</summary>
@@ -1351,7 +1253,7 @@ internal sealed partial class WorkspaceViewModel
 
     /// <summary>§5: entries land after the tabs exist and before anything is
     /// published; each restored tab starts its episode here.</summary>
-    private void InstallHotExit(HotExitRestorePlan plan)
+    private void InstallHotExit(HotExitAdoptedPlan plan)
     {
         _hotExit = new HotExitWriter(
             _hotExitHost,
@@ -1365,7 +1267,7 @@ internal sealed partial class WorkspaceViewModel
         var byId = Groups.SelectMany(group => group.Tabs).ToDictionary(tab => tab.Id);
         List<A11yEvent> notices = [];
         int restored = 0;
-        foreach ((Guid id, HotExitRestorePlan.Planned planned) in plan.ByLayoutTab)
+        foreach ((Guid id, HotExitPlannedTab planned) in plan.ByLayoutTab)
         {
             if (byId.TryGetValue(id, out WorkspaceTabViewModel? tab))
             {
@@ -1376,7 +1278,7 @@ internal sealed partial class WorkspaceViewModel
         _restoring = true;
         try
         {
-            foreach ((Guid id, string entryId, HotExitRestorePlan.Planned planned) in plan.NewTabs)
+            foreach ((Guid id, HotExitPlannedTab planned) in plan.NewTabs)
             {
                 WorkspaceGroupViewModel group = ActiveGroup;
                 WorkspaceTabViewModel tab = AddTab(
@@ -1388,7 +1290,7 @@ internal sealed partial class WorkspaceViewModel
                         is HotExitRestore.ExistsNow or HotExitRestore.Gone or HotExitRestore.Recovered
                         ? string.Empty
                         : null);
-                tab.RecoveryEntryId = entryId;
+                tab.RecoveryEntryId = planned.EntryId;
                 LandHotExitEntry(tab, planned, notices);
                 restored++;
                 // The layout's active tab stays active; a group that had none
@@ -1416,9 +1318,9 @@ internal sealed partial class WorkspaceViewModel
                 _hotExit.RetireOrphanClaim(orphan.EntryId, orphan.Incarnation);
             }
         }
-        foreach ((string entryId, List<string> incarnations) in plan.Redundant)
+        foreach (HotExitRedundantEntry redundant in plan.Redundant)
         {
-            _hotExit.RetireRedundantEntry(entryId, incarnations);
+            _hotExit.RetireRedundantEntry(redundant.EntryId, redundant.Incarnations);
         }
         foreach (WorkspaceTabViewModel tab in Groups.SelectMany(group => group.Tabs).ToList())
         {
@@ -1432,12 +1334,12 @@ internal sealed partial class WorkspaceViewModel
 
     private void LandHotExitEntry(
         WorkspaceTabViewModel tab,
-        HotExitRestorePlan.Planned planned,
+        HotExitPlannedTab planned,
         List<A11yEvent> notices)
     {
         string name = System.IO.Path.GetFileName(planned.Path);
         HotExitEntry entry = planned.Entry;
-        string text = planned.Text ?? entry.Text;
+        string text = planned.Text;
         switch (planned.Decision)
         {
             case HotExitRestore.Restore:

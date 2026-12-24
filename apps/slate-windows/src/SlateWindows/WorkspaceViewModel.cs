@@ -3060,10 +3060,9 @@ internal sealed partial class WorkspaceViewModel : BindableBase, IDisposable
         // success and failure — the leaf's notice region is the
         // surface (W4-5 contract 5).
         SeedBibliographySources(synchronousForTests: !_startInteractionBackgroundWork);
-        HotExitRestorePlan hotExitPlan = HotExitRestorePlan.For(
-            _hotExitOpen,
-            _persistence.Load(),
-            relative => File.Exists(System.IO.Path.Combine(_vaultRoot, relative)));
+        // #1934: core plans the restore (plan 43 PR 29 §7); the host maps it
+        // onto its tab ids.
+        HotExitAdoptedPlan hotExitPlan = HotExitAdoptedPlan.For(session, _hotExitOpen, _persistence.Load());
         _hotExitPlan = hotExitPlan;
         (_root, _activeGroup) = Restore(hotExitPlan.Layout);
         _hotExitPlan = null;

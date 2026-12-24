@@ -2004,7 +2004,8 @@ internal sealed partial class VaultLifecycleViewModel
     }
 
     /// <summary>WB-29 §2: on the load worker, after the open scan: the hold,
-    /// the wait for this process's last session, the read, the classification.</summary>
+    /// the wait for this process's last session, the read. Core classifies the
+    /// entries when the workspace plans their restore (#1934).</summary>
     private HotExitOpen ReadHotExitForOpen(VaultSession session, CancelToken cancel)
     {
         HotExitStoreHost host = ActiveHotExitHost;
@@ -2050,7 +2051,6 @@ internal sealed partial class VaultLifecycleViewModel
             key,
             snapshot.Epoch,
             snapshot.Entries,
-            session.ClassifyHotExitEntries(snapshot.Entries),
             snapshot.Claims,
             null,
             Damaged: false);
