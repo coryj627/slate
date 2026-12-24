@@ -2375,8 +2375,12 @@
                                 <!-- Both grids share the fill cell; exactly
                                      one is visible, so the other leaves the
                                      UIA tree entirely rather than sitting
-                                     behind it. -->
-                                <Grid>
+                                     behind it. #2165: the cell is a tab
+                                     group of its own, so a grid's summary
+                                     (TabIndex 1) sorts first beside its own
+                                     cells, after the leaf's search, not
+                                     first in the window's cycle. -->
+                                <Grid KeyboardNavigation.TabNavigation="Local">
                                     <grids:AccessibleDataGrid x:Name="BibliographyEntriesGrid"
                                                               GridAutomationId="BibliographyEntries"
                                                               Visibility="{Binding Bibliography.ShowEntries, Converter={StaticResource BooleanToVisibilityConverter}}" />
@@ -2631,9 +2635,13 @@
                             </DockPanel>
                             <!-- W4-6 (#738): the Base dock leaf — one
                                  docked target following the active note,
-                                 read-only. -->
+                                 read-only. #2165: a tab group of its own,
+                                 so its grid's summary (TabIndex 1) sorts
+                                 first among the dock's stops, not first in
+                                 the window's cycle. -->
                             <DockPanel Margin="12"
                                        KeyboardNavigation.DirectionalNavigation="Contained"
+                                       KeyboardNavigation.TabNavigation="Local"
                                        AutomationProperties.AutomationId="BasesDockLeafBody">
                                 <DockPanel.Style>
                                     <Style TargetType="DockPanel">
