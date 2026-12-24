@@ -2847,6 +2847,42 @@ public sealed class HotExitTests
         Assert.Equal(2, host.Snapshot().Entries.Length);
     }
 
+    /// <summary>Plan 43 PR 29 §7, #1934: every tab on a note ends with the
+    /// latest peer's state. A displaced tab shows the latest text and baseline
+    /// under the older peer's decision, and each tab that lands hands its state
+    /// to the note's other tabs, so the latest's own tab lands last: with an
+    /// older peer that matched the disk and a latest one that did not, every
+    /// tab on the note is stale.</summary>
+    [Fact]
+    public void EveryTabOnANoteTakesTheLatestPeersStaleness()
+    {
+        using var host = new HotExitHost();
+        host.Open();
+        WorkspaceTabViewModel left = host.OpenNote("a.md");
+        host.Workspace.OpenPath("a.md", WorkspaceOpenTarget.SplitRight);
+        PumpedDispatcher.Drain();
+        WorkspaceTabViewModel right = host.Workspace.ActiveGroup.ActiveTab!;
+        Assert.NotSame(left, right);
+        // Kept second, the stale peer is the latest: written later, or in the
+        // same instant with the greater id, which the snapshot sorts last.
+        string[] ids = [left.RecoveryEntryId, right.RecoveryEntryId];
+        Array.Sort(ids, StringComparer.Ordinal);
+        Assert.Equal(WorkspaceTeardown.Closed, host.Close(TeardownRoute.ApplicationClose));
+        host.Crash();
+        host.Keep(ids[0], "a.md", "# a\nolder", SlateUniffiMethods.EditorTextContentHash("# a\n"), null);
+        host.Keep(ids[1], "a.md", "# a\nlatest", SlateUniffiMethods.EditorTextContentHash("# a\nbefore\n"), null);
+        Assert.Equal(ids, host.Snapshot().Entries.Select(entry => entry.EntryId));
+
+        host.Open();
+        host.AssertRead();
+
+        WorkspaceTabViewModel[] onNote = [.. host.Workspace.Groups.SelectMany(group => group.Tabs)
+            .Where(tab => tab.Path == "a.md")];
+        Assert.Equal(2, onNote.Length);
+        Assert.All(onNote, tab => Assert.Equal("# a\nlatest", tab.Text));
+        Assert.All(onNote, tab => Assert.True(tab.IsExternallyStale, $"tab {tab.Id} on a.md is not stale"));
+    }
+
     /// <summary>Makes <paramref name="folder"/> an empty folder that keeps names
     /// apart by case, with <c>fsutil</c> (no elevation on an empty folder, where
     /// Windows has the feature), and writes <c>A.md</c> and <c>a.md</c> into it.
