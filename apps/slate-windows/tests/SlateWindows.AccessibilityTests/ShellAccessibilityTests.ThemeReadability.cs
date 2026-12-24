@@ -36,9 +36,9 @@ public sealed partial class ShellAccessibilityTests
             // measured here, the row's rectangle went on moving for about 140 ms after it
             // was first given, and a combo box's row showed the window under it at first.
             // So the journey waits for the row to be on the screen, then for it to stop,
-            // and measures once. It is watched on the screen: a popup is a window of its
-            // own, and UI Automation gives its rows no handle but the main window's, whose
-            // own pixels show what lies under the popup.
+            // and measures once. It is watched on the screen, against the main window's own
+            // pixels, which show what lies under the popup. The main window is the journey's
+            // own: walking up from the row finds the popup's window first (#2183).
             // The logo is held as an element: a logo that cannot be found is "not yet",
             // never "collapsed". #2183's probe looks it up before the menu opens, so
             // nothing new stands between the open and the first capture.
@@ -48,7 +48,7 @@ public sealed partial class ShellAccessibilityTests
             // #2183's probe: each capture logs the logo's state, and a wait that times out
             // closes the menu and opens it once more for a second wait. The fact still
             // fails when the first wait timed out.
-            WaitForPopupOnScreen(file, "the File row", logo, reopen: () =>
+            WaitForPopupOnScreen(window, file, "the File row", logo, reopen: () =>
             {
                 logo.Patterns.ExpandCollapse.Pattern.Collapse();
                 Assert.True(
@@ -64,7 +64,7 @@ public sealed partial class ShellAccessibilityTests
             // help it. It passes only while the wait sets the screen against the window
             // under the menu: set against the menu's own popup, a painted row is equal to
             // itself and the wait runs out.
-            WaitForPopupOnScreen(file, "the File row, at rest", logo);
+            WaitForPopupOnScreen(window, file, "the File row, at rest", logo);
             AssertReadable(file, "the File row");
             logo.Patterns.ExpandCollapse.Pattern.Collapse();
             Assert.True(
@@ -468,7 +468,7 @@ public sealed partial class ShellAccessibilityTests
             // app menu's row is. First on the screen at all (UI Automation gave this row
             // while the screen in its rectangle was still the sheet under it), then at rest.
             // #2183's probe: the same lines for this popup, the control (it has no slide).
-            WaitForPopupOnScreen(row, "the selected dropdown row", combo);
+            WaitForPopupOnScreen(window, row, "the selected dropdown row", combo);
             WaitForSettledPixels(row, "the selected dropdown row", onScreen: true);
 
             Color fill = MostCommonColor(row);
