@@ -271,6 +271,15 @@ internal sealed partial class FilesSidebarViewModel
         if (query.Length == 0 && scopeTag is null)
         {
             FilterResults.Clear();
+            // Plan 47 CB-46 (#1955, 7287169201.3): the filter's records of the
+            // reader's pick end with it, on every route: the field emptied or
+            // left with only spaces, and Clear filter, which reaches here
+            // through WriteTagFilter. Else the detached pick kept its row
+            // object until the next run that decided, and a later filter that
+            // listed the note would take the selection from the tree row the
+            // reader is on once the filter ended to the note's results row.
+            _detachedResult = null;
+            _handedOffSeat = null;
             lock (_filterCancellationGate)
             {
                 _filterCompletion = previous;
