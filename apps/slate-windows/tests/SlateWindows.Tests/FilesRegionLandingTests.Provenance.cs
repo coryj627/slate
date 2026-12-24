@@ -1499,6 +1499,51 @@ public sealed partial class FilesRegionLandingTests
         AssertNothingOpenedOrSaid(host, opened, "the runs");
     });
 
+    /// <summary>Plan 47 CB-46 (#1955, 7287169201.2): the same return after a
+    /// hand-off. The reader picks a result, types so it drops while the tree
+    /// shows the note's own row, and the hand-off seats that row, silently;
+    /// then the reader types back to a query that lists the note again. Its
+    /// new row becomes the selection, silently, and the list marks it, as
+    /// the refused-query route does, and the tree's row the hand-off seated
+    /// lets go of the tree's selection. Nothing opens and nothing is said.
+    /// Before, the note came back as an unmarked row while the selection
+    /// stayed on the hidden tree row.</summary>
+    [Fact]
+    public void ANoteAHandOffSeatedInTheTreeComesBackAsTheSelection() => RunSta(() =>
+    {
+        using var host = new Host();
+        SeedNotes(host, ("m.md", DateTime.Now), ("alpha a.md", DateTime.Now), ("alpha b.md", DateTime.Now));
+        File.WriteAllText(Path.Combine(host.Root, "alpha b.md"), "# alpha b\n\n#todo\n");
+        host.Initialize();
+        List<string> opened = TrackOpens(host);
+        FileTreeNodeViewModel m = host.Sidebar.RootNodes.Single(node => node.Path == "m.md");
+        SelectAndLand(host, m);
+        FilterFor(host, "alpha", 2);
+        ListBox list = host.ElementWithId<ListBox>("SidebarFilterResults");
+        FileTreeNodeViewModel result = PickInList(host, "SidebarFilterResults", host.Sidebar.FilterResults, "alpha a.md");
+        ResetLog(host, opened);
+
+        host.Sidebar.FilterText = "alpha #todo";
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => host.Sidebar.FilterCompletion.IsCompleted && host.Sidebar.FilterResults.Count == 1 && host.Sidebar.FilterResults[0].Path == "alpha b.md"),
+            $"premise: the run did not list alpha b.md alone ({string.Join(", ", host.Sidebar.FilterResults.Select(row => row.Path))})");
+        FileTreeNodeViewModel note = host.Sidebar.RootNodes.Single(node => node.Path == "alpha a.md");
+        Assert.True(ReferenceEquals(note, host.Sidebar.SelectedNode), $"premise: the drop left the selection on {host.Sidebar.SelectedNode?.Path ?? "nothing"}, not the tree's row of alpha a.md");
+        host.Sidebar.FilterText = "alpha";
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => host.Sidebar.FilterCompletion.IsCompleted && host.Sidebar.FilterResults.Count == 2),
+            "premise: the run did not list both notes again");
+        Settle(host);
+
+        FileTreeNodeViewModel back = host.Sidebar.FilterResults.Single(row => row.Path == "alpha a.md");
+        Assert.True(
+            ReferenceEquals(back, host.Sidebar.SelectedNode),
+            $"the selection is {(ReferenceEquals(host.Sidebar.SelectedNode, note) ? "the hidden tree row of alpha a.md" : ReferenceEquals(host.Sidebar.SelectedNode, result) ? "the dropped result row" : host.Sidebar.SelectedNode?.Path ?? "nothing")}, not the note's listed row");
+        Assert.Same(back, list.SelectedItem);
+        Assert.False(note.IsSelected, "the tree's row of alpha a.md still holds the tree's selection");
+        AssertNothingOpenedOrSaid(host, opened, "the runs");
+    });
+
     // ---- helpers --------------------------------------------------------
 
     private sealed record Held(Dictionary<string, TreeViewItem> Containers, Dictionary<string, AutomationPeer> Peers, AutomationPeer Tree);
