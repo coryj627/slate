@@ -332,6 +332,11 @@ internal sealed class HotExitWriter
 
     internal bool IsInertForTests => _open.IsInert;
 
+    /// <summary>Plan 47 46-43a: whether an outcome posted through
+    /// <c>PostResult</c> has yet to run its handler. A stub until the writer
+    /// counts them.</summary>
+    internal bool HasOutcomeInFlightForTests => true;
+
     /// <summary>The vault's key, kept for a damaged vault's repair too.</summary>
     internal HotExitVaultKey? Key => _open.Key;
 

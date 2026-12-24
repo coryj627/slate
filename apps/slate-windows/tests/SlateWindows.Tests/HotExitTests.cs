@@ -1086,7 +1086,7 @@ public sealed class HotExitTests
         };
         tab.Text += "one";
         host.PumpUntil(() => Volatile.Read(ref claims) == 1, "the claim never ran");
-        host.PumpFor(TimeSpan.FromMilliseconds(100));
+        host.PumpUntil(host.EveryOutcomeReachedTheWriter, "the errored claim's outcome never reached the writer");
         tab.Text += "two";
         string final = tab.Text;
         host.PumpUntil(() => host.StoredText(tab) == final, "never kept after the retry");
@@ -1123,7 +1123,7 @@ public sealed class HotExitTests
         };
         host.Open();
         host.PumpUntil(() => !host.Store.HasUnresolved(host.Key), "never resolved");
-        host.PumpFor(TimeSpan.FromMilliseconds(50));
+        host.PumpUntil(host.EveryOutcomeReachedTheWriter, "the taken claim's outcome never reached the writer");
 
         Assert.Equal(WorkspaceTeardown.Refused, host.Close(TeardownRoute.ApplicationClose));
         Assert.Contains(host.Announced, item => item is A11yEvent.UnsavedNotesNotKept notKept
@@ -2107,7 +2107,7 @@ public sealed class HotExitTests
         host.Open();
         WorkspaceTabViewModel back = host.TabOn("a.md");
         host.PumpUntil(() => !host.Store.HasUnresolved(host.Key), "the adoption never resolved");
-        host.PumpFor(TimeSpan.FromMilliseconds(50));
+        host.PumpUntil(host.EveryOutcomeReachedTheWriter, "the adoption's outcome never reached the writer");
         host.Workspace.OpenPath("b.md", WorkspaceOpenTarget.NewTab);
         PumpedDispatcher.Drain();
         host.CloseTab(back);
@@ -2975,6 +2975,14 @@ public sealed class HotExitTests
         /// <summary>#1924: no call of the vault's key is unresolved, so what
         /// <see cref="Snapshot"/> reads is no longer moving.</summary>
         internal bool NothingInFlight() => !Store.HasUnresolved(Key);
+
+        /// <summary>Plan 47 46-43a: <see cref="NothingInFlight"/>, and every
+        /// outcome the writer posted through PostResult (a claim, a write, a
+        /// discard, an epoch read) has run its handler. Retirements post no
+        /// outcome: NothingInFlight covers them. A pending debounce, or a
+        /// re-evaluation the writer has posted, is not counted.</summary>
+        internal bool EveryOutcomeReachedTheWriter() =>
+            NothingInFlight() && Workspace.HotExit is { HasOutcomeInFlightForTests: false };
 
         internal HotExitEntry? StoredEntry(WorkspaceTabViewModel tab) =>
             Snapshot().Entries.FirstOrDefault(entry => entry.EntryId == tab.RecoveryEntryId);

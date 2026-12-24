@@ -2863,13 +2863,15 @@ public sealed class TestWaitCensus
     /// Thread.Sleep, 42 Task.Delay, 32 PumpFor and 5 RunDispatcherFor in the
     /// unit project. The gate's project calls none of the other three; it
     /// held 51 Thread.Sleep then and 36 after its own sweep (plan 47 CB-7),
-    /// most of them the pause of a poll. Fewer means the rule lost sight of
-    /// that name, not that the project waits less.</summary>
+    /// most of them the pause of a poll. Plan 47's 46-43a turned four of
+    /// HotExitTests' pumps into waits on a seam, which left 30 PumpFor, so
+    /// that floor sits two below the count, as it did at 32. Fewer means the
+    /// rule lost sight of that name, not that the project waits less.</summary>
     private static readonly (string Project, string Name, int Calls)[] DelayCallsAtLeast =
     [
         (UnitProject, "Thread.Sleep", 60),
         (UnitProject, "Task.Delay", 39),
-        (UnitProject, "PumpFor", 30),
+        (UnitProject, "PumpFor", 28),
         (UnitProject, "RunDispatcherFor", 4),
         (GateProject, "Thread.Sleep", 33),
     ];
@@ -2942,12 +2944,6 @@ public sealed class TestWaitCensus
             "deliberate-hold: a gap between the clean tab and the next edit while the first claim is held"),
         ("HotExitTests.cs", "ALateClaimNeverDisplacesANewerEpisode", 1, "late-arrival: no second claim starts while the first is held"),
         ("HotExitTests.cs", "AClaimForAReaderEndedEpisodeIsRetired", 1, "deliberate-hold: the claim stays held while the reader ends the episode"),
-        ("HotExitTests.cs", "AnErroredClaimIsRetriedWithItsOwnIncarnation", 1,
-            "deliberate-hold: a gap for the errored claim's outcome to reach the writer before the next edit; "
-            + "the writer has no seam that says an outcome was applied"),
-        ("HotExitTests.cs", "AnAdoptingClaimTakenByAnotherClaimIsNotKept", 1,
-            "deliberate-hold: a gap for the taken claim's outcome to reach the writer before the close; "
-            + "the writer has no seam that says an outcome was applied"),
         ("HotExitTests.cs", "AnOldClaimsLateOutcomeNeverCountsForANewOne", 1,
             "deliberate-hold: a gap between the episode's end and the next edit while the old write is held"),
         ("HotExitTests.cs", "AnOldClaimsLateOutcomeNeverCountsForANewOne", 1,
@@ -2955,9 +2951,6 @@ public sealed class TestWaitCensus
         ("HotExitTests.cs", "ARefusedDiscardKeepsTheWriterFencedUntilItResolves", 1, "late-arrival: the fenced writer stores no later edit"),
         ("HotExitTests.cs", "ADiscardedUnkeptTabEditedLaterIsKept", 1, "late-arrival: after the discard resolves no entry is stored"),
         ("HotExitTests.cs", "ASessionEndThatIgnoresCancelAbandons", 1, "late-arrival: after the session ends no retirement runs"),
-        ("HotExitTests.cs", "RestoreThenDiscardThenReopenGetsNothing", 1,
-            "deliberate-hold: a gap for the adoption's outcome to reach the writer before the next tab opens; "
-            + "the writer has no seam that says an outcome was applied"),
         ("HotExitTests.cs", "DivergentPeersAreReconciledIntoARecoveredNote", 1, "distinct-timestamp: the two kept entries need different times"),
         ("HotExitTests.cs", "ADamagedRetirementResolvesWithItsReason", 1, "late-arrival: the damaged retirement is not retried"),
         ("ExitWatchTests.cs", "SlowCleanUp", 1,
