@@ -1119,10 +1119,17 @@ public sealed class RevealInFilesTests
     /// selects its row silently: the keys stay where the reader put them, and nothing opens
     /// or is said. A record made where the guard parked the keys read the seat's own
     /// arrival as a move of the reader's, and the late seat selected silently over
-    /// it.</summary>
+    /// it. When the reader enters the waiting reading view first (Codex round 1 on 46-18a),
+    /// the seat stays held, as a first move into its own target does, and when the
+    /// projection comes it finds the keys already there. The keys are where the reader put
+    /// them, not a hand-on, so the late seat selects its row silently: the keys stay in the
+    /// reading view, and nothing opens or is said. A record the seat made over the reader's
+    /// own entry took the reader's place for the hand-on, and the late seat took the keys
+    /// to Files.</summary>
     [Theory]
     [InlineData("the seat lands")]
     [InlineData("the reader moves on first")]
+    [InlineData("the reader enters the waiting view")]
     public void ALateRevealWhoseHandOnWaitsForAReadingSeat(string then) => StaThread.RunPumped(() =>
     {
         const string Note = "hub/reading.md";
@@ -1166,6 +1173,13 @@ public sealed class RevealInFilesTests
                 segment = shell.KeysOnTheSegment(Note, "hub");
                 Assert.False(reading.IsFocusLandingPending, "premise: the reader's move left the reading view's seat held");
             }
+            else if (then == "the reader enters the waiting view")
+            {
+                Assert.True(reading.Focus(), $"premise: the waiting reading view did not take the keys; they are on {shell.KeysAt}");
+                Assert.True(reading.IsKeyboardFocusWithin, $"premise: the reader's entry left the keys on {shell.KeysAt}");
+                Assert.True(reading.IsFocusLandingPending, "premise: the reader's entry withdrew the reading view's seat");
+                Assert.True(model.RefreshInFlight, "premise: the projection came before the reader's entry");
+            }
 
             projection.Set();
             Assert.True(
@@ -1188,15 +1202,22 @@ public sealed class RevealInFilesTests
             shell.ReleaseTreeWork();
             shell.SettleLoads();
 
-            if (segment is null)
-            {
-                Assert.Equal("tree row docs/n.md", shell.KeysAt);
-                shell.AssertSelectedOnBothHalves("docs/n.md");
-            }
-            else
+            if (segment is not null)
             {
                 Assert.True(segment.IsKeyboardFocused, $"the late seat pulled the keys off the reader's folder; they are on {shell.KeysAt}");
                 shell.AssertSilentlySelected("docs/n.md", tabs);
+            }
+            else if (then == "the reader enters the waiting view")
+            {
+                Assert.True(
+                    reading.IsKeyboardFocusWithin,
+                    $"the late seat took the keys out of the reading view the reader entered; they are on {shell.KeysAt}");
+                shell.AssertSilentlySelected("docs/n.md", tabs);
+            }
+            else
+            {
+                Assert.Equal("tree row docs/n.md", shell.KeysAt);
+                shell.AssertSelectedOnBothHalves("docs/n.md");
             }
         }
         finally
