@@ -11,6 +11,7 @@
 
 using System.IO;
 using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
 
 namespace SlateWindows;
 
@@ -105,13 +106,29 @@ internal enum HostDiagnosticEvent
 internal static class HostLog
 {
     private const int StdErrorHandle = -12; // STD_ERROR_HANDLE
+    private const uint FileAppendData = 0x0004; // FILE_APPEND_DATA, without FILE_WRITE_DATA
+    private const uint FileReadAttributes = 0x0080; // FILE_READ_ATTRIBUTES, for the stream's length
+    private const uint Synchronize = 0x0010_0000; // SYNCHRONIZE
+    private const uint FileShareReadWrite = 0x1 | 0x2; // FILE_SHARE_READ | FILE_SHARE_WRITE
+    private const uint OpenAlways = 4; // OPEN_ALWAYS
+    private const uint FileAttributeNormal = 0x80; // FILE_ATTRIBUTE_NORMAL
 
     // DllImport rather than LibraryImport: the app project compiles
-    // without AllowUnsafeBlocks, and one bool/IntPtr P/Invoke needs no
-    // generated marshalling.
+    // without AllowUnsafeBlocks, and neither P/Invoke needs generated
+    // marshalling (CreateFileW is declared as HotExitStoreHost declares it).
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool SetStdHandle(int nStdHandle, IntPtr hHandle);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern SafeFileHandle CreateFileW(
+        string fileName,
+        uint desiredAccess,
+        uint shareMode,
+        IntPtr securityAttributes,
+        uint creationDisposition,
+        uint flagsAndAttributes,
+        IntPtr templateFile);
 
     // Keeps the sink stream alive for the process lifetime; the OS handle
     // backs the redirected fd 2.
@@ -154,9 +171,12 @@ internal static class HostLog
         try
         {
             Directory.CreateDirectory(logDirectory);
-            var stream = new FileStream(
-                Path.Combine(logDirectory, "slate-windows.log"),
-                FileMode.Append, FileAccess.Write, FileShare.ReadWrite);
+            FileStream? stream = OpenForAppendOnly(Path.Combine(logDirectory, "slate-windows.log"));
+            if (stream is null)
+            {
+                // As in the catch arms below: no file is open to record it in.
+                return;
+            }
             bool redirected = setStdHandle(StdErrorHandle, stream.SafeFileHandle.DangerousGetHandle());
             // Read at once: the next P/Invoke on this thread replaces it.
             int refusal = redirected ? 0 : Marshal.GetLastPInvokeError();
@@ -180,6 +200,48 @@ internal static class HostLog
         }
         catch (UnauthorizedAccessException)
         {
+        }
+    }
+
+    /// <summary>7602404452.1: the app log, opened for append only
+    /// (<c>FILE_APPEND_DATA</c> without <c>FILE_WRITE_DATA</c>). Windows then
+    /// puts every write at the end of the file, whatever offset the writer
+    /// passes. Native stderr writes at the handle's file pointer, and the
+    /// managed stream at an offset it caches itself (since .NET 6 a
+    /// FileStream no longer keeps the two in step), so with write access a
+    /// managed line lands over the native bytes written before it. The
+    /// stream's own offset starts at the end as well. Null when Windows
+    /// refuses the open.</summary>
+    private static FileStream? OpenForAppendOnly(string path)
+    {
+        SafeFileHandle handle = CreateFileW(
+            WindowsNativePath.ForCreateFile(Path.GetFullPath(path)),
+            FileAppendData | FileReadAttributes | Synchronize,
+            FileShareReadWrite,
+            IntPtr.Zero,
+            OpenAlways,
+            FileAttributeNormal,
+            IntPtr.Zero);
+        if (handle.IsInvalid)
+        {
+            handle.Dispose();
+            return null;
+        }
+        try
+        {
+            var stream = new FileStream(handle, FileAccess.Write);
+            // A stream made from a handle starts at offset 0, on a log that
+            // may already hold lines. Windows documents ignoring the offset
+            // for an append-only handle only for local files, so the stream's
+            // own offset goes to the end too. The seek reads the length and
+            // needs no write access.
+            stream.Seek(0, SeekOrigin.End);
+            return stream;
+        }
+        catch
+        {
+            handle.Dispose();
+            throw;
         }
     }
 
