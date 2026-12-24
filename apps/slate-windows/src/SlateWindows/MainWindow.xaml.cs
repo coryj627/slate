@@ -373,9 +373,12 @@ public partial class MainWindow : Window
 
     /// <summary>The slate-only "Vault Not Found" box's question for a recent
     /// vault whose folder holds only Slate's data, among <paramref name="all"/>
-    /// the recent vaults.</summary>
+    /// the recent vaults: the vault as its welcome button names it
+    /// (<see cref="RecentVault.SpokenName"/>), never its path (plan 47 CB-46,
+    /// PR 46-19c).</summary>
     internal static string SlateOnlyRecentQuestion(RecentVault recent, IReadOnlyList<RecentVault> all) =>
-        $"The folder at {recent.Path} holds only Slate's data (.slate); the vault's files are not here.\n\nOpen it anyway?";
+        $"The folder for {RecentVault.SpokenName(recent, all)} holds only Slate's data (.slate); "
+        + "the vault's files are not here.\n\nOpen it anyway?";
 
     private Task<bool> ConfirmRemoveMissingRecentAsync(RecentVault recent)
     {

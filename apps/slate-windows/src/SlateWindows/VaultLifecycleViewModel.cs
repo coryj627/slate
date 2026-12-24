@@ -1029,8 +1029,11 @@ internal sealed partial class VaultLifecycleViewModel
             // holds, never a guess at why.
             if (HoldsOnlySlateData(recent.Path) && !await ConfirmOpenSlateOnlyRecent(recent))
             {
+                // Plan 47 CB-46 (PR 46-19c): named as its button reads it,
+                // never by its path.
                 ReportTerminalStatus(
-                    $"This folder holds only Slate's data (.slate); the vault's files are not here: {recent.Path}",
+                    $"The folder for {RecentVault.SpokenName(recent, RecentVaults)} holds only Slate's data (.slate); "
+                    + "the vault's files are not here.",
                     A11yPriority.High);
                 return;
             }
