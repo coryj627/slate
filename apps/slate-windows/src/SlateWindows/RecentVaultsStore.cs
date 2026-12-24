@@ -81,6 +81,10 @@ internal sealed class RecentVaultsStore
         SlateDeviceState.Root,
         "recent-vaults.json");
 
+    /// <summary>Test seam (#1869): runs at each attempt that found the file
+    /// held, with the attempt's index, before the wait.</summary>
+    internal Action<int>? HeldAttemptForTests { get; set; }
+
     public IReadOnlyList<RecentVault> Load()
     {
         try

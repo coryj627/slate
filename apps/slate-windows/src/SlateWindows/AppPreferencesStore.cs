@@ -70,6 +70,10 @@ internal sealed class AppPreferencesStore
         SlateDeviceState.Root,
         "preferences.json");
 
+    /// <summary>Test seam (#1869): runs at each attempt that found the file
+    /// held, with the attempt's index, before the wait.</summary>
+    internal Action<int>? HeldAttemptForTests { get; set; }
+
     /// <summary>Never null and never throws: any unreadable state is the
     /// defaults (see <see cref="AppPreferencesState"/>).</summary>
     public AppPreferencesState Load()

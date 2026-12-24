@@ -8,13 +8,16 @@ namespace SlateWindows.Tests;
 /// <summary>
 /// #1869: another process that briefly holds a vault store's file (an
 /// indexer, antivirus, a sync client) must not lose the save or make the
-/// store unreadable. A reader without delete sharing makes the save's rename
-/// fail with access denied (5); one that shares nothing makes the read fail
-/// with a sharing violation (32). Each store tries again for a short while;
+/// store unreadable. Any other open handle, whatever it shares, makes the
+/// save's replacing rename fail with access denied (5); one that shares
+/// nothing makes the read fail with a sharing violation (32). Each store
+/// tries again for a short while;
 /// its <c>HeldAttemptForTests</c> seam runs at each held attempt, so a fact
 /// lets the file go there instead of racing the retries' timing, and
 /// <see cref="AnchoredVaultStore.HeldWaitForTests"/> takes each wait in place
-/// of its sleep, so a fact reads what a held save really waited.
+/// of its sleep, so a fact reads what a held save really waited. The device
+/// stores (preferences, recent vaults) keep the rule for the files they name
+/// by path.
 /// </summary>
 public sealed class HeldVaultStoreFileTests
 {
@@ -22,6 +25,8 @@ public sealed class HeldVaultStoreFileTests
     [InlineData("workspace")]
     [InlineData("search-recents")]
     [InlineData("sidebar")]
+    [InlineData("preferences")]
+    [InlineData("recent-vaults")]
     public void ASaveLandsWhenTheProcessHoldingTheFileLetsGoInTime(string kind)
     {
         using FixtureVault fixture = FixtureVault.Create(0, $"held-lands-{kind}");
@@ -29,6 +34,7 @@ public sealed class HeldVaultStoreFileTests
         store.Save("before");
         var held = new List<int>();
         using (FileStream hold = Hold(store.FilePath, FileShare.Read))
+        using (new RecordedHeldWaits())
         {
             store.HeldAttempt = attempt =>
             {
@@ -70,6 +76,35 @@ public sealed class HeldVaultStoreFileTests
         // waited, read through the wait seam, is the backoff.
         Assert.Equal(AnchoredVaultStore.BriefHeldFileBackoff, waits);
         Assert.Equal(before, File.ReadAllBytes(store.FilePath));
+    }
+
+    /// <summary>A device store's rename over a held file waits its own short
+    /// ladder, then fails as any other write failure does.</summary>
+    [Theory]
+    [InlineData("preferences")]
+    [InlineData("recent-vaults")]
+    public void ADeviceStoreSaveThatStaysHeldFailsAfterItsBriefWaitsAndLeavesTheFile(string kind)
+    {
+        using FixtureVault fixture = FixtureVault.Create(0, $"held-device-stays-{kind}");
+        IHeldStore store = StoreOf(kind, fixture.Root);
+        store.Save("before");
+        byte[] before = File.ReadAllBytes(store.FilePath);
+        var held = new List<int>();
+        store.HeldAttempt = held.Add;
+        Exception? failure;
+        List<TimeSpan> waits;
+        using (Hold(store.FilePath, FileShare.Read))
+        using (var recorded = new RecordedHeldWaits())
+        {
+            failure = store.Save("after");
+            waits = recorded.Waits;
+        }
+
+        Assert.True(IsPathHold(failure), $"the held save failed with {failure}");
+        Assert.Equal(DeviceStoreLadder, waits);
+        Assert.Equal(Enumerable.Range(0, DeviceStoreLadder.Length), held);
+        Assert.Equal(before, File.ReadAllBytes(store.FilePath));
+        Assert.Empty(Directory.GetFiles(fixture.Root, "*.tmp"));
     }
 
     /// <summary>A process that shares nothing fails the read itself. The
@@ -217,8 +252,8 @@ public sealed class HeldVaultStoreFileTests
         var store = new SidebarSettingsStore(fixture.Root);
         store.SetOrganization(SidebarSortMode.CreatedNewest, groupByDate: true);
         string directory = Path.Combine(fixture.Root, ".slate");
-        // Another Slate holds the lock for the first two waits; a reader
-        // holds the settings without delete sharing throughout.
+        // Another Slate holds the lock for the first two waits; a reader that
+        // shares reading only holds the settings throughout.
         FileStream lockHold = Hold(Path.Combine(directory, "sidebar.json.lock"), FileShare.None);
         using FileStream fileHold = Hold(Path.Combine(directory, "sidebar.json"), FileShare.Read);
         var held = new List<int>();
@@ -242,14 +277,36 @@ public sealed class HeldVaultStoreFileTests
         Assert.Equal(Enumerable.Range(0, AnchoredVaultStore.BriefHeldFileBackoff.Count), held);
     }
 
+    /// <summary>#1869's 150 ms for the UI thread, split between a device
+    /// store's two steps: its read and its rename each wait 10, 20 and 40 ms,
+    /// so a write that meets a hold at both waits 140 ms in all.</summary>
+    private static readonly TimeSpan[] DeviceStoreLadder =
+    [
+        TimeSpan.FromMilliseconds(10),
+        TimeSpan.FromMilliseconds(20),
+        TimeSpan.FromMilliseconds(40),
+    ];
+
+    /// <summary>The HRESULT of a sharing violation (Win32 32).</summary>
+    private const int SharingViolation = unchecked((int)0x80070020);
+
     private static FileStream Hold(string path, FileShare share) =>
         new(path, FileMode.Open, FileAccess.Read, share);
+
+    /// <summary>A device store's held failure: a replacing rename over a file
+    /// another process has open is access denied, whatever the handle shares,
+    /// which .NET raises as <see cref="UnauthorizedAccessException"/>; the open
+    /// of a file shared with nothing is a sharing violation.</summary>
+    private static bool IsPathHold(Exception? failure) =>
+        failure is UnauthorizedAccessException or IOException { HResult: SharingViolation };
 
     private static IHeldStore StoreOf(string kind, string root) => kind switch
     {
         "workspace" => new WorkspaceStore(root),
         "search-recents" => new SearchRecentsHeldStore(root),
         "sidebar" => new SidebarHeldStore(root),
+        "preferences" => new PreferencesHeldStore(root),
+        "recent-vaults" => new RecentVaultsHeldStore(root),
         _ => throw new ArgumentOutOfRangeException(nameof(kind)),
     };
 
@@ -333,6 +390,44 @@ public sealed class HeldVaultStoreFileTests
             new SidebarSettingsStore(root).Load().Shortcuts.SingleOrDefault()?.Path is string path
                 ? Path.GetFileNameWithoutExtension(path)
                 : null;
+    }
+
+    /// <summary>The device preferences, in a file under the fixture's folder.
+    /// The marker is the canvas verbosity, which a read keeps as written.</summary>
+    private sealed class PreferencesHeldStore(string root) : IHeldStore
+    {
+        private readonly AppPreferencesStore _store = new(Path.Combine(root, "preferences.json"));
+
+        public string FilePath { get; } = Path.Combine(root, "preferences.json");
+
+        public Action<int>? HeldAttempt { set => _store.HeldAttemptForTests = value; }
+
+        public string? ReadOnlyReason => null;
+
+        // A preference write as the setters make one: read, change one, save.
+        public Exception? Save(string marker) =>
+            Capture(() => _store.Save(_store.Load() with { CanvasVerbosity = marker }));
+
+        public string? Read() => new AppPreferencesStore(FilePath).Load().CanvasVerbosity;
+    }
+
+    /// <summary>The device's recent vaults, in a file under the fixture's
+    /// folder. The marker is the newest entry's display name, added as an
+    /// open adds it.</summary>
+    private sealed class RecentVaultsHeldStore(string root) : IHeldStore
+    {
+        private readonly RecentVaultsStore _store = new(Path.Combine(root, "recent-vaults.json"));
+
+        public string FilePath { get; } = Path.Combine(root, "recent-vaults.json");
+
+        public Action<int>? HeldAttempt { set => _store.HeldAttemptForTests = value; }
+
+        public string? ReadOnlyReason => null;
+
+        public Exception? Save(string marker) =>
+            Capture(() => _store.Add(new RecentVault($@"C:\Vaults\{marker}", marker, 1_700_000_000_000)));
+
+        public string? Read() => new RecentVaultsStore(FilePath).Load().FirstOrDefault()?.DisplayName;
     }
 
     /// <summary>Takes this thread's held-file waits in place of their sleeps
