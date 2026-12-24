@@ -44,7 +44,20 @@ internal sealed class HistorySurfaceView : UserControl
     private readonly StackPanel _deletedPanel;
     private bool _deletedSegmentActive;
     private bool _pendingFocusHead;
-    private bool _stagingFocusPending;
+    /// <summary>The render generation a destination row's focus request
+    /// was made after: the first newest render past it lands the keys in
+    /// the row's box. Null when no request is armed.</summary>
+    private int? _stagingFocusAfter;
+
+    /// <summary>Bumped by each render; a render's focus step acts only
+    /// while its render is the newest.</summary>
+    private int _renderGeneration;
+
+    /// <summary>The focus key of the newest render whose step has not run
+    /// yet: a render after it finds the keys on an element that render
+    /// detached, and carries this key instead.</summary>
+    private (string Id, string Name)? _queuedFocusKey;
+    private bool _focusStepQueued;
     private bool _suppressSegmentFallbackOnce;
     private string? _renderedRefusal;
 
@@ -162,7 +175,7 @@ internal sealed class HistorySurfaceView : UserControl
         if (e.PropertyName is nameof(HistoryViewModel.DestinationStaging)
             && Model?.DestinationStaging is null)
         {
-            _stagingFocusPending = false;
+            _stagingFocusAfter = null;
         }
         if (e.PropertyName is nameof(HistoryViewModel.InlineDiff)
             or nameof(HistoryViewModel.SinceOpen)
@@ -199,7 +212,14 @@ internal sealed class HistorySurfaceView : UserControl
 
     private void RenderAll()
     {
+        _renderGeneration++;
         (string Id, string Name)? focusKey = CaptureFocusKey();
+        if (focusKey is null && _focusStepQueued && KeysOnADetachedElement())
+        {
+            // An earlier render, whose step has not run, detached the
+            // element that holds the keys: its key is still theirs.
+            focusKey = _queuedFocusKey;
+        }
         RenderThisNote();
         RenderDeleted();
         AfterRender(focusKey);
@@ -466,9 +486,8 @@ internal sealed class HistorySurfaceView : UserControl
         {
             if (Model is { Path: { } notePath } open)
             {
-                _stagingFocusPending = true;
-                open.OpenRestoreAsStaging(
-                    row, WorkspaceViewModel.SuggestedRestoreCopyPath(notePath));
+                OpenWithStagingFocus(() => open.OpenRestoreAsStaging(
+                    row, WorkspaceViewModel.SuggestedRestoreCopyPath(notePath)));
             }
         };
         actions.Children.Add(select);
@@ -619,17 +638,10 @@ internal sealed class HistorySurfaceView : UserControl
         entry.Children.Add(box);
         panel.Children.Add(entry);
         panel.Children.Add(refusal);
-        box.Loaded += (_, _) =>
-        {
-            // Focus the box only when the row first OPENS — a
-            // republish while it sits open must not steal focus.
-            if (_stagingFocusPending)
-            {
-                _stagingFocusPending = false;
-                _ = box.Focus();
-                box.SelectAll();
-            }
-        };
+        // The box takes the keys when its row first opens, in the render's
+        // own focus step (TryLandStagingFocus), not on Loaded:
+        // Loaded runs before that step's Input-priority restore, which put
+        // the keys back on the rebuilt button (1955/7062231830.1).
         return panel;
     }
 
@@ -793,12 +805,17 @@ internal sealed class HistorySurfaceView : UserControl
             var restore = new Button
             {
                 // The DIRECT primary flow — no follow-up prompt, so no
-                // ellipsis (the mac label).
-                Content = "Restore",
+                // ellipsis (the mac label). #2050: a TextBlock, not a
+                // string. With a string content the button's peer reads an
+                // underscore in the name below as an access-key marker and
+                // drops it: a deleted my_notes/old_file.md was named
+                // "Restore, mynotes/old_file.md".
+                Content = new TextBlock { Text = "Restore" },
                 HorizontalAlignment = HorizontalAlignment.Left,
                 Margin = new Thickness(0, 2, 0, 0),
                 Padding = new Thickness(8, 1, 8, 1),
             };
+            TakesItsPresentersColour((TextBlock)restore.Content);
             AutomationProperties.SetName(restore, $"Restore, {row.Path}");
             AutomationProperties.SetHelpText(restore, "Restore this deleted file.");
             restore.Click += (_, _) =>
@@ -809,10 +826,9 @@ internal sealed class HistorySurfaceView : UserControl
                         // DestinationExists routes into the inline
                         // Restore As… row with the pinned sentence
                         // (H10) — staged by source path.
-                        _stagingFocusPending = true;
-                        Model?.OpenRecoverAsStaging(
+                        OpenWithStagingFocus(() => Model?.OpenRecoverAsStaging(
                             row,
-                            WorkspaceViewModel.SuggestedRestoreCopyPath(row.Path));
+                            WorkspaceViewModel.SuggestedRestoreCopyPath(row.Path)));
                     }
                 });
             panel.Children.Add(restore);
@@ -889,9 +905,25 @@ internal sealed class HistorySurfaceView : UserControl
 
     private void AfterRender((string Id, string Name)? focusKey)
     {
+        int generation = _renderGeneration;
+        _queuedFocusKey = focusKey;
+        _focusStepQueued = true;
         _ = Dispatcher.InvokeAsync(
             () =>
             {
+                // Only the newest render's step acts (plan 47 CB-46 red team
+                // F5): an older step holds an older focus key, and one that
+                // ran first spent the box's request before the render that
+                // built the box restored its own key over it.
+                if (generation != _renderGeneration)
+                {
+                    return;
+                }
+                _focusStepQueued = false;
+                // The newest step spends the box's request, whichever path
+                // it takes below (F1).
+                bool landStaging = _stagingFocusAfter is { } after && after < generation;
+                _stagingFocusAfter = null;
                 if (TryConsumePendingFocusHead())
                 {
                     return;
@@ -900,9 +932,74 @@ internal sealed class HistorySurfaceView : UserControl
                 {
                     return;
                 }
+                if (landStaging)
+                {
+                    // F3: a row that opens when a recover answers, later,
+                    // finds the reader may have moved on. Keys that left the
+                    // surface stay where they are.
+                    if (KeysLeftTheSurface())
+                    {
+                        return;
+                    }
+                    if (TryLandStagingFocus())
+                    {
+                        return;
+                    }
+                }
                 RestoreFocusKey(focusKey);
             },
             System.Windows.Threading.DispatcherPriority.Input);
+    }
+
+    /// <summary>The keys are on a live element outside this surface. Keys
+    /// on nothing, on the window or on an element a render detached are
+    /// still the surface's: the render took their element away.</summary>
+    private bool KeysLeftTheSurface() =>
+        !IsKeyboardFocusWithin
+        && Keyboard.FocusedElement is DependencyObject focused
+        && focused is not Window
+        && !KeysOnADetachedElement();
+
+    private static bool KeysOnADetachedElement() =>
+        Keyboard.FocusedElement is System.Windows.Media.Visual visual
+        && PresentationSource.FromVisual(visual) is null;
+
+    /// <summary>Opens a destination row whose box takes the keys in the
+    /// render that builds it (1955/7062231830.1). The request is bound to
+    /// that render: an open that renders nothing, such as Restore on a
+    /// deleted file whose equal row is already open, drops it at once, so
+    /// no later republish lands the keys in the box (plan 47 CB-46 red team
+    /// F1).</summary>
+    private void OpenWithStagingFocus(Action open)
+    {
+        int before = _renderGeneration;
+        int? earlier = _stagingFocusAfter;
+        _stagingFocusAfter = before;
+        open();
+        if (_renderGeneration == before)
+        {
+            // Nothing rendered, so nothing opened: a request an earlier
+            // open made, whose render's step has not run, stands.
+            _stagingFocusAfter = earlier;
+        }
+    }
+
+    /// <summary>The destination row's "Destination path" box takes the keys,
+    /// its text selected. False when the box is gone or refuses the keys,
+    /// and the render's focus restore runs as before.</summary>
+    private bool TryLandStagingFocus()
+    {
+        if (FindDescendant(
+                this,
+                candidate => candidate is TextBox
+                    && AutomationProperties.GetAutomationId(candidate)
+                        is "HistoryRestoreAsRow" or "HistoryRecoverAsRow") is not TextBox box
+            || !SelectorFocus.LandOnStop(box))
+        {
+            return false;
+        }
+        box.SelectAll();
+        return true;
     }
 
     /// <summary>A freshly staged refusal must be PERCEIVABLE, not just
@@ -1081,6 +1178,20 @@ internal sealed class HistorySurfaceView : UserControl
         }
         return null;
     }
+
+    /// <summary>#2050, after plan 47 CB-22b: a TextBlock set as a button's
+    /// Content is its logical child and would inherit the button's
+    /// Foreground, but the template puts its state colours (pointer over,
+    /// pressed, disabled; High Contrast's Highlight and GrayText) on the
+    /// ContentPresenter that draws it. So the text takes the presenter's
+    /// colour, as a string's generated TextBlock does.</summary>
+    private static void TakesItsPresentersColour(TextBlock text) =>
+        text.SetBinding(TextBlock.ForegroundProperty, new System.Windows.Data.Binding
+        {
+            Path = new PropertyPath(System.Windows.Documents.TextElement.ForegroundProperty),
+            RelativeSource = new System.Windows.Data.RelativeSource(
+                System.Windows.Data.RelativeSourceMode.FindAncestor, typeof(ContentPresenter), 1),
+        });
 
     private static AutomationPresentationTextBlock PresentationCaption(string text)
     {
