@@ -91,10 +91,13 @@ internal sealed class CommandPaletteResultsPresenter : IDisposable
     /// <summary>
     /// #1955: the reopened palette's list gives up the rows and selection the closed palette
     /// kept, for the view model's current ones. The window calls this in the opening's own
-    /// notification, once the opening has landed the keys: in the field, or, when a surface
-    /// above the palette holds them, on that surface, since a collapsed row can't. Nothing when
-    /// the list kept nothing. A host with no landing to wait for takes the rows the reopening
-    /// publishes instead.
+    /// notification, right after the opening's landing, whatever that landing did. Mostly it
+    /// has put the keys in the field. When a surface above the palette holds them, they stay
+    /// there. When the field can't take them, the overlay holds them until a late landing at
+    /// Input. When neither can, the landing clears the keys and leaves them to that late
+    /// landing (MainWindow.OpeningLandings), and this runs with the keys on nothing. A
+    /// collapsed row never holds them. Nothing when the list kept nothing. A host with no
+    /// landing to wait for takes the rows the reopening publishes instead.
     /// </summary>
     /// <remarks>
     /// The list raises a row's SelectionItem events from its selection change:

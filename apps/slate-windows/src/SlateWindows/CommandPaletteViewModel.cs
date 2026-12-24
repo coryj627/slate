@@ -871,10 +871,8 @@ internal sealed class CommandPaletteViewModel : BindableBase
     }
 
     /// <summary>
-    /// Close the palette and drop the ranked rows. The list does not
-    /// take the change: it keeps its rows and selection, collapsed and
-    /// out of the control view, until the palette opens again and its
-    /// field has the keys (#1955,
+    /// Close the palette and drop the ranked rows. When the list takes
+    /// the change is the presenter's (#1955,
     /// <see cref="CommandPaletteResultsPresenter.ReplaceTheRowsTheCloseKept"/>).
     /// </summary>
     public void Dismiss()

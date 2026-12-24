@@ -324,13 +324,13 @@ public sealed partial class CommandPaletteTests
     });
 
     /// <summary>#1955 (7148412636.2): Esc with the keys on a results row closes the palette
-    /// with the keys off that row first. The dismissal collapses the overlay and empties the
-    /// list in the same call, and a row still holding the keys goes off screen and out of the
-    /// list under them: its peer then reads as unavailable, and the queued restore can take a
-    /// row that left the tree for a claim from outside the palette. The keys-first witness of
-    /// the palette's Escape from a row. The recorder's reading, a root that goes off with the
-    /// keys inside, can't see this one: a row taken out of a list stays enabled, so the row's
-    /// own IsVisible is read instead.</summary>
+    /// with the keys off that row first. The dismissal collapses the overlay in the same call,
+    /// and a row still holding the keys goes off screen under them: its peer then reads as
+    /// unavailable. The list keeps its rows until the palette opens again
+    /// (<see cref="CommandPaletteResultsPresenter.ReplaceTheRowsTheCloseKept"/>). The
+    /// keys-first witness of the palette's Escape from a row. The recorder's reading, a root
+    /// that goes off with the keys inside, can't see this one: a row that goes off screen stays
+    /// enabled, so the row's own IsVisible is read instead.</summary>
     [Fact]
     public void EscapeWithTheKeysOnARowTakesThemOffItBeforeItGoes() => RunSta(() =>
     {
