@@ -309,15 +309,19 @@ public sealed class MainWindowHandoffTests
     /// a row of the overlay field's context menu (Shift+F10 or a right click opens the field's
     /// editor menu; this fact plants one in its place) when the handoff arrives. The menu is a
     /// focus scope of its own with no guard landing, so the guard does not decline the window's
-    /// Focus(): the keys would go to the bare window and the menu would close without giving
-    /// them back. WPF counts the menu as within the overlay (the popup's parent is the field),
-    /// so the overlay's own landing finds a stop holding them and leaves them in the menu. On a
-    /// desktop that refuses the menu the keys (#1680) the row skips.</summary>
+    /// Focus(). Nor does WPF count the row as within the overlay: the menu opens in a popup of
+    /// its own, and WPF's focus-within climb stops at the popup, so the overlay's
+    /// IsKeyboardFocusWithin is false while the row holds the keys. Without the overlay's own
+    /// landing the window's Focus() takes the keys to the bare window, and the menu closes as
+    /// they leave it without giving them back. With it, the overlay finds no stop in it holding
+    /// the keys and lands the element its scope held last, the field, in the turn the handoff
+    /// runs; the keys leaving the menu close it, and the overlay stays open. On a desktop that
+    /// refuses the menu the keys (#1680) the row skips.</summary>
     [Theory]
     [InlineData("Palette")]
     [InlineData("QuickSwitcher")]
     [InlineData("Search")]
-    public void AHandoffOverAnOpenOverlaysContextMenuLeavesTheKeysInTheOverlay(string overlay) => RunSta(() =>
+    public void AHandoffOverAnOpenOverlaysContextMenuLandsTheKeysOnTheOverlaysField(string overlay) => RunSta(() =>
     {
         using var host = new CommandPaletteTests.ShippedShellHost(shown: true);
         QuickSwitcherViewModel switcher = host.AttachQuickOpen();
@@ -348,7 +352,13 @@ public sealed class MainWindowHandoffTests
         Assert.True(
             ReferenceEquals(menu, menuScope),
             $"premise: the menu row's focus scope is {menuScope?.ToString() ?? "nothing"}, not the menu, so the sheet guard would answer for it");
-        Assert.True(scope.IsKeyboardFocusWithin, $"premise: WPF does not count the field's context menu as within the {overlay}");
+        Assert.False(
+            scope.IsKeyboardFocusWithin,
+            $"premise: WPF counts the field's context menu as within the {overlay}, so the {overlay}'s landing would leave the keys in the menu");
+        IInputElement? heldLast = FocusManager.GetFocusedElement(scope);
+        Assert.True(
+            ReferenceEquals(field, heldLast),
+            $"premise: the {overlay} remembers {heldLast?.ToString() ?? "nothing"}, not its field, as the element it held last");
         int activations = host.Shell.WindowActivationsForTests;
 
         _ = host.Shell.ActivateFromExternalRequestAsync(null);
@@ -356,15 +366,14 @@ public sealed class MainWindowHandoffTests
         Settle(host);
 
         Assert.True(
-            ReferenceEquals(item, inTheTurn) || ReferenceEquals(field, inTheTurn),
-            $"in the turn the handoff ran the keys were on {inTheTurn?.ToString() ?? "nothing"}, not in the {overlay}'s menu or field");
+            ReferenceEquals(field, inTheTurn),
+            $"in the turn the handoff ran the keys were on {inTheTurn?.ToString() ?? "nothing"}, not on the {overlay} field");
         Assert.Equal(activations + 1, host.Shell.WindowActivationsForTests);
         Assert.Equal(surface, host.Shell.OpenModalSurface);
-        IInputElement? settled = Keyboard.FocusedElement;
+        Assert.False(menu.IsOpen, $"the {overlay} field's context menu was still open once the handoff settled");
         Assert.True(
-            settled is not null and not Window && scope.IsKeyboardFocusWithin,
-            $"once the handoff settled the keys were on {settled?.ToString() ?? "nothing"}, not in the {overlay}");
-        menu.IsOpen = false;
+            ReferenceEquals(field, Keyboard.FocusedElement),
+            $"once the handoff settled the keys were on {Keyboard.FocusedElement?.ToString() ?? "nothing"}, not on the {overlay} field");
     });
 
     /// <summary>The reader's route to an open overlay: the window active, the keys in the
