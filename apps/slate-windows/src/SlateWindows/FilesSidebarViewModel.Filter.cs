@@ -334,7 +334,7 @@ internal sealed partial class FilesSidebarViewModel
             catch (Exception exception)
             {
                 HostLog.Write(HostDiagnosticEvent.SidebarFilterFailed, exception);
-                ReportFailure("Could not filter files.");
+                ReportFilterFailure("Could not filter files.");
             }
 
             lock (_filterCancellationGate)
@@ -557,7 +557,7 @@ internal sealed partial class FilesSidebarViewModel
                     {
                         if (!cancellationToken.IsCancellationRequested)
                         {
-                            ReportFailure("Could not filter files.");
+                            ReportFilterFailure("Could not filter files.");
                             // CB-35: the failure's status line, laid out last, as a run's is.
                             FilterRowsPublished?.Invoke(this, RowsPublishedEventArgs.SelectionKept);
                         }
@@ -793,7 +793,7 @@ internal sealed partial class FilesSidebarViewModel
         if (outcome.Error is not null)
         {
             _statusToReassert = null;
-            ReportFailure(outcome.Error);
+            ReportFilterFailure(outcome.Error);
         }
         else if (automatic && _statusToReassert is string reassert)
         {
@@ -822,6 +822,14 @@ internal sealed partial class FilesSidebarViewModel
             }
         }
     }
+
+    /// <summary>Plan 47 CB-46 (#1955, the round-2 red team's N2): a filter run's
+    /// failure, shown and said as <see cref="ReportFailure(string, bool, bool)"/> says it,
+    /// and marked as the filter's line, so the filter's end can leave the line empty while
+    /// no one else has written it since. A run with the filter still on writes its own
+    /// line over it; only the end of the filter blanks it.</summary>
+    private void ReportFilterFailure(string message) =>
+        ReportFailure(message, writtenByFilter: true);
 
     /// <summary>Plan 47 CB-46 (#1955, 7167250354.3): a line the filter writes,
     /// a run's summary, marked as the filter's

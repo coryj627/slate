@@ -3120,10 +3120,12 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
 
     /// <summary>A failure, shown and said. Plan 47 CB-16 (#1791, Codex round 2):
     /// <paramref name="writtenByTree"/> marks a read's failure as the tree's own line before
-    /// it is held for a pending publication, so its reassertion keeps the mark.</summary>
-    private void ReportFailure(string message, bool writtenByTree = false)
+    /// it is held for a pending publication, so its reassertion keeps the mark. Plan 47
+    /// CB-46 (#1955, the round-2 red team's N2): <paramref name="writtenByFilter"/> marks a
+    /// filter run's failure as the filter's line the same way.</summary>
+    private void ReportFailure(string message, bool writtenByTree = false, bool writtenByFilter = false)
     {
-        WriteStatus(message, writtenByTree);
+        WriteStatus(message, writtenByTree, writtenByFilter);
         // Codex round 2: same reassert discipline as results.
         HoldStatusForPendingPublication();
 

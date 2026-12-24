@@ -151,15 +151,21 @@ internal sealed partial class FilesSidebarViewModel
     {
         _statusToReassert = IsTreePublicationPending ? Status : null;
         _statusToReassertWrittenByTree = _statusToReassert is not null && _statusWrittenByTree;
+        _statusToReassertWrittenByFilter = _statusToReassert is not null && _statusWrittenByFilter;
     }
 
     /// <summary>Plan 47 CB-16 (#1791, W9): whether the tree wrote the held line, so its
     /// reassertion keeps the mark (a held tag-tree failure stays the tree's own).</summary>
     private bool _statusToReassertWrittenByTree;
 
-    /// <summary>The held line written back, with the mark it was held with.</summary>
+    /// <summary>Plan 47 CB-46 (#1955, the round-2 red team's N2): whether the filter wrote
+    /// the held line (a run's failure, held for a pending publication), so its reassertion
+    /// keeps the filter's mark.</summary>
+    private bool _statusToReassertWrittenByFilter;
+
+    /// <summary>The held line written back, with the marks it was held with.</summary>
     private void WriteReassertedStatus(string reassert) =>
-        WriteStatus(reassert, _statusToReassertWrittenByTree);
+        WriteStatus(reassert, _statusToReassertWrittenByTree, _statusToReassertWrittenByFilter);
 
     /// <summary>Plan 47 CB-16 (#1791, W9, Call 3): whether the tree wrote the
     /// line now shown: a publication's arm (the count, an overflow line, the
