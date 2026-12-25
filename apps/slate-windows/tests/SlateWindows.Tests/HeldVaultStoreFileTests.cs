@@ -761,7 +761,7 @@ public sealed class HeldVaultStoreFileTests
     /// <summary>The HRESULT of a sharing violation (Win32 32).</summary>
     private const int SharingViolation = unchecked((int)0x80070020);
 
-    private static FileStream Hold(string path, FileShare share) =>
+    internal static FileStream Hold(string path, FileShare share) =>
         new(path, FileMode.Open, FileAccess.Read, share);
 
     /// <summary>A device store's held failure: a replacing rename over a file

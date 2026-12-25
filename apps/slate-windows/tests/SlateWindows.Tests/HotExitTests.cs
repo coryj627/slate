@@ -2724,6 +2724,382 @@ public sealed class HotExitTests
         Assert.Contains(host.Announced, item => item is A11yEvent.RestoredNoteRecovered);
     }
 
+    /// <summary>#1934: in a folder that keeps <c>A.md</c> and <c>a.md</c> as two
+    /// files, they are two notes and never peers (contract 32 I1): each tab gets
+    /// its own kept text back, and no recovered note is made. Peers are grouped
+    /// by the file the filesystem says a path names; a case rule merged the two,
+    /// gave one note's tabs the other's text and recovered its own. Where this
+    /// machine cannot make such a folder, the fact says why and skips.</summary>
+    [Fact]
+    public void NotesWhoseNamesDifferOnlyByCaseRestoreTheirOwnText()
+    {
+        using var host = new HotExitHost();
+        if (TwoNotesNamedApartOnlyByCase(Path.Combine(host.Root, "case")) is { } cannot)
+        {
+            Assert.Skip(cannot);
+        }
+        host.Open();
+        WorkspaceTabViewModel upper = host.OpenNote("case/A.md");
+        upper.Text += "upper typed";
+        host.Workspace.OpenPath("case/a.md", WorkspaceOpenTarget.NewTab);
+        PumpedDispatcher.Drain();
+        WorkspaceTabViewModel lower = host.TabOn("case/a.md");
+        Assert.NotSame(upper, lower);
+        lower.Text += "lower typed";
+        string[] kept = [$"case/A.md: {upper.Text}", $"case/a.md: {lower.Text}"];
+        Assert.Equal(WorkspaceTeardown.ClosedKept, host.Close(TeardownRoute.ApplicationClose));
+        host.Crash();
+
+        host.Open();
+        host.AssertRead();
+
+        WorkspaceTabViewModel[] inFolder = [.. host.Workspace.Groups.SelectMany(group => group.Tabs)
+            .Where(tab => tab.Path.StartsWith("case/", StringComparison.Ordinal))];
+        string[] restored = [.. inFolder.Select(tab => $"{tab.Path}: {tab.Text}").Order(StringComparer.Ordinal)];
+        Assert.Equal(kept, restored);
+        Assert.All(inFolder, tab => Assert.True(tab.IsDirty, $"{tab.Path} came back clean"));
+        Assert.DoesNotContain(host.Announced, item => item is A11yEvent.RestoredNoteRecovered);
+    }
+
+    /// <summary>#1934, plan 43 PR 29 §7: entries no layout tab holds open as
+    /// new tabs in written order, whatever each restores as. Core's plan sorts
+    /// them by when they were written, then by the snapshot's order; this host
+    /// listed the peer groups first. The ids sort in written order too, so two
+    /// entries of one instant keep it.</summary>
+    [Fact]
+    public void EntriesWithNoLayoutTabOpenInWrittenOrder()
+    {
+        using var host = new HotExitHost();
+        host.Open();
+        host.Crash();
+        const string gone = "00000000-0000-4000-8000-000000000001";
+        const string restore = "00000000-0000-4000-8000-000000000002";
+        host.Keep(gone, "gone.md", "# gone\nkept", null, null);
+        host.Keep(restore, "b.md", "# b\nkept", SlateUniffiMethods.EditorTextContentHash("# b\n"), null);
+        host.ForgetLayout();
+
+        host.Open();
+        host.AssertRead();
+
+        string[] opened = [.. host.Workspace.Groups.SelectMany(group => group.Tabs)
+            .Where(tab => tab.RecoveryEntryId is gone or restore)
+            .Select(tab => tab.Path)];
+        Assert.Equal(["gone.md", "b.md"], opened);
+    }
+
+    /// <summary>Plan 43 PR 29 §7: the layout tab whose id a recovered peer
+    /// takes stays on its note with the latest text, under a fresh id, and is
+    /// still its group's active tab; the recovered note's new tab keeps the
+    /// entry's id.</summary>
+    [Fact]
+    public void ALayoutTabWhoseIdARecoveredPeerTakesStaysUnderAFreshId()
+    {
+        using var host = new HotExitHost();
+        host.Open();
+        WorkspaceTabViewModel left = host.OpenNote("a.md");
+        host.Workspace.OpenPath("a.md", WorkspaceOpenTarget.SplitRight);
+        PumpedDispatcher.Drain();
+        WorkspaceTabViewModel right = host.Workspace.ActiveGroup.ActiveTab!;
+        Assert.NotSame(left, right);
+        string leftId = left.RecoveryEntryId;
+        string rightId = right.RecoveryEntryId;
+        Assert.Equal(WorkspaceTeardown.Closed, host.Close(TeardownRoute.ApplicationClose));
+        host.Crash();
+        string hash = SlateUniffiMethods.EditorTextContentHash("# a\n");
+        host.Keep(leftId, "a.md", "# a\nleft", hash, null);
+        host.Keep(rightId, "a.md", "# a\nright", hash, null);
+        // The snapshot is in written order, then id order: its last entry is
+        // the latest, whether or not the two were written in one instant.
+        HotExitEntry[] entries = host.Snapshot().Entries;
+        Assert.Equal(2, entries.Length);
+        HotExitEntry older = entries[0];
+        HotExitEntry latest = entries[1];
+
+        host.Open();
+        host.AssertRead();
+
+        WorkspaceTabViewModel[] tabs = [.. host.Workspace.Groups.SelectMany(group => group.Tabs)];
+        WorkspaceTabViewModel recovered = Assert.Single(tabs, tab => tab.Path == "a (recovered).md");
+        Assert.Equal(Guid.Parse(older.EntryId), recovered.Id);
+        Assert.Equal(older.Text, recovered.Text);
+        WorkspaceTabViewModel[] onNote = [.. tabs.Where(tab => tab.Path == "a.md")];
+        Assert.Equal(2, onNote.Length);
+        Assert.All(onNote, tab => Assert.Equal(latest.Text, tab.Text));
+        Assert.Contains(onNote, tab => tab.Id == Guid.Parse(latest.EntryId));
+        WorkspaceTabViewModel displaced = Assert.Single(onNote, tab => tab.Id != Guid.Parse(latest.EntryId));
+        Assert.NotEqual(Guid.Parse(older.EntryId), displaced.Id);
+        Assert.True(displaced.IsDirty, "the displaced tab came back clean");
+        Assert.Same(displaced, host.Workspace.Groups.Single(group => group.Tabs.Contains(displaced)).ActiveTab);
+    }
+
+    /// <summary>Plan 43 PR 29 §7: peers whose kept texts are all the latest are
+    /// one buffer. Each comes back into its own tab with that text, and none is
+    /// recovered or retired.</summary>
+    [Fact]
+    public void PeersSharingTheLatestTextEachKeepTheirTab()
+    {
+        using var host = new HotExitHost();
+        host.Open();
+        WorkspaceTabViewModel left = host.OpenNote("a.md");
+        host.Workspace.OpenPath("a.md", WorkspaceOpenTarget.SplitRight);
+        PumpedDispatcher.Drain();
+        WorkspaceTabViewModel right = host.Workspace.ActiveGroup.ActiveTab!;
+        Assert.NotSame(left, right);
+        Guid[] ids = [left.Id, right.Id];
+        left.Text += "typed";
+        string kept = left.Text;
+        PumpedDispatcher.Drain();
+        Assert.True(right.Text == kept, "premise: the peer does not share the edit");
+        Assert.Equal(WorkspaceTeardown.ClosedKept, host.Close(TeardownRoute.ApplicationClose));
+        host.Crash();
+        Assert.Equal(2, host.Snapshot().Entries.Length);
+
+        host.Open();
+        host.AssertRead();
+
+        WorkspaceTabViewModel[] tabs = [.. host.Workspace.Groups.SelectMany(group => group.Tabs)];
+        WorkspaceTabViewModel[] onNote = [.. tabs.Where(tab => tab.Path == "a.md")];
+        Assert.Equal(ids.Order(), onNote.Select(tab => tab.Id).Order());
+        Assert.All(onNote, tab => Assert.Equal(kept, tab.Text));
+        Assert.All(onNote, tab => Assert.True(tab.IsDirty, "a peer came back clean"));
+        Assert.DoesNotContain(tabs, tab => tab.Path.Contains("(recovered", StringComparison.Ordinal));
+        host.PumpUntil(host.NothingInFlight, "the restore's store calls never resolved");
+        Assert.Equal(2, host.Snapshot().Entries.Length);
+    }
+
+    /// <summary>Plan 43 PR 29 §7, #1934: every tab on a note ends with the
+    /// latest peer's state. A displaced tab shows the latest text and baseline
+    /// under the older peer's decision, and each tab that lands hands its state
+    /// to the note's other tabs, so the latest's own tab lands last: with an
+    /// older peer that matched the disk and a latest one that did not, every
+    /// tab on the note is stale.</summary>
+    [Fact]
+    public void EveryTabOnANoteTakesTheLatestPeersStaleness()
+    {
+        using var host = new HotExitHost();
+        host.Open();
+        WorkspaceTabViewModel left = host.OpenNote("a.md");
+        host.Workspace.OpenPath("a.md", WorkspaceOpenTarget.SplitRight);
+        PumpedDispatcher.Drain();
+        WorkspaceTabViewModel right = host.Workspace.ActiveGroup.ActiveTab!;
+        Assert.NotSame(left, right);
+        // Kept second, the stale peer is the latest: written later, or in the
+        // same instant with the greater id, which the snapshot sorts last.
+        string[] ids = [left.RecoveryEntryId, right.RecoveryEntryId];
+        Array.Sort(ids, StringComparer.Ordinal);
+        Assert.Equal(WorkspaceTeardown.Closed, host.Close(TeardownRoute.ApplicationClose));
+        host.Crash();
+        host.Keep(ids[0], "a.md", "# a\nolder", SlateUniffiMethods.EditorTextContentHash("# a\n"), null);
+        host.Keep(ids[1], "a.md", "# a\nlatest", SlateUniffiMethods.EditorTextContentHash("# a\nbefore\n"), null);
+        Assert.Equal(ids, host.Snapshot().Entries.Select(entry => entry.EntryId));
+
+        host.Open();
+        host.AssertRead();
+
+        WorkspaceTabViewModel[] onNote = [.. host.Workspace.Groups.SelectMany(group => group.Tabs)
+            .Where(tab => tab.Path == "a.md")];
+        Assert.Equal(2, onNote.Length);
+        Assert.All(onNote, tab => Assert.Equal("# a\nlatest", tab.Text));
+        Assert.All(onNote, tab => Assert.True(tab.IsExternallyStale, $"tab {tab.Id} on a.md is not stale"));
+    }
+
+    /// <summary>#1934: core's plan reads and hashes every kept note's file, so
+    /// an open asks for it on the vault's load worker, where the open read the
+    /// store and the base classified the entries, and never on the dispatcher.
+    /// The store host's seam records, at the moment core is asked, whether the
+    /// asking thread is the dispatcher's.</summary>
+    [Fact]
+    public void CorePlansTheRestoreOffTheDispatcher()
+    {
+        using var host = new HotExitHost();
+        host.Open();
+        WorkspaceTabViewModel tab = host.OpenNote("a.md");
+        tab.Text += "typed";
+        string kept = tab.Text;
+        Assert.Equal(WorkspaceTeardown.ClosedKept, host.Close(TeardownRoute.ApplicationClose));
+        host.Crash();
+        var askedOnDispatcher = new List<bool>();
+        host.Store.BeforePlanForTests = () => askedOnDispatcher.Add(host.Dispatcher.CheckAccess());
+
+        host.Open();
+        host.AssertRead();
+
+        bool onDispatcher = Assert.Single(askedOnDispatcher);
+        Assert.False(onDispatcher, "core planned the restore on the dispatcher's thread");
+        Assert.Equal(kept, host.TabOn("a.md").Text);
+    }
+
+    /// <summary>#1934: the open reads the layout once, on the load worker. When
+    /// another writer holds workspace.json through that read's whole backoff
+    /// and lets it go during a second read's first wait, the layout still
+    /// restores: its split, a tab no kept entry holds, and the Files sidebar's
+    /// expanded folder. The base's two dispatcher reads gave the layout that
+    /// second wait. The fact lets the file go from the read's own held-wait
+    /// seam (as <see cref="HeldVaultStoreFileTests"/> does), so it never races
+    /// the backoff's timing.</summary>
+    [Fact]
+    public void ALayoutHeldThroughTheFirstReadRestoresWhenTheSecondReadFindsItFree()
+    {
+        using var host = new HotExitHost();
+        Directory.CreateDirectory(Path.Combine(host.Root, "notes"));
+        File.WriteAllText(Path.Combine(host.Root, "notes", "c.md"), "# c\n");
+        host.Open();
+        WorkspaceTabViewModel left = host.OpenNote("a.md");
+        host.Workspace.OpenPath("b.md", WorkspaceOpenTarget.SplitRight);
+        PumpedDispatcher.Drain();
+        left.Text += "typed";
+        string kept = left.Text;
+        Assert.Equal(WorkspaceTeardown.ClosedKept, host.Close(TeardownRoute.ApplicationClose));
+        host.Crash();
+        var layoutStore = new WorkspacePersistence(host.Root);
+        WorkspaceSnapshot layout = Assert.IsType<WorkspaceSnapshot>(layoutStore.Load());
+        Assert.IsType<WorkspaceSplitState>(layout.Root);
+        layoutStore.Save(layout with { ExpandedDirPaths = ["notes"] });
+        var held = new List<int>();
+        using (FileStream hold = HeldVaultStoreFileTests.Hold(
+            Path.Combine(host.Root, ".slate", "workspace.json"),
+            FileShare.None))
+        {
+            host.Open(configure: lifecycle => lifecycle.LayoutHeldAttemptForTests = wait =>
+            {
+                held.Add(wait);
+                // The first read has spent its backoff: the file goes at the
+                // second read's first wait.
+                if (held.Count == AnchoredVaultStore.BriefHeldFileBackoff.Count + 1)
+                {
+                    hold.Dispose();
+                }
+            });
+        }
+        host.AssertRead();
+
+        WorkspaceGroupViewModel[] groups = [.. host.Workspace.Groups];
+        Assert.Equal(2, groups.Length);
+        WorkspaceGroupViewModel keptGroup = Assert.Single(groups, group => group.Tabs.Any(tab => tab.Path == "a.md"));
+        WorkspaceGroupViewModel cleanGroup = Assert.Single(groups, group => group.Tabs.Any(tab => tab.Path == "b.md"));
+        Assert.NotSame(keptGroup, cleanGroup);
+        Assert.Equal(kept, host.TabOn("a.md").Text);
+        Assert.Contains("notes", host.Lifecycle.FileSidebar!.RestoredExpandedPaths);
+        int[] waits = [.. Enumerable.Range(0, AnchoredVaultStore.BriefHeldFileBackoff.Count), 0];
+        Assert.Equal(waits, held);
+    }
+
+    /// <summary>#1934: a layout another writer held past both of the open's
+    /// reads is unknown, not absent. That session writes nothing over
+    /// workspace.json however often it persists, after the hold too, and logs
+    /// WorkspacePersistFailed once. The next open, the file free, restores
+    /// the old layout's tabs and expanded folder and writes as normal. The
+    /// workspace counts its refusals and that log itself: HostLog's observer
+    /// is process-wide, and other classes chain it in parallel.</summary>
+    [Fact]
+    public void ASessionWhoseLayoutReadsGaveUpOnAHoldWritesNothingOverTheLayout()
+    {
+        using var host = new HotExitHost();
+        Directory.CreateDirectory(Path.Combine(host.Root, "notes"));
+        File.WriteAllText(Path.Combine(host.Root, "notes", "c.md"), "# c\n");
+        host.Open();
+        host.OpenNote("a.md");
+        host.Workspace.OpenPath("b.md", WorkspaceOpenTarget.SplitRight);
+        PumpedDispatcher.Drain();
+        Assert.Equal(WorkspaceTeardown.Closed, host.Close(TeardownRoute.ApplicationClose));
+        host.Crash();
+        string path = Path.Combine(host.Root, ".slate", "workspace.json");
+        var layoutStore = new WorkspacePersistence(host.Root);
+        WorkspaceSnapshot layout = Assert.IsType<WorkspaceSnapshot>(layoutStore.Load());
+        Assert.IsType<WorkspaceSplitState>(layout.Root);
+        layoutStore.Save(layout with { ExpandedDirPaths = ["notes"] });
+        byte[] before = File.ReadAllBytes(path);
+        var held = new List<int>();
+        using (HeldVaultStoreFileTests.Hold(path, FileShare.None))
+        {
+            host.Open(configure: lifecycle => lifecycle.LayoutHeldAttemptForTests = held.Add);
+        }
+
+        // The hold is over: each of these persists the layout, and so does the
+        // close.
+        WorkspaceViewModel heldSession = host.Workspace;
+        host.OpenNote("a.md");
+        host.Workspace.OpenPath("b.md", WorkspaceOpenTarget.NewTab);
+        PumpedDispatcher.Drain();
+        Assert.Equal(WorkspaceTeardown.Closed, host.Close(TeardownRoute.ApplicationClose));
+
+        int backoff = AnchoredVaultStore.BriefHeldFileBackoff.Count;
+        int[] bothReads = [.. Enumerable.Range(0, backoff), .. Enumerable.Range(0, backoff)];
+        Assert.Equal(bothReads, held);
+        Assert.Equal(before, File.ReadAllBytes(path));
+        int refusals = heldSession.LayoutHeldRefusalsForTests;
+        Assert.True(refusals > 1, $"the held session refused {refusals} saves; it should have refused every one");
+        Assert.Equal(1, heldSession.LayoutHeldLogsForTests);
+
+        host.Crash();
+        host.Open();
+        WorkspaceGroupViewModel[] groups = [.. host.Workspace.Groups];
+        Assert.Equal(2, groups.Length);
+        Assert.Single(groups, group => group.Tabs.Any(tab => tab.Path == "a.md"));
+        Assert.Single(groups, group => group.Tabs.Any(tab => tab.Path == "b.md"));
+        Assert.Contains("notes", host.Lifecycle.FileSidebar!.RestoredExpandedPaths);
+        host.Workspace.OpenPath("notes/c.md", WorkspaceOpenTarget.NewTab);
+        PumpedDispatcher.Drain();
+        Assert.Equal(0, host.Workspace.LayoutHeldRefusalsForTests);
+        Assert.NotEqual(before, File.ReadAllBytes(path));
+        string[] open = [.. host.Workspace.Groups.SelectMany(group => group.Tabs).Select(tab => tab.Path).Order(StringComparer.Ordinal)];
+        Assert.Equal(3, open.Length);
+        WorkspaceSnapshot written = Assert.IsType<WorkspaceSnapshot>(new WorkspacePersistence(host.Root).Load());
+        Assert.Equal(open, TabsOf(written.Root).Select(tab => tab.Item.Path).Order(StringComparer.Ordinal));
+
+        static IEnumerable<WorkspaceTabState> TabsOf(WorkspaceNodeState node) => node switch
+        {
+            WorkspaceGroupState group => group.Tabs,
+            WorkspaceSplitState split => split.Children.SelectMany(TabsOf),
+            _ => [],
+        };
+    }
+
+    /// <summary>Makes <paramref name="folder"/> an empty folder that keeps names
+    /// apart by case, with <c>fsutil</c> (no elevation on an empty folder, where
+    /// Windows has the feature), and writes <c>A.md</c> and <c>a.md</c> into it.
+    /// Null when the folder holds both as two files; otherwise why this machine
+    /// cannot.</summary>
+    private static string? TwoNotesNamedApartOnlyByCase(string folder)
+    {
+        Directory.CreateDirectory(folder);
+        var start = new System.Diagnostics.ProcessStartInfo("fsutil")
+        {
+            ArgumentList = { "file", "setCaseSensitiveInfo", folder, "enable" },
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+        try
+        {
+            using System.Diagnostics.Process fsutil = System.Diagnostics.Process.Start(start)
+                ?? throw new InvalidOperationException("fsutil did not start");
+            Task<string> output = fsutil.StandardOutput.ReadToEndAsync();
+            Task<string> error = fsutil.StandardError.ReadToEndAsync();
+            if (!fsutil.WaitForExit(Patience))
+            {
+                fsutil.Kill();
+                return $"fsutil did not finish in {Patience.TotalSeconds} s, so this machine made no case-sensitive folder";
+            }
+            if (fsutil.ExitCode != 0)
+            {
+                string said = (output.GetAwaiter().GetResult() + " " + error.GetAwaiter().GetResult()).Trim();
+                return $"fsutil could not make a case-sensitive folder on this machine (exit {fsutil.ExitCode}): {said}";
+            }
+        }
+        catch (System.ComponentModel.Win32Exception exception)
+        {
+            return $"fsutil could not run on this machine: {exception.Message}";
+        }
+        File.WriteAllText(Path.Combine(folder, "A.md"), "# upper\n");
+        File.WriteAllText(Path.Combine(folder, "a.md"), "# lower\n");
+        int files = Directory.GetFiles(folder).Length;
+        return files == 2
+            ? null
+            : $"fsutil answered, but the folder keeps {files} file for A.md and a.md, so this volume cannot hold both names";
+    }
+
     /// <summary>A real vault and lifecycle over a private store host.</summary>
     private sealed class HotExitHost : IDisposable
     {
@@ -2790,15 +3166,20 @@ public sealed class HotExitTests
         private const string WeakRootSeam = "SLATE_TEST_ROOT_FILE_ID_INFO_UNSUPPORTED";
         private readonly string? _priorWeakRoot = Environment.GetEnvironmentVariable(WeakRootSeam);
 
-        internal void Open(Action<IReadOnlyList<A11yEvent>>? onReady = null) =>
-            OpenCore(onReady, expectKey: true);
+        internal void Open(
+            Action<IReadOnlyList<A11yEvent>>? onReady = null,
+            Action<VaultLifecycleViewModel>? configure = null) =>
+            OpenCore(onReady, expectKey: true, configure);
 
         /// <summary>The same open, for a vault or host that has no key.</summary>
         internal void OpenWithoutKey() => OpenCore(null, expectKey: false);
 
-        private void OpenCore(Action<IReadOnlyList<A11yEvent>>? onReady, bool expectKey)
+        private void OpenCore(
+            Action<IReadOnlyList<A11yEvent>>? onReady,
+            bool expectKey,
+            Action<VaultLifecycleViewModel>? configure = null)
         {
-            Task open = BeginOpen(onReady);
+            Task open = BeginOpen(onReady, configure);
             Assert.True(PumpedDispatcher.PumpUntil(() => open.IsCompleted, TimeSpan.FromSeconds(60)), "never opened");
             open.GetAwaiter().GetResult();
             Assert.True(
