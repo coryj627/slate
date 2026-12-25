@@ -200,6 +200,48 @@ internal static class HeldKey
         }
     }
 
+    /// <summary>#2233: which of <paramref name="controls"/> has the keys, on it or inside it; null
+    /// when none has. A sheet's Enter takes it as the control the press was made in.</summary>
+    internal static FrameworkElement? ControlWithTheKeys(params FrameworkElement[] controls) =>
+        Keyboard.FocusedElement is FrameworkElement focused
+            ? Array.Find(controls, control => ReferenceEquals(control, focused) || control.IsAncestorOf(focused))
+            : null;
+
+    /// <summary>#2233: whether the keys have left <paramref name="pressedIn"/>, the control that
+    /// <see cref="ControlWithTheKeys"/> named at the press, by the rule of the overload that
+    /// follows. With none named, any live control in the sheet is another.</summary>
+    internal static bool KeysLeftTheControl(FrameworkElement sheet, FrameworkElement? pressedIn) =>
+        KeysLeftTheControl(sheet, element => ReferenceEquals(element, pressedIn));
+
+    /// <summary>#2233: the one rule for every act a sheet holds back on Enter: it runs only while
+    /// the keys are still in the control they were pressed in. The sheet holds the press, so keys
+    /// moved inside it, by UI Automation with no key, do not drop it (<see cref="HoldBack"/>), and
+    /// a reader who moved them to another control in the sheet has left what the press was for.
+    /// They have left when they are on a live element in <paramref name="sheet"/> that is not the
+    /// sheet, and neither is nor lies inside an element <paramref name="isTheControl"/> names. Keys
+    /// on the sheet itself, which holds them while no row can, or on an element a republish
+    /// detached, were moved by no reader, and have not left. A sheet whose republish queues the
+    /// keys' landing asks that first.</summary>
+    internal static bool KeysLeftTheControl(FrameworkElement sheet, Func<DependencyObject, bool> isTheControl)
+    {
+        if (Keyboard.FocusedElement is not FrameworkElement focused
+            || ReferenceEquals(focused, sheet)
+            || !sheet.IsAncestorOf(focused))
+        {
+            return false;
+        }
+
+        for (DependencyObject? at = focused; at is not null && !ReferenceEquals(at, sheet); at = VisualTreeHelper.GetParent(at))
+        {
+            if (isTheControl(at))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     /// <summary>Whether the key is Enter. One an IME takes is: the Enter that commits a
     /// composition is a press made in the text, and its repeats after the commit type new lines
     /// as they did. One with Alt down is too: it is still the same key held.</summary>

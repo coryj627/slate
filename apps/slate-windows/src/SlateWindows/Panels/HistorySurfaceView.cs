@@ -526,18 +526,18 @@ internal sealed class HistorySurfaceView : UserControl
         && now.AnchorPosition == pressed.AnchorPosition
         && string.Equals(now.VersionHash, pressed.VersionHash, StringComparison.Ordinal);
 
-    /// <summary>#2233: the keys are on a live element in this surface that is not the
-    /// destination box, and no render's focus step is queued. The surface holds an Enter held
-    /// back in the box, so keys moved inside it, by UI Automation with no key, do not drop the
-    /// press, and a reader who moved them has left the box. Keys on an element a render
-    /// detached, or with its step still queued, are a republish's: its step hands them to the
-    /// rebuilt box.</summary>
+    /// <summary>#2233: no render's focus step is queued, and the keys have left the destination
+    /// box for another element in this surface, by the rule every sheet's held-back act keeps
+    /// (HeldKey.KeysLeftTheControl). A render rebuilds the box, so the box is known by its
+    /// automation id, not as the element the press was made in. Keys with a render's step still
+    /// queued are a republish's: its step hands them to the rebuilt box.</summary>
     private bool KeysLeftTheBoxInTheSurface() =>
-        !_focusStepQueued
-        && Keyboard.FocusedElement is FrameworkElement focused
-        && IsAncestorOf(focused)
-        && !(focused is TextBox
-            && AutomationProperties.GetAutomationId(focused) is "HistoryRestoreAsRow" or "HistoryRecoverAsRow");
+        !_focusStepQueued && HeldKey.KeysLeftTheControl(this, IsTheDestinationBox);
+
+    /// <summary>The destination box, rebuilt or not.</summary>
+    private static bool IsTheDestinationBox(DependencyObject element) =>
+        element is TextBox
+        && AutomationProperties.GetAutomationId(element) is "HistoryRestoreAsRow" or "HistoryRecoverAsRow";
 
     /// <summary>#2233: one physical press, one step, for a version's Restore…, whose box takes
     /// the keys and whose default button, Cancel, gives them back to it, and for a deleted
