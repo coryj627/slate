@@ -935,9 +935,17 @@ public sealed partial class FilesRegionLandingTests
         /// worker.</summary>
         public int TreeWorkStarted => Volatile.Read(ref _treeWorkStarted);
 
+        /// <summary>Plan 47 CB-46 (the red team's L-A and L-B on ec891975): the
+        /// next piece of tree work runs through <paramref name="worker"/>
+        /// instead, as a read the fact holds and ends itself, whatever its
+        /// token says.</summary>
+        public void RunNextTreeWorkThrough(Func<Action, CancellationToken, Task> worker) =>
+            Volatile.Write(ref _nextTreeWork, worker);
+
         private TaskCompletionSource? _treeGate;
         private int _failNextTreeWork;
         private int _treeWorkStarted;
+        private Func<Action, CancellationToken, Task>? _nextTreeWork;
 
         private Task RunTreeWork(Action work, CancellationToken token)
         {
@@ -945,6 +953,11 @@ public sealed partial class FilesRegionLandingTests
             if (Interlocked.Exchange(ref _failNextTreeWork, 0) == 1)
             {
                 return Task.FromException(new ApplicationException("CB-39: a folder that cannot be listed"));
+            }
+
+            if (Interlocked.Exchange(ref _nextTreeWork, null) is { } next)
+            {
+                return next(work, token);
             }
 
             return Volatile.Read(ref _treeGate) is { } gate ? RunAfter(gate.Task, work, token) : Task.Run(work, token);

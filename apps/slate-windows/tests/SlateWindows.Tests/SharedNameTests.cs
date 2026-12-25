@@ -972,6 +972,29 @@ public sealed class SharedNameTests
             stops));
     });
 
+    /// <summary>#2050: a section whose query's name holds an underscore keeps it in every
+    /// stop, the section's Up, Down and Remove buttons included. A button whose content is a
+    /// string has its peer strip the first underscore from its name as an access-key marker,
+    /// an explicit name too, so on main the three buttons read "Move duedate (section 1) up",
+    /// "Move duedate (section 1) down" and "Remove duedate (section 1)".</summary>
+    [Fact]
+    public void ADashboardSectionKeepsAnUnderscoreInItsQueryNameDownToItsControls() => RunSta(() =>
+    {
+        var editor = new Bases.DashboardEditorViewModel(null, "Board");
+        editor.Sections.Add(new Bases.DashboardEditorSection("q1", "due_date"));
+        const string name = "due_date (section 1)";
+        HostedStops("DashboardEditorSections", editor, stops => Assert.Equal(
+            [
+                name,
+                $"Move {name} up",
+                $"Move {name} down",
+                $"Remove {name}",
+                $"Heading override for {name}",
+                $"View override for {name}",
+            ],
+            stops));
+    });
+
     /// <summary>Loads the authored host <paramref name="label"/> over
     /// <paramref name="dataContext"/> and hands <paramref name="check"/>
     /// every stop in it — each item and each control an item holds
