@@ -45,6 +45,13 @@ internal sealed class AnchoredVaultStore : IDisposable
         TimeSpan.FromMilliseconds(80),
     ];
 
+    /// <summary>Test seam: when set, a held file's wait on this thread hands
+    /// the interval to it instead of sleeping, so a fact observes what a held
+    /// operation really waited. Per thread, as each store operation waits on
+    /// its caller's thread.</summary>
+    [field: ThreadStatic]
+    internal static Action<TimeSpan>? HeldWaitForTests { get; set; }
+
     private const int ErrorAccessDenied = 5;
     private const int ErrorSharingViolation = 32;
 
@@ -154,9 +161,10 @@ internal sealed class AnchoredVaultStore : IDisposable
     }
 
     /// <summary>A refused open or rename that another process's handle
-    /// explains: access denied (5) is the rename over a file open without
-    /// delete sharing, a sharing violation (32) the open of a file opened
-    /// with no sharing. The anchored store reports the Win32 code inside its
+    /// explains: access denied (5) is a replacing rename over a file another
+    /// handle has open, whatever that handle shares, and a sharing violation
+    /// (32) the open of a file opened with no sharing. The anchored store
+    /// reports the Win32 code inside its
     /// <see cref="IOException"/>; any other is not a hold.</summary>
     internal static bool IsHeld(IOException exception) =>
         exception.InnerException is Win32Exception { NativeErrorCode: ErrorAccessDenied or ErrorSharingViolation };
@@ -343,8 +351,22 @@ internal sealed class AnchoredVaultStore : IDisposable
 
         int wait = _heldWaits++;
         _heldAttempt?.Invoke(wait);
-        Thread.Sleep(_heldBackoff[wait]);
+        WaitOutHold(_heldBackoff[wait]);
         return true;
+    }
+
+    /// <summary>Waits one held-file interval on this thread: hands it to
+    /// <see cref="HeldWaitForTests"/> when a fact has set that, and sleeps it
+    /// otherwise.</summary>
+    internal static void WaitOutHold(TimeSpan wait)
+    {
+        if (HeldWaitForTests is { } observe)
+        {
+            observe(wait);
+            return;
+        }
+
+        Thread.Sleep(wait);
     }
 
     private SafeFileHandle OpenChild(

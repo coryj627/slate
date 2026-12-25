@@ -64,7 +64,8 @@ public sealed partial class FocusIntegrityManifestCensus
     /// Plan 47 CB-17b (CB-17a's merge judge, m3): the 47 rows CB-17a dated on 2026-11-21,
     /// which CB-17b ended, frozen. Each is the key now, mapped to the key it was dated under
     /// (the Queries groups' keys changed with their condition, which now waits for the
-    /// republish). Such a row takes only a measured or checked witness
+    /// republish, and the Files pane's Cancel import's with its own AutomationId, plan 47
+    /// CB-46, PR 46-17b). Such a row takes only a measured or checked witness
     /// (<see cref="EndedWitnesses"/>), never a free-text exemption. Nothing is ever removed:
     /// a key that moves is rewritten here in the same PR, and a key deleted with its trigger
     /// moves to <see cref="GoneWithCb17b"/> with why.
@@ -101,7 +102,7 @@ public sealed partial class FocusIntegrityManifestCensus
         ["xaml-command MainWindow.xaml SidebarBatchActions BatchTrashCommand"] = "xaml-command MainWindow.xaml SidebarBatchActions BatchTrashCommand",
         ["xaml-command MainWindow.xaml SidebarBatchActions MoveToCommand"] = "xaml-command MainWindow.xaml SidebarBatchActions MoveToCommand",
         ["xaml-command MainWindow.xaml SidebarExpandLoaded ExpandLoadedCommand"] = "xaml-command MainWindow.xaml SidebarExpandLoaded ExpandLoadedCommand",
-        ["xaml-command MainWindow.xaml SidebarFileActionsExpander CancelImportCommand"] = "xaml-command MainWindow.xaml SidebarFileActionsExpander CancelImportCommand",
+        ["xaml-command MainWindow.xaml FilesSidebarCancelImport CancelImportCommand"] = "xaml-command MainWindow.xaml SidebarFileActionsExpander CancelImportCommand",
         ["xaml-command MainWindow.xaml SidebarFileActionsExpander CreateFolderNoteCommand"] = "xaml-command MainWindow.xaml SidebarFileActionsExpander CreateFolderNoteCommand",
         ["xaml-command MainWindow.xaml SidebarFileActionsExpander DeleteCommand"] = "xaml-command MainWindow.xaml SidebarFileActionsExpander DeleteCommand",
         ["xaml-command MainWindow.xaml SidebarFileActionsExpander DeleteFolderNoteCommand"] = "xaml-command MainWindow.xaml SidebarFileActionsExpander DeleteFolderNoteCommand",
@@ -1077,9 +1078,11 @@ public sealed partial class FocusIntegrityManifestCensus
     }
 
     /// <summary>The 47 rows CB-17a dated are the rows CB-17b ended, each once, by its key now,
-    /// and the keys CB-17b deleted with their trigger. Only the three Queries groups' keys
-    /// changed, with their condition. The menu's seventeen are its three overlay rows, never
-    /// dated, and its fourteen sheet rows, which CB-17b ended.</summary>
+    /// and the keys CB-17b deleted with their trigger. Only four keys changed: the three
+    /// Queries groups', with their condition, and Cancel import's in the Files pane, which
+    /// took an AutomationId of its own (plan 47 CB-46, PR 46-17b). The menu's seventeen are
+    /// its three overlay rows, never dated, and its fourteen sheet rows, which CB-17b
+    /// ended.</summary>
     [Fact]
     public void TheRowsCb17bEndedAreTheFortySevenCb17aDated()
     {
@@ -1096,11 +1099,17 @@ public sealed partial class FocusIntegrityManifestCensus
             Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(
                 System.Text.Encoding.UTF8.GetBytes(string.Join('\n', then.Order(StringComparer.Ordinal))))));
         Assert.All(EndedByCb17b.Keys.Concat(GoneWithCb17b.Keys), key => Assert.True(IsDisableSite(key), $"{key} can turn no control off"));
+        KeyValuePair<string, string>[] moved = [.. EndedByCb17b.Where(entry => entry.Key != entry.Value)];
+        Assert.Equal(4, moved.Length);
         Assert.Equal(
             ["QueriesOpenBaseFile", "QueriesOpenDashboard", "QueriesRun"],
-            EndedByCb17b.Where(entry => entry.Key != entry.Value)
+            moved.Where(entry => entry.Key.StartsWith("xaml-trigger ", StringComparison.Ordinal))
                 .Select(entry => Regex.Match(entry.Key, @"WrapPanel\((?<group>\w+)\)").Groups["group"].Value)
                 .Order(StringComparer.Ordinal));
+        KeyValuePair<string, string> command = Assert.Single(
+            moved, entry => entry.Key.StartsWith("xaml-command ", StringComparison.Ordinal));
+        Assert.Equal("xaml-command MainWindow.xaml FilesSidebarCancelImport CancelImportCommand", command.Key);
+        Assert.Equal("xaml-command MainWindow.xaml SidebarFileActionsExpander CancelImportCommand", command.Value);
         Assert.All(GoneWithCb17b, entry => Assert.True(
             entry.Value.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length >= 4, $"{entry.Key} is gone with no reason: '{entry.Value}'"));
 

@@ -8,6 +8,7 @@ using System.Windows.Automation.Provider;
 using System.Windows.Input;
 using System.Windows.Threading;
 using ICSharpCode.AvalonEdit;
+using ICSharpCode.AvalonEdit.Document;
 
 namespace SlateWindows;
 
@@ -57,8 +58,13 @@ internal sealed class SlateTextEditor : TextEditor
     private ModifierKeys _heldModifiers;
     private Window? _controlWindow;
 
+    /// <summary>Plan 47 CB-46 (#2222): an Enter held on the row that opened this note types
+    /// nothing here until it is let go.</summary>
+    private readonly HeldEnterFence _heldEnter;
+
     public SlateTextEditor()
     {
+        _heldEnter = new HeldEnterFence(this, AimTheEnter);
         Loaded += SlateTextEditor_Loaded;
         Unloaded += SlateTextEditor_Unloaded;
         // DS-1: the view draws the text in the shipped composite family, which is
@@ -162,6 +168,10 @@ internal sealed class SlateTextEditor : TextEditor
         if (documentChanging)
         {
             _suppressingCaretPublication = true;
+            // #2222: a tab opened in place shows its note in this same editor and the
+            // keys never leave. An Enter held in the last document is not the new one's.
+            // AvalonEdit's constructor sets the first document, before there is a fence.
+            _heldEnter?.TheDocumentChanged();
         }
 
         try
@@ -229,6 +239,13 @@ internal sealed class SlateTextEditor : TextEditor
     protected override void OnPreviewKeyDown(KeyEventArgs e)
     {
         _heldModifiers |= ModifierForKey(e.Key);
+        // #2222: ahead of every arm, since with Ctrl held a repeat from elsewhere acted on
+        // the link or task at the caret.
+        if (_heldEnter.Stops(e))
+        {
+            return;
+        }
+
         ModifierKeys modifiers = Keyboard.Modifiers | _heldModifiers;
         bool controlGesture =
             (modifiers & ModifierKeys.Control) == ModifierKeys.Control;
@@ -268,13 +285,94 @@ internal sealed class SlateTextEditor : TextEditor
     protected override void OnPreviewKeyUp(KeyEventArgs e)
     {
         _heldModifiers &= ~ModifierForKey(e.Key);
+        HeldKey.Saw(e);
         base.OnPreviewKeyUp(e);
     }
 
     protected override void OnLostKeyboardFocus(KeyboardFocusChangedEventArgs e)
     {
-        _heldModifiers = ModifierKeys.None;
+        ForgetTheHeldKeys();
         base.OnLostKeyboardFocus(e);
+    }
+
+    /// <summary>Plan 47 CB-46 (#2222): what an Enter in doubt does once it proves to be a press.
+    /// Alone or with Shift it types its line, even if the keys have left. A Windows key changes
+    /// nothing there: WPF names it no modifier, so AvalonEdit's Enter types with it down. With Ctrl
+    /// it acts on the link or task at the caret it was pressed at, and on none once they have. An
+    /// Enter with any other modifier does nothing here, and none does anything once the text has
+    /// changed.</summary>
+    private (Action Act, bool WhenTheKeysLeave)? AimTheEnter()
+    {
+        ModifierKeys modifiers = Keyboard.Modifiers | _heldModifiers;
+        bool types = (modifiers & ~(ModifierKeys.Shift | ModifierKeys.Windows)) == ModifierKeys.None;
+        if (Document is not { } document || (!types && modifiers != ModifierKeys.Control))
+        {
+            return null;
+        }
+
+        ITextSourceVersion pressedOn = document.Version;
+        int caret = CaretOffset;
+        ICSharpCode.AvalonEdit.Editing.Selection selected = TextArea.Selection;
+        return (() =>
+        {
+            // Each change makes a new version, and no two documents share one.
+            if (!ReferenceEquals(pressedOn, Document?.Version))
+            {
+                return;
+            }
+
+            if (types)
+            {
+                TypeTheLineAt(document, caret, selected);
+            }
+            else
+            {
+                _ = InteractionSession?.ActivateAt(caret, EditorInteractionOrigin.Keyboard);
+            }
+        }, types);
+    }
+
+    /// <summary>The line of an Enter pressed a moment ago, in text that has not changed since. With
+    /// the caret and the selection as they were, it is AvalonEdit's own Enter. If they have moved,
+    /// it goes where the Enter was pressed, in place of what was selected there, with the
+    /// indentation that Enter gives, and AvalonEdit moves the reader's later caret and selection
+    /// along with their text. Over a rectangle AvalonEdit's Enter is another edit, so nothing is
+    /// typed. Either way it is one undo step.</summary>
+    private void TypeTheLineAt(TextDocument document, int caret, ICSharpCode.AvalonEdit.Editing.Selection selected)
+    {
+        if (CaretOffset == caret && TextArea.Selection.Equals(selected))
+        {
+            TextArea.PerformTextInput("\n");
+            return;
+        }
+
+        int at = selected.IsEmpty ? caret : selected.SurroundingSegment.Offset;
+        if (selected is ICSharpCode.AvalonEdit.Editing.RectangleSelection || !TextArea.ReadOnlySectionProvider.CanInsert(at))
+        {
+            return;
+        }
+
+        using (document.RunUpdate())
+        {
+            string newLine = TextUtilities.GetNewLineFromDocument(document, document.GetLineByOffset(at).LineNumber);
+            document.Replace(at, selected.Length, newLine);
+            TextArea.IndentationStrategy?.IndentLine(document, document.GetLineByOffset(at + newLine.Length));
+        }
+
+        // Once the caret has moved, AvalonEdit clears a selection the caret is outside of. UI
+        // Automation selects without moving the caret, and the line moved it, so the caret goes to
+        // that selection's end, where selecting by key or mouse leaves it.
+        ICSharpCode.AvalonEdit.Editing.Selection kept = TextArea.Selection;
+        if (!kept.IsEmpty && !kept.Contains(CaretOffset))
+        {
+            TextArea.Caret.Offset = kept.SurroundingSegment.EndOffset;
+        }
+    }
+
+    private void ForgetTheHeldKeys()
+    {
+        _heldModifiers = ModifierKeys.None;
+        _heldEnter.EndThePress();
     }
 
     private static ModifierKeys ModifierForKey(Key key) => key switch
@@ -428,7 +526,7 @@ internal sealed class SlateTextEditor : TextEditor
     private void SlateTextEditor_Unloaded(object sender, RoutedEventArgs e)
     {
         IsComposing = false;
-        _heldModifiers = ModifierKeys.None;
+        ForgetTheHeldKeys();
         DetachControlWindow();
         _highlighting?.Dispose();
         _highlighting = null;
@@ -437,8 +535,7 @@ internal sealed class SlateTextEditor : TextEditor
         DetachInteractions();
     }
 
-    private void ControlWindow_Deactivated(object? sender, EventArgs e) =>
-        _heldModifiers = ModifierKeys.None;
+    private void ControlWindow_Deactivated(object? sender, EventArgs e) => ForgetTheHeldKeys();
 
     private void DetachControlWindow()
     {

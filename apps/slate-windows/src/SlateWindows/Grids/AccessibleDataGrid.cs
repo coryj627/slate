@@ -146,6 +146,7 @@ internal sealed class AccessibleDataGrid : UserControl
         _grid.Sorting += OnHeaderSorting;
         _grid.PreviewTextInput += OnTypeAhead;
         _grid.PreviewKeyDown += OnActivationKey;
+        _grid.PreviewKeyUp += (_, e) => HeldKey.Saw(e);
         _grid.KeyDown += OnBareGridArrow;
         _grid.MouseDoubleClick += OnActivationDoubleClick;
         _grid.ContextMenuOpening += OnContextMenuOpening;
@@ -1517,14 +1518,34 @@ internal sealed class AccessibleDataGrid : UserControl
     /// </summary>
     private void OnActivationKey(object sender, KeyEventArgs e)
     {
+        // Plan 47 CB-46 (#2222): an Enter held down is one press. Its repeats
+        // open no row and begin, commit or end no edit, whether the press was
+        // made here or on whatever opened this grid. An Enter in doubt (HeldKey)
+        // acts a moment later, once it proves to be a press. Both are handled
+        // only where a press would act: in an open edit, on an editable cell, or
+        // on a row with an activation handler. Elsewhere they go on to the
+        // DataGrid's own Enter, which walks the rows, as a press does. The
+        // bulk-rename preview binds neither seam and keeps that walk (CB-17b).
+        EnterPress press = HeldKey.Read(e);
         // An OPEN edit session owns the keyboard entirely: this
         // handler rides the grid's PreviewKeyDown, which tunnels
         // BEFORE the editor's — without this bail, Enter-to-commit
         // fell through to the row-activation arm below, opened the
         // row's note, and the resulting native ending discarded the
         // draft (caught by the journey's first CI run of the F2 leg).
+        // A new press goes on to the editor. A repeat stops here, so neither
+        // the editor's Enter (a commit) nor the grid's (a native ending) sees
+        // it, and one in doubt commits when it proves to be a press. The
+        // editor's Enter is the plain key: one with Alt down, or an IME's,
+        // commits nothing, in doubt or not.
         if (_editing)
         {
+            if (press is EnterPress.Repeat or EnterPress.FromElsewhere
+                || (press == EnterPress.InDoubt && e.Key == Key.Enter))
+            {
+                HeldKey.Press(e, this, CommitTheOpenEdit(_activeEditor));
+            }
+
             return;
         }
         // W4-6 (#738, contract C7): editing outranks activation on an
@@ -1541,8 +1562,8 @@ internal sealed class AccessibleDataGrid : UserControl
             {
                 if (_editDraft(editItem, editColumn) is not null)
                 {
-                    _ = BeginEditAt(editItem, editColumn);
-                    e.Handled = true;
+                    Func<object?> editRow = TheRowPressedOn(editItem);
+                    HeldKey.Press(e, this, () => _ = editRow() is { } row && BeginEditAt(row, editColumn));
                     return;
                 }
                 if (e.Key == Key.F2)
@@ -1560,8 +1581,31 @@ internal sealed class AccessibleDataGrid : UserControl
         // W6-2 PR A (contract A-9): Ctrl+Enter is the MODIFIED activation
         // (the mac's ⌘Return) when the surface bound one; a surface that
         // bound none keeps the plain arm for both, as before.
-        e.Handled = ActivateCurrentRow(
-            modified: e.KeyboardDevice.Modifiers.HasFlag(ModifierKeys.Control));
+        bool modified = e.KeyboardDevice.Modifiers.HasFlag(ModifierKeys.Control);
+        if (CurrentRowActivation(modified) is { } activation)
+        {
+            Func<object?> pressedOn = TheRowPressedOn(activation.Row);
+            HeldKey.Press(e, this, () =>
+            {
+                if (pressedOn() is { } row)
+                {
+                    ActivationHandler(modified)?.Invoke(row);
+                }
+            });
+        }
+    }
+
+    /// <summary>Plan 47 CB-46 (#2222): the row an Enter was pressed on, for
+    /// one that acts a moment after it came. The current row may have moved
+    /// since (a screen reader can move it), and a refresh may have replaced
+    /// the row's object. It is then the row with the same key, or none when
+    /// that row has gone.</summary>
+    private Func<object?> TheRowPressedOn(object row)
+    {
+        string key = KeyOf(row);
+        return () => _items.Contains(row) ? row
+            : key.Length > 0 ? _items.FirstOrDefault(item => string.Equals(KeyOf(item), key, StringComparison.Ordinal))
+            : null;
     }
 
     /// <summary>The one activation seam both input arms reach (Enter /
@@ -1570,18 +1614,27 @@ internal sealed class AccessibleDataGrid : UserControl
     /// the modifier. Returns whether a row was activated.</summary>
     internal bool ActivateCurrentRow(bool modified)
     {
-        Action<object>? handler = modified ? _rowActivatedModified ?? _rowActivated : _rowActivated;
-        if (handler is null)
+        if (CurrentRowActivation(modified) is not { } activation)
         {
             return false;
         }
-        if (_grid.CurrentCell.Item is { } item && _items.Contains(item))
-        {
-            handler(item);
-            return true;
-        }
-        return false;
+        activation.Handler(activation.Row);
+        return true;
     }
+
+    /// <summary>The handler and row <see cref="ActivateCurrentRow"/> would
+    /// run, or null when it would activate nothing (no handler bound, or no
+    /// current row among the grid's rows).</summary>
+    private (Action<object> Handler, object Row)? CurrentRowActivation(bool modified)
+    {
+        Action<object>? handler = ActivationHandler(modified);
+        return handler is not null && _grid.CurrentCell.Item is { } item && _items.Contains(item)
+            ? (handler, item)
+            : null;
+    }
+
+    private Action<object>? ActivationHandler(bool modified) =>
+        modified ? _rowActivatedModified ?? _rowActivated : _rowActivated;
 
     // --- W4-6 in-grid editing (contract C7/C8): the substrate owns
     // the EDITOR LIFECYCLE only — begin, keystroke routing, commit
@@ -1725,6 +1778,24 @@ internal sealed class AccessibleDataGrid : UserControl
                 // Native cancel; CellEditEnding routes to _editCancel.
                 break;
         }
+    }
+
+    /// <summary>What an Enter in <paramref name="editor"/> does, for one that acts a moment
+    /// after it came: commits its text into the cell it was pressed in, unless the edit has ended or
+    /// the text has changed since. Then the edit stays open on the new text.</summary>
+    private Action CommitTheOpenEdit(TextBox? editor)
+    {
+        string? pressedOn = editor?.Text;
+        object? row = _grid.CurrentCell.Item;
+        int column = CurrentColumnIndex();
+        return () =>
+        {
+            if (editor is not null && ReferenceEquals(editor, _activeEditor) && editor.Text == pressedOn
+                && ReferenceEquals(row, _grid.CurrentCell.Item) && column == CurrentColumnIndex())
+            {
+                CommitEdit(editor.Text, GridEditCommitNavigation.Stay);
+            }
+        };
     }
 
     private void CommitEdit(string text, GridEditCommitNavigation navigation)

@@ -50,6 +50,12 @@ internal sealed record AppPreferencesState(
     string AccentColor = SlateAccent.Automatic);
 
 /// <summary>Bounded device-local storage for app-level preferences.</summary>
+/// <remarks>Every caller keeps one convention: a write is
+/// <c>Save(Load() with { ... })</c> in one expression, and no caller saves
+/// state that came from an older <c>Load</c>. The last Load decides,
+/// whatever its outcome: one that gave up on another process's hold makes
+/// the next Save refuse (46-19a), and any Load clears that. A save of older
+/// state could be refused because of a display read in between.</remarks>
 internal sealed class AppPreferencesStore
 {
     public const int MaxFileBytes = 1 << 14;
@@ -61,6 +67,11 @@ internal sealed class AppPreferencesStore
 
     private readonly string _filePath;
 
+    /// <summary>The held open the last <see cref="Load"/> gave up on, or null.
+    /// Every <see cref="Load"/> clears it first, and the next
+    /// <see cref="Save"/> takes it.</summary>
+    private Exception? _unreadHold;
+
     public AppPreferencesStore(string? filePath = null)
     {
         _filePath = filePath ?? DefaultFilePath;
@@ -70,16 +81,27 @@ internal sealed class AppPreferencesStore
         SlateDeviceState.Root,
         "preferences.json");
 
+    /// <summary>Test seam (#1869): runs at each attempt that found the file
+    /// held, with the attempt's index, before the wait.</summary>
+    internal Action<int>? HeldAttemptForTests { get; set; }
+
     /// <summary>Never null and never throws: any unreadable state is the
-    /// defaults (see <see cref="AppPreferencesState"/>).</summary>
+    /// defaults (see <see cref="AppPreferencesState"/>). A read that gave up
+    /// on another process's hold also makes the next <see cref="Save"/>
+    /// refuse; every Load decides that afresh.</summary>
     public AppPreferencesState Load()
     {
+        _unreadHold = null;
         try
         {
-            byte[] buffer = SafeFile.ReadAllBytesBounded(
+            // #1869: a reader that shares nothing refuses the open for a
+            // moment. Waiting it out keeps a preference write, which saves
+            // what this read answers, from writing the defaults over the file.
+            byte[] buffer = SafeFile.ReadAllBytesBoundedWhileHeld(
                 _filePath,
                 MaxFileBytes,
-                FileShare.ReadWrite | FileShare.Delete);
+                FileShare.ReadWrite | FileShare.Delete,
+                HeldAttemptForTests);
 
             AppPreferencesState state =
                 JsonSerializer.Deserialize<AppPreferencesState>(buffer, JsonOptions)
@@ -135,8 +157,9 @@ internal sealed class AppPreferencesStore
         {
             return new AppPreferencesState();
         }
-        catch (IOException)
+        catch (IOException exception)
         {
+            _unreadHold = SafeFile.IsHeldOpen(exception) ? exception : null;
             return new AppPreferencesState();
         }
         catch (UnauthorizedAccessException)
@@ -152,6 +175,15 @@ internal sealed class AppPreferencesStore
     public void Save(AppPreferencesState state)
     {
         ArgumentNullException.ThrowIfNull(state);
+        if (_unreadHold is { } held)
+        {
+            // The read before this save gave up on a hold, so the state is
+            // the defaults and one change: writing it would reset every other
+            // preference. Nothing is written; the save fails with the read's
+            // own exception, as a held save fails.
+            _unreadHold = null;
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(held);
+        }
 
         string? directory = Path.GetDirectoryName(_filePath);
         if (!string.IsNullOrEmpty(directory))
@@ -164,7 +196,11 @@ internal sealed class AppPreferencesStore
         try
         {
             File.WriteAllBytes(temporaryPath, json);
-            File.Move(temporaryPath, _filePath, overwrite: true);
+            // #1869: another process with the file open (an indexer,
+            // antivirus, a sync client), whatever it shares, refuses the
+            // replacing rename for a moment, so the save waits it out briefly
+            // before it fails.
+            SafeFile.ReplaceWhileHeld(temporaryPath, _filePath, HeldAttemptForTests);
         }
         finally
         {

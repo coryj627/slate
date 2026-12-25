@@ -1034,6 +1034,274 @@ public sealed class RevealInFilesTests
         shell.AssertSilentlySelected("docs/n.md", tabs);
     });
 
+    /// <summary>#1955 (CB-39's loop, which the owner's call of 2026-11-28 stopped and
+    /// recorded): as in the stepped-aside fact, the Reveal shows Files and the right pane
+    /// steps aside. The reader's Ctrl+F comes in the same pass; the fact runs the command
+    /// the window's Ctrl+F binding runs, not a key press. With the bar shut, the press is
+    /// queued behind WPF's re-evaluation, and the bar's query takes the keys behind WPF's
+    /// hand-on to the editor. With the bar still open from an earlier Ctrl+F, the press
+    /// runs ahead of the re-evaluation, and the open bar's query takes the keys off the
+    /// hidden row at once. Either way the query is the reader's own choice and no hand-on,
+    /// so the late seat selects its row silently: the query keeps the keys, nothing opens
+    /// and nothing is said. A capture made after the pass read the query as the hand-on,
+    /// and the late seat landed over Find.</summary>
+    [Theory]
+    [InlineData("behind the hand-on")]
+    [InlineData("ahead of the hand-on")]
+    public void AFindAskedInTheStepAsidePassKeepsTheKeysFromTheLateReveal(string order) => StaThread.RunPumped(() =>
+    {
+        using var shell = new RevealShell(heldTreeWork: true);
+        shell.Host.Workspace.IsFilesSidebarVisible = false;
+        shell.Host.Workspace.WorkspaceRowWidth = 700;
+        shell.Host.Settle();
+        ConnectionsLeafView surface = shell.KeysOnTheConnectionsRowOf("start.md", "docs/n.md", out TreeViewItem row);
+        Assert.True(shell.Host.Workspace.IsRightPaneVisible, "premise: the narrow window does not show the right pane alone");
+        UIElement editor = shell.Editor;
+        ICommand ctrlF = shell.Host.Lifecycle.FindInNoteChordCommand;
+
+        TextBox Query() => ShownShell.Descendants(shell.Host.Shell).OfType<TextBox>()
+            .Single(box => box.IsVisible && AutomationProperties.GetAutomationId(box) == "FindInNoteQuery");
+
+        if (order == "ahead of the hand-on")
+        {
+            // An earlier Ctrl+F left the bar open, and the reader went back to the row.
+            ctrlF.Execute(null);
+            shell.Host.Settle();
+            Assert.True(Query().IsKeyboardFocused, $"premise: the earlier Ctrl+F left the keys on {shell.KeysAt}, not in the find query");
+            Assert.True(row.Focus(), "premise: the Connections row did not take the keys back");
+            shell.Mark();
+        }
+
+        shell.HoldTreeWork();
+        Assert.True(shell.Host.Workspace.RevealConnectionsRowFromSurface("docs/n.md"));
+        Assert.False(shell.Host.Workspace.IsRightPaneVisible, "premise: the narrow window kept the right pane beside Files");
+        Assert.False(surface.IsVisible, "premise: the Connections leaf is still shown");
+        if (order == "behind the hand-on")
+        {
+            // The step-aside queued WPF's re-evaluation at Input priority; the press,
+            // queued after it in the same pass, runs once the keys are in the editor.
+            _ = Dispatcher.CurrentDispatcher.InvokeAsync(() => ctrlF.Execute(null), DispatcherPriority.Input);
+        }
+        else
+        {
+            // The press runs ahead of the re-evaluation: the open bar's query takes the
+            // keys off the hidden row at once.
+            ctrlF.Execute(null);
+        }
+
+        shell.Host.Settle();
+        TextBox query = Query();
+        Assert.True(query.IsKeyboardFocused, $"premise: the keys are on {shell.KeysAt}, not in the find query");
+        IReadOnlyList<IInputElement> moves = shell.FocusChanges;
+        string seen = string.Join(" -> ", moves.Select(move => move.GetType().Name));
+        Assert.True(moves.Count > 0 && ReferenceEquals(moves[^1], query), $"premise: the find query was not the last to take the keys ({seen})");
+        int handedOn = moves.ToList().IndexOf(editor);
+        Assert.True(
+            order == "behind the hand-on" ? handedOn >= 0 && handedOn < moves.Count - 1 : handedOn < 0,
+            $"premise: the editor's part in the keys' moves ({seen}) is not {order}'s");
+        shell.Mark();
+        string tabs = shell.Tabs;
+
+        shell.ReleaseTreeWork();
+        shell.SettleLoads();
+
+        Assert.True(query.IsKeyboardFocused, $"the late seat took the keys out of the find query; they are on {shell.KeysAt}");
+        shell.AssertSilentlySelected("docs/n.md", tabs);
+    });
+
+    /// <summary>#1955 (CB-39's loop; the red team's L1 on 46-18a): as in the stepped-aside
+    /// fact, the Reveal shows Files and the right pane steps aside, but the note is in
+    /// reading mode with its projection still to come. The guard's landing parks the keys
+    /// on the tab's item and holds the reading view's seat for the projection. When the
+    /// seat lands, WPF's hand-on is complete there, so the late seat takes the keys from
+    /// the reading view, as it takes them from the editor. When the reader moves on first
+    /// (to a folder in the note's header), their move withdraws the seat, and the late seat
+    /// selects its row silently: the keys stay where the reader put them, and nothing opens
+    /// or is said. A record made where the guard parked the keys read the seat's own
+    /// arrival as a move of the reader's, and the late seat selected silently over
+    /// it. When the reader enters the waiting reading view first (Codex round 1 on 46-18a),
+    /// the seat stays held, as a first move into its own target does, and when the
+    /// projection comes it finds the keys already there. The keys are where the reader put
+    /// them, not a hand-on, so the late seat selects its row silently: the keys stay in the
+    /// reading view, and nothing opens or is said. A record the seat made over the reader's
+    /// own entry took the reader's place for the hand-on, and the late seat took the keys
+    /// to Files.</summary>
+    [Theory]
+    [InlineData("the seat lands")]
+    [InlineData("the reader moves on first")]
+    [InlineData("the reader enters the waiting view")]
+    public void ALateRevealWhoseHandOnWaitsForAReadingSeat(string then) => StaThread.RunPumped(() =>
+    {
+        const string Note = "hub/reading.md";
+        using var shell = new RevealShell(true, (Note, "# Reading\n\nLinks to [[n]].\n"));
+        shell.Host.Workspace.IsFilesSidebarVisible = false;
+        shell.Host.Workspace.WorkspaceRowWidth = 700;
+        shell.Host.Settle();
+        shell.Host.Workspace.OpenPath(Note);
+        shell.Host.Settle();
+        WorkspaceTabViewModel tab = Assert.IsType<WorkspaceTabViewModel>(shell.Host.Workspace.ActiveGroup.ActiveTab);
+        using var projection = new ManualResetEventSlim(false);
+        try
+        {
+            // The reading view's first projection waits in its fetch until the fact lets
+            // it go.
+            tab.ReadingCreatedForTests = created => created.FetchFaultForTests = () =>
+            {
+                _ = projection.Wait(Parks.Bound);
+                return null;
+            };
+            shell.Host.Workspace.SetViewMode(tab, reading: true, landFocus: false);
+            tab.ReadingCreatedForTests = null;
+            shell.Host.Settle();
+            SlateWindows.Reading.ReadingContentViewModel model = Assert.IsType<SlateWindows.Reading.ReadingContentViewModel>(tab.Reading);
+            Assert.True(model.RefreshInFlight, "premise: the reading projection is not in flight");
+            ConnectionsLeafView surface = shell.KeysOnTheConnectionsRowOf(Note, "docs/n.md", out _);
+            Assert.True(shell.Host.Workspace.IsRightPaneVisible, "premise: the narrow window does not show the right pane alone");
+            SlateWindows.Reading.ReadingSurface reading = ShownShell.Descendants(shell.Host.Shell)
+                .OfType<SlateWindows.Reading.ReadingSurface>().Single(candidate => candidate.IsVisible);
+            shell.HoldTreeWork();
+
+            Assert.True(shell.Host.Workspace.RevealConnectionsRowFromSurface("docs/n.md"));
+            shell.Host.Settle();
+            Assert.False(shell.Host.Workspace.IsRightPaneVisible, "premise: the narrow window kept the right pane beside Files");
+            Assert.False(surface.IsVisible, "premise: the Connections leaf is still shown");
+            Assert.True(reading.IsFocusLandingPending, "premise: the guard's landing holds no seat in the reading view");
+            Assert.True(Keyboard.FocusedElement is TabItem, $"premise: the guard parked the keys on {shell.KeysAt}, not on the tab's item");
+            Button? segment = null;
+            if (then == "the reader moves on first")
+            {
+                segment = shell.KeysOnTheSegment(Note, "hub");
+                Assert.False(reading.IsFocusLandingPending, "premise: the reader's move left the reading view's seat held");
+            }
+            else if (then == "the reader enters the waiting view")
+            {
+                Assert.True(reading.Focus(), $"premise: the waiting reading view did not take the keys; they are on {shell.KeysAt}");
+                Assert.True(reading.IsKeyboardFocusWithin, $"premise: the reader's entry left the keys on {shell.KeysAt}");
+                Assert.True(reading.IsFocusLandingPending, "premise: the reader's entry withdrew the reading view's seat");
+                Assert.True(model.RefreshInFlight, "premise: the projection came before the reader's entry");
+            }
+
+            projection.Set();
+            Assert.True(
+                PumpedDispatcher.PumpUntil(() => !model.RefreshInFlight && !reading.IsFocusLandingPending, TimeSpan.FromSeconds(30)),
+                "premise: the reading projection never settled");
+            model.FetchFaultForTests = null;
+            shell.Host.Settle();
+            if (segment is null)
+            {
+                Assert.True(reading.IsKeyboardFocusWithin, $"premise: the reading view's seat put the keys on {shell.KeysAt}");
+            }
+            else
+            {
+                Assert.True(segment.IsKeyboardFocused, $"premise: the keys left the reader's folder for {shell.KeysAt}");
+            }
+
+            shell.Mark();
+            string tabs = shell.Tabs;
+
+            shell.ReleaseTreeWork();
+            shell.SettleLoads();
+
+            if (segment is not null)
+            {
+                Assert.True(segment.IsKeyboardFocused, $"the late seat pulled the keys off the reader's folder; they are on {shell.KeysAt}");
+                shell.AssertSilentlySelected("docs/n.md", tabs);
+            }
+            else if (then == "the reader enters the waiting view")
+            {
+                Assert.True(
+                    reading.IsKeyboardFocusWithin,
+                    $"the late seat took the keys out of the reading view the reader entered; they are on {shell.KeysAt}");
+                shell.AssertSilentlySelected("docs/n.md", tabs);
+            }
+            else
+            {
+                Assert.Equal("tree row docs/n.md", shell.KeysAt);
+                shell.AssertSelectedOnBothHalves("docs/n.md");
+            }
+        }
+        finally
+        {
+            projection.Set();
+        }
+    });
+
+    /// <summary>Codex round 2 on 46-18a: as in the stepped-aside fact, the Reveal shows
+    /// Files, the right pane steps aside and WPF hands the keys to start.md's editor, where
+    /// the guard's landing records them with the note's document. Then the Reveal ends: its
+    /// late seat lands on its row, or an open from elsewhere ends it before its row is
+    /// listed. The reader opens park/here.md in a new tab and closes the others. The window
+    /// then holds no recording of the hand-on, and start.md's document is collected. Before,
+    /// the window kept its last recording until the next hand-on, and the recording kept the
+    /// closed note's text and undo history.</summary>
+    [Theory]
+    [InlineData("the Reveal seats")]
+    [InlineData("an open from elsewhere ends it")]
+    public void ARevealsHandOnRecordingEndsWithTheReveal(string end) => StaThread.RunPumped(() =>
+    {
+        using var shell = new RevealShell(heldTreeWork: true);
+        shell.Host.Workspace.IsFilesSidebarVisible = false;
+        shell.Host.Workspace.WorkspaceRowWidth = 700;
+        shell.Host.Settle();
+        ConnectionsLeafView surface = shell.KeysOnTheConnectionsRowOf("start.md", "docs/n.md", out _);
+        shell.HoldTreeWork();
+        Assert.True(shell.Host.Workspace.RevealConnectionsRowFromSurface("docs/n.md"));
+        shell.Host.Settle();
+        Assert.False(surface.IsVisible, "premise: the Connections leaf is still shown");
+        Assert.True(shell.Editor.IsKeyboardFocusWithin, $"premise: the keys are on {shell.KeysAt}, not in the editor");
+        WeakReference document = DocumentIn(shell.Editor);
+
+        if (end == "the Reveal seats")
+        {
+            shell.ReleaseTreeWork();
+            shell.SettleLoads();
+            Assert.True(shell.KeysAt == "tree row docs/n.md", $"premise: the late Reveal did not seat; the keys are on {shell.KeysAt}");
+            shell.Host.Workspace.OpenPath("park/here.md", WorkspaceOpenTarget.NewTab);
+            shell.Host.Settle();
+        }
+        else
+        {
+            shell.Host.Workspace.OpenPath("park/here.md", WorkspaceOpenTarget.NewTab);
+            shell.Host.Settle();
+            shell.ReleaseTreeWork();
+            shell.SettleLoads();
+            Assert.True(shell.Sidebar.SelectedNode?.Path != "docs/n.md", "premise: the open from elsewhere left the Reveal to seat");
+        }
+
+        foreach (WorkspaceTabViewModel other in shell.Host.Workspace.ActiveGroup.Tabs.Where(tab => tab.Path != "park/here.md").ToList())
+        {
+            shell.Host.Workspace.CloseTabCommand.Execute(other);
+        }
+
+        shell.Host.Settle();
+        Assert.True(shell.Tabs == "*park/here.md", $"premise: the tabs left are {shell.Tabs}");
+
+        FieldInfo recording = typeof(MainWindow).GetField("_revealHandOnRecording", BindingFlags.NonPublic | BindingFlags.Instance)
+            ?? throw new InvalidOperationException("The window's recording of a Reveal's hand-on is gone");
+        Assert.True(
+            recording.GetValue(shell.Host.Shell) is null,
+            "the window still holds the Reveal's hand-on recording after the Reveal ended and its tab closed");
+        for (int round = 0; round < 6 && document.IsAlive; round++)
+        {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+            shell.Host.Settle();
+        }
+
+        Assert.False(document.IsAlive, "start.md's document outlived its tab and the Reveal that recorded its hand-on");
+    });
+
+    /// <summary>A weak reference to the document <paramref name="editor"/> shows, made where
+    /// no local of the fact keeps the document.</summary>
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static WeakReference DocumentIn(UIElement editor)
+    {
+        ICSharpCode.AvalonEdit.Document.TextDocument? document = ((ICSharpCode.AvalonEdit.Editing.TextArea)editor).Document;
+        Assert.True(document is not null, "premise: the editor shows no document");
+        return new WeakReference(document);
+    }
+
     /// <summary>The red team's minor 1 on round 19: as in the stepped-aside
     /// fact, the Reveal shows Files, the right pane steps aside and WPF hands
     /// the keys to the editor. The reader then works in that editor: types a
@@ -1830,6 +2098,274 @@ public sealed class RevealInFilesTests
         _ = shell.Row(revealed);
         Assert.Equal("tree row a.md", shell.KeysAt);
         shell.AssertNeverSeated(revealed);
+    });
+
+    /// <summary>Plan 47 CB-46 (#1955 comment 7247345922, item 2): a restore
+    /// handler asks a second Reveal from inside the seat's question, while
+    /// that Reveal's folder is held, and then throws. The second Reveal took a
+    /// newer intent, so the caught throw ends only the seat that threw. The
+    /// second Reveal's deferred pass runs and starts its folder's load, and it
+    /// seats once its folder lists. Main ended it with the first: its folder
+    /// never loaded and nothing seated.</summary>
+    [Fact]
+    public void ARevealAskedFromAThrowingSeatSeatsWhenItsFolderLists() => StaThread.RunPumped(() =>
+    {
+        using var shell = new RevealShell(heldTreeWork: true);
+        shell.SelectAndFocusRow("a.md");
+        FileTreeNodeViewModel deep = shell.Row("deep");
+        shell.HoldTreeWork();
+        Assert.True(shell.Host.Workspace.RevealConnectionsRowFromSurface("docs/n.md"));
+        shell.Mark();
+        bool asked = false;
+        void AskAndThrow()
+        {
+            if (asked)
+            {
+                return;
+            }
+
+            asked = true;
+            shell.HoldTreeWork();
+            Assert.True(shell.Host.Workspace.RevealConnectionsRowFromSurface("deep/sibling.md"));
+            throw new InvalidOperationException("a restore handler asks a Reveal, then throws inside the seat");
+        }
+
+        shell.Sidebar.TreeSelectionRestored += AskAndThrow;
+        try
+        {
+            shell.ReleaseTreeWork();
+            Assert.True(PumpedDispatcher.PumpUntil(() => asked), "premise: docs never listed, so its seat never asked");
+            Assert.True(
+                PumpedDispatcher.PumpUntil(() => deep.ChildLoadState == FileTreeChildLoadState.Loading),
+                $"the second Reveal's folder never started its load; it is {deep.ChildLoadState}");
+            shell.ReleaseTreeWork();
+            shell.SettleLoads();
+        }
+        finally
+        {
+            shell.Sidebar.TreeSelectionRestored -= AskAndThrow;
+        }
+
+        Assert.Equal(FileTreeChildLoadState.Loaded, shell.Row("docs").ChildLoadState);
+        shell.AssertNeverSeated("docs/n.md");
+        shell.AssertLandedOnceOn("deep/sibling.md", opens: "deep/sibling.md", said: "Selected: sibling.md");
+    });
+
+    /// <summary>Plan 47 CB-46 (the red team's L1 on 27ae92b3..88f5d31a): docs/n.md
+    /// seats when docs lists, and its open asks a second Reveal, of
+    /// deep/mid/n2.md. That Reveal's deferred pass runs in the same step, and
+    /// its own walk throws as it opens deep, before deep's load starts. The
+    /// Reveal whose own walk threw ends there: deep's load never starts and
+    /// deep/mid/n2.md never seats. Before the fix the helper saw a newer intent
+    /// and ran the pass again, so the second Reveal survived its own throw,
+    /// loaded deep and went on down its path.</summary>
+    [Fact]
+    public void ARevealWhoseOwnDeferredPassThrowsEndsThere() => StaThread.RunPumped(() =>
+    {
+        using var shell = new RevealShell(heldTreeWork: true);
+        shell.SelectAndFocusRow("a.md");
+        FileTreeNodeViewModel deep = shell.Row("deep");
+        shell.HoldTreeWork();
+        Assert.True(shell.Host.Workspace.RevealConnectionsRowFromSurface("docs/n.md"));
+        shell.Mark();
+        bool asked = false;
+        bool threw = false;
+        void AskFromTheOpen(object? sender, (string Path, WorkspaceOpenTarget Target, bool FocusEditor) request)
+        {
+            if (!asked && request.Path == "docs/n.md")
+            {
+                asked = true;
+                Assert.True(shell.Host.Workspace.RevealConnectionsRowFromSurface("deep/mid/n2.md"));
+            }
+        }
+
+        void ThrowAsDeepOpens(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+        {
+            if (!threw && e.PropertyName == nameof(FileTreeNodeViewModel.IsExpanded))
+            {
+                threw = true;
+                throw new InvalidOperationException("a handler throws as deep opens");
+            }
+        }
+
+        shell.Sidebar.OpenTargetRequested += AskFromTheOpen;
+        deep.PropertyChanged += ThrowAsDeepOpens;
+        try
+        {
+            shell.ReleaseTreeWork();
+            shell.SettleLoads();
+        }
+        finally
+        {
+            shell.Sidebar.OpenTargetRequested -= AskFromTheOpen;
+            deep.PropertyChanged -= ThrowAsDeepOpens;
+        }
+
+        Assert.True(asked, "premise: docs/n.md never seated, so its open never asked the second Reveal");
+        Assert.True(threw, "premise: the second Reveal's walk never opened deep, so nothing threw");
+        Assert.Equal("docs/n.md", shell.Sidebar.SelectedNode?.Path);
+        Assert.True(
+            deep.ChildLoadState == FileTreeChildLoadState.Unloaded,
+            $"the Reveal whose own walk threw went on and loaded deep; deep is {deep.ChildLoadState}");
+        shell.AssertNeverSeated("deep/mid/n2.md");
+    });
+
+    /// <summary>Plan 47 CB-46 (#1955 comment 7247345922, item 3): a step of a
+    /// waiting Reveal throws inside the whole-tree publication or inside
+    /// Expand loaded folders, which had no catch of their own for it. In "the
+    /// whole-tree refresh", a refresh that cancelled the Reveal's folder load
+    /// lists the folder and its seat throws. In "Expand loaded folders' step",
+    /// the run lists the folder and its seat throws. In "Expand loaded
+    /// folders' last step", the run lists deep, and the step after the run
+    /// opens deep/mid, whose handler throws as it opens. Each throw is logged
+    /// and the Reveal ends: no failure line is said or shown, the refresh's
+    /// waiter and the run complete, and a later publication that lists the
+    /// row neither seats it nor moves the keys. Main said "Could not load
+    /// files." and faulted the refresh's waiter, said "Could not expand loaded
+    /// folders.", or let the last step's throw fault the run.</summary>
+    [Theory]
+    [InlineData("the whole-tree refresh")]
+    [InlineData("Expand loaded folders' step")]
+    [InlineData("Expand loaded folders' last step")]
+    public void AStepThatThrowsInTheWholeTreeOrExpandLoadedKeepsWhatItPublishedAndEndsTheReveal(string step) => StaThread.RunPumped(() =>
+    {
+        bool lastStep = step == "Expand loaded folders' last step";
+        string revealed = lastStep ? "deep/mid/n2.md" : "docs/n.md";
+        using var shell = new RevealShell(heldTreeWork: true);
+        shell.SelectAndFocusRow("a.md");
+        FileTreeNodeViewModel deep = shell.Row("deep");
+        shell.HoldTreeWork();
+        Assert.True(shell.Host.Workspace.RevealConnectionsRowFromSurface(revealed));
+        shell.Mark();
+        FileTreeNodeViewModel? mid = null;
+        bool threw = false;
+        void ThrowInTheSeat()
+        {
+            if (!threw)
+            {
+                threw = true;
+                throw new InvalidOperationException("a restore handler throws inside the seat");
+            }
+        }
+
+        void ThrowAsItOpens(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+        {
+            if (!threw && e.PropertyName == nameof(FileTreeNodeViewModel.IsExpanded))
+            {
+                threw = true;
+                throw new InvalidOperationException("a handler throws as deep/mid opens");
+            }
+        }
+
+        void WatchTheNextFolder(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+        {
+            if (mid is null
+                && e.PropertyName == nameof(FileTreeNodeViewModel.Children)
+                && deep.Children.FirstOrDefault(child => child.Path == "deep/mid") is { } next)
+            {
+                mid = next;
+                mid.PropertyChanged += ThrowAsItOpens;
+            }
+        }
+
+        Task work;
+        if (step == "the whole-tree refresh")
+        {
+            work = shell.Sidebar.RefreshAsync();
+        }
+        else
+        {
+            shell.Sidebar.ExpandLoadedCommand.Execute(null);
+            work = shell.Sidebar.ExpandLoadedCompletion;
+        }
+
+        if (lastStep)
+        {
+            deep.PropertyChanged += WatchTheNextFolder;
+        }
+        else
+        {
+            shell.Sidebar.TreeSelectionRestored += ThrowInTheSeat;
+        }
+
+        try
+        {
+            Assert.False(work.IsCompleted, $"premise: {step} finished before its tree work was released");
+            shell.ReleaseTreeWork();
+            Assert.True(PumpedDispatcher.PumpUntil(() => work.IsCompleted), $"{step} never finished");
+        }
+        finally
+        {
+            shell.Sidebar.TreeSelectionRestored -= ThrowInTheSeat;
+            deep.PropertyChanged -= WatchTheNextFolder;
+            if (mid is not null)
+            {
+                mid.PropertyChanged -= ThrowAsItOpens;
+            }
+        }
+
+        Assert.True(threw, $"premise: nothing threw in {step}");
+        Assert.True(
+            work.IsCompletedSuccessfully,
+            $"{step} ended {work.Status}: {work.Exception?.GetBaseException().Message}");
+        Assert.DoesNotContain(
+            shell.SaidSinceMark.Select(line => SlateUniffiMethods.A11yRender(line).Text),
+            text => text.Contains("Could not", StringComparison.Ordinal));
+        Assert.DoesNotContain("Could not", shell.Sidebar.Status, StringComparison.Ordinal);
+        Assert.False(shell.Sidebar.IsExpandingLoaded, "Expand loaded folders still reads as running");
+
+        shell.SettleLoads();
+        shell.Sidebar.Refresh();
+        shell.SettleLoads();
+
+        _ = shell.Row(revealed);
+        shell.AssertNeverSeated(revealed);
+    });
+
+    /// <summary>Plan 47 CB-46 (#1955 comment 7247345922, found on the way): a
+    /// seat that throws inside the whole-tree publication leaves the rest of
+    /// that publication to run. b.md is checked and then deleted; the refresh
+    /// that lists the Reveal's folder no longer lists b.md, so its check
+    /// projection drops the check, and the count says no file is checked.
+    /// Main's throw skipped the projection (and the selection's reconcile
+    /// before it), so the count still said one file was checked for a row
+    /// the tree no longer showed.</summary>
+    [Fact]
+    public void AThrowingSeatInTheWholeTreePublicationLetsItsCheckProjectionRun() => StaThread.RunPumped(() =>
+    {
+        using var shell = new RevealShell(heldTreeWork: true);
+        shell.SelectAndFocusRow("a.md");
+        Assert.True(shell.Sidebar.ToggleBatchSelection(shell.Row("b.md")));
+        Assert.Equal(1, shell.Sidebar.BatchSelectionCount);
+        shell.Host.Session.DeleteFile("b.md");
+        shell.HoldTreeWork();
+        Assert.True(shell.Host.Workspace.RevealConnectionsRowFromSurface("docs/n.md"));
+        shell.Mark();
+        bool threw = false;
+        void ThrowInTheSeat()
+        {
+            if (!threw)
+            {
+                threw = true;
+                throw new InvalidOperationException("a restore handler throws inside the seat");
+            }
+        }
+
+        Task refresh = shell.Sidebar.RefreshAsync();
+        shell.Sidebar.TreeSelectionRestored += ThrowInTheSeat;
+        try
+        {
+            shell.ReleaseTreeWork();
+            Assert.True(PumpedDispatcher.PumpUntil(() => refresh.IsCompleted), "the refresh never finished");
+        }
+        finally
+        {
+            shell.Sidebar.TreeSelectionRestored -= ThrowInTheSeat;
+        }
+
+        Assert.True(threw, "premise: the refresh never listed docs/n.md, so its seat never threw");
+        Assert.DoesNotContain(shell.Sidebar.RootNodes, node => node.Path == "b.md");
+        Assert.Equal(0, shell.Sidebar.BatchSelectionCount);
     });
 
     /// <summary>A canvas of one text card, for the convert facts.</summary>

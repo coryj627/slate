@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Cory Joseph
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+using System.IO;
 using System.Windows.Input;
 using uniffi.slate_uniffi;
 
@@ -118,7 +119,21 @@ internal sealed class CanvasPreferencesViewModel : BindableBase
             OnPropertyChanged(nameof(IsVerbosityVerbose));
             if (_store is { } store)
             {
-                store.Save(store.Load() with { CanvasVerbosity = value });
+                // A save that fails (another process holds the file, or the
+                // store refuses after a held read) keeps the pick for the
+                // session and is logged, as the other preference setters do.
+                try
+                {
+                    store.Save(store.Load() with { CanvasVerbosity = value });
+                }
+                catch (IOException exception)
+                {
+                    HostLog.Write(HostDiagnosticEvent.AppPreferencesPersistFailed, exception);
+                }
+                catch (UnauthorizedAccessException exception)
+                {
+                    HostLog.Write(HostDiagnosticEvent.AppPreferencesPersistFailed, exception);
+                }
             }
         }
     }

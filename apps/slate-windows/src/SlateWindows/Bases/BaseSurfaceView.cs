@@ -1178,7 +1178,10 @@ internal sealed class BaseSurfaceView : UserControl
     /// the kept row twice. NVDA route 7D, the red team's F2: a row no held move covers comes
     /// before one a move covers, so a note made again at the old path, listed ahead of the moved
     /// one, does not take the reader; a row under a source is taken only when no other matches,
-    /// as while the surface still shows the old rows.</summary>
+    /// as while the surface still shows the old rows. Plan 47 CB-46 (#1955), the lead's ruling
+    /// 5: the rows go through an index of the held moves built once per match
+    /// (<see cref="HeldMoves"/>), so a match costs rows plus moves, not rows times moves; the
+    /// kept row alone walks the moves after its sequence.</summary>
     internal static T? MatchOf<T>(
         IEnumerable<T> candidates,
         Func<T, BasesRow?> rowOf,
@@ -1188,6 +1191,7 @@ internal sealed class BaseSurfaceView : UserControl
         where T : class
     {
         _ = WorkspaceViewModel.TryMovePath(selected.FilePath, moved, selectedSeq, out string keptNow);
+        var held = new HeldMoves(moved);
         T? underAMove = null;
         foreach (T candidate in candidates)
         {
@@ -1196,7 +1200,7 @@ internal sealed class BaseSurfaceView : UserControl
                 continue;
             }
 
-            bool movesTheRow = WorkspaceViewModel.TryMovePath(row.FilePath, moved, long.MinValue, out string rowNow);
+            bool movesTheRow = held.TryMove(row.FilePath, out string rowNow);
             if (!string.Equals(rowNow, keptNow, StringComparison.Ordinal))
             {
                 continue;
@@ -1211,6 +1215,80 @@ internal sealed class BaseSurfaceView : UserControl
         }
 
         return underAMove;
+    }
+
+    /// <summary>Plan 47 CB-46 (#1955), the lead's ruling 5: the paths <see cref="MatchOf"/>
+    /// brings through the held moves on this thread, each move indexed and each row looked up
+    /// once. Per thread, so facts on other threads cannot move it; only the facts read it.</summary>
+    [ThreadStatic]
+    private static long t_matchPathWalks;
+
+    internal static long MatchPathWalksForTests => t_matchPathWalks;
+
+    /// <summary>Plan 47 CB-46 (#1955), the lead's ruling 5: the held moves indexed by source,
+    /// each source at the first move in the list that has it, so a row path is brought through
+    /// them as <c>WorkspaceViewModel.TryMovePath</c> brings it through every move after
+    /// <see cref="long.MinValue"/>, by the first move in the list that covers it, without
+    /// walking the list. A move covers a path that is its source or lies under it, so the
+    /// covering moves are those whose source is the path or one of its folders: the path and
+    /// each prefix that ends before a '/' are looked up, and the lowest list position among them
+    /// wins. Paths are compared as <c>TryRetargetPath</c> compares them (ordinal, the path
+    /// normalized as <c>NormalizeWorkspacePath</c> does, the sources as they are), and a path
+    /// no move covers comes back as it is, as <c>TryMovePath</c> returns it.</summary>
+    private sealed class HeldMoves
+    {
+        private readonly IReadOnlyList<BaseDocumentViewModel.RowMove> _moves;
+        private readonly Dictionary<string, int> _firstBySource = new(StringComparer.Ordinal);
+
+        public HeldMoves(IReadOnlyList<BaseDocumentViewModel.RowMove> moves)
+        {
+            _moves = moves;
+            for (int index = 0; index < moves.Count; index++)
+            {
+                t_matchPathWalks++;
+                if (moves[index].Seq > long.MinValue)
+                {
+                    _ = _firstBySource.TryAdd(moves[index].Source, index);
+                }
+            }
+        }
+
+        /// <summary><paramref name="path"/> at its moved path, by the first held move that
+        /// covers it, if any does; else the path as it is, as <c>TryMovePath</c> hands it
+        /// back (the red team's nit).</summary>
+        public bool TryMove(string path, out string moved)
+        {
+            t_matchPathWalks++;
+            string normalized = string.IsNullOrWhiteSpace(path)
+                ? string.Empty
+                : path.Replace('\\', '/').TrimEnd('/');
+            int first = int.MaxValue;
+            if (_firstBySource.Count > 0)
+            {
+                if (_firstBySource.TryGetValue(normalized, out int exact))
+                {
+                    first = exact;
+                }
+
+                for (int slash = normalized.IndexOf('/'); slash >= 0; slash = normalized.IndexOf('/', slash + 1))
+                {
+                    if (_firstBySource.TryGetValue(normalized[..slash], out int folder) && folder < first)
+                    {
+                        first = folder;
+                    }
+                }
+            }
+
+            if (first == int.MaxValue)
+            {
+                moved = path;
+                return false;
+            }
+
+            BaseDocumentViewModel.RowMove move = _moves[first];
+            moved = move.Destination + normalized[move.Source.Length..];
+            return true;
+        }
     }
 
     /// <summary>Plan 47 CB-35b (#2070), Codex round 3 on NVDA route 7D: the note paths of the
@@ -1804,9 +1882,14 @@ internal sealed class BaseSurfaceView : UserControl
 
     private void OnListKeyDown(object sender, KeyEventArgs e)
     {
-        if (e.Key == Key.Enter && ActivateListRow(SelectorFocus.FocusedOrSelectedItem(_list)))
+        // Plan 47 CB-46 (#2222): the grid's rule, for the list. An Enter held down is one press,
+        // so its repeats open no row, and an Enter in doubt opens its row a moment later, once
+        // it proves to be a press (HeldKey), in the base its row is from or not at all.
+        if (e.Key == Key.Enter
+            && SelectorFocus.FocusedOrSelectedItem(_list) is var target
+            && ListRowToOpen(target) is { } pressed)
         {
-            e.Handled = true;
+            HeldKey.Press(e, _list, () => _ = ReferenceEquals(pressed.Model, Model) && ActivateListRow(target));
         }
     }
 
@@ -1817,20 +1900,26 @@ internal sealed class BaseSurfaceView : UserControl
     /// selecting it, and Enter there opened nothing.</summary>
     private bool ActivateListRow(object? target)
     {
-        // The C13 admission the grid's row actions respect (codex
-        // round 6: Enter on a Loading surface's stale list row still
-        // navigated).
-        if (IsReadOnlySurface
-            || Model is not
-            { State: BaseLoadState.Ready or BaseLoadState.Degraded } model
-            || target is not BaseListItemViewModel { Row: { } row })
+        if (ListRowToOpen(target) is not { } open)
         {
             return false;
         }
-        model.SelectedRow = row;
-        model.OpenRowFromSurface?.Invoke(row);
+        open.Model.SelectedRow = open.Row;
+        open.Model.OpenRowFromSurface?.Invoke(open.Row);
         return true;
     }
+
+    /// <summary>The document and row <see cref="ActivateListRow"/> would open for
+    /// <paramref name="target"/>, or null when it would open nothing.</summary>
+    private (BaseDocumentViewModel Model, BasesRow Row)? ListRowToOpen(object? target) =>
+        // The C13 admission the grid's row actions respect (codex
+        // round 6: Enter on a Loading surface's stale list row still
+        // navigated).
+        !IsReadOnlySurface
+        && Model is { State: BaseLoadState.Ready or BaseLoadState.Degraded } model
+        && target is BaseListItemViewModel { Row: { } row }
+            ? (model, row)
+            : null;
 
     private void RowCommand(
         object row, BasesResultSet result, Action<BaseDocumentViewModel, BasesRow> body)

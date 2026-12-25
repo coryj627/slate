@@ -923,6 +923,122 @@ fn rename_property_records_write_conflict_when_file_changes_mid_save() {
     );
 }
 
+/// #1955 (6978967335.A11, plan 47 CB-46): a rename whose save landed a
+/// note's bytes and failed only its index commit renamed that note. The
+/// note is applied with the landed bytes' hash, and nothing fails, so a
+/// host's summary says "2 renamed, 0 skipped, 0 failed." Before this fix
+/// (#1955, 6978967335.A11) the note was in `failed` with kind Other.
+#[test]
+fn rename_property_counts_a_note_whose_bytes_landed_without_their_index_commit() {
+    let mut env = fault_guard();
+    let (tmp, session) = make_vault(|p| {
+        p.write_file("a11-landed.md", b"---\nauthor: Cory\n---\nbody A\n")
+            .unwrap();
+        p.write_file("plain.md", b"---\nauthor: Cory\n---\nbody B\n")
+            .unwrap();
+    });
+    session.scan_initial(&CancelToken::new()).unwrap();
+    let landed: Vec<String> = vec!["a11-landed.md".into()];
+    let indexed_before = session
+        .indexed_content_hashes(&landed, &CancelToken::new())
+        .unwrap();
+
+    env.set("SLATE_TEST_FAULT_AFTER_WRITE", "a11-landed");
+    let report = session.rename_property_across_vault("author", "by", false, &CancelToken::new());
+    env.clear("SLATE_TEST_FAULT_AFTER_WRITE");
+    let report = report.unwrap();
+
+    assert_eq!(
+        session
+            .indexed_content_hashes(&landed, &CancelToken::new())
+            .unwrap(),
+        indexed_before,
+        "premise: the index moved, so the after-write fault never fired"
+    );
+    let on_disk = std::fs::read(tmp.path().join("a11-landed.md")).unwrap();
+    let text = String::from_utf8_lossy(&on_disk);
+    assert!(
+        text.contains("by:") && !text.contains("author:"),
+        "premise: the rename of a11-landed.md landed, got {text:?}"
+    );
+    assert!(report.failed.is_empty(), "{report:?}");
+    let applied: Vec<(&str, bool)> = report
+        .affected
+        .iter()
+        .map(|row| (row.path.as_str(), row.applied))
+        .collect();
+    assert_eq!(
+        applied,
+        vec![("a11-landed.md", true), ("plain.md", true)],
+        "{report:?}"
+    );
+    assert_eq!(
+        report.affected[0].new_content_hash.as_deref(),
+        Some(crate::vault::content_hash(&on_disk).as_str()),
+        "the landed note's hash is not the hash of its bytes on disk"
+    );
+    let summary = crate::a11y::A11yEvent::RenameSummary {
+        applied: true,
+        renamed: u32::try_from(report.affected.len()).unwrap(),
+        skipped: u32::try_from(report.skipped.len()).unwrap(),
+        failed: u32::try_from(report.failed.len()).unwrap(),
+    };
+    assert_eq!(summary.render(), "2 renamed, 0 skipped, 0 failed.");
+}
+
+/// #1955 (6978967335.A11), the guard: only a landed write is counted. In
+/// the same rename as a landed note, a note an external writer changed
+/// between the rename's read and its save still fails with kind
+/// WriteConflict, is not in `affected`, and keeps the writer's bytes. It
+/// passes before and after the landed arm.
+#[test]
+fn rename_property_still_fails_a_conflicted_note_beside_a_landed_one() {
+    let mut env = fault_guard();
+    let tmp = tempfile::tempdir().unwrap();
+    let setup_provider = FsVaultProvider::new(tmp.path().to_path_buf());
+    setup_provider
+        .write_file("a11-landed.md", b"---\nauthor: Cory\n---\nbody A\n")
+        .unwrap();
+    setup_provider
+        .write_file("raced.md", b"---\nauthor: Cory\n---\nbody B\n")
+        .unwrap();
+    let provider = Arc::new(RaceOnFirstReadProvider {
+        inner: FsVaultProvider::new(tmp.path().to_path_buf()),
+        race_path: "raced.md".to_string(),
+        post_read_bytes: b"---\nauthor: Cory\n---\nbody B EXTERNALLY MUTATED\n".to_vec(),
+        raced: std::sync::atomic::AtomicBool::new(false),
+    });
+    let config = SessionConfig::new(tmp.path().join(".slate"));
+    let session = VaultSession::open(provider, config).unwrap();
+    session.scan_initial(&CancelToken::new()).unwrap();
+
+    env.set("SLATE_TEST_FAULT_AFTER_WRITE", "a11-landed");
+    let report = session.rename_property_across_vault("author", "by", false, &CancelToken::new());
+    env.clear("SLATE_TEST_FAULT_AFTER_WRITE");
+    let report = report.unwrap();
+
+    let landed = session.read_text("a11-landed.md").unwrap();
+    assert!(
+        landed.contains("by:") && !landed.contains("author:"),
+        "premise: the rename of a11-landed.md landed, got {landed:?}"
+    );
+    let raced = report
+        .failed
+        .iter()
+        .find(|row| row.path == "raced.md")
+        .unwrap_or_else(|| panic!("raced.md did not fail: {report:?}"));
+    assert_eq!(raced.kind, RenameFailureKind::WriteConflict, "{report:?}");
+    assert!(
+        !report.affected.iter().any(|row| row.path == "raced.md"),
+        "{report:?}"
+    );
+    let b = session.read_text("raced.md").unwrap();
+    assert!(
+        b.contains("EXTERNALLY MUTATED") && b.contains("author:"),
+        "raced file must retain the external writer's content, got {b:?}"
+    );
+}
+
 #[test]
 fn rename_property_cancellation_stops_subsequent_files() {
     let (_tmp, session) = make_vault(|p| {

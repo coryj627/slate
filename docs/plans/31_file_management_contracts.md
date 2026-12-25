@@ -217,6 +217,19 @@ notice, "Reading view shows the first 2,000 blocks of this note. Switch to
 the editor for the full text." (the plan lead's ruling on the red team's
 M1; the remedy is filed as #1999).
 
+*Addendum 2026-12-23 (plan 47 CB-46, PR 46-15a, #1955 comment 6978967335
+A13):* for each `Rewritten[]` entry, one `Failed[]` entry of kind `other`
+for the same path whose detail starts with core's "rewrite reached disk
+but bookkeeping failed" is that rewrite's bookkeeping failure: the rewrite
+reached disk and its bookkeeping failed after it. Its links were updated,
+so it counts in the ", updated links in N notes." suffix and is not
+surfaced as "Links in {N} notes could not be updated." The match is by
+path, kind and the start of core's detail. Every other failure on that
+path still surfaces, including a second `other` failure in other words (a
+landed rewrite whose op-log anchor then failed) and a genuine failure, in
+the second hop of a compound folder-note rename, of a note the first hop
+rewrote.
+
 **F10 — Structural undo (the Windows first).** Scope: mac's #871
 model, minus nothing the FFI supports:
 - A host-side LIFO stack of inverse operations per vault (rename ↔

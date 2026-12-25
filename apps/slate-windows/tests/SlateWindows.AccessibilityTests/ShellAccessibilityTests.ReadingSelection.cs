@@ -186,11 +186,11 @@ public sealed partial class ShellAccessibilityTests
 
     /// <summary>The window <paramref name="element"/> belongs to: the
     /// nearest element at or above it that has a window handle, or zero when
-    /// UI Automation faulted on the way up. For an element in a WPF popup (a
-    /// menu, a combo box's list) that is still the main window: UI
-    /// Automation hangs a popup's elements under the element that opened it
-    /// and gives the popup's own window no element, so a popup's surface is
-    /// watched on the screen.</summary>
+    /// UI Automation faulted on the way up. For an element in a WPF popup it
+    /// is not one answer: a combo box's row answers the main window, and an
+    /// app menu's row the popup's own on the CI runners and the main window on
+    /// a Windows 11 desktop (#2183). So a popup's surface is watched on the
+    /// screen, and never set against the window this answers.</summary>
     private static IntPtr OwnWindowOf(AutomationElement element)
     {
         try
