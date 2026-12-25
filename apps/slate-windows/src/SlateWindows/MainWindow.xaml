@@ -20,6 +20,7 @@
         FocusManager.FocusedElement="{Binding ElementName=OpenVaultButton}"
         PreviewKeyDown="Window_PreviewKeyDown"
         PreviewKeyUp="Window_PreviewKeyUp"
+        KeyUp="Window_KeyUp"
         PreviewTextInput="Window_PreviewTextInput"
         PreviewMouseDown="Window_PreviewMouseDown"
         PreviewMouseUp="Window_PreviewMouseUp"
