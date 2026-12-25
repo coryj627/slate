@@ -265,8 +265,10 @@ public partial class MainWindow
         if (Keyboard.Modifiers == ModifierKeys.None && e.Key == Key.Enter)
         {
             // One physical press, one move (the template picker's
-            // held-Enter fence).
-            if (e.IsRepeat)
+            // held-Enter fence). Held by the keyboard's own account
+            // (plan 47 CB-46, PR 46-17b): WPF's IsRepeat calls a new
+            // press after a missed key-up a repeat.
+            if (HeldKey.IsRepeating(e))
             {
                 e.Handled = true;
                 return;

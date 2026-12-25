@@ -89,7 +89,11 @@ public sealed class FilesPaneKeysFirstTests
         pane.Sidebar.ImportCommand.Execute(null);
         host.Settle();
         Assert.True(PumpedDispatcher.PumpUntil(() => import.WorkersStarted == 1, TimeSpan.FromSeconds(10)), "premise: the import's worker never started");
-        Button cancel = pane.CommandButton("SidebarFileActionsExpander", pane.Sidebar.CancelImportCommand);
+        // Plan 47 CB-46, PR 46-17b (finding 7167250354.4): Cancel import carries an
+        // AutomationId of its own, FilesSidebarCancelImport, so UI Automation and the focus
+        // census name it apart from its group; it is the button bound to the import's cancel.
+        Button cancel = LogicalById<Button>(host.Shell, "FilesSidebarCancelImport");
+        Assert.Same(pane.CommandButton("SidebarFileActionsExpander", pane.Sidebar.CancelImportCommand), cancel);
         Assert.True(cancel.IsEnabled, "premise: Cancel import is off while the import runs");
         pane.TakeTheKeys(cancel);
 
@@ -1300,6 +1304,50 @@ public sealed class FilesPaneKeysFirstTests
         Assert.True(import.Picks == 2, $"a new Enter after the box opened Import…'s box {import.Picks} times in all, not twice");
         Assert.True(ReferenceEquals(Keyboard.FocusedElement, importButton), $"the keys are on {Describe(Keyboard.FocusedElement)}, not Import…");
     });
+
+    /// <summary>Plan 47 CB-46, PR 46-17b (finding 7080803604.8): the same for Move To. Enter on
+    /// the sheet's filter box moves a.md to the folder the arrows chose and closes the sheet,
+    /// and the key-up never reaches the window. The reader opens Move To for b.md and presses
+    /// Enter, a new press by the keyboard's own account: b.md moves too. On main WPF, which saw
+    /// no key-up, took the new press for the key held down repeating, and the sheet's fence
+    /// swallowed it.</summary>
+    [Fact]
+    public void ANewEnterOnMoveToAfterAMissedKeyUpMovesAgain() => RunSta(() =>
+    {
+        using var host = new ShownShell(("a.md", "# A\n"), ("b.md", "# B\n"), ("docs/inner.md", "# Inner\n"));
+        using var pane = new FilesPane(host);
+        OpenMoveToOnDocs(host, pane, "a.md");
+
+        HeldKeys.Down(host.Shell, Key.Enter, held: false);
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => File.Exists(Path.Combine(host.Root, "docs", "a.md")) && pane.Sidebar.MoveToSheet is null, TimeSpan.FromSeconds(30)),
+            "premise: Enter on Move To did not move a.md to docs");
+        pane.SettleThePublication();
+        // No key-up reaches the window: something else took it.
+        OpenMoveToOnDocs(host, pane, "b.md");
+        HeldKeys.Down(host.Shell, Key.Enter, held: false);
+        HeldKeys.Up(host.Shell, Key.Enter);
+        host.Settle();
+
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => File.Exists(Path.Combine(host.Root, "docs", "b.md")), TimeSpan.FromSeconds(10)),
+            "a new Enter on Move To after a missed key-up did not move b.md");
+        Assert.Null(pane.Sidebar.MoveToSheet);
+    });
+
+    /// <summary>Move To for <paramref name="path"/>, from the sidebar's command, loaded, the
+    /// docs folder chosen, and the keys on its filter box, where Enter moves to the chosen
+    /// row.</summary>
+    private static void OpenMoveToOnDocs(ShownShell host, FilesPane pane, string path)
+    {
+        pane.Select(path);
+        pane.Sidebar.MoveToCommand.Execute(null);
+        MoveToPickerViewModel picker = pane.AwaitTheLoadedPicker();
+        picker.SelectedRow = picker.Rows.Single(row => row.Kind == MoveToRowKind.Folder && row.Destination == "docs");
+        host.Settle();
+        FrameworkElement filter = host.Body("MoveToFilterTextBox");
+        Assert.True(ReferenceEquals(filter, Keyboard.FocusedElement), $"premise: Move To for {path} left the keys on {Describe(Keyboard.FocusedElement)}, not its filter box");
+    }
 
     /// <summary>A press as UI Automation makes it, which needs no mouse capture.</summary>
     private static void Press(Button button)

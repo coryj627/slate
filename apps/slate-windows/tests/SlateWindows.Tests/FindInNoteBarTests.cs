@@ -775,6 +775,273 @@ public sealed class FindInNoteBarTests
         Assert.Empty(shell.Spoken);
     });
 
+    /// <summary>Plan 47 CB-46, PR 46-17b (#2218): with Settings open over a note whose bar
+    /// is open to replace, Alt and the letter of one of the bar's buttons, Replace All's A
+    /// or Replace's R, leaves the note as it was. The shell lets the key through (the app
+    /// menu is off under a sheet, and neither letter is a menu's), so WPF reads it as an
+    /// access key in the window's scope, as <c>Mnemonic</c> does here. On main the bar's
+    /// button behind the sheet was the key's one target, so Alt+A replaced every match and
+    /// Alt+R the first.</summary>
+    [Theory]
+    [InlineData(Key.A)]
+    [InlineData(Key.R)]
+    public void AnAccessKeyUnderSettingsLeavesTheNoteAsItWas(Key letter) => RunSta(() =>
+    {
+        using var shell = new Shell("a b a");
+        OpenToReplace(shell);
+        OpenSettings(shell);
+        Assert.True(shell.Find.IsOpen, "premise: the bar closed as Settings opened");
+        UIElement keys = Assert.IsAssignableFrom<UIElement>(Keyboard.FocusedElement);
+        Assert.False(
+            shell.Host.PressSystem(keys, letter, ModifierKeys.Alt),
+            $"premise: the shell took Alt+{letter} under Settings before WPF's access keys could read it");
+
+        shell.Host.Mnemonic(letter.ToString());
+        shell.Settle();
+
+        Assert.True(shell.Tab.Text == "a b a", $"Alt+{letter} under Settings pressed the bar behind it: the note reads \"{shell.Tab.Text}\"");
+        Assert.NotNull(shell.Host.Lifecycle.SettingsSheet);
+        Assert.True(shell.Host.Shell.SettingsOverlay.IsKeyboardFocusWithin, $"the keys left Settings for {Keyboard.FocusedElement}");
+    });
+
+    /// <summary>The same for a letter typed with no Alt, the keys on Settings' Close: WPF
+    /// reads typed text that nothing took as an access key in the scope of the element
+    /// that holds the keys, the window's. On main "a" pressed Replace All behind the
+    /// sheet.</summary>
+    [Fact]
+    public void ALetterTypedInSettingsLeavesTheNoteAsItWas() => RunSta(() =>
+    {
+        using var shell = new Shell("a b a");
+        OpenToReplace(shell);
+        OpenSettings(shell);
+        Assert.True(shell.Find.IsOpen, "premise: the bar closed as Settings opened");
+        Button close = shell.Host.Shell.SettingsCloseButton;
+        GiveTheKeysTo(close);
+
+        Type(close, "a");
+        shell.Settle();
+
+        Assert.True(shell.Tab.Text == "a b a", $"\"a\" typed on Settings' Close pressed the bar behind it: the note reads \"{shell.Tab.Text}\"");
+        Assert.NotNull(shell.Host.Lifecycle.SettingsSheet);
+        Assert.Same(close, Keyboard.FocusedElement);
+    });
+
+    /// <summary>The same under a second sheet, Add property, over the note with its bar
+    /// open: Alt+A from where the sheet lands the keys, then "a" typed on its Cancel
+    /// button, each leaves the note as it was. On main each pressed Replace All behind the
+    /// sheet.</summary>
+    [Fact]
+    public void AnAccessKeyUnderAddPropertyLeavesTheNoteAsItWas() => RunSta(() =>
+    {
+        using var shell = new Shell("a b a");
+        OpenToReplace(shell);
+        shell.Workspace.OpenAddPropertySheet(synchronousForTests: true);
+        shell.Settle();
+        Assert.Equal(ModalSurface.AddProperty, shell.Host.Shell.OpenModalSurface);
+        Assert.True(shell.Find.IsOpen, "premise: the bar closed as Add property opened");
+        Assert.True(shell.Host.Shell.AddPropertyOverlay.IsKeyboardFocusWithin, $"premise: the keys are on {Keyboard.FocusedElement}, outside Add property");
+        UIElement keys = Assert.IsAssignableFrom<UIElement>(Keyboard.FocusedElement);
+        Assert.False(
+            shell.Host.PressSystem(keys, Key.A, ModifierKeys.Alt),
+            "premise: the shell took Alt+A under Add property before WPF's access keys could read it");
+
+        shell.Host.Mnemonic("A");
+        shell.Settle();
+
+        Assert.True(shell.Tab.Text == "a b a", $"Alt+A under Add property pressed the bar behind it: the note reads \"{shell.Tab.Text}\"");
+
+        Button cancel = Assert.Single(
+            Descendants<Button>(shell.Host.Shell.AddPropertyOverlay),
+            button => System.Windows.Automation.AutomationProperties.GetAutomationId(button) == "AddPropertyCancel");
+        GiveTheKeysTo(cancel);
+
+        Type(cancel, "a");
+        shell.Settle();
+
+        Assert.True(shell.Tab.Text == "a b a", $"\"a\" typed on Add property's Cancel pressed the bar behind it: the note reads \"{shell.Tab.Text}\"");
+        Assert.NotNull(shell.Workspace.AddPropertySheet);
+    });
+
+    /// <summary>The control for the facts above: with no sheet open, "a" typed on the bar's
+    /// Close and Alt+A each press Replace All, on main and after #2218.</summary>
+    [Fact]
+    public void AnAccessKeyInTheBarWithNoSheetStillReplaces() => RunSta(() =>
+    {
+        using var shell = new Shell("a b a");
+        OpenToReplace(shell);
+        Assert.Null(shell.Host.Shell.OpenModalSurface);
+        Button close = shell.Child<Button>("FindInNoteClose");
+        GiveTheKeysTo(close);
+
+        Type(close, "a");
+        shell.Settle();
+        Assert.Equal("q b q", shell.Tab.Text);
+
+        shell.Tab.EditorDocument!.UndoStack.Undo();
+        shell.Find.FlushPendingForTests();
+        shell.Settle();
+        Assert.Equal("a b a", shell.Tab.Text);
+        Assert.False(
+            shell.Host.PressSystem(close, Key.A, ModifierKeys.Alt),
+            "premise: the shell took Alt+A before WPF's access keys could read it");
+
+        shell.Host.Mnemonic("A");
+        shell.Settle();
+
+        Assert.Equal("q b q", shell.Tab.Text);
+    });
+
+    /// <summary>A label inside the open sheet whose target lies behind it presses nothing
+    /// (#2218). A label answers its access key with its own target, so the window's gate
+    /// judges the target as well as the candidate. No sheet ships such a label; the fact
+    /// plants one, "_Jump", in Settings' title row with the bar's Replace All as its target.
+    /// Alt+J, and "j" typed on Settings' Close, each leave the note as it was. With no gate,
+    /// or a gate that judged the candidate alone, each replaced every match.</summary>
+    [Fact]
+    public void ALabelInSettingsWhoseTargetIsBehindItLeavesTheNoteAsItWas() => RunSta(() =>
+    {
+        using var shell = new Shell("a b a");
+        OpenToReplace(shell);
+        OpenSettings(shell);
+        Assert.True(shell.Find.IsOpen, "premise: the bar closed as Settings opened");
+        Button close = shell.Host.Shell.SettingsCloseButton;
+        Button replaceAll = shell.Child<Button>("FindInNoteReplaceAll");
+        var jump = new Label { Content = new AccessText { Text = "_Jump" }, Target = replaceAll };
+        DockPanel.SetDock(jump, Dock.Right);
+        TitleRowOf(close).Children.Insert(0, jump);
+        shell.Settle();
+        Assert.True(jump.IsVisible, "premise: the label planted in Settings is not shown");
+        Assert.True(replaceAll.IsVisible && replaceAll.IsEnabled, "premise: Replace All behind Settings is not shown and on");
+        UIElement keys = Assert.IsAssignableFrom<UIElement>(Keyboard.FocusedElement);
+        Assert.False(
+            shell.Host.PressSystem(keys, Key.J, ModifierKeys.Alt),
+            "premise: the shell took Alt+J under Settings before WPF's access keys could read it");
+
+        shell.Host.Mnemonic("J");
+        shell.Settle();
+        Assert.True(shell.Tab.Text == "a b a", $"Alt+J on a label in Settings pressed its target behind the sheet: the note reads \"{shell.Tab.Text}\"");
+
+        GiveTheKeysTo(close);
+        Type(close, "j");
+        shell.Settle();
+
+        Assert.True(shell.Tab.Text == "a b a", $"\"j\" typed on Settings' Close pressed the label's target behind the sheet: the note reads \"{shell.Tab.Text}\"");
+        Assert.NotNull(shell.Host.Lifecycle.SettingsSheet);
+    });
+
+    /// <summary>A guard for #2218: an access key inside the open sheet still presses its
+    /// control. No sheet ships one, so the fact plants a button "_Zap" in Settings' title
+    /// row. Alt+Z, and "z" typed on Settings' Close, each press it.</summary>
+    [Fact]
+    public void AnAccessKeyInsideSettingsStillPressesItsControl() => RunSta(() =>
+    {
+        using var shell = new Shell("a b a");
+        OpenSettings(shell);
+        Button close = shell.Host.Shell.SettingsCloseButton;
+        int pressed = 0;
+        var zap = new Button { Content = new AccessText { Text = "_Zap" } };
+        zap.Click += (_, _) => pressed++;
+        DockPanel.SetDock(zap, Dock.Right);
+        TitleRowOf(close).Children.Insert(0, zap);
+        shell.Settle();
+        UIElement keys = Assert.IsAssignableFrom<UIElement>(Keyboard.FocusedElement);
+        Assert.False(
+            shell.Host.PressSystem(keys, Key.Z, ModifierKeys.Alt),
+            "premise: the shell took Alt+Z under Settings before WPF's access keys could read it");
+
+        shell.Host.Mnemonic("Z");
+        shell.Settle();
+        Assert.True(pressed == 1, $"Alt+Z pressed the button planted in Settings {pressed} time(s), not once");
+
+        GiveTheKeysTo(close);
+        Type(close, "z");
+        shell.Settle();
+
+        Assert.True(pressed == 2, $"\"z\" typed on Settings' Close pressed the button planted in Settings {pressed - 1} time(s), not once");
+        Assert.NotNull(shell.Host.Lifecycle.SettingsSheet);
+    });
+
+    /// <summary>A guard for #2218: a popup opened from inside Settings keeps its letters. The
+    /// popup's content is the root of a window of its own, and is inside the sheet only
+    /// through that root's logical parent, the Popup. The fact plants the Popup in Settings'
+    /// title row with a button "_Kilo" in it; "k" typed on the popup's other button presses
+    /// Kilo.</summary>
+    [Fact]
+    public void AnAccessKeyInAPopupOpenedInsideSettingsStillPressesItsControl() => RunSta(() =>
+    {
+        using var shell = new Shell("a b a");
+        OpenSettings(shell);
+        Button close = shell.Host.Shell.SettingsCloseButton;
+        int pressed = 0;
+        var kilo = new Button { Content = new AccessText { Text = "_Kilo" } };
+        kilo.Click += (_, _) => pressed++;
+        var other = new Button { Content = "Other" };
+        var popup = new System.Windows.Controls.Primitives.Popup
+        {
+            Child = new StackPanel { Children = { kilo, other } },
+            PlacementTarget = close,
+            StaysOpen = true,
+        };
+        TitleRowOf(close).Children.Insert(0, popup);
+        popup.IsOpen = true;
+        try
+        {
+            shell.Settle();
+            Assert.True(popup.IsOpen, "premise: the popup planted in Settings did not open");
+            PresentationSource? own = PresentationSource.FromVisual(kilo);
+            Assert.True(
+                own is not null && !ReferenceEquals(own, PresentationSource.FromVisual(shell.Host.Shell)),
+                "premise: the popup's button is not in a window of its own");
+
+            Type(other, "k");
+            shell.Settle();
+
+            Assert.True(pressed == 1, $"\"k\" typed in a popup opened inside Settings pressed its Kilo {pressed} time(s), not once");
+            Assert.NotNull(shell.Host.Lifecycle.SettingsSheet);
+        }
+        finally
+        {
+            popup.IsOpen = false;
+        }
+    });
+
+    /// <summary>A guard for #2218: a context menu opened from inside Settings keeps its
+    /// letters. WPF roots a context menu in a popup of its own with no parent, so a
+    /// candidate's route ends there and never reaches the window's access-key gate. The
+    /// fact opens one on Settings' Close with an item "_Mike"; "m" typed on its other item
+    /// presses Mike, whose Click comes once the menu has closed.</summary>
+    [Fact]
+    public void AnAccessKeyInAContextMenuOpenedInsideSettingsStillPressesItsItem() => RunSta(() =>
+    {
+        using var shell = new Shell("a b a");
+        OpenSettings(shell);
+        Button close = shell.Host.Shell.SettingsCloseButton;
+        int pressed = 0;
+        var mike = new MenuItem { Header = new AccessText { Text = "_Mike" } };
+        mike.Click += (_, _) => pressed++;
+        var other = new MenuItem { Header = "Other" };
+        var menu = new ContextMenu { PlacementTarget = close };
+        menu.Items.Add(mike);
+        menu.Items.Add(other);
+        menu.IsOpen = true;
+        try
+        {
+            menu.UpdateLayout();
+            Assert.True(menu.IsOpen, "premise: the context menu opened on Settings' Close did not stay open");
+
+            Type(other, "m");
+            // A menu item raises Click after the render that closes its menu.
+            shell.Settle();
+
+            Assert.True(pressed == 1, $"\"m\" typed in a context menu opened inside Settings pressed its Mike {pressed} time(s), not once");
+            Assert.NotNull(shell.Host.Lifecycle.SettingsSheet);
+        }
+        finally
+        {
+            menu.IsOpen = false;
+        }
+    });
+
     /// <summary>Codex round 1: a same-item reload swaps the document; Close
     /// still restores where the bar opened, followed by later edits.</summary>
     [Fact]
@@ -1272,6 +1539,59 @@ public sealed class FindInNoteBarTests
 
         Assert.Equal(new[] { "1 of 2" }, shell.Spoken);
     });
+
+    /// <summary>The bar open on "a" with "q" to replace it, and its Replace and Replace
+    /// All shown and on, holding their access keys, R and A, in the window's scope.</summary>
+    private static void OpenToReplace(Shell shell)
+    {
+        shell.Open("a");
+        shell.Find.ReplaceText = "q";
+        shell.Settle();
+        foreach (string id in new[] { "FindInNoteReplace", "FindInNoteReplaceAll" })
+        {
+            Button button = shell.Child<Button>(id);
+            Assert.True(button.IsVisible && button.IsEnabled, $"premise: {id} is not shown and on");
+        }
+
+        PresentationSource source = PresentationSource.FromVisual(shell.Host.Shell)!;
+        Assert.True(
+            AccessKeyManager.IsKeyRegistered(source, "A") && AccessKeyManager.IsKeyRegistered(source, "R"),
+            "premise: Replace All's A or Replace's R is no live access key in the window's scope");
+        Assert.Equal("a b a", shell.Tab.Text);
+    }
+
+    /// <summary>Settings open over the workspace, reading a preferences file in the
+    /// fixture, the keys landed inside it.</summary>
+    private static void OpenSettings(Shell shell)
+    {
+        string file = Path.Combine(shell.Host.VaultRoot, "preferences.json");
+        shell.Host.Lifecycle.ThemePreference = new ThemePreference(new AppPreferencesStore(file), _ => { });
+        shell.Host.Lifecycle.AccentPreference = new AccentPreference(new AppPreferencesStore(file), _ => { });
+        shell.Host.Lifecycle.OpenSettingsCommand.Execute(null);
+        shell.Settle();
+        Assert.Equal(ModalSurface.Settings, shell.Host.Shell.OpenModalSurface);
+        Assert.True(
+            shell.Host.Shell.SettingsOverlay.IsKeyboardFocusWithin,
+            $"premise: the keys are on {Keyboard.FocusedElement}, outside Settings");
+    }
+
+    /// <summary>The row of Settings' title, which holds its Close.</summary>
+    private static DockPanel TitleRowOf(Button close) =>
+        Assert.IsType<DockPanel>(LogicalTreeHelper.GetParent(close));
+
+    /// <summary>The keys given to <paramref name="element"/>, and held there once the
+    /// dispatcher has drained.</summary>
+    private static void GiveTheKeysTo(UIElement element)
+    {
+        Assert.True(element.Focus(), $"keyboard premise: {element} could not take the keys");
+        PumpedDispatcher.Drain();
+        Assert.Same(element, Keyboard.FocusedElement);
+    }
+
+    /// <summary>Text typed on <paramref name="target"/>, as WPF turns a key's WM_CHAR into
+    /// text input; the access key manager reads the input nothing took.</summary>
+    private static void Type(IInputElement target, string text) =>
+        _ = TextCompositionManager.StartComposition(new TextComposition(InputManager.Current, target, text));
 
     /// <summary>Ctrl+F from the focused editor without touching its
     /// selection, then the query typed and the debounce flushed.</summary>

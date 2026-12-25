@@ -1702,25 +1702,32 @@ public sealed class ModalSurfaceTests
     /// press; the second click of a double-click on Next lands on the
     /// freshly revealed Create button (Next and Create share a footer
     /// position across the step panels — a TD-5 mechanics consequence
-    /// mac's sequential sheets cannot have). Both fences are
-    /// view-layer input state a headless fact cannot synthesize, so
-    /// they are pinned structurally.
+    /// mac's sequential sheets cannot have). The held-Enter fences of
+    /// the template picker, the template flow and Move To ask the
+    /// keyboard whether Enter is held (<see cref="HeldKey.IsRepeating"/>),
+    /// never WPF's <c>e.IsRepeat</c>, which any key-up ends and a missed
+    /// key-up turns on for a new press (plan 47 CB-46, PR 46-17b;
+    /// TemplateFlowHeldEnterTests and FilesPaneKeysFirstTests press the
+    /// keys). The double-click fence is pointer state a headless fact
+    /// cannot synthesize, so it is pinned structurally.
     /// </summary>
     [Fact]
     public void TheFlowFencesOneGesturePerStep()
     {
-        foreach (string handler in new[]
+        foreach ((string file, string handler) in new[]
         {
-            "TemplatePickerOverlay_PreviewKeyDown",
-            "TemplateFlowOverlay_PreviewKeyDown",
+            ("MainWindow.Templates.cs", "TemplatePickerOverlay_PreviewKeyDown"),
+            ("MainWindow.Templates.cs", "TemplateFlowOverlay_PreviewKeyDown"),
+            ("MainWindow.MoveTo.cs", "MoveToOverlay_PreviewKeyDown"),
         })
         {
             string route = CSharpSource.Normalize(
-                CSharpSource.Load("MainWindow.Templates.cs").Method(handler));
+                CSharpSource.Load(file).Method(handler));
             Assert.Contains(
-                "if(e.IsRepeat){e.Handled=true;return;}",
+                "if(HeldKey.IsRepeating(e)){e.Handled=true;return;}",
                 route,
                 StringComparison.Ordinal);
+            Assert.DoesNotContain("e.IsRepeat", route, StringComparison.Ordinal);
         }
 
         string fence = CSharpSource.Normalize(
