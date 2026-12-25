@@ -156,6 +156,33 @@ public sealed class CanvasCardHeldEnterTests
         Assert.True(box.Undo() && box.Text == CardText, $"one Undo left the card's text as {box.Text.ReplaceLineEndings("|")}");
     });
 
+    /// <summary>A screen reader selects another word of the card's text while the line waits. The
+    /// word stays, still selected, and the line goes where the Enter was pressed, in place of what
+    /// was selected then. One Undo takes it back.</summary>
+    [Theory]
+    [InlineData(4, 0, "Core| question")]
+    [InlineData(0, 4, "| question")]
+    public void AHeldBackLineLeavesAWordSelectedMeanwhileAlone(int start, int length, string expected) => RunSta(() =>
+    {
+        using var shell = new ShownShell(("board.canvas", Board));
+        _ = TakeTheKeysToTheCardsRow(shell);
+        using var keys = new TimedKeys(shell.Shell);
+        keys.Pair(0);
+        TextBox box = TheOpenedCardsText(shell);
+        box.Select(start, length);
+        keys.Pair(400);
+        Assert.True(NewLines(box) == 0, "premise: the Enter in doubt was not held back");
+
+        box.Select(5, 8);
+        Assert.True(box.SelectedText == "question", $"premise: \"{box.SelectedText}\" is selected");
+        keys.NoOtherEnterCame();
+
+        Assert.Equal(expected, box.Text.ReplaceLineEndings("|"));
+        Assert.Equal("question", box.SelectedText);
+        Assert.Equal(box.Text, shell.Workspace.CanvasCardEditorSheet!.Draft);
+        Assert.True(box.Undo() && box.Text == CardText, $"one Undo left the card's text as {box.Text.ReplaceLineEndings("|")}");
+    });
+
     /// <summary>The board open with the keys on the first card's row in the outline.</summary>
     private static CanvasDocumentViewModel TakeTheKeysToTheCardsRow(ShownShell shell)
     {

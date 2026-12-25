@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 using System.Windows;
+using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
 using System.Windows.Controls;
 using System.Windows.Input;
 using SlateWindows.Grids;
@@ -298,6 +300,33 @@ public sealed partial class AccessibleDataGridTests
         Assert.True(activated == 1, $"the next press opened {activated} rows, not one");
     });
 
+    /// <summary>An Enter held back in an open cell edit commits the text the cell had as it was
+    /// pressed, into that cell. Text a screen reader or dictation sets in the meantime came after
+    /// the Enter.</summary>
+    [Fact]
+    public void AnEnterHeldBackCommitsTheTextItWasPressedOn() => RunSta(() =>
+    {
+        var edits = new EditRecord();
+        using var host = new HeldEnterGrid(grid => BindEditable(grid, edits));
+        using var keys = new TimedKeys(host.Window);
+        host.FocusCell(0, 0);
+        keys.Pair(0);
+        host.WaitForTheCellEditor();
+        TextBox editor = Assert.IsAssignableFrom<TextBox>(Keyboard.FocusedElement);
+        string pressedOn = editor.Text;
+        keys.Pair(400);
+
+        Assert.IsAssignableFrom<IValueProvider>(
+            UIElementAutomationPeer.CreatePeerForElement(editor).GetPattern(PatternInterface.Value)).SetValue("set later");
+        Assert.True(editor.Text == "set later", "premise: UI Automation did not set the cell's text");
+        keys.NoOtherEnterCame();
+
+        Assert.True(edits.Commits == 1, $"the Enter did not commit once ({edits})");
+        Assert.Equal(pressedOn, edits.Text);
+        Assert.Same(People[0], edits.Row);
+        Assert.Equal(0, edits.Column);
+    });
+
     /// <summary>The keys leave before the wait ends: the row is not opened behind the reader's
     /// back.</summary>
     [Fact]
@@ -418,6 +447,19 @@ public sealed partial class AccessibleDataGridTests
 
         public int Refusals { get; set; }
 
+        /// <summary>What the last commit wrote, and where.</summary>
+        public string? Text { get; private set; }
+
+        public object? Row { get; private set; }
+
+        public int Column { get; private set; } = -1;
+
+        public void Commit(object row, int column, string text)
+        {
+            Commits++;
+            (Row, Column, Text) = (row, column, text);
+        }
+
         public override string ToString() => $"{Commits} commits, {Cancels} cancels, {Refusals} refusals";
     }
 
@@ -428,7 +470,7 @@ public sealed partial class AccessibleDataGridTests
         grid.Bind(Columns(), People, "3 rows.", "People", rowKey: RowKey, rowAutomationName: Identity);
         grid.ConfigureEditing(
             editDraft: (row, column) => column == 0 ? ((Person)row).Name : null,
-            editCommit: (_, _, _, _) => edits.Commits++,
+            editCommit: (row, column, text, _) => edits.Commit(row, column, text),
             editCancel: () => edits.Cancels++,
             editRefused: (_, _) => edits.Refusals++);
     }

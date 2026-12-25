@@ -3,6 +3,8 @@
 
 using System.Reflection;
 using System.Windows;
+using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
 using System.Windows.Controls;
 using System.Windows.Input;
 using ICSharpCode.AvalonEdit.Document;
@@ -519,6 +521,156 @@ public sealed class EditorHeldEnterTests
         keys.Up(500, Key.Back);
 
         Assert.Equal(["+|-", "+-|"], edits);
+    });
+
+    /// <summary>A screen reader selects a later word while the line waits (Codex round 2). The
+    /// word stays, still selected, and the line goes where the Enter was pressed. One Undo takes
+    /// it back.</summary>
+    [Fact]
+    public void AHeldBackLineLeavesAWordSelectedMeanwhileAlone() => RunSta(() =>
+    {
+        using var host = new EditorHost();
+        using var keys = new TimedKeys(host.Window);
+        host.Editor.CaretOffset = 3;
+        host.PressEnterInAnotherFieldThenHere(keys);
+
+        ITextProvider text = Assert.IsAssignableFrom<ITextProvider>(
+            UIElementAutomationPeer.CreatePeerForElement(host.Editor).GetPattern(PatternInterface.Text));
+        text.DocumentRange.FindText("two", backward: false, ignoreCase: false).Select();
+        Assert.True(host.Editor.SelectedText == "two", $"premise: UI Automation selected \"{host.Editor.SelectedText.ReplaceLineEndings("|")}\"");
+        keys.NoOtherEnterCame();
+
+        Assert.Equal("one\n\ntwo\n", host.Editor.Text);
+        Assert.Equal("two", host.Editor.SelectedText);
+        Assert.True(host.Editor.Undo() && host.Editor.Text == Note, "one Undo did not take the line back");
+    });
+
+    /// <summary>The caret moves with no selection while the line waits. The line goes where the
+    /// Enter was pressed, and the caret stays by the text it was moved to.</summary>
+    [Fact]
+    public void AHeldBackLineLeavesACaretMovedMeanwhileAlone() => RunSta(() =>
+    {
+        using var host = new EditorHost();
+        using var keys = new TimedKeys(host.Window);
+        host.Editor.CaretOffset = 3;
+        host.PressEnterInAnotherFieldThenHere(keys);
+
+        host.Editor.CaretOffset = 6;
+        keys.NoOtherEnterCame();
+
+        Assert.Equal("one\n\ntwo\n", host.Editor.Text);
+        Assert.Equal("o\n", host.Editor.Text[host.Editor.CaretOffset..]);
+    });
+
+    /// <summary>What was selected when the Enter was pressed is replaced, as an ordinary Enter
+    /// replaces it, and not what is selected later.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AHeldBackLineReplacesWhatWasSelectedAtThePress(bool theSelectionMoves) => RunSta(() =>
+    {
+        using var host = new EditorHost();
+        using var keys = new TimedKeys(host.Window);
+        host.Editor.Select(0, 3);
+        host.PressEnterInAnotherFieldThenHere(keys);
+        Assert.True(host.Editor.SelectedText == "one", "premise: the press found no selection");
+
+        if (theSelectionMoves)
+        {
+            host.Editor.Select(4, 3);
+        }
+
+        keys.NoOtherEnterCame();
+
+        Assert.Equal("\n\ntwo\n", host.Editor.Text);
+        Assert.Equal(theSelectionMoves ? "two" : string.Empty, host.Editor.SelectedText);
+        Assert.True(host.Editor.Undo() && host.Editor.Text == Note, "one Undo did not put the text back");
+    });
+
+    /// <summary>The place holds through an edit ahead of it, and the line is indented as an
+    /// ordinary Enter's is.</summary>
+    [Fact]
+    public void AHeldBackLineKeepsItsPlaceThroughAnEditAheadOfIt() => RunSta(() =>
+    {
+        using var host = new EditorHost();
+        using var keys = new TimedKeys(host.Window);
+        host.Editor.Document.Text = "  one\ntwo\n";
+        host.Editor.CaretOffset = 5;
+        host.PressEnterInAnotherFieldThenHere(keys);
+
+        host.Editor.Select(6, 3);
+        host.Editor.Document.Insert(0, "zero\n");
+        keys.NoOtherEnterCame();
+
+        Assert.Equal("zero\n  one\n  \ntwo\n", host.Editor.Text);
+        Assert.Equal("two", host.Editor.SelectedText);
+    });
+
+    /// <summary>Text put in at the caret while the line waits, with no key, as dictation puts it:
+    /// the Enter came first, so the line does too.</summary>
+    [Fact]
+    public void AHeldBackLineComesAheadOfTextPutInMeanwhile() => RunSta(() =>
+    {
+        using var host = new EditorHost();
+        using var keys = new TimedKeys(host.Window);
+        host.Editor.CaretOffset = 3;
+        host.PressEnterInAnotherFieldThenHere(keys);
+
+        host.Editor.Document.Insert(3, "said");
+        keys.NoOtherEnterCame();
+
+        Assert.Equal("one\nsaid\ntwo\n", host.Editor.Text);
+        Assert.Equal("\ntwo\n", host.Editor.Text[host.Editor.CaretOffset..]);
+    });
+
+    /// <summary>Ctrl pressed with Enter held from a field: the hold's first repeat in the note is
+    /// Ctrl+Enter, in doubt. It acts on the link or task at the caret only if no other follows, as a
+    /// line would be typed, and not at once (the red team's L1).</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ACtrlEnterInDoubtActsOnlyOnceItProvesToBeAPress(bool theHoldGoesOn) => RunSta(() =>
+    {
+        using var host = new ShownShell(("a.md", "# A\n\nPlain prose.\n"));
+        using var files = new ShownShellSidebar(host);
+        host.Workspace.OpenPath("a.md");
+        host.Settle();
+        WorkspaceTabViewModel tab = host.Workspace.ActiveGroup.ActiveTab!;
+        tab.EditorInteractions!.RefreshMathRangesForTests();
+        tab.EditorInteractions.RefreshArtifactCacheForTests();
+        host.Shell.Activate();
+        host.Settle();
+        using var keys = new TimedKeys(host.Shell);
+        TextBox filter = host.Shell.SidebarFilterTextBox;
+        Assert.True(filter.Focus() && filter.IsKeyboardFocused, $"premise: the Files filter took no keys (they are on {Keyboard.FocusedElement})");
+        host.Settle();
+        keys.Pair(0);
+        Assert.True(host.Land(ShellRegionKind.Editor), "premise: the editor did not take the keys");
+        host.Settle();
+        tab.EditorCaretOffset = tab.Text.IndexOf("prose", StringComparison.Ordinal);
+        host.Settle();
+        int before = Answers(host);
+
+        CommandPaletteTests.ThreadModifiers.Hold(ModifierKeys.Control, () =>
+        {
+            keys.Down(200, Key.LeftCtrl);
+            keys.Down(516);
+            Assert.True(Answers(host) == before, "a Ctrl+Enter in doubt acted at once");
+            if (theHoldGoesOn)
+            {
+                keys.RawRepeats(549, 2);
+            }
+            else
+            {
+                keys.Up(600);
+            }
+        });
+        if (!theHoldGoesOn)
+        {
+            keys.NoOtherEnterCame();
+        }
+
+        Assert.Equal(theHoldGoesOn ? 0 : 1, Answers(host) - before);
     });
 
     /// <summary>A line held back for one document is not typed into the next.</summary>
