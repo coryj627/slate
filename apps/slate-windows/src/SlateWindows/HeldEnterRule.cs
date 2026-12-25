@@ -63,6 +63,12 @@ internal readonly record struct KeyRepeat(int DelayMs, int IntervalMs)
 /// NVDA then keeps the finger's key-up too, and Windows still holds Enter down. The reader's next
 /// press comes with the bit set or, in a text, as a key-up and a pair. Neither is a repeat.
 ///
+/// A modifier going down says little. The reader may press Shift with Enter still held, and the
+/// hold goes on. Or Ctrl begins the reader's next press, Ctrl+Enter, and after a hold that crossed
+/// that press has the bit set. Only the time since the last Enter tells the two apart. NVDA leaves
+/// Shift+Enter and Ctrl+Enter in a text to the keyboard, so while one is down a hold's repeats come
+/// as the keyboard's own there too.
+///
 /// It reads no clock and no setting, so a fact can hand it a recorded hold.
 /// </summary>
 internal sealed class HeldEnterRule
@@ -126,12 +132,22 @@ internal sealed class HeldEnterRule
 
     private bool _letGo;
 
+    /// <summary>A modifier has gone down since the last Enter key-down.</summary>
+    private bool _modifier;
+
+    /// <summary>Windows held Enter down when one did.</summary>
+    private bool _downAtTheModifier;
+
+    /// <summary>When an Enter key-up came after the last of them.</summary>
+    private int? _upSinceTheModifier;
+
     internal bool InDoubt { get; private set; }
 
     /// <summary>Whether an Enter key-down now goes on with the hold that the one in doubt would
     /// be part of.</summary>
     internal bool GoesOnWithTheDoubt(int time, bool raw, KeyRepeat repeat) =>
-        InDoubt && (raw || CrowdsTheLast(time, raw) || repeat.IsARepeatsGap(unchecked(time - _last)));
+        InDoubt && ((raw && !(_modifier && unchecked(time - _last) > repeat.LongestGap))
+            || CrowdsTheLast(time, raw) || repeat.IsARepeatsGap(unchecked(time - _last)));
 
     /// <summary>An Enter key-down. <paramref name="raw"/> is the previous-key-state bit.</summary>
     internal EnterPress Down(int time, object? place, bool raw, KeyRepeat repeat)
@@ -142,6 +158,11 @@ internal sealed class HeldEnterRule
         }
 
         int gap = unchecked(time - _last);
+        if (_modifier && _seen && gap > Math.Max(repeat.LongestGap, repeat.LongestDelay))
+        {
+            TheModifierEndedTheHold();
+        }
+
         bool repeats = _seen && repeat.IsARepeatsGap(gap);
         bool crowds = CrowdsTheLast(time, raw);
         bool here = IsOrigin(place);
@@ -156,18 +177,23 @@ internal sealed class HeldEnterRule
         {
             press = EnterPress.New;
         }
-        else if (raw && !(_outside && gap > repeat.LongestGap))
+        else if (raw && !(gap > repeat.LongestGap && (_outside || (_modifier && _seen && !_noRepeatYet))))
         {
-            // After a hold NVDA took over, a late one with the bit set may be the reader's next
-            // press, so it is judged below.
             press = here && !_outside ? EnterPress.Repeat : EnterPress.FromElsewhere;
+        }
+        else if (raw)
+        {
+            // Later than a repeat. After a hold NVDA took over, or with a modifier down since, one
+            // with the bit set may be the reader's next press. Where the last press was made it
+            // acts either way.
+            press = gap > repeat.LongestDelay || (here && !_outside) ? EnterPress.New : EnterPress.InDoubt;
         }
         else if (_strayUp is { } up && unchecked(time - up) <= SameStep && NvdaTookTheHoldOver(gap, repeat))
         {
             press = EnterPress.FromElsewhere;
             _outside = true;
         }
-        else if (_strayUp is { } late && unchecked(time - late) <= SameStep && gap <= repeat.LongestDelay)
+        else if (_strayUp is { } late && unchecked(time - late) <= SameStep && gap <= repeat.LongestDelay && !crowds)
         {
             // Later than a repeat: NVDA taking the hold over late, while it reads what has just
             // opened, or the reader's next press. The next Enter tells.
@@ -233,12 +259,18 @@ internal sealed class HeldEnterRule
         _pressIsNext = false;
         _strayUp = null;
         _letGo = false;
+        ForgetTheModifier();
         return press;
     }
 
     /// <summary>An Enter key-up.</summary>
     internal void Up(int time, object? place)
     {
+        if (_modifier)
+        {
+            _upSinceTheModifier = time;
+        }
+
         bool pair = _seen && !_lastWasRaw && unchecked(time - _last) <= Pair;
         _trapped = _trapped || pair;
         _strayUp = IsOrigin(place) || (InDoubt && Is(_doubted, place)) ? null : time;
@@ -257,10 +289,19 @@ internal sealed class HeldEnterRule
         _origin = null;
     }
 
+    /// <summary>A modifier went down. It ends nothing yet: the next Enter's time says whether the
+    /// hold went on.</summary>
+    internal void Modifier()
+    {
+        _modifier = true;
+        _downAtTheModifier |= _down;
+        _upSinceTheModifier = null;
+    }
+
     /// <summary>Another key went down, so no hold of Enter goes on.</summary>
     internal void AnotherKey()
     {
-        _pressIsNext = _down || _pressIsNext;
+        _pressIsNext = _down || _downAtTheModifier || _pressIsNext;
         InDoubt = false;
         _seen = false;
         _run = false;
@@ -271,10 +312,25 @@ internal sealed class HeldEnterRule
         _strayUp = null;
         _wentOnIn = null;
         _origin = null;
+        ForgetTheModifier();
     }
 
-    /// <summary>A modifier went down.</summary>
-    internal void Modifier() => AnotherKey();
+    /// <summary>No hold goes this long without an Enter, so the modifier counts as another key,
+    /// from when it went down. An Enter key-up since then still stands.</summary>
+    private void TheModifierEndedTheHold()
+    {
+        int? up = _upSinceTheModifier;
+        AnotherKey();
+        _strayUp = up;
+        _strayUpCrossed = false;
+    }
+
+    private void ForgetTheModifier()
+    {
+        _modifier = false;
+        _downAtTheModifier = false;
+        _upSinceTheModifier = null;
+    }
 
     /// <summary>No Enter followed the one in doubt in time: it was a new press, made where it
     /// arrived.</summary>

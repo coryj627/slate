@@ -56,7 +56,9 @@ internal static class HeldKey
     }
 
     /// <summary>A key event on its way to whatever has the keys. It handles nothing. A key other
-    /// than Enter first lets a held-back Enter act, so the two keep their order.</summary>
+    /// than Enter first lets a held-back Enter act, so the two keep their order. A modifier does
+    /// nothing by itself, so the held-back Enter waits on: it may still prove to be a repeat, and
+    /// it acts as it was pressed, whatever is down by then.</summary>
     internal static void Saw(KeyEventArgs e)
     {
         if (e.RoutedEvent == Keyboard.PreviewKeyUpEvent || e.RoutedEvent == Keyboard.KeyUpEvent)
@@ -83,6 +85,13 @@ internal static class HeldKey
         if (state.HasRead(e, message))
         {
             return state.Press;
+        }
+
+        if (IsAModifier(TheKeyOf(e)))
+        {
+            state.Rule.Modifier();
+            state.Remember(e, message, EnterPress.New);
+            return EnterPress.New;
         }
 
         if (!IsEnter(e))
@@ -136,7 +145,7 @@ internal static class HeldKey
 
     /// <summary>
     /// Holds back what the Enter in doubt does. It acts once no Enter follows within one repeat
-    /// interval, or at once when another key or a mouse press comes, ahead of that key or press.
+    /// interval, or at once when a key other than a modifier, or a mouse press, comes, ahead of it.
     /// It never acts when another Enter follows in time, for then the two are a hold's repeats.
     /// When the keys leave <paramref name="owner"/> first, a line the reader typed is still
     /// typed (<paramref name="actsWhenTheKeysLeave"/>), and a row is not opened behind the
@@ -165,11 +174,28 @@ internal static class HeldKey
         }
     }
 
-    /// <summary>Whether the key is Enter, one an IME takes included: the Enter that commits a
+    /// <summary>Whether the key is Enter. One an IME takes is: the Enter that commits a
     /// composition is a press made in the text, and its repeats after the commit type new lines
-    /// as they did.</summary>
-    private static bool IsEnter(KeyEventArgs e) =>
-        (e.Key == Key.ImeProcessed ? e.ImeProcessedKey : e.Key) == Key.Enter;
+    /// as they did. One with Alt down is too: it is still the same key held.</summary>
+    private static bool IsEnter(KeyEventArgs e) => TheKeyOf(e) == Key.Enter;
+
+    /// <summary>The key itself, where an IME takes it or Alt is down.</summary>
+    private static Key TheKeyOf(KeyEventArgs e) => e.Key switch
+    {
+        Key.ImeProcessed => e.ImeProcessedKey,
+        Key.System => e.SystemKey,
+        Key key => key,
+    };
+
+    /// <summary>The keys that only change what others do. Caps Lock is one: it types nothing
+    /// and is no part of a chord. NVDA's own key is not seen here when NVDA takes it, and is
+    /// Insert or Caps Lock when it is let through; Insert is another key.</summary>
+    private static bool IsAModifier(Key key) => key
+        is Key.LeftShift or Key.RightShift
+        or Key.LeftCtrl or Key.RightCtrl
+        or Key.LeftAlt or Key.RightAlt
+        or Key.LWin or Key.RWin
+        or Key.CapsLock;
 
     private static bool IsRaw(MSG message) => ((long)message.lParam & PreviousKeyState) != 0;
 

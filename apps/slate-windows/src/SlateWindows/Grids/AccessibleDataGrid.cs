@@ -1535,10 +1535,13 @@ internal sealed class AccessibleDataGrid : UserControl
         // draft (caught by the journey's first CI run of the F2 leg).
         // A new press goes on to the editor. A repeat stops here, so neither
         // the editor's Enter (a commit) nor the grid's (a native ending) sees
-        // it, and one in doubt commits when it proves to be a press.
+        // it, and one in doubt commits when it proves to be a press. The
+        // editor's Enter is the plain key: one with Alt down, or an IME's,
+        // commits nothing, in doubt or not.
         if (_editing)
         {
-            if (press != EnterPress.New)
+            if (press is EnterPress.Repeat or EnterPress.FromElsewhere
+                || (press == EnterPress.InDoubt && e.Key == Key.Enter))
             {
                 HeldKey.Press(e, this, CommitTheOpenEdit(_activeEditor));
             }
