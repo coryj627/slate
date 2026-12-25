@@ -162,6 +162,44 @@ public sealed class RenderKeysFirstTests
         Assert.DoesNotContain(changes, change => ReferenceEquals(change, depth));
     });
 
+    /// <summary>#1955 (CB-17b's find, worker 2's row 11): as above, the keys on the
+    /// Connections leaf's depth control as its anchor note's tab closes. The render shows
+    /// the leaf's state on its anchor before the depth control goes off, and the leaf's
+    /// landing takes the anchor, the leaf's own stop, whose name is the state. The
+    /// landing's walk passed over every border, the anchor among them, and the keys went to
+    /// the rail.</summary>
+    [Fact]
+    public void TheDepthControlsKeysLandOnTheLeafsAnchorAsItsAnchorNoteGoes() => RunSta(() =>
+    {
+        using var host = new ShownShell(("a.md", "# A\n\nLinks to [[b]].\n"), ("b.md", "# B\n\nLinks to [[a]].\n"));
+        using var sidebar = new ShownShellSidebar(host);
+        ConnectionsLeafViewModel leaf = host.Workspace.Connections;
+        host.Workspace.OpenPath("a.md");
+        host.Settle();
+        host.Workspace.ActiveLeaf = WorkspaceViewModel.Leaves.First(option => option.Id == "connections");
+        host.Workspace.IsRightPaneVisible = true;
+        SettleConnections(host, leaf);
+        ConnectionsLeafView surface = host.Shell.ConnectionsLeafSurface;
+        Assert.True(surface.IsVisible, "premise: the Connections leaf is not shown");
+        Assert.Equal("a.md", leaf.Root);
+        ComboBox depth = surface.DepthForTests;
+        Assert.True(
+            depth.IsEnabled && depth.Focus() && ReferenceEquals(depth, Keyboard.FocusedElement),
+            $"keyboard premise: the depth control could not take the keys (they are on {Describe(Keyboard.FocusedElement)})");
+
+        host.Workspace.CloseActiveTabCommand.Execute(null);
+        SettleConnections(host, leaf);
+
+        Border anchor = surface.AnchorForTests;
+        Assert.Null(leaf.Root);
+        Assert.False(depth.IsEnabled, "premise: the depth control stayed on with no note");
+        Assert.True(anchor.IsVisible, "premise: the leaf shows no state on its anchor");
+        Assert.True(
+            ReferenceEquals(anchor, Keyboard.FocusedElement),
+            $"after the anchor note went the keys were on {Describe(Keyboard.FocusedElement)}, not on the leaf's anchor {Describe(anchor)}");
+        Assert.Equal(ConnectionsPhrase.NoNote, AutomationProperties.GetName(anchor));
+    });
+
     /// <summary>The keys in each section of the graph inspector as the graph stops being
     /// effective (another tab in its pane): they leave the section before it goes off, and on
     /// the way never rest on a control of another section the same render turns off. The

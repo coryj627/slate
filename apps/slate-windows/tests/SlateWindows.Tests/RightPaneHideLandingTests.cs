@@ -142,8 +142,8 @@ public sealed class RightPaneHideLandingTests
     /// keys to a panel with no body lands them on its line, the placeholder's stop,
     /// and not on the rail: the leaves' host's landing finds the placeholder as the
     /// leaf now shown. The keys start on a row of Outline; on its notice, Outline's
-    /// own notice keeper lands them first (on the rail, for any leaf switched to;
-    /// #2054).</summary>
+    /// own notice keeper lands them first, in the leaf now shown too (#2054's fact
+    /// below).</summary>
     [Theory]
     [InlineData("math")]
     [InlineData("code")]
@@ -169,6 +169,65 @@ public sealed class RightPaneHideLandingTests
         Assert.True(line.IsVisible, $"premise: {leaf} shows no line");
         Assert.Same(line, Keyboard.FocusedElement);
     });
+
+    /// <summary>#2054: a leaf switched under the keys while they rest on a leaf's notice,
+    /// the stop of a leaf with nothing to list, lands them in the leaf now shown: on Math's
+    /// line, on Backlinks' notice, on Outline's notice. The notice's keeper hears its leaf
+    /// go and lands first, ahead of WPF's re-evaluation and the leaves' host's landing. It
+    /// landed in its own leaf, gone from view, and so on the rail.</summary>
+    [Theory]
+    [InlineData("outline", "math")]
+    [InlineData("outline", "backlinks")]
+    [InlineData("backlinks", "outline")]
+    public void ALeafSwitchedUnderTheKeysOnANoticeLandsThemInTheShownLeaf(string from, string to) => RunSta(() =>
+    {
+        // A note with no headings, which nothing links to: Outline and Backlinks have
+        // nothing to list, and each one's notice is its stop.
+        using var host = new ShownShell(("a.md", "Just a line of text.\n"));
+        host.Workspace.OpenPath("a.md");
+        host.Workspace.ActiveLeaf = WorkspaceViewModel.Leaves.First(option => option.Id == from);
+        host.Settle();
+        FrameworkElement leafBody = host.Body(BodyOf(from));
+        TextBlock notice = NoticeOf(host, from);
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => notice.IsVisible && notice.Focusable, TimeSpan.FromSeconds(30)),
+            $"premise: {from}'s notice is no stop");
+        Assert.True(host.Land(ShellRegionKind.RightPaneContent), $"premise: {from} took no keys");
+        Assert.True(ReferenceEquals(notice, Keyboard.FocusedElement), $"premise: the keys are not on {from}'s notice, but on {Keyboard.FocusedElement}");
+
+        host.Workspace.ActiveLeaf = WorkspaceViewModel.Leaves.First(option => option.Id == to);
+        PumpedDispatcher.Drain();
+
+        TextBlock stop = to == "math"
+            ? ShownShell.Descendants(host.Shell.RightPaneDockedPlaceholder).OfType<TextBlock>()
+                .Single(block => AutomationProperties.GetAutomationId(block) == "PanelPlaceholderNotice")
+            : NoticeOf(host, to);
+        _ = PumpedDispatcher.PumpUntil(() => ReferenceEquals(stop, Keyboard.FocusedElement), TimeSpan.FromSeconds(30));
+        Assert.False(leafBody.IsVisible);
+        Assert.True(stop.IsVisible && stop.Focusable, $"premise: {to}'s stop is not shown as a stop");
+        Assert.True(
+            ReferenceEquals(stop, Keyboard.FocusedElement),
+            $"after {from} was switched to {to} under the keys on its notice, they are on {Keyboard.FocusedElement}, not on {to}'s stop");
+    });
+
+    private static string BodyOf(string leaf) => leaf switch
+    {
+        "outline" => "OutlineLeafBody",
+        "backlinks" => "BacklinksLeafBody",
+        _ => throw new ArgumentOutOfRangeException(nameof(leaf), leaf, null),
+    };
+
+    private static TextBlock NoticeOf(ShownShell host, string leaf)
+    {
+        string id = leaf switch
+        {
+            "outline" => "PanelOutlineNotice",
+            "backlinks" => "PanelBacklinksNotice",
+            _ => throw new ArgumentOutOfRangeException(nameof(leaf), leaf, null),
+        };
+        return ShownShell.Descendants(host.Body(BodyOf(leaf))).OfType<TextBlock>()
+            .Single(block => AutomationProperties.GetAutomationId(block) == id);
+    }
 
     /// <summary>Codex PR 4b r1 F8's widened census: closing the vault with
     /// the keys in the workspace collapses WorkspaceRoot, and every scope in
