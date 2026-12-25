@@ -32,6 +32,10 @@ public sealed class PropertiesLandingTests
     private const string Note =
         "---\ncolors: [red, green, blue]\nsolo: [only]\ntitle: Hello\ndone: false\n---\nThe body.\n";
 
+    /// <summary>The same with two properties that are one text each.</summary>
+    private const string TwoTexts =
+        "---\ncolors: [red, green, blue]\nsolo: [only]\ntitle: Hello\nauthor: Ann\n---\nThe body.\n";
+
     /// <summary>The refusal a press on a property's Save, or in its field, says while the row is
     /// saving (WorkspaceViewModel.AnnounceWriteInFlightRefusal).</summary>
     private const string WaitForTheSave = "Wait for the current save to finish.";
@@ -519,16 +523,18 @@ public sealed class PropertiesLandingTests
     });
 
     /// <summary>Plan 47 CB-46 (#2040 (a); one physical press, one step): Enter held in the
-    /// property's field saves once. The keyboard's own repeats arrive in the field while the write
-    /// is in flight, and in the republished row's field after it; NVDA's pairs arrive in the
-    /// republished field, the first where a hold's first repeat falls. Each pressed again: the
-    /// wait while the row was saving, and a second write after the republish. Now none does
-    /// anything. NVDA's pairs in the same field as the press read as new presses (HeldEnterRule),
-    /// so this fact sends them only once the field is the republished one.</summary>
+    /// property's field saves once. The keyboard's own repeats, or NVDA's pairs, arrive in the
+    /// field while the write is in flight, and in the republished row's field after it. With a
+    /// quick write NVDA's all arrive in the republished field, the first where a hold's first
+    /// repeat falls. Each pressed again: the wait while the row was saving, and a second write
+    /// after the republish. Now none does anything. NVDA's pairs in the same field as the press
+    /// read as new presses (HeldEnterRule), so while the row is saving their pace tells
+    /// (HeldKey.CameAtAHoldsPace; Codex round 1).</summary>
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void AnEnterHeldInTheFieldSavesOnceAndSaysNothingMore(bool underNvda) => RunSta(() =>
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    public void AnEnterHeldInTheFieldSavesOnceAndSaysNothingMore(bool underNvda, bool whileSaving) => RunSta(() =>
     {
         using var host = new ShownShell(("a.md", Note));
         using var sidebar = new ShownShellSidebar(host);
@@ -550,7 +556,11 @@ public sealed class PropertiesLandingTests
         }
 
         Assert.True(PumpedDispatcher.PumpUntil(() => write.Entered, TimeSpan.FromSeconds(30)), "premise: Enter in the field started no write");
-        if (!underNvda)
+        if (underNvda && whileSaving)
+        {
+            keys.Pairs(516, 3);
+        }
+        else if (whileSaving)
         {
             keys.RawRepeats(500, 3);
         }
@@ -561,7 +571,7 @@ public sealed class PropertiesLandingTests
         Assert.NotSame(field, republished);
         if (underNvda)
         {
-            keys.Pairs(516, 6);
+            keys.Pairs(whileSaving ? 657 : 516, 6);
         }
         else
         {
@@ -587,8 +597,8 @@ public sealed class PropertiesLandingTests
     /// Enter held in the field, while the row is saving says the refusal once. A WPF button clicks
     /// on every Enter key-down, so an Enter's repeats must press nothing (HeldKey); Space clicks
     /// once, at its key-up. The keyboard's own repeats: NVDA leaves Enter on a button to the
-    /// keyboard, and in a field it sends each repeat as a press of its own, which the held-key rule
-    /// cannot tell from presses.</summary>
+    /// keyboard, and what it sends in a field is in
+    /// <see cref="EachPressInAFieldWhileTheNotesWriteIsTakenSaysWaitOnce"/>.</summary>
     [Theory]
     [InlineData(Key.Enter, true)]
     [InlineData(Key.Space, true)]
@@ -631,6 +641,220 @@ public sealed class PropertiesLandingTests
             $"{key} held {(onSave ? "on Save" : "in the field")} for six repeats while the row was saving said '{WaitForTheSave}' {Refusals(said)} times, not once");
         Assert.True(ReferenceEquals(held, after), $"the held {key} sent the keys from {held} to {after}");
         Assert.Equal(1, Volatile.Read(ref writes.Value));
+    });
+
+    /// <summary>Plan 47 CB-46 (#2040 (a), PR 46-64; Codex round 1): while the title is saving, Enter
+    /// in its field, or in another property's field of the note, says the refusal once for each
+    /// press. Under NVDA a press and each repeat of it come as a key-down and a key-up in one step
+    /// (P), all in the one field, and only their pace tells them apart. In turn: a press held for three repeats, two presses 700 ms apart, a hold
+    /// and then a press as long after it as a first repeat would come, and a finger's two quick
+    /// presses, each let go (D and U). The keyboard's own repeats are in
+    /// <see cref="AKeyHeldWhileItsRowIsSavingSaysWaitOnce"/>.</summary>
+    [Theory]
+    [InlineData("title", "P2000 P2516 P2563 P2610", 1)]
+    [InlineData("title", "P2000 P2700", 2)]
+    [InlineData("title", "P2000 P2516 P2563 P2610 P3110", 2)]
+    [InlineData("title", "D2000 U2060 D2090 U2150", 2)]
+    [InlineData("author", "P2000 P2516 P2563 P2610", 1)]
+    [InlineData("author", "P2000 P2700", 2)]
+    public void EachPressInAFieldWhileTheNotesWriteIsTakenSaysWaitOnce(string property, string sent, int presses) => RunSta(() =>
+    {
+        using var host = new ShownShell(("a.md", TwoTexts));
+        using var sidebar = new ShownShellSidebar(host);
+        host.Shell.Activate();
+        (NotePropertiesViewModel properties, WorkspaceTabViewModel tab, PropertyRowViewModel title, _, _) = TitleChangedOnSave(host);
+        var writes = new StrongBox<int>();
+        using HeldWork write = HoldTheWrites(tab, writes);
+        using var keys = new TimedKeys(host.Shell);
+        keys.Down(0);
+        keys.Up(80);
+        Assert.True(PumpedDispatcher.PumpUntil(() => write.Entered, TimeSpan.FromSeconds(30)), "premise: Enter on Save started no write");
+        host.Settle();
+        TextBox field = RowControl<TextBox>(host, Row(properties, property));
+        Assert.True(field.Focus() && ReferenceEquals(field, Keyboard.FocusedElement), $"premise: the {property}'s field refused the keys while the title is saving");
+        int heard = host.Announced.Count;
+
+        foreach (string step in sent.Split(' '))
+        {
+            int at = int.Parse(step[1..], System.Globalization.CultureInfo.InvariantCulture);
+            switch (step[0])
+            {
+                case 'P':
+                    keys.Pair(at);
+                    break;
+                case 'D':
+                    keys.Down(at);
+                    break;
+                default:
+                    keys.Up(at);
+                    break;
+            }
+        }
+
+        host.Settle();
+        A11yEvent[] said = [.. host.Announced.Skip(heard)];
+        write.Release();
+        AwaitRepublished(properties, title);
+        write.AssertHeldUntilReleased();
+
+        Assert.True(
+            Refusals(said) == presses,
+            $"{sent} in the {property}'s field while the title was saving said '{WaitForTheSave}' {Refusals(said)} times, not {presses}");
+        Assert.Equal(1, Volatile.Read(ref writes.Value));
+    });
+
+    /// <summary>Plan 47 CB-46 (#2040 (a), PR 46-64): the title's write takes the note's, and Enter
+    /// in another property's field says the wait, pressed once or held under NVDA. Once the write
+    /// has landed and the rows are republished, the first Enter there saves that property, and
+    /// says no wait (green on both).</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AnotherPropertysEnterSavesOnceTheNotesWriteHasLanded(bool heldBefore) => RunSta(() =>
+    {
+        using var host = new ShownShell(("a.md", TwoTexts));
+        using var sidebar = new ShownShellSidebar(host);
+        host.Shell.Activate();
+        (NotePropertiesViewModel properties, WorkspaceTabViewModel tab, PropertyRowViewModel title, _, _) = TitleChangedOnSave(host);
+        TextBox field = RowControl<TextBox>(host, Row(properties, "author"));
+        field.Text = "Ann Lee";
+        var writes = new StrongBox<int>();
+        using HeldWork write = HoldTheWrites(tab, writes);
+        using var keys = new TimedKeys(host.Shell);
+        keys.Down(0);
+        keys.Up(80);
+        Assert.True(PumpedDispatcher.PumpUntil(() => write.Entered, TimeSpan.FromSeconds(30)), "premise: Enter on Save started no write");
+        host.Settle();
+        Assert.True(field.Focus() && ReferenceEquals(field, Keyboard.FocusedElement), "premise: the author's field refused the keys while the title is saving");
+        keys.Pair(2000);
+        if (heldBefore)
+        {
+            keys.Pairs(2516, 3);
+        }
+
+        write.Release();
+        AwaitRepublished(properties, title);
+        write.AssertHeldUntilReleased();
+        PropertyRowViewModel author = Row(properties, "author");
+        Assert.True(
+            Keyboard.FocusedElement is TextBox { Text: "Ann Lee" } now && ReferenceEquals(now.DataContext, author),
+            $"premise: the keys are not in the republished author's field with its draft, but on {Keyboard.FocusedElement}");
+        int heard = host.Announced.Count;
+
+        keys.Pair(3310);
+        AwaitRepublished(properties, author);
+
+        Assert.Equal(0, Refusals(host.Announced.Skip(heard)));
+        Assert.Equal(2, Volatile.Read(ref writes.Value));
+        Assert.Contains("author: Ann Lee", host.Read("a.md"), StringComparison.Ordinal);
+    });
+
+    /// <summary>Plan 47 CB-46 (#2040 (a), PR 46-64): the Add property sheet writes to the same note,
+    /// so while a write of the note is taken Enter in it says the same wait. Held, it says it once
+    /// for its press, or not at all when the press was the one that added. By the keyboard's own
+    /// repeats and by NVDA's pairs.</summary>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void AnEnterHeldInTheAddPropertySheetSaysWaitOncePerPress(bool underNvda, bool itAdds) => RunSta(() =>
+    {
+        using var host = new ShownShell(("a.md", Note));
+        using var sidebar = new ShownShellSidebar(host);
+        host.Shell.Activate();
+        (NotePropertiesViewModel properties, WorkspaceTabViewModel tab, PropertyRowViewModel title, _, _) = TitleChangedOnSave(host);
+        var writes = new StrongBox<int>();
+        using HeldWork write = HoldTheWrites(tab, writes);
+        using var keys = new TimedKeys(host.Shell);
+        if (!itAdds)
+        {
+            keys.Down(0);
+            keys.Up(80);
+            Assert.True(PumpedDispatcher.PumpUntil(() => write.Entered, TimeSpan.FromSeconds(30)), "premise: Enter on Save started no write");
+        }
+
+        host.Workspace.OpenAddPropertySheet();
+        TextBox key = host.Shell.AddPropertyKeyTextBox;
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => key.IsKeyboardFocused, TimeSpan.FromSeconds(10)),
+            $"premise: the sheet did not take the keys (they are on {Keyboard.FocusedElement})");
+        key.Text = "status";
+        host.Settle();
+        int heard = host.Announced.Count;
+
+        keys.Down(2000);
+        if (underNvda)
+        {
+            keys.Up(2000);
+        }
+
+        Assert.True(PumpedDispatcher.PumpUntil(() => write.Entered, TimeSpan.FromSeconds(30)), "premise: Enter in the sheet started no write");
+        if (underNvda)
+        {
+            keys.Pairs(2516, 3);
+        }
+        else
+        {
+            keys.RawRepeats(2500, 3);
+            keys.Up(2600);
+        }
+
+        host.Settle();
+        A11yEvent[] said = [.. host.Announced.Skip(heard)];
+        write.Release();
+        if (itAdds)
+        {
+            Assert.True(
+                PumpedDispatcher.PumpUntil(() => host.Workspace.AddPropertySheet is null && !properties.IsLoading, TimeSpan.FromSeconds(30)),
+                "the add never landed");
+        }
+        else
+        {
+            AwaitRepublished(properties, title);
+            host.Workspace.CloseAddPropertySheetCommand.Execute(null);
+        }
+
+        host.Settle();
+        write.AssertHeldUntilReleased();
+
+        int presses = itAdds ? 0 : 1;
+        Assert.True(
+            Refusals(said) == presses,
+            $"Enter held in the Add property sheet said '{WaitForTheSave}' {Refusals(said)} times, not {presses}: {string.Join(" | ", said)}");
+        Assert.Equal(1, Volatile.Read(ref writes.Value));
+        Assert.Equal(itAdds, host.Read("a.md").Contains("status:", StringComparison.Ordinal));
+    });
+
+    /// <summary>Plan 47 CB-46 (#2040 (a), PR 46-64): while no write of the note is taken, an Enter at a
+    /// hold's pace is judged as before: NVDA's pairs in the field of their press are presses, and
+    /// each acts. With the note itself unsaved each says to save it first, so none starts a write
+    /// (green on both).</summary>
+    [Fact]
+    public void ARowThatIsNotSavingTakesNvdasRepeatsAsItDid() => RunSta(() =>
+    {
+        using var host = new ShownShell(("a.md", Note));
+        using var sidebar = new ShownShellSidebar(host);
+        host.Shell.Activate();
+        (_, WorkspaceTabViewModel tab, PropertyRowViewModel title, TextBox field, _) = TitleChangedOnSave(host);
+        tab.Text += "\nAn unsaved line.\n";
+        host.Settle();
+        Assert.True(tab.IsDirty, "premise: the edit left the tab clean");
+        Assert.True(field.Focus() && ReferenceEquals(field, Keyboard.FocusedElement), "premise: the title's field refused the keys");
+        StrongBox<int> writes = CountTheWrites(tab);
+        using var keys = new TimedKeys(host.Shell);
+        int heard = host.Announced.Count;
+
+        keys.Pair(0);
+        keys.Pairs(516, 3);
+        host.Settle();
+
+        A11yEvent[] said = [.. host.Announced.Skip(heard)];
+        int saveFirst = said.Count(line => line is A11yEvent.HostComposed composed
+            && composed.Text.StartsWith("Save the note before editing properties.", StringComparison.Ordinal));
+        Assert.True(saveFirst == 4, $"a press and NVDA's three repeats said to save the note {saveFirst} times, not 4: {string.Join(" | ", said)}");
+        Assert.False(title.Saving, "the row was saving");
+        Assert.Equal(0, Volatile.Read(ref writes.Value));
     });
 
     /// <summary>Plan 47 CB-46 (#2040 (a), PR 46-64): once the write has landed, the row's draft is
