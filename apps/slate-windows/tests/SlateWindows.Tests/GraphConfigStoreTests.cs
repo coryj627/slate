@@ -306,8 +306,9 @@ public sealed class GraphConfigStoreTests : IDisposable
 
     /// <summary>WB-12 (#1475 bullet 1): the write is anchored to the root as
     /// it is now. After the vault folder is renamed under an open store, the
-    /// write throws <see cref="DirectoryNotFoundException"/> (which the
-    /// writer logs) and nothing is recreated at the old path: main's
+    /// write throws a <see cref="DirectoryNotFoundException"/> (the app's own
+    /// type, derived from it, since PR 46-19c; the writer logs it) and nothing
+    /// is recreated at the old path: main's
     /// <c>Directory.CreateDirectory</c> rebuilt the old root and its
     /// <c>.slate</c> there.</summary>
     [Fact]
@@ -319,7 +320,7 @@ public sealed class GraphConfigStoreTests : IDisposable
         Directory.Move(_root, moved);
         try
         {
-            Assert.Throws<DirectoryNotFoundException>(
+            Assert.ThrowsAny<DirectoryNotFoundException>(
                 () => store.Write(SlateUniffiMethods.GraphConfigDefault() with { ConnectionsDepth = 3 }));
             Assert.False(Directory.Exists(_root), "the write recreated the renamed vault's old root");
             Assert.Equal(

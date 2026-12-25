@@ -376,7 +376,7 @@ internal sealed class AnchoredVaultStore : IDisposable
         FileMode mode,
         uint flags) =>
         TryOpenChild(fileName, desiredAccess, share, mode, flags)
-        ?? throw new FileNotFoundException("Vault store child does not exist.");
+        ?? throw new AppFileNotFoundException("Vault store child does not exist.");
 
     private SafeFileHandle? TryOpenChild(
         string fileName,

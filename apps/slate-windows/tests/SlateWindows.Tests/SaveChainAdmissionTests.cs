@@ -7965,6 +7965,57 @@ public sealed class SaveChainAdmissionTests
             "the landed restore left no task-index repair pending at its publication");
     });
 
+    /// <summary>Plan 47 PR 46-62 (the owner's call): a Restore As whose copy
+    /// landed and whose index commit failed (#1123) is a Restore As, said the
+    /// way a version restore that landed is. It says the version was restored
+    /// as the copy, then core's caveat, both before the row's answer, and
+    /// raises no alert. The row is answered that it worked, and the copy
+    /// opens. Main raised a modal "Restored, not yet indexed" box, with a
+    /// title the host composed, in place of the caveat.</summary>
+    [Fact]
+    public void ARestoreAsThatLandedUnindexedSaysRestoredAsThenTheCaveatAndRaisesNoAlert() => RunSta(() =>
+    {
+        const string Destination = "cb46-62-landed-copy.md";
+        using var h = new Vault("cb46-62-landed-copy", ("a.md", "v0\n"));
+        HistoryVersionRow version = AnOlderVersion(h);
+        var alerts = new List<string>();
+        var answers = new List<(bool Ok, string? Refusal, int SpokenBefore)>();
+        h.Workspace.HistoryAlert = (title, message) => alerts.Add($"{title}: {message}");
+        h.Events.Clear();
+        try
+        {
+            WhileWritesLandUnindexed(
+                h,
+                "cb46-62-landed-copy",
+                () => h.Workspace.CommitRestoreAsVersion(
+                    version.ContentHashAfter,
+                    version.AbsoluteDate,
+                    Destination,
+                    (ok, refusal) => answers.Add((ok, refusal, h.Events.Count))),
+                () => answers.Count > 0,
+                "the landed Restore As answering its row");
+
+            Assert.Empty(alerts);
+            (bool Ok, string? Refusal, int SpokenBefore) answer = Assert.Single(answers);
+            Assert.True(answer.Ok, answer.Refusal);
+            A11yEvent.RestoredFileAs restored = Assert.IsType<A11yEvent.RestoredFileAs>(
+                Assert.Single(h.Events, e => e is A11yEvent.RestoredFileAs));
+            Assert.Equal(Destination, restored.Filename);
+            A11yEvent.CreatePublishedUnindexed caveat = Assert.IsType<A11yEvent.CreatePublishedUnindexed>(
+                Assert.Single(h.Events, e => e is A11yEvent.CreatePublishedUnindexed));
+            Assert.Equal(Destination, caveat.Name);
+            Assert.Contains(LandedUnindexedDetail, caveat.Reason, StringComparison.Ordinal);
+            Assert.True(h.Events.IndexOf(restored) < h.Events.IndexOf(caveat), "the caveat came before the Restore As's own line");
+            Assert.True(h.Events.IndexOf(caveat) < answer.SpokenBefore, "the row was answered before the caveat was said");
+            Assert.Equal(V1, h.Read(Destination));
+            Assert.Contains(h.Workspace.Groups.SelectMany(group => group.Tabs), tab => tab.Path == Destination);
+        }
+        finally
+        {
+            h.ReleaseAndDrain();
+        }
+    });
+
     /// <summary>Runs <paramref name="act"/> with core's after-write fault seam
     /// on every path holding <paramref name="label"/>, and pumps until
     /// <paramref name="ended"/>: those notes' bytes land and their index

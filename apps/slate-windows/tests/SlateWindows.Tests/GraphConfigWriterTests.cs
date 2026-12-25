@@ -125,7 +125,8 @@ public sealed partial class GraphConfigWriterTests : IDisposable
         {
             HostLog.ObserverForTests = previous;
         }
-        Assert.Contains("SlateWindows.GraphConfigPersistFailed (DirectoryNotFoundException)", logged);
+        // The root's missing-root arm throws the app's own type (PR 46-19c).
+        Assert.Contains("SlateWindows.GraphConfigPersistFailed (AppDirectoryNotFoundException)", logged);
         Assert.DoesNotContain(logged, line => line.Contains(_root, StringComparison.Ordinal));
         Assert.Equal(1, writer.FailedForTests);
         Assert.Null(writer.Newest(gone));
