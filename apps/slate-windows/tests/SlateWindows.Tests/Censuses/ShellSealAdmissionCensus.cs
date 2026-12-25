@@ -316,6 +316,137 @@ public sealed class ShellSealAdmissionCensus
     }
 
     /// <summary>
+    /// Plan 47 CB-46, PR 46-17b (#2218): the window's access-key gate is exactly the seal,
+    /// then the topmost surface. <see cref="CheckHandler"/> reads only the gate's first
+    /// condition, so it admits any arm after it; this pins the whole body and the helper it
+    /// asks (<see cref="AccessKeyGateBodies"/>). The seal stays first, a candidate outside a
+    /// sheet or an overlay loses its target, and so does a candidate inside whose target lies
+    /// outside (a label's); a candidate inside with its target inside keeps it, the editor
+    /// popover is no such surface, and UI Automation's reads, which carry no key, are
+    /// answered as before.
+    /// </summary>
+    [Fact]
+    public void TheAccessKeyGateIsTheSealThenTheTopmostSurfaceExactly()
+    {
+        string real = File.ReadAllText(Path.Combine(SourceText.ShellSourceRoot(), AccessKeyGateFile));
+        List<string> offenders = AccessKeyGateOffenders(Parse(real));
+        Assert.True(
+            offenders.Count == 0,
+            "the window's access-key gate is not its reviewed shape:\n  " + string.Join("\n  ", offenders));
+    }
+
+    /// <summary>
+    /// Each change planted in the gate's own file is refused: a surface check ahead of the
+    /// seal, an arm that clears a candidate inside the surface or every candidate, an arm
+    /// that gives a target, a helper that answers UI Automation's reads too, judges the
+    /// editor popover as a sheet, refuses the candidates inside, or keeps a target that lies
+    /// outside. The real file is clean first, so each finding is the planted change.
+    /// </summary>
+    [Theory]
+    [InlineData("the surface check ahead of the seal",
+        "if (SealTakes(e))\n        {\n            e.Target = null;\n        }\n        else if (IsBehindTheTopmostSurface(e))",
+        "if (IsBehindTheTopmostSurface(e))\n        {\n            e.Target = null;\n        }\n        else if (SealTakes(e))")]
+    [InlineData("an arm that clears a candidate inside the surface",
+        "else if (IsBehindTheTopmostSurface(e))",
+        "else if (!IsBehindTheTopmostSurface(e))")]
+    [InlineData("an arm that clears every candidate",
+        "else if (IsBehindTheTopmostSurface(e))",
+        "else")]
+    [InlineData("an arm that gives a target",
+        "else if (IsBehindTheTopmostSurface(e))\n        {\n            e.Target = null;",
+        "else if (IsBehindTheTopmostSurface(e))\n        {\n            e.Target = SettingsCloseButton;")]
+    [InlineData("a helper that answers UI Automation's reads too",
+        "e.Key is not null\n        && ",
+        "")]
+    [InlineData("a helper that judges the editor popover as a sheet",
+        "        && IsASheetOrAnOverlay(top)\n",
+        "")]
+    [InlineData("a helper that refuses the candidates inside",
+        "&& !(_openingLandings.TryGetValue(",
+        "&& (_openingLandings.TryGetValue(")]
+    [InlineData("a helper that keeps a target that lies outside",
+        "\n            && (e.Target is null || IsWithin(e.Target, opening.Surface))",
+        "")]
+    public void TheAccessKeyGateRefusesEachPlantedChange(string bypass, string from, string to)
+    {
+        string real = File.ReadAllText(Path.Combine(SourceText.ShellSourceRoot(), AccessKeyGateFile));
+        Assert.Empty(AccessKeyGateOffenders(Parse(real)));
+
+        List<string> found = AccessKeyGateOffenders(Parse(PlantedText(AccessKeyGateFile, from, to)));
+        Assert.True(found.Count > 0, $"the census admitted {bypass} in the window's access-key gate");
+    }
+
+    /// <summary>
+    /// Plan 47 CB-46, PR 46-17b (#2218): the access-key gate admits a key press only inside
+    /// the root its surface's opening landing recorded, so each root is pinned as well as
+    /// the gate. Each of the seventeen sheets and overlays records its landing once, with the
+    /// element <c>MainWindow.xaml</c> names for it as its root
+    /// (<see cref="OpeningLandingRootOf"/>); the one-stop forwarder and the registration
+    /// pass that root on unchanged; and <c>IsASheetOrAnOverlay</c> admits every surface but
+    /// the editor popover. A wider root, the workspace say, would let every access key
+    /// behind that surface through, and no fact would see it.
+    /// </summary>
+    [Fact]
+    public void EachOpeningLandingRecordsItsSurfacesOwnRoot()
+    {
+        List<string> offenders = OpeningLandingRootOffenders(ShellUnits(), WindowXamlNames());
+        Assert.True(
+            offenders.Count == 0,
+            "an opening landing does not record its surface's own root:\n  " + string.Join("\n  ", offenders));
+    }
+
+    /// <summary>
+    /// Each change planted in the shell's own sources is refused: a surface recorded with
+    /// the workspace or the window's content as its root, a surface recorded as another, a
+    /// forwarder or a registration that passes on another root, and the editor popover
+    /// admitted as a sheet. The real sources are clean first, so each finding is the
+    /// planted change.
+    /// </summary>
+    [Theory]
+    [InlineData("Settings recorded with the workspace as its root", "MainWindow.Settings.cs",
+        "ModalSurface.Settings,\n                SettingsOverlay,",
+        "ModalSurface.Settings,\n                WorkspaceRoot,")]
+    [InlineData("search recorded with the window's content as its root", "MainWindow.Search.cs",
+        "ModalSurface.SearchOverlay,\n                SearchOverlay,",
+        "ModalSurface.SearchOverlay,\n                (FrameworkElement)Content,")]
+    [InlineData("Move To recorded as Settings", "MainWindow.MoveTo.cs",
+        "ModalSurface.MoveTo,\n                MoveToOverlay,",
+        "ModalSurface.Settings,\n                SettingsOverlay,")]
+    [InlineData("the one-stop forwarder passing on another root", "MainWindow.Citations.cs",
+        "LandInOpeningSurface(which, surface, stop, stop.Focus, stillOpen);",
+        "LandInOpeningSurface(which, (FrameworkElement)Content, stop, stop.Focus, stillOpen);")]
+    [InlineData("the registration storing another root", "MainWindow.OpeningLandings.cs",
+        "_openingLandings[which] = new OpeningLanding(\n            surface,",
+        "_openingLandings[which] = new OpeningLanding(\n            (FrameworkElement)Content,")]
+    [InlineData("the editor popover admitted as a sheet", "MainWindow.ShellRegions.cs",
+        "topmost is { } surface && surface != ModalSurface.EditorPopover;",
+        "topmost is { } surface;")]
+    public void TheOpeningLandingRootsRefuseEachPlantedChange(string bypass, string file, string from, string to)
+    {
+        Assert.Empty(OpeningLandingRootOffenders(ShellUnits(), WindowXamlNames()));
+
+        CompilationUnitSyntax planted = Parse(PlantedText(file, from, to));
+        List<Unit> shell = [.. ShellUnits().Select(unit => unit.Name == file ? unit with { Root = planted } : unit)];
+        Assert.Contains(shell, unit => ReferenceEquals(unit.Root, planted));
+        Assert.True(
+            OpeningLandingRootOffenders(shell, WindowXamlNames()).Count > 0,
+            $"the census admitted {bypass}");
+    }
+
+    /// <summary>A root the window's XAML names nowhere is refused: the census reads the
+    /// names, so a renamed overlay cannot leave a stale root admitted.</summary>
+    [Fact]
+    public void TheOpeningLandingRootsRefuseARootTheWindowDoesNotName()
+    {
+        HashSet<string> names = WindowXamlNames();
+        Assert.True(names.Remove("SettingsOverlay"), "premise: MainWindow.xaml names no SettingsOverlay");
+
+        Assert.Contains(
+            OpeningLandingRootOffenders(ShellUnits(), names),
+            offender => offender.Contains("SettingsOverlay", StringComparison.Ordinal));
+    }
+
+    /// <summary>
     /// Codex round 7: a press the admission took still reaches
     /// <c>Control</c>'s own double-click detection, which listens past
     /// handled and raises a fresh, unhandled double-click on the control.
@@ -2681,6 +2812,201 @@ public sealed class ShellSealAdmissionCensus
         }
 
         return EventManager.GetRoutedEvents();
+    }
+
+    /// <summary>Plan 47 CB-46, PR 46-17b (#2218): the file that holds the window's
+    /// access-key gate.</summary>
+    private const string AccessKeyGateFile = "MainWindow.Seal.cs";
+
+    /// <summary>The window's access-key gate and the helper it asks, normalized: the seal
+    /// first, then a key press whose candidate, or the target it was given, lies outside the
+    /// topmost sheet or overlay. A popup opened inside the surface is inside it, through its
+    /// root's logical parent.</summary>
+    private static readonly Dictionary<string, string> AccessKeyGateBodies = new()
+    {
+        ["Window_AccessKeyPressed"] = "{if(SealTakes(e)){e.Target=null;}elseif(IsBehindTheTopmostSurface(e)){e.Target=null;}}",
+        ["IsBehindTheTopmostSurface"] = "e.Keyisnotnull&&OpenModalSurfaceis{}top&&IsASheetOrAnOverlay(top)"
+            + "&&!(_openingLandings.TryGetValue(top,outOpeningLanding?opening)"
+            + "&&e.OriginalSourceisDependencyObjectcandidate&&IsWithin(candidate,opening.Surface)"
+            + "&&(e.Targetisnull||IsWithin(e.Target,opening.Surface)))",
+    };
+
+    /// <summary>Each member of <see cref="AccessKeyGateBodies"/> declared once in
+    /// <paramref name="root"/>, with exactly its reviewed body; else an offender.</summary>
+    private static List<string> AccessKeyGateOffenders(CompilationUnitSyntax root)
+    {
+        var offenders = new List<string>();
+        foreach ((string name, string expected) in AccessKeyGateBodies)
+        {
+            MethodDeclarationSyntax[] declared = [.. root.DescendantNodes()
+                .OfType<MethodDeclarationSyntax>()
+                .Where(method => method.Identifier.ValueText == name)];
+            SyntaxNode? body = declared is [{ } only] ? (SyntaxNode?)only.Body ?? only.ExpressionBody?.Expression : null;
+            if (body is null || CSharpSource.Normalize(body) != expected)
+            {
+                offenders.Add($"{AccessKeyGateFile}: {name} is {(declared.Length == 1 ? "not exactly its reviewed body" : $"declared {declared.Length} times")}, "
+                    + "so the gate may let a key press reach a control behind a sheet or refuse one inside it");
+            }
+        }
+
+        return offenders;
+    }
+
+    /// <summary>Plan 47 CB-46, PR 46-17b (#2218): the root a sheet or an overlay records
+    /// for its opening landing, which the access-key gate admits candidates within: the
+    /// element <c>MainWindow.xaml</c> names for the surface, <c>&lt;surface&gt;Overlay</c>,
+    /// but for the two overlays whose elements carry other names.</summary>
+    private static string OpeningLandingRootOf(string surface) => surface switch
+    {
+        nameof(ModalSurface.QuickOpen) => "QuickSwitcherOverlay",
+        nameof(ModalSurface.SearchOverlay) => "SearchOverlay",
+        _ => surface + "Overlay",
+    };
+
+    /// <summary>The one-stop forwarder, and the call it makes, normalized.</summary>
+    private const string OpeningLandingForwarder = "FocusWhenReady";
+
+    private const string OpeningLandingForward = "LandInOpeningSurface(which,surface,stop,stop.Focus,stillOpen)";
+
+    /// <summary><c>IsASheetOrAnOverlay</c>'s body, normalized: every surface but the
+    /// editor popover.</summary>
+    private const string SheetOrOverlayBody = "topmostis{}surface&&surface!=ModalSurface.EditorPopover";
+
+    /// <summary>Each sheet and overlay records its opening landing once, with
+    /// <see cref="OpeningLandingRootOf"/> as its root, an element
+    /// <paramref name="windowNames"/> holds; the forwarder passes its own root on; the
+    /// registration is the one write to <c>_openingLandings</c> and stores its own
+    /// <c>surface</c> parameter unchanged; and <c>IsASheetOrAnOverlay</c> is declared once
+    /// with <see cref="SheetOrOverlayBody"/>. Else an offender.</summary>
+    private static List<string> OpeningLandingRootOffenders(IEnumerable<Unit> shell, IReadOnlySet<string> windowNames)
+    {
+        var offenders = new List<string>();
+        Dictionary<string, int> recorded = Enum.GetNames<ModalSurface>()
+            .Where(name => name != nameof(ModalSurface.EditorPopover))
+            .ToDictionary(name => name, _ => 0);
+        int stores = 0;
+        int sheetOrOverlay = 0;
+        foreach (Unit unit in shell)
+        {
+            foreach (InvocationExpressionSyntax call in unit.Root.DescendantNodes()
+                .OfType<InvocationExpressionSyntax>()
+                .Where(call => call.Expression is IdentifierNameSyntax { Identifier.ValueText: "LandInOpeningSurface" or OpeningLandingForwarder }))
+            {
+                if (call.Ancestors().OfType<MethodDeclarationSyntax>().FirstOrDefault()?.Identifier.ValueText == OpeningLandingForwarder)
+                {
+                    if (CSharpSource.Normalize(call) != OpeningLandingForward)
+                    {
+                        offenders.Add($"{unit.Name}:{Line(call)}: {OpeningLandingForwarder} does not pass its own surface and root on unchanged");
+                    }
+
+                    continue;
+                }
+
+                SeparatedSyntaxList<ArgumentSyntax> arguments = call.ArgumentList.Arguments;
+                string? surface = arguments.Count >= 2
+                    && arguments[0].NameColon is null
+                    && arguments[0].Expression is MemberAccessExpressionSyntax
+                    {
+                        Expression: IdentifierNameSyntax { Identifier.ValueText: nameof(ModalSurface) },
+                    } access
+                        ? access.Name.Identifier.ValueText
+                        : null;
+                if (surface is null || !recorded.ContainsKey(surface))
+                {
+                    offenders.Add($"{unit.Name}:{Line(call)}: an opening landing names no sheet or overlay as its first argument");
+                    continue;
+                }
+
+                recorded[surface]++;
+                string root = OpeningLandingRootOf(surface);
+                if (arguments[1].NameColon is not null
+                    || arguments[1].Expression is not IdentifierNameSyntax passed
+                    || passed.Identifier.ValueText != root)
+                {
+                    offenders.Add($"{unit.Name}:{Line(call)}: {surface}'s opening landing records {arguments[1].Expression} as its root, "
+                        + $"not {root}, so the access-key gate would judge its candidates against another element");
+                }
+            }
+
+            foreach (AssignmentExpressionSyntax write in unit.Root.DescendantNodes()
+                .OfType<AssignmentExpressionSyntax>()
+                .Where(write => write.Left is ElementAccessExpressionSyntax { Expression: IdentifierNameSyntax { Identifier.ValueText: "_openingLandings" } }))
+            {
+                stores++;
+                MethodDeclarationSyntax? method = write.Ancestors().OfType<MethodDeclarationSyntax>().FirstOrDefault();
+                SeparatedSyntaxList<ParameterSyntax>? parameters = method?.ParameterList.Parameters;
+                SeparatedSyntaxList<ArgumentSyntax>? stored = (write.Right as BaseObjectCreationExpressionSyntax)?.ArgumentList?.Arguments;
+                bool storesItsOwnRoot = method is { Identifier.ValueText: "LandInOpeningSurface" }
+                    && parameters is { Count: >= 2 } named
+                    && named[0].Identifier.ValueText == "which"
+                    && named[1].Identifier.ValueText == "surface"
+                    && CSharpSource.Normalize(write.Left) == "_openingLandings[which]"
+                    && stored is { Count: >= 1 } values
+                    && values[0].NameColon is null
+                    && values[0].Expression is IdentifierNameSyntax { Identifier.ValueText: "surface" }
+                    && !method.DescendantNodes().OfType<AssignmentExpressionSyntax>()
+                        .Any(other => other.Left is IdentifierNameSyntax { Identifier.ValueText: "surface" });
+                if (!storesItsOwnRoot)
+                {
+                    offenders.Add($"{unit.Name}:{Line(write)}: a write to _openingLandings that is not LandInOpeningSurface storing its own surface");
+                }
+            }
+
+            foreach (InvocationExpressionSyntax add in unit.Root.DescendantNodes()
+                .OfType<InvocationExpressionSyntax>()
+                .Where(call => call.Expression is MemberAccessExpressionSyntax
+                {
+                    Expression: IdentifierNameSyntax { Identifier.ValueText: "_openingLandings" },
+                    Name.Identifier.ValueText: "Add" or "TryAdd",
+                }))
+            {
+                offenders.Add($"{unit.Name}:{Line(add)}: _openingLandings is written outside LandInOpeningSurface");
+            }
+
+            foreach (MethodDeclarationSyntax method in unit.Root.DescendantNodes()
+                .OfType<MethodDeclarationSyntax>()
+                .Where(method => method.Identifier.ValueText == "IsASheetOrAnOverlay"))
+            {
+                sheetOrOverlay++;
+                if (method.ExpressionBody is null || CSharpSource.Normalize(method.ExpressionBody.Expression) != SheetOrOverlayBody)
+                {
+                    offenders.Add($"{unit.Name}:{Line(method)}: IsASheetOrAnOverlay is not every surface but the editor popover");
+                }
+            }
+        }
+
+        foreach ((string surface, int count) in recorded)
+        {
+            if (count != 1)
+            {
+                offenders.Add($"{surface} records its opening landing {count} time(s), not once");
+            }
+
+            if (!windowNames.Contains(OpeningLandingRootOf(surface)))
+            {
+                offenders.Add($"MainWindow.xaml names no element {OpeningLandingRootOf(surface)}, {surface}'s root");
+            }
+        }
+
+        if (stores != 1)
+        {
+            offenders.Add($"_openingLandings is written {stores} time(s), not once, in LandInOpeningSurface");
+        }
+
+        if (sheetOrOverlay != 1)
+        {
+            offenders.Add($"IsASheetOrAnOverlay is declared {sheetOrOverlay} time(s), not once");
+        }
+
+        return offenders;
+    }
+
+    /// <summary>The names <c>MainWindow.xaml</c> gives its elements.</summary>
+    private static HashSet<string> WindowXamlNames()
+    {
+        XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
+        XElement window = ShellXaml().Single(file => file.Name == "MainWindow.xaml").Root;
+        return [.. window.DescendantsAndSelf().Select(element => (string?)element.Attribute(x + "Name")).OfType<string>()];
     }
 
     /// <summary>The owned-window guard.</summary>

@@ -28,6 +28,13 @@ internal sealed partial class FilesSidebarViewModel
     private readonly SemaphoreSlim _treeProviderLane = new(1, 1);
     private CancellationTokenSource? _treeRefreshCancellation;
     private CancellationTokenSource? _bulkExpandCancellation;
+
+    /// <summary>Plan 47 CB-46 (#1955 comment 7080803604, item 5): how many
+    /// Expand loaded folders runs were cancelled while live and have not yet
+    /// reached their last step. Such a run's read may still be out, so it
+    /// counts as a folder load (<see cref="IsLoadingChildren"/>) while
+    /// Expand loaded folders already reads as free.</summary>
+    private int _cancelledBulkRunsReading;
     private Task _treeRefreshCompletion = Task.CompletedTask;
     private Task _expandLoadedCompletion = Task.CompletedTask;
     private int _treeGeneration;
@@ -749,7 +756,11 @@ internal sealed partial class FilesSidebarViewModel
         // node the previous tree had not materialised. Plan 47 CB-39: one more
         // listing step for it, which seats it, opens the next folder on its
         // path, or ends a wait for a row this publication shows is not there.
-        AdvanceWaitingReveal();
+        // Plan 47 CB-46 (#1955): a step that throws is logged and ends the
+        // wait; the tree has published, so the rest of this publication (the
+        // selection's reconcile, the check projection, the status) runs, and
+        // no failure line is said.
+        AdvanceWaitingRevealKeepingThePublication();
         ReconcileSelectionAfterPublication(place, treeRow, keysRow, outcome.ListRowFile, moved);
 
         // Project the AUTHORITATIVE checked set onto the published
@@ -923,11 +934,14 @@ internal sealed partial class FilesSidebarViewModel
         }
 
         Task treeRefresh = _treeRefreshCompletion;
-        IsExpandingLoaded = true;
         // Plan 47 CB-39: the folder the run is reading, until it lists it.
         FileTreeNodeViewModel? reading = null;
         try
         {
+            // Plan 47 CB-46 (the red team's N-2): inside the try, so a handler
+            // that throws as the flag turns on fails the run like any other
+            // failure, and the finally still lets the run go.
+            IsExpandingLoaded = true;
             await treeRefresh.WaitAsync(token);
             token.ThrowIfCancellationRequested();
             int generation = _treeGeneration;
@@ -993,8 +1007,10 @@ internal sealed partial class FilesSidebarViewModel
 
                 // Plan 47 CB-39: a waiting Reveal seats when this run lists
                 // its row; it opens no folder here (the run opens them, and a
-                // load would cancel the run).
-                AdvanceWaitingReveal(mayExpand: false);
+                // load would cancel the run). Plan 47 CB-46 (#1955): a step
+                // that throws is logged and ends the wait; the folder stays
+                // listed and the run goes on.
+                AdvanceWaitingRevealKeepingThePublication(mayExpand: false);
                 await Task.Yield();
             }
         }
@@ -1003,32 +1019,61 @@ internal sealed partial class FilesSidebarViewModel
         }
         catch (Exception exception)
         {
-            // Plan 47 CB-39: a Reveal waiting through the folder whose read
-            // failed ends, as it does when that folder's own load fails. A
-            // Reveal waiting through any other folder keeps its step below.
-            if (reading is not null)
+            // Plan 47 CB-46 (the red team's L-A on ec891975; Codex round 1 on
+            // 27ae92b3..43258678): a read that did not stop at the run's cancel
+            // can still fail afterwards. A cancelled run's failure is logged
+            // only: the reader cancelled it (Collapse all, a folder opened by
+            // hand, a refresh, a refused close, a newer run), so it says no
+            // failure line and ends no Reveal. A Reveal still waiting then is
+            // one its canceller left or one asked after the cancel: a newer run
+            // or the folder's own load lists the folder for it, or the step
+            // below loads it afresh. A newer run owns the work only after its
+            // cancel, so it is counted as cancelled too.
+            if (token.IsCancellationRequested || ANewerBulkRunOwns(cancellation))
             {
-                EndWaitingRevealThrough(reading);
+                HostLog.Write(HostDiagnosticEvent.SidebarBulkExpansionFailed, exception);
             }
+            else
+            {
+                // Plan 47 CB-39: a Reveal waiting through the folder whose read
+                // failed ends, as it does when that folder's own load fails. A
+                // Reveal waiting through any other folder keeps its step below.
+                if (reading is not null)
+                {
+                    EndWaitingRevealThrough(reading);
+                }
 
-            ReportExpansionFailure(exception);
+                ReportExpansionFailure(exception);
+            }
         }
         finally
         {
-            IsExpandingLoaded = false;
             // Plan 47 CB-39: a Reveal still waiting takes its next step, which may
             // open a folder the run listed but did not, cancelled or not. A run
             // cancelled by a folder the reader opened by hand leaves the Reveal's
             // own folder unlisted, and that folder's load lists nothing on the
             // Reveal's path (and may fail), so this step is what lists it. A
             // refused close, the shutdown, a close's cancelled refresh, Collapse
-            // all and a failed read of the Reveal's own folder have ended the
-            // wait already, so the step finds nothing. After a refresh, the load
-            // the step may start is the one that lists the folder: the refresh
-            // leaves a folder whose own load runs to that load
-            // (ListsItsRowsAgain).
-            AdvanceWaitingReveal();
+            // all and a live run's failed read of the Reveal's own folder have
+            // ended the wait already, so the step finds nothing; a Reveal asked
+            // after one of them is the reader's, and the step walks it (a
+            // folder whose own load is running is left to that load). After a
+            // refresh, the load the step may start is the one that lists the
+            // folder: the refresh leaves a folder whose own load runs to that
+            // load (ListsItsRowsAgain). Plan 47 CB-46 (#1955): a step that throws
+            // is logged and ends the wait.
+            //
+            // Plan 47 CB-46 (#1955 comment 7080803604, item 5; the lead's
+            // calls): the run lets go of its cancellation before the step, so a
+            // load the step starts cancels nothing of this run's. A run that
+            // still owns it turns Expand loaded folders off here; a run that
+            // was cancelled while live was turned off by that cancel, and only
+            // stops counting as a folder load. When a newer run owns the
+            // cancellation, that run lists the folders and takes its own steps,
+            // so this run takes none: a load it started would cancel the newer
+            // run. When no run owns it, the step runs as before.
             bool ownsCancellation = false;
+            bool newerRunOwns = false;
             lock (_bulkExpandCancellationGate)
             {
                 if (ReferenceEquals(_bulkExpandCancellation, cancellation))
@@ -1036,12 +1081,42 @@ internal sealed partial class FilesSidebarViewModel
                     _bulkExpandCancellation = null;
                     ownsCancellation = true;
                 }
+                else
+                {
+                    newerRunOwns = _bulkExpandCancellation is not null;
+                }
+            }
+
+            if (ownsCancellation)
+            {
+                IsExpandingLoaded = false;
+            }
+            else
+            {
+                _ = Interlocked.Decrement(ref _cancelledBulkRunsReading);
+            }
+
+            if (!newerRunOwns)
+            {
+                AdvanceWaitingRevealKeepingThePublication();
             }
 
             if (ownsCancellation)
             {
                 cancellation.Dispose();
             }
+        }
+    }
+
+    /// <summary>Plan 47 CB-46 (the red team's L-A): whether a run other than
+    /// the one <paramref name="cancellation"/> belongs to owns Expand loaded
+    /// folders now.</summary>
+    private bool ANewerBulkRunOwns(CancellationTokenSource cancellation)
+    {
+        lock (_bulkExpandCancellationGate)
+        {
+            return _bulkExpandCancellation is not null
+                && !ReferenceEquals(_bulkExpandCancellation, cancellation);
         }
     }
 
@@ -1109,6 +1184,27 @@ internal sealed partial class FilesSidebarViewModel
             _bulkExpandCancellation = null;
         }
 
+        if (cancellation is not null)
+        {
+            // Plan 47 CB-46 (#1955 comment 7080803604, item 5): a live run is
+            // cancelled, so Expand loaded folders is free at once and a press
+            // starts a new run. The cancelled run's read may still be out; it
+            // counts as a folder load until the run's last step, so a close is
+            // still refused under it (the lead's option (i)).
+            _ = Interlocked.Increment(ref _cancelledBulkRunsReading);
+            try
+            {
+                IsExpandingLoaded = false;
+            }
+            catch (Exception exception)
+            {
+                // A handler that throws on the state change must not keep the
+                // run from being cancelled below: nothing else holds its
+                // cancellation any more (Codoki on #2225).
+                HostLog.Write(HostDiagnosticEvent.SidebarBulkExpansionShutdownFailed, exception);
+            }
+        }
+
         CancelAndDisposeWithoutThrowing(
             cancellation,
             HostDiagnosticEvent.SidebarBulkExpansionShutdownFailed);
@@ -1149,7 +1245,9 @@ internal sealed partial class FilesSidebarViewModel
     /// the late seat #1670 names.</summary>
     public void CancelExpandLoaded()
     {
-        bool running = IsExpandingLoaded;
+        // Plan 47 CB-46 (item 5): a run cancelled earlier whose read is still
+        // out is running here too, so a refused close still ends the wait.
+        bool running = IsExpandingLoaded || Volatile.Read(ref _cancelledBulkRunsReading) > 0;
         CancelBulkExpansion();
         if (running)
         {

@@ -8,12 +8,13 @@
 // shell's is pinned here — on Roslyn's semantic model of the shell's source,
 // not on text:
 //   * no message box in the shell is ownerless;
-//   * every owned box, raised directly or through the close prompt's display
-//     seam, is owned by `this` typed MainWindow — or, inside a named
-//     owner-taking helper, by that helper's own (non-nullable) owner
-//     parameter;
+//   * every owned box, raised directly or through a display seam (the close
+//     prompt's or the Bases delete box's), is owned by `this` typed
+//     MainWindow or, inside a named owner-taking helper, by that helper's
+//     own (non-nullable) owner parameter;
 //   * every call of every such helper hands it the shell (`this`,
-//     MainWindow).
+//     MainWindow);
+//   * every display seam is called at least once.
 
 using System.Collections.Immutable;
 using Microsoft.CodeAnalysis;
@@ -26,9 +27,10 @@ namespace SlateWindows.Tests.Censuses;
 [Trait("census", "shell-prompt-owner")]
 public sealed class ShellPromptOwnerCensus
 {
-    /// <summary>The close prompt's display seam, which stands where its
-    /// message box does (MainWindow.ShowUnsavedClosePrompt).</summary>
-    private const string DisplaySeam = "ShowUnsavedClosePrompt";
+    /// <summary>The display seams, each standing where its message box does:
+    /// the close prompt's (MainWindow.ShowUnsavedClosePrompt) and the Bases
+    /// delete box's (MainWindow.ShowBasesDeletePrompt, #2233).</summary>
+    private static readonly string[] DisplaySeams = ["ShowUnsavedClosePrompt", "ShowBasesDeletePrompt"];
 
     /// <summary>The helpers that raise a box for an owner they are handed,
     /// by containing type and name. Each owner parameter is non-nullable
@@ -88,13 +90,24 @@ public sealed class ShellPromptOwnerCensus
                 helperCalls.GetValueOrDefault($"{type}.{method}") > 0,
                 $"the shell no longer calls {type}.{method} — drop it from OwnerTakingHelpers");
         }
+
+        // #2233: a box raised past its display seam is still owned by the shell, so the owner
+        // check passes it, and a hosted fact that replaces the seam then waits on a native box.
+        foreach (string seam in DisplaySeams)
+        {
+            Assert.True(
+                helperCalls.GetValueOrDefault(seam) > 0,
+                $"the shell never calls {seam}, so its box is raised past it: call it, or drop it from DisplaySeams");
+        }
     }
 
     /// <summary>The detector on planted sources: an ownerless box; a helper
     /// that is not named, called with null; a named helper handed null, or
     /// a window that is not the shell; a box whose owner is merely NAMED
-    /// "owner"; an ownerless box taken as a method group (#1308); and the
-    /// shipped shapes, which pass.</summary>
+    /// "owner"; an ownerless box taken as a method group (#1308); a property
+    /// that is no display seam holding the box as a method group (#2233); and
+    /// the shipped shapes, the Bases delete box's seam called with the shell
+    /// among them, which pass.</summary>
     [Theory]
     [InlineData("class Other { void M() { MessageBox.Show(\"text\"); } }", 1)]
     [InlineData("class Other { static void Warn(Window? owner) { if (owner is null) { MessageBox.Show(\"t\"); return; } MessageBox.Show(owner, \"t\"); } void M() { Warn(null); } }", 2)]
@@ -103,8 +116,21 @@ public sealed class ShellPromptOwnerCensus
     [InlineData("partial class MainWindow { void M() { WorkspaceViewModel.ShowHistoryAlert(this, \"t\", \"m\"); MessageBox.Show(this, \"t\"); } }", 0)]
     [InlineData("partial class MainWindow { void M() { WorkspaceViewModel.ShowHistoryAlert(new MainWindow(), \"t\", \"m\"); } }", 1)]
     [InlineData("class Other { void M() { System.Func<string, MessageBoxResult> prompt = MessageBox.Show; prompt(\"x\"); } }", 1)]
+    [InlineData("partial class MainWindow { System.Func<Window, string, MessageBoxResult> ShowBasesDeletePrompt { get; set; } = MessageBox.Show; void M() { ShowBasesDeletePrompt(this, \"t\"); } }", 0)]
+    [InlineData("partial class MainWindow { System.Func<Window, string, MessageBoxResult> ShowOtherPrompt { get; set; } = MessageBox.Show; }", 1)]
     public void TheDetectorRejectsEveryPromptTheShellDoesNotOwn(string planted, int expected) =>
         Assert.Equal(expected, Offenders(Planted(nullableOwner: false, planted)).Offenders.Count);
+
+    /// <summary>#2233: a display seam handed a window that is not the shell is rejected for its
+    /// owner, at the call, while the seam's own method group stays admitted.</summary>
+    [Fact]
+    public void ADisplaySeamHandedAnotherWindowIsRejectedForItsOwner()
+    {
+        string offender = Assert.Single(Offenders(Planted(
+            nullableOwner: false,
+            "partial class MainWindow { System.Func<Window, string, MessageBoxResult> ShowBasesDeletePrompt { get; set; } = MessageBox.Show; void M() { ShowBasesDeletePrompt(new MainWindow(), \"t\"); } }")).Offenders);
+        Assert.Contains("ShowBasesDeletePrompt's owner is not the shell", offender, StringComparison.Ordinal);
+    }
 
     /// <summary>A named helper whose owner could be null is itself rejected:
     /// its box would be ownerless the day a caller passed null.</summary>
@@ -205,12 +231,13 @@ public sealed class ShellPromptOwnerCensus
                     continue;
                 }
 
-                if (target is IPropertySymbol { Name: DisplaySeam })
+                if (target is IPropertySymbol seamProperty && DisplaySeams.Contains(seamProperty.Name))
                 {
                     boxes++;
+                    helperCalls[seamProperty.Name] = helperCalls.GetValueOrDefault(seamProperty.Name) + 1;
                     if (arguments.Count == 0 || !IsTheShell(model, arguments[0].Expression))
                     {
-                        offenders.Add($"{where} {DisplaySeam}'s owner is not the shell");
+                        offenders.Add($"{where} {seamProperty.Name}'s owner is not the shell");
                     }
 
                     continue;
@@ -228,9 +255,9 @@ public sealed class ShellPromptOwnerCensus
 
             // WB-15 (#1308): a box or helper taken as a METHOD GROUP is
             // called through its delegate's Invoke, which the pass above
-            // never sees. Only the close prompt's display seam may hold one —
-            // the owner-taking overload, its owner checked where the seam is
-            // called.
+            // never sees. Only a display seam may hold one, as its initial
+            // value: the owner-taking overload, its owner checked where the
+            // seam is called.
             foreach (ExpressionSyntax group in root.DescendantNodes()
                 .OfType<ExpressionSyntax>()
                 .Where(expression => expression is IdentifierNameSyntax or MemberAccessExpressionSyntax
@@ -257,7 +284,8 @@ public sealed class ShellPromptOwnerCensus
 
                 bool theSeam = box
                     && referenced.Parameters.FirstOrDefault()?.Type.Name == "Window"
-                    && group.Ancestors().OfType<PropertyDeclarationSyntax>().FirstOrDefault() is { Identifier.ValueText: DisplaySeam } seam
+                    && group.Ancestors().OfType<PropertyDeclarationSyntax>().FirstOrDefault() is { } seam
+                    && DisplaySeams.Contains(seam.Identifier.ValueText)
                     && seam.Initializer?.Value == group;
                 if (!theSeam)
                 {

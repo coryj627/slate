@@ -7,6 +7,8 @@ using System.Windows.Input;
 using System.Windows.Threading;
 using SlateWindows.FileManagement;
 using SlateWindows.Templates;
+using A11yEvent = uniffi.slate_uniffi.A11yEvent;
+using A11yPriority = uniffi.slate_uniffi.A11yPriority;
 
 namespace SlateWindows.Tests;
 
@@ -505,9 +507,10 @@ public sealed partial class SheetOpeningTests
 
     /// <summary>Move To open from the Files tree with its destination folders published, then
     /// a card's editor presented over it, holding the keys. The folders are listed off the UI
-    /// thread, and a listing that publishes while the card editor is on top closes Move To
-    /// (#2053, found by #2049's probe run 45292145048), so a fact that opened the card editor
-    /// before then would find Move To gone for that reason and not for the one it tests.</summary>
+    /// thread; waiting for them keeps a listing that lands beneath the card editor, and the
+    /// line it holds, out of the facts about the landing. Such a listing is
+    /// <see cref="MoveToWhoseFoldersArriveBeneathAnotherSheetStaysOpen"/>'s (#2053, found by
+    /// #2049's probe run 45292145048).</summary>
     private static void OpenTheCardEditorOverMoveTo(Bench bench)
     {
         bench.OpenTheTab(Board);
@@ -534,6 +537,193 @@ public sealed partial class SheetOpeningTests
         bench.Host.Settle();
         Assert.Equal(ModalSurface.CanvasCardEditor, bench.Shell.OpenModalSurface);
         Assert.True(KeysFirstRecorder.TheKeysAreIn(bench.Shell.CanvasCardEditorOverlay), $"premise: the card editor holds the keys (they are on {Describe(Keyboard.FocusedElement)})");
+    }
+
+    /// <summary>What Move To's status says, and the sidebar speaks, when its destination folders
+    /// are all listed.</summary>
+    private const string MoveToLoadedLine = "Destination folders loaded.";
+
+    /// <summary>#2053: Move To whose destination folders arrive while a card's editor sits over
+    /// it stays open beneath it with the folders listed, and takes the keys back when the card
+    /// editor closes.</summary>
+    [Fact]
+    public void MoveToWhoseFoldersArriveBeneathAnotherSheetStaysOpen() => RunSta(() =>
+    {
+        using var bench = new Bench();
+        List<(string Text, A11yPriority Priority, ModalSurface? OnTop)> heard = [];
+        MoveToPickerViewModel picker = ListMoveToBeneathTheCardEditor(bench, heard);
+        Assert.True(
+            ReferenceEquals(picker, bench.Sidebar!.MoveToSheet),
+            "Move To closed itself when its folders arrived beneath the card editor");
+        Assert.Equal(MoveToLoadState.Ready, picker.State);
+        Assert.Equal(ModalSurface.CanvasCardEditor, bench.Shell.OpenModalSurface);
+
+        bench.Workspace.CloseCanvasCardEditor();
+        bench.Host.Settle();
+        bench.Host.Settle();
+        Assert.Equal(ModalSurface.MoveTo, bench.Shell.OpenModalSurface);
+        Assert.Same(picker, bench.Sidebar.MoveToSheet);
+        Assert.Contains(picker.Rows, row => row.Kind == MoveToRowKind.Folder && row.Destination == "Templates");
+        Assert.True(
+            KeysFirstRecorder.TheKeysAreIn(bench.Shell.MoveToOverlay),
+            $"once the card editor closed the keys rested on {Describe(Keyboard.FocusedElement)}, outside Move To");
+    });
+
+    /// <summary>#2053 (the lead's call (i)): the count line of a listing that lands beneath the
+    /// card editor is not said while the card editor is on top. It is said once, at its own
+    /// priority, when the card editor has closed and Move To is the topmost surface again.</summary>
+    [Fact]
+    public void AListingsLineHeldBeneathAnotherSheetIsSaidOnceMoveToIsOnTopAgain() => RunSta(() =>
+    {
+        using var bench = new Bench();
+        List<(string Text, A11yPriority Priority, ModalSurface? OnTop)> heard = [];
+        MoveToPickerViewModel picker = ListMoveToBeneathTheCardEditor(bench, heard);
+        Assert.DoesNotContain(heard, line => line.Text == MoveToLoadedLine);
+        Assert.Equal(ModalSurface.CanvasCardEditor, bench.Shell.OpenModalSurface);
+
+        bench.Workspace.CloseCanvasCardEditor();
+        bench.Host.Settle();
+        bench.Host.Settle();
+        bench.Host.Settle();
+
+        (string Text, A11yPriority Priority, ModalSurface? OnTop) said = Assert.Single(heard, line => line.Text == MoveToLoadedLine);
+        Assert.Equal(A11yPriority.Medium, said.Priority);
+        Assert.Equal(ModalSurface.MoveTo, said.OnTop);
+        Assert.Same(picker, bench.Sidebar!.MoveToSheet);
+    });
+
+    /// <summary>#2053 (the lead's call (i)): a line held beneath the card editor is dropped when
+    /// Move To closes before it is on top again, so the card editor's close says nothing for
+    /// it.</summary>
+    [Fact]
+    public void AListingsLineHeldBeneathAnotherSheetIsDroppedWhenMoveToClosesFirst() => RunSta(() =>
+    {
+        using var bench = new Bench();
+        List<(string Text, A11yPriority Priority, ModalSurface? OnTop)> heard = [];
+        MoveToPickerViewModel picker = ListMoveToBeneathTheCardEditor(bench, heard);
+        Assert.True(
+            ReferenceEquals(picker, bench.Sidebar!.MoveToSheet),
+            "premise: Move To is open beneath the card editor with its folders listed; it closed itself as they arrived");
+        Assert.DoesNotContain(heard, line => line.Text == MoveToLoadedLine);
+
+        Assert.True(bench.Sidebar.HoldsAMoveToLine, "premise: the listing's line waits for Move To to be on top again");
+
+        picker.CancelCommand.Execute(null);
+        Assert.False(bench.Sidebar.HoldsAMoveToLine, "Move To's cancel left its listing's line held");
+        bench.Host.Settle();
+        Assert.Null(bench.Sidebar.MoveToSheet);
+        Assert.Equal(ModalSurface.CanvasCardEditor, bench.Shell.OpenModalSurface);
+
+        bench.Workspace.CloseCanvasCardEditor();
+        bench.Host.Settle();
+        bench.Host.Settle();
+        bench.Host.Settle();
+        Assert.Null(bench.Shell.OpenModalSurface);
+        Assert.DoesNotContain(heard, line => line.Text == MoveToLoadedLine);
+    });
+
+    /// <summary>#2053 (the lead's call (i)), the failure's twin: a listing that fails beneath the
+    /// card editor leaves Move To open and still loading, says nothing while the card editor is
+    /// on top, and lands the failure and says it once, at High, when Move To is the topmost
+    /// surface again. Its Try again is
+    /// then shown and on, so Tab reaches it and a screen reader does not call it unavailable:
+    /// the button reads its command only when the command says it changed.</summary>
+    [Fact]
+    public void AListingsFailureHeldBeneathAnotherSheetIsSaidOnceMoveToIsOnTopAgain() => RunSta(() =>
+    {
+        const string failure = "Could not load destination folders. Try again or cancel.";
+        using var bench = new Bench();
+        List<(string Text, A11yPriority Priority, ModalSurface? OnTop)> heard = [];
+        MoveToPickerViewModel picker = ListMoveToBeneathTheCardEditor(bench, heard, failTheListing: true);
+        Assert.True(
+            ReferenceEquals(picker, bench.Sidebar!.MoveToSheet),
+            "Move To closed itself when its listing failed beneath the card editor");
+        Assert.Equal(MoveToLoadState.Loading, picker.State);
+        Assert.True(bench.Sidebar.HoldsAMoveToLine, "premise: the failure waits for Move To to be on top again");
+        Assert.DoesNotContain(heard, line => line.Text == failure);
+        Assert.Equal(ModalSurface.CanvasCardEditor, bench.Shell.OpenModalSurface);
+
+        bench.Workspace.CloseCanvasCardEditor();
+        bench.Host.Settle();
+        bench.Host.Settle();
+        bench.Host.Settle();
+
+        (string Text, A11yPriority Priority, ModalSurface? OnTop) said = Assert.Single(heard, line => line.Text == failure);
+        Assert.Equal(A11yPriority.High, said.Priority);
+        Assert.Equal(ModalSurface.MoveTo, said.OnTop);
+        Assert.Same(picker, bench.Sidebar.MoveToSheet);
+        Assert.Equal(MoveToLoadState.Failed, picker.State);
+        Assert.True(picker.CanRetry, "Move To's failure offers no retry once it is on top again");
+        Button retry = ShownShell.Descendants(bench.Shell.MoveToOverlay).OfType<Button>()
+            .Single(button => System.Windows.Automation.AutomationProperties.GetAutomationId(button) == "MoveToRetry");
+        Assert.True(retry.IsVisible, "premise: Move To's Try again is shown once its failure is on top");
+        Assert.True(
+            retry.IsEnabled,
+            "Move To's Try again stayed off once Move To was on top again: its command said it changed only while the card editor was on top");
+    });
+
+    /// <summary>#2053: Move To opened from the Files tree with its destination listing held on
+    /// <see cref="FilesSidebarViewModel.BeforeMoveToPageForTesting"/>, a card's editor presented
+    /// over it, then the listing let go and run to its end, so its folders, or its failure when
+    /// <paramref name="failTheListing"/>, arrive while the card editor is on top. Each line the
+    /// sidebar composes goes to <paramref name="heard"/> with the surface on top as it is said.
+    /// Returns the picker Move To opened with.</summary>
+    private static MoveToPickerViewModel ListMoveToBeneathTheCardEditor(
+        Bench bench, List<(string Text, A11yPriority Priority, ModalSurface? OnTop)> heard, bool failTheListing = false)
+    {
+        bench.OpenTheTab(Board);
+        bench.SelectTheCard("alpha");
+        bench.AttachASidebarAndSelect(Note, line =>
+        {
+            if (line is A11yEvent.HostComposed composed)
+            {
+                heard.Add((composed.Text, composed.Priority, bench.Shell.Dispatcher.CheckAccess() ? bench.Shell.OpenModalSurface : null));
+            }
+        });
+        bench.Shell.Activate();
+        bench.Host.Settle();
+        using var held = new HeldWork(hook => bench.Sidebar!.BeforeMoveToPageForTesting = HoldTheListing(hook, failTheListing));
+        bench.Sidebar!.MoveToCommand.Execute(null);
+        bench.Host.Settle();
+        Assert.Equal(ModalSurface.MoveTo, bench.Shell.OpenModalSurface);
+        MoveToPickerViewModel picker = Assert.IsType<MoveToPickerViewModel>(bench.Sidebar.MoveToSheet);
+        held.WaitUntilEntered();
+
+        bench.Workspace.OpenCanvasCardEditor();
+        bench.Host.Settle();
+        bench.Host.Settle();
+        Assert.Equal(ModalSurface.CanvasCardEditor, bench.Shell.OpenModalSurface);
+        Assert.True(KeysFirstRecorder.TheKeysAreIn(bench.Shell.CanvasCardEditorOverlay), $"premise: the card editor holds the keys (they are on {Describe(Keyboard.FocusedElement)})");
+        Assert.True(
+            picker.State == MoveToLoadState.Loading && ReferenceEquals(picker, bench.Sidebar.MoveToSheet),
+            "premise: Move To is open beneath the card editor with its listing held");
+
+        held.Release();
+        held.AssertHeldUntilReleased();
+        PumpedDispatcher.PumpUntilDrained(bench.Sidebar.MoveToCompletion, TimeSpan.FromSeconds(15));
+        bench.Host.Settle();
+        return picker;
+    }
+
+    /// <summary>The Move To seam for <see cref="HeldWork"/>'s hook: each page waits on it, and
+    /// when <paramref name="fail"/> the page it held fails once it is let go. None once the hook
+    /// is taken off.</summary>
+    private static Action<string, string?>? HoldTheListing(Action? hook, bool fail)
+    {
+        if (hook is null)
+        {
+            return null;
+        }
+
+        Action wait = hook;
+        return (_, _) =>
+        {
+            wait();
+            if (fail)
+            {
+                throw new IOException("The destination listing failed.");
+            }
+        };
     }
 
     /// <summary>The red team on PR 2's diff, F2 and F4: when the window comes back with the

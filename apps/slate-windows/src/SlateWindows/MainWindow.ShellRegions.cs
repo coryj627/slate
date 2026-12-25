@@ -289,11 +289,38 @@ public partial class MainWindow : IShellRegionHost
 
         // The canvas's overlay probe reads any surface, the popover included (W6-1
         // contract C8): a graph or canvas tooltip in another group hides under it.
+        // A surface opening tells the popups at once. A surface closing tells them
+        // at Background priority, once the keys have settled: a sheet or an overlay
+        // over the popover gives the keys back to it in a restore it queues as it
+        // closes, and until then the popover does not count, so the popups were
+        // told every surface had gone and reopened for a render (#1955, CB-38b's
+        // merge judge, nit 2). The probe reads the surfaces as they are, so a popup
+        // asked while a close waits opens; a surface that opens in that wait ends
+        // it and is told at once, and the popup closes under it (#1790).
         bool anything = topmost is not null;
-        if (anything != _anythingModalWasOpen)
+        if (anything)
         {
-            _anythingModalWasOpen = anything;
-            Canvas.CanvasSurfaceView.RaiseShellOverlayChanged();
+            bool closeOvertaken = _anythingModalClose?.Abort() == true;
+            _anythingModalClose = null;
+            if (!_anythingModalWasOpen || closeOvertaken)
+            {
+                _anythingModalWasOpen = true;
+                Canvas.CanvasSurfaceView.RaiseShellOverlayChanged();
+            }
+        }
+        else if (_anythingModalWasOpen && _anythingModalClose is null)
+        {
+            _anythingModalClose = Dispatcher.InvokeAsync(
+                () =>
+                {
+                    _anythingModalClose = null;
+                    if (_anythingModalWasOpen && OpenModalSurface is null)
+                    {
+                        _anythingModalWasOpen = false;
+                        Canvas.CanvasSurfaceView.RaiseShellOverlayChanged();
+                    }
+                },
+                DispatcherPriority.Background);
         }
     }
 
@@ -369,8 +396,12 @@ public partial class MainWindow : IShellRegionHost
     private bool _modalSurfaceWasOpen;
 
     /// <summary>Plan 47 CB-38b: whether any surface, the editor popover included, was
-    /// open at the last recompute (the canvas overlay probe's edge).</summary>
+    /// open at the last edge the canvas overlay probe was told of.</summary>
     private bool _anythingModalWasOpen;
+
+    /// <summary>#1955: the close of every surface, waiting at Background priority to be
+    /// told to the canvas overlay probe; null while none waits.</summary>
+    private DispatcherOperation? _anythingModalClose;
 
     /// <summary>#1275's monitor reporting a modal loop over the shell — a
     /// message box the shell owns (the History alert, the Bases questions, the
@@ -894,7 +925,9 @@ public partial class MainWindow : IShellRegionHost
 
     /// <summary>
     /// A leaf's first stop, in visual order. Layout is no stop: a border
-    /// never is, and every scroll viewer the code builds is unfocusable
+    /// never is (the Connections leaf's anchor aside: the leaf's own stop,
+    /// whose own peer names its state; #1955, CB-17b's find), and every
+    /// scroll viewer the code builds is unfocusable
     /// (W7-7 PR 4b, the sweep's G19 — the Sync leaf's first stop was an
     /// unnamed scroll viewer; <c>ScrollViewerStopCensus</c>). An EMPTY list
     /// gives way to a populated list that follows it (the owner's S5, the
@@ -910,7 +943,7 @@ public partial class MainWindow : IShellRegionHost
         foreach (DependencyObject candidate in FindVisualDescendants<DependencyObject>(root))
         {
             if (candidate is not UIElement { Focusable: true, IsEnabled: true, IsVisible: true } element
-                || candidate is Border
+                || candidate is Border and not Graph.ConnectionsAnchor
                 || RegionFocusGuard.IsLeaving(element))
             {
                 continue;
@@ -962,7 +995,40 @@ public partial class MainWindow : IShellRegionHost
         // The keys land in the editor region, as the pane's own Left boundary
         // does. A modal overlay (it disables the workspace) and the welcome
         // view (it collapses it) leave this scope dead, and it takes nothing.
-        RegionFocusGuard.SetLanding(WorkspaceColumns, EditorRegionLanding);
+        // Plan 47 CB-39 (#1955): a narrow window that steps the right pane
+        // aside for a Reveal hands the gesture's keys on here, and the Reveal
+        // records where they went: where this landing put them, and where a
+        // seat it holds for the tab puts them later, unless the reader enters
+        // that seat's surface first (Codex round 1 on 46-18a). The recording
+        // ends here when the landing holds no seat of its own for the tab, and
+        // otherwise with that seat (Codex round 2 on 46-18a).
+        RegionFocusGuard.SetLanding(WorkspaceColumns, () =>
+        {
+            if (RevealHandOnRecorder() is not { } recording)
+            {
+                return EditorRegionLanding();
+            }
+
+            HeldEditorLanding? before = _editorLandings.Held;
+            bool landed = EditorRegionLanding(onSeated: recording.Seated, onRefused: recording.End);
+            if (landed)
+            {
+                recording.Record();
+            }
+
+            if (_editorLandings.Held is { } seat
+                && !ReferenceEquals(seat, before)
+                && _viewModel.Workspace is WorkspaceViewModel workspace)
+            {
+                recording.Watch(seat, LandingScope(workspace.ActiveGroup));
+            }
+            else
+            {
+                recording.End();
+            }
+
+            return landed;
+        });
         RegionFocusGuard.SetLanding(FilesPaneBorder, () => LandRegion(ShellRegionKind.Files));
         RegionFocusGuard.SetLanding(ContentPaneBorder, EditorRegionLanding);
         RegionFocusGuard.SetLanding(RightPaneLeavesList, LandOnRail);
@@ -1042,9 +1108,13 @@ public partial class MainWindow : IShellRegionHost
     /// whose own <c>Focus()</c> answers true while it still holds them; the
     /// park is a recovery, which withdraws nothing
     /// (<see cref="EditorLandingSlot.Park"/>). Nothing lands under a modal.
-    /// Answers whether the keys are on a stop now.
+    /// Answers whether the keys are on a stop now. <paramref name="onSeated"/>
+    /// runs when a seat the landing holds for the tab lands the keys later
+    /// (plan 47 CB-39, #1955: a Reveal records its hand-on there), and
+    /// <paramref name="onRefused"/> when that seat is refused later (Codex
+    /// round 2 on 46-18a: the recording ends there).
     /// </summary>
-    private bool EditorRegionLanding()
+    private bool EditorRegionLanding(Action? onSeated, Action? onRefused)
     {
         if (_viewModel.Workspace is not WorkspaceViewModel workspace
             || OpenModalSurface is not null
@@ -1063,7 +1133,7 @@ public partial class MainWindow : IShellRegionHost
         {
             _ = _editorLandings.Withdraw();
             ShellRegionLanding landing = FocusEditorPane(
-                group, onLanded: null, onRefused: static () => { }, forTheRing: false);
+                group, onLanded: onSeated, onRefused: onRefused ?? (static () => { }), forTheRing: false);
             if (landing == ShellRegionLanding.Landed
                 || (landing == ShellRegionLanding.Pending && RegionFocusGuard.HolderLanded))
             {
@@ -1075,6 +1145,10 @@ public partial class MainWindow : IShellRegionHost
             (FallBackFromEditor(group, tab) != EditorFallback.None && RegionFocusGuard.HolderLanded)
             || (LandOnFilesTree() && RegionFocusGuard.HolderLanded));
     }
+
+    /// <summary>The editor region's landing, with nothing to run when a held
+    /// seat lands or is refused later.</summary>
+    private bool EditorRegionLanding() => EditorRegionLanding(onSeated: null, onRefused: null);
 
     /// <summary>An arrow in the rail is choosing the leaf, for the length of
     /// its key press.</summary>
@@ -1350,10 +1424,16 @@ public partial class MainWindow : IShellRegionHost
     }
 
     /// <summary>A leaf's own landing — the reveal's and the ring's: its
-    /// first stop, else the pane's stable stop, the rail's row.</summary>
-    private bool LandInLeaf(FrameworkElement body) =>
-        (body.IsVisible && FirstFocusable(body) is { } stop && SelectorFocus.LandOnStop(stop))
-        || LandOnRail();
+    /// first stop, else the pane's stable stop, the rail's row. Asked for a
+    /// leaf gone from view (its notice's keeper hears it go, ahead of WPF's
+    /// re-evaluation), it is the landing of the leaf now shown, as the
+    /// leaves' host's is (#2054).</summary>
+    private bool LandInLeaf(FrameworkElement body)
+    {
+        FrameworkElement shown = body.IsVisible ? body : VisibleLeafBody() ?? body;
+        return (shown.IsVisible && FirstFocusable(shown) is { } stop && SelectorFocus.LandOnStop(stop))
+            || LandOnRail();
+    }
 
     /// <summary>
     /// W7-7 PR 4 (#1247, R-5, spec §5.2.2; codex round 5): the leaves'
