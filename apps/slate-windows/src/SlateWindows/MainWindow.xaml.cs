@@ -1503,6 +1503,10 @@ public partial class MainWindow : Window
             return;
         }
 
+        // Plan 47 CB-46 (#2222): an Enter held on one surface goes on into the next, so the
+        // window sees every key before either, those its own routes take below included.
+        HeldKey.Saw(e);
+
         ModifierKeys modifiers = Keyboard.Modifiers;
 
         // DS-8 (#1809): a tab's close chords are bare KeyBindings, which no surface stops by

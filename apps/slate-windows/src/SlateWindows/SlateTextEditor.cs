@@ -57,8 +57,21 @@ internal sealed class SlateTextEditor : TextEditor
     private ModifierKeys _heldModifiers;
     private Window? _controlWindow;
 
+    /// <summary>Plan 47 CB-46 (#2222): an Enter held on the row that opened this note types
+    /// nothing here until it is let go.</summary>
+    private readonly HeldEnterFence _heldEnter;
+
     public SlateTextEditor()
     {
+        // The new line AvalonEdit's own Enter types: one edit, so one undo step, and the tab
+        // counts it as any other.
+        _heldEnter = new HeldEnterFence(this, () =>
+        {
+            if (Document is not null)
+            {
+                TextArea.PerformTextInput("\n");
+            }
+        });
         Loaded += SlateTextEditor_Loaded;
         Unloaded += SlateTextEditor_Unloaded;
         // DS-1: the view draws the text in the shipped composite family, which is
@@ -162,6 +175,10 @@ internal sealed class SlateTextEditor : TextEditor
         if (documentChanging)
         {
             _suppressingCaretPublication = true;
+            // #2222: a tab opened in place shows its note in this same editor and the
+            // keys never leave. An Enter held in the last document is not the new one's.
+            // AvalonEdit's constructor sets the first document, before there is a fence.
+            _heldEnter?.TheDocumentChanged();
         }
 
         try
@@ -229,6 +246,13 @@ internal sealed class SlateTextEditor : TextEditor
     protected override void OnPreviewKeyDown(KeyEventArgs e)
     {
         _heldModifiers |= ModifierForKey(e.Key);
+        // #2222: ahead of every arm, since with Ctrl held a repeat from elsewhere acted on
+        // the link or task at the caret.
+        if (_heldEnter.Stops(e))
+        {
+            return;
+        }
+
         ModifierKeys modifiers = Keyboard.Modifiers | _heldModifiers;
         bool controlGesture =
             (modifiers & ModifierKeys.Control) == ModifierKeys.Control;
@@ -268,13 +292,20 @@ internal sealed class SlateTextEditor : TextEditor
     protected override void OnPreviewKeyUp(KeyEventArgs e)
     {
         _heldModifiers &= ~ModifierForKey(e.Key);
+        HeldKey.Saw(e);
         base.OnPreviewKeyUp(e);
     }
 
     protected override void OnLostKeyboardFocus(KeyboardFocusChangedEventArgs e)
     {
-        _heldModifiers = ModifierKeys.None;
+        ForgetTheHeldKeys();
         base.OnLostKeyboardFocus(e);
+    }
+
+    private void ForgetTheHeldKeys()
+    {
+        _heldModifiers = ModifierKeys.None;
+        _heldEnter.EndThePress();
     }
 
     private static ModifierKeys ModifierForKey(Key key) => key switch
@@ -428,7 +459,7 @@ internal sealed class SlateTextEditor : TextEditor
     private void SlateTextEditor_Unloaded(object sender, RoutedEventArgs e)
     {
         IsComposing = false;
-        _heldModifiers = ModifierKeys.None;
+        ForgetTheHeldKeys();
         DetachControlWindow();
         _highlighting?.Dispose();
         _highlighting = null;
@@ -437,8 +468,7 @@ internal sealed class SlateTextEditor : TextEditor
         DetachInteractions();
     }
 
-    private void ControlWindow_Deactivated(object? sender, EventArgs e) =>
-        _heldModifiers = ModifierKeys.None;
+    private void ControlWindow_Deactivated(object? sender, EventArgs e) => ForgetTheHeldKeys();
 
     private void DetachControlWindow()
     {
