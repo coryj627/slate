@@ -1338,6 +1338,21 @@ public partial class MainWindow : Window
     private static (string? Draft, string? Value, string? Name) PromptAnswer(Canvas.CanvasPromptViewModel? prompt) =>
         (prompt?.Draft, prompt?.SelectedChoice?.Value, prompt?.SelectedChoice is { Value: null } choice ? choice.Name : null);
 
+    /// <summary>#2233: the keys are on a live control in the canvas prompt that is neither its
+    /// field nor its list, such as Clear All Marks. The sheet holds an Enter held back on its field
+    /// or its list, so keys moved inside it, by UI Automation with no key, do not drop the press,
+    /// and a reader who moved them has left the answer. Keys on the sheet itself, which holds them
+    /// while no row can, or on a row that a republish of the list detached, were moved by no
+    /// reader, and the press still submits, as History's destination box does
+    /// (KeysLeftTheBoxInTheSurface). Keys that leave the sheet drop the press (HeldKey).</summary>
+    private bool KeysLeftThePromptsAnswer() =>
+        Keyboard.FocusedElement is FrameworkElement focused
+        && !ReferenceEquals(focused, CanvasPromptOverlay)
+        && CanvasPromptOverlay.IsAncestorOf(focused)
+        && !ReferenceEquals(focused, CanvasPromptDraftBox)
+        && !ReferenceEquals(focused, CanvasPromptChoicesList)
+        && !CanvasPromptChoicesList.IsAncestorOf(focused);
+
     private void CanvasPicker_RowsPublished(object? sender, RowsPublishedEventArgs e) =>
         PublishedList.Published(CanvasCardPickerRows, e, sender switch
         {
@@ -2009,16 +2024,18 @@ public partial class MainWindow : Window
                 // with no label, and one held from elsewhere would ungroup or
                 // write a note. One in doubt submits once it proves to be a
                 // press, and only what it was pressed on: the same prompt, with
-                // the same text and the same choice. A screen reader's or
-                // dictation's change in the wait sends no key, so the act
-                // checks for it.
+                // the same text and the same choice, while the keys have not
+                // left its field or its list for another control in the sheet.
+                // A screen reader's or dictation's change in the wait sends no
+                // key, so the act checks for it.
                 var prompt = _viewModel.Workspace.CanvasPromptSheet;
                 var pressedOn = PromptAnswer(prompt);
                 HeldKey.Press(e, CanvasPromptOverlay, () =>
                 {
                     if (_viewModel.Workspace is { } workspace
                         && ReferenceEquals(workspace.CanvasPromptSheet, prompt)
-                        && PromptAnswer(prompt) == pressedOn)
+                        && PromptAnswer(prompt) == pressedOn
+                        && !KeysLeftThePromptsAnswer())
                     {
                         workspace.SubmitCanvasPrompt();
                     }
