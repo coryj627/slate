@@ -633,6 +633,180 @@ public sealed class PropertiesLandingTests
         Assert.Equal(1, Volatile.Read(ref writes.Value));
     });
 
+    /// <summary>Plan 47 CB-46 (#2040 (a), PR 46-64): once the write has landed, the row's draft is
+    /// clean and its Delete is on, and until the republish replaces the row it still carries the
+    /// hash it was read at. A press on that Delete asked the delete confirmation and then the
+    /// conflict question of the old hash. It says the refusal once, as Save does, asks nothing,
+    /// writes and deletes nothing, and the keys stay on Delete. By Enter and Space through the
+    /// window's keyboard (TimedKeys), and by UI Automation's Invoke. Once the republish has
+    /// replaced the row, the new row's Delete deletes as before: the guard.</summary>
+    [Theory]
+    [InlineData("Enter")]
+    [InlineData("Space")]
+    [InlineData("Invoke")]
+    public void APressOnDeleteAfterTheWriteLandsBeforeTheRepublishSaysWaitOnceAndAsksNothing(string how) => RunSta(() =>
+    {
+        using var host = new ShownShell(("a.md", Note));
+        using var sidebar = new ShownShellSidebar(host);
+        host.Shell.Activate();
+        (NotePropertiesViewModel properties, WorkspaceTabViewModel tab, PropertyRowViewModel title, _, _) = TitleChangedOnSave(host);
+        var asked = new List<string>();
+        host.Workspace.PropertyDeleteConfirmation = (heading, _) =>
+        {
+            asked.Add(heading);
+            return true;
+        };
+        int conflicts = 0;
+        host.Workspace.PropertyConflictDialog = (_, _, _, _) => conflicts++;
+        StrongBox<int> writes = CountTheWrites(tab);
+        using var read = new HeldWork(hook => properties.RefreshReadHookForTests = hook);
+        Press(Key.Enter);
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => read.Entered && !title.WriteInFlight, TimeSpan.FromSeconds(30)),
+            "premise: the write never landed and started the republish's read");
+        host.Settle();
+        ButtonBase delete = DeleteOf(host, title);
+        Assert.True(
+            delete.IsEnabled && delete.Focus() && ReferenceEquals(delete, Keyboard.FocusedElement),
+            $"premise: the title's Delete cannot take the keys once its write has landed (on: {delete.IsEnabled}; the keys are on {Keyboard.FocusedElement})");
+        using var keys = new TimedKeys(host.Shell);
+        int heard = host.Announced.Count;
+
+        PressOn(delete, keys, how, 0);
+        A11yEvent[] said = [.. host.Announced.Skip(heard)];
+        IInputElement? after = Keyboard.FocusedElement;
+
+        Assert.True(asked.Count == 0, $"{how} on Delete while its row was saving asked the delete confirmation ({string.Join(" | ", asked)})");
+        Assert.True(conflicts == 0, $"{how} on Delete while its row was saving asked the conflict question {conflicts} times");
+        Assert.DoesNotContain(said, line => line is A11yEvent.PropertyEditConflict);
+        Assert.True(
+            Refusals(said) == 1,
+            $"{how} on Delete while its row was saving said '{WaitForTheSave}' {Refusals(said)} times: {string.Join(" | ", said)}");
+        Assert.True(ReferenceEquals(delete, after), $"{how} on Delete sent the keys to {after}");
+        Assert.Equal(1, Volatile.Read(ref writes.Value));
+
+        read.Release();
+        AwaitRepublished(properties, title);
+        read.AssertHeldUntilReleased();
+        ButtonBase republished = DeleteOf(host, Row(properties, "title"));
+        Assert.True(republished.IsEnabled && republished.Focus(), "premise: the republished row's Delete refused the keys");
+        heard = host.Announced.Count;
+        PressOn(republished, keys, how, 2000);
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => !properties.IsLoading && properties.Rows.All(row => row.KeyIdentity != "title"), TimeSpan.FromSeconds(30)),
+            $"{how} on the republished row's Delete deleted nothing");
+        PumpedDispatcher.Drain();
+        _ = Assert.Single(asked);
+        Assert.Equal(0, Refusals(host.Announced.Skip(heard)));
+        Assert.Equal(2, Volatile.Read(ref writes.Value));
+        Assert.DoesNotContain("title:", host.Read("a.md"), StringComparison.Ordinal);
+    });
+
+    /// <summary>Plan 47 CB-46 (#2040 (a), PR 46-64): while a write is in flight, the row's Delete
+    /// can take the keys only when the draft was unchanged at the commit: Delete is off while the
+    /// draft is dirty. Enter in the unchanged field commits it, and the write is held. A press on
+    /// Delete then asked the delete confirmation before it said the refusal. It says the refusal
+    /// once, asks nothing, and the keys stay on Delete.</summary>
+    [Fact]
+    public void APressOnDeleteWhileItsRowsWriteIsInFlightSaysWaitOnceAndAsksNothing() => RunSta(() =>
+    {
+        using var host = new ShownShell(("a.md", Note));
+        using var sidebar = new ShownShellSidebar(host);
+        NotePropertiesViewModel properties = OpenProperties(host);
+        WorkspaceTabViewModel tab = host.Workspace.ActiveGroup.ActiveTab!;
+        PropertyRowViewModel title = Row(properties, "title");
+        TextBox field = RowControl<TextBox>(host, title);
+        Assert.True(field.Focus() && !title.IsDirty, "premise: the title's unchanged field refused the keys");
+        var asked = new List<string>();
+        host.Workspace.PropertyDeleteConfirmation = (heading, _) =>
+        {
+            asked.Add(heading);
+            return true;
+        };
+        int conflicts = 0;
+        host.Workspace.PropertyConflictDialog = (_, _, _, _) => conflicts++;
+        var writes = new StrongBox<int>();
+        using HeldWork write = HoldTheWrites(tab, writes);
+        Press(Key.Enter);
+        Assert.True(PumpedDispatcher.PumpUntil(() => write.Entered, TimeSpan.FromSeconds(30)), "premise: Enter in the unchanged field started no write");
+        host.Settle();
+        ButtonBase delete = DeleteOf(host, title);
+        Assert.True(
+            delete.IsEnabled && delete.Focus() && ReferenceEquals(delete, Keyboard.FocusedElement),
+            $"premise: the title's Delete cannot take the keys while its unchanged draft is saving (on: {delete.IsEnabled}; the keys are on {Keyboard.FocusedElement})");
+        int heard = host.Announced.Count;
+
+        Press(Key.Enter);
+        A11yEvent[] said = [.. host.Announced.Skip(heard)];
+        IInputElement? after = Keyboard.FocusedElement;
+        write.Release();
+        AwaitRepublished(properties, title);
+        write.AssertHeldUntilReleased();
+
+        Assert.True(asked.Count == 0, $"Enter on Delete while its row's write was in flight asked the delete confirmation ({string.Join(" | ", asked)})");
+        Assert.Equal(0, conflicts);
+        Assert.DoesNotContain(said, line => line is A11yEvent.PropertyEditConflict);
+        Assert.True(
+            Refusals(said) == 1,
+            $"Enter on Delete while its row's write was in flight said '{WaitForTheSave}' {Refusals(said)} times: {string.Join(" | ", said)}");
+        Assert.True(ReferenceEquals(delete, after), $"Enter on Delete sent the keys to {after}");
+        Assert.Equal(1, Volatile.Read(ref writes.Value));
+        Assert.Contains("title: Hello", host.Read("a.md"), StringComparison.Ordinal);
+    });
+
+    /// <summary>Plan 47 CB-46 (#2040 (a), PR 46-64; one physical press, one step): Enter held on
+    /// the row's Delete while the row is saving says the refusal once. A WPF button clicks on
+    /// every Enter key-down, so each repeat pressed Delete again. The keyboard's own repeats:
+    /// NVDA leaves Enter on a button to the keyboard (HeldEnterRule), so it sends no pairs
+    /// there.</summary>
+    [Fact]
+    public void AnEnterHeldOnDeleteWhileItsRowIsSavingSaysWaitOnce() => RunSta(() =>
+    {
+        using var host = new ShownShell(("a.md", Note));
+        using var sidebar = new ShownShellSidebar(host);
+        host.Shell.Activate();
+        (NotePropertiesViewModel properties, WorkspaceTabViewModel tab, PropertyRowViewModel title, _, _) = TitleChangedOnSave(host);
+        var asked = new List<string>();
+        host.Workspace.PropertyDeleteConfirmation = (heading, _) =>
+        {
+            asked.Add(heading);
+            return true;
+        };
+        int conflicts = 0;
+        host.Workspace.PropertyConflictDialog = (_, _, _, _) => conflicts++;
+        StrongBox<int> writes = CountTheWrites(tab);
+        using var read = new HeldWork(hook => properties.RefreshReadHookForTests = hook);
+        Press(Key.Enter);
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => read.Entered && !title.WriteInFlight, TimeSpan.FromSeconds(30)),
+            "premise: the write never landed and started the republish's read");
+        host.Settle();
+        ButtonBase delete = DeleteOf(host, title);
+        Assert.True(
+            delete.IsEnabled && delete.Focus() && ReferenceEquals(delete, Keyboard.FocusedElement),
+            $"premise: the title's Delete cannot take the keys once its write has landed (on: {delete.IsEnabled}; the keys are on {Keyboard.FocusedElement})");
+        using var keys = new TimedKeys(host.Shell);
+        int heard = host.Announced.Count;
+
+        keys.Down(2000);
+        keys.RawRepeats(2500, 6);
+        keys.Up(2700);
+        host.Settle();
+        A11yEvent[] said = [.. host.Announced.Skip(heard)];
+        IInputElement? after = Keyboard.FocusedElement;
+        read.Release();
+        AwaitRepublished(properties, title);
+        read.AssertHeldUntilReleased();
+
+        Assert.True(
+            Refusals(said) == 1,
+            $"Enter held on Delete for six repeats while its row was saving said '{WaitForTheSave}' {Refusals(said)} times, not once (the confirmation was asked {asked.Count} times)");
+        Assert.True(asked.Count == 0, $"the held Enter on Delete asked the delete confirmation {asked.Count} times");
+        Assert.Equal(0, conflicts);
+        Assert.True(ReferenceEquals(delete, after), $"the held Enter sent the keys from Delete to {after}");
+        Assert.Equal(1, Volatile.Read(ref writes.Value));
+    });
+
     /// <summary>Enter in a list item's editor commits the row: the keys land
     /// on the same item's editor in the republished row.</summary>
     [Fact]
@@ -1152,6 +1326,30 @@ public sealed class PropertiesLandingTests
             _ = Interlocked.Increment(ref writes.Value);
             hook?.Invoke();
         });
+
+    /// <summary>One press on <paramref name="button"/>, which holds the keys: Enter or Space
+    /// through the window's keyboard at <paramref name="at"/> ms, or UI Automation's
+    /// Invoke.</summary>
+    private static void PressOn(ButtonBase button, TimedKeys keys, string how, int at)
+    {
+        switch (how)
+        {
+            case "Enter":
+                keys.Down(at);
+                keys.Up(at + 80);
+                break;
+            case "Space":
+                keys.Down(at, Key.Space);
+                keys.Up(at + 80, Key.Space);
+                break;
+            case "Invoke":
+                ((IInvokeProvider)new ButtonAutomationPeer((Button)button).GetPattern(PatternInterface.Invoke)).Invoke();
+                PumpedDispatcher.Drain();
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(how), how, "a press is Enter, Space or Invoke");
+        }
+    }
 
     /// <summary>How many times <paramref name="said"/> holds the refusal.</summary>
     private static int Refusals(IEnumerable<A11yEvent> said) =>
