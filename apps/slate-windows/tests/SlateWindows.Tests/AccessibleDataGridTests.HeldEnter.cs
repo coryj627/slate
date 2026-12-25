@@ -272,6 +272,32 @@ public sealed partial class AccessibleDataGridTests
         Assert.Equal(what == "begins an edit", host.Grid.IsEditSessionOpen);
     });
 
+    /// <summary>A hold from a field that ends after its first repeat, which the grid gets from the
+    /// keyboard as a key-down alone: no row is opened, then or later (Codex round 2, and C-81's
+    /// 19c). NVDA kept the finger's key-up, so Windows calls the reader's next press a repeat, and
+    /// it opens its row.</summary>
+    [Fact]
+    public void AHoldFromAFieldWithOneRepeatOpensNoRow() => RunSta(() =>
+    {
+        int activated = 0;
+        using var host = new HeldEnterGrid(grid => grid.Bind(
+            Columns(), People, "3 rows.", "People",
+            rowActivated: _ => activated++, rowKey: RowKey, rowAutomationName: Identity));
+        using var keys = new TimedKeys(host.Window);
+        host.TakeTheKeysElsewhere();
+        keys.Pair(0);
+        host.FocusCell(0, 0);
+
+        keys.Down(516);
+
+        Assert.False(keys.HeldOneBack, "the hold's one repeat was held back, to open the row");
+        Assert.Equal(0, activated);
+
+        keys.Down(3000, raw: true);
+        keys.Up(3080);
+        Assert.True(activated == 1, $"the next press opened {activated} rows, not one");
+    });
+
     /// <summary>The keys leave before the wait ends: the row is not opened behind the reader's
     /// back.</summary>
     [Fact]

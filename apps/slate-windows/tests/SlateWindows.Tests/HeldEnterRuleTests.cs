@@ -70,6 +70,76 @@ public sealed class HeldEnterRuleTests
     public void ThePressAfterAHoldThatCrossedActs(string press, string sequence, string acts) =>
         Assert.True(Acts(sequence, 500, 33) == acts, $"{press}: {Acts(sequence, 500, 33)} acted, not {acts}");
 
+    /// <summary>A hold from a field that ends after one repeat (Codex round 2). Nothing follows the
+    /// repeat, as nothing follows a press, so where it falls says which it is: from 20 ms before
+    /// the keyboard's delay to 40 ms after it, once NVDA sent the press as a pair. In a grid NVDA
+    /// leaves the repeat to the keyboard: a key-down alone, its bit clear and its key-up
+    /// kept.</summary>
+    [Theory]
+    [InlineData(500, 33, "D0f U0f D516t U516t", "0f")]
+    [InlineData(500, 33, "D0f U0f D500t U500t", "0f")]
+    [InlineData(500, 33, "D0f U0f D480t U480t", "0f")]
+    [InlineData(500, 33, "D0f U0f D540t U540t", "0f")]
+    [InlineData(250, 33, "D0f U0f D230t U230t", "0f")]
+    [InlineData(250, 33, "D0f U0f D266t U266t", "0f")]
+    [InlineData(250, 33, "D0f U0f D290t U290t", "0f")]
+    [InlineData(750, 33, "D0f U0f D730t U730t", "0f")]
+    [InlineData(750, 33, "D0f U0f D766t U766t", "0f")]
+    [InlineData(750, 33, "D0f U0f D790t U790t", "0f")]
+    [InlineData(1000, 33, "D0f U0f D980t U980t", "0f")]
+    [InlineData(1000, 33, "D0f U0f D1016t U1016t", "0f")]
+    [InlineData(1000, 33, "D0f U0f D1040t U1040t", "0f")]
+    [InlineData(500, 33, "D0f U0f D516g", "0f")]
+    [InlineData(500, 33, "D0f U0f D500g R3000g U3080g", "0f 3000g")]
+    [InlineData(500, 33, "D0f U0t D516t U516t", "0f")]
+    [InlineData(500, 33, "D0f U16f D516t U532t", "0f")]
+    [InlineData(500, 33, "D0f U0f D516t U516t D1016t U1016t", "0f 1016t")]
+    public void AHoldFromAFieldWithOneRepeatActsNowhereElse(int delay, int interval, string sequence, string acts) =>
+        Assert.Equal(acts, Acts(sequence, delay, interval));
+
+    /// <summary>A real press just before or after that place acts, and so does one inside it when
+    /// the field's Enter had a finger's key-up, or a tap no program sends, or a modifier has gone
+    /// down since. With slow keys it acts anywhere.</summary>
+    [Theory]
+    [InlineData(500, 33, "D0f U0f D300t U300t", "0f 300t")]
+    [InlineData(500, 33, "D0f U0f D479t U479t", "0f 479t")]
+    [InlineData(500, 33, "D0f U0f D541t U541t", "0f 541t")]
+    [InlineData(500, 33, "D0f U0f D600t U600t", "0f 600t")]
+    [InlineData(500, 33, "D0f U0f D1200t U1200t", "0f 1200t")]
+    [InlineData(250, 33, "D0f U0f D229t U229t", "0f 229t")]
+    [InlineData(250, 33, "D0f U0f D291t U291t", "0f 291t")]
+    [InlineData(1000, 33, "D0f U0f D979t U979t", "0f 979t")]
+    [InlineData(1000, 33, "D0f U0f D1041t U1041t", "0f 1041t")]
+    [InlineData(500, 33, "D0f U80f D516t U600t", "0f 516t")]
+    [InlineData(500, 33, "D0f U80t D516t U600t", "0f 516t")]
+    [InlineData(500, 33, "D0f U40f D516t U600t", "0f 516t")]
+    [InlineData(1000, 1000, "D0f U0f D1000t U1000t", "0f 1000t")]
+    [InlineData(500, 33, "D0f U0f S300 D516t U516t", "0f 516t")]
+    [InlineData(500, 33, "D0f U0f D620g U3000t D3000t U3000t", "0f 620g 3000t")]
+    public void ARealPressOutsideThatPlaceActs(int delay, int interval, string sequence, string acts) =>
+        Assert.Equal(acts, Acts(sequence, delay, interval));
+
+    /// <summary>A real press with a modifier, or after one was tapped (Ctrl stops speech), one repeat
+    /// interval after a hold whose key-up NVDA kept (red team M1). By time alone it is the hold's
+    /// next repeat. The modifier says it may not be, so it acts once nothing follows it.</summary>
+    [Theory]
+    [InlineData(500, 33, "D0r U516t D516t U516t D563t U563t S600 D650t U730t", "0r 650t")]
+    [InlineData(500, 200, "D0r U516t D516t U516t D716t U716t D916t U916t S1000 D1116t U1216t", "0r 1116t")]
+    [InlineData(500, 200, "D0f U0f D500g R700g R900g S1000 R1100g U1200g", "0f 1100g")]
+    [InlineData(1000, 1000, "D0r U1016t D1016t U1016t D2016t U2016t D3016t U3016t S3500 D3916t U3916t", "0r 3916t")]
+    [InlineData(1000, 400, "D0r U1016t D1016t U1016t D1416t U1416t D1816t U1816t S2000 D2216t U2216t", "0r 2216t")]
+    public void APressWithinAHoldsRepeatActsAfterAModifier(int delay, int interval, string sequence, string acts) =>
+        Assert.Equal(acts, Acts(sequence, delay, interval));
+
+    /// <summary>What that costs: a hold that goes on through a modifier, and ends exactly one repeat
+    /// after it, acts once. With one repeat more it does not.</summary>
+    [Fact]
+    public void AHoldThatEndsOneRepeatAfterAModifierActsOnce()
+    {
+        Assert.Equal("0r 566t", Acts("D0r R500t R533t S540 R566t U590t", 500, 33));
+        Assert.Equal("0r", Acts("D0r R500t R533t S540 R566t R599t U620t", 500, 33));
+    }
+
     /// <summary>A modifier going down while Enter is held ends nothing: the hold still acts nowhere
     /// else (Codex round 1). In a text NVDA leaves Enter with a modifier to the keyboard, so its
     /// pairs give way to the keyboard's own repeats while one is down.</summary>

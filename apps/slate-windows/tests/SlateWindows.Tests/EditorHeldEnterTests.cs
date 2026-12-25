@@ -456,6 +456,71 @@ public sealed class EditorHeldEnterTests
         Assert.True(host.AddedLines == 1, $"when {what}, the Enter held back had typed {host.AddedLines} new lines, not one");
     });
 
+    /// <summary>A hold from a field that ends after its first repeat types nothing, and nothing is
+    /// held back to be typed later (Codex round 2).</summary>
+    [Fact]
+    public void AHoldFromAFieldWithOneRepeatTypesNothing() => RunSta(() =>
+    {
+        using var host = new EditorHost();
+        using var keys = new TimedKeys(host.Window);
+        host.TakeTheKeysElsewhere();
+        keys.Pair(0);
+        host.TakeTheKeys();
+
+        keys.Pair(516);
+
+        Assert.False(keys.HeldOneBack, "the hold's one repeat was held back, to be typed");
+        Assert.True(host.Editor.Text == Note, $"the hold's one repeat typed {host.AddedLines} new lines");
+    });
+
+    /// <summary>A real Enter 300, 600 or 1,200 ms after a field's types its line (green on
+    /// both).</summary>
+    [Theory]
+    [InlineData(300)]
+    [InlineData(600)]
+    [InlineData(1200)]
+    public void ARealEnterAfterAFieldsTypesItsLine(int after) => RunSta(() =>
+    {
+        using var host = new EditorHost();
+        using var keys = new TimedKeys(host.Window);
+        host.TakeTheKeysElsewhere();
+        keys.Pair(0);
+        host.TakeTheKeys();
+
+        keys.Pair(after);
+        if (keys.HeldOneBack)
+        {
+            keys.NoOtherEnterCame();
+        }
+
+        Assert.True(host.AddedLines == 1, $"an Enter {after} ms after a field's typed {host.AddedLines} new lines");
+    });
+
+    /// <summary>A line held back, then Shift, then another key: the line comes first (green on
+    /// both).</summary>
+    [Fact]
+    public void AHeldBackLineIsTypedAheadOfAKeyWithShift() => RunSta(() =>
+    {
+        using var host = new EditorHost();
+        using var keys = new TimedKeys(host.Window);
+        host.Editor.CaretOffset = 3;
+        host.PressEnterInAnotherFieldThenHere(keys);
+        var edits = new List<string>();
+        host.Editor.Document.Changed += (_, e) =>
+        {
+            if (e.InsertionLength > 0 || e.RemovalLength > 0)
+            {
+                edits.Add($"+{e.InsertedText.Text.ReplaceLineEndings("|")}-{e.RemovedText.Text.ReplaceLineEndings("|")}");
+            }
+        };
+
+        keys.Down(430, Key.LeftShift);
+        keys.Down(440, Key.Back);
+        keys.Up(500, Key.Back);
+
+        Assert.Equal(["+|-", "+-|"], edits);
+    });
+
     /// <summary>A line held back for one document is not typed into the next.</summary>
     [Fact]
     public void AHeldBackLineIsNotTypedIntoTheNextDocument() => RunSta(() =>
