@@ -165,6 +165,20 @@ internal sealed class HeldEnterRule
         InDoubt && ((raw && !(_modifier && unchecked(time - _last) > repeat.LongestGap))
             || CrowdsTheLast(time, raw) || repeat.IsARepeatsGap(unchecked(time - _last)));
 
+    /// <summary>Whether an Enter key-down now comes at a hold's pace, wherever the last one came:
+    /// within a repeat's longest gap of it, or, after a press that was a pair, where a hold's first
+    /// repeat falls. Another key since, or a finger's key-up, ends the hold. It is asked ahead of
+    /// <see cref="Down"/>, which then takes this Enter for the last, and it changes no answer
+    /// of that. A press can come at this pace too, so it is only for a surface that loses
+    /// nothing by it.</summary>
+    internal bool IsAtAHoldsPace(int time, KeyRepeat repeat)
+    {
+        int gap = unchecked(time - _last);
+        return _seen && !_letGo && gap >= 0
+            && (gap <= repeat.LongestGap
+                || (_lastWasAPair && _noRepeatYet && !_run && repeat.IsWhereTheFirstRepeatFalls(gap)));
+    }
+
     /// <summary>An Enter key-down. <paramref name="raw"/> is the previous-key-state bit.</summary>
     internal EnterPress Down(int time, object? place, bool raw, KeyRepeat repeat)
     {

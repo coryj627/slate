@@ -97,6 +97,10 @@ internal sealed class NotePropertiesViewModel : PanelWorkScheduler
 
     public ObservableCollection<PropertyRowViewModel> Rows { get; } = [];
 
+    /// <summary>The workspace's answer to whether a row's write would be refused for one of the
+    /// note's already on its way.</summary>
+    internal Func<PropertyRowViewModel, bool>? WriteTaken { get; set; }
+
     public string Path => _path;
 
     /// <summary>The content hash of the read that produced the

@@ -371,12 +371,28 @@ public partial class MainWindow
             e.Handled = true;
         }
         else if (e.Key == Key.Enter
+            && AddPropertyAdds(e.OriginalSource)
+            && _observedWorkspace?.AddPropertyMustWait == true
+            && (HeldKey.IsRepeating(e) || HeldKey.CameAtAHoldsPace(e)))
+        {
+            // Plan 47 CB-46 (#2040 (a), PR 46-64): while a write of the note is on its way an add
+            // can only say the wait, as a property's commit does, so a held Enter says it once
+            // (PropertyRowGrid has the same). The hold of the Enter that added says nothing.
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Enter
             && e.OriginalSource is not System.Windows.Controls.Button)
         {
             _ = _observedWorkspace?.AddPropertySheet?.Add();
             e.Handled = true;
         }
     }
+
+    /// <summary>Whether an Enter on <paramref name="source"/> in the sheet adds: on Add, or
+    /// anywhere but a button.</summary>
+    private static bool AddPropertyAdds(object source) =>
+        source is not System.Windows.Controls.Button button
+        || System.Windows.Automation.AutomationProperties.GetAutomationId(button) == "AddPropertyConfirm";
 
     private void BulkRenamePreview_Click(object sender, RoutedEventArgs e) =>
         _observedWorkspace?.BulkRenameSheet?.Preview();

@@ -42,7 +42,10 @@ internal sealed class PropertyRowGrid : Grid
     /// an Enter held on it, on the row's Delete, or in the row's field, would press again with
     /// each repeat and say the wait each time. An Enter held down (<see cref="HeldKey.IsRepeating"/>:
     /// the keyboard's own repeat, or one held from elsewhere) does nothing there: the press that
-    /// began it acted once. Space presses a button once, at its key-up, and passes.</summary>
+    /// began it acted once. NVDA's repeats in the field of their press read as presses. While an
+    /// Enter can only say the wait, one at a hold's pace does nothing either
+    /// (<see cref="HeldKey.CameAtAHoldsPace"/>). Space presses a button once, at its key-up, and
+    /// passes.</summary>
     protected override void OnPreviewKeyDown(KeyEventArgs e)
     {
         base.OnPreviewKeyDown(e);
@@ -50,7 +53,7 @@ internal sealed class PropertyRowGrid : Grid
             && !e.Handled
             && DataContext is PropertyRowViewModel row
             && ActsOnTheRow(e.OriginalSource, row)
-            && HeldKey.IsRepeating(e))
+            && (HeldKey.IsRepeating(e) || (CanOnlySayTheWait(e.OriginalSource, row) && HeldKey.CameAtAHoldsPace(e))))
         {
             e.Handled = true;
         }
@@ -63,6 +66,14 @@ internal sealed class PropertyRowGrid : Grid
         source is TextBoxBase
         || (source is ButtonBase { Command: { } command }
             && (ReferenceEquals(command, row.CommitCommand) || ReferenceEquals(command, row.DeleteCommand)));
+
+    /// <summary>Whether an Enter on <paramref name="source"/> now can only say the wait. Delete asks
+    /// its confirmation before the note's other writes can refuse it, so there only the row's own
+    /// saving counts.</summary>
+    private static bool CanOnlySayTheWait(object source, PropertyRowViewModel row) =>
+        source is ButtonBase { Command: { } command } && ReferenceEquals(command, row.DeleteCommand)
+            ? row.Saving
+            : row.CommitMustWait;
 
     private void Place(double width)
     {

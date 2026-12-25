@@ -358,6 +358,7 @@ internal sealed partial class WorkspaceViewModel
             row => RequestPanelPropertyDelete(row),
             persistExpansion: PersistTabState,
             synchronousForTests: synchronousForTests);
+        properties.WriteTaken = PropertyWriteTakenFor;
         if (properties.Path != tab.Path)
         {
             properties.Load(tab.Path);
@@ -518,13 +519,24 @@ internal sealed partial class WorkspaceViewModel
     private bool RefusePropertyWriteGates(
         WorkspaceTabViewModel tab, PropertyRowViewModel row, bool deleted)
     {
-        if (row.WriteInFlight || PropertyWriteInFlightFor(row.OwnerPath))
+        if (PropertyWriteTakenFor(row))
         {
             AnnounceWriteInFlightRefusal();
             return true;
         }
         return RefuseHeldPropertyWrite(tab, row, deleted);
     }
+
+    /// <summary>Whether <paramref name="row"/>'s write would be refused for one already on its way:
+    /// its own, or another property's of the same note. The refusal's gate reads this, and so does
+    /// the row (<see cref="PropertyRowViewModel.CommitMustWait"/>).</summary>
+    private bool PropertyWriteTakenFor(PropertyRowViewModel row) =>
+        row.WriteInFlight || PropertyWriteInFlightFor(row.OwnerPath);
+
+    /// <summary>Whether the open Add property sheet's add would be refused for a write of its note
+    /// already on its way, by the lease that add would take.</summary>
+    internal bool AddPropertyMustWait =>
+        AddPropertySheet?.NotePath is { } path && PropertyWriteInFlightFor(path);
 
     /// <summary>WB-2: the refusal gates without the in-flight gate, which an
     /// admitted write's own lease would trip — the dirty tab, then a stale
