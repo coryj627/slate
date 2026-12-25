@@ -27,6 +27,10 @@ public sealed class CanvasSheetHeldEnterTests
     private const string DeleteGroup = "Delete Group";
     private const string ConvertToNote = "Convert to Note";
 
+    /// <summary>Add Note to Canvas, whose picker is the vault file picker in the card picker's
+    /// sheet.</summary>
+    private const string AddNote = "Add Note to Canvas";
+
     /// <summary>The note Convert to Note suggests for the first card.</summary>
     private const string ConvertedNote = "Core question.md";
 
@@ -381,6 +385,66 @@ public sealed class CanvasSheetHeldEnterTests
         Assert.True(ReferenceEquals(clear, Keyboard.FocusedElement), $"the keys are on {Keyboard.FocusedElement}, not Clear All Marks");
     });
 
+    /// <summary>The reader's Enter held back on a picker's highlighted row, and a screen reader then
+    /// moves the keys by UI Automation, with no key, to the filter box. The keys stay in the sheet,
+    /// which holds the press, so the press was not dropped, and with the same row highlighted it
+    /// picked after the reader had gone back to the filter. Nothing is picked, the picker stays
+    /// open, and the keys stay in the filter box: in Place Below's card picker and in Add Note to
+    /// Canvas's vault file picker.</summary>
+    [Theory]
+    [InlineData(PlaceBelow)]
+    [InlineData(AddNote)]
+    public void AnEnterHeldBackOnARowPicksNothingOnceTheKeysMoveToTheFilterBox(string purpose) => RunSta(() =>
+    {
+        using var bench = new Bench(TwoCards);
+        using var keys = new TimedKeys(bench.Window);
+        bench.PressEnterInTheFilesFilter(keys);
+        object picker = bench.OpenThePicker(purpose);
+        bench.MoveTheKeysByUiAutomation(bench.TheHighlightedRow());
+        string onDisk = bench.OnDisk;
+        keys.Pair(400);
+        Assert.True(keys.HeldOneBack, $"premise: the Enter on the {purpose} picker's row was not held back");
+
+        TextBox filter = bench.Shell.CanvasCardPickerFilterBox;
+        bench.MoveTheKeysByUiAutomation(filter);
+        keys.NoOtherEnterCame();
+
+        bench.SettleTheCanvas();
+        Assert.True(
+            ReferenceEquals(picker, bench.Workspace.CanvasCardPickerSheet),
+            $"the Enter held back on the {purpose} picker's row picked after the keys moved to the filter box");
+        Assert.Equal(onDisk, bench.OnDisk);
+        Assert.True(filter.IsKeyboardFocused, $"the keys are on {Keyboard.FocusedElement}, not the filter box");
+    });
+
+    /// <summary>The same the other way: the reader's Enter held back in a picker's filter box, and a
+    /// screen reader then moves the keys by UI Automation to the highlighted row. Nothing is
+    /// picked, the picker stays open, and the keys stay on the row.</summary>
+    [Theory]
+    [InlineData(PlaceBelow)]
+    [InlineData(AddNote)]
+    public void AnEnterHeldBackInTheFilterBoxPicksNothingOnceTheKeysMoveToARow(string purpose) => RunSta(() =>
+    {
+        using var bench = new Bench(TwoCards);
+        using var keys = new TimedKeys(bench.Window);
+        bench.PressEnterInTheFilesFilter(keys);
+        object picker = bench.OpenThePicker(purpose);
+        string onDisk = bench.OnDisk;
+        keys.Pair(400);
+        Assert.True(keys.HeldOneBack, $"premise: the Enter in the {purpose} picker's filter box was not held back");
+
+        ListBoxItem row = bench.TheHighlightedRow();
+        bench.MoveTheKeysByUiAutomation(row);
+        keys.NoOtherEnterCame();
+
+        bench.SettleTheCanvas();
+        Assert.True(
+            ReferenceEquals(picker, bench.Workspace.CanvasCardPickerSheet),
+            $"the Enter held back in the {purpose} picker's filter box picked after the keys moved to its row");
+        Assert.Equal(onDisk, bench.OnDisk);
+        Assert.True(row.IsKeyboardFocused, $"the keys are on {Keyboard.FocusedElement}, not the highlighted row");
+    });
+
     /// <summary>Two repeats of an Enter pressed elsewhere: the keyboard's own, or the pairs NVDA
     /// sends in their place while it still takes the keys to be in a text. Two, so that unfenced
     /// the second reaches the sheet the first opened.</summary>
@@ -456,11 +520,17 @@ public sealed class CanvasSheetHeldEnterTests
         }
 
         /// <summary>The first card's <paramref name="purpose"/> picker, open with the keys in its
-        /// filter and the other card highlighted.</summary>
+        /// filter and the other card highlighted; for <see cref="AddNote"/>, the vault file picker,
+        /// with the vault's first note highlighted.</summary>
         public object OpenThePicker(string purpose)
         {
             Document.SeatSelectionSilently("question");
-            ICommand command = purpose == ConnectTo ? Workspace.CanvasConnectToCommand : Workspace.CanvasPlaceBelowCommand;
+            ICommand command = purpose switch
+            {
+                ConnectTo => Workspace.CanvasConnectToCommand,
+                AddNote => Workspace.CanvasAddNoteCommand,
+                _ => Workspace.CanvasPlaceBelowCommand,
+            };
             command.Execute(null);
             Assert.True(
                 PumpedDispatcher.PumpUntil(
@@ -524,6 +594,28 @@ public sealed class CanvasSheetHeldEnterTests
             Assert.IsAssignableFrom<ISelectionItemProvider>(row.GetPattern(PatternInterface.SelectionItem)).Select();
             _host.Settle();
             Assert.True(list.SelectedIndex == index, $"premise: UI Automation did not select row {index} (row {list.SelectedIndex} is selected)");
+        }
+
+        /// <summary>The open picker's highlighted row.</summary>
+        public ListBoxItem TheHighlightedRow()
+        {
+            ListBox rows = Shell.CanvasCardPickerRows;
+            rows.UpdateLayout();
+            return Assert.IsType<ListBoxItem>(rows.ItemContainerGenerator.ContainerFromItem(rows.SelectedItem));
+        }
+
+        /// <summary>The keys moved in the open picker to <paramref name="element"/> through UI
+        /// Automation, as a screen reader moves them: no key, and the highlight stays where it
+        /// is.</summary>
+        public void MoveTheKeysByUiAutomation(UIElement element)
+        {
+            object? highlighted = Shell.CanvasCardPickerRows.SelectedItem;
+            UIElementAutomationPeer.CreatePeerForElement(element).SetFocus();
+            _host.Settle();
+            Assert.True(element.IsKeyboardFocused, $"premise: UI Automation did not move the keys to {element} (they are on {Keyboard.FocusedElement})");
+            Assert.True(
+                ReferenceEquals(highlighted, Shell.CanvasCardPickerRows.SelectedItem),
+                $"premise: moving the keys moved the highlight to {Shell.CanvasCardPickerRows.SelectedItem}");
         }
 
         /// <summary>The canvas's writes published, and what they posted run.</summary>
