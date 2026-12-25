@@ -53,7 +53,7 @@ internal sealed class PropertyRowGrid : Grid
             && !e.Handled
             && DataContext is PropertyRowViewModel row
             && ActsOnTheRow(e.OriginalSource, row)
-            && (HeldKey.IsRepeating(e) || (CanOnlySayTheWait(e.OriginalSource, row) && HeldKey.CameAtAHoldsPace(e))))
+            && (HeldKey.IsRepeating(e) || (row.MustWait && HeldKey.CameAtAHoldsPace(e))))
         {
             e.Handled = true;
         }
@@ -66,14 +66,6 @@ internal sealed class PropertyRowGrid : Grid
         source is TextBoxBase
         || (source is ButtonBase { Command: { } command }
             && (ReferenceEquals(command, row.CommitCommand) || ReferenceEquals(command, row.DeleteCommand)));
-
-    /// <summary>Whether an Enter on <paramref name="source"/> now can only say the wait. Delete asks
-    /// its confirmation before the note's other writes can refuse it, so there only the row's own
-    /// saving counts.</summary>
-    private static bool CanOnlySayTheWait(object source, PropertyRowViewModel row) =>
-        source is ButtonBase { Command: { } command } && ReferenceEquals(command, row.DeleteCommand)
-            ? row.Saving
-            : row.CommitMustWait;
 
     private void Place(double width)
     {

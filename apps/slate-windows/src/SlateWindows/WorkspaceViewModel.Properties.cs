@@ -194,6 +194,11 @@ internal sealed partial class WorkspaceViewModel
                 PropertyPhrase.NoNoteError, A11yPriority.High));
             return false;
         }
+        if (PropertyWriteTakenFor(intent.Path, HeaderFor(intent.Path)))
+        {
+            AnnounceWriteInFlightRefusal();
+            return false;
+        }
         if (tab.IsDirty)
         {
             _announce(new A11yEvent.HostComposed(
@@ -284,7 +289,7 @@ internal sealed partial class WorkspaceViewModel
                 // when one before it throws (a dirty tab's sentence, say).
                 AdmittedPublication.RunEvery(
                     () => _ = ReconcileTabsAfterPropertyWrite(path, report.NewContentHash),
-                    () => RefreshPropertiesFor(path),
+                    () => RefreshPropertiesFor(path, afterAWrite: true),
                     () => NotePersisted(path),
                     () => _announce(new A11yEvent.PropertyChanged(key, false)));
                 return;
@@ -373,12 +378,11 @@ internal sealed partial class WorkspaceViewModel
 
     internal bool RequestPanelPropertyDelete(PropertyRowViewModel row)
     {
-        if (row.Saving)
+        if (PropertyWriteTakenFor(row))
         {
-            // Plan 47 CB-46 (#2040 (a), PR 46-64): while the row saves, its Delete says the
-            // wait, as its Save does, before the confirmation and the hash gates. Once the
-            // write has landed the row still carries the hash it was read at, which the gates
-            // would take for a note changed elsewhere.
+            // Plan 47 CB-46 (#2040 (a), PR 46-64): while a write of the note is on its way, or
+            // landed with the rows not yet republished, a Delete says the wait, as a Save does,
+            // before the confirmation and the hash gates.
             AnnounceWriteInFlightRefusal();
             return true;
         }
@@ -411,12 +415,12 @@ internal sealed partial class WorkspaceViewModel
         {
             return false;
         }
-        if (row.Saving)
+        if (PropertyWriteTakenFor(row))
         {
             // Plan 47 CB-46 (#2040 (a), the lead's ruling): Save stays on from its press until
-            // the republish replaces the row, and a press meanwhile says the wait. Once the
-            // write has landed the row still carries the hash it was read at, which the gates
-            // below would take for a note changed elsewhere.
+            // the republish replaces the row, and a press meanwhile says the wait, there and on
+            // the note's other rows. Once the write has landed they still carry the hash they
+            // were read at, which the gates below would take for a note changed elsewhere.
             AnnounceWriteInFlightRefusal();
             return true;
         }
@@ -527,16 +531,22 @@ internal sealed partial class WorkspaceViewModel
         return RefuseHeldPropertyWrite(tab, row, deleted);
     }
 
-    /// <summary>Whether <paramref name="row"/>'s write would be refused for one already on its way:
-    /// its own, or another property's of the same note. The refusal's gate reads this, and so does
-    /// the row (<see cref="PropertyRowViewModel.CommitMustWait"/>).</summary>
-    private bool PropertyWriteTakenFor(PropertyRowViewModel row) =>
-        row.WriteInFlight || PropertyWriteInFlightFor(row.OwnerPath);
+    /// <summary>Whether a write of the note at <paramref name="path"/> has to wait for one before it:
+    /// that one is on its way, or it has landed and <paramref name="header"/> still shows the rows
+    /// from before it, whose hash is no longer the note's. The one condition for the wait: the
+    /// refusals of a commit, a delete and an add read it, and so do the surfaces that let a held
+    /// Enter say the wait only once.</summary>
+    private bool PropertyWriteTakenFor(string path, NotePropertiesViewModel? header) =>
+        PropertyWriteInFlightFor(path) || header?.AwaitsALandedWrite == true;
 
-    /// <summary>Whether the open Add property sheet's add would be refused for a write of its note
-    /// already on its way, by the lease that add would take.</summary>
+    /// <summary>The same for a row, whose own saving lasts from its press until the republish
+    /// replaces it (<see cref="PropertyRowViewModel.MustWait"/>).</summary>
+    private bool PropertyWriteTakenFor(PropertyRowViewModel row) =>
+        row.Saving || row.WriteInFlight || PropertyWriteTakenFor(row.OwnerPath, row.Owner);
+
+    /// <summary>The same for the open Add property sheet's add.</summary>
     internal bool AddPropertyMustWait =>
-        AddPropertySheet?.NotePath is { } path && PropertyWriteInFlightFor(path);
+        AddPropertySheet?.NotePath is { } path && PropertyWriteTakenFor(path, HeaderFor(path));
 
     /// <summary>WB-2: the refusal gates without the in-flight gate, which an
     /// admitted write's own lease would trip — the dirty tab, then a stale
@@ -672,7 +682,7 @@ internal sealed partial class WorkspaceViewModel
                 // when one before it throws (a dirty tab's sentence, say).
                 AdmittedPublication.RunEvery(
                     () => _ = ReconcileTabsAfterPropertyWrite(path, report.NewContentHash),
-                    () => RefreshPropertiesFor(path),
+                    () => RefreshPropertiesFor(path, afterAWrite: true),
                     () => NotePersisted(path),
                     () => _announce(new A11yEvent.PropertyChanged(row.Key, deleted)));
                 return;
@@ -722,7 +732,7 @@ internal sealed partial class WorkspaceViewModel
         string path, VaultException.SavedButUnindexed landed, string key, bool deleted) =>
         AdmittedPublication.RunEvery(
             () => _ = ReconcileTabsAfterPropertyWrite(path, landed.newContentHash),
-            () => RefreshPropertiesFor(path),
+            () => RefreshPropertiesFor(path, afterAWrite: true),
             () => NotePersisted(path),
             () => _announce(new A11yEvent.PropertyChanged(key, deleted)),
             () => _announce(LandedCaveat(path, landed)));
@@ -1598,11 +1608,13 @@ internal sealed partial class WorkspaceViewModel
     /// contract 9): the outcome mode — success AND failure — is
     /// granted to the first EXISTING header only; peer duplicates
     /// refresh silently. Post-write funnels default to FailureOnly
-    /// (honest containment without a success echo).</summary>
+    /// (honest containment without a success echo). <paramref name="afterAWrite"/> is for a
+    /// property write that landed: until each header republishes, its rows say the wait.</summary>
     internal void RefreshPropertiesFor(
         string path,
         ReloadAnnounce announce = ReloadAnnounce.FailureOnly,
-        string? discardDraftKey = null)
+        string? discardDraftKey = null,
+        bool afterAWrite = false)
     {
         ReloadAnnounce pending = announce;
         // The discard is scoped to the row the dialog was about, and
@@ -1614,7 +1626,7 @@ internal sealed partial class WorkspaceViewModel
             if (string.Equals(tab.Path, path, StringComparison.Ordinal)
                 && tab.Properties is { } properties)
             {
-                properties.RefreshProperties(pending, pendingDiscard);
+                properties.RefreshProperties(pending, pendingDiscard, afterAWrite);
                 pending = ReloadAnnounce.None;
                 pendingDiscard = null;
             }

@@ -97,9 +97,15 @@ internal sealed class NotePropertiesViewModel : PanelWorkScheduler
 
     public ObservableCollection<PropertyRowViewModel> Rows { get; } = [];
 
-    /// <summary>The workspace's answer to whether a row's write would be refused for one of the
-    /// note's already on its way.</summary>
+    /// <summary>The workspace's answer to whether a row's write has to wait for another of the
+    /// note's.</summary>
     internal Func<PropertyRowViewModel, bool>? WriteTaken { get; set; }
+
+    /// <summary>Plan 47 CB-46 (#2040 (a), PR 46-64): a property write of this note has landed, and the
+    /// rows are still the ones from before it, with a hash that is no longer the note's. The
+    /// refresh that write asked for sets it, and the next publication ends it, with rows or with
+    /// a failed read, as does another note.</summary>
+    internal bool AwaitsALandedWrite { get; private set; }
 
     public string Path => _path;
 
@@ -189,6 +195,7 @@ internal sealed class NotePropertiesViewModel : PanelWorkScheduler
             // The in-flight read for the old note is discarded with the
             // generation, so a wait on it can never be answered.
             AbandonPublishWaiters();
+            AwaitsALandedWrite = false;
             Rows.Clear();
             ContentHash = "";
             LoadError = null;
@@ -214,13 +221,14 @@ internal sealed class NotePropertiesViewModel : PanelWorkScheduler
         RefreshProperties(ReloadAnnounce.SuccessAndFailure, discardDraftKey);
 
     public void RefreshProperties(
-        ReloadAnnounce announce = ReloadAnnounce.None, string? discardDraftKey = null)
+        ReloadAnnounce announce = ReloadAnnounce.None, string? discardDraftKey = null, bool afterAWrite = false)
     {
         string path = _path;
         if (path.Length == 0)
         {
             return;
         }
+        AwaitsALandedWrite |= afterAWrite;
         long generation = Interlocked.Read(ref _generation);
         int requestId = Interlocked.Increment(ref _requestId);
         IsLoading = true;
@@ -270,6 +278,7 @@ internal sealed class NotePropertiesViewModel : PanelWorkScheduler
         {
             return;
         }
+        AwaitsALandedWrite = false;
         // PARK dirty drafts before the rebuild (adversarial round 2,
         // contract 2 — the mac parked-draft posture): an authoritative
         // refresh must never silently destroy uncommitted input. The

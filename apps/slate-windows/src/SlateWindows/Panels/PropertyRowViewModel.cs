@@ -118,9 +118,10 @@ internal sealed partial class PropertyRowViewModel : INotifyPropertyChanged
     /// or is never made ends it; one that lands leaves it to the row's replacement.</summary>
     internal bool Saving => _saving;
 
-    /// <summary>Whether a commit now would say the wait: the row is <see cref="Saving"/>, or a write
-    /// of the note is on its way. A draft that does not validate says that first.</summary>
-    internal bool CommitMustWait => _saving || Owner?.WriteTaken?.Invoke(this) == true;
+    /// <summary>Whether a commit or a delete now would only say the wait: the row is
+    /// <see cref="Saving"/>, or another write of the note is on its way or landed with the rows not
+    /// yet republished.</summary>
+    internal bool MustWait => Owner?.WriteTaken?.Invoke(this) ?? _saving;
 
     /// <summary>Save stays on while the row is <see cref="Saving"/> when its draft was unsaved at
     /// the press: neither its write's in-flight mark nor the clean draft the write lands turns it
