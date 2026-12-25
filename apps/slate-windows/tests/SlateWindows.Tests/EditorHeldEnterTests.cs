@@ -498,6 +498,27 @@ public sealed class EditorHeldEnterTests
         Assert.True(host.AddedLines == 1, $"an Enter {after} ms after a field's typed {host.AddedLines} new lines");
     });
 
+    /// <summary>With a Windows key down the editor's Enter still types a line, since WPF names that
+    /// key no modifier. In doubt, that line is held back like any other.</summary>
+    [Theory]
+    [InlineData(Key.LWin)]
+    [InlineData(Key.RWin)]
+    public void AnEnterInDoubtWithAWindowsKeyDownIsHeldBack(Key windows) => RunSta(() =>
+    {
+        using var host = new EditorHost();
+        using var keys = new TimedKeys(host.Window);
+        host.TakeTheKeysElsewhere();
+        keys.Pair(0);
+        host.TakeTheKeys();
+
+        keys.Down(300, windows);
+        keys.Pair(400);
+        Assert.True(host.AddedLines == 0, $"the Enter in doubt typed {host.AddedLines} new lines at once");
+        keys.NoOtherEnterCame();
+
+        Assert.True(host.AddedLines == 1, $"the Enter held back typed {host.AddedLines} new lines");
+    });
+
     /// <summary>A line held back, then Shift, then another key: the line comes first (green on
     /// both).</summary>
     [Fact]
