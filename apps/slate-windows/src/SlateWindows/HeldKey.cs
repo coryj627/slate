@@ -55,6 +55,17 @@ internal static class HeldKey
             && IsRaw(message);
     }
 
+    /// <summary>Whether <paramref name="e"/> is an Enter that came at a hold's pace, wherever the
+    /// last one came (<see cref="HeldEnterRule.IsAtAHoldsPace"/>). NVDA's repeats in the text their
+    /// press was made in are presses to <see cref="IsRepeating"/>, as a text needs, since each types
+    /// a line. This is for an Enter that acts instead and, just now, could only say again what the
+    /// last one said.</summary>
+    internal static bool CameAtAHoldsPace(KeyEventArgs e)
+    {
+        _ = Read(e);
+        return Current.HasRead(e, ComponentDispatcher.CurrentKeyboardMessage) && Current.AtAHoldsPace;
+    }
+
     /// <summary>A key event on its way to whatever has the keys. It handles nothing. A key other
     /// than Enter first lets a held-back Enter act, so the two keep their order. A modifier does
     /// nothing by itself, so the held-back Enter waits on: it may still prove to be a repeat, and
@@ -119,8 +130,9 @@ internal static class HeldKey
             state.LetTheHeldBackAct();
         }
 
+        bool atAHoldsPace = state.Rule.IsAtAHoldsPace(message.time, repeat);
         EnterPress press = state.Rule.Down(message.time, e.OriginalSource, raw, repeat);
-        state.Remember(e, message, press);
+        state.Remember(e, message, press, atAHoldsPace);
         return press;
     }
 
@@ -289,6 +301,8 @@ internal static class HeldKey
 
         internal EnterPress Press { get; private set; }
 
+        internal bool AtAHoldsPace { get; private set; }
+
         internal HeldBackPress? HeldBack { get; set; }
 
         /// <summary>Whether the event was read already: the same event further along its route,
@@ -300,11 +314,12 @@ internal static class HeldKey
                     && message.hwnd == _message.hwnd && message.message == _message.message && message.time == _message.time
                     && message.wParam == _message.wParam && message.lParam == _message.lParam));
 
-        internal void Remember(KeyEventArgs e, MSG message, EnterPress press)
+        internal void Remember(KeyEventArgs e, MSG message, EnterPress press, bool atAHoldsPace = false)
         {
             _event = e;
             _message = message;
             Press = press;
+            AtAHoldsPace = atAHoldsPace;
         }
 
         internal void LetTheHeldBackAct()
