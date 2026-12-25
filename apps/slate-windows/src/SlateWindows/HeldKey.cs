@@ -67,9 +67,11 @@ internal static class HeldKey
     }
 
     /// <summary>A key event on its way to whatever has the keys. It handles nothing. A key other
-    /// than Enter first lets a held-back Enter act, so the two keep their order. A modifier does
-    /// nothing by itself, so the held-back Enter waits on: it may still prove to be a repeat, and
-    /// it acts as it was pressed, whatever is down by then.</summary>
+    /// than Enter first lets a held-back Enter act, so the two keep their order. Escape does not
+    /// let a row's or a box's act go first (#2233): it says no, so that act is dropped, and the box
+    /// Escape cancels commits nothing. A line held back in a text is still typed first. A modifier
+    /// does nothing by itself, so the held-back Enter waits on: it may still prove to be a repeat,
+    /// and it acts as it was pressed, whatever is down by then.</summary>
     internal static void Saw(KeyEventArgs e)
     {
         if (e.RoutedEvent == Keyboard.PreviewKeyUpEvent || e.RoutedEvent == Keyboard.KeyUpEvent)
@@ -107,7 +109,17 @@ internal static class HeldKey
 
         if (!IsEnter(e))
         {
-            state.LetTheHeldBackAct();
+            if (TheKeyOf(e) == Key.Escape && state.HeldBack is { ActsWhenTheKeysLeave: false })
+            {
+                // #2233: Escape says no. The row's or the box's act is not done, since a lost
+                // Enter is better than a wrong act, and the press ends as for any other key.
+                state.LetTheHeldBackGo();
+            }
+            else
+            {
+                state.LetTheHeldBackAct();
+            }
+
             state.Rule.AnotherKey();
             state.Remember(e, message, EnterPress.New);
             return EnterPress.New;
@@ -159,6 +171,8 @@ internal static class HeldKey
     /// Holds back what the Enter in doubt does. It acts once no Enter follows within one repeat
     /// interval, or at once when a key other than a modifier, or a mouse press, comes, ahead of it.
     /// It never acts when another Enter follows in time, for then the two are a hold's repeats.
+    /// Escape drops it, unless it is a line the reader typed: a lost Enter is better than a wrong
+    /// act, and a line is no act on anything.
     /// When the keys leave <paramref name="owner"/> first, a line the reader typed is still
     /// typed (<paramref name="actsWhenTheKeysLeave"/>), and a row is not opened behind the
     /// reader's back.
@@ -325,13 +339,19 @@ internal static class HeldKey
         internal void LetTheHeldBackAct()
         {
             HeldBackPress? press = HeldBack;
+            LetTheHeldBackGo();
+            press?.Act();
+        }
+
+        /// <summary>What was held back is dropped, not done, and the Enter in doubt counts as a
+        /// press, as when it acts.</summary>
+        internal void LetTheHeldBackGo()
+        {
             DropTheHeldBack();
             if (Rule.InDoubt)
             {
                 Rule.TheDoubtWasAPress();
             }
-
-            press?.Act();
         }
 
         internal void DropTheHeldBack()
@@ -374,6 +394,10 @@ internal static class HeldKey
         internal UIElement Owner { get; }
 
         internal Action Act { get; }
+
+        /// <summary>Whether it is a line the reader typed, which is still typed when the keys
+        /// leave, and when Escape comes.</summary>
+        internal bool ActsWhenTheKeysLeave => _actsWhenTheKeysLeave;
 
         internal void StopWaiting()
         {
