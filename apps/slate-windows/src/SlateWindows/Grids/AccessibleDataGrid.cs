@@ -1781,14 +1781,23 @@ internal sealed class AccessibleDataGrid : UserControl
     }
 
     /// <summary>What an Enter in <paramref name="editor"/> does, for one that acts a moment
-    /// after it came: commits its text, unless its edit has ended since.</summary>
-    private Action CommitTheOpenEdit(TextBox? editor) => () =>
+    /// after it came: commits the text the cell had as it was pressed, into that cell, unless the
+    /// edit has ended since. Text put in later came after the Enter, as on an Enter that commits
+    /// at once.</summary>
+    private Action CommitTheOpenEdit(TextBox? editor)
     {
-        if (editor is not null && ReferenceEquals(editor, _activeEditor))
+        string text = editor?.Text ?? string.Empty;
+        object? row = _grid.CurrentCell.Item;
+        int column = CurrentColumnIndex();
+        return () =>
         {
-            CommitEdit(editor.Text, GridEditCommitNavigation.Stay);
-        }
-    };
+            if (editor is not null && ReferenceEquals(editor, _activeEditor)
+                && ReferenceEquals(row, _grid.CurrentCell.Item) && column == CurrentColumnIndex())
+            {
+                CommitEdit(text, GridEditCommitNavigation.Stay);
+            }
+        };
+    }
 
     private void CommitEdit(string text, GridEditCommitNavigation navigation)
     {

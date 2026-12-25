@@ -8,6 +8,7 @@ using System.Windows.Automation.Provider;
 using System.Windows.Input;
 using System.Windows.Threading;
 using ICSharpCode.AvalonEdit;
+using ICSharpCode.AvalonEdit.Document;
 
 namespace SlateWindows;
 
@@ -63,15 +64,7 @@ internal sealed class SlateTextEditor : TextEditor
 
     public SlateTextEditor()
     {
-        // The new line AvalonEdit's own Enter types: one edit, so one undo step, and the tab
-        // counts it as any other.
-        _heldEnter = new HeldEnterFence(this, () =>
-        {
-            if (Document is not null)
-            {
-                TextArea.PerformTextInput("\n");
-            }
-        });
+        _heldEnter = new HeldEnterFence(this, AimTheEnter);
         Loaded += SlateTextEditor_Loaded;
         Unloaded += SlateTextEditor_Unloaded;
         // DS-1: the view draws the text in the shipped composite family, which is
@@ -300,6 +293,124 @@ internal sealed class SlateTextEditor : TextEditor
     {
         ForgetTheHeldKeys();
         base.OnLostKeyboardFocus(e);
+    }
+
+    /// <summary>Plan 47 CB-46 (#2222): what an Enter in doubt does once it proves to be a press.
+    /// Alone or with Shift it types its line, even if the keys have left. With Ctrl it acts on the
+    /// link or task at the caret it was pressed at, and on none once they have.</summary>
+    private (Action Act, bool WhenTheKeysLeave)? AimTheEnter()
+    {
+        ModifierKeys modifiers = Keyboard.Modifiers | _heldModifiers;
+        if ((modifiers & ~ModifierKeys.Shift) == ModifierKeys.None)
+        {
+            return (AimTheLine(), true);
+        }
+
+        if (modifiers != ModifierKeys.Control
+            || Document is not { } document
+            || InteractionSession is not { } session)
+        {
+            return null;
+        }
+
+        TextAnchor caret = PlaceIn(document, CaretOffset);
+        return (() =>
+        {
+            if (ReferenceEquals(session, InteractionSession) && ReferenceEquals(document, Document))
+            {
+                _ = session.ActivateAt(caret.Offset, EditorInteractionOrigin.Keyboard);
+            }
+        }, false);
+    }
+
+    /// <summary>Notes where an Enter was pressed, for a line typed a moment
+    /// later. With the caret and the selection as they were, the line is AvalonEdit's own Enter. If
+    /// they have moved, it goes where the Enter was pressed, in place of what was selected there,
+    /// with the indentation that Enter gives. The document moves the reader's later caret and
+    /// selection along with the text they are on. Either way it is one edit, so one undo step, and
+    /// the tab counts it as any other.</summary>
+    private Action AimTheLine()
+    {
+        if (Document is not { } document)
+        {
+            return static () => { };
+        }
+
+        TextAnchor caret = PlaceIn(document, CaretOffset);
+        (TextAnchor Start, TextAnchor End, string Text)[] pressed =
+            [.. SelectedPlaces().Select(place => (
+                PlaceIn(document, place.Start), PlaceIn(document, place.End), document.GetText(place.Start, place.End - place.Start)))];
+        return () =>
+        {
+            if (!ReferenceEquals(document, Document))
+            {
+                return;
+            }
+
+            if (CaretOffset == caret.Offset
+                && SelectedPlaces().SequenceEqual(pressed.Select(place => (place.Start.Offset, place.End.Offset))))
+            {
+                TextArea.PerformTextInput("\n");
+                return;
+            }
+
+            TypeTheLineAt(document, pressed.Length > 0 ? pressed[0].Start : caret, pressed);
+        };
+    }
+
+    private IEnumerable<(int Start, int End)> SelectedPlaces() =>
+        TextArea.Selection.Segments
+            .Where(segment => segment.EndOffset > segment.StartOffset)
+            .Select(segment => (segment.StartOffset, segment.EndOffset));
+
+    /// <summary>A place that stays ahead of text put in at it: the Enter came first.</summary>
+    private static TextAnchor PlaceIn(TextDocument document, int offset)
+    {
+        TextAnchor anchor = document.CreateAnchor(offset);
+        anchor.MovementType = AnchorMovementType.BeforeInsertion;
+        anchor.SurviveDeletion = true;
+        return anchor;
+    }
+
+    private void TypeTheLineAt(
+        TextDocument document, TextAnchor place, (TextAnchor Start, TextAnchor End, string Text)[] replaced)
+    {
+        if (!TextArea.ReadOnlySectionProvider.CanInsert(place.Offset))
+        {
+            return;
+        }
+
+        // A caret at the end of a selection that ends where the line goes stays with it.
+        ICSharpCode.AvalonEdit.Editing.Selection later = TextArea.Selection;
+        TextAnchor caret = PlaceIn(document, CaretOffset);
+        if (later.IsEmpty || later.SurroundingSegment.EndOffset != CaretOffset)
+        {
+            caret.MovementType = AnchorMovementType.AfterInsertion;
+        }
+
+        using (document.RunUpdate())
+        {
+            for (int index = replaced.Length - 1; index >= 0; index--)
+            {
+                (TextAnchor start, TextAnchor end, string text) = replaced[index];
+                // What was selected may have been replaced since. The new text stays.
+                int length = end.Offset - start.Offset;
+                if (length == text.Length && document.GetText(start.Offset, length) == text)
+                {
+                    document.Remove(start.Offset, length);
+                }
+            }
+
+            int at = place.Offset;
+            string newLine = TextUtilities.GetNewLineFromDocument(document, document.GetLineByOffset(at).LineNumber);
+            document.Insert(at, newLine);
+            TextArea.IndentationStrategy?.IndentLine(document, document.GetLineByOffset(at + newLine.Length));
+        }
+
+        if (CaretOffset != caret.Offset)
+        {
+            TextArea.Caret.Offset = caret.Offset;
+        }
     }
 
     private void ForgetTheHeldKeys()
