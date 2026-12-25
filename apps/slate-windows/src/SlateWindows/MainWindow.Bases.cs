@@ -359,26 +359,48 @@ public partial class MainWindow
     // #1955 (comment 7753102934): Enter on a row of the three Queries lists opens it, as its
     // double-click does. A keyboard action acts on the row that holds the keys, and on the
     // selection only when the keys are on no row (FocusedRowCensus). Enter held down opens
-    // nothing: one press, one open, by the keyboard's own account (HeldKey). The open moves the
-    // keys to the new tab, and the repeats that follow are that tab's (#2222).
+    // nothing: one press, one open (OpenQueriesRowOnEnter). The open moves the keys to the new
+    // tab, and the repeats that follow are that tab's (#2222).
     private void QueriesSavedList_PreviewKeyDown(object sender, KeyEventArgs e)
     {
-        if (e.Key != Key.Enter)
+        if (e.Key == Key.Enter)
         {
+            OpenQueriesRowOnEnter(
+                QueriesSavedList,
+                e,
+                (SavedQuerySummary summary) => summary.Id,
+                summary => BasesWorkspace?.RunSavedQuery(summary.Id));
+        }
+    }
+
+    /// <summary>Plan 47 CB-46 (#2222): the rule of the shell's other rows, for the three lists.
+    /// An Enter held down is one press, so its repeats open nothing. An Enter in doubt opens a
+    /// moment later, once it proves to be a press (HeldKey), and then only the row it was pressed
+    /// on, while the leaf still shows that row. With no row under the keys a repeat still stops
+    /// here, and a press goes on.</summary>
+    private static void OpenQueriesRowOnEnter<T>(ListBox list, KeyEventArgs e, Func<T, string> identity, Action<T> open)
+        where T : class
+    {
+        if (SelectorFocus.FocusedOrSelectedItem(list) is not T row)
+        {
+            if (HeldKey.IsRepeating(e))
+            {
+                e.Handled = true;
+            }
+
             return;
         }
 
-        if (HeldKey.IsRepeating(e))
+        string pressed = identity(row);
+        HeldKey.Press(e, list, () =>
         {
-            e.Handled = true;
-            return;
-        }
-
-        if (SelectorFocus.FocusedOrSelectedItem(QueriesSavedList) is SavedQuerySummary summary)
-        {
-            BasesWorkspace?.RunSavedQuery(summary.Id);
-            e.Handled = true;
-        }
+            T? still = list.Items.OfType<T>()
+                .FirstOrDefault(shown => string.Equals(identity(shown), pressed, StringComparison.Ordinal));
+            if (list.IsVisible && still is not null)
+            {
+                open(still);
+            }
+        });
     }
 
     private void QueriesPin_Click(object sender, RoutedEventArgs e)
@@ -503,24 +525,18 @@ public partial class MainWindow
         }
     }
 
-    // Ctrl+Enter opens the file in a new tab, as on a Backlinks row (PanelModifierTarget).
+    // Ctrl+Enter opens the file in a new tab, as on a Backlinks row (PanelModifierTarget). The
+    // modifiers are read at the press, so an Enter in doubt opens as it was pressed.
     private void QueriesBaseFilesList_PreviewKeyDown(object sender, KeyEventArgs e)
     {
-        if (e.Key != Key.Enter)
+        if (e.Key == Key.Enter)
         {
-            return;
-        }
-
-        if (HeldKey.IsRepeating(e))
-        {
-            e.Handled = true;
-            return;
-        }
-
-        if (SelectorFocus.FocusedOrSelectedItem(QueriesBaseFilesList) is BaseFileSummary file)
-        {
-            BasesWorkspace?.OpenPath(file.Path, PanelModifierTarget());
-            e.Handled = true;
+            WorkspaceOpenTarget target = PanelModifierTarget();
+            OpenQueriesRowOnEnter(
+                QueriesBaseFilesList,
+                e,
+                (BaseFileSummary file) => file.Path,
+                file => BasesWorkspace?.OpenPath(file.Path, target));
         }
     }
 
@@ -550,21 +566,13 @@ public partial class MainWindow
 
     private void QueriesDashboardsList_PreviewKeyDown(object sender, KeyEventArgs e)
     {
-        if (e.Key != Key.Enter)
+        if (e.Key == Key.Enter)
         {
-            return;
-        }
-
-        if (HeldKey.IsRepeating(e))
-        {
-            e.Handled = true;
-            return;
-        }
-
-        if (SelectorFocus.FocusedOrSelectedItem(QueriesDashboardsList) is DashboardSummary dashboard)
-        {
-            BasesWorkspace?.OpenDashboard(dashboard.Id, dashboard.Name);
-            e.Handled = true;
+            OpenQueriesRowOnEnter(
+                QueriesDashboardsList,
+                e,
+                (DashboardSummary dashboard) => dashboard.Id,
+                dashboard => BasesWorkspace?.OpenDashboard(dashboard.Id, dashboard.Name));
         }
     }
 
