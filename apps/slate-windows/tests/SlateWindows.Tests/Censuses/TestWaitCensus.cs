@@ -2863,13 +2863,15 @@ public sealed class TestWaitCensus
     /// Thread.Sleep, 42 Task.Delay, 32 PumpFor and 5 RunDispatcherFor in the
     /// unit project. The gate's project calls none of the other three; it
     /// held 51 Thread.Sleep then and 36 after its own sweep (plan 47 CB-7),
-    /// most of them the pause of a poll. Fewer means the rule lost sight of
-    /// that name, not that the project waits less.</summary>
+    /// most of them the pause of a poll. Plan 47's 46-43a turned six of
+    /// HotExitTests' pumps into waits on a seam, which left 28 PumpFor, so
+    /// that floor sits two below the count, as it did at 32. Fewer means the
+    /// rule lost sight of that name, not that the project waits less.</summary>
     private static readonly (string Project, string Name, int Calls)[] DelayCallsAtLeast =
     [
         (UnitProject, "Thread.Sleep", 60),
         (UnitProject, "Task.Delay", 39),
-        (UnitProject, "PumpFor", 30),
+        (UnitProject, "PumpFor", 26),
         (UnitProject, "RunDispatcherFor", 4),
         (GateProject, "Thread.Sleep", 33),
     ];
@@ -2936,19 +2938,9 @@ public sealed class TestWaitCensus
         ("HotExitTests.cs", "AnOlderClaimsOutcomeNeverForgetsTheNewerClaim", 1,
             "late-arrival: the older claim's outcome arrives and the newer claim stays"),
         ("HotExitTests.cs", "ASessionEndFlushClaimsAsTheTabsOwnClaim", 1, "late-arrival: a refused claim stores nothing"),
-        ("HotExitTests.cs", "AClosedOpenStopsWaitingForTheLastSession", 1, "late-arrival: a second on, the open still waits for the held retirement"),
         ("HotExitTests.cs", "PeersSharingAnOlderTextMakeOneRecoveredNoteUnderAFreeName", 2,
             "distinct-timestamp: the three kept entries need different times"),
-        ("HotExitTests.cs", "ALateClaimNeverDisplacesANewerEpisode", 1,
-            "deliberate-hold: a gap between the clean tab and the next edit while the first claim is held"),
-        ("HotExitTests.cs", "ALateClaimNeverDisplacesANewerEpisode", 1, "late-arrival: no second claim starts while the first is held"),
         ("HotExitTests.cs", "AClaimForAReaderEndedEpisodeIsRetired", 1, "deliberate-hold: the claim stays held while the reader ends the episode"),
-        ("HotExitTests.cs", "AnErroredClaimIsRetriedWithItsOwnIncarnation", 1,
-            "deliberate-hold: a gap for the errored claim's outcome to reach the writer before the next edit; "
-            + "the writer has no seam that says an outcome was applied"),
-        ("HotExitTests.cs", "AnAdoptingClaimTakenByAnotherClaimIsNotKept", 1,
-            "deliberate-hold: a gap for the taken claim's outcome to reach the writer before the close; "
-            + "the writer has no seam that says an outcome was applied"),
         ("HotExitTests.cs", "AnOldClaimsLateOutcomeNeverCountsForANewOne", 1,
             "deliberate-hold: a gap between the episode's end and the next edit while the old write is held"),
         ("HotExitTests.cs", "AnOldClaimsLateOutcomeNeverCountsForANewOne", 1,
@@ -2956,9 +2948,6 @@ public sealed class TestWaitCensus
         ("HotExitTests.cs", "ARefusedDiscardKeepsTheWriterFencedUntilItResolves", 1, "late-arrival: the fenced writer stores no later edit"),
         ("HotExitTests.cs", "ADiscardedUnkeptTabEditedLaterIsKept", 1, "late-arrival: after the discard resolves no entry is stored"),
         ("HotExitTests.cs", "ASessionEndThatIgnoresCancelAbandons", 1, "late-arrival: after the session ends no retirement runs"),
-        ("HotExitTests.cs", "RestoreThenDiscardThenReopenGetsNothing", 1,
-            "deliberate-hold: a gap for the adoption's outcome to reach the writer before the next tab opens; "
-            + "the writer has no seam that says an outcome was applied"),
         ("HotExitTests.cs", "DivergentPeersAreReconciledIntoARecoveredNote", 1, "distinct-timestamp: the two kept entries need different times"),
         ("HotExitTests.cs", "ADamagedRetirementResolvesWithItsReason", 1, "late-arrival: the damaged retirement is not retried"),
         ("ExitWatchTests.cs", "SlowCleanUp", 1,
@@ -3414,27 +3403,24 @@ public sealed class TestWaitCensus
     //   a member of a bool local other than Value and GetValueOrDefault
     //     (HasValue), which is read as saying nothing.
 
-    /// <summary>The unit project's elapsed-time ceilings as they stand. The
-    /// census first read 19 here, on 2026-11-16; the sweep that followed
-    /// (plan 47 CB-6) gave 17 of them a witness or a warm median and left
-    /// two, each kept because no seam observed what the call really waited.
-    /// AnchoredVaultStore.HeldWaitForTests (plan 47 46-19a) became the held
-    /// save's witness, which leaves this one. Its entry names the seam that
-    /// would.</summary>
-    private static readonly (string File, string Member, int Count, string Reason)[] UnitElapsedCeilings =
-    [
-        ("HotExitTests.cs", "AClosedOpenStopsWaitingForTheLastSession", 1,
-            "no-wait-witness: the hot-exit open answers HotExitReasonEarlierWorkPending whether the close cancelled its wait or "
-            + "HotExitReopenWait ran out; a seam that says which ended the wait would be the witness"),
-    ];
+    /// <summary>The unit project's elapsed-time ceilings: none. The census
+    /// first read 19 here, on 2026-11-16; the sweep that followed (plan 47
+    /// CB-6) gave 17 of them a witness or a warm median and left two, each
+    /// kept because no seam observed what the call really waited. Plan 47's
+    /// 46-19a gave the held save its witness
+    /// (AnchoredVaultStore.HeldWaitForTests), and 46-43a gave HotExitTests'
+    /// one its witness (the reopen's answer says whether a cancel or the
+    /// wait's end stopped it).</summary>
+    private static readonly (string File, string Member, int Count, string Reason)[] UnitElapsedCeilings = [];
 
     /// <summary>The gate's elapsed-time ceilings: none. The one the census
     /// first read, in FocusSettleWatchTests, asserted that a watch ended
     /// inside its window; it now asserts the reads the watch made (plan 47
     /// CB-7). With this list empty rule 2 finds nothing in the gate's
     /// project, so nothing there shows it still sees a ceiling: its planted
-    /// cases (TheClockRulesSeeAPlantedFact) are its control, and the unit
-    /// project's entry is its live one.</summary>
+    /// cases (TheClockRulesSeeAPlantedFact) are its control. The unit
+    /// project's list is empty too (46-19a and 46-43a), so the planted cases
+    /// are rule 2's only control in either project.</summary>
     private static readonly (string File, string Member, int Count, string Reason)[] GateElapsedCeilings = [];
 
     [Fact]

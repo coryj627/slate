@@ -2037,7 +2037,14 @@ internal sealed partial class VaultLifecycleViewModel
         DateTime until = DateTime.UtcNow + HotExitReopenWait;
         while (!settled.Wait(TimeSpan.FromMilliseconds(50)))
         {
-            if (cancel.IsCancelled() || DateTime.UtcNow >= until)
+            // A cancelled open builds nothing, and the close resets what it
+            // read, so it answers no reason: only a wait that ran out says
+            // earlier work is pending (plan 47 46-43a).
+            if (cancel.IsCancelled())
+            {
+                return HotExitOpen.None(null);
+            }
+            if (DateTime.UtcNow >= until)
             {
                 return HotExitOpen.None(SlateUniffiMethods.HotExitReasonEarlierWorkPending());
             }
@@ -2490,6 +2497,11 @@ internal sealed partial class VaultLifecycleViewModel
     /// <summary>Test seam (WB-29): runs on the load's worker right after the
     /// open's hot-exit read, the vault held. Production never sets it.</summary>
     internal Action? HotExitReadForTests { get; set; }
+
+    /// <summary>Test seam (plan 47 46-43a): what the open's hot-exit read
+    /// answered. <see cref="HotExitReadForTests"/> reads it on the load's
+    /// worker, before a close resets it.</summary>
+    internal HotExitOpen HotExitOpenForTests => _hotExitOpenForAssembly;
 
     private void QuickSwitcher_OpenRequested(
         object? sender,

@@ -1,7 +1,6 @@
 // Copyright (C) 2026 Cory Joseph
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-using System.Diagnostics;
 using System.IO;
 using System.Threading;
 using System.Windows.Threading;
@@ -659,8 +658,11 @@ public sealed class HotExitTests
     }
 
     /// <summary>Red team PR 2: a close that cancels an open stops the open's
-    /// wait for the last session's obligations at once, instead of blocking
-    /// the dispatcher for the rest of the wait.</summary>
+    /// wait for the last session's obligations, instead of blocking the
+    /// dispatcher for the rest of the wait. The open's own answer is the
+    /// witness (plan 47 46-43a): it shows which ended the wait, not how fast.
+    /// A wait the close cancelled answers no reason, and one that ran out
+    /// answers core's earlier-work one.</summary>
     [Fact]
     public void AClosedOpenStopsWaitingForTheLastSession()
     {
@@ -691,15 +693,21 @@ public sealed class HotExitTests
             Assert.Equal(WorkspaceTeardown.ClosedCopiesKept, host.Close(TeardownRoute.ApplicationClose));
             host.Crash();
 
-            Task open = host.BeginOpen();
-            host.PumpFor(TimeSpan.FromSeconds(1));
+            HotExitOpen? answered = null;
+            Task open = host.BeginOpen(configure: lifecycle =>
+                lifecycle.HotExitReadForTests = () => answered = lifecycle.HotExitOpenForTests);
+            // The crash gave its session back, and the held retirement keeps
+            // the hold itself, so the reopen's session is the only one once
+            // it has taken the hold, which it does before it waits.
+            host.PumpUntil(() => host.Store.OpenSessionsForTests(host.Key) == 1, "the open never took its hold");
             Assert.False(open.IsCompleted, "premise: the open did not wait for the held retirement");
-            var clock = Stopwatch.StartNew();
             host.Lifecycle.Dispose();
-            TimeSpan blocked = clock.Elapsed;
             _ = PumpedDispatcher.PumpUntil(() => open.IsCompleted, TimeSpan.FromSeconds(10));
 
-            Assert.True(blocked < TimeSpan.FromSeconds(1.5), $"the close blocked {blocked} on the open's wait");
+            Assert.True(answered is not null, "premise: the open's hot-exit read never answered");
+            HotExitOpen read = answered!;
+            Assert.Null(read.Key);
+            Assert.Null(read.Reason);
         }
         finally
         {
@@ -910,9 +918,21 @@ public sealed class HotExitTests
         host.PumpUntil(() => Volatile.Read(ref claims) == 1, "C1 never started");
         tab.Text = first;
         host.PumpUntil(() => !tab.IsDirty, "the tab never turned clean");
-        host.PumpFor(TimeSpan.FromMilliseconds(50));
+        // The clean tab ends episode one: its retirement is asked for, and
+        // queued behind C1.
+        host.PumpUntil(
+            () => host.Store.CallsAskedForTests(host.Key, HotExitCallKind.Retire) == 1,
+            "episode one's retirement was never asked for");
         tab.Text = first + "second";
-        host.PumpFor(TimeSpan.FromMilliseconds(100));
+        // Episode two asks for C2 at once; the store issues it only once C1
+        // and the retirement resolve (O2).
+        host.PumpUntil(
+            () => host.Store.CallsAskedForTests(host.Key, HotExitCallKind.Claim) == 2,
+            "C2 was never asked for");
+        // A probe, not the proof: were C2 issued without the queue, its
+        // thread could still be on its way to BeforeCallForTests here, and
+        // this count would race it. The order assertion below
+        // (retire < secondClaim) is what catches that.
         Assert.Equal(1, Volatile.Read(ref claims));
 
         gate.Set();
@@ -1078,7 +1098,7 @@ public sealed class HotExitTests
         };
         tab.Text += "one";
         host.PumpUntil(() => Volatile.Read(ref claims) == 1, "the claim never ran");
-        host.PumpFor(TimeSpan.FromMilliseconds(100));
+        host.PumpUntil(host.EveryOutcomeReachedTheWriter, "the errored claim's outcome never reached the writer");
         tab.Text += "two";
         string final = tab.Text;
         host.PumpUntil(() => host.StoredText(tab) == final, "never kept after the retry");
@@ -1115,7 +1135,7 @@ public sealed class HotExitTests
         };
         host.Open();
         host.PumpUntil(() => !host.Store.HasUnresolved(host.Key), "never resolved");
-        host.PumpFor(TimeSpan.FromMilliseconds(50));
+        host.PumpUntil(host.EveryOutcomeReachedTheWriter, "the taken claim's outcome never reached the writer");
 
         Assert.Equal(WorkspaceTeardown.Refused, host.Close(TeardownRoute.ApplicationClose));
         Assert.Contains(host.Announced, item => item is A11yEvent.UnsavedNotesNotKept notKept
@@ -2099,7 +2119,7 @@ public sealed class HotExitTests
         host.Open();
         WorkspaceTabViewModel back = host.TabOn("a.md");
         host.PumpUntil(() => !host.Store.HasUnresolved(host.Key), "the adoption never resolved");
-        host.PumpFor(TimeSpan.FromMilliseconds(50));
+        host.PumpUntil(host.EveryOutcomeReachedTheWriter, "the adoption's outcome never reached the writer");
         host.Workspace.OpenPath("b.md", WorkspaceOpenTarget.NewTab);
         PumpedDispatcher.Drain();
         host.CloseTab(back);
@@ -2967,6 +2987,14 @@ public sealed class HotExitTests
         /// <summary>#1924: no call of the vault's key is unresolved, so what
         /// <see cref="Snapshot"/> reads is no longer moving.</summary>
         internal bool NothingInFlight() => !Store.HasUnresolved(Key);
+
+        /// <summary>Plan 47 46-43a: <see cref="NothingInFlight"/>, and every
+        /// outcome the writer posted through PostResult (a claim, a write, a
+        /// discard, an epoch read) has run its handler. Retirements post no
+        /// outcome: NothingInFlight covers them. A pending debounce, or a
+        /// re-evaluation the writer has posted, is not counted.</summary>
+        internal bool EveryOutcomeReachedTheWriter() =>
+            NothingInFlight() && Workspace.HotExit is { HasOutcomeInFlightForTests: false };
 
         internal HotExitEntry? StoredEntry(WorkspaceTabViewModel tab) =>
             Snapshot().Entries.FirstOrDefault(entry => entry.EntryId == tab.RecoveryEntryId);
