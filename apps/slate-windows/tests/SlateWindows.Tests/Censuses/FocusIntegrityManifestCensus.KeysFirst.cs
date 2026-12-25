@@ -121,18 +121,19 @@ public sealed partial class FocusIntegrityManifestCensus
             "xaml-trigger MainWindow.xaml WrapPanel(QueriesRun) IsEnabled when QueriesSavedList.SelectedItem={x:Null}",
         ["xaml-trigger WorkspaceTemplates.xaml PropertyRowTemplate CommitCommand IsEnabled when (style default)"] =
             "xaml-trigger WorkspaceTemplates.xaml PropertyRowTemplate CommitCommand IsEnabled when (style default)",
-        ["xaml-trigger WorkspaceTemplates.xaml PropertyRowTemplate CommitCommand IsEnabled when WriteInFlight=True"] =
-            "xaml-trigger WorkspaceTemplates.xaml PropertyRowTemplate CommitCommand IsEnabled when WriteInFlight=True",
     };
 
-    /// <summary>Plan 47 CB-17b (red team F10): the keys CB-17b deleted with their trigger,
-    /// each with why it is gone. A key here fails the census if the scrape finds it again or
-    /// the manifest lists it.</summary>
+    /// <summary>Plan 47 CB-17b (red team F10): the keys deleted with their trigger, by CB-17b
+    /// and since, each with why it is gone. A key here fails the census if the scrape finds it
+    /// again or the manifest lists it.</summary>
     internal static readonly IReadOnlyDictionary<string, string> GoneWithCb17b = new Dictionary<string, string>(StringComparer.Ordinal)
     {
         ["xaml-trigger WorkspaceTemplates.xaml Style:Slate.LauncherRowStyle IsEnabled when IsModalSheetOpen=True"] =
             "its trigger is deleted with IsModalSheetOpen (CB-17b D10): a launcher row goes off under a sheet only by the "
             + "modal-surface trigger, once the keys have left it",
+        ["xaml-trigger WorkspaceTemplates.xaml PropertyRowTemplate CommitCommand IsEnabled when WriteInFlight=True"] =
+            "its trigger is deleted (plan 47 CB-46, PR 46-64, #2040 (a)): Save stays on through its write, and a "
+            + "press while the row saves says the wait",
     };
 
     /// <summary>Plan 47 CB-17b (CB-17a's merge judge, m1): how a row is written whose
@@ -1078,7 +1079,7 @@ public sealed partial class FocusIntegrityManifestCensus
     }
 
     /// <summary>The 47 rows CB-17a dated are the rows CB-17b ended, each once, by its key now,
-    /// and the keys CB-17b deleted with their trigger. Only four keys changed: the three
+    /// and the keys deleted with their trigger (CB-17b's, CB-46's). Only four keys changed: the three
     /// Queries groups', with their condition, and Cancel import's in the Files pane, which
     /// took an AutomationId of its own (plan 47 CB-46, PR 46-17b). The menu's seventeen are
     /// its three overlay rows, never dated, and its fourteen sheet rows, which CB-17b
@@ -1121,9 +1122,13 @@ public sealed partial class FocusIntegrityManifestCensus
                 .Select(key => key.Split(" when ")[1].Split('.')[0])
                 .Order(StringComparer.Ordinal));
 
-        // Red team F10: the gone set is the launcher's sheet key alone, deleted with its trigger (D10).
+        // Red team F10: the gone set is the launcher's sheet key, deleted with its trigger (D10),
+        // and Save's in-flight key, deleted with its trigger (plan 47 CB-46, PR 46-64).
         Assert.Equal(
-            ["xaml-trigger WorkspaceTemplates.xaml Style:Slate.LauncherRowStyle IsEnabled when IsModalSheetOpen=True"],
+            [
+                "xaml-trigger WorkspaceTemplates.xaml Style:Slate.LauncherRowStyle IsEnabled when IsModalSheetOpen=True",
+                "xaml-trigger WorkspaceTemplates.xaml PropertyRowTemplate CommitCommand IsEnabled when WriteInFlight=True",
+            ],
             GoneWithCb17b.Keys);
     }
 

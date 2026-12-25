@@ -389,7 +389,8 @@ internal sealed partial class WorkspaceViewModel
     }
 
     /// <summary>Commit a row's draft via set_property. Refusals are
-    /// total and pre-core (contract 3): validation, write-in-flight,
+    /// total and pre-core (contract 3): a row still saving (CB-46),
+    /// validation, write-in-flight,
     /// dirty tab, externally-stale tab, and row-hash mismatch touch
     /// nothing and announce exactly once. The target tab is resolved
     /// by the row's OWNER PATH (contract 1) — a row from a note the
@@ -399,6 +400,15 @@ internal sealed partial class WorkspaceViewModel
         if (FindTabForPath(row.OwnerPath) is not { IsMarkdown: true } tab)
         {
             return false;
+        }
+        if (row.Saving)
+        {
+            // Plan 47 CB-46 (#2040 (a), the lead's ruling): Save stays on from its press until
+            // the republish replaces the row, and a press meanwhile says the wait. Once the
+            // write has landed the row still carries the hash it was read at, which the gates
+            // below would take for a note changed elsewhere.
+            AnnounceWriteInFlightRefusal();
+            return true;
         }
         if (!row.ValidateForCommit())
         {
@@ -436,8 +446,9 @@ internal sealed partial class WorkspaceViewModel
     }
 
     /// <summary>Plan 47 CB-17b (#1866, CD11): raised as a row's set (not a delete) is
-    /// dispatched, before its WriteInFlight turns its Save off, so the window moves the keys
-    /// off that Save first when they are on it. Its first press and Keep Mine's retry both
+    /// dispatched, so the window moves the keys off that Save to the property's field when they
+    /// are on it. Save no longer goes off for its write (CB-46, #2040 (a)); the keys still go to
+    /// the field at the press, the lead's ruling. Its first press and Keep Mine's retry both
     /// raise it.</summary>
     internal event Action<PropertyRowViewModel>? PropertyRowWriteStarting;
 
@@ -461,6 +472,7 @@ internal sealed partial class WorkspaceViewModel
         {
             PropertyRowWriteStarting?.Invoke(row);
         }
+        row.BeginSaving();
         row.WriteInFlight = true;
         PropertyDraft dispatched = PropertyDraft.Copy(row.Draft);
         Func<string?, SaveReport> write;
@@ -565,6 +577,7 @@ internal sealed partial class WorkspaceViewModel
         {
             PropertyRowWriteStarting?.Invoke(row);
         }
+        row.BeginSaving();
         row.WriteInFlight = true;
         PropertyDraft dispatched = PropertyDraft.Copy(row.Draft);
         Func<string?, SaveReport> write;
@@ -653,6 +666,7 @@ internal sealed partial class WorkspaceViewModel
             }
             if (failure is VaultException.WriteConflict)
             {
+                row.EndSaving();
                 if (FindTabForPath(path) is { } conflictTab)
                 {
                     conflictTab.RefreshExternalStaleness();
@@ -669,6 +683,7 @@ internal sealed partial class WorkspaceViewModel
                 }
                 return;
             }
+            row.EndSaving();
             // Plan 47 CB-9b (#1955's CB-9a item 3): the read-back reconcile
             // runs even when the failure's sentence throws.
             AdmittedPublication.RunEvery(
@@ -1670,12 +1685,13 @@ internal sealed partial class WorkspaceViewModel
     private void ReleasePropertyWriteLease(string path) =>
         _ = _propertyWritePaths.Remove(path);
 
-    /// <summary>A row write that writes nothing: the lease and the row's
-    /// in-flight flag go before anything is spoken.</summary>
+    /// <summary>A row write that writes nothing: the lease, the row's
+    /// in-flight flag and its saving (CB-46) go before anything is spoken.</summary>
     private void EndRowWrite(string path, PropertyRowViewModel row)
     {
         ReleasePropertyWriteLease(path);
         row.WriteInFlight = false;
+        row.EndSaving();
     }
 
     /// <summary>The header of the first open tab on <paramref name="path"/>
@@ -1875,10 +1891,16 @@ internal sealed partial class WorkspaceViewModel
         if (!deleted && !ReferenceEquals(target, committedFrom))
         {
             // Plan 47 CB-46 (#1955, 7080803604.4): the row the header
-            // rebuilt, before its Save turns off, as the first press raised
-            // it for the row it was made on. The same row was raised for at
-            // its press and has been in flight since.
+            // rebuilt, as the first press raised it for the row it was made
+            // on. The same row was raised for at its press and has been in
+            // flight since.
             PropertyRowWriteStarting?.Invoke(target);
+        }
+        if (!ReferenceEquals(target, committedFrom))
+        {
+            // Plan 47 CB-46 (#2040 (a)): the rebuilt row saves now. The committed-from row
+            // was replaced, and its own saving ends with it.
+            target.BeginSaving();
         }
         target.WriteInFlight = true;
         Task worker = tab.WriteProperty(
@@ -1886,7 +1908,11 @@ internal sealed partial class WorkspaceViewModel
             write,
             WithLeaseRelease(path, EndingWith(PropertyWriteCompletion(path, target, deleted, dispatched), done)));
         _saves.TrackWorker(worker);
-        EndPropertyWriteIfTheWorkerFaults(worker, path, done, () => target.WriteInFlight = false);
+        EndPropertyWriteIfTheWorkerFaults(worker, path, done, () =>
+        {
+            target.WriteInFlight = false;
+            target.EndSaving();
+        });
     }
 
     /// <summary>Plan 47 CB-9b (#1955's CB-9a item 1): the backstop of a

@@ -110,14 +110,12 @@ public sealed class PropertiesLandingTests
         Assert.Single(changes);
     });
 
-    /// <summary>Save disables itself while its write is in flight, and the
-    /// write's refresh then republishes every row: the keys go to the same
-    /// property's editor, and stay on it through the republish — never to the
-    /// header, the window or the note's body. Plan 47 CB-17b (#1866, CD11):
-    /// they reach the editor before Save goes off, at WriteInFlight=True, so
-    /// the style's default that keeps Save off once the write lands the draft
-    /// clean finds them there too. The keys-first witness of both of Save's
-    /// triggers (PropertyRowTemplate's CommitCommand). Save by the peer's
+    /// <summary>Save's press sends the keys to the same property's editor, and the write's
+    /// refresh then republishes every row: the keys stay on the editor through the republish,
+    /// never on the header, the window or the note's body, and Save never goes off with them on
+    /// it. Plan 47 CB-17b (#1866, CD11) moved them at the press. Plan 47 CB-46 (#2040 (a)) keeps
+    /// Save on through its write, so this fact no longer needs Save to go off;
+    /// SaveStaysOnFromItsPressUntilTheRepublish witnesses the style's default. Save by the peer's
     /// Invoke, on the real window with the sidebar attached.</summary>
     [Fact]
     public void ASaveClickLandsOnTheSamePropertysEditor() => RunSta(() =>
@@ -137,12 +135,13 @@ public sealed class PropertiesLandingTests
         bool writeInFlight = false;
         title.PropertyChanged += (_, e) => writeInFlight |= e.PropertyName == nameof(PropertyRowViewModel.WriteInFlight) && title.WriteInFlight;
 
-        KeysFirstRecorder.AssertTheKeysLeaveFirst("Save", save, () =>
+        List<string> offUnder = KeysFirstRecorder.DisabledWithTheKeysInside(save, () =>
         {
             ((IInvokeProvider)new ButtonAutomationPeer(save).GetPattern(PatternInterface.Invoke)).Invoke();
             AwaitRepublished(properties, title);
         });
 
+        Assert.True(offUnder.Count == 0, $"Save went off with the keys on {string.Join(", ", offUnder)}");
         Assert.True(writeInFlight, "premise: Save's write never went in flight");
         var now = Assert.IsType<TextBox>(Keyboard.FocusedElement);
         var fresh = Assert.IsType<PropertyRowViewModel>(now.DataContext);
@@ -153,8 +152,9 @@ public sealed class PropertiesLandingTests
 
     /// <summary>Plan 47 CB-17b (#1866, CD11): Save against a note written elsewhere meets the
     /// conflict question, and Keep Mine sends the same write again against the disk's hash:
-    /// that write goes in flight with the keys still on Save, and they leave it for the
-    /// property's editor first, as at a first press. Save by the peer's Invoke; the window's
+    /// that write goes in flight with the keys still on Save, and they go to the property's
+    /// editor, as at a first press. Save never goes off with them on it (plan 47 CB-46, #2040
+    /// (a): it stays on through its write). Save by the peer's Invoke; the window's
     /// box is the workspace's PropertyConflictDialog seam answering Keep Mine.</summary>
     [Fact]
     public void KeepMineAfterAConflictLetsTheKeysLeaveSaveFirst() => RunSta(() =>
@@ -188,12 +188,13 @@ public sealed class PropertiesLandingTests
             .Single(button => button.IsVisible && ReferenceEquals(button.DataContext, title) && ReferenceEquals(button.Command, title.CommitCommand));
         Assert.True(save.IsEnabled && save.Focus(), "premise: Save refused the keys");
 
-        KeysFirstRecorder.AssertTheKeysLeaveFirst("Save, kept after a conflict", save, () =>
+        List<string> offUnder = KeysFirstRecorder.DisabledWithTheKeysInside(save, () =>
         {
             ((IInvokeProvider)new ButtonAutomationPeer(save).GetPattern(PatternInterface.Invoke)).Invoke();
             AwaitRepublished(properties, title);
         });
 
+        Assert.True(offUnder.Count == 0, $"Save, kept after a conflict, went off with the keys on {string.Join(", ", offUnder)}");
         Assert.Equal(1, conflicts);
         var now = Assert.IsType<TextBox>(Keyboard.FocusedElement);
         Assert.Equal("title", Assert.IsType<PropertyRowViewModel>(now.DataContext).KeyIdentity);

@@ -25,6 +25,8 @@ internal sealed partial class PropertyRowViewModel : INotifyPropertyChanged
     private PropertyDraft _committedBaseline;
     private string? _validationError;
     private bool _writeInFlight;
+    private bool _saving;
+    private bool _saveStaysOn;
 
     public PropertyRowViewModel(
         Property property,
@@ -107,6 +109,35 @@ internal sealed partial class PropertyRowViewModel : INotifyPropertyChanged
             _writeInFlight = value;
             OnPropertyChanged(nameof(WriteInFlight));
         }
+    }
+
+    /// <summary>Plan 47 CB-46 (#2040 (a), the lead's ruling): the row's write has been
+    /// dispatched and the republish has not yet replaced the row. That takes in the write in
+    /// flight and the time after it lands, when the row still carries the hash it was read at.
+    /// A commit meanwhile says the wait and writes nothing. A write that fails, meets a conflict
+    /// or is never made ends it; one that lands leaves it to the row's replacement.</summary>
+    internal bool Saving => _saving;
+
+    /// <summary>Save stays on while the row is <see cref="Saving"/> when its draft was unsaved at
+    /// the press: neither its write's in-flight mark nor the clean draft the write lands turns it
+    /// off under a reader who pressed it (NVDA said "unavailable").</summary>
+    public bool SaveStaysOn => _saveStaysOn;
+
+    /// <summary>The row's write was dispatched: a set, a delete, or Keep Mine's retry.</summary>
+    internal void BeginSaving()
+    {
+        _saving = true;
+        _saveStaysOn = IsDirty;
+        OnPropertyChanged(nameof(SaveStaysOn));
+    }
+
+    /// <summary>The write ended with nothing landed: it failed, met a conflict or was never
+    /// made. The row is live again, and its Save is on as its draft says.</summary>
+    internal void EndSaving()
+    {
+        _saving = false;
+        _saveStaysOn = false;
+        OnPropertyChanged(nameof(SaveStaysOn));
     }
 
     public string? ValidationError
