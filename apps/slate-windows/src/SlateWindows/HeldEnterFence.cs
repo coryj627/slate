@@ -45,14 +45,15 @@ internal sealed class HeldEnterFence
 
     /// <summary>A key-down, before the text acts on it. Whether the text does nothing with it
     /// now: it is an Enter held from elsewhere, or one in doubt. One in doubt never goes on, since it
-    /// may be a hold's repeat. What it would do is held back, or it does nothing.</summary>
+    /// may be a hold's repeat. What it would do is held back, or it does nothing. One an IME takes
+    /// does go on: it types no line, and the IME may get it only from here.</summary>
     internal bool Stops(KeyEventArgs e)
     {
         switch (HeldKey.Read(e))
         {
             case EnterPress.FromElsewhere:
                 break;
-            case EnterPress.InDoubt:
+            case EnterPress.InDoubt when e.Key != Key.ImeProcessed:
                 if (_aim() is { } aimed)
                 {
                     HeldKey.HoldBack(_text, aimed.Act, aimed.WhenTheKeysLeave);
