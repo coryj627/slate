@@ -29,8 +29,8 @@ internal sealed class HeldEnterFence
     /// <param name="text">The text's element.</param>
     /// <param name="aim">Called as an Enter in doubt comes. It notes the caret, the selection and
     /// the modifiers, and answers what does later, there, what the text's own Enter would have done
-    /// now, and whether it is still done once the keys leave. Null when that Enter does
-    /// nothing.</param>
+    /// now, and whether it is still done once the keys leave. Null when nothing here answers an
+    /// Enter with those modifiers.</param>
     internal HeldEnterFence(UIElement text, Func<(Action Act, bool WhenTheKeysLeave)?> aim)
     {
         _text = text;
@@ -42,15 +42,20 @@ internal sealed class HeldEnterFence
     public static void SetIsEnabled(DependencyObject element, bool value) => element.SetValue(IsEnabledProperty, value);
 
     /// <summary>A key-down, before the text acts on it. Whether the text does nothing with it
-    /// now: it is an Enter held from elsewhere, or one in doubt that is held back.</summary>
+    /// now: it is an Enter held from elsewhere, or one in doubt. One in doubt never goes on, since it
+    /// may be a hold's repeat. What it would do is held back, or it does nothing.</summary>
     internal bool Stops(KeyEventArgs e)
     {
         switch (HeldKey.Read(e))
         {
             case EnterPress.FromElsewhere:
                 break;
-            case EnterPress.InDoubt when _aim() is { } aimed:
-                HeldKey.HoldBack(_text, aimed.Act, aimed.WhenTheKeysLeave);
+            case EnterPress.InDoubt:
+                if (_aim() is { } aimed)
+                {
+                    HeldKey.HoldBack(_text, aimed.Act, aimed.WhenTheKeysLeave);
+                }
+
                 break;
             default:
                 return false;

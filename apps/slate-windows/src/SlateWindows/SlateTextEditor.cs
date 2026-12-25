@@ -296,12 +296,14 @@ internal sealed class SlateTextEditor : TextEditor
     }
 
     /// <summary>Plan 47 CB-46 (#2222): what an Enter in doubt does once it proves to be a press.
-    /// Alone or with Shift it types its line, even if the keys have left. With Ctrl it acts on the
-    /// link or task at the caret it was pressed at, and on none once they have.</summary>
+    /// Alone or with Shift it types its line, even if the keys have left. A Windows key changes
+    /// nothing there: WPF names it no modifier, so AvalonEdit's Enter types with it down. With Ctrl
+    /// it acts on the link or task at the caret it was pressed at, and on none once they have. An
+    /// Enter with any other modifier does nothing here.</summary>
     private (Action Act, bool WhenTheKeysLeave)? AimTheEnter()
     {
         ModifierKeys modifiers = Keyboard.Modifiers | _heldModifiers;
-        if ((modifiers & ~ModifierKeys.Shift) == ModifierKeys.None)
+        if ((modifiers & ~(ModifierKeys.Shift | ModifierKeys.Windows)) == ModifierKeys.None)
         {
             return (AimTheLine(), true);
         }
@@ -407,9 +409,14 @@ internal sealed class SlateTextEditor : TextEditor
             TextArea.IndentationStrategy?.IndentLine(document, document.GetLineByOffset(at + newLine.Length));
         }
 
-        if (CaretOffset != caret.Offset)
+        // Once the caret has moved, AvalonEdit clears a selection the caret is outside of. UI
+        // Automation selects without moving the caret, and the line moved it, so the caret goes to
+        // that selection's end, where selecting by key or mouse leaves it.
+        ICSharpCode.AvalonEdit.Editing.Selection kept = TextArea.Selection;
+        int caretNow = kept.IsEmpty || kept.Contains(caret.Offset) ? caret.Offset : kept.SurroundingSegment.EndOffset;
+        if (CaretOffset != caretNow)
         {
-            TextArea.Caret.Offset = caret.Offset;
+            TextArea.Caret.Offset = caretNow;
         }
     }
 
