@@ -436,6 +436,266 @@ public sealed class FilesStatusLineTests
         Assert.Empty(said);
     }
 
+    /// <summary>Plan 47 CB-46 (#1955, 7167250354.3; the lead's call (g)):
+    /// fact 25's twin whose run finishes first. A field set to spaces after
+    /// a finished filter ends it, and the run's summary, the line the filter
+    /// wrote, is stale with it: the line is left empty, and nothing is
+    /// spoken, since a field that starts with a space is typing. With a
+    /// second run waiting, its "Filtering files…" would put that summary
+    /// back, so the line is left empty there too. Before, the summary stayed
+    /// on the Files line until another line was written.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AFieldOfSpacesAfterAFinishedFilterLeavesTheLineEmptySilently(bool aSecondRunWaits)
+    {
+        using FixtureVault fixture = FixtureVault.Create(2, "files-line-filter-space-done");
+        using VaultSession session = VaultSession.OpenFilesystem(fixture.Root);
+        using (var cancel = new CancelToken())
+        {
+            session.ScanInitial(cancel);
+        }
+
+        var delays = Channel.CreateUnbounded<TaskCompletionSource>();
+        Task Delay(CancellationToken token)
+        {
+            var delay = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            Assert.True(delays.Writer.TryWrite(delay));
+            return delay.Task.WaitAsync(token);
+        }
+
+        var said = new List<A11yEvent>();
+        var sidebar = new FilesSidebarViewModel(
+            session,
+            said.Add,
+            localAppDataRoot: DeviceStateForTests.FreshFileRecentsRoot(),
+            filterUiContext: new ThreadPoolContext(),
+            filterDelay: Delay,
+            filterWorker: (work, token) =>
+            {
+                token.ThrowIfCancellationRequested();
+                work();
+                return Task.CompletedTask;
+            });
+        sidebar.SortMode = SidebarSortMode.NameDescending;
+        Assert.Equal(SortedZToA, sidebar.Status);
+
+        sidebar.FilterText = "note";
+        TaskCompletionSource first = await delays.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+        first.SetResult();
+        await sidebar.FilterCompletion.WaitAsync(TimeSpan.FromSeconds(10));
+        string summary = sidebar.Status;
+        Assert.False(
+            string.IsNullOrEmpty(summary) || summary == Filtering || summary == SortedZToA,
+            $"premise: the finished run left the line \"{summary}\", not its summary");
+        if (aSecondRunWaits)
+        {
+            sidebar.FilterText = "notes";
+            _ = await delays.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(Filtering, sidebar.Status);
+        }
+
+        said.Clear();
+        sidebar.FilterText = " ";
+        await sidebar.FilterCompletion.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.False(sidebar.IsFilterActive);
+        Assert.True(sidebar.Status.Length == 0, $"the line still says \"{sidebar.Status}\" after the filter ended (its summary was \"{summary}\")");
+        Assert.Empty(said);
+    }
+
+    /// <summary>Plan 47 CB-46 (#1955, 7167250354.3; the round-2 red team's
+    /// N2): the filter's own failure lines are the filter's line too. A run
+    /// that fails, refused by the grammar ("Filter could not be applied.")
+    /// or faulting in its worker ("Could not filter files."), leaves its
+    /// failure on the line; the field set to spaces ends the filter, and the
+    /// failure is stale with it: the line is left empty, and nothing is
+    /// spoken. Before, only a run's summary was marked, so the failure stayed
+    /// on the Files line until another line was written.</summary>
+    [Theory]
+    [InlineData("refused")]
+    [InlineData("worker")]
+    public async Task AFieldOfSpacesAfterAFailedFilterLeavesTheLineEmptySilently(string failure)
+    {
+        using FixtureVault fixture = FixtureVault.Create(2, $"files-line-filter-failed-{failure}");
+        using VaultSession session = OpenScanned(fixture.Root);
+        FailingFilter filter = await AFailedFilter(session, failure);
+
+        filter.Said.Clear();
+        filter.Sidebar.FilterText = " ";
+        await filter.Sidebar.FilterCompletion.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.False(filter.Sidebar.IsFilterActive);
+        Assert.True(filter.Sidebar.Status.Length == 0, $"{failure}: the line still says \"{filter.Sidebar.Status}\" after the filter ended");
+        Assert.Empty(filter.Said);
+    }
+
+    /// <summary>The round-2 red team's N2, the guard (the lead's rule): a
+    /// failure line goes only when the filter ends. While the failing text
+    /// still stands in the field, a publication (whose automatic run fails
+    /// again) or the reader's own run of the same text (a trailing space
+    /// typed) leaves the failure on the line.</summary>
+    [Theory]
+    [InlineData("refused", "publication")]
+    [InlineData("refused", "re-run")]
+    [InlineData("worker", "publication")]
+    [InlineData("worker", "re-run")]
+    public async Task AFailedFiltersLineStaysWhileItsTextStands(string failure, string next)
+    {
+        using FixtureVault fixture = FixtureVault.Create(2, $"files-line-filter-stands-{failure}-{next}");
+        using VaultSession session = OpenScanned(fixture.Root);
+        FailingFilter filter = await AFailedFilter(session, failure);
+
+        if (next == "publication")
+        {
+            // The sidebar's tree is synchronous here: the publication runs in
+            // this call and schedules the filter's automatic run.
+            filter.Sidebar.Refresh();
+        }
+        else
+        {
+            filter.Sidebar.FilterText = filter.Query + " ";
+        }
+
+        Assert.True(filter.Sidebar.IsFilterActive);
+        await ReleaseNextRun(filter);
+
+        Assert.True(filter.Sidebar.IsFilterActive);
+        Assert.Equal(filter.Line, filter.Sidebar.Status);
+    }
+
+    /// <summary>A sidebar whose filter's runs wait for the fact
+    /// (<see cref="FailingFilter.Delays"/>), sorted so its line is a sort's
+    /// sentence, and then a filter that failed as <paramref name="failure"/>
+    /// says: refused by the grammar, or faulting in its worker.</summary>
+    private static async Task<FailingFilter> AFailedFilter(VaultSession session, string failure)
+    {
+        var delays = Channel.CreateUnbounded<TaskCompletionSource>();
+        Task Delay(CancellationToken token)
+        {
+            var delay = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            Assert.True(delays.Writer.TryWrite(delay));
+            return delay.Task.WaitAsync(token);
+        }
+
+        bool workerFails = failure == "worker";
+        var said = new List<A11yEvent>();
+        var sidebar = new FilesSidebarViewModel(
+            session,
+            said.Add,
+            localAppDataRoot: DeviceStateForTests.FreshFileRecentsRoot(),
+            filterUiContext: new ThreadPoolContext(),
+            filterDelay: Delay,
+            filterWorker: (work, token) =>
+            {
+                token.ThrowIfCancellationRequested();
+                if (workerFails)
+                {
+                    return Task.FromException(new IOException("injected filter worker failure"));
+                }
+
+                work();
+                return Task.CompletedTask;
+            });
+        sidebar.SortMode = SidebarSortMode.NameDescending;
+        Assert.Equal(SortedZToA, sidebar.Status);
+        var filter = new FailingFilter(
+            sidebar,
+            said,
+            delays,
+            workerFails ? "note" : "note #",
+            workerFails ? "Could not filter files." : "Filter could not be applied.");
+        sidebar.FilterText = filter.Query;
+        await ReleaseNextRun(filter);
+        Assert.True(filter.Line == sidebar.Status, $"premise: the {failure} run left the line \"{sidebar.Status}\", not \"{filter.Line}\"");
+        return filter;
+    }
+
+    /// <summary>The filter's next run passes its debounce, and its outcome or
+    /// failure is applied.</summary>
+    private static async Task ReleaseNextRun(FailingFilter filter)
+    {
+        TaskCompletionSource delay = await filter.Delays.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+        delay.SetResult();
+        await filter.Sidebar.FilterCompletion.WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
+    private static VaultSession OpenScanned(string root)
+    {
+        VaultSession session = VaultSession.OpenFilesystem(root);
+        using (var cancel = new CancelToken())
+        {
+            session.ScanInitial(cancel);
+        }
+
+        return session;
+    }
+
+    private sealed record FailingFilter(
+        FilesSidebarViewModel Sidebar,
+        List<A11yEvent> Said,
+        Channel<TaskCompletionSource> Delays,
+        string Query,
+        string Line);
+
+    /// <summary>Plan 47 CB-46 (#1955, 7167250354.3; the round-2 red team's
+    /// L1): the same field of spaces while a tree refresh owns the line. A
+    /// finished filter's summary is on the line; a refresh's "Loading files…"
+    /// replaces it and remembers it, with a user's run's "Filtering files…"
+    /// between them in the second arm. The field set to spaces ends the
+    /// filter before the refresh publishes, or before the close's cancel
+    /// ends it in the third arm. The refresh's end must not put the stale
+    /// summary back: the line is left empty, and nothing is spoken. Before,
+    /// the filter's end saw only "Loading files…" on the line, and the
+    /// refresh's end put the summary back.</summary>
+    [Theory]
+    [InlineData("published")]
+    [InlineData("published over a run")]
+    [InlineData("cancelled")]
+    public void AFieldOfSpacesUnderARefreshLeavesTheLineEmptySilently(string arm) => RunSta(() =>
+    {
+        using RescanTests.Harness h = SortedHarness($"files-line-space-under-refresh-{arm.Replace(' ', '-')}");
+        h.Sidebar.FilterText = "alpha";
+        h.Context.RunUntil(() => !h.Sidebar.IsFiltering && h.Sidebar.FilterResults.Count == 1, "the filter's run");
+        string summary = h.Sidebar.Status;
+        Assert.False(
+            string.IsNullOrEmpty(summary) || summary == Filtering || summary == SortedZToA,
+            $"premise: the finished run left the line \"{summary}\", not its summary");
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        h.TreeWorker = async (work, token) =>
+        {
+            await release.Task.WaitAsync(token).ConfigureAwait(false);
+            work();
+        };
+        if (arm == "published over a run")
+        {
+            h.Sidebar.FilterText = "alph";
+            Assert.Equal(Filtering, h.Sidebar.Status);
+        }
+
+        // Every step below runs in this turn, so neither the refresh nor a
+        // run publishes before the field of spaces.
+        h.Sidebar.Refresh();
+        Assert.Equal(Loading, h.Sidebar.Status);
+        h.Events.Clear();
+        h.Sidebar.FilterText = " ";
+        Assert.False(h.Sidebar.IsFilterActive);
+        if (arm == "cancelled")
+        {
+            Assert.True(h.Sidebar.CancelTreeRefresh());
+        }
+        else
+        {
+            release.SetResult();
+        }
+
+        h.Context.RunUntil(() => !h.Sidebar.IsRefreshingTree, "the refresh's end");
+        h.TreeWorker = null;
+
+        Assert.True(h.Sidebar.Status.Length == 0, $"{arm}: the line says \"{h.Sidebar.Status}\" after the filter ended (its summary was \"{summary}\")");
+        Assert.True(h.Events.Count == 0, $"{arm}: said {string.Join(" | ", h.Spoken)}");
+    });
+
     /// <summary>A harness on the asynchronous tree whose line is a mutation's
     /// own sentence (a sort's), settled: the line a transient puts back.</summary>
     private static RescanTests.Harness SortedHarness(string label)

@@ -1022,7 +1022,9 @@ internal sealed partial class VaultLifecycleViewModel
                 }
                 else
                 {
-                    ReportTerminalStatus($"Vault not found: {recent.Path}", A11yPriority.High);
+                    // Plan 47 CB-46 (PR 46-19c): named as its button reads
+                    // it, never by its path.
+                    ReportTerminalStatus($"Vault not found: {RecentVault.SpokenName(recent, RecentVaults)}", A11yPriority.High);
                 }
 
                 return;
@@ -1036,8 +1038,11 @@ internal sealed partial class VaultLifecycleViewModel
             // holds, never a guess at why.
             if (HoldsOnlySlateData(recent.Path) && !await ConfirmOpenSlateOnlyRecent(recent))
             {
+                // Plan 47 CB-46 (PR 46-19c): named as its button reads it,
+                // never by its path.
                 ReportTerminalStatus(
-                    $"This folder holds only Slate's data (.slate); the vault's files are not here: {recent.Path}",
+                    $"The folder for {RecentVault.SpokenName(recent, RecentVaults)} holds only Slate's data (.slate); "
+                    + "the vault's files are not here.",
                     A11yPriority.High);
                 return;
             }
@@ -2045,7 +2050,14 @@ internal sealed partial class VaultLifecycleViewModel
         DateTime until = DateTime.UtcNow + HotExitReopenWait;
         while (!settled.Wait(TimeSpan.FromMilliseconds(50)))
         {
-            if (cancel.IsCancelled() || DateTime.UtcNow >= until)
+            // A cancelled open builds nothing, and the close resets what it
+            // read, so it answers no reason: only a wait that ran out says
+            // earlier work is pending (plan 47 46-43a).
+            if (cancel.IsCancelled())
+            {
+                return HotExitOpen.None(null);
+            }
+            if (DateTime.UtcNow >= until)
             {
                 return HotExitOpen.None(SlateUniffiMethods.HotExitReasonEarlierWorkPending());
             }
@@ -2547,6 +2559,11 @@ internal sealed partial class VaultLifecycleViewModel
     /// <summary>Test seam (WB-29): runs on the load's worker right after the
     /// open's hot-exit read, the vault held. Production never sets it.</summary>
     internal Action? HotExitReadForTests { get; set; }
+
+    /// <summary>Test seam (plan 47 46-43a): what the open's hot-exit read
+    /// answered. <see cref="HotExitReadForTests"/> reads it on the load's
+    /// worker, before a close resets it.</summary>
+    internal HotExitOpen HotExitOpenForTests => _hotExitOpenForAssembly;
 
     private void QuickSwitcher_OpenRequested(
         object? sender,

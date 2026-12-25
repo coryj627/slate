@@ -72,4 +72,27 @@ public sealed class SlateDeviceStateTests
             Environment.SetEnvironmentVariable("SLATE_LOG_DIR", logDirectory);
         }
     }
+
+    /// <summary>A whitespace <c>SLATE_LOG_DIR</c> is unset, as a whitespace
+    /// <c>SLATE_LOCAL_APP_DATA</c> is (<see cref="SlateDeviceState.Resolve"/>):
+    /// the log goes to the root's <c>logs</c> folder. Before, the redirect at
+    /// startup handed the blank path to <c>Directory.CreateDirectory</c>, whose
+    /// <c>ArgumentException</c> no catch arm took, so the app threw on start.
+    /// (An empty value cannot be set from here: setting a variable to the empty
+    /// string removes it.)</summary>
+    [Fact]
+    public void AWhitespaceLogDirectoryIsUnset()
+    {
+        using IDisposable gate = EnvFaultLock.Acquire();
+        string? logDirectory = Environment.GetEnvironmentVariable("SLATE_LOG_DIR");
+        Environment.SetEnvironmentVariable("SLATE_LOG_DIR", "   ");
+        try
+        {
+            Assert.Equal(Path.Combine(SlateDeviceState.Root, "logs"), HostLog.LogDirectory);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("SLATE_LOG_DIR", logDirectory);
+        }
+    }
 }

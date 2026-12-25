@@ -1001,6 +1001,187 @@ public sealed partial class FilesRegionLandingTests
         AssertSeatedOnce(host, "deep/mid/n2.md", log);
     });
 
+    /// <summary>Plan 47 CB-46 (the red team's L-A on ec891975): a run's read of
+    /// deep does not stop at its cancel. Collapse all cancels the run, a Reveal
+    /// of deep/sibling.md is asked, and Expand loaded folders is pressed again,
+    /// so a second run owns the work. The first run's read then fails with an
+    /// IO error, not a cancel. A replaced run's failure is logged only: nothing
+    /// says "Could not expand loaded folders.", and the second run's Reveal
+    /// through deep stays, and seats when the second run lists deep. Before the
+    /// fix the first run's failure path said the line at High and ended the
+    /// second run's Reveal.</summary>
+    [Fact]
+    public void AReplacedExpandLoadedRunsLateFailureSaysNothingAndLeavesTheNewerRunsReveal() => RunSta(() =>
+    {
+        using var host = new Host();
+        SeedRevealVault(host);
+        host.Initialize();
+        RevealLog log = KeysOutsideFiles(host);
+        var firstRead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        host.RunNextTreeWorkThrough(async (_, _) =>
+        {
+            await firstRead.Task.ConfigureAwait(false);
+            throw new IOException("L-A: the first run's read of deep failed after its cancel");
+        });
+
+        try
+        {
+            int started = host.TreeWorkStarted;
+            host.Sidebar.ExpandLoadedCommand.Execute(null);
+            Task first = host.Sidebar.ExpandLoadedCompletion;
+            Assert.True(PumpedDispatcher.PumpUntil(() => host.TreeWorkStarted > started), "premise: the first run's read never reached the tree worker");
+
+            host.Sidebar.CollapseAllCommand.Execute(null);
+            Assert.False(host.Sidebar.IsExpandingLoaded, "premise: Collapse all did not cancel the first run");
+            host.Sidebar.SelectPathFromSurface("deep/sibling.md");
+            host.Sidebar.ExpandLoadedCommand.Execute(null);
+            Task second = host.Sidebar.ExpandLoadedCompletion;
+            Assert.NotSame(first, second);
+            Assert.True(host.Sidebar.IsExpandingLoaded, "premise: the second press started no second run");
+
+            firstRead.SetResult();
+            Assert.True(PumpedDispatcher.PumpUntil(() => first.IsCompleted && second.IsCompleted), "the runs never ended");
+            SettleLoads(host);
+
+            Assert.DoesNotContain(host.Announced, said => SlateUniffiMethods.A11yRender(said).Text == "Could not expand loaded folders.");
+            Assert.True(
+                host.Sidebar.SelectedNode?.Path == "deep/sibling.md",
+                $"the replaced run's failure ended the second run's Reveal: {host.Sidebar.SelectedNode?.Path ?? "nothing"} is selected, and deep is {Row(host, "deep").ChildLoadState}");
+            AssertSeatedOnce(host, "deep/sibling.md", log);
+        }
+        finally
+        {
+            firstRead.TrySetResult();
+        }
+    });
+
+    /// <summary>Plan 47 CB-46 (Codex round 1 on 27ae92b3..43258678, medium): a
+    /// run's read of deep does not stop at its cancel. Collapse all cancels the
+    /// run, and a Reveal of deep/sibling.md asked after it starts deep's own
+    /// load, which is held, with no second run. The run's read then fails with
+    /// an IO error. A cancelled run's failure is logged only and ends no
+    /// Reveal: nothing says "Could not expand loaded folders.", and when deep's
+    /// own load lists, the Reveal seats once. Before the fix the cancelled
+    /// run's failure path ended the Reveal through deep, so its load listed
+    /// deep and the row never seated.</summary>
+    [Fact]
+    public void ACancelledExpandLoadedRunsLateFailureLeavesARevealAskedAfterTheCancel() => RunSta(() =>
+    {
+        using var host = new Host();
+        SeedRevealVault(host);
+        host.Initialize();
+        RevealLog log = KeysOutsideFiles(host);
+        var runRead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        host.RunNextTreeWorkThrough(async (_, _) =>
+        {
+            await runRead.Task.ConfigureAwait(false);
+            throw new IOException("Codex round 1: the cancelled run's read of deep failed after its cancel");
+        });
+
+        try
+        {
+            int started = host.TreeWorkStarted;
+            host.Sidebar.ExpandLoadedCommand.Execute(null);
+            Task run = host.Sidebar.ExpandLoadedCompletion;
+            Assert.True(PumpedDispatcher.PumpUntil(() => host.TreeWorkStarted > started), "premise: the run's read of deep never reached the tree worker");
+
+            host.Sidebar.CollapseAllCommand.Execute(null);
+            Assert.False(host.Sidebar.IsExpandingLoaded, "premise: Collapse all did not cancel the run");
+            host.HoldTreeWork();
+            host.Sidebar.SelectPathFromSurface("deep/sibling.md");
+            FileTreeNodeViewModel deep = Row(host, "deep");
+            Assert.True(deep.IsExpanded, "premise: the Reveal did not open deep");
+            Assert.False(host.Sidebar.IsExpandingLoaded, "premise: the Reveal started a run");
+
+            // The run's read fails; deep's own load then reaches the worker and is held.
+            runRead.SetResult();
+            Assert.True(PumpedDispatcher.PumpUntil(() => run.IsCompleted), "the run never ended after its read failed");
+            Assert.True(PumpedDispatcher.PumpUntil(() => host.TreeWorkStarted > started + 1), "premise: deep's own load never reached the tree worker");
+            Assert.Equal(FileTreeChildLoadState.Loading, deep.ChildLoadState);
+
+            host.ReleaseTreeWork();
+            SettleLoads(host);
+
+            Assert.DoesNotContain(host.Announced, said => SlateUniffiMethods.A11yRender(said).Text == "Could not expand loaded folders.");
+            Assert.True(
+                host.Sidebar.SelectedNode?.Path == "deep/sibling.md",
+                $"the cancelled run's failure ended the Reveal: {host.Sidebar.SelectedNode?.Path ?? "nothing"} is selected, and deep is {deep.ChildLoadState}");
+            AssertSeatedOnce(host, "deep/sibling.md", log);
+        }
+        finally
+        {
+            runRead.TrySetResult();
+            host.ReleaseTreeWork();
+        }
+    });
+
+    /// <summary>Plan 47 CB-46 (the red team's L-B on ec891975): a Reveal of
+    /// deep/sibling.md waits while Expand loaded folders holds its read of deep
+    /// past its cancel. The reader opens docs by hand, which cancels the run,
+    /// so Expand loaded folders reads as free while the run's read is still
+    /// out. A close is refused then (the lifecycle's order: Expand loaded
+    /// folders cancelled, then every folder load), and the refusal ends the
+    /// Reveal, as a refused close during a live run does. When the run's read
+    /// returns, its last step finds no Reveal: deep/sibling.md never seats and
+    /// the keys never move. Without the cancelled run counted as running in
+    /// <c>CancelExpandLoaded</c>, the refusal left the Reveal, and the run's
+    /// last step loaded deep and seated it after the refused close.</summary>
+    [Fact]
+    public void ARefusedCloseWhileACancelledExpandLoadedReadIsOutEndsAWaitingReveal() => RunSta(() =>
+    {
+        using var host = new Host();
+        SeedRevealVault(host);
+        host.Initialize();
+        RevealLog log = KeysOutsideFiles(host);
+        var runRead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        host.HoldTreeWork();
+
+        try
+        {
+            int started = host.TreeWorkStarted;
+            host.Sidebar.SelectPathFromSurface("deep/sibling.md");
+            Assert.True(PumpedDispatcher.PumpUntil(() => host.TreeWorkStarted > started), "premise: deep's load never reached the tree worker");
+            host.RunNextTreeWorkThrough(async (work, token) =>
+            {
+                await runRead.Task.ConfigureAwait(false);
+                token.ThrowIfCancellationRequested();
+                await Task.Run(work).ConfigureAwait(false);
+            });
+
+            host.Sidebar.ExpandLoadedCommand.Execute(null);
+            Task run = host.Sidebar.ExpandLoadedCompletion;
+            Assert.True(PumpedDispatcher.PumpUntil(() => host.TreeWorkStarted > started + 1), "premise: the run's read of deep never reached the tree worker");
+
+            // The reader opens docs by hand, which cancels the run; its read of
+            // deep is still out.
+            Row(host, "docs").IsExpanded = true;
+            Assert.False(host.Sidebar.IsExpandingLoaded, "premise: opening docs did not cancel the run");
+            Assert.True(host.Sidebar.IsLoadingChildren, "premise: nothing counts as a folder load, so no close would be refused");
+            Assert.False(run.IsCompleted, "premise: the run ended before its read returned");
+
+            // The close is refused (VaultLifecycleViewModel's order).
+            host.Sidebar.CancelExpandLoaded();
+            host.Sidebar.CancelChildExpansions();
+
+            runRead.SetResult();
+            host.ReleaseTreeWork();
+            Assert.True(PumpedDispatcher.PumpUntil(() => run.IsCompleted), "the run never ended after its read returned");
+            SettleLoads(host);
+            host.Sidebar.Refresh();
+            Settle(host);
+            SettleLoads(host);
+
+            AssertNeverSeated(host, "deep/sibling.md", log);
+            Assert.Empty(log.Opened);
+            Assert.Empty(host.FocusChanges);
+        }
+        finally
+        {
+            runRead.TrySetResult();
+            host.ReleaseTreeWork();
+        }
+    });
+
     /// <summary>Expand loaded folders cancels the Reveal's own folder load to
     /// list the folder itself, and its read of that folder fails (Codex round
     /// 2): the wait ends there, as it does when the folder's own load fails.

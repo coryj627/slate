@@ -453,7 +453,10 @@ public partial class MainWindow
                 // Enter's repeats would otherwise activate the row and
                 // then cascade through the flow sheet's freshly focused
                 // fields — Prompts, Name, Create — in a single gesture.
-                if (e.IsRepeat)
+                // Held by the keyboard's own account (plan 47 CB-46, PR
+                // 46-17b): any key-up ends WPF's IsRepeat while Enter is
+                // still down.
+                if (HeldKey.IsRepeating(e))
                 {
                     e.Handled = true;
                     return;
@@ -533,7 +536,10 @@ public partial class MainWindow
                 // repeats from a held Enter land in the NEXT step's
                 // freshly focused field and would collapse Next and
                 // Create — separate confirmations — into one gesture.
-                if (e.IsRepeat)
+                // Held by the keyboard's own account (plan 47 CB-46, PR
+                // 46-17b): any key-up ends WPF's IsRepeat while Enter is
+                // still down.
+                if (HeldKey.IsRepeating(e))
                 {
                     e.Handled = true;
                     return;

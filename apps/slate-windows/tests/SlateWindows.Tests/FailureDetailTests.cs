@@ -1,6 +1,10 @@
 // Copyright (C) 2026 Cory Joseph
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Reflection;
+using System.Runtime.InteropServices;
 using uniffi.slate_uniffi;
 
 namespace SlateWindows.Tests;
@@ -11,7 +15,9 @@ namespace SlateWindows.Tests;
 /// (<c>@message=</c>, <c>@path=</c>), and any other exception's own message.
 /// Each vault oracle is the literal core's <c>vault_error_detail</c> writes.
 /// CB-15c adds the binding's other error kinds, each read by its typed
-/// fields, and the aggregate, read through its inner failures.</summary>
+/// fields, and the aggregate, read through its inner failures. CB-46
+/// (PR 46-19c) has a Win32 failure say the system's text, which leaves out
+/// the path .NET's message names.</summary>
 public sealed class FailureDetailTests
 {
     /// <summary>A binding field token: a uniffi exception's Message, never
@@ -147,4 +153,218 @@ public sealed class FailureDetailTests
     [Fact]
     public void AnEmptyAggregateSaysItsOwnMessage() =>
         Assert.Equal(new AggregateException().Message, FailureDetail.Of(new AggregateException()));
+
+    /// <summary>ERROR_SHARING_VIOLATION: a file another process holds.</summary>
+    private const int SharingViolation = 32;
+
+    /// <summary>ERROR_ACCESS_DENIED: an open the system refused.</summary>
+    private const int AccessDenied = 5;
+
+    /// <summary>ERROR_FILE_NOT_FOUND.</summary>
+    private const int FileNotFound = 2;
+
+    /// <summary>ERROR_ALREADY_EXISTS: a name a move or a new folder
+    /// needs is taken.</summary>
+    private const int AlreadyExists = 183;
+
+    /// <summary>ERROR_FILE_EXISTS: a file made new where one is.</summary>
+    private const int FileExists = 80;
+
+    /// <summary>GENERIC_READ, the access the store's own reads ask for.</summary>
+    private const uint GenericRead = 0x80000000;
+
+    /// <summary>Plan 47 CB-46 (PR 46-19c; the owner's call of 2026-12-24,
+    /// "leave out the path"): a failure .NET raises for a Win32 error names
+    /// the file's full path in its message. The helper says the system's
+    /// text for the error's code instead: the same words, with no path. Each
+    /// failure here is raised by a real operation in a temp folder, so it is
+    /// built as .NET builds it.</summary>
+    [Fact]
+    public void AHeldFilesFailureLeavesOutItsPath()
+    {
+        using FixtureVault fixture = FixtureVault.Create(0, "failure-detail-held");
+        IOException failure = HeldRead(fixture.Root);
+
+        AssertLeavesOutThePath(fixture.Root, SharingViolation, failure);
+    }
+
+    [Fact]
+    public void ADeniedFilesFailureLeavesOutItsPath()
+    {
+        using FixtureVault fixture = FixtureVault.Create(0, "failure-detail-denied");
+        // A folder read as a file: the system refuses the open.
+        UnauthorizedAccessException failure =
+            Assert.Throws<UnauthorizedAccessException>(() => File.ReadAllBytes(fixture.Root));
+
+        AssertLeavesOutThePath(fixture.Root, AccessDenied, failure);
+    }
+
+    /// <summary>Two operations whose target is taken: a folder moved onto
+    /// another folder, and a file made new where one is.</summary>
+    [Theory]
+    [InlineData("a folder moved onto another")]
+    [InlineData("a file made new where one is")]
+    public void AnAlreadyExistingTargetLeavesOutItsPath(string operation)
+    {
+        using FixtureVault fixture = FixtureVault.Create(0, "failure-detail-exists");
+        string first = Path.Combine(fixture.Root, "first");
+        string second = Path.Combine(fixture.Root, "second");
+        IOException failure;
+        int code;
+        if (operation == "a folder moved onto another")
+        {
+            Directory.CreateDirectory(first);
+            Directory.CreateDirectory(second);
+            failure = Assert.Throws<IOException>(() => Directory.Move(first, second));
+            code = AlreadyExists;
+        }
+        else
+        {
+            File.WriteAllText(second, "kept");
+            failure = Assert.Throws<IOException>(() => new FileStream(second, FileMode.CreateNew).Dispose());
+            code = FileExists;
+        }
+
+        AssertLeavesOutThePath(fixture.Root, code, failure);
+    }
+
+    /// <summary>A file .NET cannot find is named too. The app's own words for
+    /// a missing file are kept (below); this failure is not one of them.</summary>
+    [Fact]
+    public void AFrameworkNotFoundFailureLeavesOutItsPath()
+    {
+        using FixtureVault fixture = FixtureVault.Create(0, "failure-detail-missing");
+        FileNotFoundException failure =
+            Assert.Throws<FileNotFoundException>(() => File.ReadAllBytes(Path.Combine(fixture.Root, "missing.md")));
+
+        AssertLeavesOutThePath(fixture.Root, FileNotFound, failure);
+    }
+
+    /// <summary>A Win32Exception carries its code in NativeErrorCode, not in
+    /// its HResult, and a program that will not start names its path and its
+    /// working folder. The helper says the system's text for the
+    /// code.</summary>
+    [Fact]
+    public void AWin32FailureSaysItsSystemText()
+    {
+        using FixtureVault fixture = FixtureVault.Create(0, "failure-detail-win32");
+        var start = new ProcessStartInfo(Path.Combine(fixture.Root, "missing.exe"))
+        {
+            UseShellExecute = false,
+            WorkingDirectory = fixture.Root,
+        };
+
+        Win32Exception failure = Assert.Throws<Win32Exception>(() => Process.Start(start));
+
+        Assert.Equal(FileNotFound, failure.NativeErrorCode);
+        AssertLeavesOutThePath(fixture.Root, FileNotFound, failure);
+    }
+
+    /// <summary>An ArgumentException's HResult wraps a Win32 code too
+    /// (E_INVALIDARG, "The parameter is incorrect."), and its message says
+    /// what was wrong, so it keeps its message: the rule takes only an I/O
+    /// failure, a denied access and a Win32Exception.</summary>
+    [Fact]
+    public void AParameterFailureKeepsItsMessage()
+    {
+        ArgumentException failure = Assert.Throws<ArgumentException>(() => Path.GetFullPath("C:\\a\0b"));
+
+        Assert.Equal(unchecked((int)0x80070057), failure.HResult);
+        Assert.Equal(failure.Message, FailureDetail.Of(failure));
+    }
+
+    /// <summary>An aggregate's inner failures each leave out their
+    /// path.</summary>
+    [Fact]
+    public void AnAggregateLeavesOutEachPath()
+    {
+        using FixtureVault fixture = FixtureVault.Create(0, "failure-detail-aggregate");
+        IOException held = HeldRead(fixture.Root);
+        UnauthorizedAccessException denied =
+            Assert.Throws<UnauthorizedAccessException>(() => File.ReadAllBytes(fixture.Root));
+
+        string said = FailureDetail.Of(new AggregateException(held, denied));
+
+        Assert.Equal(
+            $"{Marshal.GetPInvokeErrorMessage(SharingViolation)}; {Marshal.GetPInvokeErrorMessage(AccessDenied)}",
+            said);
+        Assert.DoesNotContain(fixture.Root, said, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>A Win32 code the system has no text for says the runtime's
+    /// "Unknown error (0x...)", which names no file either; the helper never
+    /// falls back to the message. No operation raises an unknown code, so
+    /// this failure is built by hand, the way .NET's default arm builds one:
+    /// the system's text, then the path.</summary>
+    [Fact]
+    public void AnUnknownWin32CodeSaysTheSystemsUnknownText()
+    {
+        var failure = new IOException(@"Unknown error (0xffff) : 'C:\Vault\note.md'.", unchecked((int)0x8007FFFF));
+
+        Assert.Equal("Unknown error (0xffff)", FailureDetail.Of(failure));
+    }
+
+    /// <summary>The app's own not-found failures keep their words. The
+    /// framework's FileNotFoundException and DirectoryNotFoundException carry
+    /// a Win32 code by default, which the rule would say in their place, so
+    /// the app throws types of its own derived from them, and a catch of the
+    /// framework type still takes one. The vault root's is raised by the
+    /// root's real open, by path, of a folder that is gone.</summary>
+    [Fact]
+    public void TheVaultRootGoneKeepsItsWords()
+    {
+        using FixtureVault fixture = FixtureVault.Create(0, "failure-detail-root-gone");
+        using VaultRootAnchor anchor = VaultRootAnchor.ByPathForTests(Path.Combine(fixture.Root, "gone"));
+
+        DirectoryNotFoundException failure = Assert.ThrowsAny<DirectoryNotFoundException>(() => anchor.OpenRoot());
+
+        Assert.Equal("AppDirectoryNotFoundException", failure.GetType().Name);
+        Assert.Equal("The vault root is gone.", FailureDetail.Of(failure));
+    }
+
+    /// <summary>The vault store's missing child. No public operation reaches
+    /// that throw while the store holds its .slate folder, whose sharing keeps
+    /// it from going, so the store's own open of a child is invoked through
+    /// reflection, on a real store, for a file that is not there: the native
+    /// open answers "not found" and the throw site runs.</summary>
+    [Fact]
+    public void AMissingStoreChildKeepsItsWords()
+    {
+        using FixtureVault fixture = FixtureVault.Create(0, "failure-detail-child");
+        using VaultRootAnchor anchor = VaultRootAnchor.ByPathForTests(fixture.Root);
+        using AnchoredVaultStore store = AnchoredVaultStore.Open(anchor, createDirectory: true)
+            ?? throw new InvalidOperationException("premise: the store opens .slate in the fixture.");
+        MethodInfo openChild = typeof(AnchoredVaultStore).GetMethod("OpenChild", BindingFlags.NonPublic | BindingFlags.Instance)
+            ?? throw new InvalidOperationException("premise: AnchoredVaultStore opens a child through OpenChild.");
+        object?[] arguments = ["missing.json", GenericRead, FileShare.Read, FileMode.Open, 0u];
+
+        FileNotFoundException failure = Assert.ThrowsAny<FileNotFoundException>(
+            () => openChild.Invoke(store, BindingFlags.DoNotWrapExceptions, binder: null, arguments, culture: null));
+
+        Assert.Equal("AppFileNotFoundException", failure.GetType().Name);
+        Assert.Equal("Vault store child does not exist.", FailureDetail.Of(failure));
+    }
+
+    /// <summary>A read of a file this thread holds shared with nothing: the
+    /// sharing violation .NET raises, from the hold HeldVaultStoreFileTests
+    /// takes, with no wait.</summary>
+    private static IOException HeldRead(string folder)
+    {
+        string path = Path.Combine(folder, "held.json");
+        File.WriteAllText(path, "{}");
+        using var hold = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None);
+        return Assert.Throws<IOException>(() => File.ReadAllBytes(path));
+    }
+
+    /// <summary>The helper's detail for a failure .NET raised with the
+    /// folder's path in its message: the system's text for
+    /// <paramref name="code"/>, and nothing of the folder.</summary>
+    private static void AssertLeavesOutThePath(string folder, int code, Exception failure)
+    {
+        Assert.Contains(folder, failure.Message, StringComparison.OrdinalIgnoreCase);
+        string said = FailureDetail.Of(failure);
+
+        Assert.Equal(Marshal.GetPInvokeErrorMessage(code), said);
+        Assert.DoesNotContain(folder, said, StringComparison.OrdinalIgnoreCase);
+    }
 }
