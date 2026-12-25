@@ -300,11 +300,11 @@ public sealed partial class AccessibleDataGridTests
         Assert.True(activated == 1, $"the next press opened {activated} rows, not one");
     });
 
-    /// <summary>An Enter held back in an open cell edit commits the text the cell had as it was
-    /// pressed, into that cell. Text a screen reader or dictation sets in the meantime came after
-    /// the Enter.</summary>
+    /// <summary>A screen reader or dictation sets the cell's text while an Enter is held back in its
+    /// edit: nothing is committed, and the edit stays open on the new text. The next Enter commits
+    /// that.</summary>
     [Fact]
-    public void AnEnterHeldBackCommitsTheTextItWasPressedOn() => RunSta(() =>
+    public void AnEnterHeldBackCommitsNothingOnceTheTextChanges() => RunSta(() =>
     {
         var edits = new EditRecord();
         using var host = new HeldEnterGrid(grid => BindEditable(grid, edits));
@@ -313,7 +313,6 @@ public sealed partial class AccessibleDataGridTests
         keys.Pair(0);
         host.WaitForTheCellEditor();
         TextBox editor = Assert.IsAssignableFrom<TextBox>(Keyboard.FocusedElement);
-        string pressedOn = editor.Text;
         keys.Pair(400);
 
         Assert.IsAssignableFrom<IValueProvider>(
@@ -321,8 +320,13 @@ public sealed partial class AccessibleDataGridTests
         Assert.True(editor.Text == "set later", "premise: UI Automation did not set the cell's text");
         keys.NoOtherEnterCame();
 
-        Assert.True(edits.Commits == 1, $"the Enter did not commit once ({edits})");
-        Assert.Equal(pressedOn, edits.Text);
+        Assert.True(edits.Commits == 0 && edits.Cancels == 0 && host.Grid.IsEditSessionOpen, $"the Enter ended the edit ({edits})");
+        Assert.Equal("set later", editor.Text);
+
+        keys.Pair(3000);
+
+        Assert.True(edits.Commits == 1, $"the next Enter did not commit once ({edits})");
+        Assert.Equal("set later", edits.Text);
         Assert.Same(People[0], edits.Row);
         Assert.Equal(0, edits.Column);
     });

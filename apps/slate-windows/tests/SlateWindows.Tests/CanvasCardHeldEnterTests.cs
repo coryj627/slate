@@ -183,6 +183,29 @@ public sealed class CanvasCardHeldEnterTests
         Assert.True(box.Undo() && box.Text == CardText, $"one Undo left the card's text as {box.Text.ReplaceLineEndings("|")}");
     });
 
+    /// <summary>The card's text changes while the line waits: a word like the selected one is put in
+    /// ahead of it (Codex round 3). The Enter is dropped and the text stays as it is.</summary>
+    [Fact]
+    public void AHeldBackLineIsDroppedWhenTheCardsTextChanges() => RunSta(() =>
+    {
+        using var shell = new ShownShell(("board.canvas", Board));
+        _ = TakeTheKeysToTheCardsRow(shell);
+        using var keys = new TimedKeys(shell.Shell);
+        keys.Pair(0);
+        TextBox box = TheOpenedCardsText(shell);
+        box.Text = "one one";
+        box.Select(4, 3);
+        keys.Pair(400);
+        Assert.True(NewLines(box) == 0, "premise: the Enter in doubt was not held back");
+
+        box.Text = "one one one";
+        box.CaretIndex = box.Text.Length;
+        keys.NoOtherEnterCame();
+
+        Assert.Equal("one one one", box.Text.ReplaceLineEndings("|"));
+        Assert.Equal(box.Text, shell.Workspace.CanvasCardEditorSheet!.Draft);
+    });
+
     /// <summary>The board open with the keys on the first card's row in the outline.</summary>
     private static CanvasDocumentViewModel TakeTheKeysToTheCardsRow(ShownShell shell)
     {

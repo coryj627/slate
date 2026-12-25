@@ -608,10 +608,10 @@ public sealed class EditorHeldEnterTests
         Assert.True(host.Editor.Undo() && host.Editor.Text == Note, "one Undo did not put the text back");
     });
 
-    /// <summary>The place holds through an edit ahead of it, and the line is indented as an
-    /// ordinary Enter's is.</summary>
+    /// <summary>A line typed where the Enter was pressed is indented as an ordinary Enter's
+    /// is.</summary>
     [Fact]
-    public void AHeldBackLineKeepsItsPlaceThroughAnEditAheadOfIt() => RunSta(() =>
+    public void AHeldBackLineIsIndentedWhereItWasPressed() => RunSta(() =>
     {
         using var host = new EditorHost();
         using var keys = new TimedKeys(host.Window);
@@ -620,37 +620,81 @@ public sealed class EditorHeldEnterTests
         host.PressEnterInAnotherFieldThenHere(keys);
 
         host.Editor.Select(6, 3);
-        host.Editor.Document.Insert(0, "zero\n");
         keys.NoOtherEnterCame();
 
-        Assert.Equal("zero\n  one\n  \ntwo\n", host.Editor.Text);
+        Assert.Equal("  one\n  \ntwo\n", host.Editor.Text);
         Assert.Equal("two", host.Editor.SelectedText);
     });
 
-    /// <summary>Text put in at the caret while the line waits, with no key, as dictation puts it:
-    /// the Enter came first, so the line does too.</summary>
-    [Fact]
-    public void AHeldBackLineComesAheadOfTextPutInMeanwhile() => RunSta(() =>
+    /// <summary>The text changes while the line waits, with no key, as dictation or another program
+    /// changes it: where the Enter was pressed, ahead of it, or in place of what was selected
+    /// (Codex round 3). The Enter is dropped and the new text stays as it was put in.</summary>
+    [Theory]
+    [InlineData(3, 0, 3, 0, "said", "onesaid\ntwo\n")]
+    [InlineData(3, 0, 0, 0, "zero\n", "zero\none\ntwo\n")]
+    [InlineData(0, 3, 0, 3, "new", "new\ntwo\n")]
+    public void AHeldBackLineIsDroppedWhenTheTextChanges(int selected, int length, int at, int removed, string put, string expected) => RunSta(() =>
     {
         using var host = new EditorHost();
         using var keys = new TimedKeys(host.Window);
-        host.Editor.CaretOffset = 3;
+        host.Editor.Select(selected, length);
         host.PressEnterInAnotherFieldThenHere(keys);
 
-        host.Editor.Document.Insert(3, "said");
+        host.Editor.Document.Replace(at, removed, put);
         keys.NoOtherEnterCame();
 
-        Assert.Equal("one\nsaid\ntwo\n", host.Editor.Text);
-        Assert.Equal("\ntwo\n", host.Editor.Text[host.Editor.CaretOffset..]);
+        Assert.Equal(expected, host.Editor.Text);
+    });
+
+    /// <summary>An Enter held back over a rectangular selection does what one that acts at once does
+    /// there. If the caret moves in the meantime it does nothing (Codex round 3).</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AHeldBackEnterOverARectangleActsAsOneAtOnceOrNotAtAll(bool theCaretMoves) => RunSta(() =>
+    {
+        const string Rows = "abcd\nefgh\nijkl";
+        using var host = new EditorHost();
+        using var keys = new TimedKeys(host.Window);
+        SelectTheSecondColumnOfTwoRows();
+        keys.Pair(0);
+        string atOnce = host.Editor.Text;
+        Assert.True(atOnce != Rows, "premise: an Enter over the rectangle changed nothing");
+        SelectTheSecondColumnOfTwoRows();
+        host.PressEnterInAnotherFieldThenHere(keys, from: 3000);
+        Assert.True(host.Editor.Text == Rows, "premise: the Enter in doubt was not held back");
+        Assert.True(host.Editor.TextArea.Selection is RectangleSelection, "premise: the rectangle is not selected");
+
+        if (theCaretMoves)
+        {
+            host.Editor.CaretOffset = Rows.Length;
+        }
+
+        keys.NoOtherEnterCame();
+
+        Assert.Equal(theCaretMoves ? Rows : atOnce, host.Editor.Text);
+
+        void SelectTheSecondColumnOfTwoRows()
+        {
+            host.Editor.Document.Text = Rows;
+            host.Editor.CaretOffset = 7;
+            host.Editor.TextArea.Selection = new RectangleSelection(
+                host.Editor.TextArea,
+                new ICSharpCode.AvalonEdit.TextViewPosition(1, 2),
+                new ICSharpCode.AvalonEdit.TextViewPosition(2, 3));
+            PumpedDispatcher.Drain();
+        }
     });
 
     /// <summary>Ctrl pressed with Enter held from a field: the hold's first repeat in the note is
     /// Ctrl+Enter, in doubt. It acts on the link or task at the caret only if no other follows, as a
-    /// line would be typed, and not at once (the red team's L1).</summary>
+    /// line would be typed, and not at once (the red team's L1). If the text changes in the
+    /// meantime it acts on nothing.</summary>
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void ACtrlEnterInDoubtActsOnlyOnceItProvesToBeAPress(bool theHoldGoesOn) => RunSta(() =>
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    public void ACtrlEnterInDoubtActsOnlyOnceItProvesToBeAPress(bool theHoldGoesOn, bool theTextChanges) => RunSta(() =>
     {
         using var host = new ShownShell(("a.md", "# A\n\nPlain prose.\n"));
         using var files = new ShownShellSidebar(host);
@@ -686,12 +730,18 @@ public sealed class EditorHeldEnterTests
                 keys.Up(600);
             }
         });
+        if (theTextChanges)
+        {
+            ShownShell.Descendants(host.Shell).OfType<SlateTextEditor>().Single(view => view.IsKeyboardFocusWithin)
+                .Document.Insert(0, "said ");
+        }
+
         if (!theHoldGoesOn)
         {
             keys.NoOtherEnterCame();
         }
 
-        Assert.Equal(theHoldGoesOn ? 0 : 1, Answers(host) - before);
+        Assert.Equal(theHoldGoesOn || theTextChanges ? 0 : 1, Answers(host) - before);
     });
 
     /// <summary>A line held back for one document is not typed into the next.</summary>
@@ -1008,12 +1058,12 @@ public sealed class EditorHeldEnterTests
 
         /// <summary>An Enter in the other field, which brings the keys here, and 400 ms later one
         /// here: it may be a press or the first repeat of that Enter.</summary>
-        public void PressEnterInAnotherFieldThenHere(TimedKeys keys)
+        public void PressEnterInAnotherFieldThenHere(TimedKeys keys, int from = 0)
         {
             TakeTheKeysElsewhere();
-            keys.Pair(0);
+            keys.Pair(from);
             TakeTheKeys();
-            keys.Pair(400);
+            keys.Pair(from + 400);
         }
 
         public void Repeat(int count) => EditorHeldEnterTests.Repeat(Window, count);
