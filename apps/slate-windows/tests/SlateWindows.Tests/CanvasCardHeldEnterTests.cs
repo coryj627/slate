@@ -206,6 +206,26 @@ public sealed class CanvasCardHeldEnterTests
         Assert.Equal(box.Text, shell.Workspace.CanvasCardEditorSheet!.Draft);
     });
 
+    /// <summary>An Enter in doubt that an IME takes goes on to it. The composition is in the box's
+    /// text already, so committing it leaves the text as it was, and a line held back would be typed
+    /// after it (red team on v10).</summary>
+    [Fact]
+    public void AnEnterInDoubtThatAnImeTakesIsNotHeldBack() => RunSta(() =>
+    {
+        using var shell = new ShownShell(("board.canvas", Board));
+        _ = TakeTheKeysToTheCardsRow(shell);
+        using var keys = new TimedKeys(shell.Shell);
+        keys.Pair(0);
+        TextBox box = TheOpenedCardsText(shell);
+        using var ime = new ImeTakingEnter();
+
+        keys.Pair(400);
+
+        Assert.False(keys.HeldOneBack, "an Enter the IME takes was held back to type a line");
+        Assert.True(ime.Taken == 1, "the IME did not get its Enter");
+        Assert.Equal(CardText, box.Text);
+    });
+
     /// <summary>The board open with the keys on the first card's row in the outline.</summary>
     private static CanvasDocumentViewModel TakeTheKeysToTheCardsRow(ShownShell shell)
     {

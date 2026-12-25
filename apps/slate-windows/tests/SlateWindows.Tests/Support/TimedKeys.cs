@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Cory Joseph
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Input;
@@ -120,4 +121,39 @@ internal sealed class TimedKeys : IDisposable
 
     [DllImport("user32.dll")]
     private static extern uint MapVirtualKey(uint code, uint mapType);
+}
+
+/// <summary>
+/// While it lives, an IME takes every Enter. The press is marked as WPF marks one that an IME
+/// takes, and its KeyDown is taken, so it types no line itself. An Enter stopped on its way to the
+/// text never gets that far, and is not counted.
+/// </summary>
+internal sealed class ImeTakingEnter : IDisposable
+{
+    private static readonly MethodInfo Mark = typeof(KeyEventArgs).GetMethod("MarkImeProcessed", BindingFlags.NonPublic | BindingFlags.Instance)
+        ?? throw new InvalidOperationException("KeyEventArgs.MarkImeProcessed is gone; the IME facts need another way in");
+
+    public ImeTakingEnter() => InputManager.Current.PreProcessInput += Take;
+
+    public int Taken { get; private set; }
+
+    public void Dispose() => InputManager.Current.PreProcessInput -= Take;
+
+    private void Take(object sender, PreProcessInputEventArgs e)
+    {
+        if (e.StagingItem.Input is not KeyEventArgs key)
+        {
+            return;
+        }
+
+        if (key.RoutedEvent == Keyboard.PreviewKeyDownEvent && key.Key == Key.Enter)
+        {
+            _ = Mark.Invoke(key, null);
+        }
+        else if (key.RoutedEvent == Keyboard.KeyDownEvent && key.Key == Key.ImeProcessed)
+        {
+            key.Handled = true;
+            Taken++;
+        }
+    }
 }

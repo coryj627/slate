@@ -139,45 +139,35 @@ public sealed class EditorHeldEnterTests
     public void AnEnterAnImeTookIsStillTheEditorsPress() => RunSta(() =>
     {
         using var host = new EditorHost();
-        MethodInfo mark = typeof(KeyEventArgs).GetMethod("MarkImeProcessed", BindingFlags.NonPublic | BindingFlags.Instance)
-            ?? throw new InvalidOperationException("KeyEventArgs.MarkImeProcessed is gone; the IME fact needs another way in");
-        int marked = 0;
-        int taken = 0;
-        void AsAnIme(object sender, PreProcessInputEventArgs e)
-        {
-            if (e.StagingItem.Input is not KeyEventArgs key)
-            {
-                return;
-            }
-
-            if (key.RoutedEvent == Keyboard.PreviewKeyDownEvent && key.Key == Key.Enter)
-            {
-                _ = mark.Invoke(key, null);
-                marked++;
-            }
-            else if (key.RoutedEvent == Keyboard.KeyDownEvent && key.Key == Key.ImeProcessed)
-            {
-                key.Handled = true;
-                taken++;
-            }
-        }
-
-        InputManager.Current.PreProcessInput += AsAnIme;
-        try
+        using (var ime = new ImeTakingEnter())
         {
             HeldKeys.Down(host.Window, Key.Enter, held: false);
+            Assert.True(ime.Taken == 1 && host.AddedLines == 0, $"premise: the IME took {ime.Taken} Enters, and they typed {host.AddedLines} new lines");
         }
-        finally
-        {
-            InputManager.Current.PreProcessInput -= AsAnIme;
-        }
-
-        Assert.True(marked == 1 && taken == 1 && host.AddedLines == 0, $"premise: the IME took {taken} of {marked} Enters, and they typed {host.AddedLines} new lines");
 
         host.Repeat(2);
         HeldKeys.Up(host.Window, Key.Enter);
 
         Assert.True(host.AddedLines == 2, $"two repeats of an Enter an IME took typed {host.AddedLines} new lines, not 2");
+    });
+
+    /// <summary>An Enter in doubt that an IME takes goes on to it. Nothing is held back, so no line
+    /// comes after the composition it commits.</summary>
+    [Fact]
+    public void AnEnterInDoubtThatAnImeTakesIsNotHeldBack() => RunSta(() =>
+    {
+        using var host = new EditorHost();
+        using var keys = new TimedKeys(host.Window);
+        host.TakeTheKeysElsewhere();
+        keys.Pair(0);
+        host.TakeTheKeys();
+        using var ime = new ImeTakingEnter();
+
+        keys.Pair(400);
+
+        Assert.False(keys.HeldOneBack, "an Enter the IME takes was held back to type a line");
+        Assert.True(ime.Taken == 1, "the IME did not get its Enter");
+        Assert.Equal(Note, host.Editor.Text);
     });
 
     /// <summary>Each hold NVDA was recorded sending, its press made in another field and the
