@@ -83,6 +83,9 @@ public partial class MainWindow
                         CommandPaletteSearchTextBox,
                         () => LandOnField(CommandPaletteSearchTextBox),
                         () => _viewModel.Palette.IsOpen);
+                    // #1955: the rows the closed palette kept give way only now, with the keys
+                    // landed, in the turn that shows the list.
+                    _paletteResults?.ReplaceTheRowsTheCloseKept();
                 }
                 else
                 {
@@ -98,6 +101,23 @@ public partial class MainWindow
                 if (palette.IsOpen && !palette.IsChoosing)
                 {
                     CommandPaletteSearchTextBox.CaretIndex = CommandPaletteSearchTextBox.Text.Length;
+
+                    // #1955: Esc back to the commands with the keys on a row. The field takes
+                    // them here, after the level changes and before the view model deselects
+                    // the row or empties the list. The field's name and help hear the level
+                    // after this handler, so they are brought up to date first: the field says
+                    // "Search commands", not the prompt of the choices it leaves. The field's
+                    // text, name, help and prompt have just changed, so it is laid out before it
+                    // takes the keys, as an opening's landing lays out its surface. The list
+                    // still holds its rows and its selection then: the view model raises them
+                    // after this handler.
+                    if (Keyboard.FocusedElement is DependencyObject keys && IsInThePaletteResults(keys))
+                    {
+                        BindingOperations.GetBindingExpressionBase(CommandPaletteSearchTextBox, System.Windows.Automation.AutomationProperties.NameProperty)?.UpdateTarget();
+                        BindingOperations.GetBindingExpressionBase(CommandPaletteSearchTextBox, System.Windows.Automation.AutomationProperties.HelpTextProperty)?.UpdateTarget();
+                        CommandPaletteSearchTextBox.UpdateLayout();
+                        _ = CommandPaletteSearchTextBox.Focus();
+                    }
                 }
 
                 break;
@@ -278,10 +298,13 @@ public partial class MainWindow
             {
                 case Key.Escape:
                     // #1955: from a results row, the keys go to the field first, as Enter's
-                    // do (P9 step 1). Back and the dismissal both empty the list, and the
-                    // dismissal collapses the overlay too, in this call: a row holding the
-                    // keys would go off screen and out of the list under them.
-                    if (Keyboard.FocusedElement is DependencyObject keys && IsInThePaletteResults(keys))
+                    // do (P9 step 1). The dismissal collapses the overlay in this call: a row
+                    // holding the keys would go off screen under them. Back to the commands
+                    // moves them as the level changes instead (Palette_PropertyChanged), so
+                    // the field has the commands' name as it takes them.
+                    if (!palette.EscapeGoesBack
+                        && Keyboard.FocusedElement is DependencyObject keys
+                        && IsInThePaletteResults(keys))
                     {
                         _ = CommandPaletteSearchTextBox.Focus();
                     }

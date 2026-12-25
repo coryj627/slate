@@ -32,6 +32,14 @@ public sealed class PropertiesLandingTests
     private const string Note =
         "---\ncolors: [red, green, blue]\nsolo: [only]\ntitle: Hello\ndone: false\n---\nThe body.\n";
 
+    /// <summary>The same with two properties that are one text each.</summary>
+    private const string TwoTexts =
+        "---\ncolors: [red, green, blue]\nsolo: [only]\ntitle: Hello\nauthor: Ann\n---\nThe body.\n";
+
+    /// <summary>The refusal a press on a property's Save, or in its field, says while the row is
+    /// saving (WorkspaceViewModel.AnnounceWriteInFlightRefusal).</summary>
+    private const string WaitForTheSave = "Wait for the current save to finish.";
+
     /// <summary>Remove on the first, middle and last item: the keys land on
     /// the Remove of the item now at that place — the last one when the last
     /// went.</summary>
@@ -106,14 +114,12 @@ public sealed class PropertiesLandingTests
         Assert.Single(changes);
     });
 
-    /// <summary>Save disables itself while its write is in flight, and the
-    /// write's refresh then republishes every row: the keys go to the same
-    /// property's editor, and stay on it through the republish — never to the
-    /// header, the window or the note's body. Plan 47 CB-17b (#1866, CD11):
-    /// they reach the editor before Save goes off, at WriteInFlight=True, so
-    /// the style's default that keeps Save off once the write lands the draft
-    /// clean finds them there too. The keys-first witness of both of Save's
-    /// triggers (PropertyRowTemplate's CommitCommand). Save by the peer's
+    /// <summary>Save's press sends the keys to the same property's editor, and the write's
+    /// refresh then republishes every row: the keys stay on the editor through the republish,
+    /// never on the header, the window or the note's body, and Save never goes off with them on
+    /// it. Plan 47 CB-17b (#1866, CD11) moved them at the press. Plan 47 CB-46 (#2040 (a)) keeps
+    /// Save on through its write, so this fact no longer needs Save to go off;
+    /// SaveStaysOnFromItsPressUntilTheRepublish witnesses the style's default. Save by the peer's
     /// Invoke, on the real window with the sidebar attached.</summary>
     [Fact]
     public void ASaveClickLandsOnTheSamePropertysEditor() => RunSta(() =>
@@ -133,12 +139,13 @@ public sealed class PropertiesLandingTests
         bool writeInFlight = false;
         title.PropertyChanged += (_, e) => writeInFlight |= e.PropertyName == nameof(PropertyRowViewModel.WriteInFlight) && title.WriteInFlight;
 
-        KeysFirstRecorder.AssertTheKeysLeaveFirst("Save", save, () =>
+        List<string> offUnder = KeysFirstRecorder.DisabledWithTheKeysInside(save, () =>
         {
             ((IInvokeProvider)new ButtonAutomationPeer(save).GetPattern(PatternInterface.Invoke)).Invoke();
             AwaitRepublished(properties, title);
         });
 
+        Assert.True(offUnder.Count == 0, $"Save went off with the keys on {string.Join(", ", offUnder)}");
         Assert.True(writeInFlight, "premise: Save's write never went in flight");
         var now = Assert.IsType<TextBox>(Keyboard.FocusedElement);
         var fresh = Assert.IsType<PropertyRowViewModel>(now.DataContext);
@@ -149,8 +156,9 @@ public sealed class PropertiesLandingTests
 
     /// <summary>Plan 47 CB-17b (#1866, CD11): Save against a note written elsewhere meets the
     /// conflict question, and Keep Mine sends the same write again against the disk's hash:
-    /// that write goes in flight with the keys still on Save, and they leave it for the
-    /// property's editor first, as at a first press. Save by the peer's Invoke; the window's
+    /// that write goes in flight with the keys still on Save, and they go to the property's
+    /// editor, as at a first press. Save never goes off with them on it (plan 47 CB-46, #2040
+    /// (a): it stays on through its write). Save by the peer's Invoke; the window's
     /// box is the workspace's PropertyConflictDialog seam answering Keep Mine.</summary>
     [Fact]
     public void KeepMineAfterAConflictLetsTheKeysLeaveSaveFirst() => RunSta(() =>
@@ -184,12 +192,13 @@ public sealed class PropertiesLandingTests
             .Single(button => button.IsVisible && ReferenceEquals(button.DataContext, title) && ReferenceEquals(button.Command, title.CommitCommand));
         Assert.True(save.IsEnabled && save.Focus(), "premise: Save refused the keys");
 
-        KeysFirstRecorder.AssertTheKeysLeaveFirst("Save, kept after a conflict", save, () =>
+        List<string> offUnder = KeysFirstRecorder.DisabledWithTheKeysInside(save, () =>
         {
             ((IInvokeProvider)new ButtonAutomationPeer(save).GetPattern(PatternInterface.Invoke)).Invoke();
             AwaitRepublished(properties, title);
         });
 
+        Assert.True(offUnder.Count == 0, $"Save, kept after a conflict, went off with the keys on {string.Join(", ", offUnder)}");
         Assert.Equal(1, conflicts);
         var now = Assert.IsType<TextBox>(Keyboard.FocusedElement);
         Assert.Equal("title", Assert.IsType<PropertyRowViewModel>(now.DataContext).KeyIdentity);
@@ -242,6 +251,1078 @@ public sealed class PropertiesLandingTests
             PumpedDispatcher.PumpUntil(() => !properties.IsLoading && properties.Rows.All(row => row.KeyIdentity != "done"), TimeSpan.FromSeconds(30)),
             "the delete never republished the rows");
         PumpedDispatcher.Drain();
+    });
+
+    /// <summary>Plan 47 CB-46 (#2040 (a), the lead's ruling): Save stays on from its press until
+    /// the republish replaces its row. Its write's in-flight mark turned it off at the press, the
+    /// clean draft the write landed kept it off, and NVDA said "unavailable". The keys still go to
+    /// the property's field at the press. The stays-on witness of Save's style default
+    /// (PropertyRowTemplate's CommitCommand, off unless IsDirty). Save by Enter. Its write is held
+    /// before the session call, then the republish's read is held, so the act ends with the write
+    /// landed (WriteInFlight false, the draft clean) and the row not yet replaced.</summary>
+    [Fact]
+    public void SaveStaysOnFromItsPressUntilTheRepublish() => RunSta(() =>
+    {
+        using var host = new ShownShell(("a.md", Note));
+        using var sidebar = new ShownShellSidebar(host);
+        NotePropertiesViewModel properties = OpenProperties(host);
+        WorkspaceTabViewModel tab = host.Workspace.ActiveGroup.ActiveTab!;
+        PropertyRowViewModel title = Row(properties, "title");
+        TextBox field = RowControl<TextBox>(host, title);
+        field.Text = "Hello there";
+        host.Settle();
+        var save = (Button)ShownShell.Descendants(host.Shell).OfType<ButtonBase>()
+            .Single(button => button.IsVisible && ReferenceEquals(button.DataContext, title) && ReferenceEquals(button.Command, title.CommitCommand));
+        Assert.True(IsAPartOf(save, save.FindResource("PropertyRowTemplate")), "premise: this Save is not the row template's Save");
+        Assert.True(save.IsEnabled && save.Focus(), "premise: the title's Save refused the keys");
+        using var write = new HeldWork(hook => tab.PropertyWriteHookForTests = hook);
+        using var read = new HeldWork(hook => properties.RefreshReadHookForTests = hook);
+
+        KeysFirstRecorder.AssertItStaysOn("Save", save, () =>
+        {
+            Press(Key.Enter);
+            Assert.True(PumpedDispatcher.PumpUntil(() => write.Entered, TimeSpan.FromSeconds(30)), "Save's write never reached its hold");
+            Assert.True(ReferenceEquals(field, Keyboard.FocusedElement), $"the keys did not go to the field at Save's press, but to {Keyboard.FocusedElement}");
+            write.Release();
+            Assert.True(
+                PumpedDispatcher.PumpUntil(() => read.Entered && !title.WriteInFlight, TimeSpan.FromSeconds(30)),
+                "the write never landed and started the republish's read");
+            host.Settle();
+        }, () => read.Entered && !title.WriteInFlight && !title.IsDirty);
+
+        Assert.True(ReferenceEquals(field, Keyboard.FocusedElement), $"the keys left the field before the republish, for {Keyboard.FocusedElement}");
+        read.Release();
+        AwaitRepublished(properties, title);
+        write.AssertHeldUntilReleased();
+        read.AssertHeldUntilReleased();
+        var now = Assert.IsType<TextBox>(Keyboard.FocusedElement);
+        var fresh = Assert.IsType<PropertyRowViewModel>(now.DataContext);
+        Assert.Equal("title", fresh.KeyIdentity);
+        Assert.Equal("Hello there", now.Text);
+        Assert.False(SaveOf(host, fresh).IsEnabled, "the republished row's Save came on with its draft clean");
+        Assert.Contains("title: Hello there", host.Read("a.md"), StringComparison.Ordinal);
+    });
+
+    /// <summary>Plan 47 CB-46 (#2040 (a)): a press on Save while its write is in flight writes
+    /// nothing and says the existing refusal once, "Wait for the current save to finish.". The
+    /// held write then lands once. The keys are put back on Save after its first press sent them
+    /// to the field, and both presses are Enter.</summary>
+    [Fact]
+    public void APressOnSaveWhileItsWriteIsInFlightSaysWaitOnceAndWritesNothing() => RunSta(() =>
+    {
+        using var host = new ShownShell(("a.md", Note));
+        using var sidebar = new ShownShellSidebar(host);
+        (NotePropertiesViewModel properties, WorkspaceTabViewModel tab, PropertyRowViewModel title, TextBox field, Button save) = TitleChangedOnSave(host);
+        var writes = new StrongBox<int>();
+        using HeldWork write = HoldTheWrites(tab, writes);
+        Press(Key.Enter);
+        Assert.True(PumpedDispatcher.PumpUntil(() => write.Entered, TimeSpan.FromSeconds(30)), "premise: Save's write never reached its hold");
+        host.Settle();
+        Assert.True(ReferenceEquals(field, Keyboard.FocusedElement), $"premise: the keys did not go to the field at Save's press, but to {Keyboard.FocusedElement}");
+        Assert.True(
+            save.IsEnabled && save.Focus() && ReferenceEquals(save, Keyboard.FocusedElement),
+            $"Save is off while its write is in flight, so no press reaches it (on: {save.IsEnabled}; the keys are on {Keyboard.FocusedElement})");
+        int heard = host.Announced.Count;
+
+        Press(Key.Enter);
+        A11yEvent[] said = [.. host.Announced.Skip(heard)];
+        write.Release();
+        AwaitRepublished(properties, title);
+        write.AssertHeldUntilReleased();
+
+        Assert.True(Refusals(said) == 1, $"a press on Save while its write was in flight said '{WaitForTheSave}' {Refusals(said)} times: {string.Join(" | ", said)}");
+        Assert.DoesNotContain(said, line => line is A11yEvent.PropertyChanged or A11yEvent.PropertyEditConflict);
+        Assert.Equal(1, Volatile.Read(ref writes.Value));
+        _ = Assert.Single(host.Announced.Skip(heard).OfType<A11yEvent.PropertyChanged>());
+        Assert.Contains("title: Hello there", host.Read("a.md"), StringComparison.Ordinal);
+    });
+
+    /// <summary>Plan 47 CB-46 (#2040 (a)): once the write has landed and before the republish
+    /// replaces the row, the row still carries the hash it was read at. A press there, on Save or
+    /// in the field, asked the conflict question of that old hash. It says the refusal once, as
+    /// while the write is in flight, writes nothing and asks nothing: the two times are one to the
+    /// reader. Once the republish has replaced the row, Enter in the new field writes with no
+    /// refusal.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void APressAfterTheWriteLandsBeforeTheRepublishSaysWaitAndAsksNothing(bool onSave) => RunSta(() =>
+    {
+        using var host = new ShownShell(("a.md", Note));
+        using var sidebar = new ShownShellSidebar(host);
+        (NotePropertiesViewModel properties, WorkspaceTabViewModel tab, PropertyRowViewModel title, TextBox field, Button save) = TitleChangedOnSave(host);
+        int conflicts = 0;
+        host.Workspace.PropertyConflictDialog = (_, _, _, _) => conflicts++;
+        StrongBox<int> writes = CountTheWrites(tab);
+        using var read = new HeldWork(hook => properties.RefreshReadHookForTests = hook);
+        Press(Key.Enter);
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => read.Entered && !title.WriteInFlight, TimeSpan.FromSeconds(30)),
+            "premise: the write never landed and started the republish's read");
+        host.Settle();
+        UIElement pressed = onSave ? save : field;
+        Assert.True(
+            pressed.IsEnabled && pressed.Focus() && ReferenceEquals(pressed, Keyboard.FocusedElement),
+            $"{(onSave ? "Save" : "the field")} cannot take the keys once the write has landed (on: {pressed.IsEnabled}; the keys are on {Keyboard.FocusedElement})");
+        int heard = host.Announced.Count;
+
+        Press(Key.Enter);
+        A11yEvent[] said = [.. host.Announced.Skip(heard)];
+        read.Release();
+        AwaitRepublished(properties, title);
+        read.AssertHeldUntilReleased();
+
+        Assert.True(
+            Refusals(said) == 1,
+            $"a press {(onSave ? "on Save" : "in the field")} after the write landed said '{WaitForTheSave}' {Refusals(said)} times: {string.Join(" | ", said)}");
+        Assert.DoesNotContain(said, line => line is A11yEvent.PropertyEditConflict);
+        Assert.Equal(0, conflicts);
+        Assert.Equal(1, Volatile.Read(ref writes.Value));
+
+        PropertyRowViewModel fresh = Row(properties, "title");
+        Assert.True(RowControl<TextBox>(host, fresh).Focus(), "premise: the republished field refused the keys");
+        heard = host.Announced.Count;
+        Press(Key.Enter);
+        AwaitRepublished(properties, fresh);
+        Assert.Equal(0, Refusals(host.Announced.Skip(heard)));
+        Assert.Equal(2, Volatile.Read(ref writes.Value));
+    });
+
+    /// <summary>Plan 47 CB-46 (#2040 (a), ruling 5): the republish's read fails after the write
+    /// landed. Save stayed on until then, so the keys can rest on it, and it never goes off with
+    /// them on it: the failed read takes every row away (PublishProperties) and the keys land on
+    /// the header's Add property. The read's failure is said, and no refusal and no
+    /// conflict.</summary>
+    [Fact]
+    public void AFailedRepublishTakesTheRowAwayWithoutTurningItsSaveOffUnderTheKeys() => RunSta(() =>
+    {
+        using var host = new ShownShell(("a.md", Note));
+        using var sidebar = new ShownShellSidebar(host);
+        (NotePropertiesViewModel properties, _, PropertyRowViewModel title, _, Button save) = TitleChangedOnSave(host);
+        using var read = new HeldWork(hook => properties.RefreshReadHookForTests = hook is null ? null : () =>
+        {
+            hook?.Invoke();
+            throw new System.IO.IOException("the republish's read failed");
+        });
+        Press(Key.Enter);
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => read.Entered && !title.WriteInFlight, TimeSpan.FromSeconds(30)),
+            "premise: the write never landed and started the republish's read");
+        host.Settle();
+        Assert.True(
+            save.IsEnabled && save.Focus() && ReferenceEquals(save, Keyboard.FocusedElement),
+            $"Save went off once its write landed, before the republish, so the keys cannot rest on it (on: {save.IsEnabled}; the keys are on {Keyboard.FocusedElement})");
+        int heard = host.Announced.Count;
+
+        List<string> offUnder = KeysFirstRecorder.DisabledWithTheKeysInside(save, () =>
+        {
+            read.Release();
+            Assert.True(
+                PumpedDispatcher.PumpUntil(() => !properties.IsLoading && properties.LoadError is not null, TimeSpan.FromSeconds(30)),
+                "the failed read never published");
+            PumpedDispatcher.Drain();
+        });
+        read.AssertHeldUntilReleased();
+
+        Assert.True(offUnder.Count == 0, $"Save went off with the keys on {string.Join(", ", offUnder)}");
+        Assert.Empty(properties.Rows);
+        var now = Assert.IsAssignableFrom<FrameworkElement>(Keyboard.FocusedElement);
+        Assert.Equal("PropertiesAddButton", System.Windows.Automation.AutomationProperties.GetAutomationId(now));
+        A11yEvent[] said = [.. host.Announced.Skip(heard)];
+        _ = Assert.Single(said.OfType<A11yEvent.PropertiesReloadFailed>());
+        Assert.Equal(0, Refusals(said));
+        Assert.DoesNotContain(said, line => line is A11yEvent.PropertyEditConflict);
+        Assert.Contains("title: Hello there", host.Read("a.md"), StringComparison.Ordinal);
+    });
+
+    /// <summary>Plan 47 CB-46 (#2040 (a), ruling 4): Save stays on through a write that fails, and
+    /// after it the draft is still unsaved and Save is on, as before. The write fails at the tab's
+    /// write seam, before the session call, so the note is unchanged and nothing republishes. A
+    /// second press then writes, with no refusal.</summary>
+    [Fact]
+    public void SaveStaysOnThroughAWriteThatFails() => RunSta(() =>
+    {
+        using var host = new ShownShell(("a.md", Note));
+        using var sidebar = new ShownShellSidebar(host);
+        (NotePropertiesViewModel properties, WorkspaceTabViewModel tab, PropertyRowViewModel title, _, Button save) = TitleChangedOnSave(host);
+        int calls = 0;
+        using var write = new HeldWork(hook => tab.PropertyWriteHookForTests = () =>
+        {
+            if (Interlocked.Increment(ref calls) == 1)
+            {
+                hook?.Invoke();
+                throw new System.IO.IOException("the write failed");
+            }
+        });
+
+        KeysFirstRecorder.AssertItStaysOn("Save, its write failing", save, () =>
+        {
+            Press(Key.Enter);
+            Assert.True(PumpedDispatcher.PumpUntil(() => write.Entered, TimeSpan.FromSeconds(30)), "Save's write never reached its hold");
+            write.Release();
+            Assert.True(
+                PumpedDispatcher.PumpUntil(() => !title.WriteInFlight && host.Announced.OfType<A11yEvent.PropertyEditFailed>().Any(), TimeSpan.FromSeconds(30)),
+                "the failed write never ended");
+            host.Settle();
+        }, () => !title.WriteInFlight && host.Announced.OfType<A11yEvent.PropertyEditFailed>().Any());
+
+        write.AssertHeldUntilReleased();
+        Assert.True(title.IsDirty, "the failed write left the draft clean");
+        Assert.True(save.IsEnabled && save.Focus(), "Save is not on, with the keys, after its write failed with the draft unsaved");
+        int heard = host.Announced.Count;
+        Press(Key.Enter);
+        AwaitRepublished(properties, title);
+        Assert.Equal(0, Refusals(host.Announced.Skip(heard)));
+        Assert.Equal(2, Volatile.Read(ref calls));
+        Assert.Contains("title: Hello there", host.Read("a.md"), StringComparison.Ordinal);
+    });
+
+    /// <summary>Plan 47 CB-46 (#2040 (a); one physical press, one step): Enter held on Save saves
+    /// once. Its press sends the keys to the field, where the repeats arrive: the keyboard's own
+    /// (the previous-key-state bit set), or, under NVDA, which leaves Enter on a button to the
+    /// keyboard and takes a hold over in a text, a key-up with no press there and then a key-down
+    /// and key-up pair per repeat (TimedKeys, after RecordedHolds.FilesRow). Each repeat pressed
+    /// again and said the wait. Now none says anything.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AnEnterHeldOnSaveSavesOnceAndSaysNothingMore(bool underNvda) => RunSta(() =>
+    {
+        using var host = new ShownShell(("a.md", Note));
+        using var sidebar = new ShownShellSidebar(host);
+        host.Shell.Activate();
+        (NotePropertiesViewModel properties, WorkspaceTabViewModel tab, PropertyRowViewModel title, TextBox field, _) = TitleChangedOnSave(host);
+        var writes = new StrongBox<int>();
+        using HeldWork write = HoldTheWrites(tab, writes);
+        using var keys = new TimedKeys(host.Shell);
+        int heard = host.Announced.Count;
+
+        keys.Down(0);
+        Assert.True(PumpedDispatcher.PumpUntil(() => write.Entered, TimeSpan.FromSeconds(30)), "premise: Enter on Save started no write");
+        Assert.True(ReferenceEquals(field, Keyboard.FocusedElement), $"premise: the keys did not go to the field at Save's press, but to {Keyboard.FocusedElement}");
+        if (underNvda)
+        {
+            keys.PairsAfterARawPress(515, 6);
+        }
+        else
+        {
+            keys.RawRepeats(500, 6);
+            keys.Up(700);
+        }
+
+        A11yEvent[] said = [.. host.Announced.Skip(heard)];
+        write.Release();
+        AwaitRepublished(properties, title);
+        write.AssertHeldUntilReleased();
+
+        Assert.True(
+            Refusals(said) == 0,
+            $"Enter held on Save said '{WaitForTheSave}' {Refusals(said)} times{(underNvda ? " under NVDA" : "")}: {string.Join(" | ", said)}");
+        Assert.Equal(1, Volatile.Read(ref writes.Value));
+        Assert.Contains("title: Hello there", host.Read("a.md"), StringComparison.Ordinal);
+    });
+
+    /// <summary>Plan 47 CB-46 (#2040 (a); one physical press, one step): Enter held in the
+    /// property's field saves once. The keyboard's own repeats, or NVDA's pairs, arrive in the
+    /// field while the write is in flight, and in the republished row's field after it. With a
+    /// quick write NVDA's all arrive in the republished field, the first where a hold's first
+    /// repeat falls. Each pressed again: the wait while the row was saving, and a second write
+    /// after the republish. Now none does anything. NVDA's pairs in the same field as the press
+    /// read as new presses (HeldEnterRule), so while the row is saving their pace tells
+    /// (HeldKey.CameAtAHoldsPace; Codex round 1).</summary>
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    public void AnEnterHeldInTheFieldSavesOnceAndSaysNothingMore(bool underNvda, bool whileSaving) => RunSta(() =>
+    {
+        using var host = new ShownShell(("a.md", Note));
+        using var sidebar = new ShownShellSidebar(host);
+        host.Shell.Activate();
+        (NotePropertiesViewModel properties, WorkspaceTabViewModel tab, PropertyRowViewModel title, TextBox field, _) = TitleChangedOnSave(host);
+        Assert.True(field.Focus() && ReferenceEquals(field, Keyboard.FocusedElement), "premise: the title's field refused the keys");
+        var writes = new StrongBox<int>();
+        using HeldWork write = HoldTheWrites(tab, writes);
+        using var keys = new TimedKeys(host.Shell);
+        int heard = host.Announced.Count;
+
+        if (underNvda)
+        {
+            keys.Pair(0);
+        }
+        else
+        {
+            keys.Down(0);
+        }
+
+        Assert.True(PumpedDispatcher.PumpUntil(() => write.Entered, TimeSpan.FromSeconds(30)), "premise: Enter in the field started no write");
+        if (underNvda && whileSaving)
+        {
+            keys.Pairs(516, 3);
+        }
+        else if (whileSaving)
+        {
+            keys.RawRepeats(500, 3);
+        }
+
+        write.Release();
+        AwaitRepublished(properties, title);
+        var republished = Assert.IsType<TextBox>(Keyboard.FocusedElement);
+        Assert.NotSame(field, republished);
+        if (underNvda)
+        {
+            keys.Pairs(whileSaving ? 657 : 516, 6);
+        }
+        else
+        {
+            keys.RawRepeats(599, 3);
+            keys.Up(700);
+        }
+
+        host.Settle();
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => !properties.IsLoading && properties.Rows.All(row => !row.WriteInFlight), TimeSpan.FromSeconds(30)),
+            "a write the held Enter started never ended");
+        write.AssertHeldUntilReleased();
+        A11yEvent[] said = [.. host.Announced.Skip(heard)];
+
+        Assert.True(
+            Refusals(said) == 0,
+            $"Enter held in the field said '{WaitForTheSave}' {Refusals(said)} times{(underNvda ? " under NVDA" : "")}: {string.Join(" | ", said)}");
+        Assert.Equal(1, Volatile.Read(ref writes.Value));
+        _ = Assert.Single(said.OfType<A11yEvent.PropertyChanged>());
+    });
+
+    /// <summary>Plan 47 CB-46 (#2040 (a); one physical press, one step): a key held on Save, or
+    /// Enter held in the field, while the row is saving says the refusal once. A WPF button clicks
+    /// on every Enter key-down, so an Enter's repeats must press nothing (HeldKey); Space clicks
+    /// once, at its key-up. The keyboard's own repeats: NVDA leaves Enter on a button to the
+    /// keyboard, and what it sends in a field is in
+    /// <see cref="EachPressInAFieldWhileTheNotesWriteIsTakenSaysWaitOnce"/>.</summary>
+    [Theory]
+    [InlineData(Key.Enter, true)]
+    [InlineData(Key.Space, true)]
+    [InlineData(Key.Enter, false)]
+    public void AKeyHeldWhileItsRowIsSavingSaysWaitOnce(Key key, bool onSave) => RunSta(() =>
+    {
+        using var host = new ShownShell(("a.md", Note));
+        using var sidebar = new ShownShellSidebar(host);
+        host.Shell.Activate();
+        (NotePropertiesViewModel properties, WorkspaceTabViewModel tab, PropertyRowViewModel title, TextBox field, Button save) = TitleChangedOnSave(host);
+        var writes = new StrongBox<int>();
+        using HeldWork write = HoldTheWrites(tab, writes);
+        using var keys = new TimedKeys(host.Shell);
+        keys.Down(0);
+        keys.Up(80);
+        Assert.True(PumpedDispatcher.PumpUntil(() => write.Entered, TimeSpan.FromSeconds(30)), "premise: Enter on Save started no write");
+        host.Settle();
+        UIElement held = onSave ? save : field;
+        Assert.True(
+            held.IsEnabled && held.Focus() && ReferenceEquals(held, Keyboard.FocusedElement),
+            $"{(onSave ? "Save" : "the field")} cannot take the keys while the row is saving (on: {held.IsEnabled}; the keys are on {Keyboard.FocusedElement})");
+        int heard = host.Announced.Count;
+
+        keys.Down(2000, key);
+        for (int repeat = 0; repeat < 6; repeat++)
+        {
+            keys.Down(2500 + (33 * repeat), key, raw: true);
+        }
+
+        keys.Up(2700, key);
+        host.Settle();
+        A11yEvent[] said = [.. host.Announced.Skip(heard)];
+        IInputElement? after = Keyboard.FocusedElement;
+        write.Release();
+        AwaitRepublished(properties, title);
+        write.AssertHeldUntilReleased();
+
+        Assert.True(
+            Refusals(said) == 1,
+            $"{key} held {(onSave ? "on Save" : "in the field")} for six repeats while the row was saving said '{WaitForTheSave}' {Refusals(said)} times, not once");
+        Assert.True(ReferenceEquals(held, after), $"the held {key} sent the keys from {held} to {after}");
+        Assert.Equal(1, Volatile.Read(ref writes.Value));
+    });
+
+    /// <summary>Plan 47 CB-46 (#2040 (a), PR 46-64; Codex round 1): while the title is saving, Enter
+    /// in its field, or in another property's field of the note, says the refusal once for each
+    /// press. Under NVDA a press and each repeat of it come as a key-down and a key-up in one step
+    /// (P), all in the one field, and only their pace tells them apart. In turn: a press held for three repeats, two presses 700 ms apart, a hold
+    /// and then a press as long after it as a first repeat would come, and a finger's two quick
+    /// presses, each let go (D and U). The keyboard's own repeats are in
+    /// <see cref="AKeyHeldWhileItsRowIsSavingSaysWaitOnce"/>.</summary>
+    [Theory]
+    [InlineData("title", "P2000 P2516 P2563 P2610", 1)]
+    [InlineData("title", "P2000 P2700", 2)]
+    [InlineData("title", "P2000 P2516 P2563 P2610 P3110", 2)]
+    [InlineData("title", "D2000 U2060 D2090 U2150", 2)]
+    [InlineData("author", "P2000 P2516 P2563 P2610", 1)]
+    [InlineData("author", "P2000 P2700", 2)]
+    public void EachPressInAFieldWhileTheNotesWriteIsTakenSaysWaitOnce(string property, string sent, int presses) => RunSta(() =>
+    {
+        using var host = new ShownShell(("a.md", TwoTexts));
+        using var sidebar = new ShownShellSidebar(host);
+        host.Shell.Activate();
+        (NotePropertiesViewModel properties, WorkspaceTabViewModel tab, PropertyRowViewModel title, _, _) = TitleChangedOnSave(host);
+        var writes = new StrongBox<int>();
+        using HeldWork write = HoldTheWrites(tab, writes);
+        using var keys = new TimedKeys(host.Shell);
+        keys.Down(0);
+        keys.Up(80);
+        Assert.True(PumpedDispatcher.PumpUntil(() => write.Entered, TimeSpan.FromSeconds(30)), "premise: Enter on Save started no write");
+        host.Settle();
+        TextBox field = RowControl<TextBox>(host, Row(properties, property));
+        Assert.True(field.Focus() && ReferenceEquals(field, Keyboard.FocusedElement), $"premise: the {property}'s field refused the keys while the title is saving");
+        int heard = host.Announced.Count;
+
+        foreach (string step in sent.Split(' '))
+        {
+            int at = int.Parse(step[1..], System.Globalization.CultureInfo.InvariantCulture);
+            switch (step[0])
+            {
+                case 'P':
+                    keys.Pair(at);
+                    break;
+                case 'D':
+                    keys.Down(at);
+                    break;
+                default:
+                    keys.Up(at);
+                    break;
+            }
+        }
+
+        host.Settle();
+        A11yEvent[] said = [.. host.Announced.Skip(heard)];
+        write.Release();
+        AwaitRepublished(properties, title);
+        write.AssertHeldUntilReleased();
+
+        Assert.True(
+            Refusals(said) == presses,
+            $"{sent} in the {property}'s field while the title was saving said '{WaitForTheSave}' {Refusals(said)} times, not {presses}");
+        Assert.Equal(1, Volatile.Read(ref writes.Value));
+    });
+
+    /// <summary>Plan 47 CB-46 (#2040 (a), PR 46-64): the title's write takes the note's, and Enter
+    /// in another property's field says the wait, pressed once or held under NVDA. Once the write
+    /// has landed and the rows are republished, the first Enter there saves that property, and
+    /// says no wait (green on both).</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AnotherPropertysEnterSavesOnceTheNotesWriteHasLanded(bool heldBefore) => RunSta(() =>
+    {
+        using var host = new ShownShell(("a.md", TwoTexts));
+        using var sidebar = new ShownShellSidebar(host);
+        host.Shell.Activate();
+        (NotePropertiesViewModel properties, WorkspaceTabViewModel tab, PropertyRowViewModel title, _, _) = TitleChangedOnSave(host);
+        TextBox field = RowControl<TextBox>(host, Row(properties, "author"));
+        field.Text = "Ann Lee";
+        var writes = new StrongBox<int>();
+        using HeldWork write = HoldTheWrites(tab, writes);
+        using var keys = new TimedKeys(host.Shell);
+        keys.Down(0);
+        keys.Up(80);
+        Assert.True(PumpedDispatcher.PumpUntil(() => write.Entered, TimeSpan.FromSeconds(30)), "premise: Enter on Save started no write");
+        host.Settle();
+        Assert.True(field.Focus() && ReferenceEquals(field, Keyboard.FocusedElement), "premise: the author's field refused the keys while the title is saving");
+        keys.Pair(2000);
+        if (heldBefore)
+        {
+            keys.Pairs(2516, 3);
+        }
+
+        write.Release();
+        AwaitRepublished(properties, title);
+        write.AssertHeldUntilReleased();
+        PropertyRowViewModel author = Row(properties, "author");
+        Assert.True(
+            Keyboard.FocusedElement is TextBox { Text: "Ann Lee" } now && ReferenceEquals(now.DataContext, author),
+            $"premise: the keys are not in the republished author's field with its draft, but on {Keyboard.FocusedElement}");
+        int heard = host.Announced.Count;
+
+        keys.Pair(3310);
+        AwaitRepublished(properties, author);
+
+        Assert.Equal(0, Refusals(host.Announced.Skip(heard)));
+        Assert.Equal(2, Volatile.Read(ref writes.Value));
+        Assert.Contains("author: Ann Lee", host.Read("a.md"), StringComparison.Ordinal);
+    });
+
+    /// <summary>Plan 47 CB-46 (#2040 (a), PR 46-64): the title's write has landed and the rows are
+    /// not yet republished, so another property's row still has the hash from before it. A press
+    /// there asked the conflict question of that hash, and Delete asked its confirmation first.
+    /// In its field, on its Save and on its Delete, a held Enter says the wait once and asks
+    /// nothing. Once the rows are republished the next Enter there saves, or asks to delete and
+    /// deletes, and says no wait.</summary>
+    [Theory]
+    [InlineData("field")]
+    [InlineData("Save")]
+    [InlineData("Delete")]
+    public void APressOnAnotherPropertyBeforeTheRepublishSaysWaitOnceAndAsksNothing(string on) => RunSta(() =>
+    {
+        using var host = new ShownShell(("a.md", TwoTexts));
+        using var sidebar = new ShownShellSidebar(host);
+        host.Shell.Activate();
+        (NotePropertiesViewModel properties, WorkspaceTabViewModel tab, PropertyRowViewModel title, _, _) = TitleChangedOnSave(host);
+        if (on != "Delete")
+        {
+            // Delete is off while the draft is unsaved, and Save is off while it is not.
+            RowControl<TextBox>(host, Row(properties, "author")).Text = "Ann Lee";
+        }
+
+        (List<string> asked, StrongBox<int> conflicts) = CountTheQuestions(host);
+        StrongBox<int> writes = CountTheWrites(tab);
+        using var read = new HeldWork(hook => properties.RefreshReadHookForTests = hook);
+        Press(Key.Enter);
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => read.Entered && !title.WriteInFlight, TimeSpan.FromSeconds(30)),
+            "premise: the write never landed and started the republish's read");
+        host.Settle();
+        TakeTheKeysToTheAuthor();
+        using var keys = new TimedKeys(host.Shell);
+        int heard = host.Announced.Count;
+
+        if (on == "field")
+        {
+            keys.Pair(2000);
+            keys.Pairs(2516, 3);
+        }
+        else
+        {
+            keys.Down(2000);
+            keys.RawRepeats(2500, 3);
+            keys.Up(2600);
+        }
+
+        host.Settle();
+        A11yEvent[] said = [.. host.Announced.Skip(heard)];
+        Assert.True(asked.Count == 0, $"Enter on the author's {on} asked the delete confirmation ({string.Join(" | ", asked)})");
+        Assert.True(conflicts.Value == 0, $"Enter on the author's {on} asked the conflict question {conflicts.Value} times");
+        Assert.DoesNotContain(said, line => line is A11yEvent.PropertyEditConflict);
+        Assert.True(
+            Refusals(said) == 1,
+            $"Enter held on the author's {on} before the republish said '{WaitForTheSave}' {Refusals(said)} times: {string.Join(" | ", said)}");
+        Assert.Equal(1, Volatile.Read(ref writes.Value));
+
+        read.Release();
+        AwaitRepublished(properties, title);
+        read.AssertHeldUntilReleased();
+        PropertyRowViewModel republished = TakeTheKeysToTheAuthor();
+        heard = host.Announced.Count;
+        keys.Down(5000);
+        keys.Up(5080);
+        Assert.True(
+            PumpedDispatcher.PumpUntil(
+                () => !properties.IsLoading && !properties.Rows.Contains(republished),
+                TimeSpan.FromSeconds(30)),
+            $"Enter on the republished author's {on} wrote nothing");
+        host.Settle();
+
+        Assert.Equal(0, Refusals(host.Announced.Skip(heard)));
+        Assert.Equal(on == "Delete" ? 1 : 0, asked.Count);
+        Assert.Equal(0, conflicts.Value);
+        Assert.Equal(2, Volatile.Read(ref writes.Value));
+        string onDisk = host.Read("a.md");
+        Assert.Contains("title: Hello there", onDisk, StringComparison.Ordinal);
+        Assert.Equal(on == "Delete" ? 0 : 1, onDisk.Split('\n').Count(line => line == "author: Ann Lee"));
+        Assert.DoesNotContain("author: Ann\n", onDisk, StringComparison.Ordinal);
+
+        PropertyRowViewModel TakeTheKeysToTheAuthor()
+        {
+            PropertyRowViewModel author = Row(properties, "author");
+            UIElement control = on switch
+            {
+                "field" => RowControl<TextBox>(host, author),
+                "Save" => SaveOf(host, author),
+                _ => DeleteOf(host, author),
+            };
+            Assert.True(
+                control.IsEnabled && control.Focus() && ReferenceEquals(control, Keyboard.FocusedElement),
+                $"premise: the author's {on} cannot take the keys (on: {control.IsEnabled}; they are on {Keyboard.FocusedElement})");
+            return author;
+        }
+    });
+
+    /// <summary>Plan 47 CB-46 (#2040 (a), PR 46-64): while the title's write is in flight, a press on
+    /// another property's Delete asked the delete confirmation and then said the wait. Held, it
+    /// says the wait once and asks nothing.</summary>
+    [Fact]
+    public void AnotherPropertysDeleteWhileTheNotesWriteIsInFlightSaysWaitOnceAndAsksNothing() => RunSta(() =>
+    {
+        using var host = new ShownShell(("a.md", TwoTexts));
+        using var sidebar = new ShownShellSidebar(host);
+        host.Shell.Activate();
+        (NotePropertiesViewModel properties, WorkspaceTabViewModel tab, PropertyRowViewModel title, _, _) = TitleChangedOnSave(host);
+        (List<string> asked, StrongBox<int> conflicts) = CountTheQuestions(host);
+        var writes = new StrongBox<int>();
+        using HeldWork write = HoldTheWrites(tab, writes);
+        using var keys = new TimedKeys(host.Shell);
+        keys.Down(0);
+        keys.Up(80);
+        Assert.True(PumpedDispatcher.PumpUntil(() => write.Entered, TimeSpan.FromSeconds(30)), "premise: Enter on Save started no write");
+        host.Settle();
+        ButtonBase delete = DeleteOf(host, Row(properties, "author"));
+        Assert.True(
+            delete.IsEnabled && delete.Focus() && ReferenceEquals(delete, Keyboard.FocusedElement),
+            $"premise: the author's Delete cannot take the keys (on: {delete.IsEnabled}; they are on {Keyboard.FocusedElement})");
+        int heard = host.Announced.Count;
+
+        keys.Down(2000);
+        keys.RawRepeats(2500, 3);
+        keys.Up(2600);
+        host.Settle();
+        A11yEvent[] said = [.. host.Announced.Skip(heard)];
+        write.Release();
+        AwaitRepublished(properties, title);
+        write.AssertHeldUntilReleased();
+
+        Assert.True(asked.Count == 0, $"Enter on the author's Delete asked the delete confirmation ({string.Join(" | ", asked)})");
+        Assert.Equal(0, conflicts.Value);
+        Assert.True(
+            Refusals(said) == 1,
+            $"Enter held on the author's Delete said '{WaitForTheSave}' {Refusals(said)} times: {string.Join(" | ", said)}");
+        Assert.Equal(1, Volatile.Read(ref writes.Value));
+        Assert.Contains("author: Ann\n", host.Read("a.md"), StringComparison.Ordinal);
+    });
+
+    /// <summary>Plan 47 CB-46 (#2040 (a), PR 46-64): the Add property sheet opened after a write has
+    /// landed and before the republish has the hash from before it. Enter in it, held under NVDA,
+    /// asked the conflict question. It says the wait once and asks nothing. A sheet opened once
+    /// the rows are republished adds.</summary>
+    [Fact]
+    public void AnAddBeforeTheRepublishSaysWaitOnceAndAsksNothing() => RunSta(() =>
+    {
+        using var host = new ShownShell(("a.md", Note));
+        using var sidebar = new ShownShellSidebar(host);
+        host.Shell.Activate();
+        (NotePropertiesViewModel properties, WorkspaceTabViewModel tab, PropertyRowViewModel title, _, _) = TitleChangedOnSave(host);
+        (_, StrongBox<int> conflicts) = CountTheQuestions(host);
+        StrongBox<int> writes = CountTheWrites(tab);
+        using var read = new HeldWork(hook => properties.RefreshReadHookForTests = hook);
+        Press(Key.Enter);
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => read.Entered && !title.WriteInFlight, TimeSpan.FromSeconds(30)),
+            "premise: the write never landed and started the republish's read");
+        OpenTheAddSheetOn(host, "status");
+        using var keys = new TimedKeys(host.Shell);
+        int heard = host.Announced.Count;
+
+        keys.Pair(2000);
+        keys.Pairs(2516, 3);
+        host.Settle();
+        A11yEvent[] said = [.. host.Announced.Skip(heard)];
+        read.Release();
+        AwaitRepublished(properties, title);
+        read.AssertHeldUntilReleased();
+
+        Assert.True(conflicts.Value == 0, $"Enter in the sheet asked the conflict question {conflicts.Value} times");
+        Assert.DoesNotContain(said, line => line is A11yEvent.PropertyEditConflict);
+        Assert.True(
+            Refusals(said) == 1,
+            $"Enter held in the sheet said '{WaitForTheSave}' {Refusals(said)} times: {string.Join(" | ", said)}");
+        Assert.Equal(1, Volatile.Read(ref writes.Value));
+
+        host.Workspace.CloseAddPropertySheetCommand.Execute(null);
+        host.Settle();
+        OpenTheAddSheetOn(host, "status");
+        heard = host.Announced.Count;
+        keys.Pair(5000);
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => host.Workspace.AddPropertySheet is null && !properties.IsLoading, TimeSpan.FromSeconds(30)),
+            "Enter in a sheet opened after the republish added nothing");
+        Assert.Equal(0, Refusals(host.Announced.Skip(heard)));
+        Assert.Equal(2, Volatile.Read(ref writes.Value));
+        Assert.Contains("status:", host.Read("a.md"), StringComparison.Ordinal);
+    });
+
+    /// <summary>Plan 47 CB-46 (#2040 (a), PR 46-64): an add makes no row save, and once it has landed
+    /// the rows have the hash from before it all the same. Enter in a property's field before the
+    /// republish says the wait once and asks no conflict question.</summary>
+    [Fact]
+    public void APressInAFieldAfterAnAddLandsSaysWaitOnceAndAsksNothing() => RunSta(() =>
+    {
+        using var host = new ShownShell(("a.md", TwoTexts));
+        using var sidebar = new ShownShellSidebar(host);
+        host.Shell.Activate();
+        NotePropertiesViewModel properties = OpenProperties(host);
+        (_, StrongBox<int> conflicts) = CountTheQuestions(host);
+        StrongBox<int> writes = CountTheWrites(host.Workspace.ActiveGroup.ActiveTab!);
+        using var read = new HeldWork(hook => properties.RefreshReadHookForTests = hook);
+        OpenTheAddSheetOn(host, "status");
+        using var keys = new TimedKeys(host.Shell);
+        keys.Pair(0);
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => read.Entered && host.Workspace.AddPropertySheet is null, TimeSpan.FromSeconds(30)),
+            "premise: the add never landed and started the republish's read");
+        host.Settle();
+        TextBox field = RowControl<TextBox>(host, Row(properties, "author"));
+        Assert.True(field.Focus() && ReferenceEquals(field, Keyboard.FocusedElement), "premise: the author's field refused the keys");
+        int heard = host.Announced.Count;
+
+        keys.Pair(2000);
+        keys.Pairs(2516, 3);
+        host.Settle();
+        A11yEvent[] said = [.. host.Announced.Skip(heard)];
+        read.Release();
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => !properties.IsLoading && properties.Rows.Count == 5, TimeSpan.FromSeconds(30)),
+            "the add's republish never came");
+        read.AssertHeldUntilReleased();
+
+        Assert.True(conflicts.Value == 0, $"Enter in the author's field asked the conflict question {conflicts.Value} times");
+        Assert.True(
+            Refusals(said) == 1,
+            $"Enter held in the author's field said '{WaitForTheSave}' {Refusals(said)} times: {string.Join(" | ", said)}");
+        Assert.Equal(1, Volatile.Read(ref writes.Value));
+    });
+
+    /// <summary>Plan 47 CB-46 (#2040 (a), PR 46-64): the wait does not outlive the republish that
+    /// never comes. Its read fails, and the rows a later refresh brings are not refused; or the
+    /// note is closed before it and opened again, and neither are the new header's (green on
+    /// both).</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ARepublishThatNeverComesLeavesNoWaitBehind(bool itsReadFails) => RunSta(() =>
+    {
+        using var host = new ShownShell(("a.md", TwoTexts));
+        using var sidebar = new ShownShellSidebar(host);
+        host.Shell.Activate();
+        (NotePropertiesViewModel properties, _, PropertyRowViewModel title, _, _) = TitleChangedOnSave(host);
+        (_, StrongBox<int> conflicts) = CountTheQuestions(host);
+        NotePropertiesViewModel first = properties;
+        using var read = new HeldWork(hook => first.RefreshReadHookForTests = hook is null ? null : () =>
+        {
+            hook.Invoke();
+            if (itsReadFails)
+            {
+                throw new System.IO.IOException("the republish's read failed");
+            }
+        });
+        Press(Key.Enter);
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => read.Entered && !title.WriteInFlight, TimeSpan.FromSeconds(30)),
+            "premise: the write never landed and started the republish's read");
+        host.Settle();
+
+        if (itsReadFails)
+        {
+            read.Release();
+            Assert.True(
+                PumpedDispatcher.PumpUntil(() => !first.IsLoading && first.LoadError is not null, TimeSpan.FromSeconds(30)),
+                "premise: the failed read never published");
+            first.RefreshProperties();
+            Assert.True(
+                PumpedDispatcher.PumpUntil(() => !first.IsLoading && first.Rows.Count == 4, TimeSpan.FromSeconds(30)),
+                "premise: the later refresh brought no rows");
+            host.Settle();
+        }
+        else
+        {
+            host.Workspace.CloseActiveTabCommand.Execute(null);
+            host.Settle();
+            properties = OpenProperties(host);
+            Assert.NotSame(first, properties);
+        }
+
+        PropertyRowViewModel author = Row(properties, "author");
+        TextBox field = RowControl<TextBox>(host, author);
+        field.Text = "Ann Lee";
+        Assert.True(field.Focus() && ReferenceEquals(field, Keyboard.FocusedElement), "premise: the author's field refused the keys");
+        int heard = host.Announced.Count;
+        Press(Key.Enter);
+        AwaitRepublished(properties, author);
+        read.Release();
+        read.AssertHeldUntilReleased();
+
+        Assert.Equal(0, Refusals(host.Announced.Skip(heard)));
+        Assert.Equal(0, conflicts.Value);
+        string onDisk = host.Read("a.md");
+        Assert.Contains("title: Hello there", onDisk, StringComparison.Ordinal);
+        Assert.Contains("author: Ann Lee", onDisk, StringComparison.Ordinal);
+    });
+
+    /// <summary>Plan 47 CB-46 (#2040 (a), PR 46-64): the Add property sheet writes to the same note,
+    /// so while a write of the note is taken Enter in it says the same wait. Held, it says it once
+    /// for its press, or not at all when the press was the one that added. By the keyboard's own
+    /// repeats and by NVDA's pairs.</summary>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void AnEnterHeldInTheAddPropertySheetSaysWaitOncePerPress(bool underNvda, bool itAdds) => RunSta(() =>
+    {
+        using var host = new ShownShell(("a.md", Note));
+        using var sidebar = new ShownShellSidebar(host);
+        host.Shell.Activate();
+        (NotePropertiesViewModel properties, WorkspaceTabViewModel tab, PropertyRowViewModel title, _, _) = TitleChangedOnSave(host);
+        var writes = new StrongBox<int>();
+        using HeldWork write = HoldTheWrites(tab, writes);
+        using var keys = new TimedKeys(host.Shell);
+        if (!itAdds)
+        {
+            keys.Down(0);
+            keys.Up(80);
+            Assert.True(PumpedDispatcher.PumpUntil(() => write.Entered, TimeSpan.FromSeconds(30)), "premise: Enter on Save started no write");
+        }
+
+        host.Workspace.OpenAddPropertySheet();
+        TextBox key = host.Shell.AddPropertyKeyTextBox;
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => key.IsKeyboardFocused, TimeSpan.FromSeconds(10)),
+            $"premise: the sheet did not take the keys (they are on {Keyboard.FocusedElement})");
+        key.Text = "status";
+        host.Settle();
+        int heard = host.Announced.Count;
+
+        keys.Down(2000);
+        if (underNvda)
+        {
+            keys.Up(2000);
+        }
+
+        Assert.True(PumpedDispatcher.PumpUntil(() => write.Entered, TimeSpan.FromSeconds(30)), "premise: Enter in the sheet started no write");
+        if (underNvda)
+        {
+            keys.Pairs(2516, 3);
+        }
+        else
+        {
+            keys.RawRepeats(2500, 3);
+            keys.Up(2600);
+        }
+
+        host.Settle();
+        A11yEvent[] said = [.. host.Announced.Skip(heard)];
+        write.Release();
+        if (itAdds)
+        {
+            Assert.True(
+                PumpedDispatcher.PumpUntil(() => host.Workspace.AddPropertySheet is null && !properties.IsLoading, TimeSpan.FromSeconds(30)),
+                "the add never landed");
+        }
+        else
+        {
+            AwaitRepublished(properties, title);
+            host.Workspace.CloseAddPropertySheetCommand.Execute(null);
+        }
+
+        host.Settle();
+        write.AssertHeldUntilReleased();
+
+        int presses = itAdds ? 0 : 1;
+        Assert.True(
+            Refusals(said) == presses,
+            $"Enter held in the Add property sheet said '{WaitForTheSave}' {Refusals(said)} times, not {presses}: {string.Join(" | ", said)}");
+        Assert.Equal(1, Volatile.Read(ref writes.Value));
+        Assert.Equal(itAdds, host.Read("a.md").Contains("status:", StringComparison.Ordinal));
+    });
+
+    /// <summary>Plan 47 CB-46 (#2040 (a), PR 46-64): while no write of the note is taken, an Enter at a
+    /// hold's pace is judged as before: NVDA's pairs in the field of their press are presses, and
+    /// each acts. With the note itself unsaved each says to save it first, so none starts a write
+    /// (green on both).</summary>
+    [Fact]
+    public void ARowThatIsNotSavingTakesNvdasRepeatsAsItDid() => RunSta(() =>
+    {
+        using var host = new ShownShell(("a.md", Note));
+        using var sidebar = new ShownShellSidebar(host);
+        host.Shell.Activate();
+        (_, WorkspaceTabViewModel tab, PropertyRowViewModel title, TextBox field, _) = TitleChangedOnSave(host);
+        tab.Text += "\nAn unsaved line.\n";
+        host.Settle();
+        Assert.True(tab.IsDirty, "premise: the edit left the tab clean");
+        Assert.True(field.Focus() && ReferenceEquals(field, Keyboard.FocusedElement), "premise: the title's field refused the keys");
+        StrongBox<int> writes = CountTheWrites(tab);
+        using var keys = new TimedKeys(host.Shell);
+        int heard = host.Announced.Count;
+
+        keys.Pair(0);
+        keys.Pairs(516, 3);
+        host.Settle();
+
+        A11yEvent[] said = [.. host.Announced.Skip(heard)];
+        int saveFirst = said.Count(line => line is A11yEvent.HostComposed composed
+            && composed.Text.StartsWith("Save the note before editing properties.", StringComparison.Ordinal));
+        Assert.True(saveFirst == 4, $"a press and NVDA's three repeats said to save the note {saveFirst} times, not 4: {string.Join(" | ", said)}");
+        Assert.False(title.Saving, "the row was saving");
+        Assert.Equal(0, Volatile.Read(ref writes.Value));
+    });
+
+    /// <summary>Plan 47 CB-46 (#2040 (a), PR 46-64): once the write has landed, the row's draft is
+    /// clean and its Delete is on, and until the republish replaces the row it still carries the
+    /// hash it was read at. A press on that Delete asked the delete confirmation and then the
+    /// conflict question of the old hash. It says the refusal once, as Save does, asks nothing,
+    /// writes and deletes nothing, and the keys stay on Delete. By Enter and Space through the
+    /// window's keyboard (TimedKeys), and by UI Automation's Invoke. Once the republish has
+    /// replaced the row, the new row's Delete deletes as before: the guard.</summary>
+    [Theory]
+    [InlineData("Enter")]
+    [InlineData("Space")]
+    [InlineData("Invoke")]
+    public void APressOnDeleteAfterTheWriteLandsBeforeTheRepublishSaysWaitOnceAndAsksNothing(string how) => RunSta(() =>
+    {
+        using var host = new ShownShell(("a.md", Note));
+        using var sidebar = new ShownShellSidebar(host);
+        host.Shell.Activate();
+        (NotePropertiesViewModel properties, WorkspaceTabViewModel tab, PropertyRowViewModel title, _, _) = TitleChangedOnSave(host);
+        var asked = new List<string>();
+        host.Workspace.PropertyDeleteConfirmation = (heading, _) =>
+        {
+            asked.Add(heading);
+            return true;
+        };
+        int conflicts = 0;
+        host.Workspace.PropertyConflictDialog = (_, _, _, _) => conflicts++;
+        StrongBox<int> writes = CountTheWrites(tab);
+        using var read = new HeldWork(hook => properties.RefreshReadHookForTests = hook);
+        Press(Key.Enter);
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => read.Entered && !title.WriteInFlight, TimeSpan.FromSeconds(30)),
+            "premise: the write never landed and started the republish's read");
+        host.Settle();
+        ButtonBase delete = DeleteOf(host, title);
+        Assert.True(
+            delete.IsEnabled && delete.Focus() && ReferenceEquals(delete, Keyboard.FocusedElement),
+            $"premise: the title's Delete cannot take the keys once its write has landed (on: {delete.IsEnabled}; the keys are on {Keyboard.FocusedElement})");
+        using var keys = new TimedKeys(host.Shell);
+        int heard = host.Announced.Count;
+
+        PressOn(delete, keys, how, 0);
+        A11yEvent[] said = [.. host.Announced.Skip(heard)];
+        IInputElement? after = Keyboard.FocusedElement;
+
+        Assert.True(asked.Count == 0, $"{how} on Delete while its row was saving asked the delete confirmation ({string.Join(" | ", asked)})");
+        Assert.True(conflicts == 0, $"{how} on Delete while its row was saving asked the conflict question {conflicts} times");
+        Assert.DoesNotContain(said, line => line is A11yEvent.PropertyEditConflict);
+        Assert.True(
+            Refusals(said) == 1,
+            $"{how} on Delete while its row was saving said '{WaitForTheSave}' {Refusals(said)} times: {string.Join(" | ", said)}");
+        Assert.True(ReferenceEquals(delete, after), $"{how} on Delete sent the keys to {after}");
+        Assert.Equal(1, Volatile.Read(ref writes.Value));
+
+        read.Release();
+        AwaitRepublished(properties, title);
+        read.AssertHeldUntilReleased();
+        ButtonBase republished = DeleteOf(host, Row(properties, "title"));
+        Assert.True(republished.IsEnabled && republished.Focus(), "premise: the republished row's Delete refused the keys");
+        heard = host.Announced.Count;
+        PressOn(republished, keys, how, 2000);
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => !properties.IsLoading && properties.Rows.All(row => row.KeyIdentity != "title"), TimeSpan.FromSeconds(30)),
+            $"{how} on the republished row's Delete deleted nothing");
+        PumpedDispatcher.Drain();
+        _ = Assert.Single(asked);
+        Assert.Equal(0, Refusals(host.Announced.Skip(heard)));
+        Assert.Equal(2, Volatile.Read(ref writes.Value));
+        Assert.DoesNotContain("title:", host.Read("a.md"), StringComparison.Ordinal);
+    });
+
+    /// <summary>Plan 47 CB-46 (#2040 (a), PR 46-64): while a write is in flight, the row's Delete
+    /// can take the keys only when the draft was unchanged at the commit: Delete is off while the
+    /// draft is dirty. Enter in the unchanged field commits it, and the write is held. A press on
+    /// Delete then asked the delete confirmation before it said the refusal. It says the refusal
+    /// once, asks nothing, and the keys stay on Delete.</summary>
+    [Fact]
+    public void APressOnDeleteWhileItsRowsWriteIsInFlightSaysWaitOnceAndAsksNothing() => RunSta(() =>
+    {
+        using var host = new ShownShell(("a.md", Note));
+        using var sidebar = new ShownShellSidebar(host);
+        NotePropertiesViewModel properties = OpenProperties(host);
+        WorkspaceTabViewModel tab = host.Workspace.ActiveGroup.ActiveTab!;
+        PropertyRowViewModel title = Row(properties, "title");
+        TextBox field = RowControl<TextBox>(host, title);
+        Assert.True(field.Focus() && !title.IsDirty, "premise: the title's unchanged field refused the keys");
+        var asked = new List<string>();
+        host.Workspace.PropertyDeleteConfirmation = (heading, _) =>
+        {
+            asked.Add(heading);
+            return true;
+        };
+        int conflicts = 0;
+        host.Workspace.PropertyConflictDialog = (_, _, _, _) => conflicts++;
+        var writes = new StrongBox<int>();
+        using HeldWork write = HoldTheWrites(tab, writes);
+        Press(Key.Enter);
+        Assert.True(PumpedDispatcher.PumpUntil(() => write.Entered, TimeSpan.FromSeconds(30)), "premise: Enter in the unchanged field started no write");
+        host.Settle();
+        ButtonBase delete = DeleteOf(host, title);
+        Assert.True(
+            delete.IsEnabled && delete.Focus() && ReferenceEquals(delete, Keyboard.FocusedElement),
+            $"premise: the title's Delete cannot take the keys while its unchanged draft is saving (on: {delete.IsEnabled}; the keys are on {Keyboard.FocusedElement})");
+        int heard = host.Announced.Count;
+
+        Press(Key.Enter);
+        A11yEvent[] said = [.. host.Announced.Skip(heard)];
+        IInputElement? after = Keyboard.FocusedElement;
+        write.Release();
+        AwaitRepublished(properties, title);
+        write.AssertHeldUntilReleased();
+
+        Assert.True(asked.Count == 0, $"Enter on Delete while its row's write was in flight asked the delete confirmation ({string.Join(" | ", asked)})");
+        Assert.Equal(0, conflicts);
+        Assert.DoesNotContain(said, line => line is A11yEvent.PropertyEditConflict);
+        Assert.True(
+            Refusals(said) == 1,
+            $"Enter on Delete while its row's write was in flight said '{WaitForTheSave}' {Refusals(said)} times: {string.Join(" | ", said)}");
+        Assert.True(ReferenceEquals(delete, after), $"Enter on Delete sent the keys to {after}");
+        Assert.Equal(1, Volatile.Read(ref writes.Value));
+        Assert.Contains("title: Hello", host.Read("a.md"), StringComparison.Ordinal);
+    });
+
+    /// <summary>Plan 47 CB-46 (#2040 (a), PR 46-64; one physical press, one step): Enter held on
+    /// the row's Delete while the row is saving says the refusal once. A WPF button clicks on
+    /// every Enter key-down, so each repeat pressed Delete again. The keyboard's own repeats:
+    /// NVDA leaves Enter on a button to the keyboard (HeldEnterRule), so it sends no pairs
+    /// there.</summary>
+    [Fact]
+    public void AnEnterHeldOnDeleteWhileItsRowIsSavingSaysWaitOnce() => RunSta(() =>
+    {
+        using var host = new ShownShell(("a.md", Note));
+        using var sidebar = new ShownShellSidebar(host);
+        host.Shell.Activate();
+        (NotePropertiesViewModel properties, WorkspaceTabViewModel tab, PropertyRowViewModel title, _, _) = TitleChangedOnSave(host);
+        var asked = new List<string>();
+        host.Workspace.PropertyDeleteConfirmation = (heading, _) =>
+        {
+            asked.Add(heading);
+            return true;
+        };
+        int conflicts = 0;
+        host.Workspace.PropertyConflictDialog = (_, _, _, _) => conflicts++;
+        StrongBox<int> writes = CountTheWrites(tab);
+        using var read = new HeldWork(hook => properties.RefreshReadHookForTests = hook);
+        Press(Key.Enter);
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => read.Entered && !title.WriteInFlight, TimeSpan.FromSeconds(30)),
+            "premise: the write never landed and started the republish's read");
+        host.Settle();
+        ButtonBase delete = DeleteOf(host, title);
+        Assert.True(
+            delete.IsEnabled && delete.Focus() && ReferenceEquals(delete, Keyboard.FocusedElement),
+            $"premise: the title's Delete cannot take the keys once its write has landed (on: {delete.IsEnabled}; the keys are on {Keyboard.FocusedElement})");
+        using var keys = new TimedKeys(host.Shell);
+        int heard = host.Announced.Count;
+
+        keys.Down(2000);
+        keys.RawRepeats(2500, 6);
+        keys.Up(2700);
+        host.Settle();
+        A11yEvent[] said = [.. host.Announced.Skip(heard)];
+        IInputElement? after = Keyboard.FocusedElement;
+        read.Release();
+        AwaitRepublished(properties, title);
+        read.AssertHeldUntilReleased();
+
+        Assert.True(
+            Refusals(said) == 1,
+            $"Enter held on Delete for six repeats while its row was saving said '{WaitForTheSave}' {Refusals(said)} times, not once (the confirmation was asked {asked.Count} times)");
+        Assert.True(asked.Count == 0, $"the held Enter on Delete asked the delete confirmation {asked.Count} times");
+        Assert.Equal(0, conflicts);
+        Assert.True(ReferenceEquals(delete, after), $"the held Enter sent the keys from Delete to {after}");
+        Assert.Equal(1, Volatile.Read(ref writes.Value));
     });
 
     /// <summary>Enter in a list item's editor commits the row: the keys land
@@ -723,6 +1804,102 @@ public sealed class PropertiesLandingTests
     private static ButtonBase DeleteOf(ShownShell host, PropertyRowViewModel row) =>
         ShownShell.Descendants(host.Shell).OfType<ButtonBase>().Single(button =>
             button.IsVisible && ReferenceEquals(button.DataContext, row) && ReferenceEquals(button.Command, row.DeleteCommand));
+
+    /// <summary>A property's shown Save: PropertyRowTemplate's button bound to the row's
+    /// CommitCommand.</summary>
+    private static Button SaveOf(ShownShell host, PropertyRowViewModel row) =>
+        (Button)ShownShell.Descendants(host.Shell).OfType<ButtonBase>().Single(button =>
+            button.IsVisible && ReferenceEquals(button.DataContext, row) && ReferenceEquals(button.Command, row.CommitCommand));
+
+    /// <summary>The note's Properties header open, its title changed in the title's field, and the
+    /// keys on the title's Save.</summary>
+    private static (NotePropertiesViewModel Properties, WorkspaceTabViewModel Tab, PropertyRowViewModel Title, TextBox Field, Button Save) TitleChangedOnSave(ShownShell host)
+    {
+        NotePropertiesViewModel properties = OpenProperties(host);
+        WorkspaceTabViewModel tab = host.Workspace.ActiveGroup.ActiveTab!;
+        PropertyRowViewModel title = Row(properties, "title");
+        TextBox field = RowControl<TextBox>(host, title);
+        field.Text = "Hello there";
+        host.Settle();
+        Button save = SaveOf(host, title);
+        Assert.True(
+            save.IsEnabled && save.Focus() && ReferenceEquals(save, Keyboard.FocusedElement),
+            $"premise: the title's Save refused the keys (they are on {Keyboard.FocusedElement})");
+        return (properties, tab, title, field, save);
+    }
+
+    /// <summary>The delete confirmations the workspace asks, each answered yes, and its conflict
+    /// questions, counted.</summary>
+    private static (List<string> Asked, StrongBox<int> Conflicts) CountTheQuestions(ShownShell host)
+    {
+        var asked = new List<string>();
+        var conflicts = new StrongBox<int>();
+        host.Workspace.PropertyDeleteConfirmation = (heading, _) =>
+        {
+            asked.Add(heading);
+            return true;
+        };
+        host.Workspace.PropertyConflictDialog = (_, _, _, _) => conflicts.Value++;
+        return (asked, conflicts);
+    }
+
+    /// <summary>The Add property sheet opened, with <paramref name="key"/> typed and the keys in its
+    /// key field.</summary>
+    private static void OpenTheAddSheetOn(ShownShell host, string key)
+    {
+        host.Workspace.OpenAddPropertySheet();
+        TextBox field = host.Shell.AddPropertyKeyTextBox;
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => field.IsKeyboardFocused, TimeSpan.FromSeconds(10)),
+            $"premise: the sheet did not take the keys (they are on {Keyboard.FocusedElement})");
+        field.Text = key;
+        host.Settle();
+    }
+
+    /// <summary>The note's property writes, counted as each reaches the tab's write seam, before
+    /// the session call.</summary>
+    private static StrongBox<int> CountTheWrites(WorkspaceTabViewModel tab)
+    {
+        var writes = new StrongBox<int>();
+        tab.PropertyWriteHookForTests = () => Interlocked.Increment(ref writes.Value);
+        return writes;
+    }
+
+    /// <summary>The same, and each write held at the seam until the hold is released.</summary>
+    private static HeldWork HoldTheWrites(WorkspaceTabViewModel tab, StrongBox<int> writes) =>
+        new(hook => tab.PropertyWriteHookForTests = () =>
+        {
+            _ = Interlocked.Increment(ref writes.Value);
+            hook?.Invoke();
+        });
+
+    /// <summary>One press on <paramref name="button"/>, which holds the keys: Enter or Space
+    /// through the window's keyboard at <paramref name="at"/> ms, or UI Automation's
+    /// Invoke.</summary>
+    private static void PressOn(ButtonBase button, TimedKeys keys, string how, int at)
+    {
+        switch (how)
+        {
+            case "Enter":
+                keys.Down(at);
+                keys.Up(at + 80);
+                break;
+            case "Space":
+                keys.Down(at, Key.Space);
+                keys.Up(at + 80, Key.Space);
+                break;
+            case "Invoke":
+                ((IInvokeProvider)new ButtonAutomationPeer((Button)button).GetPattern(PatternInterface.Invoke)).Invoke();
+                PumpedDispatcher.Drain();
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(how), how, "a press is Enter, Space or Invoke");
+        }
+    }
+
+    /// <summary>How many times <paramref name="said"/> holds the refusal.</summary>
+    private static int Refusals(IEnumerable<A11yEvent> said) =>
+        said.Count(line => line is A11yEvent.HostComposed { Text: WaitForTheSave });
 
     /// <summary>A shown control of a list item, by its type and — for a
     /// button — its command.</summary>

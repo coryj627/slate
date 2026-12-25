@@ -126,6 +126,13 @@ public partial class MainWindow
             return false;
         }
 
+        // Plan 47 CB-46 (#2222): an Enter held through the seal is still held when it lifts, so
+        // the held-key rule sees the keys the seal takes. It acts on none of them.
+        if (inTheShellsWindow && input is KeyEventArgs key)
+        {
+            HeldKey.Saw(key);
+        }
+
         // T9: Escape dismisses an open palette, sealed or not — the one key
         // that acts. With the palette closed it has nothing to dismiss.
         if (inTheShellsWindow
@@ -149,6 +156,11 @@ public partial class MainWindow
     }
 
     private void Window_PreviewKeyUp(object sender, KeyEventArgs e) => _ = SealTakes(e);
+
+    /// <summary>Plan 47 CB-46 (#2222): the window's content sees each key-up the seal let past,
+    /// for the held-key rule. It handles nothing. The window's own key-up handler is the seal's
+    /// admission and nothing else.</summary>
+    private void Content_PreviewKeyUp(object sender, KeyEventArgs e) => HeldKey.Saw(e);
 
     private void Window_PreviewTextInput(object sender, TextCompositionEventArgs e) => _ = SealTakes(e);
 

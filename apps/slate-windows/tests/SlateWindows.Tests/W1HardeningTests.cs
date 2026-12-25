@@ -51,6 +51,52 @@ public sealed class W1HostLoggingPrivacyTests
             Assert.Contains($"SlateWindows.{diagnosticEvent}", logged, StringComparison.Ordinal);
         }
     }
+
+    /// <summary>7602404452.2: when Windows refuses the native stderr
+    /// redirect, the app log says so in one line, with the Win32 error and
+    /// no path, and managed <see cref="Console.Error"/> still joins the log:
+    /// a line written through the writer it is handed follows the refusal.
+    /// The two process-wide calls are handed in, so the test host's own
+    /// stderr and Console.Error are never touched.</summary>
+    [Fact]
+    public void ARefusedStderrRedirectIsRecordedInTheAppLog()
+    {
+        // An unusual code, so the line can only have come from this stub.
+        const int refused = 1234;
+        const string managed = "managed: a line after the refusal";
+        string directory = Path.Combine(Path.GetTempPath(), $"slate-refused-redirect-{Guid.NewGuid():N}");
+        TextWriter? joined = null;
+        try
+        {
+            HostLog.RedirectNativeStderrToAppLog(
+                directory,
+                (_, _) =>
+                {
+                    System.Runtime.InteropServices.Marshal.SetLastPInvokeError(refused);
+                    return false;
+                },
+                writer => joined = writer);
+            // A managed diagnostic, written as Console.Error would write it.
+            joined?.WriteLine(managed);
+            // The writer holds the log open; closing it lets the file be read.
+            joined?.Dispose();
+
+            Assert.Equal(
+                [$"SlateWindows.NativeStderrRedirectFailed (win32={refused})", managed],
+                File.ReadAllLines(Path.Combine(directory, "slate-windows.log")));
+        }
+        finally
+        {
+            joined?.Dispose();
+            try
+            {
+                Directory.Delete(directory, recursive: true);
+            }
+            catch (IOException)
+            {
+            }
+        }
+    }
 }
 
 public sealed class W1ReleaseEvidenceContractTests

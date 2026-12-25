@@ -828,16 +828,23 @@ internal sealed class CommandPaletteViewModel : BindableBase
         RequestRank();
     }
 
+    /// <summary>Whether Esc goes back to the commands (<see cref="BackOrDismiss"/>) rather
+    /// than closing the palette.</summary>
+    internal bool EscapeGoesBack => _choices is not null && _commandsLevel is not null;
+
     /// <summary>Esc: from choices a command opened, back to the commands, on that command's
     /// row; otherwise the palette closes.</summary>
     public void BackOrDismiss()
     {
-        if (_choices is null || _commandsLevel is not { } level)
+        // #1955: the window reads EscapeGoesBack to decide where the keys go before this runs,
+        // so this decides by it too.
+        if (!EscapeGoesBack)
         {
             Dismiss();
             return;
         }
 
+        CommandsLevel level = _commandsLevel!;
         _choices = null;
         _commandsLevel = null;
         _snapshotLoad = level.SnapshotLoad;
@@ -853,10 +860,14 @@ internal sealed class CommandPaletteViewModel : BindableBase
         // publish, or after their rank fails, finds it still up — would swallow the one line a
         // publication owes: the replacement of the reader's row a query removes.
         _suppressSelectionAnnouncement = false;
+        // #1955: the level goes before the selection and the rows. With the keys on a row of
+        // the choices, the window moves them to the field as the level changes, so the field
+        // has the commands' name as it takes them, and the row is still listed, and its
+        // selection unchanged.
         OnPropertyChanged(nameof(Query));
+        RaiseLevelChanged();
         OnPropertyChanged(nameof(SelectedId));
         OnPropertyChanged(nameof(SelectedRow));
-        RaiseLevelChanged();
         RaiseDerivedState();
         _announce(new A11yEvent.PaletteCommandSelected(level.RowLabel, _source.DisabledReason(level.RowId)));
         RequestRank();
@@ -871,9 +882,9 @@ internal sealed class CommandPaletteViewModel : BindableBase
     }
 
     /// <summary>
-    /// Close the palette and drop the ranked rows. Rows are cleared
-    /// while the overlay is still realised so UIA clients do not retain
-    /// orphaned children (the Quick Open precedent).
+    /// Close the palette and drop the ranked rows. When the list takes
+    /// the change is the presenter's (#1955,
+    /// <see cref="CommandPaletteResultsPresenter.ReplaceTheRowsTheCloseKept"/>).
     /// </summary>
     public void Dismiss()
     {

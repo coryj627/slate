@@ -24,7 +24,7 @@ namespace SlateWindows.Tests;
 /// every side so an arrow that leaves a leaf lands somewhere observable.
 /// Keys are real presses through the input manager.
 /// </summary>
-public sealed class RightPaneLeafRegionTests
+public sealed partial class RightPaneLeafRegionTests
 {
     /// <summary>
     /// Round 6 high 1 (Tasks), the owner's decision, and the completeness

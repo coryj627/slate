@@ -101,6 +101,12 @@ internal sealed class HotExitStoreHost
     /// fault replaces the store's result.</summary>
     internal Func<HotExitStoreCall, HotExitFault?>? AfterCallForTests { get; set; }
 
+    /// <summary>#1934: runs on the thread that asks core to plan an open's
+    /// restore, right before it asks (<see cref="HotExitAdoptedPlan.For"/>).
+    /// Core's plan reads and hashes every kept note's file, so a fact shows
+    /// that thread is not the dispatcher's.</summary>
+    internal Action? BeforePlanForTests { get; set; }
+
     /// <summary>A failed retirement's first retry delay; doubles to the cap
     /// (§1). Facts shorten it.</summary>
     internal TimeSpan RetirementRetryDelay { get; set; } = TimeSpan.FromSeconds(1);
@@ -208,6 +214,17 @@ internal sealed class HotExitStoreHost
         }
     }
 
+    /// <summary>Plan 47 46-43a: how many open sessions the key's hold
+    /// serves. A reopen's session counts from <see cref="AcquireHold"/>,
+    /// before it waits for the last session's obligations.</summary>
+    internal int OpenSessionsForTests(HotExitVaultKey key)
+    {
+        lock (_gate)
+        {
+            return LedgerFor(key).OpenSessions;
+        }
+    }
+
     /// <summary>The crash shape's "new process": drops every hold as the OS
     /// does at exit, and resolves every call still held in
     /// <see cref="BeforeCallForTests"/> unissued (a dead process never issues
@@ -256,6 +273,19 @@ internal sealed class HotExitStoreHost
         lock (_gate)
         {
             return LedgerFor(key).HasRecorded;
+        }
+    }
+
+    /// <summary>Plan 47 46-43a: how many calls of <paramref name="kind"/> the
+    /// key has been asked for, each counted as it joins the ledger, before
+    /// any entry's queue holds it. <see cref="BeforeCallForTests"/> sees a
+    /// call only once it is issued, so it cannot see a claim queued behind a
+    /// held one.</summary>
+    internal int CallsAskedForTests(HotExitVaultKey key, HotExitCallKind kind)
+    {
+        lock (_gate)
+        {
+            return LedgerFor(key).Asked.GetValueOrDefault(kind);
         }
     }
 
@@ -417,6 +447,7 @@ internal sealed class HotExitStoreHost
         {
             VaultLedger ledger = LedgerFor(key);
             ledger.Add(obligation);
+            ledger.NoteAsked(call.Kind);
             if (isDiscard)
             {
                 ledger.UnresolvedDiscards++;
@@ -466,6 +497,7 @@ internal sealed class HotExitStoreHost
         {
             VaultLedger ledger = LedgerFor(key);
             ledger.Add(obligation);
+            ledger.NoteAsked(call.Kind);
             EntryQueue queue = ledger.QueueFor(entryId);
             QueuedCall queued = new(ledger, queue, obligation);
             queued.Run = () =>
@@ -757,6 +789,10 @@ internal sealed class HotExitStoreHost
 
         internal TaskCompletionSource? Settled { get; set; }
 
+        /// <summary>Every call the key has been asked for, by kind (a test
+        /// seam's count; nothing decides on it).</summary>
+        internal Dictionary<HotExitCallKind, int> Asked { get; } = [];
+
         /// <summary>A call that can change the store is still out. A read
         /// (Epoch, Read) is recorded (O1) but changes nothing, so no settle,
         /// reopen wait or hold waits on it (red team PR 2: a stalled read made
@@ -769,6 +805,8 @@ internal sealed class HotExitStoreHost
         internal void Add(Obligation obligation) => Unresolved.Add(obligation);
 
         internal void Remove(Obligation obligation) => Unresolved.Remove(obligation);
+
+        internal void NoteAsked(HotExitCallKind kind) => Asked[kind] = Asked.GetValueOrDefault(kind) + 1;
 
         internal EntryQueue QueueFor(string entryId)
         {

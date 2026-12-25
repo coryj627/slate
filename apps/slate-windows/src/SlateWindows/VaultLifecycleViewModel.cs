@@ -711,6 +711,7 @@ internal sealed partial class VaultLifecycleViewModel
             Action<CancelToken>? scanStarting = OpenScanStartingForTests;
             Func<VaultSession, ulong>? registerChangeFeed = RegisterChangeFeedForTests;
             Action? hotExitRead = HotExitReadForTests;
+            Action<int>? layoutHeld = LayoutHeldAttemptForTests;
             Task<ScanReport> loadTask = _runSessionLoad(() =>
             {
                 // Plan 43 PR 20b (#1267, design §4.3): the vault watcher arms
@@ -727,7 +728,15 @@ internal sealed partial class VaultLifecycleViewModel
                 // after the open scan.
                 RegisterChangeFeed(activeSession, registerChangeFeed);
                 // WB-29 §2: what the store kept, before the workspace is built.
-                _hotExitOpenForAssembly = ReadHotExitForOpen(activeSession, activeCancel);
+                // #1934: then the layout (read a second time when another
+                // writer held it through the first) and core's plan of the
+                // kept entries over its tabs: here, never on the dispatcher.
+                _hotExitOpenForAssembly = PlanHotExitForOpen(
+                    activeSession,
+                    root,
+                    ReadHotExitForOpen(activeSession, activeCancel),
+                    activeCancel,
+                    layoutHeld);
                 hotExitRead?.Invoke();
                 return report;
             });
@@ -1013,7 +1022,9 @@ internal sealed partial class VaultLifecycleViewModel
                 }
                 else
                 {
-                    ReportTerminalStatus($"Vault not found: {recent.Path}", A11yPriority.High);
+                    // Plan 47 CB-46 (PR 46-19c): named as its button reads
+                    // it, never by its path.
+                    ReportTerminalStatus($"Vault not found: {RecentVault.SpokenName(recent, RecentVaults)}", A11yPriority.High);
                 }
 
                 return;
@@ -1027,8 +1038,11 @@ internal sealed partial class VaultLifecycleViewModel
             // holds, never a guess at why.
             if (HoldsOnlySlateData(recent.Path) && !await ConfirmOpenSlateOnlyRecent(recent))
             {
+                // Plan 47 CB-46 (PR 46-19c): named as its button reads it,
+                // never by its path.
                 ReportTerminalStatus(
-                    $"This folder holds only Slate's data (.slate); the vault's files are not here: {recent.Path}",
+                    $"The folder for {RecentVault.SpokenName(recent, RecentVaults)} holds only Slate's data (.slate); "
+                    + "the vault's files are not here.",
                     A11yPriority.High);
                 return;
             }
@@ -1611,9 +1625,9 @@ internal sealed partial class VaultLifecycleViewModel
         VaultSession session,
         string root)
     {
-        WorkspaceSnapshot? persisted = new WorkspacePersistence(
-            root,
-            root: VaultRootAnchor.Of(session)).Load();
+        // #1934: the load worker read the layout (PlanHotExitForOpen); the
+        // Files sidebar's expanded folders come from that one read.
+        WorkspaceSnapshot? persisted = _hotExitOpenForAssembly.Layout;
         FilesSidebarViewModel? sidebar = null;
         var workspace = new WorkspaceViewModel(
             session,
@@ -1633,6 +1647,8 @@ internal sealed partial class VaultLifecycleViewModel
             lifecycleGeneration: () => _generation,
             hotExitHost: ActiveHotExitHost,
             hotExitOpen: _hotExitOpenForAssembly);
+        // The workspace took the plan; the lifecycle keeps none of its texts.
+        _hotExitOpenForAssembly = HotExitOpen.None(null);
         // W4-8 (SD6/SDR-5): hand the workspace an admission gate over
         // the LIFECYCLE's per-path set instead of letting it keep its
         // own flag, which would die with it. Installed before the
@@ -2004,7 +2020,9 @@ internal sealed partial class VaultLifecycleViewModel
     }
 
     /// <summary>WB-29 §2: on the load worker, after the open scan: the hold,
-    /// the wait for this process's last session, the read, the classification.</summary>
+    /// the wait for this process's last session, the read. Core classifies the
+    /// entries when <see cref="PlanHotExitForOpen"/> plans their restore
+    /// (#1934).</summary>
     private HotExitOpen ReadHotExitForOpen(VaultSession session, CancelToken cancel)
     {
         HotExitStoreHost host = ActiveHotExitHost;
@@ -2032,7 +2050,14 @@ internal sealed partial class VaultLifecycleViewModel
         DateTime until = DateTime.UtcNow + HotExitReopenWait;
         while (!settled.Wait(TimeSpan.FromMilliseconds(50)))
         {
-            if (cancel.IsCancelled() || DateTime.UtcNow >= until)
+            // A cancelled open builds nothing, and the close resets what it
+            // read, so it answers no reason: only a wait that ran out says
+            // earlier work is pending (plan 47 46-43a).
+            if (cancel.IsCancelled())
+            {
+                return HotExitOpen.None(null);
+            }
+            if (DateTime.UtcNow >= until)
             {
                 return HotExitOpen.None(SlateUniffiMethods.HotExitReasonEarlierWorkPending());
             }
@@ -2050,10 +2075,53 @@ internal sealed partial class VaultLifecycleViewModel
             key,
             snapshot.Epoch,
             snapshot.Entries,
-            session.ClassifyHotExitEntries(snapshot.Entries),
             snapshot.Claims,
             null,
             Damaged: false);
+    }
+
+    /// <summary>#1934: on the load worker, after the hot-exit read: the
+    /// layout's read (a second one when the first finds none), and core's
+    /// plan of the kept entries over its tabs.
+    /// The plan reads and hashes every kept note's file, so it never runs on
+    /// the dispatcher. Every open carries the layout, so the workspace and the
+    /// Files sidebar restore from one read. An open a close has cancelled
+    /// builds nothing, and the close waits for this worker on the dispatcher:
+    /// a close that lands before the reads stops it before it reads, and one
+    /// that lands during them stops it before the plan. A read or a plan
+    /// already started runs to its end.</summary>
+    private HotExitOpen PlanHotExitForOpen(
+        VaultSession session,
+        string root,
+        HotExitOpen read,
+        CancelToken cancel,
+        Action<int>? layoutHeld)
+    {
+        if (cancel.IsCancelled())
+        {
+            return read;
+        }
+        var persistence = new WorkspacePersistence(root, root: VaultRootAnchor.Of(session))
+        {
+            HeldAttemptForTests = layoutHeld,
+        };
+        // A layout another writer held past the first read's backoff gets a
+        // second read, as the base's two dispatcher reads gave it; the wait
+        // is the worker's. Each read opens its own store, with its own budget.
+        // The last read's sharing violation, if it gave up on one, goes with
+        // the layout.
+        WorkspaceSnapshot? layout = persistence.Load(out IOException? heldRead)
+            ?? persistence.Load(out heldRead);
+        if (cancel.IsCancelled())
+        {
+            return read;
+        }
+        return read with
+        {
+            Layout = layout,
+            LayoutHeld = heldRead,
+            Plan = HotExitAdoptedPlan.For(ActiveHotExitHost, session, read, layout),
+        };
     }
 
     /// <summary>WB-29 §4: Windows is ending the session.</summary>
@@ -2482,9 +2550,20 @@ internal sealed partial class VaultLifecycleViewModel
     /// lists nothing — with the open's token. Production never sets it.</summary>
     internal Action<CancelToken>? OpenScanStartingForTests { get; set; }
 
+    /// <summary>Test seam (#1934): the open's layout read on the load's worker
+    /// runs it at each wait that finds workspace.json held, with the wait's
+    /// index, as <see cref="WorkspacePersistence.HeldAttemptForTests"/> does.
+    /// Production never sets it.</summary>
+    internal Action<int>? LayoutHeldAttemptForTests { get; set; }
+
     /// <summary>Test seam (WB-29): runs on the load's worker right after the
     /// open's hot-exit read, the vault held. Production never sets it.</summary>
     internal Action? HotExitReadForTests { get; set; }
+
+    /// <summary>Test seam (plan 47 46-43a): what the open's hot-exit read
+    /// answered. <see cref="HotExitReadForTests"/> reads it on the load's
+    /// worker, before a close resets it.</summary>
+    internal HotExitOpen HotExitOpenForTests => _hotExitOpenForAssembly;
 
     private void QuickSwitcher_OpenRequested(
         object? sender,

@@ -338,11 +338,11 @@ public sealed class MainWindowHandoffTests
             $"premise: the {overlay} field's context menu did not open");
         if (!item.Focus())
         {
-            Assert.True(
-                ReferenceEquals(field, Keyboard.FocusedElement),
-                $"premise: the refused menu moved the keys to {Keyboard.FocusedElement?.ToString() ?? "nothing"}");
+            // Where WPF puts the keys a menu was refused is the desktop's: the field, or on a rented
+            // runner the bare window. Neither is the route this fact is about.
+            string keys = Keyboard.FocusedElement?.ToString() ?? "nothing";
             menu.IsOpen = false;
-            Assert.Skip($"this desktop refused the {overlay} field's context menu the keys (#1680), so the menu route was not exercised on it");
+            Assert.Skip($"this desktop refused the {overlay} field's context menu the keys (#1680) and left them on {keys}, so the menu route was not exercised on it");
         }
 
         Assert.True(
@@ -436,7 +436,7 @@ public sealed class MainWindowHandoffTests
             ReferenceEquals(behind, remembered),
             $"premise: the window remembers {remembered}, not {behind}, the element the reader left");
         Assert.False(
-            CanTakeTheKeys(remembered),
+            CanTakeTheKeys(behind!),
             $"premise: the window remembers {remembered}, which WPF's hand-on from the window would give the keys to");
         return (field, surface, expected);
     }

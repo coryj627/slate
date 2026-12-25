@@ -377,7 +377,7 @@ public partial class MainWindow : Window
     {
         MessageBoxResult result = MessageBox.Show(
             this,
-            $"The folder at {recent.Path} holds only Slate's data (.slate); the vault's files are not here.\n\nOpen it anyway?",
+            SlateOnlyRecentQuestion(recent, _viewModel.RecentVaults),
             "Vault Not Found",
             MessageBoxButton.YesNo,
             MessageBoxImage.Warning,
@@ -385,17 +385,33 @@ public partial class MainWindow : Window
         return Task.FromResult(result == MessageBoxResult.Yes);
     }
 
+    /// <summary>The slate-only "Vault Not Found" box's question for a recent
+    /// vault whose folder holds only Slate's data, among <paramref name="all"/>
+    /// the recent vaults: the vault as its welcome button names it
+    /// (<see cref="RecentVault.SpokenName"/>), never its path (plan 47 CB-46,
+    /// PR 46-19c).</summary>
+    internal static string SlateOnlyRecentQuestion(RecentVault recent, IReadOnlyList<RecentVault> all) =>
+        $"The folder for {RecentVault.SpokenName(recent, all)} holds only Slate's data (.slate); "
+        + "the vault's files are not here.\n\nOpen it anyway?";
+
     private Task<bool> ConfirmRemoveMissingRecentAsync(RecentVault recent)
     {
         MessageBoxResult result = MessageBox.Show(
             this,
-            $"{recent.DisplayName} is no longer at {recent.Path}.\n\nRemove it from Recent Vaults?",
+            MissingRecentQuestion(recent, _viewModel.RecentVaults),
             "Vault Not Found",
             MessageBoxButton.YesNo,
             MessageBoxImage.Warning,
             MessageBoxResult.No);
         return Task.FromResult(result == MessageBoxResult.Yes);
     }
+
+    /// <summary>The "Vault Not Found" box's question for a recent vault whose
+    /// folder is missing, among <paramref name="all"/> the recent vaults: the
+    /// vault as its welcome button names it (<see cref="RecentVault.SpokenName"/>),
+    /// never its path (plan 47 CB-46, PR 46-19c).</summary>
+    internal static string MissingRecentQuestion(RecentVault recent, IReadOnlyList<RecentVault> all) =>
+        $"Slate can't find the folder for {RecentVault.SpokenName(recent, all)}.\n\nRemove it from Recent Vaults?";
 
     /// <summary>
     /// The unsaved-changes prompt's display boundary: the native message
@@ -605,6 +621,9 @@ public partial class MainWindow : Window
         // DS-6: what held a surface's flag can go without a word from it, when a vault
         // closes with a surface open, so a replaced source is a change to what's open too.
         ModalSource_PropertyChanged(sender, eventArgs);
+        // #2053: no word to Move To's held line here. Settings, the one surface this source
+        // holds that ranks above Move To, refuses to open over it, and Move To over Settings
+        // (ModalSurfaceTests.OnlyTheCanvasSheetsAndSettingsRankAboveMoveTo).
     }
 
     private void ObserveFileSidebar(FilesSidebarViewModel? sidebar)
@@ -1230,6 +1249,7 @@ public partial class MainWindow : Window
             _observedWorkspace.CanvasNodeLandingRequested -= Workspace_CanvasNodeLandingRequested;
             _observedWorkspace.PropertyChanged -= Workspace_CanvasSheetChanged;
             _observedWorkspace.PropertyChanged -= ModalSource_PropertyChanged;
+            _observedWorkspace.PropertyChanged -= Workspace_MoveToMayBeOnTopAgain;
             _observedWorkspace.PropertyChanged -= Workspace_CanvasPickerOpened;
             UnwireWorkspaceProperties(_observedWorkspace);
             UnwireWorkspaceCitations(_observedWorkspace);
@@ -1252,6 +1272,9 @@ public partial class MainWindow : Window
             workspace.CanvasNodeLandingRequested += Workspace_CanvasNodeLandingRequested;
             workspace.PropertyChanged += Workspace_CanvasSheetChanged;
             workspace.PropertyChanged += ModalSource_PropertyChanged;
+            // #2053: after ModalSource_PropertyChanged, so a canvas sheet closing over Move To
+            // has landed Move To before the sidebar hears it is on top again.
+            workspace.PropertyChanged += Workspace_MoveToMayBeOnTopAgain;
             // #1275: the workspace's message boxes are owned by the shell,
             // so they disable it — the signal the modal-loop monitor reads —
             // even when the shell is not the active window.
@@ -1839,6 +1862,10 @@ public partial class MainWindow : Window
         {
             return;
         }
+
+        // Plan 47 CB-46 (#2222): an Enter held on one surface goes on into the next, so the
+        // window sees every key before either, those its own routes take below included.
+        HeldKey.Saw(e);
 
         ModifierKeys modifiers = Keyboard.Modifiers;
 
@@ -2633,16 +2660,28 @@ public partial class MainWindow : Window
         ModifierKeys modifiers = Keyboard.Modifiers;
         if (e.Key == Key.Enter && modifiers == ModifierKeys.None)
         {
-            e.Handled = sidebar.OpenNode(row, WorkspaceOpenTarget.CurrentTab);
+            OpenFilesRowOnEnter((UIElement)sender, e, sidebar, row, WorkspaceOpenTarget.CurrentTab);
         }
         else if (e.Key == Key.Enter && modifiers == ModifierKeys.Control)
         {
-            e.Handled = sidebar.OpenNode(row, WorkspaceOpenTarget.NewTab);
+            OpenFilesRowOnEnter((UIElement)sender, e, sidebar, row, WorkspaceOpenTarget.NewTab);
         }
         else if (e.Key == Key.Space && modifiers == ModifierKeys.None && source is TreeViewItem)
         {
             _ = sidebar.ToggleBatchSelection(row);
             e.Handled = true;
+        }
+    }
+
+    /// <summary>Plan 47 CB-46 (#2222): an Enter held down is one press. The one that commits a
+    /// name in the name box puts the keys on the renamed row, and held it opened that row. A row
+    /// with nothing to open leaves the key alone, held as pressed.</summary>
+    private static void OpenFilesRowOnEnter(
+        UIElement rows, KeyEventArgs e, FilesSidebarViewModel sidebar, FileTreeNodeViewModel row, WorkspaceOpenTarget target)
+    {
+        if (FilesSidebarViewModel.CanOpen(row))
+        {
+            HeldKey.Press(e, rows, () => _ = sidebar.OpenNode(row, target));
         }
     }
 
