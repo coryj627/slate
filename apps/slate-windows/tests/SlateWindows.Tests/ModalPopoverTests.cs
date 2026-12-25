@@ -318,6 +318,200 @@ public sealed class ModalPopoverTests
 
         Assert.False(bench.Shell.MainMenu.IsEnabled, "the menu stayed on with the keys back in the popover");
     });
+
+    /// <summary>#1955 (CB-38b's merge judge, nit 2): a canvas or graph popup in another
+    /// group is asked again each time the canvas overlay probe says a surface opened or
+    /// closed, and it stays closed while the probe reads one open (ShellPopupGate). The
+    /// stand-in below is asked as such a popup is and records each time it would reopen.
+    /// With the keys in the popover the probe reads a surface open, and so it does under
+    /// the palette opened over it. As the palette closes, the keys stay on its field until
+    /// its restore gives them back to the popover, and the probe was told every surface had
+    /// gone in between: the popup reopened for a render and closed again. A close is told
+    /// once the keys have settled, so the restore leaves nothing to tell.</summary>
+    [Fact]
+    public void APopupInAnotherGroupStaysClosedWhileASurfaceOverThePopoverCloses() => RunSta(() =>
+    {
+        static bool OverlayOpen() => SlateWindows.Canvas.CanvasSurfaceView.ShellOverlayIsOpen();
+
+        using var bench = new Bench();
+        bench.OpenTheEmbedPreview();
+        Button close = bench.Close;
+        Assert.True(OverlayOpen(), $"premise: the overlay probe reads nothing open with the keys in the popover ({bench.Where})");
+        _ = bench.Press(Key.P, ModifierKeys.Control | ModifierKeys.Shift);
+        Assert.True(PumpedDispatcher.PumpUntil(() => bench.Host.Palette.IsOpen, TimeSpan.FromSeconds(5)), "premise: the palette did not open over the popover");
+        bench.Settle();
+        Assert.True(OverlayOpen(), "premise: the overlay probe reads nothing open under the palette");
+
+        var reopened = new List<string>();
+        void Asked()
+        {
+            if (!OverlayOpen())
+            {
+                reopened.Add($"the keys on {Bench.Describe(Keyboard.FocusedElement)}");
+            }
+        }
+
+        SlateWindows.Canvas.CanvasSurfaceView.ShellOverlayChanged += Asked;
+        try
+        {
+            _ = bench.Press(Key.Escape);
+            Assert.True(
+                PumpedDispatcher.PumpUntil(() => ReferenceEquals(Keyboard.FocusedElement, close), TimeSpan.FromSeconds(5)),
+                $"premise: after the palette's Escape the keys are on {bench.Where}, not on the popover's Close");
+            bench.Settle();
+        }
+        finally
+        {
+            SlateWindows.Canvas.CanvasSurfaceView.ShellOverlayChanged -= Asked;
+        }
+
+        Assert.False(bench.Host.Palette.IsOpen, "premise: the palette is still open");
+        Assert.Equal(ModalSurface.EditorPopover, bench.Shell.OpenModalSurface);
+        Assert.True(OverlayOpen(), "premise: the overlay probe reads nothing open with the keys back in the popover");
+        Assert.True(
+            reopened.Count == 0,
+            $"a popup in another group reopened while the palette over the popover closed: {string.Join("; ", reopened)}");
+    });
+
+    /// <summary>#1955 (the red team's L3 on 46-18a): the twin of the fact above with no
+    /// surface under the palette. Closing it leaves nothing open, and the popups are told
+    /// so once, when the keys have settled, with the probe reading nothing open: a close
+    /// that waits is still told.</summary>
+    [Fact]
+    public void ThePopupsAreToldOnceThatTheLastSurfaceClosed() => RunSta(() =>
+    {
+        static bool OverlayOpen() => SlateWindows.Canvas.CanvasSurfaceView.ShellOverlayIsOpen();
+
+        using var bench = new Bench();
+        bench.FocusTheEditor();
+        _ = bench.Press(Key.P, ModifierKeys.Control | ModifierKeys.Shift);
+        Assert.True(PumpedDispatcher.PumpUntil(() => bench.Host.Palette.IsOpen, TimeSpan.FromSeconds(5)), "premise: the palette did not open");
+        bench.Settle();
+        Assert.True(OverlayOpen(), "premise: the overlay probe reads nothing open under the palette");
+
+        var told = new List<bool>();
+        void Asked() => told.Add(OverlayOpen());
+
+        SlateWindows.Canvas.CanvasSurfaceView.ShellOverlayChanged += Asked;
+        try
+        {
+            _ = bench.Press(Key.Escape);
+            bench.Settle();
+        }
+        finally
+        {
+            SlateWindows.Canvas.CanvasSurfaceView.ShellOverlayChanged -= Asked;
+        }
+
+        Assert.False(bench.Host.Palette.IsOpen, "premise: the palette is still open");
+        Assert.Null(bench.Shell.OpenModalSurface);
+        Assert.True(bench.Editor.TextArea.IsKeyboardFocusWithin, $"premise: the palette's Escape left the keys on {bench.Where}, not in the editor");
+        Assert.Equal([false], told);
+    });
+
+    /// <summary>#1955 (the red team's L3 on 46-18a): a stacked twin. The palette's Quick
+    /// Open row opens Quick Open while the palette is still up, and the palette goes once the
+    /// command returns (P9 step 4), so as the palette closes Quick Open is open under it. Some surface is open throughout, and the popups
+    /// are told nothing.</summary>
+    [Fact]
+    public void ThePopupsAreToldNothingWhenThePaletteClosesOverAnotherSurface() => RunSta(() =>
+    {
+        static bool OverlayOpen() => SlateWindows.Canvas.CanvasSurfaceView.ShellOverlayIsOpen();
+
+        using var bench = new Bench();
+        bench.FocusTheEditor();
+        CommandPaletteViewModel palette = bench.Host.Palette;
+        _ = bench.Press(Key.P, ModifierKeys.Control | ModifierKeys.Shift);
+        Assert.True(PumpedDispatcher.PumpUntil(() => palette.IsOpen, TimeSpan.FromSeconds(5)), "premise: the palette did not open");
+        palette.Query = "quick open";
+        PumpedDispatcher.PumpUntilDrained(palette.RankCompletion);
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => palette.Rows.Any(row => row.Id == ChordTable.Ids.QuickOpen), TimeSpan.FromSeconds(10)),
+            "premise: the palette lists no Quick Open row");
+        bench.Settle();
+
+        int told = 0;
+        void Asked() => told++;
+
+        SlateWindows.Canvas.CanvasSurfaceView.ShellOverlayChanged += Asked;
+        try
+        {
+            palette.Invoke(palette.Rows.First(row => row.Id == ChordTable.Ids.QuickOpen));
+            Assert.True(PumpedDispatcher.PumpUntil(() => bench.Switcher.IsOpen, TimeSpan.FromSeconds(5)), "premise: the palette's row did not open Quick Open");
+            bench.Settle();
+        }
+        finally
+        {
+            SlateWindows.Canvas.CanvasSurfaceView.ShellOverlayChanged -= Asked;
+        }
+
+        Assert.False(bench.Host.Palette.IsOpen, "premise: the palette is still open");
+        Assert.Equal(ModalSurface.QuickOpen, bench.Shell.OpenModalSurface);
+        Assert.True(OverlayOpen(), "premise: the overlay probe reads nothing open under Quick Open");
+        Assert.True(told == 0, $"the popups were told {told} time(s) while the palette closed over Quick Open");
+    });
+
+    /// <summary>#1955 (the red team's L2 on 46-18a; #1790): a close waits for the keys to
+    /// settle, and the probe reads the surfaces as they are, so a popup asked in that wait
+    /// finds nothing open and opens. A surface that opens before the wait ends is told at
+    /// once, so the popup closes under it. The palette closes over the editor; before the
+    /// close is told, a popup is asked and Quick Open opens. A rise read against what was
+    /// last told was dropped, and the close, told at Background, found Quick Open open and
+    /// said nothing: the popup stayed over Quick Open.</summary>
+    [Fact]
+    public void ASurfaceThatOpensWhileACloseWaitsIsToldAtOnce() => RunSta(() =>
+    {
+        static bool OverlayOpen() => SlateWindows.Canvas.CanvasSurfaceView.ShellOverlayIsOpen();
+
+        using var bench = new Bench();
+        bench.FocusTheEditor();
+        _ = bench.Press(Key.P, ModifierKeys.Control | ModifierKeys.Shift);
+        Assert.True(PumpedDispatcher.PumpUntil(() => bench.Host.Palette.IsOpen, TimeSpan.FromSeconds(5)), "premise: the palette did not open");
+        bench.Settle();
+
+        bool openedInTheWait = false;
+        bool quickOpenPressed = false;
+        var toldSince = new List<bool>();
+        void Asked()
+        {
+            if (quickOpenPressed)
+            {
+                toldSince.Add(OverlayOpen());
+            }
+        }
+
+        SlateWindows.Canvas.CanvasSurfaceView.ShellOverlayChanged += Asked;
+        try
+        {
+            // The palette's Escape, with nothing pumped after it: its restore is queued at
+            // Normal priority, and the close it makes waits for Background.
+            _ = bench.Host.Press(Keyboard.FocusedElement ?? bench.Shell, Key.Escape, ModifierKeys.None);
+            Assert.False(bench.Host.Palette.IsOpen, "premise: Escape did not close the palette");
+            _ = Dispatcher.CurrentDispatcher.InvokeAsync(
+                () =>
+                {
+                    // Behind the restore, ahead of the close: a popup asked now opens.
+                    openedInTheWait = !OverlayOpen();
+                    quickOpenPressed = true;
+                    _ = bench.Host.Press(Keyboard.FocusedElement ?? bench.Shell, Key.O, ModifierKeys.Control);
+                },
+                DispatcherPriority.Normal);
+            Assert.True(PumpedDispatcher.PumpUntil(() => bench.Switcher.IsOpen, TimeSpan.FromSeconds(5)), "premise: Ctrl+O did not open Quick Open");
+            bench.Settle();
+        }
+        finally
+        {
+            SlateWindows.Canvas.CanvasSurfaceView.ShellOverlayChanged -= Asked;
+        }
+
+        Assert.True(openedInTheWait, "premise: the probe read a surface open in the close's wait, so no popup opened there");
+        Assert.Equal(ModalSurface.QuickOpen, bench.Shell.OpenModalSurface);
+        Assert.True(OverlayOpen(), "premise: the overlay probe reads nothing open under Quick Open");
+        Assert.True(
+            toldSince.Contains(true),
+            $"a popup that opened as the palette closed was never told Quick Open opened over it (told since: {string.Join(", ", toldSince)})");
+    });
+
     /// <summary>A same-item reload (a rescan's reload of a note changed outside Slate)
     /// replaces the tab's editor session while the keys are in its popover, with no change
     /// of the old session's open state. The presentation follows in the same turn: the
