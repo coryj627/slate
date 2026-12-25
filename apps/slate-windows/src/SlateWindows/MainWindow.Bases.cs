@@ -28,6 +28,17 @@ public partial class MainWindow
         set => _basesDeleteConfirmation = value;
     }
 
+    /// <summary>
+    /// #2233: the delete box's display boundary, the native message box and
+    /// nothing else, as <see cref="ShowUnsavedClosePrompt"/> is the close
+    /// prompt's. A fact replaces only this call, so it reads the owner,
+    /// caption, buttons, image and default result the box is given, and
+    /// <see cref="BasesDeleteConfirmation"/>'s answer mapping still runs.
+    /// Production never sets it.
+    /// </summary>
+    internal Func<Window, string, string, MessageBoxButton, MessageBoxImage, MessageBoxResult, MessageBoxResult> ShowBasesDeletePrompt { get; set; } =
+        MessageBox.Show;
+
     private string? _pendingRenameSavedQueryId;
 
     private WorkspaceViewModel? BasesWorkspace =>
@@ -55,12 +66,13 @@ public partial class MainWindow
             ConfirmDestructive($"Replace {System.IO.Path.GetFileName(path)}? It already exists.");
     }
 
-    private bool ConfirmBasesDelete(string message) => MessageBox.Show(
+    private bool ConfirmBasesDelete(string message) => ShowBasesDeletePrompt(
         this,
         message,
         "Slate",
         MessageBoxButton.YesNo,
-        MessageBoxImage.Warning) == MessageBoxResult.Yes;
+        MessageBoxImage.Warning,
+        MessageBoxResult.None) == MessageBoxResult.Yes;
 
     private void UnwireWorkspaceBases(WorkspaceViewModel workspace)
     {
