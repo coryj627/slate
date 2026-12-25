@@ -129,6 +129,56 @@ public sealed partial class AccessibleDataGridTests
         }
     });
 
+    /// <summary>#2233: F2 held on a cell that does not edit speaks the refusal once, for its
+    /// press. Each repeat spoke it again, so a reader holding the key heard the same sentence
+    /// over and over. The repeats are still handled, so none goes on to the grid's own
+    /// F2.</summary>
+    [Fact]
+    public void AHeldF2OnACellThatDoesNotEditSpeaksTheRefusalOnce() => RunSta(() =>
+    {
+        var edits = new EditRecord();
+        using var host = new HeldEnterGrid(grid => BindEditable(grid, edits));
+        host.FocusCell(0, 1);
+
+        HeldKeys.Hold(host.Window, Key.F2, repeats: 5);
+
+        Assert.True(edits.Refusals == 1, $"F2 held for five repeats spoke the refusal {edits.Refusals} times");
+        Assert.False(host.Grid.IsEditSessionOpen, "F2 held on a cell that does not edit began an edit");
+        Assert.IsType<DataGridCell>(Keyboard.FocusedElement);
+    });
+
+    /// <summary>The repeats of an F2 held from elsewhere speak nothing: the press was not made
+    /// on the cell.</summary>
+    [Fact]
+    public void AHeldF2FromElsewhereSpeaksNoRefusal() => RunSta(() =>
+    {
+        var edits = new EditRecord();
+        using var host = new HeldEnterGrid(grid => BindEditable(grid, edits));
+        host.FocusCell(0, 1);
+
+        host.Repeat(Key.F2, 3);
+        HeldKeys.Up(host.Window, Key.F2);
+
+        Assert.True(edits.Refusals == 0, $"the three repeats of an F2 held from elsewhere spoke the refusal {edits.Refusals} times");
+    });
+
+    /// <summary>A new F2 after a held one speaks the refusal again, once (green on both: only
+    /// the press is counted).</summary>
+    [Fact]
+    public void ANewF2AfterAHeldOneSpeaksTheRefusalAgain() => RunSta(() =>
+    {
+        var edits = new EditRecord();
+        using var host = new HeldEnterGrid(grid => BindEditable(grid, edits));
+        host.FocusCell(0, 1);
+        HeldKeys.Hold(host.Window, Key.F2, repeats: 2);
+        int afterTheHold = edits.Refusals;
+
+        HeldKeys.Down(host.Window, Key.F2, held: false);
+        HeldKeys.Up(host.Window, Key.F2);
+
+        Assert.Equal(afterTheHold + 1, edits.Refusals);
+    });
+
     /// <summary>An Enter held from the press that began an edit: the repeats commit nothing and
     /// begin nothing, and the session stays open on the editor. The next new press reaches the
     /// editor's own Enter and commits once, and its repeats, now on the cell, begin no other
