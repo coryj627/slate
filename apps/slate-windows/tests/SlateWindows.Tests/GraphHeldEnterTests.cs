@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Input;
 using SlateWindows.Graph;
 using uniffi.slate_uniffi;
@@ -114,6 +115,45 @@ public sealed class GraphHeldEnterTests
         Assert.Equal(Bench.Note, bench.Shown.Path);
     });
 
+    /// <summary>An Enter held back in the Connections tree opens its note as it was pressed. A
+    /// plain Enter opens it in the current tab though Ctrl goes down while it waits, and
+    /// Ctrl+Enter opens a new tab though Ctrl is let go (Codex round 1).</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AnEnterHeldBackInTheTreeActsWithItsOwnModifiers(bool ctrlEnter) => RunSta(() =>
+    {
+        using var bench = new Bench(Connections);
+        using var keys = new TimedKeys(bench.Window);
+        bench.PressEnterInTheFilter(keys);
+        bench.TakeTheKeysToTheNote();
+        int tabs = bench.Tabs;
+
+        if (ctrlEnter)
+        {
+            CommandPaletteTests.ThreadModifiers.Hold(ModifierKeys.Control, () => keys.Pair(400));
+            keys.NoOtherEnterCame();
+        }
+        else
+        {
+            keys.Pair(400);
+            CommandPaletteTests.ThreadModifiers.Hold(ModifierKeys.Control, () =>
+            {
+                keys.Down(430, Key.LeftCtrl);
+                if (keys.HeldOneBack)
+                {
+                    keys.NoOtherEnterCame();
+                }
+            });
+        }
+
+        bench.Settle();
+        Assert.Equal(Bench.Note, bench.Shown.Path);
+        Assert.True(
+            bench.Tabs == tabs + (ctrlEnter ? 1 : 0),
+            $"{(ctrlEnter ? "Ctrl+Enter" : "a plain Enter")} left {bench.Tabs} tabs open, from {tabs}");
+    });
+
     /// <summary>One repeat of an Enter pressed elsewhere: the keyboard's own, or the pair NVDA
     /// sends in its place while it still takes the keys to be in a text. One, since a second
     /// would unfold a group the first had folded.</summary>
@@ -170,6 +210,18 @@ public sealed class GraphHeldEnterTests
 
         public WorkspaceItemState Shown =>
             Workspace.ActiveGroup.ActiveTab?.Item ?? throw new Xunit.Sdk.XunitException("premise: no tab is open");
+
+        public int Tabs => Workspace.ActiveGroup.Tabs.Count;
+
+        /// <summary>An Enter in the Files filter, which does nothing there, so that the next one may
+        /// be its first repeat.</summary>
+        public void PressEnterInTheFilter(TimedKeys keys)
+        {
+            TextBox filter = _host.Shell.SidebarFilterTextBox;
+            Assert.True(filter.Focus() && filter.IsKeyboardFocused, $"premise: the Files filter took no keys (they are on {Keyboard.FocusedElement})");
+            Settle();
+            keys.Pair(0);
+        }
 
         /// <summary>How often the workspace has said that a note was created.</summary>
         public int Created => _host.Announced.Count(said =>

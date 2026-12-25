@@ -361,6 +361,28 @@ public sealed partial class AccessibleDataGridTests
         Assert.True(host.Grid.IsEditSessionOpen && edits.Commits == 0, $"Alt+Enter ended the edit ({edits})");
     });
 
+    /// <summary>An Enter held back opens the row it was pressed on, not the one that is current by
+    /// then: a screen reader can move the current row with no key and no press of the
+    /// mouse.</summary>
+    [Fact]
+    public void AnEnterHeldBackOpensTheRowItWasPressedOn() => RunSta(() =>
+    {
+        var opened = new List<object>();
+        using var host = new HeldEnterGrid(grid => grid.Bind(
+            Columns(), People, "3 rows.", "People",
+            rowActivated: opened.Add, rowKey: RowKey, rowAutomationName: Identity));
+        using var keys = new TimedKeys(host.Window);
+        host.TakeTheKeysElsewhere();
+        keys.Pair(0);
+        host.FocusCell(0, 0);
+        keys.Pair(400);
+
+        host.FocusCell(1, 0);
+        keys.NoOtherEnterCame();
+
+        Assert.Same(People[0], Assert.Single(opened));
+    });
+
     /// <summary>What an editable grid's surface was handed.</summary>
     private sealed class EditRecord
     {
