@@ -1412,6 +1412,11 @@ public partial class MainWindow : IShellRegionHost
     /// (<see cref="WorkspaceFocusBoundary.RightPaneEdge"/>).</summary>
     internal void LandInRightPane()
     {
+        // The leaf was shown a moment ago, through a trigger, and it has no stop to find
+        // until a layout pass has settled that, as with the Files boundary. Without the pass
+        // Show History left the keys on the rail (#2239 took away the one the palette's
+        // emptied list used to bring).
+        WorkspaceColumns.UpdateLayout();
         if (VisibleLeafBody() is { } body && FirstFocusable(body) is { } stop && SelectorFocus.LandOnStop(stop))
         {
             return;
