@@ -40,8 +40,9 @@ public partial class MainWindow
     /// Delete… buttons on the Queries leaf, Open Vault and each recent vault on the welcome
     /// view. A repeat answered the box and the next pressed the button again. Delete and Move
     /// checked to Recycle Bin in the Files pane take it as a guard: their press moves the keys
-    /// to their group before they go off (CommandKeysFirst), so no repeat reaches
-    /// them.</summary>
+    /// to their group before they go off (CommandKeysFirst), so no repeat reaches them.
+    /// Rename… on the Queries leaf takes it as a guard too: its press puts the keys in the
+    /// rename box, whose own Enter waits out a hold (QueriesRenameBox_KeyDown).</summary>
     private void EnterRepeatPressesNothing_PreviewKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
     {
         if (e.Key == System.Windows.Input.Key.Enter && HeldKey.IsRepeating(e))
