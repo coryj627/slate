@@ -2635,7 +2635,7 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
 
     private bool CanOpenSelected() => CanOpen(SelectedNode);
 
-    private static bool CanOpen([NotNullWhen(true)] FileTreeNodeViewModel? node) => node is
+    internal static bool CanOpen([NotNullWhen(true)] FileTreeNodeViewModel? node) => node is
     {
         IsPlaceholder: false,
         IsGroupHeader: false,

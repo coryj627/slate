@@ -915,7 +915,18 @@ internal sealed class ConnectionsLeafView : UserControl
 
     private void OnTreeKeyDown(object sender, KeyEventArgs e)
     {
-        if (TryHandleTreeKey(e.Key == Key.System ? e.SystemKey : e.Key, Keyboard.Modifiers))
+        bool Act() => TryHandleTreeKey(e.Key == Key.System ? e.SystemKey : e.Key, Keyboard.Modifiers);
+        // Plan 47 CB-46 (#2222): the grid's rule, for the tree. An Enter held down is one
+        // press, so one held from whatever brought the keys here opens no note, creates no
+        // missing one and folds no group.
+        if (HeldKey.Read(e) != EnterPress.New
+            && TreeKeyFor(e.Key == Key.System ? e.SystemKey : e.Key, Keyboard.Modifiers) is ConnectionsTreeKey.Activate or ConnectionsTreeKey.ActivateInNewTab)
+        {
+            HeldKey.Press(e, _tree, () => _ = Act());
+            return;
+        }
+
+        if (Act())
         {
             e.Handled = true;
         }

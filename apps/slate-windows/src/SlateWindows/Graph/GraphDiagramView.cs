@@ -1159,8 +1159,10 @@ internal sealed class GraphDiagramView : FrameworkElement
             case Key.Enter:
                 if (SelectedId is { } selected)
                 {
-                    _ = ActivateNode(selected);
-                    e.Handled = true;
+                    // Plan 47 CB-46 (#2222): the grid's rule, for the diagram. An Enter held
+                    // down is one press, so one held from whatever opened this graph opens
+                    // no note and creates no missing one.
+                    HeldKey.Press(e, this, () => _ = ActivateNode(selected));
                 }
                 break;
             default:

@@ -2281,16 +2281,28 @@ public partial class MainWindow : Window
         ModifierKeys modifiers = Keyboard.Modifiers;
         if (e.Key == Key.Enter && modifiers == ModifierKeys.None)
         {
-            e.Handled = sidebar.OpenNode(row, WorkspaceOpenTarget.CurrentTab);
+            OpenFilesRowOnEnter((UIElement)sender, e, sidebar, row, WorkspaceOpenTarget.CurrentTab);
         }
         else if (e.Key == Key.Enter && modifiers == ModifierKeys.Control)
         {
-            e.Handled = sidebar.OpenNode(row, WorkspaceOpenTarget.NewTab);
+            OpenFilesRowOnEnter((UIElement)sender, e, sidebar, row, WorkspaceOpenTarget.NewTab);
         }
         else if (e.Key == Key.Space && modifiers == ModifierKeys.None && source is TreeViewItem)
         {
             _ = sidebar.ToggleBatchSelection(row);
             e.Handled = true;
+        }
+    }
+
+    /// <summary>Plan 47 CB-46 (#2222): an Enter held down is one press. The one that commits a
+    /// name in the name box puts the keys on the renamed row, and held it opened that row. A row
+    /// with nothing to open leaves the key alone, held as pressed.</summary>
+    private static void OpenFilesRowOnEnter(
+        UIElement rows, KeyEventArgs e, FilesSidebarViewModel sidebar, FileTreeNodeViewModel row, WorkspaceOpenTarget target)
+    {
+        if (FilesSidebarViewModel.CanOpen(row))
+        {
+            HeldKey.Press(e, rows, () => _ = sidebar.OpenNode(row, target));
         }
     }
 
