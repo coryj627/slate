@@ -27,6 +27,13 @@ public partial class App : Application
 
     protected override void OnStartup(StartupEventArgs e)
     {
+        // Standing host obligation (w0 baseline): route native stderr, and
+        // managed Console.Error with it, into the durable app log before
+        // anything else. The MathML bridge and the DPI probe below can each
+        // write a diagnostic, which a windowed process would otherwise lose.
+        // The redirect reads only SLATE_LOG_DIR and SlateDeviceState.Root.
+        // HostLoggingCensus holds it as the first statement.
+        HostLog.RedirectNativeStderrToAppLog();
         // W1-1 Mica policy: every text-bearing Slate surface has a solid,
         // token-backed background. Disable Fluent's window backdrop so it
         // cannot bleed into those measurable text/background pairs.
@@ -49,12 +56,10 @@ public partial class App : Application
             HostLog.Write(HostDiagnosticEvent.DpiAwarenessFailed);
         }
 
-        // Standing host obligation (w0 baseline): route native stderr into
-        // the durable app log, then install the host_logging sink so
-        // slate-core's non-fatal diagnostics surface there. Verbose only
-        // for debug builds — a release install pins the sink at warn
+        // Install the host_logging sink, so slate-core's non-fatal
+        // diagnostics surface in the log the redirect above opened. Verbose
+        // only for debug builds: a release install pins the sink at warn
         // (privacy floor, host_logging.rs).
-        HostLog.RedirectNativeStderrToAppLog();
 #if DEBUG
         SlateUniffiMethods.InitHostLogging(@verbose: true);
 #else
@@ -97,8 +102,12 @@ public partial class App : Application
         // startup path — trigger the deterministic palette-recents warn
         // and exit before any window shows, so the census can assert the
         // diagnostic reached the app log of the production binary.
+        // 7602404452.1: a managed line, then the native warn again, so the
+        // census also sees each writer's lines land after the other's.
         if (e.Args.Contains("--census-log-probe"))
         {
+            _ = SlateUniffiMethods.PaletteRecentsDecode(new byte[(1 << 16) + 1]);
+            Console.Error.WriteLine("census-log-probe: a managed line after the native warn");
             _ = SlateUniffiMethods.PaletteRecentsDecode(new byte[(1 << 16) + 1]);
             Shutdown(0);
             return;
