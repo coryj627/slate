@@ -42,6 +42,11 @@ internal readonly record struct KeyRepeat(int DelayMs, int IntervalMs)
     /// <summary>Whether a gap is the delay before a hold's first repeat.</summary>
     internal bool IsAFirstRepeatsGap(int gap) => gap >= (DelayMs * 3 / 4) - 60 && gap <= LongestDelay;
 
+    /// <summary>Whether a gap is where the first repeat of a hold from a field falls. By NVDA's log,
+    /// with a 500 ms delay, it came 499 to 519 ms after the press. The message clock steps by about
+    /// 16 ms, so the edges stand between two of its steps: 480 to 540 takes in 484 to 531.</summary>
+    internal bool IsWhereTheFirstRepeatFalls(int gap) => gap >= DelayMs - 20 && gap <= DelayMs + 40;
+
     /// <summary>Whether the key repeats as slowly as a finger presses. The pace then can't tell
     /// a hold from presses, and a reader who chose slow keys must not lose a press.</summary>
     internal bool IsAsSlowAsPresses => IntervalMs > 200;
@@ -65,9 +70,15 @@ internal readonly record struct KeyRepeat(int DelayMs, int IntervalMs)
 ///
 /// A modifier going down says little. The reader may press Shift with Enter still held, and the
 /// hold goes on. Or Ctrl begins the reader's next press, Ctrl+Enter, and after a hold that crossed
-/// that press has the bit set. Only the time since the last Enter tells the two apart. NVDA leaves
+/// that press has the bit set. Within a hold's own time nothing tells the two apart but the next
+/// Enter, so the first after a modifier is in doubt. NVDA leaves
 /// Shift+Enter and Ctrl+Enter in a text to the keyboard, so while one is down a hold's repeats come
 /// as the keyboard's own there too.
+///
+/// A hold from a field may also end after one repeat. Nothing follows it then, as nothing follows
+/// a press, and NVDA keeps the finger's key-up, so silence says neither. The owner's call
+/// (2026-12-24): an Enter dropped is better than a slightly long press adding a blank line. So one
+/// that comes just where the first repeat falls, after a press that was a pair, is the repeat.
 ///
 /// It reads no clock and no setting, so a fact can hand it a recorded hold.
 /// </summary>
@@ -89,7 +100,8 @@ internal sealed class HeldEnterRule
     /// <summary>Where the Enter in doubt arrived.</summary>
     private WeakReference<object>? _doubted;
 
-    /// <summary>Where a hold from elsewhere last arrived, while no key-up has followed.</summary>
+    /// <summary>Where a hold from elsewhere last arrived, or an Enter that may be one's repeat,
+    /// while no key-up has followed.</summary>
     private WeakReference<object>? _wentOnIn;
 
     private bool _seen;
@@ -105,6 +117,10 @@ internal sealed class HeldEnterRule
 
     /// <summary>The last Enter was a press, with no repeat after it yet.</summary>
     private bool _noRepeatYet;
+
+    /// <summary>The last Enter's key-up came in the same step, so a program sent both. A finger's
+    /// key-up comes later and ends its hold.</summary>
+    private bool _lastWasAPair;
 
     /// <summary>The last press came after an Enter pressed somewhere else that nothing showed
     /// let go. Pairs crowded in behind it say it was that Enter's repeat.</summary>
@@ -219,7 +235,10 @@ internal sealed class HeldEnterRule
         }
         else if (_seen && _noRepeatYet && !_letGo && !here && repeat.IsAFirstRepeatsGap(gap))
         {
-            press = EnterPress.InDoubt;
+            // With slow keys a press can come just there, and a reader who chose them must not
+            // lose it.
+            _outside = _lastWasAPair && repeat.IsWhereTheFirstRepeatFalls(gap) && !repeat.IsAsSlowAsPresses;
+            press = _outside ? EnterPress.FromElsewhere : EnterPress.InDoubt;
         }
         else
         {
@@ -229,6 +248,15 @@ internal sealed class HeldEnterRule
         if (press == EnterPress.InDoubt && repeat.IsAsSlowAsPresses)
         {
             press = EnterPress.New;
+        }
+
+        if (press == EnterPress.FromElsewhere && _modifier && _seen && !crowds)
+        {
+            // A modifier has gone down since the last Enter. The hold may go on, or this may be the
+            // reader's next press after a hold whose key-up NVDA kept: Ctrl+Enter, or Enter after
+            // the tap of Ctrl that stops speech. If the hold goes on, its next repeat drops this
+            // one. With slow keys too, where a press here would let every later repeat in.
+            press = EnterPress.InDoubt;
         }
 
         InDoubt = press == EnterPress.InDoubt;
@@ -251,10 +279,11 @@ internal sealed class HeldEnterRule
             _noRepeatYet = false;
         }
 
-        _wentOnIn = press == EnterPress.FromElsewhere ? Hold(place) : null;
+        _wentOnIn = press is EnterPress.FromElsewhere or EnterPress.InDoubt ? Hold(place) : null;
         _seen = true;
         _last = time;
         _lastWasRaw = raw;
+        _lastWasAPair = false;
         _down = true;
         _pressIsNext = false;
         _strayUp = null;
@@ -271,6 +300,7 @@ internal sealed class HeldEnterRule
             _upSinceTheModifier = time;
         }
 
+        _lastWasAPair |= _seen && _down && !_lastWasRaw && unchecked(time - _last) <= SameStep;
         bool pair = _seen && !_lastWasRaw && unchecked(time - _last) <= Pair;
         _trapped = _trapped || pair;
         _strayUp = IsOrigin(place) || (InDoubt && Is(_doubted, place)) ? null : time;
