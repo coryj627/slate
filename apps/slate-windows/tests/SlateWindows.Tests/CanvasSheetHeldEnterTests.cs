@@ -353,6 +353,34 @@ public sealed class CanvasSheetHeldEnterTests
         Assert.True(bench.Workspace.CanvasPromptSheet is null, "Escape in the wait of the Enter held back in the picker opened a prompt");
     });
 
+    /// <summary>The reader's Enter held back on a marked card in the marks list, and a screen
+    /// reader then moves the keys by UI Automation, with no key, to Clear All Marks. The keys stay
+    /// in the sheet, which holds the press, so the press was not dropped, and it jumped to the card
+    /// after the reader had moved on. Nothing jumps, the list stays open, and the keys stay on
+    /// Clear All Marks.</summary>
+    [Fact]
+    public void AnEnterHeldBackJumpsNowhereOnceTheKeysMoveToClearAllMarks() => RunSta(() =>
+    {
+        using var bench = new Bench(TwoCards);
+        using var keys = new TimedKeys(bench.Window);
+        bench.PressEnterInTheFilesFilter(keys);
+        CanvasMarksListPrompt marks = bench.OpenTheMarksList("evidence");
+        keys.Pair(400);
+        Assert.True(keys.HeldOneBack, "premise: the Enter on the marks list was not held back");
+
+        Button clear = bench.Shell.CanvasPromptClearMarksButton;
+        UIElementAutomationPeer.CreatePeerForElement(clear).SetFocus();
+        Assert.True(ReferenceEquals(clear, Keyboard.FocusedElement), $"premise: UI Automation did not move the keys to Clear All Marks (they are on {Keyboard.FocusedElement})");
+        keys.NoOtherEnterCame();
+
+        bench.SettleTheCanvas();
+        Assert.True(
+            ReferenceEquals(marks, bench.Workspace.CanvasPromptSheet),
+            "the Enter held back on the marks list jumped after the keys moved to Clear All Marks");
+        Assert.Equal("question", bench.Document.Selection.Selected);
+        Assert.True(ReferenceEquals(clear, Keyboard.FocusedElement), $"the keys are on {Keyboard.FocusedElement}, not Clear All Marks");
+    });
+
     /// <summary>Two repeats of an Enter pressed elsewhere: the keyboard's own, or the pairs NVDA
     /// sends in their place while it still takes the keys to be in a text. Two, so that unfenced
     /// the second reaches the sheet the first opened.</summary>
