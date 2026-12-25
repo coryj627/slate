@@ -290,8 +290,12 @@ public sealed class ShellBasesLandingTests : IDisposable
     /// row of the Queries leaf's lists opens nothing and says nothing while it repeats, and a new
     /// press then opens the row's item once. The keys can come to a row with Enter already down,
     /// as a landing brings them, and its repeats are no press, by the keyboard's own account
-    /// (HeldKey), as on the template picker. The keys come as the keyboard sends them
-    /// (<see cref="HeldKeys"/>). The new press's open moves the keys to the new tab, so the
+    /// (HeldKey), as on the template picker. The hold's keys come as the keyboard sends them
+    /// (<see cref="HeldKeys"/>). The let-go and the new press come with the message times the
+    /// fact gives them (<see cref="TimedKeys"/>), the press two seconds after the let-go, as in
+    /// <see cref="BaseListHeldEnterTests"/>: a press posted just after the key-up comes within one
+    /// step of the message clock, which only NVDA taking a hold over does, and the held-Enter rule
+    /// reads it so (#2222). The new press's open moves the keys to the new tab, so the
     /// repeats of a held new press are that tab's: in a base they reach its grid, whose own Enter
     /// opens a row (#2222). The fact ends at the new press's key-up. The workspace runs its
     /// interaction work inline, so the registry's lists publish in the caller's turn and no
@@ -345,9 +349,10 @@ public sealed class ShellBasesLandingTests : IDisposable
             ReferenceEquals(row, Keyboard.FocusedElement),
             $"the repeats moved the keys off the row, to {Keyboard.FocusedElement?.GetType().Name ?? "nothing"}");
 
-        HeldKeys.Up(host.Shell, Key.Enter);
-        HeldKeys.Down(host.Shell, Key.Enter, held: false);
-        HeldKeys.Up(host.Shell, Key.Enter);
+        using var keys = new TimedKeys(host.Shell);
+        keys.Up(80);
+        keys.Down(2000);
+        keys.Up(2080);
         host.Settle();
 
         WorkspaceTabViewModel[] opened = OpenTabs(host.Workspace);
