@@ -361,6 +361,146 @@ public sealed class ShellBasesLandingTests : IDisposable
             $"a new Enter on a row of {list} after the hold left {Tabs(opened)} open, not that row's item once");
     });
 
+    public static TheoryData<string, bool> QueriesListsRawAndUnderNvda()
+    {
+        var rows = new TheoryData<string, bool>();
+        foreach (string list in new[] { "Saved queries", "Base files", "Dashboards" })
+        {
+            rows.Add(list, false);
+            rows.Add(list, true);
+        }
+
+        return rows;
+    }
+
+    /// <summary>Plan 47 CB-46 (#2222): an Enter on a row of the Queries leaf that may be the
+    /// first repeat of one pressed in a field is held back, as on the shell's other rows. With no
+    /// other Enter after it, it opens the row's item once, after the wait and not at once. It
+    /// opened the item at once before, so a hold's first repeat opened it too. The keys come with
+    /// the message times the fact gives them (<see cref="TimedKeys"/>, <see
+    /// cref="AnEnterInDoubtComesToTheRow"/>).</summary>
+    [Theory]
+    [MemberData(nameof(QueriesListsRawAndUnderNvda))]
+    public void AnEnterInDoubtOnAQueriesLeafRowOpensItOnceAfterTheWait(string list, bool underNvda) => RunSta(() =>
+    {
+        using ShownShell host = QueriesLeafHost();
+        (ListBox box, object target, Func<WorkspaceTabViewModel, bool> opensTarget) = ShowTheQueriesList(host, list);
+        using var keys = new TimedKeys(host.Shell);
+        ListBoxItem row = AnEnterInDoubtComesToTheRow(host, keys, box, target, underNvda);
+
+        WorkspaceTabViewModel[] atOnce = OpenTabs(host.Workspace);
+        Assert.True(
+            !atOnce.Any(opensTarget),
+            $"the Enter in doubt on a row of {list} opened {Tabs(atOnce)} at once, not after the wait");
+        Assert.True(
+            ReferenceEquals(row, Keyboard.FocusedElement),
+            $"premise: the keys left the row for {Keyboard.FocusedElement?.GetType().Name ?? "nothing"} before the wait ended");
+
+        keys.NoOtherEnterCame();
+        host.Settle();
+
+        WorkspaceTabViewModel[] opened = OpenTabs(host.Workspace);
+        Assert.True(
+            opened.Count(opensTarget) == 1,
+            $"the Enter in doubt on a row of {list} left {Tabs(opened)} open after the wait, not that row's item once");
+    });
+
+    /// <summary>Plan 47 CB-46 (#2222): a hold's repeats open nothing on a row of the Queries leaf,
+    /// also when the hold's first Enter on the row is in doubt. The hold's next repeat says that
+    /// one was a repeat too, and the Enter held back is dropped; the wait then ends with nothing
+    /// to do. It opened the row's item at once before. Raw, the keyboard's own repeats go on; under
+    /// NVDA, pairs one repeat interval apart.</summary>
+    [Theory]
+    [MemberData(nameof(QueriesListsRawAndUnderNvda))]
+    public void AHoldWhoseFirstEnterOnAQueriesLeafRowIsInDoubtOpensNothing(string list, bool underNvda) => RunSta(() =>
+    {
+        using ShownShell host = QueriesLeafHost();
+        (ListBox box, object target, Func<WorkspaceTabViewModel, bool> opensTarget) = ShowTheQueriesList(host, list);
+        using var keys = new TimedKeys(host.Shell);
+        ListBoxItem row = AnEnterInDoubtComesToTheRow(host, keys, box, target, underNvda);
+
+        if (underNvda)
+        {
+            keys.Pairs(447, 4);
+        }
+        else
+        {
+            keys.RawRepeats(566, 4);
+            keys.Up(700);
+        }
+
+        if (keys.HeldOneBack)
+        {
+            keys.NoOtherEnterCame();
+        }
+
+        host.Settle();
+        WorkspaceTabViewModel[] opened = OpenTabs(host.Workspace);
+        Assert.True(
+            !opened.Any(opensTarget),
+            $"a hold whose first Enter on a row of {list} was in doubt left {Tabs(opened)} open, not nothing");
+        Assert.True(
+            ReferenceEquals(row, Keyboard.FocusedElement),
+            $"the hold moved the keys off the row, to {Keyboard.FocusedElement?.GetType().Name ?? "nothing"}");
+    });
+
+    public static TheoryData<string, bool> RegistryListsRawAndUnderNvda()
+    {
+        var rows = new TheoryData<string, bool>();
+        foreach (string list in new[] { "Saved queries", "Dashboards" })
+        {
+            rows.Add(list, false);
+            rows.Add(list, true);
+        }
+
+        return rows;
+    }
+
+    /// <summary>Plan 47 CB-46 (#2222): a row deleted while its Enter in doubt is held back opens
+    /// nothing and says nothing when the wait ends. The Enter acts on the row it was pressed on,
+    /// and that row is gone, so it neither runs a missing saved query nor opens a deleted
+    /// dashboard. The delete's republish lands the keys on another row of the same list, so the
+    /// Enter is not dropped for the keys leaving it. Base files are left out: their list reads the
+    /// vault's index, which drops a file only once the scanner sees it go.</summary>
+    [Theory]
+    [MemberData(nameof(RegistryListsRawAndUnderNvda))]
+    public void AQueriesLeafRowDeletedDuringTheWaitOpensNothing(string list, bool underNvda) => RunSta(() =>
+    {
+        using ShownShell host = QueriesLeafHost();
+        (ListBox box, object target, Func<WorkspaceTabViewModel, bool> opensTarget) = ShowTheQueriesList(host, list);
+        using var keys = new TimedKeys(host.Shell);
+        _ = AnEnterInDoubtComesToTheRow(host, keys, box, target, underNvda);
+        Assert.True(
+            keys.HeldOneBack && !OpenTabs(host.Workspace).Any(opensTarget),
+            $"premise: the Enter in doubt on a row of {list} was not held back (open: {Tabs(OpenTabs(host.Workspace))})");
+
+        if (target is SavedQuerySummary query)
+        {
+            host.Workspace.DeleteSavedQuery(query.Id);
+        }
+        else
+        {
+            host.Workspace.DeleteDashboard(Assert.IsType<DashboardSummary>(target).Id);
+        }
+
+        host.Settle();
+        Assert.True(
+            box.IsKeyboardFocusWithin,
+            $"premise: the delete took the keys out of {list}, to {Keyboard.FocusedElement?.GetType().Name ?? "nothing"}");
+        int heard = host.Announced.Count;
+
+        keys.NoOtherEnterCame();
+        host.Settle();
+
+        WorkspaceTabViewModel[] opened = OpenTabs(host.Workspace);
+        Assert.True(
+            !opened.Any(opensTarget),
+            $"the Enter held back on a row of {list} deleted during the wait left {Tabs(opened)} open, not nothing");
+        Assert.True(
+            host.Announced.Count == heard,
+            $"the Enter held back on a row of {list} deleted during the wait said {string.Join(", ", host.Announced.Skip(heard))}");
+    });
+
     /// <summary>#1955 (comment 7753102934): Ctrl+Enter on a base file's row opens the file in a
     /// new tab, and the tab open before stays, as Ctrl+Enter on a Backlinks row does
     /// (PanelModifierTarget). Enter alone opens it in the current tab, as Open does. Saved
@@ -488,6 +628,84 @@ public sealed class ShellBasesLandingTests : IDisposable
             row.Focus() && ReferenceEquals(row, Keyboard.FocusedElement),
             $"keyboard premise: the row refused the keys (they are on {Keyboard.FocusedElement?.GetType().Name ?? "nothing"})");
         Assert.True(ReferenceEquals(box.SelectedItem, selected), "premise: putting the keys on the row changed the list's selection");
+        return row;
+    }
+
+    /// <summary>The shown shell over the fixture's notes and two base files, with the
+    /// workspace's interaction work run inline.</summary>
+    private static ShownShell QueriesLeafHost() => new(
+        startInteractionBackgroundWork: false,
+        ("note0.md", "# Note\n"),
+        ("Notes.base", TableBase),
+        ("Other.base", TableBase));
+
+    /// <summary>The shell activated, on the Queries leaf with its three lists read, and
+    /// <paramref name="list"/> showing its rows; the row a fact presses Enter on, and whether a
+    /// tab shows its item. Nothing shows it yet.</summary>
+    private static (ListBox Box, object Target, Func<WorkspaceTabViewModel, bool> OpensTarget) ShowTheQueriesList(
+        ShownShell host, string list)
+    {
+        SeedTheQueriesLists(host.Session);
+        _ = host.Shell.Activate();
+        host.Settle();
+        host.Workspace.ActiveLeaf = WorkspaceViewModel.Leaves.First(leaf => leaf.Id == "queries");
+        host.Workspace.IsRightPaneVisible = true;
+        host.Workspace.RefreshBaseQueries();
+        host.Settle();
+        ListBox shown = list switch
+        {
+            "Saved queries" => host.Shell.QueriesSavedList,
+            "Base files" => host.Shell.QueriesBaseFilesList,
+            _ => host.Shell.QueriesDashboardsList,
+        };
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => shown.Items.Count >= 2 && shown.IsVisible, TimeSpan.FromSeconds(10)),
+            $"premise: {list} never listed its two rows (items {shown.Items.Count}, shown {shown.IsVisible})");
+        host.Settle();
+        (ListBox box, object target, _, Func<WorkspaceTabViewModel, bool> opensTarget) = RowsOf(host.Workspace, host.Shell, list);
+        Assert.True(!OpenTabs(host.Workspace).Any(opensTarget), $"premise: {Tabs(OpenTabs(host.Workspace))} was open before Enter");
+        return (box, target, opensTarget);
+    }
+
+    /// <summary>A press made in a field, then the keys on <paramref name="target"/>'s row, and an
+    /// Enter there that may be that press's first repeat (HeldEnterRule). The field is the rename
+    /// box under the saved queries, whose Enter does nothing with no rename open. Raw: the press,
+    /// the keyboard's first repeat in the field, Shift going down on the row with Enter still
+    /// held, and the keyboard's next repeat there. Under NVDA: the press as a pair, as NVDA sends
+    /// it in a field, and a pair on the row 400 ms later, after the shortest wait for a first
+    /// repeat and short of where NVDA's first repeat falls (480 to 540 ms).</summary>
+    private static ListBoxItem AnEnterInDoubtComesToTheRow(
+        ShownShell host, TimedKeys keys, ListBox box, object target, bool underNvda)
+    {
+        host.Shell.QueriesRenameRow.Visibility = Visibility.Visible;
+        host.Settle();
+        TextBox field = host.Shell.QueriesRenameBox;
+        Assert.True(
+            field.Focus() && field.IsKeyboardFocused,
+            $"keyboard premise: the rename box refused the keys (they are on {Keyboard.FocusedElement?.GetType().Name ?? "nothing"})");
+        if (underNvda)
+        {
+            keys.Pair(0);
+        }
+        else
+        {
+            keys.Down(0);
+            keys.RawRepeats(500, 1);
+        }
+
+        ListBoxItem row = PutTheKeysOn(box, target, target);
+        host.Settle();
+        if (underNvda)
+        {
+            keys.Pair(400);
+        }
+        else
+        {
+            keys.Down(520, Key.LeftShift);
+            keys.Down(533, raw: true);
+        }
+
+        host.Settle();
         return row;
     }
 
