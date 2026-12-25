@@ -103,7 +103,9 @@ public sealed class CreateOutcomeTests
     /// <summary>Every funnel names the LEAF in its caveat, never a
     /// vault-relative path (codoki on #1123): the folder-note flow is
     /// the one whose natural handle is a path, so it is the one that
-    /// could drift.</summary>
+    /// could drift. A funnel that takes the caveat as core's event
+    /// (<c>CreateOutcomes.CreateReportingEvent</c>, plan 47 PR 46-62) is
+    /// read the same way.</summary>
     [Fact]
     public void EveryFunnelPassesALeafNameToTheCaveat()
     {
@@ -118,7 +120,7 @@ public sealed class CreateOutcomeTests
 
             string text = File.ReadAllText(file);
             int at = 0;
-            while ((at = text.IndexOf("CreateOutcomes.CreateReporting(", at, StringComparison.Ordinal)) >= 0)
+            while ((at = text.IndexOf("CreateOutcomes.CreateReporting", at, StringComparison.Ordinal)) >= 0)
             {
                 int end = text.IndexOf(';', at);
                 string call = text[at..(end < 0 ? text.Length : end)];

@@ -27,8 +27,13 @@ internal static class CreateOutcomes
     /// #1395) and renders an empty or blank one without the colon.
     /// Non-null.</param>
     internal static string PublishedUnindexedCaveat(string name, string reason) =>
-        SlateUniffiMethods.A11yRender(
-            new A11yEvent.CreatePublishedUnindexed(Name: name, Reason: reason)).Text;
+        SlateUniffiMethods.A11yRender(PublishedUnindexedEvent(name, reason)).Text;
+
+    /// <summary>The post-publish caveat as core's event, unrendered: what
+    /// <see cref="PublishedUnindexedCaveat"/> renders and what
+    /// <see cref="CreateReportingEvent"/> returns (plan 47 PR 46-62).</summary>
+    private static A11yEvent PublishedUnindexedEvent(string name, string reason) =>
+        new A11yEvent.CreatePublishedUnindexed(Name: name, Reason: reason);
 
     /// <summary>Runs a create and separates the two landed arms from the
     /// refusal: returns the landed path's caveat (null when committed);
@@ -38,6 +43,17 @@ internal static class CreateOutcomes
     /// funnel passes a file name, never a vault-relative path, so the
     /// caveat reads the same wherever it comes from.</summary>
     internal static string? CreateReporting(
+        VaultSession session, string path, string content, string displayName) =>
+        CreateReportingEvent(session, path, content, displayName) is { } caveat
+            ? SlateUniffiMethods.A11yRender(caveat).Text
+            : null;
+
+    /// <summary><see cref="CreateReporting"/> with the caveat as core's
+    /// <c>CreatePublishedUnindexed</c> event rather than its text, for a
+    /// funnel that speaks it through the announcer after its own success
+    /// line (plan 47 PR 46-62: the history Restore As). Null when the create
+    /// committed; a refusal throws as it does there.</summary>
+    internal static A11yEvent? CreateReportingEvent(
         VaultSession session, string path, string content, string displayName)
     {
         CreateExclusiveOutcome outcome = session.CreateExclusiveReporting(path, content);
@@ -45,7 +61,7 @@ internal static class CreateOutcomes
         {
             CreateExclusiveOutcome.Committed => null,
             CreateExclusiveOutcome.PublishedUnindexed published =>
-                PublishedUnindexedCaveat(displayName, published.ErrorMessage),
+                PublishedUnindexedEvent(displayName, published.ErrorMessage),
             _ => throw new InvalidOperationException(
                 $"unknown create outcome {outcome.GetType().Name}"),
         };
