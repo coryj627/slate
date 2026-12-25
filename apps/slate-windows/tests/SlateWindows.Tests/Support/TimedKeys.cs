@@ -23,6 +23,7 @@ internal sealed class TimedKeys : IDisposable
 {
     private const int WmKeyDown = 0x0100;
     private const int WmKeyUp = 0x0101;
+    private const int WmSysKeyDown = 0x0104;
     private const int PreviousKeyState = 1 << 30;
     private const int TransitionState = 1 << 31;
     private const int Start = 1_000_000;
@@ -39,9 +40,10 @@ internal sealed class TimedKeys : IDisposable
 
     /// <summary>One key-down, <paramref name="at"/> milliseconds into the fact.
     /// <paramref name="raw"/> sets the previous-key-state bit, as the keyboard's own repeats
-    /// do.</summary>
-    public void Down(int at, Key key = Key.Enter, bool raw = false) =>
-        Send(WmKeyDown, key, at, raw ? PreviousKeyState : 0);
+    /// do. <paramref name="alt"/> sends the message Windows sends for a key with Alt down, and for
+    /// Alt itself, which WPF hands on as <see cref="Key.System"/>.</summary>
+    public void Down(int at, Key key = Key.Enter, bool raw = false, bool alt = false) =>
+        Send(alt ? WmSysKeyDown : WmKeyDown, key, at, raw ? PreviousKeyState : 0);
 
     public void Up(int at, Key key = Key.Enter) => Send(WmKeyUp, key, at, PreviousKeyState | TransitionState);
 

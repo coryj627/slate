@@ -295,6 +295,80 @@ public sealed class EditorHeldEnterTests
         Assert.True(host.AddedLines == 0, $"the hold typed {host.AddedLines} new lines");
     });
 
+    /// <summary>A modifier pressed with Enter still held from elsewhere: the repeats still type
+    /// nothing, while it is down and after (Codex round 1). With Alt they come as
+    /// <see cref="Key.System"/>.</summary>
+    [Theory]
+    [InlineData(Key.LeftShift)]
+    [InlineData(Key.RightShift)]
+    [InlineData(Key.LeftCtrl)]
+    [InlineData(Key.RightCtrl)]
+    [InlineData(Key.LeftAlt)]
+    [InlineData(Key.RightAlt)]
+    [InlineData(Key.LWin)]
+    [InlineData(Key.RWin)]
+    [InlineData(Key.CapsLock)]
+    public void AHoldFromElsewhereTypesNothingThroughAModifier(Key modifier) => RunSta(() =>
+    {
+        bool alt = modifier is Key.LeftAlt or Key.RightAlt;
+        using var host = new EditorHost();
+        using var keys = new TimedKeys(host.Window);
+        host.TakeTheKeysElsewhere();
+        keys.Down(0);
+        host.TakeTheKeys();
+        keys.RawRepeats(500, 2);
+
+        keys.Down(540, modifier, alt: alt);
+        keys.Down(566, raw: true, alt: alt);
+        keys.Down(599, raw: true, alt: alt);
+        keys.RawRepeats(632, 3);
+
+        Assert.True(host.Editor.Text == Note, $"with {modifier} pressed, the hold typed {host.AddedLines} new lines");
+    });
+
+    /// <summary>The reader's own Enter, held in the note, types on when Shift goes down (green on
+    /// both).</summary>
+    [Fact]
+    public void TheReadersOwnHoldTypesOnThroughShift() => RunSta(() =>
+    {
+        using var host = new EditorHost();
+        using var keys = new TimedKeys(host.Window);
+        keys.Down(0);
+        keys.RawRepeats(500, 2);
+
+        keys.Down(540, Key.LeftShift);
+        keys.RawRepeats(566, 3);
+
+        Assert.True(host.AddedLines == 6, $"held for five repeats the Enter typed {host.AddedLines} new lines, not 6");
+    });
+
+    /// <summary>Shift pressed while a line is held back types nothing yet, since the Enter may
+    /// still prove to be a repeat. If another follows, both are dropped. If none does, the line is
+    /// typed.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AHeldBackLineWaitsThroughShift(bool theHoldGoesOn) => RunSta(() =>
+    {
+        using var host = new EditorHost();
+        using var keys = new TimedKeys(host.Window);
+        host.PressEnterInAnotherFieldThenHere(keys);
+
+        keys.Down(430, Key.LeftShift);
+        Assert.True(host.AddedLines == 0, $"Shift let the Enter in doubt type {host.AddedLines} new lines");
+        if (theHoldGoesOn)
+        {
+            keys.Down(447);
+            keys.RawRepeats(480, 3);
+        }
+        else
+        {
+            keys.NoOtherEnterCame();
+        }
+
+        Assert.True(host.AddedLines == (theHoldGoesOn ? 0 : 1), $"after Shift the Enter in doubt came to {host.AddedLines} new lines");
+    });
+
     /// <summary>With keys that repeat once a second, presses at that pace just after a field
     /// opened the note are typed, each at once (red team M3).</summary>
     [Fact]

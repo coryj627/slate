@@ -7,9 +7,9 @@ namespace SlateWindows.Tests;
 
 /// <summary>
 /// Plan 47 CB-46 (#2222): <see cref="HeldEnterRule"/> over whole holds, with no window and no
-/// clock. A sequence is written as <see cref="RecordedHolds"/> writes one, with two more steps:
-/// R is a key-down with the previous-key-state bit set, and K is another key. A place is any
-/// letter. What acts is written as the time of each Enter that acts and its place.
+/// clock. A sequence is written as <see cref="RecordedHolds"/> writes one, with three more steps:
+/// R is a key-down with the previous-key-state bit set, K is another key, and S is a modifier. A
+/// place is any letter. What acts is written as the time of each Enter that acts and its place.
 /// </summary>
 public sealed class HeldEnterRuleTests
 {
@@ -70,6 +70,44 @@ public sealed class HeldEnterRuleTests
     public void ThePressAfterAHoldThatCrossedActs(string press, string sequence, string acts) =>
         Assert.True(Acts(sequence, 500, 33) == acts, $"{press}: {Acts(sequence, 500, 33)} acted, not {acts}");
 
+    /// <summary>A modifier going down while Enter is held ends nothing: the hold still acts nowhere
+    /// else (Codex round 1). In a text NVDA leaves Enter with a modifier to the keyboard, so its
+    /// pairs give way to the keyboard's own repeats while one is down.</summary>
+    [Theory]
+    [InlineData("the keyboard's own", "D0r R500t R533t S540 R566t R599t U620t", "0r")]
+    [InlineData("a modifier before the first repeat", "D0r S200 R500t R533t R566t", "0r")]
+    [InlineData("a modifier held, repeating before the first repeat", "D0r S20 S270 S303 S336 R500t R533t", "0r")]
+    [InlineData("NVDA's pairs going on", "D0r U516t D516t U516t S540 D563t U563t D610t U610t", "0r")]
+    [InlineData("NVDA's pairs giving way to the keyboard", "D0r U516t D516t U516t D563t U563t S570 D610t R643t R676t", "0r")]
+    [InlineData("NVDA's pairs again once the modifier is let go", "D0r U516t D516t U516t S540 D563t R596t U629t D629t U629t D676t U676t", "0r")]
+    [InlineData("from a field, a modifier before the first repeat", "D0f U0f S200 D516t R549t R582t", "0f")]
+    [InlineData("from a field, a modifier after the one in doubt", "D0f U0f D516t U516t S530 D563t U563t D610t U610t", "0f")]
+    [InlineData("the next repeat 300 ms late", "D0r R500t S520 R833t R866t", "0r")]
+    [InlineData("NVDA taking it over late on a slow open", "D0r R500x R533x S600 U833t D833t U833t D880t U880t", "0r")]
+    public void AModifierLetsNoHoldIn(string hold, string sequence, string acts) =>
+        Assert.True(Acts(sequence, 500, 33) == acts, $"{hold}: {Acts(sequence, 500, 33)} acted, not {acts}");
+
+    /// <summary>After a hold that crossed, Ctrl+Enter or Shift+Enter comes with the bit set, since
+    /// Windows still holds Enter. It acts. So does a plain Enter after a modifier was
+    /// tapped.</summary>
+    [Theory]
+    [InlineData("in the grid", "D0f U0f D516g U516g D563g U563g D600g R633g R666g S2000 R3000g U3080g", "0f 3000g")]
+    [InlineData("in a text", "D0f U0f D516g U516g D563g U563g D600g R633g R666g S2000 R3000t U3080t", "0f 3000t")]
+    [InlineData("in the grid, 300 ms after the hold", "D0f U0f D516g U516g D563g U563g D600g R633g R666g S800 R966g U1040g", "0f 966g")]
+    [InlineData("in a text, a plain Enter", "D0f U0f D516g U516g D563g U563g D600g R633g R666g S2000 U3000t D3000t U3000t", "0f 3000t")]
+    [InlineData("in a text, after a hold from a row", "D0r U516t D516t U516t D563t U563t S1200 D1500t U1580t", "0r 1500t")]
+    public void APressWithAModifierAfterAHoldActs(string press, string sequence, string acts) =>
+        Assert.True(Acts(sequence, 500, 33) == acts, $"{press}: {Acts(sequence, 500, 33)} acted, not {acts}");
+
+    /// <summary>The reader's own hold goes on through a modifier.</summary>
+    [Theory]
+    [InlineData("the keyboard's own", "D0t R500t S520 R533t R566t U580t", "0t 500t 533t 566t")]
+    [InlineData("a modifier before the first repeat", "D0t S200 R500t R533t", "0t 500t 533t")]
+    [InlineData("under NVDA", "D0t U0t D516t U516t S530 D563t R596t U629t D629t U629t D676t U676t", "0t 516t 563t 596t 629t 676t")]
+    [InlineData("the next repeat 300 ms late", "D0t R500t S520 R833t R866t", "0t 500t 833t 866t")]
+    public void TheReadersOwnHoldGoesOnThroughAModifier(string hold, string sequence, string acts) =>
+        Assert.True(Acts(sequence, 500, 33) == acts, $"{hold}: {Acts(sequence, 500, 33)} acted, not {acts}");
+
     /// <summary>A press made here acts, whatever came before it, and so does its own
     /// hold.</summary>
     [Theory]
@@ -101,6 +139,12 @@ public sealed class HeldEnterRuleTests
     [InlineData(500, 500, "D0f U0f D400t U400t D520t U520t", "0f 400t 520t")]
     [InlineData(1000, 400, "D0r U1010t D1010t U1010t D1420t U1420t D1830t U1830t", "0r")]
     [InlineData(1000, 1000, "D0r R1000t R2000t U2100t", "0r")]
+    [InlineData(1000, 1000, "D0r R1000t S1500 R2000t R3000t U3100t", "0r")]
+    [InlineData(1000, 1000, "D0r S500 R1000t R2000t U2100t", "0r")]
+    [InlineData(1000, 400, "D0r U1010t D1010t U1010t S1200 D1420t U1420t D1830t U1830t", "0r")]
+    [InlineData(1000, 400, "D0r U1010t D1010t U1010t D1420t U1420t S3000 D3500t U3580t", "0r 3500t")]
+    [InlineData(500, 1000, "D0r R500t S1000 R1500t R2500t", "0r")]
+    [InlineData(500, 250, "D0c U250a D255a U260c D260c U260c", "0c")]
     [InlineData(1000, 400, "D0r R1000x R1400x U1800t D1800t U1800t D2200t U2200t D2600t U2600t", "0r")]
     [InlineData(500, 400, "D0r U500t D500t U500t D900t U900t D1700t U1700t D2100t U2100t", "0r 1700t 2100t")]
     public void TheRuleReadsTheKeyboardsOwnPace(int delay, int interval, string sequence, string acts) =>
@@ -146,6 +190,12 @@ public sealed class HeldEnterRuleTests
             {
                 TheHeldBackActs();
                 rule.AnotherKey();
+                continue;
+            }
+
+            if (step[0] == 'S')
+            {
+                rule.Modifier();
                 continue;
             }
 

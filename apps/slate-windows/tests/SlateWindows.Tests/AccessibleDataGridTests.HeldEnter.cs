@@ -293,6 +293,74 @@ public sealed partial class AccessibleDataGridTests
         Assert.Equal(0, activated);
     });
 
+    /// <summary>The reader's own Enter held on a row opens it once, when Shift goes down with it
+    /// still held too.</summary>
+    [Fact]
+    public void AnEnterHeldOnARowOpensItOnceThroughShift() => RunSta(() =>
+    {
+        int activated = 0;
+        using var host = new HeldEnterGrid(grid => grid.Bind(
+            Columns(), People, "3 rows.", "People",
+            rowActivated: _ => activated++, rowKey: RowKey, rowAutomationName: Identity));
+        using var keys = new TimedKeys(host.Window);
+        host.FocusCell(0, 0);
+
+        keys.Down(0);
+        keys.RawRepeats(500, 2);
+        keys.Down(540, Key.LeftShift);
+        keys.RawRepeats(566, 3);
+
+        Assert.Equal(1, activated);
+    });
+
+    /// <summary>After a hold that crossed into the grid, Ctrl+Enter comes with the bit set and runs
+    /// the modified activation once (green on both).</summary>
+    [Fact]
+    public void ACtrlEnterAfterAHoldFromAFieldUnderNvdaActs() => RunSta(() =>
+    {
+        int plain = 0;
+        int modified = 0;
+        using var host = new HeldEnterGrid(grid => grid.Bind(
+            Columns(), People, "3 rows.", "People",
+            rowActivated: _ => plain++,
+            rowActivatedModified: _ => modified++, rowKey: RowKey, rowAutomationName: Identity));
+        using var keys = new TimedKeys(host.Window);
+        host.TakeTheKeysElsewhere();
+        keys.Pair(0);
+        host.FocusCell(0, 0);
+        keys.Pairs(516, 2);
+        keys.Down(600);
+        keys.RawRepeats(633, 3);
+        Assert.True(plain == 0 && modified == 0, $"premise: the hold ran {plain} plain and {modified} modified activations");
+
+        CommandPaletteTests.ThreadModifiers.Hold(ModifierKeys.Control, () =>
+        {
+            keys.Down(2000, Key.LeftCtrl);
+            keys.Down(2300, raw: true);
+            keys.Up(2380);
+        });
+
+        Assert.True(modified == 1 && plain == 0, $"Ctrl+Enter ran {modified} modified and {plain} plain activations, not one modified");
+    });
+
+    /// <summary>Alt+Enter commits no edit, in doubt as pressed (green on both).</summary>
+    [Fact]
+    public void AnAltEnterInDoubtCommitsNoEdit() => RunSta(() =>
+    {
+        var edits = new EditRecord();
+        using var host = new HeldEnterGrid(grid => BindEditable(grid, edits));
+        using var keys = new TimedKeys(host.Window);
+        host.FocusCell(0, 0);
+        keys.Pair(0);
+        host.WaitForTheCellEditor();
+
+        keys.Down(300, Key.LeftAlt, alt: true);
+        keys.Down(400, alt: true);
+
+        Assert.False(keys.HeldOneBack, "Alt+Enter in the cell's editor was held back to commit");
+        Assert.True(host.Grid.IsEditSessionOpen && edits.Commits == 0, $"Alt+Enter ended the edit ({edits})");
+    });
+
     /// <summary>What an editable grid's surface was handed.</summary>
     private sealed class EditRecord
     {

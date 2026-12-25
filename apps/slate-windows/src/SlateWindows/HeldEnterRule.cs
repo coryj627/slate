@@ -273,6 +273,9 @@ internal sealed class HeldEnterRule
         _origin = null;
     }
 
+    /// <summary>A modifier went down.</summary>
+    internal void Modifier() => AnotherKey();
+
     /// <summary>No Enter followed the one in doubt in time: it was a new press, made where it
     /// arrived.</summary>
     internal void TheDoubtWasAPress()
