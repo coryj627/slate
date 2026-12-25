@@ -1,0 +1,318 @@
+// Copyright (C) 2026 Cory Joseph
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+namespace SlateWindows;
+
+/// <summary>What an Enter key-down is.</summary>
+internal enum EnterPress
+{
+    /// <summary>A new press. It acts.</summary>
+    New,
+
+    /// <summary>The key held down repeating, its press made in the same place.</summary>
+    Repeat,
+
+    /// <summary>The key held down, its press made somewhere else.</summary>
+    FromElsewhere,
+
+    /// <summary>Either a new press or the first sign of a hold that began somewhere else. The
+    /// next Enter, or its absence for one repeat interval, tells which.</summary>
+    InDoubt,
+}
+
+/// <summary>How the keyboard repeats a held key, in milliseconds.</summary>
+internal readonly record struct KeyRepeat(int DelayMs, int IntervalMs)
+{
+    /// <summary>How far a repeat may stray from the interval. Measured under NVDA with a 33 ms
+    /// interval, repeats came 31 to 63 ms apart by message time: the message clock steps by
+    /// about 16 ms, and NVDA's own work adds to each. Windows' interval is nominal too, to
+    /// about a fifth. The 60 ms covers the first two and the quarter the last.</summary>
+    private int Margin => 60 + (IntervalMs / 4);
+
+    /// <summary>The longest gap between two repeats of one hold.</summary>
+    internal int LongestGap => IntervalMs + Margin;
+
+    /// <summary>Whether a gap is one repeat interval, within the margin.</summary>
+    internal bool IsARepeatsGap(int gap) => gap >= IntervalMs - Margin && gap <= LongestGap;
+
+    /// <summary>The longest wait for a hold's first repeat: the keyboard's delay, nominal to
+    /// about a fifth, and what a screen reader adds while it reads what has just opened.</summary>
+    internal int LongestDelay => (DelayMs * 5 / 4) + 200;
+
+    /// <summary>Whether a gap is the delay before a hold's first repeat.</summary>
+    internal bool IsAFirstRepeatsGap(int gap) => gap >= (DelayMs * 3 / 4) - 60 && gap <= LongestDelay;
+
+    /// <summary>Whether the key repeats as slowly as a finger presses. The pace then can't tell
+    /// a hold from presses, and a reader who chose slow keys must not lose a press.</summary>
+    internal bool IsAsSlowAsPresses => IntervalMs > 200;
+}
+
+/// <summary>
+/// Plan 47 CB-46 (#2222): tells a new Enter from one held down since before the keys came here,
+/// from the key messages alone: down or up, the message's own time, the previous-key-state bit
+/// (lParam bit 30), and which element had the keys.
+///
+/// The bit is enough for a keyboard's own messages. A screen reader can send its own instead.
+/// NVDA 2026.3.1 binds Enter in a text: it keeps each repeat from the program and sends a key-down
+/// and a key-up in its place, so every repeat has the bit clear. Measured: a hold that began on
+/// a row reaches the text as a key-up with no press there, then a key-down with the same
+/// message time, then such pairs one repeat interval apart. A hold that began in a field, where
+/// the press was a pair too, has no such key-up: its first repeat looks like a new press.
+///
+/// Such a hold can also cross into a grid or a list, where NVDA leaves Enter to the keyboard.
+/// NVDA then keeps the finger's key-up too, and Windows still holds Enter down. The reader's next
+/// press comes with the bit set or, in a text, as a key-up and a pair. Neither is a repeat.
+///
+/// It reads no clock and no setting, so a fact can hand it a recorded hold.
+/// </summary>
+internal sealed class HeldEnterRule
+{
+    /// <summary>Two messages in one step of the message clock or in neighbouring ones (a step is
+    /// 15 or 16 ms). Between a finger's key-up and its next key-down lies more.</summary>
+    private const int SameStep = 20;
+
+    /// <summary>A key-up this soon after its key-down is a pair a program sent. It says nothing
+    /// about the finger. A pair's two halves were at most 16 ms apart, and a finger's tap is
+    /// longer.</summary>
+    private const int Pair = 45;
+
+    /// <summary>Where the last press was made. Null once the key is let go, or the place shows
+    /// something else.</summary>
+    private WeakReference<object>? _origin;
+
+    /// <summary>Where the Enter in doubt arrived.</summary>
+    private WeakReference<object>? _doubted;
+
+    /// <summary>Where a hold from elsewhere last arrived, while no key-up has followed.</summary>
+    private WeakReference<object>? _wentOnIn;
+
+    private bool _seen;
+    private int _last;
+    private bool _lastWasRaw;
+
+    /// <summary>Enter's last message was a key-down, so Windows holds it down.</summary>
+    private bool _down;
+
+    /// <summary>Another key went down while Windows held Enter. A held key stops repeating then,
+    /// so the next Enter is a press, whatever its bit says.</summary>
+    private bool _pressIsNext;
+
+    /// <summary>The last Enter was a press, with no repeat after it yet.</summary>
+    private bool _noRepeatYet;
+
+    /// <summary>The last press came after an Enter pressed somewhere else that nothing showed
+    /// let go. Pairs crowded in behind it say it was that Enter's repeat.</summary>
+    private bool _unsure;
+
+    /// <summary>The last two Enters came one repeat interval apart with the bit clear: a
+    /// program's pairs of one hold.</summary>
+    private bool _run;
+
+    /// <summary>The hold that goes on began somewhere else, and its repeats come as
+    /// pairs.</summary>
+    private bool _outside;
+
+    /// <summary>When a key-up came with no press where it arrived.</summary>
+    private int? _strayUp;
+
+    /// <summary>That key-up came in another place than the one the hold had gone on in, and NVDA
+    /// had trapped the key.</summary>
+    private bool _strayUpCrossed;
+
+    /// <summary>A pair has come since the hold's press, so NVDA has the key and keeps the
+    /// finger's key-up from Windows. Until then a key-up with no press where it arrives is
+    /// NVDA's own, however late: it sends one as it takes the key.</summary>
+    private bool _trapped;
+
+    private bool _letGo;
+
+    internal bool InDoubt { get; private set; }
+
+    /// <summary>Whether an Enter key-down now goes on with the hold that the one in doubt would
+    /// be part of.</summary>
+    internal bool GoesOnWithTheDoubt(int time, bool raw, KeyRepeat repeat) =>
+        InDoubt && (raw || CrowdsTheLast(time, raw) || repeat.IsARepeatsGap(unchecked(time - _last)));
+
+    /// <summary>An Enter key-down. <paramref name="raw"/> is the previous-key-state bit.</summary>
+    internal EnterPress Down(int time, object? place, bool raw, KeyRepeat repeat)
+    {
+        if (InDoubt && !GoesOnWithTheDoubt(time, raw, repeat))
+        {
+            TheDoubtWasAPress();
+        }
+
+        int gap = unchecked(time - _last);
+        bool repeats = _seen && repeat.IsARepeatsGap(gap);
+        bool crowds = CrowdsTheLast(time, raw);
+        bool here = IsOrigin(place);
+        EnterPress press;
+        if (InDoubt)
+        {
+            // The one in doubt was a repeat, and so is this.
+            press = EnterPress.FromElsewhere;
+            _outside = true;
+        }
+        else if (_pressIsNext)
+        {
+            press = EnterPress.New;
+        }
+        else if (raw && !(_outside && gap > repeat.LongestGap))
+        {
+            // After a hold NVDA took over, a late one with the bit set may be the reader's next
+            // press, so it is judged below.
+            press = here && !_outside ? EnterPress.Repeat : EnterPress.FromElsewhere;
+        }
+        else if (_strayUp is { } up && unchecked(time - up) <= SameStep && NvdaTookTheHoldOver(gap, repeat))
+        {
+            press = EnterPress.FromElsewhere;
+            _outside = true;
+        }
+        else if (_strayUp is { } late && unchecked(time - late) <= SameStep && gap <= repeat.LongestDelay)
+        {
+            // Later than a repeat: NVDA taking the hold over late, while it reads what has just
+            // opened, or the reader's next press. The next Enter tells.
+            press = EnterPress.InDoubt;
+        }
+        else if (_outside)
+        {
+            press = repeats || crowds ? EnterPress.FromElsewhere
+                : gap > repeat.LongestGap && gap <= repeat.LongestDelay ? EnterPress.InDoubt
+                : EnterPress.New;
+        }
+        else if (crowds)
+        {
+            // No finger presses twice in 20 ms. NVDA sends the repeats it had to queue, or
+            // another program types with Enter.
+            press = here && !_unsure ? EnterPress.Repeat : EnterPress.FromElsewhere;
+            _outside = press == EnterPress.FromElsewhere;
+        }
+        else if (_run && !_letGo && !here && gap <= repeat.LongestDelay && !repeat.IsAsSlowAsPresses)
+        {
+            press = repeats ? EnterPress.FromElsewhere : EnterPress.InDoubt;
+            _outside = repeats;
+        }
+        else if (_seen && _noRepeatYet && !_letGo && !here && repeat.IsAFirstRepeatsGap(gap))
+        {
+            press = EnterPress.InDoubt;
+        }
+        else
+        {
+            press = EnterPress.New;
+        }
+
+        if (press == EnterPress.InDoubt && repeat.IsAsSlowAsPresses)
+        {
+            press = EnterPress.New;
+        }
+
+        InDoubt = press == EnterPress.InDoubt;
+        if (press == EnterPress.New)
+        {
+            _unsure = _seen && !_letGo && !here;
+            _run = repeats && !raw && !_letGo;
+            _noRepeatYet = true;
+            _outside = false;
+            _trapped = false;
+            _origin = Hold(place);
+        }
+        else if (InDoubt)
+        {
+            _doubted = Hold(place);
+        }
+        else
+        {
+            _run = press == EnterPress.Repeat && !raw;
+            _noRepeatYet = false;
+        }
+
+        _wentOnIn = press == EnterPress.FromElsewhere ? Hold(place) : null;
+        _seen = true;
+        _last = time;
+        _lastWasRaw = raw;
+        _down = true;
+        _pressIsNext = false;
+        _strayUp = null;
+        _letGo = false;
+        return press;
+    }
+
+    /// <summary>An Enter key-up.</summary>
+    internal void Up(int time, object? place)
+    {
+        bool pair = _seen && !_lastWasRaw && unchecked(time - _last) <= Pair;
+        _trapped = _trapped || pair;
+        _strayUp = IsOrigin(place) || (InDoubt && Is(_doubted, place)) ? null : time;
+        _strayUpCrossed = _trapped && _wentOnIn is not null && !Is(_wentOnIn, place);
+        _wentOnIn = null;
+        _down = false;
+        if (!_seen || pair)
+        {
+            return;
+        }
+
+        // The finger let go, or a screen reader took the hold over. A key-down in the same step
+        // tells the second.
+        _letGo = true;
+        _outside = false;
+        _origin = null;
+    }
+
+    /// <summary>Another key went down, so no hold of Enter goes on.</summary>
+    internal void AnotherKey()
+    {
+        _pressIsNext = _down || _pressIsNext;
+        InDoubt = false;
+        _seen = false;
+        _run = false;
+        _noRepeatYet = false;
+        _unsure = false;
+        _outside = false;
+        _trapped = false;
+        _strayUp = null;
+        _wentOnIn = null;
+        _origin = null;
+    }
+
+    /// <summary>No Enter followed the one in doubt in time: it was a new press, made where it
+    /// arrived.</summary>
+    internal void TheDoubtWasAPress()
+    {
+        InDoubt = false;
+        _outside = false;
+        _run = false;
+        _noRepeatYet = true;
+        _unsure = true;
+        _origin = _doubted;
+    }
+
+    /// <summary>The place no longer has the press: the keys left it, or it shows something
+    /// else.</summary>
+    internal void EndThePressIn(Predicate<object> place)
+    {
+        if (_origin is { } origin && origin.TryGetTarget(out object? pressed) && place(pressed))
+        {
+            _origin = null;
+        }
+    }
+
+    /// <summary>Whether a key-up and a key-down in one step are NVDA taking a hold over. It sends
+    /// the same two for a real press in a text when it had kept the key-up of a hold that crossed
+    /// into a grid, which takes a hold it had already trapped. Of those, a takeover comes where
+    /// the hold was going on, or one repeat after its last sign. With slow keys a press can come
+    /// that soon, so only the place counts.</summary>
+    private bool NvdaTookTheHoldOver(int gap, KeyRepeat repeat) =>
+        !_strayUpCrossed || (!repeat.IsAsSlowAsPresses && gap <= repeat.LongestGap);
+
+    /// <summary>Whether a program's pair comes in one step with the last one. The key-up between
+    /// them has to have been seen: with none, the first one's went to a native box, and this is
+    /// the next press.</summary>
+    private bool CrowdsTheLast(int time, bool raw) =>
+        _seen && !raw && !_lastWasRaw && !_down && unchecked(time - _last) is >= 0 and <= SameStep;
+
+    private bool IsOrigin(object? place) => Is(_origin, place);
+
+    private static bool Is(WeakReference<object>? held, object? place) =>
+        place is not null && held is not null && held.TryGetTarget(out object? target) && ReferenceEquals(target, place);
+
+    private static WeakReference<object>? Hold(object? place) => place is null ? null : new WeakReference<object>(place);
+}
