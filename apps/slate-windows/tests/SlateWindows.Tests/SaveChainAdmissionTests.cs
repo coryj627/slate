@@ -6148,13 +6148,21 @@ public sealed class SaveChainAdmissionTests
     /// reach core's bound, so the slice is set to two through the
     /// workspace's seam and every lookup is counted: each read of the three
     /// open notes is two lookups, of two paths and one. Red by mutation: one
-    /// unsliced lookup over the open tabs.</summary>
+    /// unsliced lookup over the open tabs. Every checked note without an open
+    /// tab already holds the tag, so core reads each and writes only the two
+    /// the fact looks at: 1,024 writes took 23 to 71 s in a home VM, and past
+    /// the 120 s bound once (main at 42430b21).</summary>
     [Fact]
     public void ATagEditOverMoreNotesThanOneIndexLookupTakesStillReconcilesAndSpeaks() => RunSta(() =>
     {
         const string Outside = "# Changed outside Slate\n";
         const int Count = 1_025;
-        (string Path, string Text)[] files = [.. Enumerable.Range(0, Count).Select(n => ($"n{n:D4}.md", $"# Note {n}\n"))];
+        (string Path, string Text)[] files =
+        [
+            .. Enumerable.Range(0, Count).Select(n => (
+                $"n{n:D4}.md",
+                n is 0 or 500 or Count - 1 ? $"# Note {n}\n" : $"---\ntags:\n  - probe\n---\n# Note {n}\n")),
+        ];
         Assert.True(Count > SlateUniffiMethods.MaxIndexedHashPaths(), "premise: the notes fit one index lookup");
         using var h = new Vault("tag-edit-past-one-lookup", files);
         WorkspaceTabViewModel first = h.OpenNow("n0000.md");
@@ -6183,7 +6191,7 @@ public sealed class SaveChainAdmissionTests
             Assert.Equal("# Note 500\n", skipped.Text);
             Assert.Equal(Outside, h.Read("n0500.md"));
             A11yEvent.HostComposed summary = Assert.IsType<A11yEvent.HostComposed>(Assert.Single(h.Events, IsTagSummary));
-            Assert.Equal("Tagged 1,024 files with #probe.", summary.Text);
+            Assert.Equal("Tagged 2 files with #probe.", summary.Text);
         }
         finally
         {

@@ -10,7 +10,8 @@
 // grows: the seal is read nowhere but the check (and the reviewed waits
 // that admit no input, SealReadersAllowed); every input handler the
 // window declares, in XAML or in code, is the check and nothing else (the
-// key route calls it first and returns); and nothing in the shell listens
+// two key routes call it first and return, and the Alt+numpad record is
+// pinned to its body); and nothing in the shell listens
 // past a handled input or ahead of the routed events, where the check could
 // not reach it.
 //
@@ -27,6 +28,11 @@
 // #2096 adds the one input-manager hook the owner allowed (2026-12-16;
 // contract 40 AR-49 and the #1275 record carry the call): RestingPointerHold's
 // read before a press, pinned with every part of its own code.
+// #2103 adds the window's bubbling key-up route, the second key route: it
+// takes a bare Alt's or F10's release under a modal surface, and calls the
+// admission first as the preview key route does. Its red team's H1 adds the
+// one window input handler that neither is the admission nor calls it: the
+// Alt+numpad record, pinned to its whole body, which marks nothing handled.
 
 using System.Reflection;
 using System.Runtime.CompilerServices;
@@ -45,7 +51,25 @@ namespace SlateWindows.Tests.Censuses;
 public sealed class ShellSealAdmissionCensus
 {
     private const string Admission = "SealTakes";
-    private const string KeyRoute = "Window_PreviewKeyDown";
+    /// <summary>The window's two key routes, each of which calls the admission first and
+    /// returns: the preview route for a press, and the bubbling route that takes a bare Alt's
+    /// or F10's release under a modal surface (#2103), which a release must reach unhandled
+    /// for WPF's menu mode to see it.</summary>
+    private static readonly string[] KeyRoutes = ["Window_PreviewKeyDown", "Window_KeyUp"];
+
+    /// <summary>#2103's red team, H1: the window's input handlers that record and do nothing
+    /// else, each pinned to its whole body. The Alt+numpad record hears the composition WPF
+    /// begins or updates for a counted key of an Alt+numpad entry and sets one field; it marks
+    /// nothing handled, so the composition goes on as it came, sealed or not, and the key's
+    /// release is what the key routes decide. Under the seal the admission takes every key,
+    /// so WPF counts none. Any other body under its name is an offender.</summary>
+    private static readonly Dictionary<string, string> RecordOnlyHandlers = new()
+    {
+        ["Window_AltNumpadEntryCounted"] =
+            "{if(e.TextComposition.GetType()==typeof(TextComposition)"
+            + "&&e.TextComposition.AutoComplete==TextCompositionAutoComplete.Off"
+            + "&&(Keyboard.Modifiers&ModifierKeys.Alt)!=0){_altNumpadEntry=true;}}",
+    };
 
     /// <summary>The window's preview input routes the admission must hold at
     /// least: keys down and up (the Apps key opens a context menu on its
@@ -276,10 +300,13 @@ public sealed class ShellSealAdmissionCensus
             statements.Skip(statements.Count - 2).Select(statement => CSharpSource.Normalize(statement)).ToArray());
     }
 
-    [Fact]
-    public void TheKeyRouteCallsTheAdmissionFirst()
+    [Theory]
+    [InlineData("Window_PreviewKeyDown")]
+    [InlineData("Window_KeyUp")]
+    public void TheKeyRouteCallsTheAdmissionFirst(string keyRoute)
     {
-        MethodDeclarationSyntax route = CSharpSource.Load("MainWindow.xaml.cs").Method(KeyRoute);
+        Assert.Contains(keyRoute, KeyRoutes);
+        MethodDeclarationSyntax route = CSharpSource.Load("MainWindow.xaml.cs").Method(keyRoute);
         Assert.Equal(
             "if(SealTakes(e)){return;}",
             CSharpSource.Normalize(Assert.IsAssignableFrom<StatementSyntax>(route.Body?.Statements.FirstOrDefault())));
@@ -313,6 +340,137 @@ public sealed class ShellSealAdmissionCensus
         Assert.True(
             PastHandled(accessKeys),
             "the access-key gate no longer listens past handled — a menu item's answer hides its candidate from the seal");
+    }
+
+    /// <summary>
+    /// Plan 47 CB-46, PR 46-17b (#2218): the window's access-key gate is exactly the seal,
+    /// then the topmost surface. <see cref="CheckHandler"/> reads only the gate's first
+    /// condition, so it admits any arm after it; this pins the whole body and the helper it
+    /// asks (<see cref="AccessKeyGateBodies"/>). The seal stays first, a candidate outside a
+    /// sheet or an overlay loses its target, and so does a candidate inside whose target lies
+    /// outside (a label's); a candidate inside with its target inside keeps it, the editor
+    /// popover is no such surface, and UI Automation's reads, which carry no key, are
+    /// answered as before.
+    /// </summary>
+    [Fact]
+    public void TheAccessKeyGateIsTheSealThenTheTopmostSurfaceExactly()
+    {
+        string real = File.ReadAllText(Path.Combine(SourceText.ShellSourceRoot(), AccessKeyGateFile));
+        List<string> offenders = AccessKeyGateOffenders(Parse(real));
+        Assert.True(
+            offenders.Count == 0,
+            "the window's access-key gate is not its reviewed shape:\n  " + string.Join("\n  ", offenders));
+    }
+
+    /// <summary>
+    /// Each change planted in the gate's own file is refused: a surface check ahead of the
+    /// seal, an arm that clears a candidate inside the surface or every candidate, an arm
+    /// that gives a target, a helper that answers UI Automation's reads too, judges the
+    /// editor popover as a sheet, refuses the candidates inside, or keeps a target that lies
+    /// outside. The real file is clean first, so each finding is the planted change.
+    /// </summary>
+    [Theory]
+    [InlineData("the surface check ahead of the seal",
+        "if (SealTakes(e))\n        {\n            e.Target = null;\n        }\n        else if (IsBehindTheTopmostSurface(e))",
+        "if (IsBehindTheTopmostSurface(e))\n        {\n            e.Target = null;\n        }\n        else if (SealTakes(e))")]
+    [InlineData("an arm that clears a candidate inside the surface",
+        "else if (IsBehindTheTopmostSurface(e))",
+        "else if (!IsBehindTheTopmostSurface(e))")]
+    [InlineData("an arm that clears every candidate",
+        "else if (IsBehindTheTopmostSurface(e))",
+        "else")]
+    [InlineData("an arm that gives a target",
+        "else if (IsBehindTheTopmostSurface(e))\n        {\n            e.Target = null;",
+        "else if (IsBehindTheTopmostSurface(e))\n        {\n            e.Target = SettingsCloseButton;")]
+    [InlineData("a helper that answers UI Automation's reads too",
+        "e.Key is not null\n        && ",
+        "")]
+    [InlineData("a helper that judges the editor popover as a sheet",
+        "        && IsASheetOrAnOverlay(top)\n",
+        "")]
+    [InlineData("a helper that refuses the candidates inside",
+        "&& !(_openingLandings.TryGetValue(",
+        "&& (_openingLandings.TryGetValue(")]
+    [InlineData("a helper that keeps a target that lies outside",
+        "\n            && (e.Target is null || IsWithin(e.Target, opening.Surface))",
+        "")]
+    public void TheAccessKeyGateRefusesEachPlantedChange(string bypass, string from, string to)
+    {
+        string real = File.ReadAllText(Path.Combine(SourceText.ShellSourceRoot(), AccessKeyGateFile));
+        Assert.Empty(AccessKeyGateOffenders(Parse(real)));
+
+        List<string> found = AccessKeyGateOffenders(Parse(PlantedText(AccessKeyGateFile, from, to)));
+        Assert.True(found.Count > 0, $"the census admitted {bypass} in the window's access-key gate");
+    }
+
+    /// <summary>
+    /// Plan 47 CB-46, PR 46-17b (#2218): the access-key gate admits a key press only inside
+    /// the root its surface's opening landing recorded, so each root is pinned as well as
+    /// the gate. Each of the seventeen sheets and overlays records its landing once, with the
+    /// element <c>MainWindow.xaml</c> names for it as its root
+    /// (<see cref="OpeningLandingRootOf"/>); the one-stop forwarder and the registration
+    /// pass that root on unchanged; and <c>IsASheetOrAnOverlay</c> admits every surface but
+    /// the editor popover. A wider root, the workspace say, would let every access key
+    /// behind that surface through, and no fact would see it.
+    /// </summary>
+    [Fact]
+    public void EachOpeningLandingRecordsItsSurfacesOwnRoot()
+    {
+        List<string> offenders = OpeningLandingRootOffenders(ShellUnits(), WindowXamlNames());
+        Assert.True(
+            offenders.Count == 0,
+            "an opening landing does not record its surface's own root:\n  " + string.Join("\n  ", offenders));
+    }
+
+    /// <summary>
+    /// Each change planted in the shell's own sources is refused: a surface recorded with
+    /// the workspace or the window's content as its root, a surface recorded as another, a
+    /// forwarder or a registration that passes on another root, and the editor popover
+    /// admitted as a sheet. The real sources are clean first, so each finding is the
+    /// planted change.
+    /// </summary>
+    [Theory]
+    [InlineData("Settings recorded with the workspace as its root", "MainWindow.Settings.cs",
+        "ModalSurface.Settings,\n                SettingsOverlay,",
+        "ModalSurface.Settings,\n                WorkspaceRoot,")]
+    [InlineData("search recorded with the window's content as its root", "MainWindow.Search.cs",
+        "ModalSurface.SearchOverlay,\n                SearchOverlay,",
+        "ModalSurface.SearchOverlay,\n                (FrameworkElement)Content,")]
+    [InlineData("Move To recorded as Settings", "MainWindow.MoveTo.cs",
+        "ModalSurface.MoveTo,\n                MoveToOverlay,",
+        "ModalSurface.Settings,\n                SettingsOverlay,")]
+    [InlineData("the one-stop forwarder passing on another root", "MainWindow.Citations.cs",
+        "LandInOpeningSurface(which, surface, stop, stop.Focus, stillOpen);",
+        "LandInOpeningSurface(which, (FrameworkElement)Content, stop, stop.Focus, stillOpen);")]
+    [InlineData("the registration storing another root", "MainWindow.OpeningLandings.cs",
+        "_openingLandings[which] = new OpeningLanding(\n            surface,",
+        "_openingLandings[which] = new OpeningLanding(\n            (FrameworkElement)Content,")]
+    [InlineData("the editor popover admitted as a sheet", "MainWindow.ShellRegions.cs",
+        "topmost is { } surface && surface != ModalSurface.EditorPopover;",
+        "topmost is { } surface;")]
+    public void TheOpeningLandingRootsRefuseEachPlantedChange(string bypass, string file, string from, string to)
+    {
+        Assert.Empty(OpeningLandingRootOffenders(ShellUnits(), WindowXamlNames()));
+
+        CompilationUnitSyntax planted = Parse(PlantedText(file, from, to));
+        List<Unit> shell = [.. ShellUnits().Select(unit => unit.Name == file ? unit with { Root = planted } : unit)];
+        Assert.Contains(shell, unit => ReferenceEquals(unit.Root, planted));
+        Assert.True(
+            OpeningLandingRootOffenders(shell, WindowXamlNames()).Count > 0,
+            $"the census admitted {bypass}");
+    }
+
+    /// <summary>A root the window's XAML names nowhere is refused: the census reads the
+    /// names, so a renamed overlay cannot leave a stale root admitted.</summary>
+    [Fact]
+    public void TheOpeningLandingRootsRefuseARootTheWindowDoesNotName()
+    {
+        HashSet<string> names = WindowXamlNames();
+        Assert.True(names.Remove("SettingsOverlay"), "premise: MainWindow.xaml names no SettingsOverlay");
+
+        Assert.Contains(
+            OpeningLandingRootOffenders(ShellUnits(), names),
+            offender => offender.Contains("SettingsOverlay", StringComparison.Ordinal));
     }
 
     /// <summary>
@@ -369,9 +527,14 @@ public sealed class ShellSealAdmissionCensus
     [Theory]
     [InlineData("xaml-attribute", "<Window xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\" PreviewKeyDown=\"Window_PreviewKeyDown\" KeyUp=\"Bypass\" />")]
     [InlineData("xaml-late-check", "<Window xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\" PreviewKeyDown=\"Window_PreviewKeyDown\" PreviewMouseDown=\"Late\" />")]
+    // #2103: the key-up route is admitted by its name only when it calls the admission first.
+    [InlineData("xaml-key-up-route-late", "<Window xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\" PreviewKeyDown=\"Window_PreviewKeyDown\" KeyUp=\"Window_KeyUp\" />")]
     [InlineData("code-subscription", "class MainWindow { void M() { PreviewKeyDown += Bypass; } }")]
     [InlineData("code-add-handler", "class MainWindow { void M() { AddHandler(Keyboard.KeyDownEvent, new KeyEventHandler(Bypass)); } }")]
     [InlineData("code-lambda", "class MainWindow { void M() { AddHandler(Mouse.MouseUpEvent, new MouseButtonEventHandler((s, e) => { })); } }")]
+    // #2103's red team, H1: the Alt+numpad record is admitted in its pinned body only, and
+    // not once it also marks the composition handled.
+    [InlineData("code-record-marks-handled", "partial class MainWindow { void M() { AddHandler(TextCompositionManager.PreviewTextInputStartEvent, new TextCompositionEventHandler(Window_AltNumpadEntryCounted)); } private void Window_AltNumpadEntryCounted(object sender, TextCompositionEventArgs e) { if (e.TextComposition.GetType() == typeof(TextComposition) && e.TextComposition.AutoComplete == TextCompositionAutoComplete.Off && (Keyboard.Modifiers & ModifierKeys.Alt) != 0) { _altNumpadEntry = true; } e.Handled = true; } }")]
     [InlineData("second-seal-read", "class MainWindow { bool M() => _viewModel.Palette.IsSealed; }")]
     [InlineData("past-handled", "class Other { void M(UIElement u) { u.AddHandler(Keyboard.KeyDownEvent, new KeyEventHandler(X), true); } }")]
     [InlineData("class-handler", "class Other { static void M() { EventManager.RegisterClassHandler(typeof(Window), Keyboard.PreviewKeyDownEvent, new KeyEventHandler(X)); } }")]
@@ -548,14 +711,22 @@ public sealed class ShellSealAdmissionCensus
                     Route();
                     _ = SealTakes(e);
                 }
+                private void Window_KeyUp(object sender, KeyEventArgs e)
+                {
+                    e.Handled = true;
+                    if (SealTakes(e))
+                    {
+                        return;
+                    }
+                }
             }
             """;
         var handlers = new Unit("MainWindow.Seal.cs", Parse(Handlers));
         List<string> found = bypass switch
         {
-            "xaml-attribute" or "xaml-late-check" or "xaml-drop-attribute" or "xaml-prefixed-drop-attribute" =>
+            "xaml-attribute" or "xaml-late-check" or "xaml-key-up-route-late" or "xaml-drop-attribute" or "xaml-prefixed-drop-attribute" =>
                 WindowRouteOffenders(XElement.Parse(source), [handlers]).Offenders,
-            "code-subscription" or "code-add-handler" or "code-lambda" =>
+            "code-subscription" or "code-add-handler" or "code-lambda" or "code-record-marks-handled" =>
                 WindowRouteOffenders(
                     XElement.Parse("<Window xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\" />"),
                     [handlers, new Unit("MainWindow.Extra.cs", Parse(source))]).Offenders,
@@ -924,8 +1095,10 @@ public sealed class ShellSealAdmissionCensus
 
     /// <summary>Every input handler the window declares — attributes on the
     /// XAML root, subscriptions and registrations on the window in code —
-    /// must be the admission: the key route calls it first and returns, and
-    /// every other handler is nothing but the call.</summary>
+    /// must be the admission: each of the two key routes calls it first and
+    /// returns, a record-only handler is exactly its pinned body
+    /// (<see cref="RecordOnlyHandlers"/>), and every other handler is nothing
+    /// but the call.</summary>
     private static (List<string> Offenders, HashSet<string> Gated) WindowRouteOffenders(
         XElement window, IReadOnlyList<Unit> sources)
     {
@@ -1033,13 +1206,17 @@ public sealed class ShellSealAdmissionCensus
         bool isTheAdmission = handler.ExpressionBody is { } body
             ? CSharpSource.Normalize(body.Expression) == $"_={call}"
             : handler.Body is { Statements: [IfStatementSyntax only] } && CSharpSource.Normalize(only.Condition) == call;
-        bool callsItFirst = name == KeyRoute
+        bool callsItFirst = KeyRoutes.Contains(name)
             && handler.Body?.Statements.FirstOrDefault() is { } first
             && CSharpSource.Normalize(first) == $"if({call}){{return;}}";
-        if (!isTheAdmission && !callsItFirst)
+        bool isThePinnedRecord = RecordOnlyHandlers.TryGetValue(name, out string? pinned)
+            && handler.Body is { } recordBody
+            && CSharpSource.Normalize(recordBody) == pinned;
+        if (!isTheAdmission && !callsItFirst && !isThePinnedRecord)
         {
             offenders.Add($"{where}: {name} is not the seal's admission (it must be `_ = {call}`, one "
-                + $"`if ({call})`, or — the key route — begin `if ({call}) {{ return; }}`)");
+                + $"`if ({call})`, or, for a key route, begin `if ({call}) {{ return; }}`, or, for a "
+                + "record-only handler, be exactly its pinned body)");
             return false;
         }
 
@@ -2681,6 +2858,201 @@ public sealed class ShellSealAdmissionCensus
         }
 
         return EventManager.GetRoutedEvents();
+    }
+
+    /// <summary>Plan 47 CB-46, PR 46-17b (#2218): the file that holds the window's
+    /// access-key gate.</summary>
+    private const string AccessKeyGateFile = "MainWindow.Seal.cs";
+
+    /// <summary>The window's access-key gate and the helper it asks, normalized: the seal
+    /// first, then a key press whose candidate, or the target it was given, lies outside the
+    /// topmost sheet or overlay. A popup opened inside the surface is inside it, through its
+    /// root's logical parent.</summary>
+    private static readonly Dictionary<string, string> AccessKeyGateBodies = new()
+    {
+        ["Window_AccessKeyPressed"] = "{if(SealTakes(e)){e.Target=null;}elseif(IsBehindTheTopmostSurface(e)){e.Target=null;}}",
+        ["IsBehindTheTopmostSurface"] = "e.Keyisnotnull&&OpenModalSurfaceis{}top&&IsASheetOrAnOverlay(top)"
+            + "&&!(_openingLandings.TryGetValue(top,outOpeningLanding?opening)"
+            + "&&e.OriginalSourceisDependencyObjectcandidate&&IsWithin(candidate,opening.Surface)"
+            + "&&(e.Targetisnull||IsWithin(e.Target,opening.Surface)))",
+    };
+
+    /// <summary>Each member of <see cref="AccessKeyGateBodies"/> declared once in
+    /// <paramref name="root"/>, with exactly its reviewed body; else an offender.</summary>
+    private static List<string> AccessKeyGateOffenders(CompilationUnitSyntax root)
+    {
+        var offenders = new List<string>();
+        foreach ((string name, string expected) in AccessKeyGateBodies)
+        {
+            MethodDeclarationSyntax[] declared = [.. root.DescendantNodes()
+                .OfType<MethodDeclarationSyntax>()
+                .Where(method => method.Identifier.ValueText == name)];
+            SyntaxNode? body = declared is [{ } only] ? (SyntaxNode?)only.Body ?? only.ExpressionBody?.Expression : null;
+            if (body is null || CSharpSource.Normalize(body) != expected)
+            {
+                offenders.Add($"{AccessKeyGateFile}: {name} is {(declared.Length == 1 ? "not exactly its reviewed body" : $"declared {declared.Length} times")}, "
+                    + "so the gate may let a key press reach a control behind a sheet or refuse one inside it");
+            }
+        }
+
+        return offenders;
+    }
+
+    /// <summary>Plan 47 CB-46, PR 46-17b (#2218): the root a sheet or an overlay records
+    /// for its opening landing, which the access-key gate admits candidates within: the
+    /// element <c>MainWindow.xaml</c> names for the surface, <c>&lt;surface&gt;Overlay</c>,
+    /// but for the two overlays whose elements carry other names.</summary>
+    private static string OpeningLandingRootOf(string surface) => surface switch
+    {
+        nameof(ModalSurface.QuickOpen) => "QuickSwitcherOverlay",
+        nameof(ModalSurface.SearchOverlay) => "SearchOverlay",
+        _ => surface + "Overlay",
+    };
+
+    /// <summary>The one-stop forwarder, and the call it makes, normalized.</summary>
+    private const string OpeningLandingForwarder = "FocusWhenReady";
+
+    private const string OpeningLandingForward = "LandInOpeningSurface(which,surface,stop,stop.Focus,stillOpen)";
+
+    /// <summary><c>IsASheetOrAnOverlay</c>'s body, normalized: every surface but the
+    /// editor popover.</summary>
+    private const string SheetOrOverlayBody = "topmostis{}surface&&surface!=ModalSurface.EditorPopover";
+
+    /// <summary>Each sheet and overlay records its opening landing once, with
+    /// <see cref="OpeningLandingRootOf"/> as its root, an element
+    /// <paramref name="windowNames"/> holds; the forwarder passes its own root on; the
+    /// registration is the one write to <c>_openingLandings</c> and stores its own
+    /// <c>surface</c> parameter unchanged; and <c>IsASheetOrAnOverlay</c> is declared once
+    /// with <see cref="SheetOrOverlayBody"/>. Else an offender.</summary>
+    private static List<string> OpeningLandingRootOffenders(IEnumerable<Unit> shell, IReadOnlySet<string> windowNames)
+    {
+        var offenders = new List<string>();
+        Dictionary<string, int> recorded = Enum.GetNames<ModalSurface>()
+            .Where(name => name != nameof(ModalSurface.EditorPopover))
+            .ToDictionary(name => name, _ => 0);
+        int stores = 0;
+        int sheetOrOverlay = 0;
+        foreach (Unit unit in shell)
+        {
+            foreach (InvocationExpressionSyntax call in unit.Root.DescendantNodes()
+                .OfType<InvocationExpressionSyntax>()
+                .Where(call => call.Expression is IdentifierNameSyntax { Identifier.ValueText: "LandInOpeningSurface" or OpeningLandingForwarder }))
+            {
+                if (call.Ancestors().OfType<MethodDeclarationSyntax>().FirstOrDefault()?.Identifier.ValueText == OpeningLandingForwarder)
+                {
+                    if (CSharpSource.Normalize(call) != OpeningLandingForward)
+                    {
+                        offenders.Add($"{unit.Name}:{Line(call)}: {OpeningLandingForwarder} does not pass its own surface and root on unchanged");
+                    }
+
+                    continue;
+                }
+
+                SeparatedSyntaxList<ArgumentSyntax> arguments = call.ArgumentList.Arguments;
+                string? surface = arguments.Count >= 2
+                    && arguments[0].NameColon is null
+                    && arguments[0].Expression is MemberAccessExpressionSyntax
+                    {
+                        Expression: IdentifierNameSyntax { Identifier.ValueText: nameof(ModalSurface) },
+                    } access
+                        ? access.Name.Identifier.ValueText
+                        : null;
+                if (surface is null || !recorded.ContainsKey(surface))
+                {
+                    offenders.Add($"{unit.Name}:{Line(call)}: an opening landing names no sheet or overlay as its first argument");
+                    continue;
+                }
+
+                recorded[surface]++;
+                string root = OpeningLandingRootOf(surface);
+                if (arguments[1].NameColon is not null
+                    || arguments[1].Expression is not IdentifierNameSyntax passed
+                    || passed.Identifier.ValueText != root)
+                {
+                    offenders.Add($"{unit.Name}:{Line(call)}: {surface}'s opening landing records {arguments[1].Expression} as its root, "
+                        + $"not {root}, so the access-key gate would judge its candidates against another element");
+                }
+            }
+
+            foreach (AssignmentExpressionSyntax write in unit.Root.DescendantNodes()
+                .OfType<AssignmentExpressionSyntax>()
+                .Where(write => write.Left is ElementAccessExpressionSyntax { Expression: IdentifierNameSyntax { Identifier.ValueText: "_openingLandings" } }))
+            {
+                stores++;
+                MethodDeclarationSyntax? method = write.Ancestors().OfType<MethodDeclarationSyntax>().FirstOrDefault();
+                SeparatedSyntaxList<ParameterSyntax>? parameters = method?.ParameterList.Parameters;
+                SeparatedSyntaxList<ArgumentSyntax>? stored = (write.Right as BaseObjectCreationExpressionSyntax)?.ArgumentList?.Arguments;
+                bool storesItsOwnRoot = method is { Identifier.ValueText: "LandInOpeningSurface" }
+                    && parameters is { Count: >= 2 } named
+                    && named[0].Identifier.ValueText == "which"
+                    && named[1].Identifier.ValueText == "surface"
+                    && CSharpSource.Normalize(write.Left) == "_openingLandings[which]"
+                    && stored is { Count: >= 1 } values
+                    && values[0].NameColon is null
+                    && values[0].Expression is IdentifierNameSyntax { Identifier.ValueText: "surface" }
+                    && !method.DescendantNodes().OfType<AssignmentExpressionSyntax>()
+                        .Any(other => other.Left is IdentifierNameSyntax { Identifier.ValueText: "surface" });
+                if (!storesItsOwnRoot)
+                {
+                    offenders.Add($"{unit.Name}:{Line(write)}: a write to _openingLandings that is not LandInOpeningSurface storing its own surface");
+                }
+            }
+
+            foreach (InvocationExpressionSyntax add in unit.Root.DescendantNodes()
+                .OfType<InvocationExpressionSyntax>()
+                .Where(call => call.Expression is MemberAccessExpressionSyntax
+                {
+                    Expression: IdentifierNameSyntax { Identifier.ValueText: "_openingLandings" },
+                    Name.Identifier.ValueText: "Add" or "TryAdd",
+                }))
+            {
+                offenders.Add($"{unit.Name}:{Line(add)}: _openingLandings is written outside LandInOpeningSurface");
+            }
+
+            foreach (MethodDeclarationSyntax method in unit.Root.DescendantNodes()
+                .OfType<MethodDeclarationSyntax>()
+                .Where(method => method.Identifier.ValueText == "IsASheetOrAnOverlay"))
+            {
+                sheetOrOverlay++;
+                if (method.ExpressionBody is null || CSharpSource.Normalize(method.ExpressionBody.Expression) != SheetOrOverlayBody)
+                {
+                    offenders.Add($"{unit.Name}:{Line(method)}: IsASheetOrAnOverlay is not every surface but the editor popover");
+                }
+            }
+        }
+
+        foreach ((string surface, int count) in recorded)
+        {
+            if (count != 1)
+            {
+                offenders.Add($"{surface} records its opening landing {count} time(s), not once");
+            }
+
+            if (!windowNames.Contains(OpeningLandingRootOf(surface)))
+            {
+                offenders.Add($"MainWindow.xaml names no element {OpeningLandingRootOf(surface)}, {surface}'s root");
+            }
+        }
+
+        if (stores != 1)
+        {
+            offenders.Add($"_openingLandings is written {stores} time(s), not once, in LandInOpeningSurface");
+        }
+
+        if (sheetOrOverlay != 1)
+        {
+            offenders.Add($"IsASheetOrAnOverlay is declared {sheetOrOverlay} time(s), not once");
+        }
+
+        return offenders;
+    }
+
+    /// <summary>The names <c>MainWindow.xaml</c> gives its elements.</summary>
+    private static HashSet<string> WindowXamlNames()
+    {
+        XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
+        XElement window = ShellXaml().Single(file => file.Name == "MainWindow.xaml").Root;
+        return [.. window.DescendantsAndSelf().Select(element => (string?)element.Attribute(x + "Name")).OfType<string>()];
     }
 
     /// <summary>The owned-window guard.</summary>

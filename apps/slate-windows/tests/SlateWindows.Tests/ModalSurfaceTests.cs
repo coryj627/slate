@@ -538,6 +538,29 @@ public sealed class ModalSurfaceTests
             Settings: surface == ModalSurface.Settings);
 
     /// <summary>
+    /// #2053: the surfaces that can sit over an open Move To are exactly the three canvas
+    /// sheets and Settings. A Move To listing that lands beneath one holds its line, and the
+    /// window releases it on a change from the workspace, which holds the canvas sheets
+    /// (<c>MainWindow.MoveToMayBeOnTopAgain</c>). Settings refuses to open over Move To and
+    /// Move To over Settings, so the release path does not listen to Settings. A surface
+    /// added above Move To fails this fact, and whoever adds it must give the release path
+    /// that surface's holder.
+    /// </summary>
+    [Fact]
+    public void OnlyTheCanvasSheetsAndSettingsRankAboveMoveTo()
+    {
+        ModalSurface[] above = [.. Enum.GetValues<ModalSurface>()
+            .Where(surface => surface != ModalSurface.MoveTo
+                && ModalSurfaces.TopmostOpen(open => open == ModalSurface.MoveTo || open == surface) == surface)];
+
+        Assert.Equal(
+            new[] { ModalSurface.CanvasCardEditor, ModalSurface.CanvasCardPicker, ModalSurface.CanvasPrompt, ModalSurface.Settings },
+            above);
+        Assert.Equal(PaletteOpenDecision.Refuse, ModalSurfaces.DecideSettingsOpen(ModalSurface.MoveTo));
+        Assert.Equal(PaletteOpenDecision.Refuse, ModalSurfaces.DecideMoveToOpen(ModalSurface.Settings));
+    }
+
+    /// <summary>
     /// The topmost-open walk returns the LAST open surface in paint order,
     /// which is the one that owns the screen and the keyboard.
     /// </summary>
@@ -1679,25 +1702,32 @@ public sealed class ModalSurfaceTests
     /// press; the second click of a double-click on Next lands on the
     /// freshly revealed Create button (Next and Create share a footer
     /// position across the step panels — a TD-5 mechanics consequence
-    /// mac's sequential sheets cannot have). Both fences are
-    /// view-layer input state a headless fact cannot synthesize, so
-    /// they are pinned structurally.
+    /// mac's sequential sheets cannot have). The held-Enter fences of
+    /// the template picker, the template flow and Move To ask the
+    /// keyboard whether Enter is held (<see cref="HeldKey.IsRepeating"/>),
+    /// never WPF's <c>e.IsRepeat</c>, which any key-up ends and a missed
+    /// key-up turns on for a new press (plan 47 CB-46, PR 46-17b;
+    /// TemplateFlowHeldEnterTests and FilesPaneKeysFirstTests press the
+    /// keys). The double-click fence is pointer state a headless fact
+    /// cannot synthesize, so it is pinned structurally.
     /// </summary>
     [Fact]
     public void TheFlowFencesOneGesturePerStep()
     {
-        foreach (string handler in new[]
+        foreach ((string file, string handler) in new[]
         {
-            "TemplatePickerOverlay_PreviewKeyDown",
-            "TemplateFlowOverlay_PreviewKeyDown",
+            ("MainWindow.Templates.cs", "TemplatePickerOverlay_PreviewKeyDown"),
+            ("MainWindow.Templates.cs", "TemplateFlowOverlay_PreviewKeyDown"),
+            ("MainWindow.MoveTo.cs", "MoveToOverlay_PreviewKeyDown"),
         })
         {
             string route = CSharpSource.Normalize(
-                CSharpSource.Load("MainWindow.Templates.cs").Method(handler));
+                CSharpSource.Load(file).Method(handler));
             Assert.Contains(
-                "if(e.IsRepeat){e.Handled=true;return;}",
+                "if(HeldKey.IsRepeating(e)){e.Handled=true;return;}",
                 route,
                 StringComparison.Ordinal);
+            Assert.DoesNotContain("e.IsRepeat", route, StringComparison.Ordinal);
         }
 
         string fence = CSharpSource.Normalize(

@@ -3417,12 +3417,12 @@ public sealed class TestWaitCensus
     /// <summary>The unit project's elapsed-time ceilings as they stand. The
     /// census first read 19 here, on 2026-11-16; the sweep that followed
     /// (plan 47 CB-6) gave 17 of them a witness or a warm median and left
-    /// these two, each kept because no seam observes what the call really
-    /// waited. Its entry names the seam that would.</summary>
+    /// two, each kept because no seam observed what the call really waited.
+    /// AnchoredVaultStore.HeldWaitForTests (plan 47 46-19a) became the held
+    /// save's witness, which leaves this one. Its entry names the seam that
+    /// would.</summary>
     private static readonly (string File, string Member, int Count, string Reason)[] UnitElapsedCeilings =
     [
-        ("HeldVaultStoreFileTests.cs", "ASaveThatStaysHeldFailsAfterAShortWaitAndLeavesTheFile", 1,
-            "no-wait-witness: AnchoredVaultStore has no delay seam, so nothing observes what a held save's backoff really waited"),
         ("HotExitTests.cs", "AClosedOpenStopsWaitingForTheLastSession", 1,
             "no-wait-witness: the hot-exit open answers HotExitReasonEarlierWorkPending whether the close cancelled its wait or "
             + "HotExitReopenWait ran out; a seam that says which ended the wait would be the witness"),
@@ -3434,7 +3434,7 @@ public sealed class TestWaitCensus
     /// CB-7). With this list empty rule 2 finds nothing in the gate's
     /// project, so nothing there shows it still sees a ceiling: its planted
     /// cases (TheClockRulesSeeAPlantedFact) are its control, and the unit
-    /// project's two entries are its live ones.</summary>
+    /// project's entry is its live one.</summary>
     private static readonly (string File, string Member, int Count, string Reason)[] GateElapsedCeilings = [];
 
     [Fact]
