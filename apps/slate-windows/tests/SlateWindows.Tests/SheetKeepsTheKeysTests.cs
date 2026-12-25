@@ -6,6 +6,7 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
+using SlateWindows.Bases;
 
 namespace SlateWindows.Tests;
 
@@ -196,6 +197,114 @@ public sealed class SheetKeepsTheKeysTests
             ReferenceEquals(before, Keyboard.FocusedElement),
             $"the sheet's close left the keys on {Describe(Keyboard.FocusedElement)}, not where they were before it opened ({Describe(before)})");
     });
+
+    /// <summary>#2027's route, on the real query builder over a base tab, opened by Edit View
+    /// Filters with the keys on the base's quick filter: Space on Add condition adds one
+    /// condition, and the keys stay inside the open sheet. NVDA heard them go to the quick filter
+    /// on c4d1cd60, before #2041 declined a press's request to send them behind a sheet. A guard
+    /// for <see cref="AddConditionByKeysLandsOnTheNewConditionsField"/>, green before its fix and
+    /// after it.</summary>
+    [Fact]
+    public void SpaceOnAddConditionLeavesTheKeysInsideTheQueryBuilder() => RunSta(() =>
+    {
+        using var host = new ShownShell(BuilderFixture);
+        (FrameworkElement overlay, BaseQueryBuilderViewModel builder) = OpenTheBuilderOverABase(host);
+        Button add = ButtonOf(overlay, "BuilderAddCondition");
+        int rows = builder.ConditionRows.Count;
+        Assert.True(
+            add.Focus() && ReferenceEquals(add, Keyboard.FocusedElement),
+            $"keyboard premise: Add condition could not take the keys (they are on {Describe(Keyboard.FocusedElement)})");
+
+        Send(host, Key.Space, Keyboard.PreviewKeyDownEvent);
+        TheCaptureIsAPremise(add, "Space down");
+        Send(host, Key.Space, Keyboard.PreviewKeyUpEvent);
+
+        Assert.Equal(rows + 1, builder.ConditionRows.Count);
+        Assert.True(
+            KeysFirstRecorder.TheKeysAreIn(overlay),
+            $"Space on Add condition sent the keys behind the open builder, to {Describe(Keyboard.FocusedElement)}");
+        host.Settle();
+        Assert.Same(builder, host.Workspace.BaseQueryBuilderSheet);
+        Assert.True(
+            KeysFirstRecorder.TheKeysAreIn(overlay),
+            $"after the press settled the keys were behind the open builder, on {Describe(Keyboard.FocusedElement)}");
+    });
+
+    /// <summary>#2027: Add condition by keys, Space or Enter, puts the keys on the new condition's
+    /// expression field, where the reader types the condition (the issue's "done when"). The keys
+    /// stayed on the button, and the reader had to find the new row. The Mac's Add keeps the keys
+    /// on its button; this follows the issue instead.</summary>
+    [Theory]
+    [InlineData("Space")]
+    [InlineData("Enter")]
+    public void AddConditionByKeysLandsOnTheNewConditionsField(string press) => RunSta(() =>
+    {
+        using var host = new ShownShell(BuilderFixture);
+        (FrameworkElement overlay, BaseQueryBuilderViewModel builder) = OpenTheBuilderOverABase(host);
+        Button add = ButtonOf(overlay, "BuilderAddCondition");
+        BuilderConditionRow[] before = [.. builder.ConditionRows];
+        Assert.True(
+            add.Focus() && ReferenceEquals(add, Keyboard.FocusedElement),
+            $"keyboard premise: Add condition could not take the keys (they are on {Describe(Keyboard.FocusedElement)})");
+
+        if (press == "Space")
+        {
+            Send(host, Key.Space, Keyboard.PreviewKeyDownEvent);
+            TheCaptureIsAPremise(add, "Space down");
+            Send(host, Key.Space, Keyboard.PreviewKeyUpEvent);
+        }
+        else
+        {
+            Send(host, Key.Enter, Keyboard.PreviewKeyDownEvent);
+            Send(host, Key.Enter, Keyboard.PreviewKeyUpEvent);
+        }
+
+        BuilderConditionRow added = Assert.Single(builder.ConditionRows.Except(before));
+        Assert.True(
+            Keyboard.FocusedElement is TextBox { IsEnabled: true } field && ReferenceEquals(field.DataContext, added),
+            $"{press} on Add condition left the keys on {Describe(Keyboard.FocusedElement)}, not on the new condition's field");
+        host.Settle();
+        Assert.True(
+            Keyboard.FocusedElement is TextBox settled && ReferenceEquals(settled.DataContext, added),
+            $"after the press settled the keys were on {Describe(Keyboard.FocusedElement)}, not on the new condition's field");
+    });
+
+    /// <summary>A note and a table base over every note, for the query builder's facts.</summary>
+    private static readonly (string Path, string Text)[] BuilderFixture =
+    [
+        ("a.md", "# A\n"),
+        ("Notes.base", "filters: 'file.ext == \"md\"'\nviews:\n  - type: table\n    name: Main\n    order:\n      - file.name\n"),
+    ];
+
+    /// <summary>The real query builder over a base tab, opened by Edit View Filters with the keys
+    /// on the base's quick filter (#2027's route): the sheet, holding the keys, and its view
+    /// model.</summary>
+    private static (FrameworkElement Overlay, BaseQueryBuilderViewModel Builder) OpenTheBuilderOverABase(ShownShell host)
+    {
+        host.Workspace.OpenPath("Notes.base");
+        host.Settle();
+        host.Shell.Activate();
+        host.Settle();
+        BaseSurfaceView surface = ShownShell.Descendants(host.Shell).OfType<BaseSurfaceView>().Single(view => view.IsVisible);
+        BaseDocumentViewModel model = Assert.IsType<BaseDocumentViewModel>(surface.Model);
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => model.State == BaseLoadState.Ready, TimeSpan.FromSeconds(30)),
+            "premise: the base never loaded");
+        host.Settle();
+        TextBox quickFilter = surface.QuickFilterForTests;
+        Assert.True(
+            quickFilter.Focus() && ReferenceEquals(quickFilter, Keyboard.FocusedElement),
+            $"keyboard premise: the base's quick filter could not take the keys (they are on {Describe(Keyboard.FocusedElement)})");
+        var overlay = (FrameworkElement)host.Shell.FindName("BaseQueryBuilderOverlay");
+        host.Workspace.BasesEditViewFiltersCommand.Execute(null);
+        Assert.True(
+            PumpedDispatcher.PumpUntil(
+                () => host.Workspace.BaseQueryBuilderSheet is not null && overlay.IsKeyboardFocusWithin,
+                TimeSpan.FromSeconds(30)),
+            $"premise: the builder did not open with the keys (they are on {Describe(Keyboard.FocusedElement)})");
+        host.Settle();
+        return (overlay, host.Workspace.BaseQueryBuilderSheet!);
+    }
 
     /// <summary>The real Bulk Rename sheet over a note, opened from the editor: the sheet,
     /// and the element that held the keys before it opened.</summary>

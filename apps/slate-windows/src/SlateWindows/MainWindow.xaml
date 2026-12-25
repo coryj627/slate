@@ -2375,8 +2375,12 @@
                                 <!-- Both grids share the fill cell; exactly
                                      one is visible, so the other leaves the
                                      UIA tree entirely rather than sitting
-                                     behind it. -->
-                                <Grid>
+                                     behind it. #2165: the cell is a tab
+                                     group of its own, so a grid's summary
+                                     (TabIndex 1) sorts first beside its own
+                                     cells, after the leaf's search, not
+                                     first in the window's cycle. -->
+                                <Grid KeyboardNavigation.TabNavigation="Local">
                                     <grids:AccessibleDataGrid x:Name="BibliographyEntriesGrid"
                                                               GridAutomationId="BibliographyEntries"
                                                               Visibility="{Binding Bibliography.ShowEntries, Converter={StaticResource BooleanToVisibilityConverter}}" />
@@ -2438,6 +2442,7 @@
                                                  ItemsSource="{Binding SavedQueries}"
                                                  ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                                                  MouseDoubleClick="QueriesSavedList_DoubleClick"
+                                                 PreviewKeyDown="QueriesSavedList_PreviewKeyDown"
                                                  AutomationProperties.AutomationId="QueriesSavedList" local:SiblingNames.NamePath="Name" local:SiblingNames.Noun="query"
                                                  AutomationProperties.Name="Saved queries">
                                             <!-- #1790: a long row wraps, rather than running under the leaf's scroll bar. -->
@@ -2520,6 +2525,7 @@
                                                  ItemsSource="{Binding BaseFiles}"
                                                  ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                                                  MouseDoubleClick="QueriesBaseFilesList_DoubleClick"
+                                                 PreviewKeyDown="QueriesBaseFilesList_PreviewKeyDown"
                                                  AutomationProperties.AutomationId="QueriesBaseFilesList"
                                                  AutomationProperties.Name="Base files">
                                             <!-- #1790: a long row wraps, rather than running under the leaf's scroll bar. -->
@@ -2582,6 +2588,7 @@
                                                  ItemsSource="{Binding Dashboards}"
                                                  ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                                                  MouseDoubleClick="QueriesDashboardsList_DoubleClick"
+                                                 PreviewKeyDown="QueriesDashboardsList_PreviewKeyDown"
                                                  AutomationProperties.AutomationId="QueriesDashboardsList" local:SiblingNames.NamePath="Name" local:SiblingNames.Noun="dashboard"
                                                  AutomationProperties.Name="Dashboards">
                                             <!-- #1790: a long row wraps, rather than running under the leaf's scroll bar. -->
@@ -2631,9 +2638,13 @@
                             </DockPanel>
                             <!-- W4-6 (#738): the Base dock leaf — one
                                  docked target following the active note,
-                                 read-only. -->
+                                 read-only. #2165: a tab group of its own,
+                                 so its grid's summary (TabIndex 1) sorts
+                                 first among the dock's stops, not first in
+                                 the window's cycle. -->
                             <DockPanel Margin="12"
                                        KeyboardNavigation.DirectionalNavigation="Contained"
+                                       KeyboardNavigation.TabNavigation="Local"
                                        AutomationProperties.AutomationId="BasesDockLeafBody">
                                 <DockPanel.Style>
                                     <Style TargetType="DockPanel">
@@ -3794,8 +3805,12 @@
                                Foreground="{DynamicResource Slate.SecondaryTextBrush}"
                                Visibility="{Binding ShowEmptyState, Converter={StaticResource BooleanToVisibilityConverter}}"
                                AutomationProperties.Name="{Binding EmptyStateText}" />
+                    <!-- A tab group of its own, so the preview's summary (TabIndex 1)
+                         sorts first beside its own cells, after the sheet's fields, not
+                         first in the sheet's cycle (#2165's fault, in the sheet). -->
                     <grids:AccessibleDataGrid x:Name="BulkRenamePreviewGrid"
                                               Grid.Row="3"
+                                              KeyboardNavigation.TabNavigation="Local"
                                               Margin="0,8"
                                               MinHeight="120"
                                               MaxHeight="280"

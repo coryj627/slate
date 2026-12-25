@@ -385,6 +385,52 @@ public sealed partial class SearchFieldPublicationTests
         findings.AssertNone("The inspector's name query left layout pending as a publication ended");
     });
 
+    /// <summary>The Bulk Rename sheet's Tab cycle, with a preview shown, starts on Old property
+    /// key and ends on Close. The preview grid's summary has TabIndex 1 (AccessibleDataGrid), and
+    /// with no tab group between the grid and the sheet's own (BulkRenameOverlay, a Cycle scope)
+    /// it sorted first in the sheet's cycle: Tab from Close wrapped to the summary, and Shift+Tab
+    /// from Old property key went back to it. With the grid a tab group of its own, the summary
+    /// sorts first beside its own cells, after the sheet's fields, as #2165 has the dock's and
+    /// the bibliography's.</summary>
+    [Theory]
+    [InlineData("Tab from Close")]
+    [InlineData("Shift+Tab from Old property key")]
+    public void TabLanding_TheBulkRenameSheetsCycleStartsOnOldPropertyKeyWithAPreview(string route) => Sta(() =>
+    {
+        using var host = new ShownShell(BulkRenameFixture());
+        using var sidebar = new ShownShellSidebar(host);
+        WindowActivation.Activate(host.Shell);
+        BulkRenameViewModel sheet = OpenBulkRename(host);
+        AccessibleDataGrid grid = host.Shell.BulkRenamePreviewGrid;
+        TextBox oldKey = host.Shell.BulkRenameOldKeyTextBox;
+        Button close = Descendants<Button>(host.Shell.BulkRenameOverlay)
+            .Single(button => AutomationProperties.GetAutomationId(button) == "BulkRenameClose");
+        sheet.OldKey = "status";
+        sheet.NewKey = "state";
+        int published = 0;
+        sheet.RunPublished += () => published++;
+        sheet.Preview();
+        SettleUntil(host, () => published == 1 && !sheet.WorkInFlight, "premise: the preview never published");
+        Assert.True(grid.IsVisible && grid.Grid.Items.Count > 0, "premise: the preview shows no rows");
+        bool backward = route.StartsWith("Shift", StringComparison.Ordinal);
+        Control start = backward ? oldKey : close;
+        Control expected = backward ? close : oldKey;
+        Assert.True(
+            start.Focus() && ReferenceEquals(start, Keyboard.FocusedElement),
+            $"premise: {StopName(start)} refused the keys (they are on {Describe(Keyboard.FocusedElement)})");
+        host.Settle();
+
+        PressThroughTheWindow(host, Key.Tab, backward ? ModifierKeys.Shift : ModifierKeys.None);
+        host.Settle();
+
+        IInputElement? landed = Keyboard.FocusedElement;
+        TellTheRun($"{route}: the keys landed on {StopName(landed)}");
+        Assert.True(
+            ReferenceEquals(landed, expected),
+            $"{route} left the keys on {StopName(landed)}, not on {StopName(expected)}"
+            + (ReferenceEquals(landed, grid.SummaryRegion) ? "; the preview's summary sorts first in the sheet's cycle" : string.Empty));
+    });
+
     /// <summary>Bulk Rename's every publication into its preview grid, each raising
     /// <c>RunPublished</c>: Enter's preview, a failed preview, an apply whose worker never ran,
     /// and an apply that ran (the keys moved to Old property key first). The reader fills the
@@ -1102,10 +1148,11 @@ public sealed partial class SearchFieldPublicationTests
     /// its tab header until the keys leave the tab control. The same stops backward: after the
     /// forward walk, Shift+Tab from where it ended until the keys are back on the header, which
     /// must be the forward walk reversed. The window's whole cycle with the Bases dock shown: Tab
-    /// from the window's first stop until the keys are back on it, which must be head's cycle. The
-    /// same cycle backward (the lead's ruling (i)): Shift+Tab from the window's first stop until
-    /// the keys are back on it, which must be head's backward cycle; it reads, by name, the stop
-    /// on which Shift+Tab enters the dock (#2165 holds the dock's order). A stop is named by
+    /// from the window's first stop until the keys are back on it, which must be head's cycle as
+    /// <see cref="AssertTheWindowsCycle"/> holds it (#2165 moved the dock grid's summary into the
+    /// dock's own stops). The same cycle backward (the lead's ruling (i)): Shift+Tab from the
+    /// window's first stop until the keys are back on it, which must be head's backward cycle in
+    /// the same way; it reads, by name, the stop on which Shift+Tab enters the dock. A stop is named by
     /// <see cref="StopName"/>, and a run of stops with one
     /// name is one entry, so a grid's cells are one entry: which cells a grid realizes, and so how
     /// many of them the keys visit, depends on the window's size. Which cell the keys enter a grid
@@ -1132,9 +1179,7 @@ public sealed partial class SearchFieldPublicationTests
             IInputElement start = Keyboard.FocusedElement ?? throw new InvalidOperationException("premise: the window's first stop left the keys nowhere");
             List<string> cycle = WalkTheStops(host, start, walkBackward ? ModifierKeys.Shift : ModifierKeys.None, () => ReferenceEquals(Keyboard.FocusedElement, start));
             TellTheRun($"{route}: {string.Join(" -> ", cycle)}");
-            Assert.True(
-                cycle.SequenceEqual(heads),
-                $"{route}: the keys went {string.Join(" -> ", cycle)}, not head's {string.Join(" -> ", heads)}");
+            AssertTheWindowsCycle(route, cycle, heads, walkBackward);
             return;
         }
 
@@ -1165,6 +1210,131 @@ public sealed partial class SearchFieldPublicationTests
             forward.SequenceEqual(HeadsBaseTabOrder),
             $"{route}: the forward walk went {string.Join(" -> ", forward)}, not head's {string.Join(" -> ", HeadsBaseTabOrder)}");
     });
+
+    /// <summary>#2165: with a grid shown in the right pane, the window's Tab cycle starts on the
+    /// window's first control. A grid's summary has TabIndex 1 (AccessibleDataGrid), and with no
+    /// tab group between it and the window it sorted first in the window's own cycle: Tab past
+    /// the right pane's last stop, RightPaneMorePanels, wrapped to the summary, and the window's
+    /// traversal to its first stop left the keys on it. That was measured with the Bases dock
+    /// (#2165); the Bibliography leaf, the right pane's other host of a grid, has the same chain
+    /// by reading. The window's first control is <see cref="WindowsFirstControl"/>.</summary>
+    [Theory]
+    [InlineData("the dock", "Tab past the right pane's last stop")]
+    [InlineData("the dock", "the window's traversal to its first stop")]
+    [InlineData("the bibliography", "Tab past the right pane's last stop")]
+    [InlineData("the bibliography", "the window's traversal to its first stop")]
+    public void TabLanding_WithARightPaneGridTheCycleStartsOnTheFirstControl(string shown, string route) => Sta(() =>
+    {
+        bool dock = shown == "the dock";
+        using var host = new ShownShell(dock ? BaseFixture() : BibliographyFixture());
+        WindowActivation.Activate(host.Shell);
+        string summary;
+        if (dock)
+        {
+            _ = OpenTheDockedBase(host);
+            summary = "TextBlock(BasesDockGridSummary)";
+        }
+        else
+        {
+            _ = ShowTheBibliography(host);
+            summary = "TextBlock(BibliographyEntriesSummary)";
+        }
+
+        if (route.StartsWith("Tab", StringComparison.Ordinal))
+        {
+            Button last = host.Shell.RightPaneMorePanelsButton;
+            Assert.True(
+                last.Focus() && ReferenceEquals(last, Keyboard.FocusedElement),
+                $"premise: the right pane's last stop refused the keys (they are on {Describe(Keyboard.FocusedElement)})");
+            host.Settle();
+            PressThroughTheWindow(host, Key.Tab, ModifierKeys.None);
+            host.Settle();
+        }
+        else
+        {
+            Assert.True(
+                host.Shell.MoveFocus(new TraversalRequest(FocusNavigationDirection.First)),
+                "premise: the window's traversal to its first stop moved nothing");
+            host.Settle();
+        }
+
+        string landed = StopName(Keyboard.FocusedElement);
+        TellTheRun($"{shown}, {route}: the keys landed on {landed}");
+        Assert.True(
+            landed == WindowsFirstControl,
+            $"with {shown} shown, {route} left the keys on {landed}, not on the window's first control, {WindowsFirstControl}"
+            + (landed == summary ? "; the grid's summary sorts first in the window's cycle" : string.Empty));
+    });
+
+    /// <summary>#2165, inside the Bibliography leaf: Tab from the leaf's search box reaches the
+    /// entries' summary before their cells, so the summary is read beside the grid it counts.
+    /// By reading, with no tab group around the grid the summary sorts first in the window's
+    /// cycle, so Tab from the search box passes it by and goes to the cells; the dock's case is
+    /// the one #2165 measured. The walk goes on until the keys leave the leaf, and goes to the
+    /// test output.</summary>
+    [Fact]
+    public void TabLanding_TabFromTheBibliographysSearchReachesTheEntriesSummaryBeforeTheirCells() => Sta(() =>
+    {
+        using var host = new ShownShell(BibliographyFixture());
+        WindowActivation.Activate(host.Shell);
+        (_, TextBox field, _) = ShowTheBibliography(host);
+        FrameworkElement leaf = host.Shell.BibliographyLeafBody;
+        Assert.True(
+            field.Focus() && ReferenceEquals(field, Keyboard.FocusedElement),
+            $"premise: the bibliography's search box refused the keys (they are on {Describe(Keyboard.FocusedElement)})");
+        host.Settle();
+
+        List<string> stops = WalkTheStops(host, field, ModifierKeys.None, () => !leaf.IsKeyboardFocusWithin);
+        TellTheRun($"Tab from the bibliography's search box: {string.Join(" -> ", stops)}");
+        int summary = stops.IndexOf("TextBlock(BibliographyEntriesSummary)");
+        int cells = stops.FindIndex(stop => stop.StartsWith("cells of ", StringComparison.Ordinal));
+        Assert.True(
+            summary > 0 && cells > summary,
+            $"Tab from the bibliography's search box went {string.Join(" -> ", stops)}, not to the entries' summary before their cells");
+    });
+
+    /// <summary>#2165: the window's first control, the stop after the dock grid's summary in
+    /// head's capture of the window's cycle (<see cref="HeadsWindowCycleWithTheDock"/>).</summary>
+    private const string WindowsFirstControl = "Button(SidebarNewNote)";
+
+    /// <summary>#2165: the order guard's check of the window's cycle with the Bases dock shown,
+    /// <paramref name="cycle"/>, against head's capture of it, <paramref name="heads"/>. With the
+    /// dock's leaf body a tab group of its own the dock grid's summary leaves the cycle's ends for
+    /// the dock's own stops, and no capture of that order has been made, so the check holds the
+    /// cycle to head's by its structure: it starts and ends on
+    /// <see cref="WindowsFirstControl"/>; it has the summary once, between EmptyPaneSearchVault
+    /// and BaseRefresh in the walk's direction; and without the summary it is head's cycle without
+    /// it, both opened at the window's first control.</summary>
+    private static void AssertTheWindowsCycle(string route, List<string> cycle, string[] heads, bool backward)
+    {
+        const string summary = "TextBlock(BasesDockGridSummary)";
+        string walked = string.Join(" -> ", cycle);
+        Assert.True(
+            cycle.Count > 2 && cycle[0] == WindowsFirstControl && cycle[^1] == WindowsFirstControl,
+            $"{route}: the keys went {walked}, not from the window's first control, {WindowsFirstControl}, back to it");
+        string before = backward ? "Button(BaseRefresh)" : "Button(EmptyPaneSearchVault)";
+        string after = backward ? "Button(EmptyPaneSearchVault)" : "Button(BaseRefresh)";
+        int at = cycle.IndexOf(summary);
+        Assert.True(
+            cycle.Count(stop => stop == summary) == 1 && at > 0 && cycle[at - 1] == before && cycle[at + 1] == after,
+            $"{route}: the keys went {walked}, with the dock grid's summary not once, between {before} and {after}");
+        List<string> rest = OpenAtTheFirstControl(cycle, summary);
+        List<string> headsRest = OpenAtTheFirstControl(heads, summary);
+        Assert.True(
+            rest.SequenceEqual(headsRest),
+            $"{route}: without the dock grid's summary the keys went {string.Join(" -> ", rest)}, "
+            + $"not head's {string.Join(" -> ", headsRest)}");
+    }
+
+    /// <summary>A walked cycle's stops once round: the last entry, the return to the first, left
+    /// out, <paramref name="left"/> left out, and the rest turned to start on
+    /// <see cref="WindowsFirstControl"/>.</summary>
+    private static List<string> OpenAtTheFirstControl(IReadOnlyList<string> cycle, string left)
+    {
+        List<string> stops = [.. cycle.Take(cycle.Count - 1).Where(stop => stop != left)];
+        int first = stops.IndexOf(WindowsFirstControl);
+        return first < 0 ? stops : [.. stops.Skip(first), .. stops.Take(first)];
+    }
 
     /// <summary>CB-35b round 6, fact 7 (the second half): Shift+Tab into the base from the
     /// region after it lands on the kept row, first and only. The presses start on the status bar
@@ -5281,7 +5451,8 @@ public sealed partial class SearchFieldPublicationTests
     /// order of stops, Tab from the window's first stop until the keys are back on it, so the
     /// first and the last entry are both that stop. Captured on 2026-12-14 by hold C on head-c
     /// (head-f with M3-A's Grids.cs), from the guard's test output, in two runs that
-    /// agreed.</summary>
+    /// agreed. Since #2165 the guard holds the window's cycle to this capture by its structure
+    /// (<see cref="AssertTheWindowsCycle"/>), not entry for entry.</summary>
     private static readonly string[] HeadsWindowCycleWithTheDock =
     [
         "TextBlock(BasesDockGridSummary)",
