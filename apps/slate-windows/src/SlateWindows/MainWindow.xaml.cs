@@ -1322,6 +1322,22 @@ public partial class MainWindow : Window
         }
     }
 
+    /// <summary>#2233: what a pick from <paramref name="picker"/> takes: the highlighted card's
+    /// id, or the highlighted file's value.</summary>
+    private static string? HighlightedPick(Canvas.ICanvasPickerSheet? picker) => picker switch
+    {
+        Canvas.CanvasCardPickerViewModel card => card.SelectedRow?.NodeId,
+        Canvas.CanvasVaultFilePickerViewModel file => file.SelectedRow?.Value,
+        _ => null,
+    };
+
+    /// <summary>#2233: what a submit of <paramref name="prompt"/> reads: its text, and its
+    /// chosen row's value. The row's name counts only for a row with no value, such as
+    /// Cancel: a republish rebuilds the marks list's rows, and a card's name with its text,
+    /// under a reader who has not moved.</summary>
+    private static (string? Draft, string? Value, string? Name) PromptAnswer(Canvas.CanvasPromptViewModel? prompt) =>
+        (prompt?.Draft, prompt?.SelectedChoice?.Value, prompt?.SelectedChoice is { Value: null } choice ? choice.Name : null);
+
     private void CanvasPicker_RowsPublished(object? sender, RowsPublishedEventArgs e) =>
         PublishedList.Published(CanvasCardPickerRows, e, sender switch
         {
@@ -1988,8 +2004,25 @@ public partial class MainWindow : Window
             }
             else if (e.Key == Key.Enter && modifiers == ModifierKeys.None)
             {
-                _viewModel.Workspace.SubmitCanvasPrompt();
-                e.Handled = true;
+                // #2233: an Enter held down is one press. Its repeats submit
+                // nothing: the one that picked Connect To's card would connect it
+                // with no label, and one held from elsewhere would ungroup or
+                // write a note. One in doubt submits once it proves to be a
+                // press, and only what it was pressed on: the same prompt, with
+                // the same text and the same choice. A screen reader's or
+                // dictation's change in the wait sends no key, so the act
+                // checks for it.
+                var prompt = _viewModel.Workspace.CanvasPromptSheet;
+                var pressedOn = PromptAnswer(prompt);
+                HeldKey.Press(e, CanvasPromptOverlay, () =>
+                {
+                    if (_viewModel.Workspace is { } workspace
+                        && ReferenceEquals(workspace.CanvasPromptSheet, prompt)
+                        && PromptAnswer(prompt) == pressedOn)
+                    {
+                        workspace.SubmitCanvasPrompt();
+                    }
+                });
             }
             else if (e.Key == Key.Delete && modifiers == ModifierKeys.None)
             {
@@ -2016,8 +2049,20 @@ public partial class MainWindow : Window
             }
             else if (e.Key == Key.Enter && modifiers == ModifierKeys.None)
             {
-                _viewModel.Workspace.ConfirmCanvasCardPick();
-                e.Handled = true;
+                // #2233: the same for a pick. A repeat picks nothing, and one in
+                // doubt picks once it proves to be a press, from the picker it was
+                // pressed in, with the same row highlighted.
+                var picker = _viewModel.Workspace.CanvasCardPickerSheet;
+                string? highlighted = HighlightedPick(picker);
+                HeldKey.Press(e, CanvasCardPickerOverlay, () =>
+                {
+                    if (_viewModel.Workspace is { } workspace
+                        && ReferenceEquals(workspace.CanvasCardPickerSheet, picker)
+                        && string.Equals(HighlightedPick(picker), highlighted, StringComparison.Ordinal))
+                    {
+                        workspace.ConfirmCanvasCardPick();
+                    }
+                });
             }
 
             return;
