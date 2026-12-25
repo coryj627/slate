@@ -52,6 +52,9 @@ internal sealed class AddPropertyViewModel : BindableBase
         _announce = announce;
     }
 
+    /// <summary>The path of the note the sheet adds to. Null when it was opened for none.</summary>
+    internal string? NotePath => _intent?.Path;
+
     /// <summary>The note the sheet was opened for, for the facts that check which one.</summary>
     internal PropertyAddIntent? IntentForTests => _intent;
 

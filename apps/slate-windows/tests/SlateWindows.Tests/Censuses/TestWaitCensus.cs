@@ -3403,26 +3403,24 @@ public sealed class TestWaitCensus
     //   a member of a bool local other than Value and GetValueOrDefault
     //     (HasValue), which is read as saying nothing.
 
-    /// <summary>The unit project's elapsed-time ceilings as they stand. The
-    /// census first read 19 here, on 2026-11-16; the sweep that followed
-    /// (plan 47 CB-6) gave 17 of them a witness or a warm median and left
-    /// two, each kept because no seam observed what the call really waited.
-    /// Plan 47's 46-43a gave HotExitTests' one its witness (the reopen's
-    /// answer says whether a cancel or the wait's end stopped it), which
-    /// leaves this one. Its entry names the seam that would.</summary>
-    private static readonly (string File, string Member, int Count, string Reason)[] UnitElapsedCeilings =
-    [
-        ("HeldVaultStoreFileTests.cs", "ASaveThatStaysHeldFailsAfterAShortWaitAndLeavesTheFile", 1,
-            "no-wait-witness: AnchoredVaultStore has no delay seam, so nothing observes what a held save's backoff really waited"),
-    ];
+    /// <summary>The unit project's elapsed-time ceilings: none. The census
+    /// first read 19 here, on 2026-11-16; the sweep that followed (plan 47
+    /// CB-6) gave 17 of them a witness or a warm median and left two, each
+    /// kept because no seam observed what the call really waited. Plan 47's
+    /// 46-19a gave the held save its witness
+    /// (AnchoredVaultStore.HeldWaitForTests), and 46-43a gave HotExitTests'
+    /// one its witness (the reopen's answer says whether a cancel or the
+    /// wait's end stopped it).</summary>
+    private static readonly (string File, string Member, int Count, string Reason)[] UnitElapsedCeilings = [];
 
     /// <summary>The gate's elapsed-time ceilings: none. The one the census
     /// first read, in FocusSettleWatchTests, asserted that a watch ended
     /// inside its window; it now asserts the reads the watch made (plan 47
     /// CB-7). With this list empty rule 2 finds nothing in the gate's
     /// project, so nothing there shows it still sees a ceiling: its planted
-    /// cases (TheClockRulesSeeAPlantedFact) are its control, and the unit
-    /// project's entry is its live one.</summary>
+    /// cases (TheClockRulesSeeAPlantedFact) are its control. The unit
+    /// project's list is empty too (46-19a and 46-43a), so the planted cases
+    /// are rule 2's only control in either project.</summary>
     private static readonly (string File, string Member, int Count, string Reason)[] GateElapsedCeilings = [];
 
     [Fact]

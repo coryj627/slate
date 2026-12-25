@@ -34,6 +34,21 @@ internal sealed partial class FilesSidebarViewModel
     /// anything, judged by its path at the next run that decides.</summary>
     private FileTreeNodeViewModel? _detachedResult;
 
+    /// <summary>Plan 47 CB-46 (#1955, 7287169201.3): the detached pick, read
+    /// by the fact that it does not outlive the filter. It cannot misfire, so
+    /// only the record itself shows it pinned.</summary>
+    internal FileTreeNodeViewModel? DetachedResultForTests => _detachedResult;
+
+    /// <summary>Plan 47 CB-46 (#1955, 7287169201.2): the picked note's tree
+    /// row that a run's hand-off seated when the run dropped the reader's
+    /// result (<see cref="HandAnUnshownSelectionToTheTree"/>). A later run
+    /// that decides and lists the note again while that row is still the
+    /// selection makes the note's new row the selection, silently, marked
+    /// in the list, as the refused-query route does for
+    /// <see cref="_detachedResult"/>. Dropped by that run, by a run that finds
+    /// the selection moved, and by the reader's own selection.</summary>
+    private FileTreeNodeViewModel? _handedOffSeat;
+
     /// <summary>The last spoken count, de-duplicated on (query, scope,
     /// total) — mac's (key, total) with its <c>tagScopeAnnounceKey</c>: the
     /// same request published again with the same total (a refresh) is not
@@ -256,6 +271,15 @@ internal sealed partial class FilesSidebarViewModel
         if (query.Length == 0 && scopeTag is null)
         {
             FilterResults.Clear();
+            // Plan 47 CB-46 (#1955, 7287169201.3): the filter's records of the
+            // reader's pick end with it, on every route: the field emptied or
+            // left with only spaces, and Clear filter, which reaches here
+            // through WriteTagFilter. Else the detached pick kept its row
+            // object until the next run that decided, and a later filter that
+            // listed the note would take the selection from the tree row the
+            // reader is on once the filter ended to the note's results row.
+            _detachedResult = null;
+            _handedOffSeat = null;
             lock (_filterCancellationGate)
             {
                 _filterCompletion = previous;
@@ -266,6 +290,27 @@ internal sealed partial class FilesSidebarViewModel
             // here: a field that starts with a space is typing (the setter's
             // rule), and a clear speaks for itself after this.
             EndTransientStatus(FilteringFilesStatus);
+            if (_statusWrittenByFilter)
+            {
+                // Plan 47 CB-46 (#1955, 7167250354.3; the lead's call (g)): a
+                // run's summary still on the line, written by the filter and by
+                // no one since, is stale once the filter ends, so the line is
+                // left empty, silently. A field of spaces ends the filter with
+                // no clear sentence of its own; a clear writes its sentence
+                // after this.
+                Status = string.Empty;
+            }
+
+            if (_transientStatus is not null && _filterWroteStatusBeforeTransient)
+            {
+                // The round-2 red team's L1: another transient ("Loading
+                // files…", a tree refresh's) owns the line and remembers that
+                // summary, so its end would put the stale summary back. The
+                // memory is forgotten, and that end leaves the line empty.
+                _statusBeforeTransient = string.Empty;
+                _filterWroteStatusBeforeTransient = false;
+            }
+
             return;
         }
 
@@ -289,7 +334,7 @@ internal sealed partial class FilesSidebarViewModel
             catch (Exception exception)
             {
                 HostLog.Write(HostDiagnosticEvent.SidebarFilterFailed, exception);
-                ReportFailure("Could not filter files.");
+                ReportFilterFailure("Could not filter files.");
             }
 
             lock (_filterCancellationGate)
@@ -512,7 +557,7 @@ internal sealed partial class FilesSidebarViewModel
                     {
                         if (!cancellationToken.IsCancellationRequested)
                         {
-                            ReportFailure("Could not filter files.");
+                            ReportFilterFailure("Could not filter files.");
                             // CB-35: the failure's status line, laid out last, as a run's is.
                             FilterRowsPublished?.Invoke(this, RowsPublishedEventArgs.SelectionKept);
                         }
@@ -612,6 +657,23 @@ internal sealed partial class FilesSidebarViewModel
             : desired.FirstOrDefault(row => string.Equals(row.Path, pickedResult.Path, StringComparison.Ordinal));
         bool dropsTheSelection = decidesMatching && pickedResult is not null && listedAgain is null;
         bool comesBack = decidesMatching && pickedResult is not null && listedAgain is not null && !ReferenceEquals(listedAgain, pickedResult);
+
+        // Plan 47 CB-46 (#1955, 7287169201.2): after a hand-off the selection
+        // is the note's tree row, which is no result, so the judgement above
+        // never sees it. A run that decides and lists the note again while
+        // that row is still the selection gives it back to the list. A
+        // record whose row is no longer the selection is dropped.
+        FileTreeNodeViewModel? handedOff = _handedOffSeat is { } recorded && ReferenceEquals(SelectedNode, recorded)
+            ? recorded
+            : null;
+        if (handedOff is null)
+        {
+            _handedOffSeat = null;
+        }
+
+        FileTreeNodeViewModel? handedBack = decidesMatching && handedOff is not null
+            ? desired.FirstOrDefault(row => string.Equals(row.Path, handedOff.Path, StringComparison.Ordinal))
+            : null;
         if (!decidesMatching && pickedResult is not null)
         {
             _detachedResult = pickedResult;
@@ -654,6 +716,10 @@ internal sealed partial class FilesSidebarViewModel
         if (dropsTheSelection)
         {
             HandAnUnshownSelectionToTheTree(pickedRowOnly: true);
+            // Plan 47 CB-46 (#1955, 7287169201.2): the note's own tree row the
+            // hand-off seated, if it seated one, for a later run that lists the
+            // note again.
+            _handedOffSeat = SelectedNode is { } seatedRow && InTree(seatedRow) ? seatedRow : null;
         }
         else if (comesBack && listedAgain is not null)
         {
@@ -666,6 +732,21 @@ internal sealed partial class FilesSidebarViewModel
             }
 
             ResultsMarkSetter?.Invoke(listedAgain);
+        }
+        else if (handedBack is not null && handedOff is not null)
+        {
+            // Plan 47 CB-46 (#1955, 7287169201.2): the note a hand-off seated
+            // in the tree, listed again: its new row is the selection, as the
+            // pick was, and the list marks it, silently, as above. The tree's
+            // row gives back the tree's selection the hand-off gave it.
+            _handedOffSeat = null;
+            if (SetField(ref _selectedNode, handedBack, nameof(SelectedNode)))
+            {
+                RaiseCommandStates();
+            }
+
+            handedOff.IsSelected = false;
+            ResultsMarkSetter?.Invoke(handedBack);
         }
     }
 
@@ -712,7 +793,7 @@ internal sealed partial class FilesSidebarViewModel
         if (outcome.Error is not null)
         {
             _statusToReassert = null;
-            ReportFailure(outcome.Error);
+            ReportFilterFailure(outcome.Error);
         }
         else if (automatic && _statusToReassert is string reassert)
         {
@@ -728,7 +809,7 @@ internal sealed partial class FilesSidebarViewModel
             // A USER-driven filter supersedes any pending mutation
             // reassert — the user asked for the summary.
             _statusToReassert = null;
-            Status = outcome.AudioSummary;
+            WriteFilterStatus(outcome.AudioSummary);
             if (_lastFilterAnnouncement != (query, scopeTag, outcome.Total))
             {
                 _lastFilterAnnouncement = (query, scopeTag, outcome.Total);
@@ -741,6 +822,21 @@ internal sealed partial class FilesSidebarViewModel
             }
         }
     }
+
+    /// <summary>Plan 47 CB-46 (#1955, the round-2 red team's N2): a filter run's
+    /// failure, shown and said as <see cref="ReportFailure(string, bool, bool)"/> says it,
+    /// and marked as the filter's line, so the filter's end can leave the line empty while
+    /// no one else has written it since. A run with the filter still on writes its own
+    /// line over it; only the end of the filter blanks it.</summary>
+    private void ReportFilterFailure(string message) =>
+        ReportFailure(message, writtenByFilter: true);
+
+    /// <summary>Plan 47 CB-46 (#1955, 7167250354.3): a line the filter writes,
+    /// a run's summary, marked as the filter's
+    /// (<see cref="_statusWrittenByFilter"/>), so the filter's end can leave
+    /// the line empty while no one else has written it since.</summary>
+    private void WriteFilterStatus(string text) =>
+        WriteStatus(text, writtenByTree: false, writtenByFilter: true);
 
     private sealed record FilterOutcome(
         IReadOnlyList<FileSummary> Files,

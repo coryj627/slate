@@ -6148,13 +6148,21 @@ public sealed class SaveChainAdmissionTests
     /// reach core's bound, so the slice is set to two through the
     /// workspace's seam and every lookup is counted: each read of the three
     /// open notes is two lookups, of two paths and one. Red by mutation: one
-    /// unsliced lookup over the open tabs.</summary>
+    /// unsliced lookup over the open tabs. Every checked note without an open
+    /// tab already holds the tag, so core reads each and writes only the two
+    /// the fact looks at: 1,024 writes took 23 to 71 s in a home VM, and past
+    /// the 120 s bound once (main at 42430b21).</summary>
     [Fact]
     public void ATagEditOverMoreNotesThanOneIndexLookupTakesStillReconcilesAndSpeaks() => RunSta(() =>
     {
         const string Outside = "# Changed outside Slate\n";
         const int Count = 1_025;
-        (string Path, string Text)[] files = [.. Enumerable.Range(0, Count).Select(n => ($"n{n:D4}.md", $"# Note {n}\n"))];
+        (string Path, string Text)[] files =
+        [
+            .. Enumerable.Range(0, Count).Select(n => (
+                $"n{n:D4}.md",
+                n is 0 or 500 or Count - 1 ? $"# Note {n}\n" : $"---\ntags:\n  - probe\n---\n# Note {n}\n")),
+        ];
         Assert.True(Count > SlateUniffiMethods.MaxIndexedHashPaths(), "premise: the notes fit one index lookup");
         using var h = new Vault("tag-edit-past-one-lookup", files);
         WorkspaceTabViewModel first = h.OpenNow("n0000.md");
@@ -6183,7 +6191,7 @@ public sealed class SaveChainAdmissionTests
             Assert.Equal("# Note 500\n", skipped.Text);
             Assert.Equal(Outside, h.Read("n0500.md"));
             A11yEvent.HostComposed summary = Assert.IsType<A11yEvent.HostComposed>(Assert.Single(h.Events, IsTagSummary));
-            Assert.Equal("Tagged 1,024 files with #probe.", summary.Text);
+            Assert.Equal("Tagged 2 files with #probe.", summary.Text);
         }
         finally
         {
@@ -7955,6 +7963,57 @@ public sealed class SaveChainAdmissionTests
         Assert.True(
             pendingAtPublication == true,
             "the landed restore left no task-index repair pending at its publication");
+    });
+
+    /// <summary>Plan 47 PR 46-62 (the owner's call): a Restore As whose copy
+    /// landed and whose index commit failed (#1123) is a Restore As, said the
+    /// way a version restore that landed is. It says the version was restored
+    /// as the copy, then core's caveat, both before the row's answer, and
+    /// raises no alert. The row is answered that it worked, and the copy
+    /// opens. Main raised a modal "Restored, not yet indexed" box, with a
+    /// title the host composed, in place of the caveat.</summary>
+    [Fact]
+    public void ARestoreAsThatLandedUnindexedSaysRestoredAsThenTheCaveatAndRaisesNoAlert() => RunSta(() =>
+    {
+        const string Destination = "cb46-62-landed-copy.md";
+        using var h = new Vault("cb46-62-landed-copy", ("a.md", "v0\n"));
+        HistoryVersionRow version = AnOlderVersion(h);
+        var alerts = new List<string>();
+        var answers = new List<(bool Ok, string? Refusal, int SpokenBefore)>();
+        h.Workspace.HistoryAlert = (title, message) => alerts.Add($"{title}: {message}");
+        h.Events.Clear();
+        try
+        {
+            WhileWritesLandUnindexed(
+                h,
+                "cb46-62-landed-copy",
+                () => h.Workspace.CommitRestoreAsVersion(
+                    version.ContentHashAfter,
+                    version.AbsoluteDate,
+                    Destination,
+                    (ok, refusal) => answers.Add((ok, refusal, h.Events.Count))),
+                () => answers.Count > 0,
+                "the landed Restore As answering its row");
+
+            Assert.Empty(alerts);
+            (bool Ok, string? Refusal, int SpokenBefore) answer = Assert.Single(answers);
+            Assert.True(answer.Ok, answer.Refusal);
+            A11yEvent.RestoredFileAs restored = Assert.IsType<A11yEvent.RestoredFileAs>(
+                Assert.Single(h.Events, e => e is A11yEvent.RestoredFileAs));
+            Assert.Equal(Destination, restored.Filename);
+            A11yEvent.CreatePublishedUnindexed caveat = Assert.IsType<A11yEvent.CreatePublishedUnindexed>(
+                Assert.Single(h.Events, e => e is A11yEvent.CreatePublishedUnindexed));
+            Assert.Equal(Destination, caveat.Name);
+            Assert.Contains(LandedUnindexedDetail, caveat.Reason, StringComparison.Ordinal);
+            Assert.True(h.Events.IndexOf(restored) < h.Events.IndexOf(caveat), "the caveat came before the Restore As's own line");
+            Assert.True(h.Events.IndexOf(caveat) < answer.SpokenBefore, "the row was answered before the caveat was said");
+            Assert.Equal(V1, h.Read(Destination));
+            Assert.Contains(h.Workspace.Groups.SelectMany(group => group.Tabs), tab => tab.Path == Destination);
+        }
+        finally
+        {
+            h.ReleaseAndDrain();
+        }
     });
 
     /// <summary>Runs <paramref name="act"/> with core's after-write fault seam

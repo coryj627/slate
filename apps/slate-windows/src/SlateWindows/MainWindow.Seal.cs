@@ -126,6 +126,13 @@ public partial class MainWindow
             return false;
         }
 
+        // Plan 47 CB-46 (#2222): an Enter held through the seal is still held when it lifts, so
+        // the held-key rule sees the keys the seal takes. It acts on none of them.
+        if (inTheShellsWindow && input is KeyEventArgs key)
+        {
+            HeldKey.Saw(key);
+        }
+
         // T9: Escape dismisses an open palette, sealed or not — the one key
         // that acts. With the palette closed it has nothing to dismiss.
         if (inTheShellsWindow
@@ -149,6 +156,11 @@ public partial class MainWindow
     }
 
     private void Window_PreviewKeyUp(object sender, KeyEventArgs e) => _ = SealTakes(e);
+
+    /// <summary>Plan 47 CB-46 (#2222): the window's content sees each key-up the seal let past,
+    /// for the held-key rule. It handles nothing. The window's own key-up handler is the seal's
+    /// admission and nothing else.</summary>
+    private void Content_PreviewKeyUp(object sender, KeyEventArgs e) => HeldKey.Saw(e);
 
     private void Window_PreviewTextInput(object sender, TextCompositionEventArgs e) => _ = SealTakes(e);
 
@@ -183,13 +195,42 @@ public partial class MainWindow
 
     /// <summary>The access key manager raises this on each candidate
     /// element to learn its target; under the seal, no element in the
-    /// shell is one. Registered past handled so a menu item's own answer
-    /// cannot hide the candidate from it.</summary>
+    /// shell is one. Otherwise, while a sheet or an overlay is the topmost
+    /// surface, no element outside it is one (plan 47 CB-46, #2218): a key
+    /// pressed in a sheet, with Alt or without, presses nothing behind it,
+    /// on the welcome view or the workspace. Registered past handled so a
+    /// menu item's own answer cannot hide the candidate from it.</summary>
     private void Window_AccessKeyPressed(object sender, AccessKeyPressedEventArgs e)
     {
         if (SealTakes(e))
         {
             e.Target = null;
         }
+        else if (IsBehindTheTopmostSurface(e))
+        {
+            e.Target = null;
+        }
     }
+
+    /// <summary>Whether a key press's candidate, or the target it has been
+    /// given, lies outside the topmost surface while that surface is a sheet
+    /// or an overlay. The editor popover is neither, so a key pressed in it
+    /// reaches what it did before (contract 30 TR-7, CB-38b rule A). Inside
+    /// is judged by an element's visual parents, then its logical ones where
+    /// a visual chain ends, up to the surface's root: a popup opened from
+    /// inside the surface, a combo box's list among them, counts as inside,
+    /// since its root's logical parent is the Popup in the surface. The
+    /// target is judged as well as the candidate because a label inside the
+    /// surface answers with its own target, which can lie behind it. A
+    /// surface with no opening landing recorded admits no candidate. Only a
+    /// press carries a key: UI Automation's read of an element's access key
+    /// carries none, and is answered as before.</summary>
+    private bool IsBehindTheTopmostSurface(AccessKeyPressedEventArgs e) =>
+        e.Key is not null
+        && OpenModalSurface is { } top
+        && IsASheetOrAnOverlay(top)
+        && !(_openingLandings.TryGetValue(top, out OpeningLanding? opening)
+            && e.OriginalSource is DependencyObject candidate
+            && IsWithin(candidate, opening.Surface)
+            && (e.Target is null || IsWithin(e.Target, opening.Surface)));
 }

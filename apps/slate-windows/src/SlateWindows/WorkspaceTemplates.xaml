@@ -633,8 +633,8 @@
                                 <DataTrigger Binding="{Binding IsDirty}" Value="True">
                                     <Setter Property="IsEnabled" Value="True" />
                                 </DataTrigger>
-                                <DataTrigger Binding="{Binding WriteInFlight}" Value="True">
-                                    <Setter Property="IsEnabled" Value="False" />
+                                <DataTrigger Binding="{Binding SaveStaysOn}" Value="True">
+                                    <Setter Property="IsEnabled" Value="True" />
                                 </DataTrigger>
                             </Style.Triggers>
                         </Style>

@@ -915,16 +915,45 @@ internal sealed class ConnectionsLeafView : UserControl
 
     private void OnTreeKeyDown(object sender, KeyEventArgs e)
     {
-        if (TryHandleTreeKey(e.Key == Key.System ? e.SystemKey : e.Key, Keyboard.Modifiers))
+        _treeKeyDown = e;
+        try
         {
-            e.Handled = true;
+            if (TryHandleTreeKey(e.Key == Key.System ? e.SystemKey : e.Key, Keyboard.Modifiers))
+            {
+                e.Handled = true;
+            }
         }
+        finally
+        {
+            _treeKeyDown = null;
+        }
+
         // The Menu key and Shift+F10 are WPF's: its popup service raises
         // ContextMenuOpening on the focused row and opens the tree's
         // persistent menu (the grid's route, `AccessibleDataGrid`). B1 opened
         // a menu of its own here as well and marked the key handled, and the
         // two answers to the one key left NO menu open on the Menu key
         // (W6-2 PR B2's journey, T6).
+    }
+
+    /// <summary>The key-down <see cref="TryHandleTreeKey"/> is answering, null when a fact
+    /// calls it.</summary>
+    private KeyEventArgs? _treeKeyDown;
+
+    /// <summary>Plan 47 CB-46 (#2222): the grid's rule, for the tree. An Enter held down is one
+    /// press, so one held from whatever brought the keys here opens no note, creates no missing
+    /// one and folds no group. One in doubt acts a moment later on the row, and with the
+    /// modifiers, it was pressed with: <see cref="TryHandleTreeKey"/> has read both by then.</summary>
+    private void OnePressOneStep(Action act)
+    {
+        if (_treeKeyDown is { } e)
+        {
+            HeldKey.Press(e, _tree, act);
+        }
+        else
+        {
+            act();
+        }
     }
 
     /// <summary>The tree's key owner, for the facts (Back's shape, <see
@@ -946,14 +975,14 @@ internal sealed class ConnectionsLeafView : UserControl
         ConnectionsRowViewModel? current = SelectorFocus.FocusedOrSelectedItem(_tree) as ConnectionsRowViewModel;
         switch (TreeKeyFor(key, modifiers))
         {
-            case ConnectionsTreeKey.Activate when current is { Row: not null }:
-                model.Activate(current.Row, newTab: false);
+            case ConnectionsTreeKey.Activate when current is { Row: { } row }:
+                OnePressOneStep(() => model.Activate(row, newTab: false));
                 return true;
-            case ConnectionsTreeKey.ActivateInNewTab when current is { Row: not null }:
-                model.Activate(current.Row, newTab: true);
+            case ConnectionsTreeKey.ActivateInNewTab when current is { Row: { } row }:
+                OnePressOneStep(() => model.Activate(row, newTab: true));
                 return true;
-            case ConnectionsTreeKey.Activate when current is { IsGroup: true }:
-                current.IsExpanded = !current.IsExpanded;
+            case ConnectionsTreeKey.Activate when current is { IsGroup: true } group:
+                OnePressOneStep(() => group.IsExpanded = !group.IsExpanded);
                 return true;
             case ConnectionsTreeKey.PreviousGroup:
                 JumpGroup(down: false);

@@ -308,6 +308,84 @@ public sealed partial class FilesRegionLandingTests
         AssertNothingOpenedOrSaid(host, opened, arm);
     });
 
+    /// <summary>Plan 47 CB-46 (#1955, 7287169201.1): the reader selects a
+    /// folder's "Loading…" row while the folder loads, the keys leave the
+    /// tree, and the tree scrolls (a mouse wheel over it) until its recycling
+    /// panel lets go of the folder's row. The folder's own load then replaces
+    /// the "Loading…" row while no container shows the folder. WPF moves
+    /// the selection off a folder's replaced row only from the folder's own
+    /// container (<c>TreeViewItem.OnItemsChanged</c>), so the tree and the
+    /// sidebar both keep the replaced row, which no list and no tree holds.
+    /// The next publication, in which no root row leaves, lets the sidebar's
+    /// selection go, silently: no row the tree shows is selected, nothing
+    /// opens and nothing is said. WPF's own selection
+    /// (<c>TreeView.SelectedItem</c>) still names the replaced row, held by a
+    /// container no tree level shows; the publication does not reach it.
+    /// Before, the publication took the row for a list's row, whose file it
+    /// looks up, and a placeholder has no file, so no publication ever let go
+    /// of it. With the folder's row shown, the load itself moves the
+    /// selection to the folder (46-16a's precheck), so this is the route that
+    /// keeps the row.</summary>
+    [Fact]
+    public void APlaceholderTheFoldersLoadReplacedLetsGoOfTheSelection() => RunSta(() =>
+    {
+        using var host = new Host();
+        (string, DateTime)[] notes = [("docs/a.md", DateTime.Now), ("docs/b.md", DateTime.Now), .. Enumerable.Range(0, 150).Select(index => ($"r{index:D3}.md", DateTime.Now))];
+        SeedNotes(host, notes);
+        host.Initialize();
+        List<string> opened = TrackOpens(host);
+        FileTreeNodeViewModel docs = host.Sidebar.RootNodes.Single(node => node.Path == "docs");
+        host.HoldTreeWork();
+        docs.IsExpanded = true;
+        host.Pane.UpdateLayout();
+        PumpedDispatcher.Drain();
+        FileTreeNodeViewModel loading = Assert.Single(docs.Children);
+        Assert.True(loading is { IsPlaceholder: true, Name: "Loading…" }, $"premise: docs shows {loading.Name}, not its Loading… row");
+
+        // The reader's arrow or click: the row takes the keys and selects itself.
+        Assert.True(ContainerOf(host, loading).Focus(), "premise: the Loading… row did not take the keys");
+        PumpedDispatcher.Drain();
+        Assert.True(ReferenceEquals(loading, host.Tree.SelectedItem), "premise: the Loading… row's focus did not select it in the tree");
+        Assert.True(ReferenceEquals(loading, host.Sidebar.SelectedNode), "premise: the Loading… row's focus did not select it in the sidebar");
+
+        // The keys leave the tree (a row with the keys is never recycled), and
+        // the tree scrolls to its end, far past docs.
+        Assert.True(host.Beside.Focus(), "premise: the keys did not leave the tree");
+        ShownShell.Descendants(host.Tree).OfType<ScrollViewer>().First().ScrollToBottom();
+        Assert.True(PumpedDispatcher.PumpUntil(DocsRowRecycled), "premise: the scroll left docs' row its container");
+        ResetLog(host, opened);
+
+        host.ReleaseTreeWork();
+        Assert.True(PumpedDispatcher.PumpUntil(() => docs.HasLoadedChildren), "premise: docs never listed its rows");
+        PumpedDispatcher.PumpUntilDrained(host.Sidebar.ChildExpansionCompletion);
+        Assert.DoesNotContain(loading, EveryRow(host.Sidebar.RootNodes));
+        Assert.True(ReferenceEquals(loading, host.Sidebar.SelectedNode), $"premise: the folder's load moved the selection to {host.Sidebar.SelectedNode?.Path ?? "nothing"}");
+        Assert.True(ReferenceEquals(loading, host.Tree.SelectedItem), $"premise: the folder's load moved the tree's selection to {(host.Tree.SelectedItem as FileTreeNodeViewModel)?.Path ?? "nothing"}");
+        AssertNothingOpenedOrSaid(host, opened, "the folder's load");
+
+        host.Sidebar.Refresh();
+        Settle(host);
+
+        Assert.False(
+            ReferenceEquals(loading, host.Sidebar.SelectedNode),
+            "the selection is still the Loading… row docs' own load replaced, which no list and no tree holds");
+        Assert.True(host.Sidebar.SelectedNode is null, $"the publication moved the selection to {host.Sidebar.SelectedNode?.Path}");
+        Assert.DoesNotContain(EveryRow(host.Sidebar.RootNodes), node => node.IsSelected);
+        AssertNothingOpenedOrSaid(host, opened, "the publication");
+
+        // WPF's own half: no root row left, so nothing in the publication
+        // reaches the tree's selection, which still names the replaced row.
+        Assert.True(
+            ReferenceEquals(loading, host.Tree.SelectedItem),
+            $"the tree's own selection moved off the replaced row, to {(host.Tree.SelectedItem as FileTreeNodeViewModel)?.Path ?? "nothing"}");
+
+        bool DocsRowRecycled()
+        {
+            host.Pane.UpdateLayout();
+            return host.Tree.ItemContainerGenerator.ContainerFromItem(docs) is null;
+        }
+    });
+
     /// <summary>D7: the reader clears the filter (the field emptied, the field
     /// left with only spaces, Escape in the field, or Clear filter, which the
     /// button and the palette run) after picking a result, as picked or after
@@ -1456,6 +1534,205 @@ public sealed partial class FilesRegionLandingTests
         Assert.True(m.IsSelected, "the tree's own row let go of m.md");
         AssertNothingOpenedOrSaid(host, opened, "the runs");
     });
+
+    /// <summary>Plan 47 CB-46 (#1955, 7287169201.2): the same return after a
+    /// hand-off. The reader picks a result, types so it drops while the tree
+    /// shows the note's own row, and the hand-off seats that row, silently;
+    /// then the reader types back to a query that lists the note again. Its
+    /// new row becomes the selection, silently, and the list marks it, as
+    /// the refused-query route does, and the tree's row the hand-off seated
+    /// lets go of the tree's selection. Nothing opens and nothing is said.
+    /// Before, the note came back as an unmarked row while the selection
+    /// stayed on the hidden tree row.</summary>
+    [Fact]
+    public void ANoteAHandOffSeatedInTheTreeComesBackAsTheSelection() => RunSta(() =>
+    {
+        using var host = new Host();
+        SeedNotes(host, ("m.md", DateTime.Now), ("alpha a.md", DateTime.Now), ("alpha b.md", DateTime.Now));
+        File.WriteAllText(Path.Combine(host.Root, "alpha b.md"), "# alpha b\n\n#todo\n");
+        host.Initialize();
+        List<string> opened = TrackOpens(host);
+        FileTreeNodeViewModel m = host.Sidebar.RootNodes.Single(node => node.Path == "m.md");
+        SelectAndLand(host, m);
+        FilterFor(host, "alpha", 2);
+        ListBox list = host.ElementWithId<ListBox>("SidebarFilterResults");
+        FileTreeNodeViewModel result = PickInList(host, "SidebarFilterResults", host.Sidebar.FilterResults, "alpha a.md");
+        ResetLog(host, opened);
+
+        host.Sidebar.FilterText = "alpha #todo";
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => host.Sidebar.FilterCompletion.IsCompleted && host.Sidebar.FilterResults.Count == 1 && host.Sidebar.FilterResults[0].Path == "alpha b.md"),
+            $"premise: the run did not list alpha b.md alone ({string.Join(", ", host.Sidebar.FilterResults.Select(row => row.Path))})");
+        FileTreeNodeViewModel note = host.Sidebar.RootNodes.Single(node => node.Path == "alpha a.md");
+        Assert.True(ReferenceEquals(note, host.Sidebar.SelectedNode), $"premise: the drop left the selection on {host.Sidebar.SelectedNode?.Path ?? "nothing"}, not the tree's row of alpha a.md");
+        host.Sidebar.FilterText = "alpha";
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => host.Sidebar.FilterCompletion.IsCompleted && host.Sidebar.FilterResults.Count == 2),
+            "premise: the run did not list both notes again");
+        Settle(host);
+
+        FileTreeNodeViewModel back = host.Sidebar.FilterResults.Single(row => row.Path == "alpha a.md");
+        Assert.True(
+            ReferenceEquals(back, host.Sidebar.SelectedNode),
+            $"the selection is {(ReferenceEquals(host.Sidebar.SelectedNode, note) ? "the hidden tree row of alpha a.md" : ReferenceEquals(host.Sidebar.SelectedNode, result) ? "the dropped result row" : host.Sidebar.SelectedNode?.Path ?? "nothing")}, not the note's listed row");
+        Assert.Same(back, list.SelectedItem);
+        Assert.False(note.IsSelected, "the tree's row of alpha a.md still holds the tree's selection");
+        AssertNothingOpenedOrSaid(host, opened, "the runs");
+    });
+
+    /// <summary>Plan 47 CB-46 (#1955, 7287169201.2; the round-2 red team's
+    /// N1): the same return when a publication rebuilt the seated row in
+    /// between. Under date groups, the hand-off seats the note's row in
+    /// Older; the note is rewritten outside Slate, so the rescan's
+    /// publication rebuilds its row under Today and re-seats the selection
+    /// there, silently. Typing back to a query that lists the note still
+    /// makes its new results row the selection, marked in the list, and the
+    /// rebuilt tree row lets go of the tree's selection. Before, the record
+    /// named the row the publication replaced, so the next run dropped it
+    /// and the note came back unmarked.</summary>
+    [Fact]
+    public void ANoteAHandOffSeatedComesBackAfterAPublicationRebuiltItsRow() => RunSta(() =>
+    {
+        using var host = new Host();
+        SeedNotes(host, ("m.md", DateTime.Today.AddMinutes(1)), ("alpha a.md", DaysBack(60)), ("alpha b.md", DaysBack(61)));
+        string tagged = Path.Combine(host.Root, "alpha b.md");
+        File.WriteAllText(tagged, "# alpha b\n\n#todo\n");
+        File.SetLastWriteTime(tagged, DaysBack(61));
+        host.Initialize();
+        UseDateGroups(host);
+        List<string> opened = TrackOpens(host);
+        FileTreeNodeViewModel m = RowIn(GroupHeader(host, "Today"), "m.md");
+        SelectAndLand(host, m);
+        FilterFor(host, "alpha", 2);
+        ListBox list = host.ElementWithId<ListBox>("SidebarFilterResults");
+        _ = PickInList(host, "SidebarFilterResults", host.Sidebar.FilterResults, "alpha a.md");
+        host.Sidebar.FilterText = "alpha #todo";
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => host.Sidebar.FilterCompletion.IsCompleted && host.Sidebar.FilterResults.Count == 1 && host.Sidebar.FilterResults[0].Path == "alpha b.md"),
+            $"premise: the run did not list alpha b.md alone ({string.Join(", ", host.Sidebar.FilterResults.Select(row => row.Path))})");
+        FileTreeNodeViewModel seated = RowIn(GroupHeader(host, "Older"), "alpha a.md");
+        Assert.True(ReferenceEquals(seated, host.Sidebar.SelectedNode), $"premise: the drop left the selection on {host.Sidebar.SelectedNode?.Path ?? "nothing"}, not the tree's row of alpha a.md");
+        ResetLog(host, opened);
+
+        RewriteOutsideSlate(host, "alpha a.md", DateTime.Now);
+        RescanAndRefresh(host);
+        Assert.True(PumpedDispatcher.PumpUntil(() => host.Sidebar.FilterCompletion.IsCompleted), "premise: the publication's run never ended");
+        FileTreeNodeViewModel rebuilt = RowIn(GroupHeader(host, "Today"), "alpha a.md");
+        Assert.False(ReferenceEquals(rebuilt, seated), "premise: the publication kept the seated row");
+        Assert.True(ReferenceEquals(rebuilt, host.Sidebar.SelectedNode), $"premise: the publication did not re-seat the selection on the rebuilt row ({host.Sidebar.SelectedNode?.Path ?? "nothing"})");
+        host.Sidebar.FilterText = "alpha";
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => host.Sidebar.FilterCompletion.IsCompleted && host.Sidebar.FilterResults.Count == 2),
+            "premise: the run did not list both notes again");
+        Settle(host);
+
+        FileTreeNodeViewModel back = host.Sidebar.FilterResults.Single(row => row.Path == "alpha a.md");
+        Assert.True(
+            ReferenceEquals(back, host.Sidebar.SelectedNode),
+            $"the selection is {(ReferenceEquals(host.Sidebar.SelectedNode, rebuilt) ? "the rebuilt tree row of alpha a.md" : host.Sidebar.SelectedNode?.Path ?? "nothing")}, not the note's listed row");
+        Assert.Same(back, list.SelectedItem);
+        Assert.False(rebuilt.IsSelected, "the rebuilt tree row of alpha a.md still holds the tree's selection");
+        AssertNothingOpenedOrSaid(host, opened, "the publication and the runs");
+    });
+
+    /// <summary>Plan 47 CB-46 (#1955, 7287169201.3): a refused query leaves
+    /// the reader's result detached, and the filter's end (the field emptied,
+    /// the field left with only spaces, or Clear filter) hands the selection
+    /// to the note's tree row. The detached pick goes with the filter: no
+    /// record keeps that row object once the filter has ended. Before, only
+    /// the next run that decided let go of it, possibly never in the
+    /// session.</summary>
+    [Theory]
+    [InlineData("emptied")]
+    [InlineData("whitespace")]
+    [InlineData("clear filter")]
+    public void TheFiltersEndForgetsADetachedPick(string route) => RunSta(() =>
+    {
+        using var host = new Host();
+        SeedNotes(host, ("m.md", DateTime.Now), ("alpha a.md", DateTime.Now), ("alpha b.md", DateTime.Now));
+        host.Initialize();
+        FileTreeNodeViewModel m = host.Sidebar.RootNodes.Single(node => node.Path == "m.md");
+        SelectAndLand(host, m);
+        FilterFor(host, "alpha", 2);
+        FileTreeNodeViewModel result = PickInList(host, "SidebarFilterResults", host.Sidebar.FilterResults, "alpha a.md");
+        host.Sidebar.FilterText = "alpha #";
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => host.Sidebar.FilterCompletion.IsCompleted && host.Sidebar.FilterResults.Count == 0 && host.Sidebar.Status == "Filter could not be applied."),
+            $"premise: the run did not fail (status '{host.Sidebar.Status}', {host.Sidebar.FilterResults.Count} results)");
+        Assert.True(ReferenceEquals(result, host.Sidebar.DetachedResultForTests), "premise: the failed run did not hold the pick detached");
+
+        EndTheFilter(host, route);
+        Settle(host);
+
+        Assert.False(host.Sidebar.IsFilterActive, "premise: the filter is still on");
+        Assert.True(
+            host.Sidebar.DetachedResultForTests is null,
+            $"{route}: the detached pick {host.Sidebar.DetachedResultForTests?.Path} outlived the filter");
+    });
+
+    /// <summary>Plan 47 CB-46 (#1955, 7287169201.2 and .3): the hand-off's
+    /// record goes with the filter too. A run drops the reader's result and
+    /// the hand-off seats the note's tree row; the filter ends, and the
+    /// reader, on that tree row now shown, filters again for a query that
+    /// lists the note. The selection stays the tree's row and the list marks
+    /// nothing, as for any tree row selected when a filter starts. A record
+    /// kept past the filter's end would make the note's results row the
+    /// selection.</summary>
+    [Theory]
+    [InlineData("emptied")]
+    [InlineData("whitespace")]
+    [InlineData("clear filter")]
+    public void AFilterAfterTheFiltersEndLeavesAHandedOffNoteOnItsTreeRow(string route) => RunSta(() =>
+    {
+        using var host = new Host();
+        SeedNotes(host, ("m.md", DateTime.Now), ("alpha a.md", DateTime.Now), ("alpha b.md", DateTime.Now));
+        File.WriteAllText(Path.Combine(host.Root, "alpha b.md"), "# alpha b\n\n#todo\n");
+        host.Initialize();
+        List<string> opened = TrackOpens(host);
+        FileTreeNodeViewModel m = host.Sidebar.RootNodes.Single(node => node.Path == "m.md");
+        SelectAndLand(host, m);
+        FilterFor(host, "alpha", 2);
+        ListBox list = host.ElementWithId<ListBox>("SidebarFilterResults");
+        _ = PickInList(host, "SidebarFilterResults", host.Sidebar.FilterResults, "alpha a.md");
+        host.Sidebar.FilterText = "alpha #todo";
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => host.Sidebar.FilterCompletion.IsCompleted && host.Sidebar.FilterResults.Count == 1 && host.Sidebar.FilterResults[0].Path == "alpha b.md"),
+            $"premise: the run did not list alpha b.md alone ({string.Join(", ", host.Sidebar.FilterResults.Select(row => row.Path))})");
+        FileTreeNodeViewModel note = host.Sidebar.RootNodes.Single(node => node.Path == "alpha a.md");
+        Assert.True(ReferenceEquals(note, host.Sidebar.SelectedNode), "premise: the drop did not hand the pick to its tree row");
+        EndTheFilter(host, route);
+        Settle(host);
+        Assert.False(host.Sidebar.IsFilterActive, "premise: the filter is still on");
+        Assert.True(ReferenceEquals(note, host.Sidebar.SelectedNode), "premise: the filter's end moved the selection off the tree's row");
+        ResetLog(host, opened);
+
+        FilterFor(host, "alpha", 2);
+        Settle(host);
+
+        Assert.True(
+            ReferenceEquals(note, host.Sidebar.SelectedNode),
+            $"{route}: the selection is {host.Sidebar.SelectedNode?.Path ?? "nothing"} ({(host.Sidebar.SelectedNode is { } now && host.Sidebar.FilterResults.Contains(now) ? "a results row" : "not the tree's row")}), not the tree's row of alpha a.md");
+        Assert.Null(list.SelectedItem);
+        AssertNothingOpenedOrSaid(host, opened, "the new filter");
+    });
+
+    /// <summary>The reader ends the filter by <paramref name="route"/>: the
+    /// field emptied, the field left with only spaces, or Clear filter.</summary>
+    private static void EndTheFilter(Host host, string route)
+    {
+        switch (route)
+        {
+            case "emptied":
+                host.Sidebar.FilterText = string.Empty;
+                break;
+            case "whitespace":
+                host.Sidebar.FilterText = " ";
+                break;
+            default:
+                host.Sidebar.ClearFilterCommand.Execute(null);
+                break;
+        }
+    }
 
     // ---- helpers --------------------------------------------------------
 

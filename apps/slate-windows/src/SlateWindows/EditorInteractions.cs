@@ -373,6 +373,10 @@ internal sealed class EditorPreferencesViewModel : BindableBase, IDisposable
             {
                 HostLog.Write(HostDiagnosticEvent.AppPreferencesPersistFailed, exception);
             }
+            catch (UnauthorizedAccessException exception)
+            {
+                HostLog.Write(HostDiagnosticEvent.AppPreferencesPersistFailed, exception);
+            }
         }
     }
 

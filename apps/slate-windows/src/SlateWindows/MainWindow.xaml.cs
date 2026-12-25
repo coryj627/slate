@@ -213,6 +213,10 @@ public partial class MainWindow : Window
         _viewModel.ModalSurfaceOpen = modalSurfaceOpen;
         Activated += (_, _) => _ = _foregroundRescan.OnActivated();
         Deactivated += (_, _) => _foregroundRescan.OnDeactivated();
+        // #2103: an Alt+numpad entry, counted where WPF counts it: on the composition WPF
+        // begins for the entry's first digit and updates for each one after it.
+        AddHandler(TextCompositionManager.PreviewTextInputStartEvent, new TextCompositionEventHandler(Window_AltNumpadEntryCounted));
+        AddHandler(TextCompositionManager.PreviewTextInputUpdateEvent, new TextCompositionEventHandler(Window_AltNumpadEntryCounted));
     }
 
     /// <summary>The shell's modal-loop monitor, for the facts that drive a
@@ -259,7 +263,17 @@ public partial class MainWindow : Window
         // released hold has not yet run is older, and never runs after it.
         _parkedExternalActivation = null;
         _externalActivationParked = false;
-        Focus();
+        if (OpenModalSurface is not null)
+        {
+            // #1955: an open surface answers for the keys by its own landing, which leaves
+            // them where they are when a stop in it holds them. The window's Focus() would
+            // take them out of it to the bare window.
+            _ = LandTheTopmostOpeningAgain();
+        }
+        else
+        {
+            Focus();
+        }
 
         if (!string.IsNullOrWhiteSpace(vaultPath))
         {
@@ -363,7 +377,7 @@ public partial class MainWindow : Window
     {
         MessageBoxResult result = MessageBox.Show(
             this,
-            $"The folder at {recent.Path} holds only Slate's data (.slate); the vault's files are not here.\n\nOpen it anyway?",
+            SlateOnlyRecentQuestion(recent, _viewModel.RecentVaults),
             "Vault Not Found",
             MessageBoxButton.YesNo,
             MessageBoxImage.Warning,
@@ -371,17 +385,33 @@ public partial class MainWindow : Window
         return Task.FromResult(result == MessageBoxResult.Yes);
     }
 
+    /// <summary>The slate-only "Vault Not Found" box's question for a recent
+    /// vault whose folder holds only Slate's data, among <paramref name="all"/>
+    /// the recent vaults: the vault as its welcome button names it
+    /// (<see cref="RecentVault.SpokenName"/>), never its path (plan 47 CB-46,
+    /// PR 46-19c).</summary>
+    internal static string SlateOnlyRecentQuestion(RecentVault recent, IReadOnlyList<RecentVault> all) =>
+        $"The folder for {RecentVault.SpokenName(recent, all)} holds only Slate's data (.slate); "
+        + "the vault's files are not here.\n\nOpen it anyway?";
+
     private Task<bool> ConfirmRemoveMissingRecentAsync(RecentVault recent)
     {
         MessageBoxResult result = MessageBox.Show(
             this,
-            $"{recent.DisplayName} is no longer at {recent.Path}.\n\nRemove it from Recent Vaults?",
+            MissingRecentQuestion(recent, _viewModel.RecentVaults),
             "Vault Not Found",
             MessageBoxButton.YesNo,
             MessageBoxImage.Warning,
             MessageBoxResult.No);
         return Task.FromResult(result == MessageBoxResult.Yes);
     }
+
+    /// <summary>The "Vault Not Found" box's question for a recent vault whose
+    /// folder is missing, among <paramref name="all"/> the recent vaults: the
+    /// vault as its welcome button names it (<see cref="RecentVault.SpokenName"/>),
+    /// never its path (plan 47 CB-46, PR 46-19c).</summary>
+    internal static string MissingRecentQuestion(RecentVault recent, IReadOnlyList<RecentVault> all) =>
+        $"Slate can't find the folder for {RecentVault.SpokenName(recent, all)}.\n\nRemove it from Recent Vaults?";
 
     /// <summary>
     /// The unsaved-changes prompt's display boundary: the native message
@@ -534,9 +564,24 @@ public partial class MainWindow : Window
         RecentVaultJumpList.Apply(_viewModel.RecentVaults);
     }
 
+    /// <summary>A return to the welcome view gives Open Vault the keys once the return's
+    /// own notifications have run. While a sheet or an overlay is open over the view,
+    /// Settings over an open that failed for one, the topmost surface keeps them instead:
+    /// Open Vault lies behind it, where an Enter would press it and Escape would not reach
+    /// the sheet.</summary>
     private void ViewModel_ReturnedToWelcome(object? sender, EventArgs e)
     {
-        _ = Dispatcher.InvokeAsync(() => OpenVaultButton.Focus());
+        _ = Dispatcher.InvokeAsync(() =>
+        {
+            if (IsASheetOrAnOverlay(OpenModalSurface))
+            {
+                _ = LandTheTopmostOpeningAgain();
+            }
+            else
+            {
+                _ = OpenVaultButton.Focus();
+            }
+        });
     }
 
     private void ViewModel_WorkspaceReady(object? sender, EventArgs e)
@@ -576,6 +621,9 @@ public partial class MainWindow : Window
         // DS-6: what held a surface's flag can go without a word from it, when a vault
         // closes with a surface open, so a replaced source is a change to what's open too.
         ModalSource_PropertyChanged(sender, eventArgs);
+        // #2053: no word to Move To's held line here. Settings, the one surface this source
+        // holds that ranks above Move To, refuses to open over it, and Move To over Settings
+        // (ModalSurfaceTests.OnlyTheCanvasSheetsAndSettingsRankAboveMoveTo).
     }
 
     private void ObserveFileSidebar(FilesSidebarViewModel? sidebar)
@@ -692,24 +740,41 @@ public partial class MainWindow : Window
         FilesSidebarViewModel.VanishedSelection? vanished = _observedFileSidebar?.TakeVanishedSelection();
         if (vanished is { RevealAsked: true })
         {
+            // A newer Reveal's gesture ends the recording of an older one's hand-on
+            // (Codex round 2 on 46-18a).
+            EndRevealHandOnRecording();
+
             // Plan 47 CB-39: a Reveal's gesture records where the keys are;
             // nothing lands here. When the gesture's place is hidden (a narrow
             // window steps its pane aside to show Files), WPF hands its keys on
-            // at Input priority; a one-shot capture after that records where
-            // they went, on which tab, and what they hold there (Codex round 10;
-            // the red team's minor 1 on round 19). It listens to no input:
-            // the seal's admission is the window's only input route.
+            // at Input priority and the guard lands them in the workspace
+            // columns. That landing records where they went, on which tab, and
+            // what they hold there (Codex round 10; the red team's minor 1 on
+            // round 19), so a press the reader made in the same pass, ahead of
+            // the hand-on or behind it, is never read as the hand-on (#1955,
+            // CB-39's loop). The record waits for this pass only. It listens to
+            // no input: the seal's admission is the window's only input route.
             IInputElement? gestureKeys = RevealKeys();
             object place = RevealPlaceOf(gestureKeys);
             var handoff = new System.Runtime.CompilerServices.StrongBox<object?>();
-            if (place is (UIElement region, _, _))
+            if (gestureKeys is not null && place is (UIElement region, _, _))
             {
+                var handOn = new RevealHandOn(
+                    gestureKeys,
+                    handedTo =>
+                    {
+                        if (!region.IsVisible)
+                        {
+                            handoff.Value = (handedTo, _viewModel.Workspace?.ActiveGroup.ActiveTab, HeldIn(handedTo).Held);
+                        }
+                    });
+                _revealHandOn = handOn;
                 _ = Dispatcher.InvokeAsync(
                     () =>
                     {
-                        if (!region.IsVisible && RevealKeys() is { } handedTo)
+                        if (ReferenceEquals(_revealHandOn, handOn))
                         {
-                            handoff.Value = (handedTo, _viewModel.Workspace?.ActiveGroup.ActiveTab, HeldIn(handedTo).Held);
+                            _revealHandOn = null;
                         }
                     },
                     DispatcherPriority.Background);
@@ -729,6 +794,8 @@ public partial class MainWindow : Window
             // Plan 47 CB-39: a Reveal seating after its gesture's own turn asks
             // where the keys may go; nothing lands here.
             vanished.Answer = AnswerLateReveal(vanished.GesturePlace);
+            // Answered, the Reveal reads its hand-on no more (Codex round 2 on 46-18a).
+            EndRevealHandOnRecording();
             return;
         }
 
@@ -910,6 +977,209 @@ public partial class MainWindow : Window
         }
     }
 
+    /// <summary>Plan 47 CB-39 (#1955, CB-39's loop): the keys a Reveal's gesture left on its
+    /// place, and what records where they are handed on while that place is hidden. Set for
+    /// the gesture's own pass; null otherwise.</summary>
+    private RevealHandOn? _revealHandOn;
+
+    /// <summary>The gesture's keys, and the record of their hand-on.</summary>
+    private sealed record RevealHandOn(IInputElement From, Action<IInputElement> Record);
+
+    /// <summary>Plan 47 CB-39 (#1955, CB-39's loop): the workspace columns' landing asks
+    /// this before it places keys whose region went from view. When those keys are the
+    /// ones a Reveal's gesture left on its place, the landing is their hand-on, where WPF's
+    /// focus machinery completes it, and the answer is the recording of where the keys go:
+    /// where the landing places them, and where a seat the landing holds for the tab (a
+    /// reading view waiting for its projection, a canvas or a graph for its content) lands
+    /// them later. Null for any other keys. A press the reader made in the same pass moves
+    /// the keys after the landing, or took them off the hidden place before WPF's hand-on
+    /// came; a move the reader makes out of a held seat's surface withdraws that seat; and
+    /// the reader's own entry into that surface ends the recording (Codex round 1 on
+    /// 46-18a). None of them is the hand-on.</summary>
+    private RevealHandOnRecording? RevealHandOnRecorder()
+    {
+        if (_revealHandOn is not { } handOn || !ReferenceEquals(RegionFocusGuard.Holder, handOn.From))
+        {
+            return null;
+        }
+
+        _revealHandOn = null;
+        EndRevealHandOnRecording();
+        _revealHandOnRecording = new RevealHandOnRecording(
+            handOn.Record,
+            Dispatcher,
+            () => _editorLandings.Held,
+            ended =>
+            {
+                if (ReferenceEquals(_revealHandOnRecording, ended))
+                {
+                    _revealHandOnRecording = null;
+                }
+            });
+        return _revealHandOnRecording;
+    }
+
+    /// <summary>The window's recording of a Reveal's hand-on while it records; null once it
+    /// has ended, and before the first.</summary>
+    private RevealHandOnRecording? _revealHandOnRecording;
+
+    /// <summary>Plan 47 CB-39 (#1955; Codex round 2 on 46-18a): ends the recording of a
+    /// Reveal's hand-on, if one still records: the Reveal it records was answered, a newer
+    /// Reveal's gesture came, or the workspace it records on went.</summary>
+    private void EndRevealHandOnRecording() => _revealHandOnRecording?.End();
+
+    /// <summary>Plan 47 CB-39 (#1955; Codex rounds 1 and 2 on 46-18a): one Reveal's record
+    /// of its hand-on, from the guard's landing to the seat that landing holds for the tab.
+    /// Only a move the landing or the seat makes is recorded. While the seat waits, the
+    /// reader can enter its surface: the window's slot keeps the seat for that first entry,
+    /// and the seat then lands on keys already there, so the reader's own entry ends the
+    /// recording and the seat records nothing over it. The recording ends with the landing
+    /// when the landing holds no seat for the tab. Otherwise it ends when its seat lands, is
+    /// refused, or is no longer held where it was asked, or when the window ends it. Ended,
+    /// it keeps nothing it recorded with, watches nothing and leaves the window's
+    /// slot.</summary>
+    private sealed class RevealHandOnRecording
+    {
+        private readonly Dispatcher _dispatcher;
+        private readonly Func<HeldEditorLanding?> _heldNow;
+        private Action<IInputElement>? _record;
+        private Action<RevealHandOnRecording>? _onEnded;
+        private HeldEditorLanding? _seat;
+        private IReadOnlyList<System.ComponentModel.INotifyPropertyChanged> _scope = [];
+        private UIElement? _watched;
+        private bool _seated;
+        private bool _ended;
+
+        internal RevealHandOnRecording(
+            Action<IInputElement> record,
+            Dispatcher dispatcher,
+            Func<HeldEditorLanding?> heldNow,
+            Action<RevealHandOnRecording> onEnded)
+        {
+            _record = record;
+            _dispatcher = dispatcher;
+            _heldNow = heldNow;
+            _onEnded = onEnded;
+            Seated = () =>
+            {
+                if (_ended)
+                {
+                    return;
+                }
+
+                _seated = true;
+                Record();
+                End();
+            };
+        }
+
+        /// <summary>What the held seat runs once it has landed the keys.</summary>
+        internal Action Seated { get; }
+
+        /// <summary>Records where the keys are now, unless the recording ended.</summary>
+        internal void Record()
+        {
+            if (_record is { } record && Keyboard.FocusedElement is { } handedTo and not Window)
+            {
+                record(handedTo);
+            }
+        }
+
+        /// <summary>Watches <paramref name="seat"/>, which the landing holds for the tab,
+        /// and <paramref name="scope"/>, which announces a change of its group or tab. The
+        /// seat's surface is watched for the reader's own entry, unless there is no surface
+        /// yet or the keys are already in it.</summary>
+        internal void Watch(HeldEditorLanding seat, IReadOnlyList<System.ComponentModel.INotifyPropertyChanged> scope)
+        {
+            if (_ended)
+            {
+                return;
+            }
+
+            _seat = seat;
+            _scope = scope;
+            foreach (System.ComponentModel.INotifyPropertyChanged source in scope)
+            {
+                source.PropertyChanged += ScopeChanged;
+            }
+
+            if (seat.Target() is UIElement surface && !surface.IsKeyboardFocusWithin)
+            {
+                _watched = surface;
+                surface.IsKeyboardFocusWithinChanged += KeysEntered;
+            }
+        }
+
+        /// <summary>Ends the recording and its watch, lets go of what it recorded with, and
+        /// leaves the window's slot.</summary>
+        internal void End()
+        {
+            if (_ended)
+            {
+                return;
+            }
+
+            _ended = true;
+            _record = null;
+            _seat = null;
+            foreach (System.ComponentModel.INotifyPropertyChanged source in _scope)
+            {
+                source.PropertyChanged -= ScopeChanged;
+            }
+
+            _scope = [];
+            if (_watched is { } watched)
+            {
+                watched.IsKeyboardFocusWithinChanged -= KeysEntered;
+                _watched = null;
+            }
+
+            Action<RevealHandOnRecording>? onEnded = _onEnded;
+            _onEnded = null;
+            onEnded?.Invoke(this);
+        }
+
+        // The window's slot withdraws a seat whose group or tab is no longer the active one
+        // (a tab switched or closed). A seat the slot no longer holds, by any route, or no
+        // longer where it was asked, lands nothing for this recording.
+        private void ScopeChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+        {
+            if (_seat is { } seat && (!ReferenceEquals(_heldNow(), seat) || !seat.StillWhereAsked()))
+            {
+                End();
+            }
+        }
+
+        private void KeysEntered(object sender, DependencyPropertyChangedEventArgs e)
+        {
+            if (e.NewValue is not true)
+            {
+                return;
+            }
+
+            // A reading view lets go of its seat before it moves the keys in, so keys that
+            // enter it while it still holds the seat are the reader's.
+            if (sender is Reading.ReadingSurface { IsFocusLandingPending: true })
+            {
+                End();
+                return;
+            }
+
+            // A canvas or graph seat moves the keys and then completes its landing, which
+            // runs Seated in the same turn. An entry that no seat follows in its turn is the
+            // reader's.
+            _ = _dispatcher.InvokeAsync(
+                () =>
+                {
+                    if (!_seated)
+                    {
+                        End();
+                    }
+                },
+                DispatcherPriority.Send);
+        }
+    }
+
     /// <summary>The F2 arm, shared by the chord and the create
     /// hand-off: expander open, focus in the name field, stem
     /// selected; focus refusal falls back to the tree.</summary>
@@ -968,12 +1238,18 @@ public partial class MainWindow : Window
             return;
         }
 
+        // Plan 47 CB-39 (#1955; Codex round 2 on 46-18a): a Reveal's hand-on is recorded on
+        // the workspace shown, and ends when that workspace goes, to another or with the
+        // window.
+        EndRevealHandOnRecording();
+
         if (_observedWorkspace is not null)
         {
             _observedWorkspace.EditorPaneFocusRequested -= Workspace_EditorPaneFocusRequested;
             _observedWorkspace.CanvasNodeLandingRequested -= Workspace_CanvasNodeLandingRequested;
             _observedWorkspace.PropertyChanged -= Workspace_CanvasSheetChanged;
             _observedWorkspace.PropertyChanged -= ModalSource_PropertyChanged;
+            _observedWorkspace.PropertyChanged -= Workspace_MoveToMayBeOnTopAgain;
             _observedWorkspace.PropertyChanged -= Workspace_CanvasPickerOpened;
             UnwireWorkspaceProperties(_observedWorkspace);
             UnwireWorkspaceCitations(_observedWorkspace);
@@ -996,6 +1272,9 @@ public partial class MainWindow : Window
             workspace.CanvasNodeLandingRequested += Workspace_CanvasNodeLandingRequested;
             workspace.PropertyChanged += Workspace_CanvasSheetChanged;
             workspace.PropertyChanged += ModalSource_PropertyChanged;
+            // #2053: after ModalSource_PropertyChanged, so a canvas sheet closing over Move To
+            // has landed Move To before the sidebar hears it is on top again.
+            workspace.PropertyChanged += Workspace_MoveToMayBeOnTopAgain;
             // #1275: the workspace's message boxes are owned by the shell,
             // so they disable it — the signal the modal-loop monitor reads —
             // even when the shell is not the active window.
@@ -1409,6 +1688,12 @@ public partial class MainWindow : Window
     {
         _ = _focusRequests.Post(Dispatcher, DispatcherPriority.Normal, () =>
         {
+            // #2093: a sheet, an overlay or a box that opened while this waited owns the keys.
+            if (BoundaryLandingStandsDown())
+            {
+                return;
+            }
+
             if (boundary == WorkspaceFocusBoundary.Files)
             {
                 WorkspaceColumns.UpdateLayout();
@@ -1438,10 +1723,17 @@ public partial class MainWindow : Window
                 // callback must not move the keys); a pane whose controls are
                 // disabled (Term I7) falls through to the rail.
                 _ = _focusRequests.Post(Dispatcher, DispatcherPriority.Background, () =>
+                {
+                    if (BoundaryLandingStandsDown())
+                    {
+                        return;
+                    }
+
                     Graph.GraphInspectorView.LandBoundary(
                         _viewModel.Workspace is WorkspaceViewModel current && current.IsGraphInspectorShown,
                         GraphInspectorSurface.FocusFirstStop,
-                        () => _ = LandOnRail()));
+                        () => _ = LandOnRail());
+                });
             }
             else if (boundary == WorkspaceFocusBoundary.RightPaneEdge)
             {
@@ -1459,6 +1751,96 @@ public partial class MainWindow : Window
                 LandInRightPane();
             }
         });
+    }
+
+    /// <summary>#2103: F10 pressed with nothing held. Its press left unhandled reaches
+    /// DefWindowProc, which enters the system menu's mode.</summary>
+    private static bool IsF10PressedAlone(KeyEventArgs e, ModifierKeys modifiers) =>
+        e.Key == Key.System && e.SystemKey == Key.F10 && modifiers == ModifierKeys.None;
+
+    /// <summary>#2103: F10 or either Alt released with nothing held. A release left unhandled
+    /// reaches WPF's menu mode, which enters the logo's menu after a bare Alt or F10, and
+    /// DefWindowProc, which enters the system menu's mode. AltGr's right Alt can be one too:
+    /// Windows lets go of the left Ctrl it sends with AltGr ahead of the right Alt, so
+    /// nothing is held at that release, and it may be taken. That costs nothing, since
+    /// AltGr's character came with its press.</summary>
+    private static bool IsAMenuModeKeyReleasedAlone(KeyEventArgs e, ModifierKeys modifiers) =>
+        e.Key == Key.System
+        && (e.SystemKey is Key.F10 or Key.LeftAlt or Key.RightAlt)
+        && modifiers == ModifierKeys.None;
+
+    /// <summary>#2103: either Alt, as a system key, or as a plain one, which is how AltGr's
+    /// right Alt comes under the Ctrl it sends.</summary>
+    private static bool IsEitherAlt(KeyEventArgs e) =>
+        (e.Key == Key.System ? e.SystemKey : e.Key) is Key.LeftAlt or Key.RightAlt;
+
+    /// <summary>#2093: a pane boundary's queued landing gives way to a sheet or an overlay,
+    /// or a modal loop, that opened before it ran: the surface holds the keys. Not to the
+    /// editor popover: a pane chord acts behind it, as behind every sheet (contract 30 TR-7,
+    /// CB-38b's Call 9), and the keys it sends out leave the popover open and no longer
+    /// modal, where the chord said they would go.</summary>
+    private bool BoundaryLandingStandsDown() =>
+        IsASheetOrAnOverlay(OpenModalSurface) || _modalLoops.IsModalLoopActive;
+
+    /// <summary>The window's bubbling key-up route, after every element's own handlers.
+    /// #2103: under a modal surface it takes the release of F10 alone and of a bare Alt,
+    /// read by the surface open at the release. A release taken here reaches neither WPF's
+    /// menu mode, which skips a handled release and stops tracking the key, nor
+    /// DefWindowProc, whose system menu mode would give the next arrow or letter to a menu
+    /// no one sees, out of the surface. The release is taken on the way up, not in the
+    /// preview: a release taken in the preview raises no key-up, so WPF would still track
+    /// the Alt as pressed and read the next press as a second key. The preview route does
+    /// not take a bare Alt's press, so WPF shows the access-key cues and the focus
+    /// rectangle as on main; under the palette and the search overlay their own arms take
+    /// it, as on main. The Alt let go to end an Alt+numpad entry WPF counted passes, for WPF
+    /// to make its character: a release taken cancels the entry, and Windows translates no
+    /// release the window reports handled (<see cref="_altNumpadEntry"/>). While the palette
+    /// is sealed the preview route takes every release first (#1275,
+    /// <see cref="SealTakes"/>).</summary>
+    private void Window_KeyUp(object sender, KeyEventArgs e)
+    {
+        if (SealTakes(e))
+        {
+            return;
+        }
+
+        ModifierKeys modifiers = Keyboard.Modifiers;
+        if (_altNumpadEntry && IsEitherAlt(e) && (modifiers & ModifierKeys.Alt) == 0)
+        {
+            _altNumpadEntry = false;
+            return;
+        }
+
+        if (OpenModalSurface is not null && IsAMenuModeKeyReleasedAlone(e, modifiers))
+        {
+            e.Handled = true;
+        }
+    }
+
+    /// <summary>#2103: whether WPF has counted a key of an Alt+numpad entry since the last
+    /// Alt went down. Set by <see cref="Window_AltNumpadEntryCounted"/>; cleared by the
+    /// release that leaves no Alt held, which <see cref="Window_KeyUp"/> then leaves
+    /// unhandled, and by the next Alt pressed, so an entry whose Alt was let go where the
+    /// window never saw it (Alt+Tab mid-entry) lets no later bare Alt's release through.</summary>
+    private bool _altNumpadEntry;
+
+    /// <summary>#2103: records that WPF counted a key of an Alt+numpad entry. WPF counts one
+    /// itself, after every route has left the key's press unhandled, by beginning or
+    /// updating a composition of its own: a plain TextComposition that does not complete by
+    /// itself, raised while an Alt is held (TextCompositionManager). A key WPF does not
+    /// count, one a route took, an extended key or a key off the numpad, raises none. An
+    /// input method's composition, a dead key's and a typed character's do not match: each
+    /// is of a type of its own or completes by itself. Marks nothing handled; the census
+    /// pins it to this body (ShellSealAdmissionCensus). Under the seal the admission takes
+    /// every key, so WPF counts none.</summary>
+    private void Window_AltNumpadEntryCounted(object sender, TextCompositionEventArgs e)
+    {
+        if (e.TextComposition.GetType() == typeof(TextComposition)
+            && e.TextComposition.AutoComplete == TextCompositionAutoComplete.Off
+            && (Keyboard.Modifiers & ModifierKeys.Alt) != 0)
+        {
+            _altNumpadEntry = true;
+        }
     }
 
     /// <summary>The window's tunnelling key route, ahead of every focused
@@ -1481,13 +1863,36 @@ public partial class MainWindow : Window
             return;
         }
 
+        // Plan 47 CB-46 (#2222): an Enter held on one surface goes on into the next, so the
+        // window sees every key before either, those its own routes take below included.
+        HeldKey.Saw(e);
+
         ModifierKeys modifiers = Keyboard.Modifiers;
+
+        // #2103: an Alt pressed begins afresh. WPF counts an entry's digits from here, so an
+        // entry whose Alt was let go where the window never saw it ends here.
+        if (!e.IsRepeat && IsEitherAlt(e))
+        {
+            _altNumpadEntry = false;
+        }
 
         // DS-8 (#1809): a tab's close chords are bare KeyBindings, which no surface stops by
         // itself, so a clean tab would close, or a dirty tab prompt, behind it. Ahead of the
         // surfaces' own routes, some of which return without looking at a modified key, and
         // closing the tab would retire the document a canvas card editor holds a draft for.
         if (OpenModalSurface is not null && modifiers == ModifierKeys.Control && e.Key is Key.W or Key.F4)
+        {
+            e.Handled = true;
+            return;
+        }
+
+        // #2103: F10 alone left unhandled under a modal surface reaches DefWindowProc, which
+        // enters the system menu's mode: the next arrow or letter goes to a menu no one sees,
+        // out of the surface. The surface keeps it, and Window_KeyUp takes its release. A
+        // bare Alt's press passes this arm, so WPF shows the access-key cues as on main, and
+        // Window_KeyUp takes its release. Shift+F10 (the context menu) and Alt+Space (the
+        // window menu) pass.
+        if (OpenModalSurface is not null && IsF10PressedAlone(e, modifiers))
         {
             e.Handled = true;
             return;
@@ -2255,16 +2660,28 @@ public partial class MainWindow : Window
         ModifierKeys modifiers = Keyboard.Modifiers;
         if (e.Key == Key.Enter && modifiers == ModifierKeys.None)
         {
-            e.Handled = sidebar.OpenNode(row, WorkspaceOpenTarget.CurrentTab);
+            OpenFilesRowOnEnter((UIElement)sender, e, sidebar, row, WorkspaceOpenTarget.CurrentTab);
         }
         else if (e.Key == Key.Enter && modifiers == ModifierKeys.Control)
         {
-            e.Handled = sidebar.OpenNode(row, WorkspaceOpenTarget.NewTab);
+            OpenFilesRowOnEnter((UIElement)sender, e, sidebar, row, WorkspaceOpenTarget.NewTab);
         }
         else if (e.Key == Key.Space && modifiers == ModifierKeys.None && source is TreeViewItem)
         {
             _ = sidebar.ToggleBatchSelection(row);
             e.Handled = true;
+        }
+    }
+
+    /// <summary>Plan 47 CB-46 (#2222): an Enter held down is one press. The one that commits a
+    /// name in the name box puts the keys on the renamed row, and held it opened that row. A row
+    /// with nothing to open leaves the key alone, held as pressed.</summary>
+    private static void OpenFilesRowOnEnter(
+        UIElement rows, KeyEventArgs e, FilesSidebarViewModel sidebar, FileTreeNodeViewModel row, WorkspaceOpenTarget target)
+    {
+        if (FilesSidebarViewModel.CanOpen(row))
+        {
+            HeldKey.Press(e, rows, () => _ = sidebar.OpenNode(row, target));
         }
     }
 

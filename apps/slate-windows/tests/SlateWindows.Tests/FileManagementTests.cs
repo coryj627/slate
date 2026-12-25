@@ -726,7 +726,12 @@ public sealed class FileManagementTests
         Assert.Equal(batch ? 1 : 0, rig.Sidebar.BatchSelectionCount);
         Assert.Equal("keep", File.ReadAllText(Path.Combine(fixture.Root, "after.md")));
         Assert.Equal("Cancelled. No items were moved to the Recycle Bin.", rig.Sidebar.Status);
-        Assert.Single(announced.OfType<A11yEvent.HostComposed>(), item => item.Text.StartsWith("Stopping.", StringComparison.Ordinal));
+        A11yEvent.HostComposed stopping = Assert.Single(
+            announced.OfType<A11yEvent.HostComposed>(), item => item.Text.StartsWith("Stopping.", StringComparison.Ordinal));
+        // #2062: the Cancel's own line answers its press at High, as the
+        // import's ImportCancelling does, so it cuts the focus line of the
+        // keys' landing instead of queueing behind it.
+        Assert.Equal(A11yPriority.High, stopping.Priority);
         Assert.NotNull(token);
         Assert.ThrowsAny<VaultException>(() => session.DeleteFileStaged("after.md", token.Value));
         rig.Sidebar.UndoStructural();
@@ -1325,23 +1330,75 @@ public sealed class FileManagementTests
         Assert.Contains(("fold/third.md", "gold/third.md"), retargets);
     }
 
+    /// <summary>A rewrite that never reached disk is a failure the reader
+    /// can inspect: the success sentence keeps it in Status with the
+    /// affected path, and speech gets the High warning. Plan 47 CB-46
+    /// (#1955 comment 6978967335 A13): the fault is the one before the
+    /// write, so the linker's bytes are untouched and the failure is
+    /// real.</summary>
     [Fact]
     public async Task RewriteFailureDetailSurvivesTheSuccessSentenceInStatus()
     {
         using FixtureVault fixture = FixtureVault.Create(0, "fm-failed-detail");
         File.WriteAllText(Path.Combine(fixture.Root, "a.md"), "# A\n");
         File.WriteAllText(
-            Path.Combine(fixture.Root, "linker.md"), "See [[a]].\n");
+            Path.Combine(fixture.Root, "a13-pre-linker.md"), "See [[a]].\n");
         using VaultSession session = OpenScanned(fixture.Root);
         var announced = new SynchronizedAnnouncements();
         SidebarRig rig = await NewSidebar(session, fixture, announced);
 
-        // Fault the linker's rewrite mid-save: the rename lands, the
-        // rewrite records a per-file failure (core's rule — never an
-        // abort).
+        // Fault the linker's rewrite before its write: the rename lands,
+        // the rewrite records a per-file failure (core's rule, never an
+        // abort) and the linker keeps its bytes.
         using IDisposable envLock = EnvFaultLock.Acquire();
         Environment.SetEnvironmentVariable(
-            "SLATE_TEST_FAULT_AFTER_WRITE", "linker");
+            "SLATE_TEST_FAULT_PRE_WRITE", "a13-pre-linker");
+        try
+        {
+            rig.Sidebar.SelectedNode = Node(rig, "a.md");
+            rig.Sidebar.MutationName = "b.md";
+            Assert.True(rig.Sidebar.TryRenameSelected());
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(
+                "SLATE_TEST_FAULT_PRE_WRITE", null);
+        }
+
+        // Codex round 1: the success sentence must not bury the
+        // failure. The FINAL Status carries both halves with the
+        // affected path inspectable, while speech got the High
+        // warning plus the sentence.
+        Assert.Equal(
+            "See [[a]].\n", File.ReadAllText(Path.Combine(fixture.Root, "a13-pre-linker.md")));
+        Assert.StartsWith("Renamed a.md to b.md.", rig.Sidebar.Status, StringComparison.Ordinal);
+        Assert.Contains("could not be updated", rig.Sidebar.Status, StringComparison.Ordinal);
+        Assert.Contains("a13-pre-linker.md", rig.Sidebar.Status, StringComparison.Ordinal);
+        Assert.Contains(
+            "Links in 1 note could not be updated.",
+            announced.OfType<A11yEvent.HostComposed>()
+                .Select(item => SlateUniffiMethods.A11yRender(item).Text));
+    }
+
+    /// <summary>Plan 47 CB-46 (#1955 comment 6978967335 A13): a rewrite that
+    /// reached disk and whose bookkeeping then failed is a landed rewrite.
+    /// Core lists it in the report's Rewritten and also in its Failed, so
+    /// the rename counts it in the success suffix and neither Status nor
+    /// speech says its links could not be updated. Main said both.</summary>
+    [Fact]
+    public async Task ALandedRewriteWhoseBookkeepingFailedIsCountedAndNotSaidToHaveFailed()
+    {
+        using FixtureVault fixture = FixtureVault.Create(0, "fm-landed-rewrite");
+        File.WriteAllText(Path.Combine(fixture.Root, "a.md"), "# A\n");
+        File.WriteAllText(
+            Path.Combine(fixture.Root, "a13-landed-linker.md"), "See [[a]].\n");
+        using VaultSession session = OpenScanned(fixture.Root);
+        var announced = new SynchronizedAnnouncements();
+        SidebarRig rig = await NewSidebar(session, fixture, announced);
+
+        using IDisposable envLock = EnvFaultLock.Acquire();
+        Environment.SetEnvironmentVariable(
+            "SLATE_TEST_FAULT_AFTER_WRITE", "a13-landed-linker");
         try
         {
             rig.Sidebar.SelectedNode = Node(rig, "a.md");
@@ -1354,17 +1411,100 @@ public sealed class FileManagementTests
                 "SLATE_TEST_FAULT_AFTER_WRITE", null);
         }
 
-        // Codex round 1: the success sentence must not bury the
-        // failure — the FINAL Status carries both halves with the
-        // affected path inspectable, while speech got the High
-        // warning plus the sentence.
-        Assert.StartsWith("Renamed a.md to b.md", rig.Sidebar.Status, StringComparison.Ordinal);
-        Assert.Contains("could not be updated", rig.Sidebar.Status, StringComparison.Ordinal);
-        Assert.Contains("linker.md", rig.Sidebar.Status, StringComparison.Ordinal);
         Assert.Contains(
-            "Links in 1 note could not be updated.",
-            announced.OfType<A11yEvent.HostComposed>()
-                .Select(item => SlateUniffiMethods.A11yRender(item).Text));
+            "[[b]]", File.ReadAllText(Path.Combine(fixture.Root, "a13-landed-linker.md")), StringComparison.Ordinal);
+        Assert.Equal("Renamed a.md to b.md, updated links in 1 note.", rig.Sidebar.Status);
+        List<string> said = [.. announced.OfType<A11yEvent.HostComposed>()
+            .Select(item => SlateUniffiMethods.A11yRender(item).Text)];
+        Assert.Contains("Renamed a.md to b.md, updated links in 1 note.", said);
+        Assert.DoesNotContain(said, line => line.Contains("could not be updated", StringComparison.Ordinal));
+    }
+
+    /// <summary>Plan 47 CB-46 (#1955 comment 6978967335 A13, the lead's text
+    /// match): the sidebar drops a failure as a landed rewrite's only when its
+    /// detail starts with core's own words for one. Core's fault after the
+    /// write is the landed case, so the report it returns names the rewrite in
+    /// <c>Rewritten</c> and its failure as kind <c>other</c> with those words.
+    /// A change to core's wording turns this fact red, and the landed facts
+    /// above with it.</summary>
+    [Fact]
+    public void CoreNamesALandedRewritesBookkeepingFailureInTheWordsTheSidebarMatches()
+    {
+        using FixtureVault fixture = FixtureVault.Create(0, "fm-landed-words");
+        File.WriteAllText(Path.Combine(fixture.Root, "a.md"), "# A\n");
+        File.WriteAllText(
+            Path.Combine(fixture.Root, "a13-words-linker.md"), "See [[a]].\n");
+        using VaultSession session = OpenScanned(fixture.Root);
+
+        StructuralReport report;
+        using (EnvFaultLock.Acquire())
+        {
+            Environment.SetEnvironmentVariable(
+                "SLATE_TEST_FAULT_AFTER_WRITE", "a13-words-linker");
+            try
+            {
+                report = session.RenameFile("a.md", "b.md");
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable(
+                    "SLATE_TEST_FAULT_AFTER_WRITE", null);
+            }
+        }
+
+        Assert.Contains(report.Rewritten, outcome => outcome.Path == "a13-words-linker.md");
+        RewriteFailure failure = Assert.Single(report.Failed);
+        Assert.Equal("a13-words-linker.md", failure.Path);
+        Assert.Equal("other", failure.Kind.Kind);
+        Assert.StartsWith(
+            "rewrite reached disk but bookkeeping failed", failure.Kind.Detail, StringComparison.Ordinal);
+    }
+
+    /// <summary>The undo twin of
+    /// <see cref="ALandedRewriteWhoseBookkeepingFailedIsCountedAndNotSaidToHaveFailed"/>:
+    /// an undone rename whose linker rewrite landed and whose bookkeeping
+    /// then failed says only that it undid the rename. Main also said
+    /// "Links in 1 note could not be updated." and kept the detail in
+    /// Status.</summary>
+    [Fact]
+    public async Task AnUndoneRenameWhoseLandedRewriteLostItsBookkeepingIsNotSaidToHaveFailed()
+    {
+        using FixtureVault fixture = FixtureVault.Create(0, "fm-landed-undo");
+        File.WriteAllText(Path.Combine(fixture.Root, "a.md"), "# A\n");
+        File.WriteAllText(
+            Path.Combine(fixture.Root, "a13-undo-linker.md"), "See [[a]].\n");
+        using VaultSession session = OpenScanned(fixture.Root);
+        var announced = new SynchronizedAnnouncements();
+        SidebarRig rig = await NewSidebar(session, fixture, announced);
+
+        rig.Sidebar.SelectedNode = Node(rig, "a.md");
+        rig.Sidebar.MutationName = "b.md";
+        Assert.True(rig.Sidebar.TryRenameSelected());
+        Assert.Contains(
+            "[[b]]", File.ReadAllText(Path.Combine(fixture.Root, "a13-undo-linker.md")), StringComparison.Ordinal);
+        announced.Clear();
+
+        using IDisposable envLock = EnvFaultLock.Acquire();
+        Environment.SetEnvironmentVariable(
+            "SLATE_TEST_FAULT_AFTER_WRITE", "a13-undo-linker");
+        try
+        {
+            rig.Sidebar.UndoStructural();
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(
+                "SLATE_TEST_FAULT_AFTER_WRITE", null);
+        }
+
+        Assert.True(File.Exists(Path.Combine(fixture.Root, "a.md")));
+        Assert.Contains(
+            "[[a]]", File.ReadAllText(Path.Combine(fixture.Root, "a13-undo-linker.md")), StringComparison.Ordinal);
+        Assert.Equal("Undid rename to a.md.", rig.Sidebar.Status);
+        List<string> said = [.. announced.OfType<A11yEvent.HostComposed>()
+            .Select(item => SlateUniffiMethods.A11yRender(item).Text)];
+        Assert.Contains("Undid rename to a.md.", said);
+        Assert.DoesNotContain(said, line => line.Contains("could not be updated", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -1589,17 +1729,21 @@ public sealed class FileManagementTests
         rig.Sidebar.FilterText = "linker";
         await rig.Sidebar.FilterCompletion;
 
-        // A faulted rewrite under an ACTIVE filter: the automatic
-        // refilter the mutation's publication schedules must preserve
-        // the final status (the failed path stays inspectable) and
-        // must not speak a redundant count (codex round 5). The env
-        // lock releases BEFORE any await — Monitor.Exit must run on
-        // the acquiring thread, and the fault is already cleared by
-        // scope end.
+        // A rewrite that failed before its write, under an ACTIVE
+        // filter: the rename lands, the linker keeps its bytes, and the
+        // automatic refilter the mutation's publication schedules must
+        // preserve the final status (the failed path stays inspectable)
+        // and must not speak a redundant count (codex round 5). Plan 47
+        // CB-46 (#1955 comment 6978967335 A13): the fault is the one
+        // before the write, since a rewrite that reached disk and whose
+        // bookkeeping then failed is a landed rewrite, counted and not
+        // said to have failed. The env lock releases BEFORE any await:
+        // Monitor.Exit must run on the acquiring thread, and the fault
+        // is already cleared by scope end.
         using (EnvFaultLock.Acquire())
         {
             Environment.SetEnvironmentVariable(
-                "SLATE_TEST_FAULT_AFTER_WRITE", "linker");
+                "SLATE_TEST_FAULT_PRE_WRITE", "linker");
             try
             {
                 rig.Sidebar.SelectedNode = Node(rig, "a.md");
@@ -1609,13 +1753,15 @@ public sealed class FileManagementTests
             finally
             {
                 Environment.SetEnvironmentVariable(
-                    "SLATE_TEST_FAULT_AFTER_WRITE", null);
+                    "SLATE_TEST_FAULT_PRE_WRITE", null);
             }
         }
 
         await rig.Settle();
         await rig.Sidebar.FilterCompletion;
         int countsBefore = announced.OfType<A11yEvent.FileListCount>().Count();
+        Assert.Equal(
+            "See [[a]].\n", File.ReadAllText(Path.Combine(fixture.Root, "linker.md")));
         Assert.StartsWith(
             "Renamed a.md to b.md", rig.Sidebar.Status, StringComparison.Ordinal);
         Assert.Contains("linker.md", rig.Sidebar.Status, StringComparison.Ordinal);

@@ -38,9 +38,11 @@ public sealed class GateFileTests : IDisposable
         return path;
     }
 
-    /// <summary>The app's save, as its weakest writer makes it: a staged
+    /// <summary>The app's save, as its weakest writers make it: a staged
     /// file renamed over the target once, with no second try
-    /// (<c>AppPreferencesStore.Save</c>, <c>RecentVaultsStore.Save</c>).</summary>
+    /// (<c>WindowStateStore.Save</c>, <c>CommandPaletteRecentsStore.TrySave</c>).
+    /// <c>AppPreferencesStore</c> and <c>RecentVaultsStore</c> now try again
+    /// for up to 70 ms (plan 47 46-19a); these facts pin what one rename meets.</summary>
     private void ReplaceOnce(string path, string text)
     {
         string staged = Path.Combine(_root, Guid.NewGuid().ToString("N") + ".tmp");
