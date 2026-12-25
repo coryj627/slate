@@ -4,6 +4,7 @@
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
@@ -1261,6 +1262,257 @@ public sealed class HistoryPanelTests : IDisposable
         });
     }
 
+    /// <summary>#2233: an Enter pressed on Restore As… and held. The press opens the destination
+    /// row with the keys in its box, and the rest of the hold commits nothing, so the suggested
+    /// path is not written before the reader has heard it. Each repeat committed it.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AnEnterHeldOnRestoreAsCommitsNothing(bool underNvda) => StaThread.RunPumped(() =>
+    {
+        using ShownHistory host = HistoryWithTwoVersions();
+        var commits = new List<string>();
+        host.History.RestoreAsFromSurface = (_, _, destination, _) => commits.Add(destination);
+        host.TakeTheKeysTo(host.FirstRestoreAsButton());
+        using var keys = new TimedKeys(host.Window);
+
+        keys.Down(0);
+        TextBox box = host.TheDestinationBox("HistoryRestoreAsRow");
+        string suggested = box.Text;
+        HoldOn(keys, underNvda);
+
+        Assert.True(commits.Count == 0, $"an Enter held on Restore As… committed {commits.Count} times, to {string.Join(", ", commits)}");
+        Assert.Equal(suggested, box.Text);
+    });
+
+    /// <summary>The same for Restore on a deleted file whose path is taken: the press opens the
+    /// Recover As row, and the rest of the hold commits nothing.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AnEnterHeldOnADeletedFilesRestoreCommitsNoRecoverAs(bool underNvda)
+    {
+        using DeletedVaultScenario scenario = DeletedFileScenario("gone.md");
+        StaThread.RunPumped(() =>
+        {
+            using ShownHistory host = ShownDeleted(scenario, "gone.md");
+            host.History.RecoverFromSurface = (_, done) => done(false, true);
+            var commits = new List<string>();
+            host.History.RecoverAsFromSurface = (_, destination, _) => commits.Add(destination);
+            host.TakeTheKeysTo(host.RestoreButtonFor("gone.md"));
+            using var keys = new TimedKeys(host.Window);
+
+            keys.Down(0);
+            TextBox box = host.TheDestinationBox("HistoryRecoverAsRow");
+            string suggested = box.Text;
+            HoldOn(keys, underNvda);
+
+            Assert.True(commits.Count == 0, $"an Enter held on Restore committed Recover As {commits.Count} times, to {string.Join(", ", commits)}");
+            Assert.Equal(suggested, box.Text);
+        });
+    }
+
+    /// <summary>A new Enter in the destination box commits its path once, as it did (green on
+    /// both).</summary>
+    [Fact]
+    public void ANewEnterInTheDestinationBoxCommitsOnce() => StaThread.RunPumped(() =>
+    {
+        using ShownHistory host = HistoryWithTwoVersions();
+        var commits = new List<string>();
+        host.History.RestoreAsFromSurface = (_, _, destination, _) => commits.Add(destination);
+        host.TakeTheKeysTo(host.FirstRestoreAsButton());
+        host.FirstRestoreAsButton().RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        TextBox box = host.TheDestinationBox("HistoryRestoreAsRow");
+
+        HeldKeys.Down(host.Window, Key.Enter, held: false);
+        HeldKeys.Up(host.Window, Key.Enter);
+
+        Assert.Equal(box.Text, Assert.Single(commits));
+    });
+
+    /// <summary>An Enter in the box that may be the first repeat of the one that pressed Restore
+    /// As… is held back. With no other Enter after it, it commits, once (green on both: unfenced,
+    /// it committed at once).</summary>
+    [Fact]
+    public void AnEnterHeldBackInTheDestinationBoxCommitsOnce() => StaThread.RunPumped(() =>
+    {
+        using ShownHistory host = HistoryWithTwoVersions();
+        var commits = new List<string>();
+        host.History.RestoreAsFromSurface = (_, _, destination, _) => commits.Add(destination);
+        host.TakeTheKeysTo(host.FirstRestoreAsButton());
+        using var keys = new TimedKeys(host.Window);
+        keys.Pair(0);
+        TextBox box = host.TheDestinationBox("HistoryRestoreAsRow");
+
+        keys.Pair(400);
+        if (keys.HeldOneBack)
+        {
+            keys.NoOtherEnterCame();
+        }
+
+        Assert.Equal(box.Text, Assert.Single(commits));
+    });
+
+    /// <summary>A screen reader or dictation sets the box's path while such an Enter is held back:
+    /// nothing is committed, and the box keeps the new path for the next Enter.</summary>
+    [Fact]
+    public void AnEnterHeldBackCommitsNothingOnceThePathChanges() => StaThread.RunPumped(() =>
+    {
+        using ShownHistory host = HistoryWithTwoVersions();
+        var commits = new List<string>();
+        host.History.RestoreAsFromSurface = (_, _, destination, _) => commits.Add(destination);
+        host.TakeTheKeysTo(host.FirstRestoreAsButton());
+        using var keys = new TimedKeys(host.Window);
+        keys.Pair(0);
+        TextBox box = host.TheDestinationBox("HistoryRestoreAsRow");
+        keys.Pair(400);
+
+        Assert.IsAssignableFrom<IValueProvider>(
+            UIElementAutomationPeer.CreatePeerForElement(box).GetPattern(PatternInterface.Value)).SetValue("set later.md");
+        Assert.True(box.Text == "set later.md", "premise: UI Automation did not set the box's path");
+        if (keys.HeldOneBack)
+        {
+            keys.NoOtherEnterCame();
+        }
+
+        Assert.True(commits.Count == 0, $"the Enter committed {string.Join(", ", commits)} after the path changed");
+        Assert.Equal("set later.md", box.Text);
+    });
+
+    /// <summary>A save republishes the history while such an Enter is held back, and the
+    /// republish rebuilds the row and its box. The row is still staged with the same path, so
+    /// the press still commits it, once. Held by the box, the press went with it, and nothing
+    /// was committed or said. At base the Enter committed at once, before the republish, so the
+    /// premise that it was held back fails there.</summary>
+    [Fact]
+    public void AnEnterHeldBackStillCommitsOnceARepublishRebuildsTheBox() => StaThread.RunPumped(() =>
+    {
+        using ShownHistory host = HistoryWithTwoVersions();
+        var commits = new List<string>();
+        host.History.RestoreAsFromSurface = (_, _, destination, _) => commits.Add(destination);
+        host.TakeTheKeysTo(host.FirstRestoreAsButton());
+        using var keys = new TimedKeys(host.Window);
+        keys.Pair(0);
+        TextBox box = host.TheDestinationBox("HistoryRestoreAsRow");
+        string suggested = box.Text;
+        keys.Pair(400);
+        Assert.True(keys.HeldOneBack, "premise: the Enter in the box was not held back");
+
+        _ = SaveVersion("note0.md", "# Note 0\n\nC.\n");
+        host.History.NoteSaved("note0.md");
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => !host.History.IsLoading),
+            "premise: the save's republish never ended.");
+        host.Window.UpdateLayout();
+        Assert.True(host.History.DestinationStaging is not null, "premise: the republish closed the destination row.");
+        TextBox rebuilt = host.ElementWithId<TextBox>("HistoryRestoreAsRow");
+        Assert.False(ReferenceEquals(box, rebuilt), "premise: the republish did not rebuild the box.");
+        keys.NoOtherEnterCame();
+
+        Assert.Equal(suggested, Assert.Single(commits));
+    });
+
+    /// <summary>A screen reader moves the keys by UI Automation, with no key, from the box to
+    /// another row's button while such an Enter is held back. The keys stay in the surface,
+    /// which holds the press, so the press was not dropped, and it committed the path after the
+    /// reader had moved on. Nothing is committed, and the keys stay where the reader put
+    /// them.</summary>
+    [Fact]
+    public void AnEnterHeldBackCommitsNothingOnceTheKeysMoveToAnotherButton() => StaThread.RunPumped(() =>
+    {
+        using ShownHistory host = HistoryWithTwoVersions();
+        var commits = new List<string>();
+        host.History.RestoreAsFromSurface = (_, _, destination, _) => commits.Add(destination);
+        host.TakeTheKeysTo(host.FirstRestoreAsButton());
+        using var keys = new TimedKeys(host.Window);
+        keys.Pair(0);
+        _ = host.TheDestinationBox("HistoryRestoreAsRow");
+        keys.Pair(400);
+        Assert.True(keys.HeldOneBack, "premise: the Enter in the box was not held back");
+
+        Button other = ShownShell.Descendants(host.View).OfType<Button>().Last(button =>
+            button.IsEnabled
+            && AutomationProperties.GetAutomationId(button) is { } id
+            && id.StartsWith("HistoryRow", StringComparison.Ordinal));
+        Assert.False(ReferenceEquals(other, host.FirstRestoreAsButton()), "premise: the other row's button is the open row's Restore As…");
+        UIElementAutomationPeer.CreatePeerForElement(other).SetFocus();
+        Assert.True(ReferenceEquals(other, Keyboard.FocusedElement), $"premise: UI Automation did not move the keys to {Describe(other)} (they are on {Describe(Keyboard.FocusedElement)})");
+        keys.NoOtherEnterCame();
+
+        Assert.True(commits.Count == 0, $"the Enter held back committed {string.Join(", ", commits)} after the keys moved to {Describe(other)}");
+        Assert.True(ReferenceEquals(other, Keyboard.FocusedElement), $"the keys are on {Describe(Keyboard.FocusedElement)}, not {Describe(other)}");
+    });
+
+    /// <summary>#2233: an Enter held on a version's Restore…. Its box takes the keys, and its
+    /// default button, Cancel, gives them back to Restore…, so a repeat answered the box and the
+    /// next pressed Restore… again: the box opened once a repeat. Here the box is the history's
+    /// own seam, which answers at once, so each repeat at base reached Restore…; the fact shows
+    /// the fence, and counts the box's openings.</summary>
+    [Fact]
+    public void AHeldEnterOnRestoreOpensItsBoxOnce() => StaThread.RunPumped(() =>
+    {
+        using ShownHistory host = HistoryWithTwoVersions();
+        int asked = 0;
+        host.History.RestoreFromSurface = _ => asked++;
+        Button restore = ShownShell.Descendants(host.View).OfType<Button>().First(button =>
+            AutomationProperties.GetAutomationId(button) is { } id
+            && id.StartsWith("HistoryRowRestore", StringComparison.Ordinal)
+            && !id.StartsWith("HistoryRowRestoreAs", StringComparison.Ordinal)
+            && button.IsEnabled);
+        host.TakeTheKeysTo(restore);
+
+        HeldKeys.Hold(host.Window, Key.Enter, repeats: 6);
+        PumpedDispatcher.Drain();
+
+        Assert.True(asked == 1, $"a held Enter opened Restore…'s box {asked} times");
+        Assert.True(ReferenceEquals(Keyboard.FocusedElement, restore), $"the keys are on {Describe(Keyboard.FocusedElement)}, not Restore…");
+    });
+
+    /// <summary>#2233: an Enter held on a deleted file's Restore whose recover fails. The failure
+    /// opens an alert, an OK box, whose OK gives the keys back to Restore, so the rest of the
+    /// hold ran the recover again and alerted once a repeat. The alert is the workspace's, which
+    /// this harness does not build. Here the recover is the history's own seam, which fails at
+    /// once and leaves the keys on Restore, so each repeat at base reached Restore; the fact
+    /// shows the fence, and counts the recovers, one alert each.</summary>
+    [Fact]
+    public void AHeldEnterOnADeletedFilesRestoreThatFailsRecoversOnce()
+    {
+        using DeletedVaultScenario scenario = DeletedFileScenario("gone.md");
+        StaThread.RunPumped(() =>
+        {
+            using ShownHistory host = ShownDeleted(scenario, "gone.md");
+            int recovers = 0;
+            host.History.RecoverFromSurface = (_, done) =>
+            {
+                recovers++;
+                done(false, false);
+            };
+            Button restore = host.RestoreButtonFor("gone.md");
+            host.TakeTheKeysTo(restore);
+
+            HeldKeys.Hold(host.Window, Key.Enter, repeats: 6);
+            PumpedDispatcher.Drain();
+
+            Assert.True(recovers == 1, $"a held Enter ran the deleted file's recover {recovers} times, one alert each");
+            Assert.True(ReferenceEquals(Keyboard.FocusedElement, restore), $"the keys are on {Describe(Keyboard.FocusedElement)}, not Restore");
+        });
+    }
+
+    /// <summary>The rest of a hold whose press the keyboard sent: the keyboard's own repeats, or
+    /// the pairs NVDA sends once it takes the hold over.</summary>
+    private static void HoldOn(TimedKeys keys, bool underNvda)
+    {
+        if (underNvda)
+        {
+            keys.PairsAfterARawPress(516, 3);
+        }
+        else
+        {
+            keys.RawRepeats(500, 3);
+            keys.Up(600);
+        }
+    }
+
     /// <summary>A vault whose <paramref name="path"/> was saved through Slate
     /// and then deleted, listed in the second session.</summary>
     private static DeletedVaultScenario DeletedFileScenario(string path) =>
@@ -1340,6 +1592,9 @@ public sealed class HistoryPanelTests : IDisposable
                 WindowStyle = WindowStyle.None,
                 ShowActivated = false,
             };
+            // As the shell's window does: every key passes the held-key rule on its way (#2233).
+            _window.PreviewKeyDown += (_, e) => HeldKey.Saw(e);
+            _window.PreviewKeyUp += (_, e) => HeldKey.Saw(e);
             _window.Show();
             _window.UpdateLayout();
             PumpedDispatcher.Drain();
@@ -1364,6 +1619,27 @@ public sealed class HistoryPanelTests : IDisposable
             where T : FrameworkElement =>
             ShownShell.Descendants(View).OfType<T>()
                 .First(element => AutomationProperties.GetAutomationId(element) == automationId);
+
+        /// <summary>The window activated and the keys on <paramref name="button"/>, for keys
+        /// sent to the window.</summary>
+        public void TakeTheKeysTo(Button button)
+        {
+            _ = _window.Activate();
+            PumpedDispatcher.Drain();
+            Assert.True(
+                button.Focus() && ReferenceEquals(button, Keyboard.FocusedElement),
+                $"keyboard premise: {Describe(button)} could not take the keys (they are on {Describe(Keyboard.FocusedElement)})");
+        }
+
+        /// <summary>The destination row's box, once it holds the keys.</summary>
+        public TextBox TheDestinationBox(string automationId)
+        {
+            Assert.True(
+                PumpedDispatcher.PumpUntil(() => Keyboard.FocusedElement is TextBox box && AutomationProperties.GetAutomationId(box) == automationId),
+                $"premise: the {automationId} box did not take the keys (they are on {Describe(Keyboard.FocusedElement)})");
+            PumpedDispatcher.Drain();
+            return (TextBox)Keyboard.FocusedElement;
+        }
 
         /// <summary>The newest shown version row's "Restore As…" button.</summary>
         public Button FirstRestoreAsButton() =>
