@@ -1295,8 +1295,16 @@ internal sealed class CanvasOutlineView : UserControl
             return;
         }
         // Plan 47 CB-46 (#2222): the grid's rule, for the outline. An Enter held down is one
-        // press, so one held from whatever opened this canvas opens no card's text.
-        HeldKey.Press(e, _tree, () => ActivateRow(line));
+        // press, so one held from whatever opened this canvas opens no card's text. One in doubt
+        // acts a moment later, on the canvas its row is from or not at all.
+        CanvasDocumentViewModel? model = Model;
+        HeldKey.Press(e, _tree, () =>
+        {
+            if (ReferenceEquals(model, Model))
+            {
+                ActivateRow(line);
+            }
+        });
     }
 
     /// <summary>A double-click activates the row it HIT, never the seated

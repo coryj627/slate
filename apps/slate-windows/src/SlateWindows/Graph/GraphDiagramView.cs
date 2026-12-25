@@ -1161,8 +1161,17 @@ internal sealed class GraphDiagramView : FrameworkElement
                 {
                     // Plan 47 CB-46 (#2222): the grid's rule, for the diagram. An Enter held
                     // down is one press, so one held from whatever opened this graph opens
-                    // no note and creates no missing one.
-                    HeldKey.Press(e, this, () => _ = ActivateNode(selected));
+                    // no note and creates no missing one. One in doubt acts a moment later on
+                    // the node it was pressed on, whatever the graph shows by then.
+                    GraphDocumentViewModel? model = _model;
+                    GraphTopologyNode? node = _entries.GetValueOrDefault(selected);
+                    HeldKey.Press(e, this, () =>
+                    {
+                        if (model is not null && node is not null)
+                        {
+                            _ = model.ActivateFromDiagram(node);
+                        }
+                    });
                 }
                 break;
             default:

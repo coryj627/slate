@@ -1884,12 +1884,12 @@ internal sealed class BaseSurfaceView : UserControl
     {
         // Plan 47 CB-46 (#2222): the grid's rule, for the list. An Enter held down is one press,
         // so its repeats open no row, and an Enter in doubt opens its row a moment later, once
-        // it proves to be a press (HeldKey).
+        // it proves to be a press (HeldKey), in the base its row is from or not at all.
         if (e.Key == Key.Enter
             && SelectorFocus.FocusedOrSelectedItem(_list) is var target
-            && ListRowToOpen(target) is not null)
+            && ListRowToOpen(target) is { } pressed)
         {
-            HeldKey.Press(e, _list, () => _ = ActivateListRow(target));
+            HeldKey.Press(e, _list, () => _ = ReferenceEquals(pressed.Model, Model) && ActivateListRow(target));
         }
     }
 

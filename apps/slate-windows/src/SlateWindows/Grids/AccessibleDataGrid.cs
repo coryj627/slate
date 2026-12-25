@@ -1562,7 +1562,8 @@ internal sealed class AccessibleDataGrid : UserControl
             {
                 if (_editDraft(editItem, editColumn) is not null)
                 {
-                    HeldKey.Press(e, this, () => _ = BeginEditAt(editItem, editColumn));
+                    Func<object?> editRow = TheRowPressedOn(editItem);
+                    HeldKey.Press(e, this, () => _ = editRow() is { } row && BeginEditAt(row, editColumn));
                     return;
                 }
                 if (e.Key == Key.F2)
@@ -1581,10 +1582,30 @@ internal sealed class AccessibleDataGrid : UserControl
         // (the mac's ⌘Return) when the surface bound one; a surface that
         // bound none keeps the plain arm for both, as before.
         bool modified = e.KeyboardDevice.Modifiers.HasFlag(ModifierKeys.Control);
-        if (CurrentRowActivation(modified) is not null)
+        if (CurrentRowActivation(modified) is { } activation)
         {
-            HeldKey.Press(e, this, () => _ = ActivateCurrentRow(modified));
+            Func<object?> pressedOn = TheRowPressedOn(activation.Row);
+            HeldKey.Press(e, this, () =>
+            {
+                if (pressedOn() is { } row)
+                {
+                    ActivationHandler(modified)?.Invoke(row);
+                }
+            });
         }
+    }
+
+    /// <summary>Plan 47 CB-46 (#2222): the row an Enter was pressed on, for
+    /// one that acts a moment after it came. The current row may have moved
+    /// since (a screen reader can move it), and a refresh may have replaced
+    /// the row's object. It is then the row with the same key, or none when
+    /// that row has gone.</summary>
+    private Func<object?> TheRowPressedOn(object row)
+    {
+        string key = KeyOf(row);
+        return () => _items.Contains(row) ? row
+            : key.Length > 0 ? _items.FirstOrDefault(item => string.Equals(KeyOf(item), key, StringComparison.Ordinal))
+            : null;
     }
 
     /// <summary>The one activation seam both input arms reach (Enter /
@@ -1606,11 +1627,14 @@ internal sealed class AccessibleDataGrid : UserControl
     /// current row among the grid's rows).</summary>
     private (Action<object> Handler, object Row)? CurrentRowActivation(bool modified)
     {
-        Action<object>? handler = modified ? _rowActivatedModified ?? _rowActivated : _rowActivated;
+        Action<object>? handler = ActivationHandler(modified);
         return handler is not null && _grid.CurrentCell.Item is { } item && _items.Contains(item)
             ? (handler, item)
             : null;
     }
+
+    private Action<object>? ActivationHandler(bool modified) =>
+        modified ? _rowActivatedModified ?? _rowActivated : _rowActivated;
 
     // --- W4-6 in-grid editing (contract C7/C8): the substrate owns
     // the EDITOR LIFECYCLE only — begin, keystroke routing, commit
