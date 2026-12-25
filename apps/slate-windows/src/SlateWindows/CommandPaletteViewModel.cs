@@ -836,12 +836,15 @@ internal sealed class CommandPaletteViewModel : BindableBase
     /// row; otherwise the palette closes.</summary>
     public void BackOrDismiss()
     {
-        if (_choices is null || _commandsLevel is not { } level)
+        // #1955: the window reads EscapeGoesBack to decide where the keys go before this runs,
+        // so this decides by it too.
+        if (!EscapeGoesBack)
         {
             Dismiss();
             return;
         }
 
+        CommandsLevel level = _commandsLevel!;
         _choices = null;
         _commandsLevel = null;
         _snapshotLoad = level.SnapshotLoad;
@@ -859,7 +862,8 @@ internal sealed class CommandPaletteViewModel : BindableBase
         _suppressSelectionAnnouncement = false;
         // #1955: the level goes before the selection and the rows. With the keys on a row of
         // the choices, the window moves them to the field as the level changes, so the field
-        // has the commands' name as it takes them, and the row is still listed and selected.
+        // has the commands' name as it takes them, and the row is still listed, and its
+        // selection unchanged.
         OnPropertyChanged(nameof(Query));
         RaiseLevelChanged();
         OnPropertyChanged(nameof(SelectedId));

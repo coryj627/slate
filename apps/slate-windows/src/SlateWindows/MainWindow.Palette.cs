@@ -106,11 +106,16 @@ public partial class MainWindow
                     // them here, after the level changes and before the view model deselects
                     // the row or empties the list. The field's name and help hear the level
                     // after this handler, so they are brought up to date first: the field says
-                    // "Search commands", not the prompt of the choices it leaves.
+                    // "Search commands", not the prompt of the choices it leaves. The field's
+                    // text, name, help and prompt have just changed, so it is laid out before it
+                    // takes the keys, as an opening's landing lays out its surface. The list
+                    // still holds its rows and its selection then: the view model raises them
+                    // after this handler.
                     if (Keyboard.FocusedElement is DependencyObject keys && IsInThePaletteResults(keys))
                     {
                         BindingOperations.GetBindingExpressionBase(CommandPaletteSearchTextBox, System.Windows.Automation.AutomationProperties.NameProperty)?.UpdateTarget();
                         BindingOperations.GetBindingExpressionBase(CommandPaletteSearchTextBox, System.Windows.Automation.AutomationProperties.HelpTextProperty)?.UpdateTarget();
+                        CommandPaletteSearchTextBox.UpdateLayout();
                         _ = CommandPaletteSearchTextBox.Focus();
                     }
                 }

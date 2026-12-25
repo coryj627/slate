@@ -331,9 +331,10 @@ public sealed partial class CommandPaletteTests
     /// keys-first witness of the palette's Escape from a row. The recorder's reading, a root
     /// that goes off with the keys inside, can't see this one: a row that goes off screen stays
     /// enabled, so the row's own IsVisible is read instead. The second row is a list of
-    /// choices opened directly, as Switch Theme opens them: there Esc closes the palette, as
-    /// it does from the commands, and does not go back. The keys go to the field, then to the
-    /// editor, and the row is not deselected while it holds them.</summary>
+    /// choices opened directly, as the menu's Switch Theme opens them (from the View menu or
+    /// Settings): there Esc closes the palette, as it does from the commands, and does not go
+    /// back. The keys go to the field, then to the editor, and the row is not deselected while
+    /// it holds them.</summary>
     [Theory]
     [InlineData("the commands")]
     [InlineData("choices opened directly")]
@@ -352,6 +353,8 @@ public sealed partial class CommandPaletteTests
         TextBox field = host.Shell.CommandPaletteSearchTextBox;
         if (choices)
         {
+            // The menu's Switch Theme (the View menu or Settings) runs this command, which opens
+            // the choices with no commands level behind them, so Esc closes the palette.
             host.Lifecycle.SwitchThemeCommand.Execute(null);
             Assert.True(PumpedDispatcher.PumpUntil(() => palette.IsChoosing && palette.Rows.Count == 3, TimeSpan.FromSeconds(10)), "the themes never published");
         }
@@ -537,8 +540,9 @@ public sealed partial class CommandPaletteTests
     /// keys on a row of the choices a command opened goes back to the commands, and the field
     /// takes the keys from the row. What the field is named and helped by as it takes them is
     /// what a reader hears first, so it is the commands' "Search commands" and their help, not
-    /// the prompt of the choices just left. That the row keeps its selection until then is
-    /// the theory's guard (TheRowWithTheKeysKeepsItsSelectionUntilTheKeysLand).</summary>
+    /// the prompt of the choices just left. It holds the query typed before Switch Theme, with
+    /// the caret at its end, so the next letter goes after it. That the row keeps its selection
+    /// until then is the theory's guard (TheRowWithTheKeysKeepsItsSelectionUntilTheKeysLand).</summary>
     [Fact]
     public void EscapeBackFromTheChoicesNamesTheFieldForTheCommandsAsItTakesTheKeys() => RunSta(() =>
     {
@@ -555,11 +559,18 @@ public sealed partial class CommandPaletteTests
         palette.Open();
         Assert.True(PumpedDispatcher.PumpUntil(() => !palette.IsRankPending, TimeSpan.FromSeconds(10)), "the palette's rows never published");
         host.Settle();
-        palette.Select(Assert.Single(palette.Rows, candidate => candidate.Id == SwitchThemeId));
         Assert.Same(field, Keyboard.FocusedElement);
+        const string typed = "switch th";
+        field.Text = typed;
+        field.CaretIndex = typed.Length;
+        Assert.True(PumpedDispatcher.PumpUntil(() => !palette.IsRankPending, TimeSpan.FromSeconds(10)), "the query's rows never published");
+        host.Settle();
+        Assert.Equal(typed, palette.Query);
+        palette.Select(Assert.Single(palette.Rows, candidate => candidate.Id == SwitchThemeId));
         PressInTheShell(host, Key.Enter);
         Assert.True(PumpedDispatcher.PumpUntil(() => palette.IsChoosing && palette.Rows.Count == 3, TimeSpan.FromSeconds(10)), "the themes never published");
         host.Settle();
+        Assert.Equal(string.Empty, field.Text);
         object held = palette.SelectedRow ?? throw new InvalidOperationException("premise: the themes selected no row");
         TakeTheKeys(Assert.IsType<ListBoxItem>(host.Shell.CommandPaletteResultsList.ItemContainerGenerator.ContainerFromItem(held)));
         host.Settle();
@@ -567,7 +578,7 @@ public sealed partial class CommandPaletteTests
 
         var heard = new List<string>();
         KeyboardFocusChangedEventHandler took = (_, _) => heard.Add(
-            $"{System.Windows.Automation.AutomationProperties.GetName(field)} | {System.Windows.Automation.AutomationProperties.GetHelpText(field)}");
+            $"{System.Windows.Automation.AutomationProperties.GetName(field)} | {System.Windows.Automation.AutomationProperties.GetHelpText(field)} | {field.Text} | {field.CaretIndex}");
         field.GotKeyboardFocus += took;
         try
         {
@@ -582,7 +593,7 @@ public sealed partial class CommandPaletteTests
         Assert.True(palette.IsOpen && !palette.IsChoosing, "premise: Esc did not go back to the commands");
         Assert.Same(field, Keyboard.FocusedElement);
         Assert.NotEmpty(heard);
-        Assert.Equal($"{CommandPaletteViewModel.CommandsFieldName} | {palette.SearchFieldHelp}", heard[0]);
+        Assert.Equal($"{CommandPaletteViewModel.CommandsFieldName} | {palette.SearchFieldHelp} | {typed} | {typed.Length}", heard[0]);
     });
 
     /// <summary>#1955, Codex round 4 on v2: Escape with the keys on a row, the close's
