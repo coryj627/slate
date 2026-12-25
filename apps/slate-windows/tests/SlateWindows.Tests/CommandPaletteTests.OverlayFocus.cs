@@ -330,10 +330,16 @@ public sealed partial class CommandPaletteTests
     /// (<see cref="CommandPaletteResultsPresenter.ReplaceTheRowsTheCloseKept"/>). The
     /// keys-first witness of the palette's Escape from a row. The recorder's reading, a root
     /// that goes off with the keys inside, can't see this one: a row that goes off screen stays
-    /// enabled, so the row's own IsVisible is read instead.</summary>
-    [Fact]
-    public void EscapeWithTheKeysOnARowTakesThemOffItBeforeItGoes() => RunSta(() =>
+    /// enabled, so the row's own IsVisible is read instead. The second row is a list of
+    /// choices opened directly, as Switch Theme opens them: there Esc closes the palette, as
+    /// it does from the commands, and does not go back. The keys go to the field, then to the
+    /// editor, and the row is not deselected while it holds them.</summary>
+    [Theory]
+    [InlineData("the commands")]
+    [InlineData("choices opened directly")]
+    public void EscapeWithTheKeysOnARowTakesThemOffItBeforeItGoes(string rows) => RunSta(() =>
     {
+        bool choices = rows == "choices opened directly";
         using var host = new ShownShell(("a.md", "# A\n"));
         host.Workspace.OpenPath("a.md");
         host.Settle();
@@ -343,15 +349,34 @@ public sealed partial class CommandPaletteTests
         TakeTheKeys(editor);
         host.Settle();
         CommandPaletteViewModel palette = host.Lifecycle.Palette;
-        palette.Open();
-        Assert.True(PumpedDispatcher.PumpUntil(() => !palette.IsRankPending, TimeSpan.FromSeconds(10)), "the palette's rows never published");
+        TextBox field = host.Shell.CommandPaletteSearchTextBox;
+        if (choices)
+        {
+            host.Lifecycle.SwitchThemeCommand.Execute(null);
+            Assert.True(PumpedDispatcher.PumpUntil(() => palette.IsChoosing && palette.Rows.Count == 3, TimeSpan.FromSeconds(10)), "the themes never published");
+        }
+        else
+        {
+            palette.Open();
+            Assert.True(PumpedDispatcher.PumpUntil(() => !palette.IsRankPending, TimeSpan.FromSeconds(10)), "the palette's rows never published");
+        }
+
         host.Settle();
         ListBox list = host.Shell.CommandPaletteResultsList;
-        var row = Assert.IsType<ListBoxItem>(list.ItemContainerGenerator.ContainerFromItem(palette.SelectedRow));
+        object selected = palette.SelectedRow ?? throw new InvalidOperationException("premise: the palette selected no row");
+        var row = Assert.IsType<ListBoxItem>(list.ItemContainerGenerator.ContainerFromItem(selected));
         TakeTheKeys(row);
         host.Settle();
         Assert.True(palette.IsOpen, "premise: the palette closed as its row took the keys");
+        Assert.Equal(choices, palette.IsChoosing);
 
+        var keysWent = new List<IInputElement?>();
+        bool changedWithTheKeys = false;
+        KeyboardFocusChangedEventHandler took = (_, e) => keysWent.Add(e.NewFocus);
+        SelectionChangedEventHandler selection = (_, e) => changedWithTheKeys |=
+            (e.RemovedItems.Contains(selected) || e.AddedItems.Contains(selected)) && KeysFirstRecorder.TheKeysAreIn(row);
+        host.Shell.AddHandler(Keyboard.GotKeyboardFocusEvent, took, handledEventsToo: true);
+        list.SelectionChanged += selection;
         var withTheKeys = new List<string>();
         bool wentOff = false;
         DependencyPropertyChangedEventHandler off = (_, e) =>
@@ -371,14 +396,19 @@ public sealed partial class CommandPaletteTests
         {
             PressInTheShell(host, Key.Escape);
             afterTheKey = Keyboard.FocusedElement;
+            host.Settle();
         }
         finally
         {
             row.IsVisibleChanged -= off;
+            host.Shell.RemoveHandler(Keyboard.GotKeyboardFocusEvent, took);
+            list.SelectionChanged -= selection;
         }
 
-        host.Settle();
-
+        string path = string.Join(" -> ", keysWent.Select(HolderName));
+        Assert.False(changedWithTheKeys, $"{rows}: the row's selection changed while it held the keys: {path}");
+        Assert.True(keysWent.Count >= 2 && ReferenceEquals(keysWent[0], field), $"{rows}: the keys did not go to the field first: {path}");
+        Assert.True(ReferenceEquals(keysWent[^1], editor), $"{rows}: the keys did not end in the editor: {path}");
         Assert.False(palette.IsOpen, "Esc on a row left the palette open");
         Assert.True(wentOff, "premise: the row never went off screen as the palette closed");
         Assert.True(withTheKeys.Count == 0, $"the keys were on the row as it {string.Join("; ", withTheKeys)}");
@@ -501,6 +531,58 @@ public sealed partial class CommandPaletteTests
                 !heard.Any(line => line.OfTheRow) && ReferenceEquals(held, list.SelectedItem),
                 $"{act}: the closed palette's list let go of the row it held, and selects {(list.SelectedItem as CommandPaletteRowViewModel)?.Label ?? "nothing"}: {path}");
         }
+    });
+
+    /// <summary>#1955, as NVDA heard it on 6bb3a183 (the lead's run, 2026-12-24): Esc with the
+    /// keys on a row of the choices a command opened goes back to the commands, and the field
+    /// takes the keys from the row. What the field is named and helped by as it takes them is
+    /// what a reader hears first, so it is the commands' "Search commands" and their help, not
+    /// the prompt of the choices just left. That the row keeps its selection until then is
+    /// the theory's guard (TheRowWithTheKeysKeepsItsSelectionUntilTheKeysLand).</summary>
+    [Fact]
+    public void EscapeBackFromTheChoicesNamesTheFieldForTheCommandsAsItTakesTheKeys() => RunSta(() =>
+    {
+        using var host = new ShownShell(("a.md", "# A\n"));
+        host.Workspace.OpenPath("a.md");
+        host.Settle();
+        var editor = ShownShell.Descendants(host.Shell.WorkspaceRoot).OfType<ICSharpCode.AvalonEdit.Editing.TextArea>().First(area => area.IsVisible);
+        host.Shell.Activate();
+        host.Settle();
+        TakeTheKeys(editor);
+        host.Settle();
+        CommandPaletteViewModel palette = host.Lifecycle.Palette;
+        TextBox field = host.Shell.CommandPaletteSearchTextBox;
+        palette.Open();
+        Assert.True(PumpedDispatcher.PumpUntil(() => !palette.IsRankPending, TimeSpan.FromSeconds(10)), "the palette's rows never published");
+        host.Settle();
+        palette.Select(Assert.Single(palette.Rows, candidate => candidate.Id == SwitchThemeId));
+        Assert.Same(field, Keyboard.FocusedElement);
+        PressInTheShell(host, Key.Enter);
+        Assert.True(PumpedDispatcher.PumpUntil(() => palette.IsChoosing && palette.Rows.Count == 3, TimeSpan.FromSeconds(10)), "the themes never published");
+        host.Settle();
+        object held = palette.SelectedRow ?? throw new InvalidOperationException("premise: the themes selected no row");
+        TakeTheKeys(Assert.IsType<ListBoxItem>(host.Shell.CommandPaletteResultsList.ItemContainerGenerator.ContainerFromItem(held)));
+        host.Settle();
+        Assert.True(palette.IsChoosing, "premise: the choices went as their row took the keys");
+
+        var heard = new List<string>();
+        KeyboardFocusChangedEventHandler took = (_, _) => heard.Add(
+            $"{System.Windows.Automation.AutomationProperties.GetName(field)} | {System.Windows.Automation.AutomationProperties.GetHelpText(field)}");
+        field.GotKeyboardFocus += took;
+        try
+        {
+            PressInTheShell(host, Key.Escape);
+            host.Settle();
+        }
+        finally
+        {
+            field.GotKeyboardFocus -= took;
+        }
+
+        Assert.True(palette.IsOpen && !palette.IsChoosing, "premise: Esc did not go back to the commands");
+        Assert.Same(field, Keyboard.FocusedElement);
+        Assert.NotEmpty(heard);
+        Assert.Equal($"{CommandPaletteViewModel.CommandsFieldName} | {palette.SearchFieldHelp}", heard[0]);
     });
 
     /// <summary>#1955, Codex round 4 on v2: Escape with the keys on a row, the close's
