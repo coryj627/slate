@@ -1568,7 +1568,13 @@ internal sealed class AccessibleDataGrid : UserControl
                 }
                 if (e.Key == Key.F2)
                 {
-                    _editRefused?.Invoke(editItem, editColumn);
+                    // #2233: F2 held down is one press, so its repeats speak
+                    // the refusal no more. They stay handled, as the press is.
+                    if (!HeldKey.IsRepeating(e))
+                    {
+                        _editRefused?.Invoke(editItem, editColumn);
+                    }
+
                     e.Handled = true;
                     return;
                 }
