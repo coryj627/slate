@@ -29,7 +29,19 @@ public partial class MainWindow
     /// Cancel, hands the keys back to it. A held Enter's repeats are no presses: they would say
     /// the sentence, or close the box and open it again, on every repeat. A repeat is the
     /// keyboard's (<see cref="HeldKey"/>, Codex round 2): the box takes the key-up of the
-    /// press that opened it, and WPF's own guess would call the next new press a repeat.</summary>
+    /// press that opened it, and WPF's own guess would call the next new press a repeat.
+    /// #2233: more buttons take it, for a button clicks on every Enter key-down. Those whose
+    /// press writes or speaks: New note (both), New folder, Duplicate, Pin, Unpin and Add
+    /// shortcut in the Files pane, Pin/Unpin on the Queries leaf, Add condition and Add group in
+    /// the query builder, and Add section in the dashboard editor. Each repeat wrote or spoke
+    /// again. Add condition's press now puts the keys on the new condition's field (#2027), so
+    /// its fence holds a repeat only when no field took them. Those that open a box or a picker
+    /// that hands the keys back when it is answered: Delete folder note in the Files pane, both
+    /// Delete… buttons on the Queries leaf, Open Vault and each recent vault on the welcome
+    /// view. A repeat answered the box and the next pressed the button again. Delete and Move
+    /// checked to Recycle Bin in the Files pane take it as a guard: their press moves the keys
+    /// to their group before they go off (CommandKeysFirst), so no repeat reaches
+    /// them.</summary>
     private void EnterRepeatPressesNothing_PreviewKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
     {
         if (e.Key == System.Windows.Input.Key.Enter && HeldKey.IsRepeating(e))

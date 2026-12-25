@@ -1112,6 +1112,7 @@
                                Visibility="{Binding IsOpening, Converter={StaticResource BooleanToVisibilityConverter}}" />
                     <Button x:Name="OpenVaultButton"
                             AutomationProperties.AutomationId="OpenVaultButton"
+                            PreviewKeyDown="EnterRepeatPressesNothing_PreviewKeyDown"
                             Content="_Open Vault…"
                             Command="{Binding OpenVaultCommand}"
                             HorizontalAlignment="Left"
@@ -1131,6 +1132,7 @@
                                             Padding="10,7"
                                             HorizontalContentAlignment="Left"
                                             Command="{Binding DataContext.OpenRecentCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                            PreviewKeyDown="EnterRepeatPressesNothing_PreviewKeyDown"
                                             CommandParameter="{Binding}"
                                             ToolTip="{Binding Path}">
                                         <!-- The buttons are siblings now: a shared
@@ -1235,6 +1237,7 @@
                                             Content="&#xE710;"
                                             AutomationProperties.AutomationId="SidebarNewNote"
                                             AutomationProperties.Name="New note"
+                                            PreviewKeyDown="EnterRepeatPressesNothing_PreviewKeyDown"
                                             Command="{Binding CreateNoteCommand}" />
                                     <Button x:Name="SidebarSortButton"
                                             Style="{DynamicResource Slate.SubtleIconButtonStyle}"
@@ -1358,7 +1361,7 @@
                                         </WrapPanel>
                                         <WrapPanel Orientation="Horizontal" Margin="0,4,0,0">
                                             <Button Margin="0,0,4,4" Content="Move to…" Command="{Binding MoveToCommand}" />
-                                            <Button Margin="0,0,4,4" Content="Move checked to Recycle Bin" Command="{Binding BatchTrashCommand}" />
+                                            <Button Margin="0,0,4,4" Content="Move checked to Recycle Bin" Command="{Binding BatchTrashCommand}" PreviewKeyDown="EnterRepeatPressesNothing_PreviewKeyDown" />
                                         </WrapPanel>
                                     </StackPanel>
                                 </Expander>
@@ -1373,20 +1376,22 @@
                                                  AutomationProperties.AutomationId="SidebarMutationName"
                                                  AutomationProperties.Name="File or folder name" />
                                         <WrapPanel Margin="0,4,0,0">
-                                            <Button Margin="0,0,4,4" Content="New note" Command="{Binding CreateNoteCommand}" />
-                                            <Button Margin="0,0,4,4" Content="New folder" Command="{Binding CreateFolderCommand}" />
+                                            <Button Margin="0,0,4,4" Content="New note" Command="{Binding CreateNoteCommand}" PreviewKeyDown="EnterRepeatPressesNothing_PreviewKeyDown" />
+                                            <Button Margin="0,0,4,4" Content="New folder" Command="{Binding CreateFolderCommand}" PreviewKeyDown="EnterRepeatPressesNothing_PreviewKeyDown" />
                                             <Button Margin="0,0,4,4" Content="Rename" Command="{Binding RenameCommand}" />
-                                            <Button Margin="0,0,4,4" Content="Delete" Command="{Binding DeleteCommand}" />
+                                            <Button Margin="0,0,4,4" Content="Delete" Command="{Binding DeleteCommand}"
+                                                    PreviewKeyDown="EnterRepeatPressesNothing_PreviewKeyDown" />
                                         </WrapPanel>
                                         <WrapPanel Margin="0,4,0,0">
-                                            <Button Margin="0,0,4,4" Content="Duplicate" Command="{Binding DuplicateCommand}" />
+                                            <Button Margin="0,0,4,4" Content="Duplicate" Command="{Binding DuplicateCommand}" PreviewKeyDown="EnterRepeatPressesNothing_PreviewKeyDown" />
                                             <Button Margin="0,0,4,4" Content="Move to…" Command="{Binding MoveToCommand}" />
                                             <Button Margin="0,0,4,4" Content="Copy path" Command="{Binding CopyPathCommand}" />
                                             <Button Margin="0,0,4,4" Content="Reveal in File Explorer" Command="{Binding RevealCommand}" />
                                         </WrapPanel>
                                         <WrapPanel Margin="0,4,0,0">
                                             <Button Margin="0,0,4,4" Content="Folder note" Command="{Binding CreateFolderNoteCommand}" />
-                                            <Button Margin="0,0,4,4" Content="Delete folder note" Command="{Binding DeleteFolderNoteCommand}" />
+                                            <Button Margin="0,0,4,4" Content="Delete folder note" Command="{Binding DeleteFolderNoteCommand}"
+                                                    PreviewKeyDown="EnterRepeatPressesNothing_PreviewKeyDown" />
                                             <Button Margin="0,0,4,4" Content="Copy link" Command="{Binding CopyWikilinkCommand}" />
                                         </WrapPanel>
                                         <WrapPanel Margin="0,4,0,0">
@@ -1395,9 +1400,10 @@
                                             <Button Margin="0,0,4,4" Content="Split" Command="{Binding OpenSplitCommand}" />
                                         </WrapPanel>
                                         <WrapPanel Margin="0,4,0,0">
-                                            <Button Margin="0,0,4,4" Content="Pin" Command="{Binding PinCommand}" />
-                                            <Button Margin="0,0,4,4" Content="Unpin" Command="{Binding UnpinCommand}" />
-                                            <Button Margin="0,0,4,4" Content="Add shortcut" Command="{Binding AddShortcutCommand}" />
+                                            <Button Margin="0,0,4,4" Content="Pin" Command="{Binding PinCommand}" PreviewKeyDown="EnterRepeatPressesNothing_PreviewKeyDown" />
+                                            <Button Margin="0,0,4,4" Content="Unpin" Command="{Binding UnpinCommand}" PreviewKeyDown="EnterRepeatPressesNothing_PreviewKeyDown" />
+                                            <Button Margin="0,0,4,4" Content="Add shortcut" Command="{Binding AddShortcutCommand}"
+                                                    PreviewKeyDown="EnterRepeatPressesNothing_PreviewKeyDown" />
                                         </WrapPanel>
                                         <WrapPanel Margin="0,4,0,0">
                                             <Button Margin="0,0,4,4" Content="Import…" Command="{Binding ImportCommand}"
@@ -2489,12 +2495,12 @@
                                                 </Style>
                                             </WrapPanel.Resources>
                                             <Button Margin="0,0,4,4" Content="Run" AutomationProperties.Name="Run saved query" AutomationProperties.AutomationId="QueriesRun" Click="QueriesRun_Click" />
-                                            <Button Content="Pin/Unpin" Margin="0,0,4,4" AutomationProperties.Name="Pin or unpin saved query" AutomationProperties.AutomationId="QueriesPin" Click="QueriesPin_Click" />
+                                            <Button Content="Pin/Unpin" Margin="0,0,4,4" AutomationProperties.Name="Pin or unpin saved query" AutomationProperties.AutomationId="QueriesPin" Click="QueriesPin_Click" PreviewKeyDown="EnterRepeatPressesNothing_PreviewKeyDown" />
                                             <Button Content="Edit in Builder" Margin="0,0,4,4" AutomationProperties.Name="Edit saved query in builder" AutomationProperties.AutomationId="QueriesEditInBuilder" Click="QueriesEditInBuilder_Click" />
                                             <Button Content="Rename…" Margin="0,0,4,4" AutomationProperties.Name="Rename saved query" AutomationProperties.AutomationId="QueriesRename" Click="QueriesRename_Click" />
                                             <Button Content="Export as .base…" Margin="0,0,4,4" AutomationProperties.Name="Export saved query as base file" AutomationProperties.AutomationId="QueriesExport" Click="QueriesExport_Click" />
                                             <Button Content="Dock" Margin="0,0,4,4" AutomationProperties.Name="Dock saved query" AutomationProperties.AutomationId="QueriesDockQuery" Click="QueriesDockQuery_Click" />
-                                            <Button Content="Delete…" Margin="0,0,4,4" AutomationProperties.Name="Delete saved query" AutomationProperties.AutomationId="QueriesDelete" Click="QueriesDelete_Click" />
+                                            <Button Content="Delete…" Margin="0,0,4,4" AutomationProperties.Name="Delete saved query" AutomationProperties.AutomationId="QueriesDelete" PreviewKeyDown="EnterRepeatPressesNothing_PreviewKeyDown" Click="QueriesDelete_Click" />
                                         </WrapPanel>
                                         <DockPanel x:Name="QueriesRenameRow" Visibility="Collapsed" Margin="0,4,0,0">
                                             <TextBlock Text="New name:" VerticalAlignment="Center" />
@@ -2631,7 +2637,7 @@
                                             <Button Margin="0,0,4,4" Content="Open" AutomationProperties.Name="Open dashboard" AutomationProperties.AutomationId="QueriesOpenDashboard" Click="QueriesOpenDashboard_Click" />
                                             <Button Content="Edit…" Margin="0,0,4,4" AutomationProperties.Name="Edit dashboard" AutomationProperties.AutomationId="QueriesEditDashboard" Click="QueriesEditDashboard_Click" />
                                             <Button Content="Dock" Margin="0,0,4,4" AutomationProperties.Name="Dock dashboard" AutomationProperties.AutomationId="QueriesDockDashboard" Click="QueriesDockDashboard_Click" />
-                                            <Button Content="Delete…" Margin="0,0,4,4" AutomationProperties.Name="Delete dashboard" AutomationProperties.AutomationId="QueriesDeleteDashboard" Click="QueriesDeleteDashboard_Click" />
+                                            <Button Content="Delete…" Margin="0,0,4,4" AutomationProperties.Name="Delete dashboard" AutomationProperties.AutomationId="QueriesDeleteDashboard" PreviewKeyDown="EnterRepeatPressesNothing_PreviewKeyDown" Click="QueriesDeleteDashboard_Click" />
                                         </WrapPanel>
                                     </StackPanel>
                                 </ScrollViewer>
@@ -4191,6 +4197,7 @@
                                 HorizontalAlignment="Left"
                                 Margin="6,8,0,0"
                                 AutomationProperties.AutomationId="DashboardEditorAddSection"
+                                PreviewKeyDown="EnterRepeatPressesNothing_PreviewKeyDown"
                                 Click="DashboardEditorAddSection_Click" />
                     </Grid>
                     <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
@@ -4375,10 +4382,12 @@
                                 <Button Content="Add condition"
                                         Margin="0,4,6,0"
                                         AutomationProperties.AutomationId="BuilderAddCondition"
+                                        PreviewKeyDown="EnterRepeatPressesNothing_PreviewKeyDown"
                                         Click="BuilderAddCondition_Click" />
                                 <Button Content="Add group"
                                         Margin="0,4,0,0"
                                         AutomationProperties.AutomationId="BuilderAddGroup"
+                                        PreviewKeyDown="EnterRepeatPressesNothing_PreviewKeyDown"
                                         Click="BuilderAddGroup_Click" />
                             </WrapPanel>
                             <!-- R-4 (#1246), the one-stop rule: a row's container
