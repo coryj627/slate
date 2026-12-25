@@ -372,6 +372,15 @@ internal sealed partial class WorkspaceViewModel
 
     internal bool RequestPanelPropertyDelete(PropertyRowViewModel row)
     {
+        if (row.Saving)
+        {
+            // Plan 47 CB-46 (#2040 (a), PR 46-64): while the row saves, its Delete says the
+            // wait, as its Save does, before the confirmation and the hash gates. Once the
+            // write has landed the row still carries the hash it was read at, which the gates
+            // would take for a note changed elsewhere.
+            AnnounceWriteInFlightRefusal();
+            return true;
+        }
         if (row.IsDirty)
         {
             _announce(new A11yEvent.HostComposed(

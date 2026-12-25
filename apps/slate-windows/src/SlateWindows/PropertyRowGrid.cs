@@ -13,8 +13,8 @@ namespace SlateWindows;
 /// <summary>#1795: a property row: its key, value, buttons and validation message, in
 /// that order. In a narrow editor they stack, because side by side the key and the
 /// buttons leave the value no width at all. Tab order stays the same either way. Plan 47
-/// CB-46 (#2040 (a)): it also keeps one press to one step on the row's Save and in its texts
-/// (<see cref="OnPreviewKeyDown"/>).</summary>
+/// CB-46 (#2040 (a)): it also keeps one press to one step on the row's Save and Delete and in
+/// its texts (<see cref="OnPreviewKeyDown"/>).</summary>
 internal sealed class PropertyRowGrid : Grid
 {
     /// <summary>Under this at the ramp's body size, side by side leaves the value too
@@ -39,29 +39,30 @@ internal sealed class PropertyRowGrid : Grid
     }
 
     /// <summary>Plan 47 CB-46 (#2040 (a), the lead's ruling): Save stays on through its write, so
-    /// an Enter held on it, or in the row's field, would press again with each repeat and say the
-    /// wait each time. An Enter held down (<see cref="HeldKey.IsRepeating"/>: the keyboard's own
-    /// repeat, or one held from elsewhere) does nothing there: the press that began it acted once.
-    /// Space presses a button once, at its key-up, and passes.</summary>
+    /// an Enter held on it, on the row's Delete, or in the row's field, would press again with
+    /// each repeat and say the wait each time. An Enter held down (<see cref="HeldKey.IsRepeating"/>:
+    /// the keyboard's own repeat, or one held from elsewhere) does nothing there: the press that
+    /// began it acted once. Space presses a button once, at its key-up, and passes.</summary>
     protected override void OnPreviewKeyDown(KeyEventArgs e)
     {
         base.OnPreviewKeyDown(e);
         if (e.Key == Key.Enter
             && !e.Handled
             && DataContext is PropertyRowViewModel row
-            && CommitsTheRow(e.OriginalSource, row)
+            && ActsOnTheRow(e.OriginalSource, row)
             && HeldKey.IsRepeating(e))
         {
             e.Handled = true;
         }
     }
 
-    /// <summary>Whether an Enter on <paramref name="source"/> commits <paramref name="row"/>: a
-    /// text in it (its field, or a list item's field, whose Enter commits the row), or its
-    /// Save.</summary>
-    private static bool CommitsTheRow(object source, PropertyRowViewModel row) =>
+    /// <summary>Whether an Enter on <paramref name="source"/> acts on <paramref name="row"/>: a
+    /// text in it (its field, or a list item's field, whose Enter commits the row), its Save, or
+    /// its Delete.</summary>
+    private static bool ActsOnTheRow(object source, PropertyRowViewModel row) =>
         source is TextBoxBase
-        || (source is ButtonBase { Command: { } command } && ReferenceEquals(command, row.CommitCommand));
+        || (source is ButtonBase { Command: { } command }
+            && (ReferenceEquals(command, row.CommitCommand) || ReferenceEquals(command, row.DeleteCommand)));
 
     private void Place(double width)
     {
