@@ -18,7 +18,9 @@ namespace SlateWindows.Tests;
 /// the repeats of the Enter that picked Connect To's card submitted the label prompt it opened,
 /// connecting with no label. The real window over a canvas, with the Files sidebar as the note
 /// creator, as the lifecycle installs it, and the keys sent through <see cref="HeldKeys"/> and
-/// <see cref="TimedKeys"/>.
+/// <see cref="TimedKeys"/>. The same hold, when its press closes the marks list over a move or a
+/// resize the reader has not committed, gives the keys back to the canvas, and its repeats
+/// committed the change there.
 /// </summary>
 public sealed class CanvasSheetHeldEnterTests
 {
@@ -88,6 +90,124 @@ public sealed class CanvasSheetHeldEnterTests
             ReferenceEquals(picker, bench.Workspace.CanvasCardPickerSheet),
             $"a repeat of an Enter pressed elsewhere picked from the {purpose} picker");
         Assert.True(bench.Workspace.CanvasPromptSheet is null, $"a repeat of an Enter pressed elsewhere opened a prompt from the {purpose} picker");
+        Assert.Equal(onDisk, bench.OnDisk);
+    });
+
+    /// <summary>A hold's repeats commit no canvas mode. The reader moves or resizes the first card,
+    /// which writes nothing until the mode commits, opens the marks list over the mode, which keeps
+    /// it, and holds Enter on a marked card. The press jumps to the card and closes the list, and
+    /// the keys come back to the canvas. Its repeats, the keyboard's own or the pairs NVDA sends,
+    /// reached the canvas's Enter and committed the change: the file was written. The mode stays
+    /// up and the file as it was, and a new Enter then commits it.</summary>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void AnEnterHeldOnTheMarksListCommitsNoModeOnTheCanvas(bool resize, bool underNvda) => RunSta(() =>
+    {
+        using var bench = new Bench(TwoCards);
+        bench.ChangeTheFirstCardInAMode(resize);
+        string onDisk = bench.OnDisk;
+        _ = bench.OpenTheMarksList("evidence");
+        Assert.True(bench.Document.Modes.IsActive, "premise: the marks list ended the mode");
+        using var keys = new TimedKeys(bench.Window);
+
+        keys.Down(0);
+        bench.TheKeysBackOnTheCanvas("the marks list");
+        Assert.True(
+            bench.Document.Selection.Selected == "evidence",
+            $"premise: the press on the marks list did not jump to the marked card (the selection is on {bench.Document.Selection.Selected})");
+        Assert.True(bench.ModeUncommitted, "premise: the jump to the marked card ended the mode");
+        TheRestOfTheHold(keys, underNvda);
+        bench.SettleTheCanvas();
+
+        Assert.True(bench.ModeUncommitted, "a repeat of the Enter held on the marks list committed the mode on the canvas");
+        Assert.Equal(onDisk, bench.OnDisk);
+
+        keys.Down(2600);
+        keys.Up(2680);
+        bench.TheModeEnds("a new Enter on the canvas after the hold left the mode up");
+        bench.TheFileChangesFrom(onDisk, "a new Enter on the canvas after the hold wrote nothing");
+    });
+
+    /// <summary>A new Enter in a mode commits it at once, as it did (green on both).</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ANewEnterInAModeCommitsIt(bool resize) => RunSta(() =>
+    {
+        using var bench = new Bench(TwoCards);
+        bench.ChangeTheFirstCardInAMode(resize);
+        string onDisk = bench.OnDisk;
+        using var keys = new TimedKeys(bench.Window);
+
+        keys.Down(0);
+        keys.Up(80);
+        Assert.False(keys.HeldOneBack, "a new Enter on the canvas was held back");
+        bench.TheModeEnds("a new Enter on the canvas left the mode up");
+        bench.TheFileChangesFrom(onDisk, "a new Enter on the canvas wrote nothing");
+    });
+
+    /// <summary>Escape in a mode cancels it, as it did, and nothing is written (green on
+    /// both).</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void EscapeInAModeStillCancelsIt(bool resize) => RunSta(() =>
+    {
+        using var bench = new Bench(TwoCards);
+        bench.ChangeTheFirstCardInAMode(resize);
+        string onDisk = bench.OnDisk;
+        using var keys = new TimedKeys(bench.Window);
+
+        keys.Down(0, Key.Escape);
+        keys.Up(80, Key.Escape);
+        bench.TheModeEnds("Escape on the canvas left the mode up");
+        Assert.Equal(onDisk, bench.OnDisk);
+    });
+
+    /// <summary>An Enter in a mode that may be the first repeat of one pressed in a field is held
+    /// back, as on the canvas's sheets. With no other Enter after it, it commits the mode, once.
+    /// The canvas's Enter committed at once, whatever the Enter was.</summary>
+    [Fact]
+    public void AnEnterInDoubtInAModeCommitsItOnceItProvesToBeAPress() => RunSta(() =>
+    {
+        using var bench = new Bench(TwoCards);
+        using var keys = new TimedKeys(bench.Window);
+        bench.PressEnterInTheFilesFilter(keys);
+        bench.ChangeTheFirstCardInAMode(resize: false);
+        string onDisk = bench.OnDisk;
+
+        keys.Pair(400);
+        Assert.True(keys.HeldOneBack, "the Enter in doubt on the canvas was not held back");
+        Assert.True(bench.ModeUncommitted, "the Enter in doubt on the canvas committed the mode before it proved to be a press");
+        keys.NoOtherEnterCame();
+
+        bench.TheModeEnds("the Enter in doubt on the canvas left the mode up once it proved to be a press");
+        bench.TheFileChangesFrom(onDisk, "the Enter in doubt on the canvas wrote nothing once it proved to be a press");
+    });
+
+    /// <summary>Escape in the wait of that Enter: the mode is cancelled, and nothing is committed,
+    /// then or once the wait would have ended.</summary>
+    [Fact]
+    public void EscapeInTheWaitCancelsTheModeAndCommitsNothing() => RunSta(() =>
+    {
+        using var bench = new Bench(TwoCards);
+        using var keys = new TimedKeys(bench.Window);
+        bench.PressEnterInTheFilesFilter(keys);
+        bench.ChangeTheFirstCardInAMode(resize: false);
+        string onDisk = bench.OnDisk;
+        keys.Pair(400);
+        Assert.True(keys.HeldOneBack, "the Enter in doubt on the canvas was not held back");
+
+        keys.Down(450, Key.Escape);
+        keys.Up(530, Key.Escape);
+        keys.NoOtherEnterCame();
+        bench.SettleTheCanvas();
+
+        Assert.False(bench.Document.Modes.IsActive, "Escape in the wait left the mode up");
+        Assert.False(bench.Document.Modes.HasPendingCommitForTests, "the Enter held back before Escape committed the mode");
         Assert.Equal(onDisk, bench.OnDisk);
     });
 
@@ -461,6 +581,22 @@ public sealed class CanvasSheetHeldEnterTests
         }
     }
 
+    /// <summary>The rest of a hold whose press came at 0: the keyboard's own repeats from where the
+    /// first falls, or the pairs NVDA sends in their place where it takes the keys to be in a text,
+    /// after the key-up it sends as it takes the hold over.</summary>
+    private static void TheRestOfTheHold(TimedKeys keys, bool underNvda)
+    {
+        if (underNvda)
+        {
+            keys.PairsAfterARawPress(516, 3);
+        }
+        else
+        {
+            keys.RawRepeats(500, 3);
+            keys.Up(600);
+        }
+    }
+
     private static void RunSta(Action body)
     {
         Func<bool> priorOverlayProbe = CanvasSurfaceView.ShellOverlayIsOpen;
@@ -625,6 +761,63 @@ public sealed class CanvasSheetHeldEnterTests
             PumpedDispatcher.PumpUntilDrained(Document.WhenPublishedAsync(), TimeSpan.FromSeconds(30));
             _host.Settle();
         }
+
+        /// <summary>The visible canvas surface.</summary>
+        public CanvasSurfaceView TheCanvas =>
+            ShownShell.Descendants(_host.Shell).OfType<CanvasSurfaceView>().Single(view => view.IsVisible);
+
+        /// <summary>The first card one grid step to the right in move mode, or one step wider in
+        /// resize mode, with the keys on the canvas's projection. A mode writes nothing until it
+        /// commits, so the file is as it was.</summary>
+        public void ChangeTheFirstCardInAMode(bool resize)
+        {
+            string onDisk = OnDisk;
+            Document.SeatSelectionSilently("question");
+            CanvasSurfaceView canvas = TheCanvas;
+            Assert.True(
+                canvas.FocusProjection() && canvas.ProjectionHasFocus,
+                $"premise: the canvas's projection took no keys (they are on {Keyboard.FocusedElement})");
+            _host.Settle();
+            Assert.True(
+                resize ? Document.Navigator.EnterResizeMode() : Document.Navigator.EnterMoveMode(),
+                $"premise: the {(resize ? "resize" : "move")} mode did not start");
+            _ = Document.Navigator.ModeStep(1, 0, large: false);
+            _host.Settle();
+            Assert.True(
+                Document.Modes.IsActive
+                    && Document.Transient is { } held
+                    && !held.Rects[held.Ids[0]].Equals(held.Originals[held.Ids[0]]),
+                "premise: the first card did not change in the mode");
+            Assert.Equal(onDisk, OnDisk);
+        }
+
+        /// <summary>The mode is up and no commit of it is under way. A commit that the funnel
+        /// admitted keeps the mode up until its write lands, so the mode alone would not show
+        /// it.</summary>
+        public bool ModeUncommitted => Document.Modes.IsActive && !Document.Modes.HasPendingCommitForTests;
+
+        /// <summary>The sheet closed by a press, and the keys back on the canvas's
+        /// projection.</summary>
+        public void TheKeysBackOnTheCanvas(string sheet)
+        {
+            Assert.True(
+                PumpedDispatcher.PumpUntil(
+                    () => Workspace.CanvasPromptSheet is null && TheCanvas.ProjectionHasFocus,
+                    TimeSpan.FromSeconds(10)),
+                $"the press on {sheet} did not close it with the keys back on the canvas's projection (the sheet is {(Workspace.CanvasPromptSheet is null ? "closed" : "open")}; the keys are on {Keyboard.FocusedElement})");
+            _host.Settle();
+        }
+
+        /// <summary>The mode ended, and what it wrote published.</summary>
+        public void TheModeEnds(string otherwise)
+        {
+            Assert.True(PumpedDispatcher.PumpUntil(() => !Document.Modes.IsActive, TimeSpan.FromSeconds(10)), otherwise);
+            SettleTheCanvas();
+        }
+
+        /// <summary>The board on disk differs from <paramref name="before"/>.</summary>
+        public void TheFileChangesFrom(string before, string otherwise) =>
+            Assert.True(PumpedDispatcher.PumpUntil(() => OnDisk != before, TimeSpan.FromSeconds(10)), otherwise);
 
         public void Dispose()
         {
