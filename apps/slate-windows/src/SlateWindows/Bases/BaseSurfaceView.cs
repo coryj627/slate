@@ -1882,9 +1882,14 @@ internal sealed class BaseSurfaceView : UserControl
 
     private void OnListKeyDown(object sender, KeyEventArgs e)
     {
-        if (e.Key == Key.Enter && ActivateListRow(SelectorFocus.FocusedOrSelectedItem(_list)))
+        // Plan 47 CB-46 (#2222): the grid's rule, for the list. An Enter held down is one press,
+        // so its repeats open no row, and an Enter in doubt opens its row a moment later, once
+        // it proves to be a press (HeldKey), in the base its row is from or not at all.
+        if (e.Key == Key.Enter
+            && SelectorFocus.FocusedOrSelectedItem(_list) is var target
+            && ListRowToOpen(target) is { } pressed)
         {
-            e.Handled = true;
+            HeldKey.Press(e, _list, () => _ = ReferenceEquals(pressed.Model, Model) && ActivateListRow(target));
         }
     }
 
@@ -1895,20 +1900,26 @@ internal sealed class BaseSurfaceView : UserControl
     /// selecting it, and Enter there opened nothing.</summary>
     private bool ActivateListRow(object? target)
     {
-        // The C13 admission the grid's row actions respect (codex
-        // round 6: Enter on a Loading surface's stale list row still
-        // navigated).
-        if (IsReadOnlySurface
-            || Model is not
-            { State: BaseLoadState.Ready or BaseLoadState.Degraded } model
-            || target is not BaseListItemViewModel { Row: { } row })
+        if (ListRowToOpen(target) is not { } open)
         {
             return false;
         }
-        model.SelectedRow = row;
-        model.OpenRowFromSurface?.Invoke(row);
+        open.Model.SelectedRow = open.Row;
+        open.Model.OpenRowFromSurface?.Invoke(open.Row);
         return true;
     }
+
+    /// <summary>The document and row <see cref="ActivateListRow"/> would open for
+    /// <paramref name="target"/>, or null when it would open nothing.</summary>
+    private (BaseDocumentViewModel Model, BasesRow Row)? ListRowToOpen(object? target) =>
+        // The C13 admission the grid's row actions respect (codex
+        // round 6: Enter on a Loading surface's stale list row still
+        // navigated).
+        !IsReadOnlySurface
+        && Model is { State: BaseLoadState.Ready or BaseLoadState.Degraded } model
+        && target is BaseListItemViewModel { Row: { } row }
+            ? (model, row)
+            : null;
 
     private void RowCommand(
         object row, BasesResultSet result, Action<BaseDocumentViewModel, BasesRow> body)

@@ -10,7 +10,8 @@
 // grows: the seal is read nowhere but the check (and the reviewed waits
 // that admit no input, SealReadersAllowed); every input handler the
 // window declares, in XAML or in code, is the check and nothing else (the
-// key route calls it first and returns); and nothing in the shell listens
+// two key routes call it first and return, and the Alt+numpad record is
+// pinned to its body); and nothing in the shell listens
 // past a handled input or ahead of the routed events, where the check could
 // not reach it.
 //
@@ -27,6 +28,11 @@
 // #2096 adds the one input-manager hook the owner allowed (2026-12-16;
 // contract 40 AR-49 and the #1275 record carry the call): RestingPointerHold's
 // read before a press, pinned with every part of its own code.
+// #2103 adds the window's bubbling key-up route, the second key route: it
+// takes a bare Alt's or F10's release under a modal surface, and calls the
+// admission first as the preview key route does. Its red team's H1 adds the
+// one window input handler that neither is the admission nor calls it: the
+// Alt+numpad record, pinned to its whole body, which marks nothing handled.
 
 using System.Reflection;
 using System.Runtime.CompilerServices;
@@ -45,7 +51,25 @@ namespace SlateWindows.Tests.Censuses;
 public sealed class ShellSealAdmissionCensus
 {
     private const string Admission = "SealTakes";
-    private const string KeyRoute = "Window_PreviewKeyDown";
+    /// <summary>The window's two key routes, each of which calls the admission first and
+    /// returns: the preview route for a press, and the bubbling route that takes a bare Alt's
+    /// or F10's release under a modal surface (#2103), which a release must reach unhandled
+    /// for WPF's menu mode to see it.</summary>
+    private static readonly string[] KeyRoutes = ["Window_PreviewKeyDown", "Window_KeyUp"];
+
+    /// <summary>#2103's red team, H1: the window's input handlers that record and do nothing
+    /// else, each pinned to its whole body. The Alt+numpad record hears the composition WPF
+    /// begins or updates for a counted key of an Alt+numpad entry and sets one field; it marks
+    /// nothing handled, so the composition goes on as it came, sealed or not, and the key's
+    /// release is what the key routes decide. Under the seal the admission takes every key,
+    /// so WPF counts none. Any other body under its name is an offender.</summary>
+    private static readonly Dictionary<string, string> RecordOnlyHandlers = new()
+    {
+        ["Window_AltNumpadEntryCounted"] =
+            "{if(e.TextComposition.GetType()==typeof(TextComposition)"
+            + "&&e.TextComposition.AutoComplete==TextCompositionAutoComplete.Off"
+            + "&&(Keyboard.Modifiers&ModifierKeys.Alt)!=0){_altNumpadEntry=true;}}",
+    };
 
     /// <summary>The window's preview input routes the admission must hold at
     /// least: keys down and up (the Apps key opens a context menu on its
@@ -276,10 +300,13 @@ public sealed class ShellSealAdmissionCensus
             statements.Skip(statements.Count - 2).Select(statement => CSharpSource.Normalize(statement)).ToArray());
     }
 
-    [Fact]
-    public void TheKeyRouteCallsTheAdmissionFirst()
+    [Theory]
+    [InlineData("Window_PreviewKeyDown")]
+    [InlineData("Window_KeyUp")]
+    public void TheKeyRouteCallsTheAdmissionFirst(string keyRoute)
     {
-        MethodDeclarationSyntax route = CSharpSource.Load("MainWindow.xaml.cs").Method(KeyRoute);
+        Assert.Contains(keyRoute, KeyRoutes);
+        MethodDeclarationSyntax route = CSharpSource.Load("MainWindow.xaml.cs").Method(keyRoute);
         Assert.Equal(
             "if(SealTakes(e)){return;}",
             CSharpSource.Normalize(Assert.IsAssignableFrom<StatementSyntax>(route.Body?.Statements.FirstOrDefault())));
@@ -500,9 +527,14 @@ public sealed class ShellSealAdmissionCensus
     [Theory]
     [InlineData("xaml-attribute", "<Window xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\" PreviewKeyDown=\"Window_PreviewKeyDown\" KeyUp=\"Bypass\" />")]
     [InlineData("xaml-late-check", "<Window xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\" PreviewKeyDown=\"Window_PreviewKeyDown\" PreviewMouseDown=\"Late\" />")]
+    // #2103: the key-up route is admitted by its name only when it calls the admission first.
+    [InlineData("xaml-key-up-route-late", "<Window xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\" PreviewKeyDown=\"Window_PreviewKeyDown\" KeyUp=\"Window_KeyUp\" />")]
     [InlineData("code-subscription", "class MainWindow { void M() { PreviewKeyDown += Bypass; } }")]
     [InlineData("code-add-handler", "class MainWindow { void M() { AddHandler(Keyboard.KeyDownEvent, new KeyEventHandler(Bypass)); } }")]
     [InlineData("code-lambda", "class MainWindow { void M() { AddHandler(Mouse.MouseUpEvent, new MouseButtonEventHandler((s, e) => { })); } }")]
+    // #2103's red team, H1: the Alt+numpad record is admitted in its pinned body only, and
+    // not once it also marks the composition handled.
+    [InlineData("code-record-marks-handled", "partial class MainWindow { void M() { AddHandler(TextCompositionManager.PreviewTextInputStartEvent, new TextCompositionEventHandler(Window_AltNumpadEntryCounted)); } private void Window_AltNumpadEntryCounted(object sender, TextCompositionEventArgs e) { if (e.TextComposition.GetType() == typeof(TextComposition) && e.TextComposition.AutoComplete == TextCompositionAutoComplete.Off && (Keyboard.Modifiers & ModifierKeys.Alt) != 0) { _altNumpadEntry = true; } e.Handled = true; } }")]
     [InlineData("second-seal-read", "class MainWindow { bool M() => _viewModel.Palette.IsSealed; }")]
     [InlineData("past-handled", "class Other { void M(UIElement u) { u.AddHandler(Keyboard.KeyDownEvent, new KeyEventHandler(X), true); } }")]
     [InlineData("class-handler", "class Other { static void M() { EventManager.RegisterClassHandler(typeof(Window), Keyboard.PreviewKeyDownEvent, new KeyEventHandler(X)); } }")]
@@ -679,14 +711,22 @@ public sealed class ShellSealAdmissionCensus
                     Route();
                     _ = SealTakes(e);
                 }
+                private void Window_KeyUp(object sender, KeyEventArgs e)
+                {
+                    e.Handled = true;
+                    if (SealTakes(e))
+                    {
+                        return;
+                    }
+                }
             }
             """;
         var handlers = new Unit("MainWindow.Seal.cs", Parse(Handlers));
         List<string> found = bypass switch
         {
-            "xaml-attribute" or "xaml-late-check" or "xaml-drop-attribute" or "xaml-prefixed-drop-attribute" =>
+            "xaml-attribute" or "xaml-late-check" or "xaml-key-up-route-late" or "xaml-drop-attribute" or "xaml-prefixed-drop-attribute" =>
                 WindowRouteOffenders(XElement.Parse(source), [handlers]).Offenders,
-            "code-subscription" or "code-add-handler" or "code-lambda" =>
+            "code-subscription" or "code-add-handler" or "code-lambda" or "code-record-marks-handled" =>
                 WindowRouteOffenders(
                     XElement.Parse("<Window xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\" />"),
                     [handlers, new Unit("MainWindow.Extra.cs", Parse(source))]).Offenders,
@@ -1055,8 +1095,10 @@ public sealed class ShellSealAdmissionCensus
 
     /// <summary>Every input handler the window declares — attributes on the
     /// XAML root, subscriptions and registrations on the window in code —
-    /// must be the admission: the key route calls it first and returns, and
-    /// every other handler is nothing but the call.</summary>
+    /// must be the admission: each of the two key routes calls it first and
+    /// returns, a record-only handler is exactly its pinned body
+    /// (<see cref="RecordOnlyHandlers"/>), and every other handler is nothing
+    /// but the call.</summary>
     private static (List<string> Offenders, HashSet<string> Gated) WindowRouteOffenders(
         XElement window, IReadOnlyList<Unit> sources)
     {
@@ -1164,13 +1206,17 @@ public sealed class ShellSealAdmissionCensus
         bool isTheAdmission = handler.ExpressionBody is { } body
             ? CSharpSource.Normalize(body.Expression) == $"_={call}"
             : handler.Body is { Statements: [IfStatementSyntax only] } && CSharpSource.Normalize(only.Condition) == call;
-        bool callsItFirst = name == KeyRoute
+        bool callsItFirst = KeyRoutes.Contains(name)
             && handler.Body?.Statements.FirstOrDefault() is { } first
             && CSharpSource.Normalize(first) == $"if({call}){{return;}}";
-        if (!isTheAdmission && !callsItFirst)
+        bool isThePinnedRecord = RecordOnlyHandlers.TryGetValue(name, out string? pinned)
+            && handler.Body is { } recordBody
+            && CSharpSource.Normalize(recordBody) == pinned;
+        if (!isTheAdmission && !callsItFirst && !isThePinnedRecord)
         {
             offenders.Add($"{where}: {name} is not the seal's admission (it must be `_ = {call}`, one "
-                + $"`if ({call})`, or — the key route — begin `if ({call}) {{ return; }}`)");
+                + $"`if ({call})`, or, for a key route, begin `if ({call}) {{ return; }}`, or, for a "
+                + "record-only handler, be exactly its pinned body)");
             return false;
         }
 

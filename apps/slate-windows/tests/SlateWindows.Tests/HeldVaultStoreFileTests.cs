@@ -454,7 +454,8 @@ public sealed class HeldVaultStoreFileTests
     /// Recent, while another process holds the list past the read. It used to
     /// empty the welcome's list and say the vault was removed while the file
     /// kept it; it now says the existing failure sentence, with the read's
-    /// detail, and keeps the list.</summary>
+    /// detail, and keeps the list. The detail is the system's text for the
+    /// hold, which leaves out the list's path (plan 47 CB-46, PR 46-19c).</summary>
     [Fact]
     public void RemovingAMissingRecentVaultWhileTheListIsHeldSaysSoAndKeepsTheList()
     {
@@ -489,8 +490,11 @@ public sealed class HeldVaultStoreFileTests
         }
 
         A11yEvent.HostComposed spoken = Assert.IsType<A11yEvent.HostComposed>(Assert.Single(announced));
-        Assert.StartsWith("Could not update recent vaults: ", spoken.Text, StringComparison.Ordinal);
-        Assert.Contains(path, spoken.Text, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(path, spoken.Text, StringComparison.OrdinalIgnoreCase);
+        // The sharing violation's system text, which names no file.
+        Assert.Equal(
+            "Could not update recent vaults: " + System.Runtime.InteropServices.Marshal.GetPInvokeErrorMessage(32),
+            spoken.Text);
         Assert.Equal(spoken.Text, lifecycle.StatusText);
         Assert.Equal([gone, beta], lifecycle.RecentVaults);
         Assert.Equal(0, listChanges);

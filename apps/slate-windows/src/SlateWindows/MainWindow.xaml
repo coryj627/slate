@@ -20,6 +20,7 @@
         FocusManager.FocusedElement="{Binding ElementName=OpenVaultButton}"
         PreviewKeyDown="Window_PreviewKeyDown"
         PreviewKeyUp="Window_PreviewKeyUp"
+        KeyUp="Window_KeyUp"
         PreviewTextInput="Window_PreviewTextInput"
         PreviewMouseDown="Window_PreviewMouseDown"
         PreviewMouseUp="Window_PreviewMouseUp"
@@ -111,7 +112,7 @@
         <KeyBinding Key="Escape" Command="{Binding Workspace.ActiveGroup.ActiveTab.EditorInteractions.ClosePopoverCommand, FallbackValue={x:Static cmd:DisabledCommand.Instance}}" />
     </Window.InputBindings>
 
-    <DockPanel KeyDown="TrashFallback_KeyDown">
+    <DockPanel KeyDown="TrashFallback_KeyDown" PreviewKeyUp="Content_PreviewKeyUp">
         <!-- W7-5 (#1239): two things the first NVDA field pass found, both
              owned here. (1) WPF's Menu defaults TabNavigation to Cycle, so a
              Tab that enters the bar never leaves it (File > ... > Files >
@@ -4934,7 +4935,7 @@
                                FontWeight="SemiBold"
                                Margin="0,0,0,8" />
                     <TextBox x:Name="CanvasCardEditorTextBox"
-                             local:FieldPrompt.IsEnabled="True" Text="{Binding Draft, UpdateSourceTrigger=PropertyChanged}"
+                             local:FieldPrompt.IsEnabled="True" local:HeldEnterFence.IsEnabled="True" Text="{Binding Draft, UpdateSourceTrigger=PropertyChanged}"
                              IsReadOnly="{Binding InspectionOnly}"
                              IsReadOnlyCaretVisible="True"
                              AcceptsReturn="True"

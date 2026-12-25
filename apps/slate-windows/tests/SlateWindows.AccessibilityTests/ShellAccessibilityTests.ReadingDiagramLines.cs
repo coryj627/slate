@@ -163,11 +163,13 @@ public sealed partial class ShellAccessibilityTests
     /// 15 s before the flowchart's render starts gives it the note's budget
     /// sentence, which fails at attempt 1, red and never a false green. The
     /// stderr is counted with the log because the app can fail to send native
-    /// stderr to its log (<c>HostLog.RedirectNativeStderrToAppLog</c> gives up
-    /// silently); a panic then goes to the redirected stderr pipe, and the log
-    /// can be empty. An app that did not exit, or a log or stderr that could
-    /// not be read, leaves the count unread, and an unread count is never
-    /// relaunched.
+    /// stderr to its log (<c>HostLog.RedirectNativeStderrToAppLog</c>). When
+    /// Windows refuses the redirect, the log gets a
+    /// <c>NativeStderrRedirectFailed</c> line; when the log cannot be opened,
+    /// nothing is written. Either way a panic goes to the redirected stderr
+    /// pipe, and the log holds no panic line. An app that did not exit, or a
+    /// log or stderr that could not be read, leaves the count unread, and an
+    /// unread count is never relaunched.
     /// </remarks>
     [Fact]
     public void ReadingDiagram_LineReadingSpeaksTheDescriptionAndThePlaceholder()
@@ -601,11 +603,13 @@ public sealed partial class ShellAccessibilityTests
     /// render thread panicked. Core catches a render's panic (#1631) after
     /// Rust's default hook has written it to stderr, which the app sends to
     /// its log (<c>HostLog.RedirectNativeStderrToAppLog</c>). #2153: when that
-    /// redirect fails it gives up silently, and native stderr, panic lines
-    /// included, goes to the pipe <see cref="LaunchDiagramLines"/> redirects,
-    /// so the lines of the log and of <paramref name="stderr"/>, the pipe's
-    /// text, are counted together. Each native write goes to one of the two,
-    /// so no line is counted twice. An empty log is a read log: a genuine
+    /// redirect fails, native stderr, panic lines included, goes to the pipe
+    /// <see cref="LaunchDiagramLines"/> redirects. When Windows refuses the
+    /// redirect, the log gets a <c>NativeStderrRedirectFailed</c> line; when
+    /// the log cannot be opened, nothing is written. So the lines of the log
+    /// and of <paramref name="stderr"/>, the pipe's text, are counted
+    /// together. Each native write goes to one of the two, so no line is
+    /// counted twice. An empty log is a read log: a genuine
     /// budget failure need not write to it. The log is read once, through
     /// <see cref="GateFile"/>, trying a refused open again for
     /// <see cref="DiagramLinesLogPatience"/>. Null when the log is absent or

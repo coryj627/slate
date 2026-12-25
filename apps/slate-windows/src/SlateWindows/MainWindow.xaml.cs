@@ -213,6 +213,10 @@ public partial class MainWindow : Window
         _viewModel.ModalSurfaceOpen = modalSurfaceOpen;
         Activated += (_, _) => _ = _foregroundRescan.OnActivated();
         Deactivated += (_, _) => _foregroundRescan.OnDeactivated();
+        // #2103: an Alt+numpad entry, counted where WPF counts it: on the composition WPF
+        // begins for the entry's first digit and updates for each one after it.
+        AddHandler(TextCompositionManager.PreviewTextInputStartEvent, new TextCompositionEventHandler(Window_AltNumpadEntryCounted));
+        AddHandler(TextCompositionManager.PreviewTextInputUpdateEvent, new TextCompositionEventHandler(Window_AltNumpadEntryCounted));
     }
 
     /// <summary>The shell's modal-loop monitor, for the facts that drive a
@@ -259,7 +263,17 @@ public partial class MainWindow : Window
         // released hold has not yet run is older, and never runs after it.
         _parkedExternalActivation = null;
         _externalActivationParked = false;
-        Focus();
+        if (OpenModalSurface is not null)
+        {
+            // #1955: an open surface answers for the keys by its own landing, which leaves
+            // them where they are when a stop in it holds them. The window's Focus() would
+            // take them out of it to the bare window.
+            _ = LandTheTopmostOpeningAgain();
+        }
+        else
+        {
+            Focus();
+        }
 
         if (!string.IsNullOrWhiteSpace(vaultPath))
         {
@@ -363,7 +377,7 @@ public partial class MainWindow : Window
     {
         MessageBoxResult result = MessageBox.Show(
             this,
-            $"The folder at {recent.Path} holds only Slate's data (.slate); the vault's files are not here.\n\nOpen it anyway?",
+            SlateOnlyRecentQuestion(recent, _viewModel.RecentVaults),
             "Vault Not Found",
             MessageBoxButton.YesNo,
             MessageBoxImage.Warning,
@@ -371,17 +385,33 @@ public partial class MainWindow : Window
         return Task.FromResult(result == MessageBoxResult.Yes);
     }
 
+    /// <summary>The slate-only "Vault Not Found" box's question for a recent
+    /// vault whose folder holds only Slate's data, among <paramref name="all"/>
+    /// the recent vaults: the vault as its welcome button names it
+    /// (<see cref="RecentVault.SpokenName"/>), never its path (plan 47 CB-46,
+    /// PR 46-19c).</summary>
+    internal static string SlateOnlyRecentQuestion(RecentVault recent, IReadOnlyList<RecentVault> all) =>
+        $"The folder for {RecentVault.SpokenName(recent, all)} holds only Slate's data (.slate); "
+        + "the vault's files are not here.\n\nOpen it anyway?";
+
     private Task<bool> ConfirmRemoveMissingRecentAsync(RecentVault recent)
     {
         MessageBoxResult result = MessageBox.Show(
             this,
-            $"{recent.DisplayName} is no longer at {recent.Path}.\n\nRemove it from Recent Vaults?",
+            MissingRecentQuestion(recent, _viewModel.RecentVaults),
             "Vault Not Found",
             MessageBoxButton.YesNo,
             MessageBoxImage.Warning,
             MessageBoxResult.No);
         return Task.FromResult(result == MessageBoxResult.Yes);
     }
+
+    /// <summary>The "Vault Not Found" box's question for a recent vault whose
+    /// folder is missing, among <paramref name="all"/> the recent vaults: the
+    /// vault as its welcome button names it (<see cref="RecentVault.SpokenName"/>),
+    /// never its path (plan 47 CB-46, PR 46-19c).</summary>
+    internal static string MissingRecentQuestion(RecentVault recent, IReadOnlyList<RecentVault> all) =>
+        $"Slate can't find the folder for {RecentVault.SpokenName(recent, all)}.\n\nRemove it from Recent Vaults?";
 
     /// <summary>
     /// The unsaved-changes prompt's display boundary: the native message
@@ -1658,6 +1688,12 @@ public partial class MainWindow : Window
     {
         _ = _focusRequests.Post(Dispatcher, DispatcherPriority.Normal, () =>
         {
+            // #2093: a sheet, an overlay or a box that opened while this waited owns the keys.
+            if (BoundaryLandingStandsDown())
+            {
+                return;
+            }
+
             if (boundary == WorkspaceFocusBoundary.Files)
             {
                 WorkspaceColumns.UpdateLayout();
@@ -1687,10 +1723,17 @@ public partial class MainWindow : Window
                 // callback must not move the keys); a pane whose controls are
                 // disabled (Term I7) falls through to the rail.
                 _ = _focusRequests.Post(Dispatcher, DispatcherPriority.Background, () =>
+                {
+                    if (BoundaryLandingStandsDown())
+                    {
+                        return;
+                    }
+
                     Graph.GraphInspectorView.LandBoundary(
                         _viewModel.Workspace is WorkspaceViewModel current && current.IsGraphInspectorShown,
                         GraphInspectorSurface.FocusFirstStop,
-                        () => _ = LandOnRail()));
+                        () => _ = LandOnRail());
+                });
             }
             else if (boundary == WorkspaceFocusBoundary.RightPaneEdge)
             {
@@ -1708,6 +1751,96 @@ public partial class MainWindow : Window
                 LandInRightPane();
             }
         });
+    }
+
+    /// <summary>#2103: F10 pressed with nothing held. Its press left unhandled reaches
+    /// DefWindowProc, which enters the system menu's mode.</summary>
+    private static bool IsF10PressedAlone(KeyEventArgs e, ModifierKeys modifiers) =>
+        e.Key == Key.System && e.SystemKey == Key.F10 && modifiers == ModifierKeys.None;
+
+    /// <summary>#2103: F10 or either Alt released with nothing held. A release left unhandled
+    /// reaches WPF's menu mode, which enters the logo's menu after a bare Alt or F10, and
+    /// DefWindowProc, which enters the system menu's mode. AltGr's right Alt can be one too:
+    /// Windows lets go of the left Ctrl it sends with AltGr ahead of the right Alt, so
+    /// nothing is held at that release, and it may be taken. That costs nothing, since
+    /// AltGr's character came with its press.</summary>
+    private static bool IsAMenuModeKeyReleasedAlone(KeyEventArgs e, ModifierKeys modifiers) =>
+        e.Key == Key.System
+        && (e.SystemKey is Key.F10 or Key.LeftAlt or Key.RightAlt)
+        && modifiers == ModifierKeys.None;
+
+    /// <summary>#2103: either Alt, as a system key, or as a plain one, which is how AltGr's
+    /// right Alt comes under the Ctrl it sends.</summary>
+    private static bool IsEitherAlt(KeyEventArgs e) =>
+        (e.Key == Key.System ? e.SystemKey : e.Key) is Key.LeftAlt or Key.RightAlt;
+
+    /// <summary>#2093: a pane boundary's queued landing gives way to a sheet or an overlay,
+    /// or a modal loop, that opened before it ran: the surface holds the keys. Not to the
+    /// editor popover: a pane chord acts behind it, as behind every sheet (contract 30 TR-7,
+    /// CB-38b's Call 9), and the keys it sends out leave the popover open and no longer
+    /// modal, where the chord said they would go.</summary>
+    private bool BoundaryLandingStandsDown() =>
+        IsASheetOrAnOverlay(OpenModalSurface) || _modalLoops.IsModalLoopActive;
+
+    /// <summary>The window's bubbling key-up route, after every element's own handlers.
+    /// #2103: under a modal surface it takes the release of F10 alone and of a bare Alt,
+    /// read by the surface open at the release. A release taken here reaches neither WPF's
+    /// menu mode, which skips a handled release and stops tracking the key, nor
+    /// DefWindowProc, whose system menu mode would give the next arrow or letter to a menu
+    /// no one sees, out of the surface. The release is taken on the way up, not in the
+    /// preview: a release taken in the preview raises no key-up, so WPF would still track
+    /// the Alt as pressed and read the next press as a second key. The preview route does
+    /// not take a bare Alt's press, so WPF shows the access-key cues and the focus
+    /// rectangle as on main; under the palette and the search overlay their own arms take
+    /// it, as on main. The Alt let go to end an Alt+numpad entry WPF counted passes, for WPF
+    /// to make its character: a release taken cancels the entry, and Windows translates no
+    /// release the window reports handled (<see cref="_altNumpadEntry"/>). While the palette
+    /// is sealed the preview route takes every release first (#1275,
+    /// <see cref="SealTakes"/>).</summary>
+    private void Window_KeyUp(object sender, KeyEventArgs e)
+    {
+        if (SealTakes(e))
+        {
+            return;
+        }
+
+        ModifierKeys modifiers = Keyboard.Modifiers;
+        if (_altNumpadEntry && IsEitherAlt(e) && (modifiers & ModifierKeys.Alt) == 0)
+        {
+            _altNumpadEntry = false;
+            return;
+        }
+
+        if (OpenModalSurface is not null && IsAMenuModeKeyReleasedAlone(e, modifiers))
+        {
+            e.Handled = true;
+        }
+    }
+
+    /// <summary>#2103: whether WPF has counted a key of an Alt+numpad entry since the last
+    /// Alt went down. Set by <see cref="Window_AltNumpadEntryCounted"/>; cleared by the
+    /// release that leaves no Alt held, which <see cref="Window_KeyUp"/> then leaves
+    /// unhandled, and by the next Alt pressed, so an entry whose Alt was let go where the
+    /// window never saw it (Alt+Tab mid-entry) lets no later bare Alt's release through.</summary>
+    private bool _altNumpadEntry;
+
+    /// <summary>#2103: records that WPF counted a key of an Alt+numpad entry. WPF counts one
+    /// itself, after every route has left the key's press unhandled, by beginning or
+    /// updating a composition of its own: a plain TextComposition that does not complete by
+    /// itself, raised while an Alt is held (TextCompositionManager). A key WPF does not
+    /// count, one a route took, an extended key or a key off the numpad, raises none. An
+    /// input method's composition, a dead key's and a typed character's do not match: each
+    /// is of a type of its own or completes by itself. Marks nothing handled; the census
+    /// pins it to this body (ShellSealAdmissionCensus). Under the seal the admission takes
+    /// every key, so WPF counts none.</summary>
+    private void Window_AltNumpadEntryCounted(object sender, TextCompositionEventArgs e)
+    {
+        if (e.TextComposition.GetType() == typeof(TextComposition)
+            && e.TextComposition.AutoComplete == TextCompositionAutoComplete.Off
+            && (Keyboard.Modifiers & ModifierKeys.Alt) != 0)
+        {
+            _altNumpadEntry = true;
+        }
     }
 
     /// <summary>The window's tunnelling key route, ahead of every focused
@@ -1730,13 +1863,36 @@ public partial class MainWindow : Window
             return;
         }
 
+        // Plan 47 CB-46 (#2222): an Enter held on one surface goes on into the next, so the
+        // window sees every key before either, those its own routes take below included.
+        HeldKey.Saw(e);
+
         ModifierKeys modifiers = Keyboard.Modifiers;
+
+        // #2103: an Alt pressed begins afresh. WPF counts an entry's digits from here, so an
+        // entry whose Alt was let go where the window never saw it ends here.
+        if (!e.IsRepeat && IsEitherAlt(e))
+        {
+            _altNumpadEntry = false;
+        }
 
         // DS-8 (#1809): a tab's close chords are bare KeyBindings, which no surface stops by
         // itself, so a clean tab would close, or a dirty tab prompt, behind it. Ahead of the
         // surfaces' own routes, some of which return without looking at a modified key, and
         // closing the tab would retire the document a canvas card editor holds a draft for.
         if (OpenModalSurface is not null && modifiers == ModifierKeys.Control && e.Key is Key.W or Key.F4)
+        {
+            e.Handled = true;
+            return;
+        }
+
+        // #2103: F10 alone left unhandled under a modal surface reaches DefWindowProc, which
+        // enters the system menu's mode: the next arrow or letter goes to a menu no one sees,
+        // out of the surface. The surface keeps it, and Window_KeyUp takes its release. A
+        // bare Alt's press passes this arm, so WPF shows the access-key cues as on main, and
+        // Window_KeyUp takes its release. Shift+F10 (the context menu) and Alt+Space (the
+        // window menu) pass.
+        if (OpenModalSurface is not null && IsF10PressedAlone(e, modifiers))
         {
             e.Handled = true;
             return;
@@ -2504,16 +2660,28 @@ public partial class MainWindow : Window
         ModifierKeys modifiers = Keyboard.Modifiers;
         if (e.Key == Key.Enter && modifiers == ModifierKeys.None)
         {
-            e.Handled = sidebar.OpenNode(row, WorkspaceOpenTarget.CurrentTab);
+            OpenFilesRowOnEnter((UIElement)sender, e, sidebar, row, WorkspaceOpenTarget.CurrentTab);
         }
         else if (e.Key == Key.Enter && modifiers == ModifierKeys.Control)
         {
-            e.Handled = sidebar.OpenNode(row, WorkspaceOpenTarget.NewTab);
+            OpenFilesRowOnEnter((UIElement)sender, e, sidebar, row, WorkspaceOpenTarget.NewTab);
         }
         else if (e.Key == Key.Space && modifiers == ModifierKeys.None && source is TreeViewItem)
         {
             _ = sidebar.ToggleBatchSelection(row);
             e.Handled = true;
+        }
+    }
+
+    /// <summary>Plan 47 CB-46 (#2222): an Enter held down is one press. The one that commits a
+    /// name in the name box puts the keys on the renamed row, and held it opened that row. A row
+    /// with nothing to open leaves the key alone, held as pressed.</summary>
+    private static void OpenFilesRowOnEnter(
+        UIElement rows, KeyEventArgs e, FilesSidebarViewModel sidebar, FileTreeNodeViewModel row, WorkspaceOpenTarget target)
+    {
+        if (FilesSidebarViewModel.CanOpen(row))
+        {
+            HeldKey.Press(e, rows, () => _ = sidebar.OpenNode(row, target));
         }
     }
 
