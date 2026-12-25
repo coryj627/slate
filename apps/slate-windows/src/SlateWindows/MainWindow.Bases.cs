@@ -66,13 +66,16 @@ public partial class MainWindow
             ConfirmDestructive($"Replace {System.IO.Path.GetFileName(path)}? It already exists.");
     }
 
+    /// <summary>#2233: No is the default, as in the shell's other destructive
+    /// boxes, so an Enter that reaches the box keeps the query or the
+    /// dashboard.</summary>
     private bool ConfirmBasesDelete(string message) => ShowBasesDeletePrompt(
         this,
         message,
         "Slate",
         MessageBoxButton.YesNo,
         MessageBoxImage.Warning,
-        MessageBoxResult.None) == MessageBoxResult.Yes;
+        MessageBoxResult.No) == MessageBoxResult.Yes;
 
     private void UnwireWorkspaceBases(WorkspaceViewModel workspace)
     {
