@@ -65,23 +65,24 @@ internal sealed partial class FilesSidebarViewModel
             LinksRewritten?.Invoke(report.Rewritten);
         }
 
-        if (report.Failed.Length > 0)
+        List<RewriteFailure> failed = FailuresNotLanded(report);
+        if (failed.Count > 0)
         {
             // Per-file rewrite failures never abort the operation
             // (core's rule); they surface as a recorded refusal with
             // the affected paths reachable in Status (F9). Kinds, not
             // platform io-text, travel in the sentence.
             string paths = string.Join(
-                ", ", report.Failed.Select(failure => failure.Path));
+                ", ", failed.Select(failure => failure.Path));
             _pendingRewriteFailureDetail =
-                $"Links in {report.Failed.Length} "
-                + $"{(report.Failed.Length == 1 ? "note" : "notes")} could not "
+                $"Links in {failed.Count} "
+                + $"{(failed.Count == 1 ? "note" : "notes")} could not "
                 + $"be updated: {paths}";
             // W0.5-3 residue: structural-mutation announcement family
             // (the U2-6 wrappers are residue on mac too — F11).
             _announce(new A11yEvent.HostComposed(
-                $"Links in {report.Failed.Length} "
-                + $"{(report.Failed.Length == 1 ? "note" : "notes")} could not "
+                $"Links in {failed.Count} "
+                + $"{(failed.Count == 1 ? "note" : "notes")} could not "
                 + "be updated.",
                 A11yPriority.High));
         }
@@ -90,6 +91,43 @@ internal sealed partial class FilesSidebarViewModel
             .Select(outcome => outcome.Path)
             .Distinct(StringComparer.Ordinal)
             .Count();
+    }
+
+    /// <summary>Plan 47 CB-46 (#1955 comment 6978967335 A13): the start of
+    /// the detail core gives a landed rewrite's bookkeeping failure (session.rs,
+    /// <c>classify_rewrite_after_save_error</c>).</summary>
+    internal const string LandedRewriteBookkeepingFailure = "rewrite reached disk but bookkeeping failed";
+
+    /// <summary>Plan 47 CB-46 (#1955 comment 6978967335 A13): the report's
+    /// failures less each landed rewrite's bookkeeping failure. A rewrite that
+    /// reached disk and whose bookkeeping then failed is listed twice by core:
+    /// once in <c>Rewritten</c> and once in <c>Failed</c>, as an <c>other</c>
+    /// failure for the same path whose detail starts with
+    /// <see cref="LandedRewriteBookkeepingFailure"/>. Its links were updated,
+    /// so it is counted in the suffix and not said to have failed. Each
+    /// <c>Rewritten</c> entry takes away at most one failure for its path, and
+    /// only one of kind <c>other</c> with core's landed words (the lead's
+    /// text match). Every other failure for that path still surfaces: a landed
+    /// rewrite whose op-log anchor then failed carries a second <c>other</c>
+    /// failure in other words, a compound folder-note rename whose second hop
+    /// genuinely failed a note its first hop rewrote carries one too, and a
+    /// write conflict, malformed frontmatter or a cancel is never matched.</summary>
+    private static List<RewriteFailure> FailuresNotLanded(StructuralReport report)
+    {
+        var failed = new List<RewriteFailure>(report.Failed);
+        foreach (RewriteOutcome landed in report.Rewritten)
+        {
+            int index = failed.FindIndex(failure =>
+                string.Equals(failure.Path, landed.Path, StringComparison.Ordinal)
+                && string.Equals(failure.Kind.Kind, "other", StringComparison.Ordinal)
+                && failure.Kind.Detail.StartsWith(LandedRewriteBookkeepingFailure, StringComparison.Ordinal));
+            if (index >= 0)
+            {
+                failed.RemoveAt(index);
+            }
+        }
+
+        return failed;
     }
 
     /// <summary>Set when TransformStoredPaths could not persist the
@@ -151,15 +189,21 @@ internal sealed partial class FilesSidebarViewModel
     {
         _statusToReassert = IsTreePublicationPending ? Status : null;
         _statusToReassertWrittenByTree = _statusToReassert is not null && _statusWrittenByTree;
+        _statusToReassertWrittenByFilter = _statusToReassert is not null && _statusWrittenByFilter;
     }
 
     /// <summary>Plan 47 CB-16 (#1791, W9): whether the tree wrote the held line, so its
     /// reassertion keeps the mark (a held tag-tree failure stays the tree's own).</summary>
     private bool _statusToReassertWrittenByTree;
 
-    /// <summary>The held line written back, with the mark it was held with.</summary>
+    /// <summary>Plan 47 CB-46 (#1955, the round-2 red team's N2): whether the filter wrote
+    /// the held line (a run's failure, held for a pending publication), so its reassertion
+    /// keeps the filter's mark.</summary>
+    private bool _statusToReassertWrittenByFilter;
+
+    /// <summary>The held line written back, with the marks it was held with.</summary>
     private void WriteReassertedStatus(string reassert) =>
-        WriteStatus(reassert, _statusToReassertWrittenByTree);
+        WriteStatus(reassert, _statusToReassertWrittenByTree, _statusToReassertWrittenByFilter);
 
     /// <summary>Plan 47 CB-16 (#1791, W9, Call 3): whether the tree wrote the
     /// line now shown: a publication's arm (the count, an overflow line, the
@@ -173,13 +217,23 @@ internal sealed partial class FilesSidebarViewModel
     /// words.</summary>
     private bool _statusWrittenByTree;
 
+    /// <summary>Plan 47 CB-46 (#1955, 7167250354.3; the lead's call (g)):
+    /// whether the filter wrote the line now shown, a run's summary. Set only
+    /// through <see cref="WriteStatus"/>, by <see cref="WriteFilterStatus"/>
+    /// and by a transient's put-back of such a line; every other write clears
+    /// it, as it clears <see cref="_statusWrittenByTree"/>, so a line someone
+    /// else wrote since is never taken for the filter's.</summary>
+    private bool _statusWrittenByFilter;
+
     /// <summary>The transient line now shown ("Loading files…", "Filtering
     /// files…"), from <see cref="ShowTransientStatus"/> until a put-back; the
-    /// line it replaced; and whether the tree wrote that line.</summary>
+    /// line it replaced; and whether the tree, or the filter, wrote that
+    /// line.</summary>
     private string? _transientStatus;
 
     private string _statusBeforeTransient = string.Empty;
     private bool _treeWroteStatusBeforeTransient;
+    private bool _filterWroteStatusBeforeTransient;
 
     /// <summary>A line the tree writes: see <see cref="_statusWrittenByTree"/>.</summary>
     private void WriteTreeStatus(string text) => WriteStatus(text, writtenByTree: true);
@@ -206,6 +260,7 @@ internal sealed partial class FilesSidebarViewModel
         {
             _statusBeforeTransient = Status;
             _treeWroteStatusBeforeTransient = _statusWrittenByTree;
+            _filterWroteStatusBeforeTransient = _statusWrittenByFilter;
         }
 
         _transientStatus = text;
@@ -220,7 +275,9 @@ internal sealed partial class FilesSidebarViewModel
     /// that line: an old count, overflow line, notice or failure is stale once
     /// the tree has moved, and putting back a count is the count CD10 forbids
     /// a plain refresh. An end that does not match leaves the memory alone;
-    /// only a put-back clears it.</summary>
+    /// only a put-back clears it. Plan 47 CB-46 (#1955, 7167250354.3): a
+    /// filter's summary put back keeps the filter's mark, so the filter's
+    /// end still finds it the filter's own.</summary>
     private void EndTransientStatus(string text)
     {
         if (!string.Equals(_transientStatus, text, StringComparison.Ordinal)
@@ -230,10 +287,12 @@ internal sealed partial class FilesSidebarViewModel
         }
 
         string restored = _treeWroteStatusBeforeTransient ? string.Empty : _statusBeforeTransient;
+        bool restoresTheFiltersLine = !_treeWroteStatusBeforeTransient && _filterWroteStatusBeforeTransient;
         _transientStatus = null;
         _statusBeforeTransient = string.Empty;
         _treeWroteStatusBeforeTransient = false;
-        Status = restored;
+        _filterWroteStatusBeforeTransient = false;
+        WriteStatus(restored, writtenByTree: false, writtenByFilter: restoresTheFiltersLine);
     }
 
     private void ReassertStatusAfterPublication()
@@ -821,10 +880,25 @@ internal sealed partial class FilesSidebarViewModel
                 // tree's selection, the keys nor what the File actions act on
                 // moves with it. WB-6's S2 re-bound it by path, and the next
                 // publication read it as a tree row (Codex round 3). A list's
-                // row lets go, silently, only when its file is gone.
+                // row lets go, silently, only when its file is gone. Plan 47
+                // CB-46 (#1955, 7287169201.1): a placeholder that neither list
+                // holds has no file to look up, so it lets go here too,
+                // silently, or it would be kept indefinitely. It is a
+                // "Loading…" row its folder's own load replaced while the
+                // recycling panel held no container for the folder: with the
+                // folder's row shown, WPF itself moves the selection to the
+                // folder (TreeViewItem.OnItemsChanged). Only the sidebar's
+                // half lets go here. WPF's TreeView.SelectedItem still names
+                // the row, through a container no tree level shows, and a
+                // root row leaving, in this publication or a later one, makes
+                // WPF select the tree's first row when that row has a
+                // container (TreeView.OnItemsChanged), and the sidebar takes
+                // it as the reader's selection, before this step runs or after
+                // it let go.
                 if (ReferenceEquals(SelectedNode, place.Row)
-                    && listRowFile is { Indexed: false } file
-                    && string.Equals(file.Path, place.SelectedPath, StringComparison.Ordinal)
+                    && ((listRowFile is { Indexed: false } file
+                            && string.Equals(file.Path, place.SelectedPath, StringComparison.Ordinal))
+                        || (place.Row.IsPlaceholder && !IsListRow(place.Row)))
                     && SetField(ref _selectedNode, null, nameof(SelectedNode)))
                 {
                     RaiseCommandStates();
@@ -838,7 +912,15 @@ internal sealed partial class FilesSidebarViewModel
                 // selects while the keys are in the tree, from whichever row
                 // they were on. Hidden in a collapsed group or folder, it takes
                 // no keys, so a keys' row that moved, was rebuilt or is gone
-                // lands them instead (the diff red team's Minor 1).
+                // lands them instead (the diff red team's Minor 1). Plan 47
+                // CB-46 (#1955, 7287169201.2; the round-2 red team's N1): a row
+                // a filter run's hand-off seated stays the hand-off's seat on
+                // its rebuilt row, so the note still comes back to the list.
+                if (ReferenceEquals(_handedOffSeat, place.Row))
+                {
+                    _handedOffSeat = replacement;
+                }
+
                 SelectSilently(replacement, reseatOf: place.SelectedPath);
                 FileTreeNodeViewModel holder = ShownRowHolding(replacement, RootNodes);
                 RecordSelectionLanding(ReferenceEquals(holder, replacement) || !keysLanding.Lands ? holder : keysLanding.Row);

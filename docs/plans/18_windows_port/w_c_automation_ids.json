@@ -951,6 +951,11 @@
   },
   {
     "Source": "MainWindow.xaml",
+    "Expression": "FilesSidebarCancelImport",
+    "Surface": "File management (W5-4)"
+  },
+  {
+    "Source": "MainWindow.xaml",
     "Expression": "CancelTrash",
     "Surface": "File management (W5-4)"
   },

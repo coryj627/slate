@@ -49,7 +49,9 @@ public sealed class ModalPopoverTests
         Assert.False(bench.Shell.MainMenu.IsEnabled, $"the menu is on with the keys in the popover ({bench.Where})");
         Assert.Equal(ModalSurface.EditorPopover, bench.Shell.OpenModalSurface);
         Assert.False(bench.Shell.IsModalSurfaceOpen, "the popover turned on the sheets' presentation: the row scrims and the title bar's buttons");
-        Assert.False(bench.PressSystem(Key.F10, ModifierKeys.None), "F10 inside the popover was taken");
+        // #2103: taken, so it never reaches DefWindowProc, whose system menu mode would take
+        // the next key out of the popover.
+        Assert.True(bench.PressSystem(Key.F10, ModifierKeys.None), "F10 inside the popover was not taken");
         Assert.False(bench.Shell.AppMenuItem.IsSubmenuOpen, "F10 inside the popover opened the menu");
         Assert.Same(bench.Close, Keyboard.FocusedElement);
 
@@ -94,16 +96,16 @@ public sealed class ModalPopoverTests
         Assert.False(bench.Shell.MainMenu.IsEnabled, "the menu stayed on with the keys in the hovered popover");
     });
 
-    /// <summary>The control for the refusals above: with no popover, F10 is the menu's.
-    /// A desktop with no foreground window refuses a menu the keys (#1680), and there the
-    /// fact says it measured nothing.</summary>
+    /// <summary>The control for the popover's F10 above, which is taken and opens nothing
+    /// (#2103): with no popover, F10 opens the menu. A desktop with no foreground window
+    /// refuses a menu the keys (#1680), and there the fact says it measured nothing.</summary>
     [Fact]
     public void F10OpensTheMenuWithNoPopover() => RunSta(() =>
     {
         using var bench = new Bench();
         bench.FocusTheEditor();
 
-        Assert.True(bench.PressSystem(Key.F10, ModifierKeys.None), "F10 with no popover was not taken, so its refusal in the popover proves nothing");
+        Assert.True(bench.PressSystem(Key.F10, ModifierKeys.None), "F10 with no popover was not taken by the menu's route");
         bench.Settle();
         if (!KeysFirstRecorder.TheKeysAreIn(bench.Shell.MainMenu))
         {
@@ -202,6 +204,358 @@ public sealed class ModalPopoverTests
         Assert.False(bench.Tab.FindInNote.IsOpen, $"{chord} opened the find bar behind the popover");
         Assert.False(bench.Shell.AppMenuItem.IsSubmenuOpen, $"{chord} opened the menu behind the popover");
         Assert.Equal(ModalSurface.EditorPopover, bench.Shell.OpenModalSurface);
+    });
+
+    /// <summary>#2103: under a modal surface, the popover and a sheet over it, the window
+    /// takes F10 alone on its press and on its release, and a bare Alt on its release only.
+    /// Neither release reaches WPF's menu mode or DefWindowProc unhandled, either of which
+    /// would enter a menu and give the next arrow or letter to a menu no one sees. A bare
+    /// Alt's press passes, so WPF shows the access-key cues for it as on main
+    /// (<see cref="UnderSettingsABareAltShowsTheAccessKeyCuesAsOnMain"/>). Shift+F10, the
+    /// context menu's key, still passes on its press, and Alt+Space, the window menu a reader
+    /// asks for, on its press and on its release. The keys stay where they were. The presses
+    /// of F10, Shift+F10 and Alt+Space are raised on the element that holds the keys; the
+    /// bare Alt's press and every release go through the input manager, so a release
+    /// reaches WPF's menu mode as a real one does.</summary>
+    [Theory]
+    [InlineData("EditorPopover")]
+    [InlineData("Settings")]
+    public void UnderAModalSurfaceF10AndAltAloneAreTakenAndAltSpaceIsNot(string surfaceName) => RunSta(() =>
+    {
+        ModalSurface surface = Enum.Parse<ModalSurface>(surfaceName);
+        using var bench = new Bench();
+        bench.OpenTheEmbedPreview();
+        if (surface != ModalSurface.EditorPopover)
+        {
+            bench.Open(surface);
+            Assert.True(PumpedDispatcher.PumpUntil(() => bench.IsOpen(surface), TimeSpan.FromSeconds(10)), $"{surface} did not open over the popover");
+            bench.Wait(300);
+        }
+
+        Assert.Equal(surface, bench.Shell.OpenModalSurface);
+        IInputElement keys = Keyboard.FocusedElement;
+        Assert.NotNull(keys);
+
+        Assert.True(bench.PressSystem(Key.F10, ModifierKeys.None), $"F10's press under {surface} was not taken");
+        Assert.True(bench.SystemKeyUp(Key.F10), $"F10's release under {surface} was not taken");
+        Assert.False(
+            bench.SystemKeyDown(Key.LeftAlt, ModifierKeys.Alt),
+            $"a bare Alt's press under {surface} was taken: WPF shows the access-key cues only for a press it sees unhandled");
+        Assert.True(bench.SystemKeyUp(Key.LeftAlt), $"a bare Alt's release under {surface} was not taken");
+        Assert.False(bench.PressSystem(Key.F10, ModifierKeys.Shift), $"Shift+F10's press under {surface} was taken");
+        Assert.False(bench.PressSystem(Key.Space, ModifierKeys.Alt), $"Alt+Space's press under {surface} was taken");
+        Assert.False(bench.SystemKeyUp(Key.Space, ModifierKeys.Alt), $"Alt+Space's release under {surface} was taken");
+        bench.Wait(300);
+
+        Assert.Equal(surface, bench.Shell.OpenModalSurface);
+        Assert.True(ReferenceEquals(keys, Keyboard.FocusedElement), $"the keys moved from {Bench.Describe(keys)} to {bench.Where}");
+        Assert.False(bench.Shell.AppMenuItem.IsSubmenuOpen, $"a key under {surface} opened the menu");
+    });
+
+    /// <summary>#2103's red team: under a sheet a bare Alt shows the access-key cues, as it
+    /// does on main. WPF shows them, and the focus rectangle, when Alt's press reaches its
+    /// key-down step unhandled (KeyboardNavigation's Alt case); a press taken on the way
+    /// down raises no key-down, so the cues stayed off. The press passes and only the
+    /// release is taken: Settings stays open, the keys stay where they were and the logo's
+    /// menu stays shut. The cues are read through WPF's own internal property, set off
+    /// first on the window, at the window and on the element that holds the keys. A desktop
+    /// that shows the cues always (SystemParameters.KeyboardCues) measures nothing, and the
+    /// fact says so.</summary>
+    [Fact]
+    public void UnderSettingsABareAltShowsTheAccessKeyCuesAsOnMain() => RunSta(() =>
+    {
+        if (SystemParameters.KeyboardCues)
+        {
+            Assert.Skip("this desktop shows the access-key cues always (SystemParameters.KeyboardCues), so whether a bare Alt shows them was not measured");
+        }
+
+        DependencyProperty cues = ShowKeyboardCues();
+        using var bench = new Bench();
+        bench.FocusTheEditor();
+        bench.Open(ModalSurface.Settings);
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => bench.IsOpen(ModalSurface.Settings) && bench.KeysInSettings, TimeSpan.FromSeconds(10)),
+            $"premise: Settings did not open with the keys in it (they are on {bench.Where})");
+        bench.Settle();
+        Assert.Equal(ModalSurface.Settings, bench.Shell.OpenModalSurface);
+        DependencyObject keys = Keyboard.FocusedElement as DependencyObject
+            ?? throw new Xunit.Sdk.XunitException($"premise: nothing in Settings holds the keys ({bench.Where})");
+
+        bench.Shell.SetValue(cues, false);
+        Assert.False((bool)bench.Shell.GetValue(cues), "premise: the cues read on at the window after they were set off");
+        Assert.False((bool)keys.GetValue(cues), $"premise: the cues read on at {Bench.Describe(keys)} after they were set off");
+
+        bool down = bench.SystemKeyDown(Key.LeftAlt, ModifierKeys.Alt);
+        bool up = bench.SystemKeyUp(Key.LeftAlt);
+        _ = PumpedDispatcher.PumpUntil(() => (bool)bench.Shell.GetValue(cues) && (bool)keys.GetValue(cues), TimeSpan.FromSeconds(2));
+
+        Assert.True((bool)bench.Shell.GetValue(cues), $"a bare Alt under Settings (press handled {down}) left the access-key cues off at the window");
+        Assert.True((bool)keys.GetValue(cues), $"a bare Alt under Settings (press handled {down}) left the access-key cues off at {Bench.Describe(keys)}");
+        Assert.False(down, "a bare Alt's press under Settings was taken");
+        Assert.True(up, "a bare Alt's release under Settings was not taken");
+        Assert.Equal(ModalSurface.Settings, bench.Shell.OpenModalSurface);
+        Assert.True(ReferenceEquals(keys, Keyboard.FocusedElement), $"a bare Alt under Settings moved the keys from {Bench.Describe(keys)} to {bench.Where}");
+        Assert.False(KeysFirstRecorder.TheKeysAreIn(bench.Shell.MainMenu), "a bare Alt under Settings put the keys in the menu");
+        Assert.False(bench.Shell.AppMenuItem.IsSubmenuOpen, "a bare Alt under Settings opened the menu");
+    });
+
+    /// <summary>#2103's red team: a bare Alt under a sheet leaves WPF's menu mode as it found
+    /// it, so once the sheet has closed the next bare Alt does what a bare Alt does with no
+    /// surface: the logo's menu takes the keys on its release. The window takes the release
+    /// on the way up, where WPF sees it handled and stops tracking the Alt. A release taken
+    /// in the preview raises no key-up: WPF would still hold the Alt pressed under the sheet,
+    /// read the next press as a second key and enter no menu at its release. The release
+    /// before the sheet is one WPF's menu mode took, so the bare Alt under the sheet follows
+    /// a release DefWindowProc never saw, and its own release is taken all the same.
+    /// Settings closes through its view model, not a key, so no key in between resets what
+    /// WPF tracks. A desktop that refuses a menu the keys (#1680) measures nothing, and the
+    /// fact says so.</summary>
+    [Fact]
+    public void AfterABareAltUnderASheetTheNextBareAltDoesWhatItDoesWithNoSurface() => RunSta(() =>
+    {
+        using var bench = new Bench();
+        bench.FocusTheEditor();
+        Assert.Null(bench.Shell.OpenModalSurface);
+
+        string BareAlt()
+        {
+            bool down = bench.SystemKeyDown(Key.LeftAlt, ModifierKeys.Alt);
+            bool up = bench.SystemKeyUp(Key.LeftAlt);
+            bench.Wait(300);
+            return $"press handled {down}, release handled {up}, the keys on {bench.Where}, "
+                + $"the keys in the menu {KeysFirstRecorder.TheKeysAreIn(bench.Shell.MainMenu)}, "
+                + $"the menu's list open {bench.Shell.AppMenuItem.IsSubmenuOpen}";
+        }
+
+        string withNoSurface = BareAlt();
+        if (!KeysFirstRecorder.TheKeysAreIn(bench.Shell.MainMenu))
+        {
+            _ = KeysFirstRecorder.SkipWhereTheDesktopRefusesTheMenu($"a bare Alt with no surface left the keys on {bench.Where}");
+        }
+
+        _ = bench.Press(Key.Escape);
+        bench.FocusTheEditor();
+        Assert.False(KeysFirstRecorder.TheKeysAreIn(bench.Shell.MainMenu), $"premise: the keys stayed in the menu after Escape ({bench.Where})");
+
+        bench.Open(ModalSurface.Settings);
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => bench.IsOpen(ModalSurface.Settings) && bench.KeysInSettings, TimeSpan.FromSeconds(10)),
+            $"premise: Settings did not open with the keys in it (they are on {bench.Where})");
+        bench.Settle();
+        Assert.Equal(ModalSurface.Settings, bench.Shell.OpenModalSurface);
+        Assert.False(bench.SystemKeyDown(Key.LeftAlt, ModifierKeys.Alt), "a bare Alt's press under Settings was taken");
+        Assert.True(bench.SystemKeyUp(Key.LeftAlt), "a bare Alt's release under Settings, after a release WPF's menu mode took, was not taken");
+
+        bench.Host.Lifecycle.CloseSettings();
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => !bench.IsOpen(ModalSurface.Settings) && bench.Shell.OpenModalSurface is null && !bench.KeysInSettings, TimeSpan.FromSeconds(10)),
+            $"premise: Settings did not close with the keys out of it (they are on {bench.Where})");
+        bench.Settle();
+        bench.FocusTheEditor();
+        Assert.Null(bench.Shell.OpenModalSurface);
+
+        Assert.Equal(withNoSurface, BareAlt());
+        _ = bench.Press(Key.Escape);
+    });
+
+    /// <summary>#2103's red team: Alt let go last after a chord under a sheet changes nothing
+    /// a reader sees. The window takes an Alt released with nothing held, and a chord's Alt
+    /// let go after the rest is released the same way, so the take must not act on a chord:
+    /// Settings stays open, the keys stay where they were, the logo's menu stays shut and
+    /// nothing is said. The chord is Alt+Down on the row Settings opens on. Ctrl+Alt+Left
+    /// does not pass Settings: its route takes every chord with Ctrl held (DS-10). An Alt
+    /// chord passes it, for a combo box's list, and Alt+Down on a list's row moves nothing.
+    /// Every key goes through the input manager, as a real chord does. A guard: what a
+    /// reader sees was the same at bd9b8d69, which took the bare Alt's press. It also pins
+    /// that the release after a chord with no numpad digit in it is still taken, which
+    /// leaving an Alt+numpad entry's release alone must not change.</summary>
+    [Fact]
+    public void UnderSettingsAnAltLetGoAfterAChordChangesNothingAReaderSees() => RunSta(() =>
+    {
+        using var bench = new Bench();
+        bench.FocusTheEditor();
+        bench.Open(ModalSurface.Settings);
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => bench.IsOpen(ModalSurface.Settings) && bench.KeysInSettings, TimeSpan.FromSeconds(10)),
+            $"premise: Settings did not open with the keys in it (they are on {bench.Where})");
+        bench.Settle();
+
+        _ = bench.SystemKeyDown(Key.LeftAlt, ModifierKeys.Alt);
+        bool chord = bench.SystemKeyDown(Key.Down, ModifierKeys.Alt);
+        _ = bench.SystemKeyUp(Key.Down, ModifierKeys.Alt);
+        bench.Wait(300);
+        Assert.Equal(ModalSurface.Settings, bench.Shell.OpenModalSurface);
+        IInputElement keys = Keyboard.FocusedElement;
+        Assert.NotNull(keys);
+
+        bool released = false;
+        List<string> said = bench.SaidDuring(() =>
+        {
+            released = bench.SystemKeyUp(Key.LeftAlt);
+            bench.Wait(300);
+        });
+
+        string what = $"letting Alt go after Alt+Down (handled {chord}) under Settings (the release handled {released})";
+        Assert.Equal(ModalSurface.Settings, bench.Shell.OpenModalSurface);
+        Assert.True(ReferenceEquals(keys, Keyboard.FocusedElement), $"{what} moved the keys from {Bench.Describe(keys)} to {bench.Where}");
+        Assert.False(KeysFirstRecorder.TheKeysAreIn(bench.Shell.MainMenu), $"{what} put the keys in the menu");
+        Assert.False(bench.Shell.AppMenuItem.IsSubmenuOpen, $"{what} opened the menu");
+        Assert.True(said.Count == 0, $"{what} said: {string.Join(" | ", said)}");
+        Assert.True(released, $"{what}: the release was not taken");
+    });
+
+    /// <summary>#2103's red team, L1's first route: an Alt pressed with no surface open and
+    /// let go once Settings is up. Its press passed, so WPF tracks it as a menu key, and its
+    /// release would enter WPF's menu mode, which the menu turned off under the sheet
+    /// refuses, leaving the release unhandled for DefWindowProc. The window takes the
+    /// release by the surface open at the release, whoever saw the press. Settings opens
+    /// through its command, not a key, so no key in between resets what WPF tracks.</summary>
+    [Fact]
+    public void AnAltPressedBeforeSettingsOpensIsTakenOnItsReleaseUnderIt() => RunSta(() =>
+    {
+        using var bench = new Bench();
+        bench.FocusTheEditor();
+        Assert.Null(bench.Shell.OpenModalSurface);
+        Assert.False(bench.SystemKeyDown(Key.LeftAlt, ModifierKeys.Alt), "premise: a bare Alt's press with no surface was taken");
+
+        bench.Host.Lifecycle.OpenSettingsCommand.Execute(null);
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => bench.IsOpen(ModalSurface.Settings) && bench.KeysInSettings, TimeSpan.FromSeconds(10)),
+            $"premise: Settings did not open with the keys in it (they are on {bench.Where})");
+        bench.Settle();
+        Assert.Equal(ModalSurface.Settings, bench.Shell.OpenModalSurface);
+        IInputElement keys = Keyboard.FocusedElement;
+        Assert.NotNull(keys);
+
+        Assert.True(bench.SystemKeyUp(Key.LeftAlt), "the release under Settings of an Alt pressed before it opened was not taken");
+        bench.Wait(300);
+        Assert.Equal(ModalSurface.Settings, bench.Shell.OpenModalSurface);
+        Assert.True(ReferenceEquals(keys, Keyboard.FocusedElement), $"the Alt's release moved the keys from {Bench.Describe(keys)} to {bench.Where}");
+        Assert.False(KeysFirstRecorder.TheKeysAreIn(bench.Shell.MainMenu), "the Alt's release put the keys in the menu");
+        Assert.False(bench.Shell.AppMenuItem.IsSubmenuOpen, "the Alt's release opened the menu");
+    });
+
+    /// <summary>#2103's red team, H1: an Alt+numpad entry under Quick Open makes its
+    /// character, as on main. WPF counts the numpad digits typed under a held Alt itself
+    /// and makes the character when the Alt is let go and the release reaches it unhandled.
+    /// A release taken cancels the entry, and Windows makes no character either: a release
+    /// the window reports handled is never translated. So the Alt let go to end an entry
+    /// passes, and a bare Alt's release under the same surface, before the entry and after
+    /// it, is still taken. Every key goes through the input manager, each digit with the
+    /// scan code its numpad key sends. The bench makes no WM_CHAR, so the fact reads WPF's
+    /// own step at the release, the character in the composition WPF began for the entry,
+    /// and not the field's text; the desktop list types Alt+0233 for real.</summary>
+    [Fact]
+    public void UnderQuickOpenAnAltNumpadEntryMakesItsCharacterAndABareAltIsStillTaken() => RunSta(() =>
+    {
+        using var bench = new Bench();
+        bench.FocusTheEditor();
+        TextBox field = bench.OpenQuickOpenWithTheKeysInItsField();
+        Assert.False(bench.SystemKeyDown(Key.LeftAlt, ModifierKeys.Alt), "premise: a bare Alt's press under Quick Open was taken");
+        Assert.True(bench.SystemKeyUp(Key.LeftAlt), "a bare Alt's release under Quick Open, before the entry, was not taken");
+
+        TextComposition entry = bench.AltNumpad233(field)
+            ?? throw new Xunit.Sdk.XunitException("premise: WPF counted no digit of Alt+2+3+3 under Quick Open");
+        bool released = bench.SystemKeyUp(Key.LeftAlt);
+
+        Assert.False(released, $"the Alt let go to end Alt+2+3+3 under Quick Open was taken, so WPF cancelled the entry (it reads '{entry.Text}')");
+        Assert.True(entry.Text.Length == 1, $"WPF made no character of Alt+2+3+3 at the Alt's release under Quick Open (the entry reads '{entry.Text}')");
+        Assert.Equal(ModalSurface.QuickOpen, bench.Shell.OpenModalSurface);
+        Assert.True(ReferenceEquals(field, Keyboard.FocusedElement), $"the entry moved the keys from Quick Open's field to {bench.Where}");
+        Assert.False(KeysFirstRecorder.TheKeysAreIn(bench.Shell.MainMenu), "the entry's release put the keys in the menu");
+
+        Assert.False(bench.SystemKeyDown(Key.LeftAlt, ModifierKeys.Alt), "a bare Alt's press under Quick Open, after the entry, was taken");
+        Assert.True(bench.SystemKeyUp(Key.LeftAlt), "a bare Alt's release under Quick Open, after the entry, was not taken");
+    });
+
+    /// <summary>#2103's red team, H1: an Alt+numpad entry begun under Quick Open and let go
+    /// once Settings has opened in its place ends on that release, which passes, whatever
+    /// surface is open at it. A later bare Alt's release under Settings is taken as before.
+    /// Settings opens through its command, not a key, so nothing in between ends the
+    /// entry.</summary>
+    [Fact]
+    public void AnAltNumpadEntryBegunUnderQuickOpenEndsOnItsReleaseUnderSettings() => RunSta(() =>
+    {
+        using var bench = new Bench();
+        bench.FocusTheEditor();
+        TextBox field = bench.OpenQuickOpenWithTheKeysInItsField();
+        TextComposition entry = bench.AltNumpad233(field)
+            ?? throw new Xunit.Sdk.XunitException("premise: WPF counted no digit of Alt+2+3+3 under Quick Open");
+
+        bench.Host.Lifecycle.OpenSettingsCommand.Execute(null);
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => bench.IsOpen(ModalSurface.Settings) && bench.KeysInSettings, TimeSpan.FromSeconds(10)),
+            $"premise: Settings did not open with the keys in it (they are on {bench.Where})");
+        bench.Settle();
+        Assert.Equal(ModalSurface.Settings, bench.Shell.OpenModalSurface);
+        IInputElement keys = Keyboard.FocusedElement;
+        Assert.NotNull(keys);
+
+        bool released = bench.SystemKeyUp(Key.LeftAlt);
+
+        Assert.False(released, $"the Alt let go under Settings to end Alt+2+3+3 begun under Quick Open was taken (the entry reads '{entry.Text}')");
+        Assert.True(entry.Text.Length == 1, $"WPF made no character of Alt+2+3+3 at the Alt's release under Settings (the entry reads '{entry.Text}')");
+        Assert.Equal(ModalSurface.Settings, bench.Shell.OpenModalSurface);
+        Assert.True(ReferenceEquals(keys, Keyboard.FocusedElement), $"the entry's release moved the keys from {Bench.Describe(keys)} to {bench.Where}");
+        Assert.False(KeysFirstRecorder.TheKeysAreIn(bench.Shell.MainMenu), "the entry's release put the keys in the menu");
+
+        Assert.False(bench.SystemKeyDown(Key.LeftAlt, ModifierKeys.Alt), "a later bare Alt's press under Settings was taken");
+        Assert.True(bench.SystemKeyUp(Key.LeftAlt), "a later bare Alt's release under Settings, after the entry ended, was not taken");
+    });
+
+    /// <summary>#2103's red team, H1: an entry whose Alt was let go where the window never
+    /// saw it (Alt+Tab mid-entry takes the Alt away) leaves nothing behind it. The next Alt
+    /// pressed begins afresh, so a later bare Alt under Quick Open is taken on its release
+    /// as before. A guard: green at 58e1c6f3, which counts no entry.</summary>
+    [Fact]
+    public void AnAltNumpadEntryWhoseAltWasNeverLetGoHereLetsNoLaterBareAltThrough() => RunSta(() =>
+    {
+        using var bench = new Bench();
+        bench.FocusTheEditor();
+        TextBox field = bench.OpenQuickOpenWithTheKeysInItsField();
+        Assert.True(bench.AltNumpad233(field) is not null, "premise: WPF counted no digit of Alt+2+3+3 under Quick Open");
+
+        Assert.False(bench.SystemKeyDown(Key.LeftAlt, ModifierKeys.Alt), "a later bare Alt's press under Quick Open was taken");
+        Assert.True(
+            bench.SystemKeyUp(Key.LeftAlt),
+            "a later bare Alt's release under Quick Open, after an entry whose Alt was never let go here, was not taken");
+        Assert.Equal(ModalSurface.QuickOpen, bench.Shell.OpenModalSurface);
+        Assert.True(ReferenceEquals(field, Keyboard.FocusedElement), $"the bare Alt moved the keys from Quick Open's field to {bench.Where}");
+        Assert.False(KeysFirstRecorder.TheKeysAreIn(bench.Shell.MainMenu), "the bare Alt put the keys in the menu");
+    });
+
+    /// <summary>Main's behaviour, kept: rule A keeps contract 30 TR-7 (CB-38b's Call 9), so
+    /// a pane chord from inside the popover acts behind it, as it acts behind every sheet,
+    /// and the popover the keys left stays open and stops being a modal surface (CB-38b's
+    /// row 2). Ctrl+Alt+Left says "Files" and the keys go to the Files region;
+    /// Ctrl+Alt+Right shows the right pane and the keys go to its rail; Ctrl+R shows the
+    /// tasks review and the keys go into the right pane. A boundary landing that stood
+    /// down for the popover left the keys on its Close after the move had been said (the
+    /// red team on #2093's first fix, H1).</summary>
+    [Theory]
+    [InlineData("Ctrl+Alt+Left")]
+    [InlineData("Ctrl+Alt+Right")]
+    [InlineData("Ctrl+R")]
+    public void APaneChordFromThePopoverMovesTheKeysWhereItSays(string chord) => RunSta(() =>
+    {
+        using var bench = new Bench();
+        bench.RelayFocusBoundaries();
+        bench.OpenTheEmbedPreview();
+        Assert.Equal(ModalSurface.EditorPopover, bench.Shell.OpenModalSurface);
+
+        _ = chord switch
+        {
+            "Ctrl+Alt+Left" => bench.Press(Key.Left, ModifierKeys.Control | ModifierKeys.Alt),
+            "Ctrl+Alt+Right" => bench.Press(Key.Right, ModifierKeys.Control | ModifierKeys.Alt),
+            _ => bench.Press(Key.R, ModifierKeys.Control),
+        };
+        bench.Wait(300);
+
+        FrameworkElement region = chord == "Ctrl+Alt+Left" ? bench.Shell.FilesPaneBorder : bench.Shell.RightPaneBorder;
+        Assert.True(region.IsKeyboardFocusWithin, $"{chord} from the popover left the keys on {bench.Where}, not in {Bench.Describe(region)}");
+        Assert.True(bench.Interactions.IsPopoverOpen, $"{chord} closed the popover");
+        Assert.True(bench.Layer is { IsVisible: true }, $"{chord} left the popover open with nothing on screen");
+        Assert.Null(bench.Shell.OpenModalSurface);
     });
 
     /// <summary>The window coming back while the keys are in the popover does not rescan, as
@@ -318,6 +672,200 @@ public sealed class ModalPopoverTests
 
         Assert.False(bench.Shell.MainMenu.IsEnabled, "the menu stayed on with the keys back in the popover");
     });
+
+    /// <summary>#1955 (CB-38b's merge judge, nit 2): a canvas or graph popup in another
+    /// group is asked again each time the canvas overlay probe says a surface opened or
+    /// closed, and it stays closed while the probe reads one open (ShellPopupGate). The
+    /// stand-in below is asked as such a popup is and records each time it would reopen.
+    /// With the keys in the popover the probe reads a surface open, and so it does under
+    /// the palette opened over it. As the palette closes, the keys stay on its field until
+    /// its restore gives them back to the popover, and the probe was told every surface had
+    /// gone in between: the popup reopened for a render and closed again. A close is told
+    /// once the keys have settled, so the restore leaves nothing to tell.</summary>
+    [Fact]
+    public void APopupInAnotherGroupStaysClosedWhileASurfaceOverThePopoverCloses() => RunSta(() =>
+    {
+        static bool OverlayOpen() => SlateWindows.Canvas.CanvasSurfaceView.ShellOverlayIsOpen();
+
+        using var bench = new Bench();
+        bench.OpenTheEmbedPreview();
+        Button close = bench.Close;
+        Assert.True(OverlayOpen(), $"premise: the overlay probe reads nothing open with the keys in the popover ({bench.Where})");
+        _ = bench.Press(Key.P, ModifierKeys.Control | ModifierKeys.Shift);
+        Assert.True(PumpedDispatcher.PumpUntil(() => bench.Host.Palette.IsOpen, TimeSpan.FromSeconds(5)), "premise: the palette did not open over the popover");
+        bench.Settle();
+        Assert.True(OverlayOpen(), "premise: the overlay probe reads nothing open under the palette");
+
+        var reopened = new List<string>();
+        void Asked()
+        {
+            if (!OverlayOpen())
+            {
+                reopened.Add($"the keys on {Bench.Describe(Keyboard.FocusedElement)}");
+            }
+        }
+
+        SlateWindows.Canvas.CanvasSurfaceView.ShellOverlayChanged += Asked;
+        try
+        {
+            _ = bench.Press(Key.Escape);
+            Assert.True(
+                PumpedDispatcher.PumpUntil(() => ReferenceEquals(Keyboard.FocusedElement, close), TimeSpan.FromSeconds(5)),
+                $"premise: after the palette's Escape the keys are on {bench.Where}, not on the popover's Close");
+            bench.Settle();
+        }
+        finally
+        {
+            SlateWindows.Canvas.CanvasSurfaceView.ShellOverlayChanged -= Asked;
+        }
+
+        Assert.False(bench.Host.Palette.IsOpen, "premise: the palette is still open");
+        Assert.Equal(ModalSurface.EditorPopover, bench.Shell.OpenModalSurface);
+        Assert.True(OverlayOpen(), "premise: the overlay probe reads nothing open with the keys back in the popover");
+        Assert.True(
+            reopened.Count == 0,
+            $"a popup in another group reopened while the palette over the popover closed: {string.Join("; ", reopened)}");
+    });
+
+    /// <summary>#1955 (the red team's L3 on 46-18a): the twin of the fact above with no
+    /// surface under the palette. Closing it leaves nothing open, and the popups are told
+    /// so once, when the keys have settled, with the probe reading nothing open: a close
+    /// that waits is still told.</summary>
+    [Fact]
+    public void ThePopupsAreToldOnceThatTheLastSurfaceClosed() => RunSta(() =>
+    {
+        static bool OverlayOpen() => SlateWindows.Canvas.CanvasSurfaceView.ShellOverlayIsOpen();
+
+        using var bench = new Bench();
+        bench.FocusTheEditor();
+        _ = bench.Press(Key.P, ModifierKeys.Control | ModifierKeys.Shift);
+        Assert.True(PumpedDispatcher.PumpUntil(() => bench.Host.Palette.IsOpen, TimeSpan.FromSeconds(5)), "premise: the palette did not open");
+        bench.Settle();
+        Assert.True(OverlayOpen(), "premise: the overlay probe reads nothing open under the palette");
+
+        var told = new List<bool>();
+        void Asked() => told.Add(OverlayOpen());
+
+        SlateWindows.Canvas.CanvasSurfaceView.ShellOverlayChanged += Asked;
+        try
+        {
+            _ = bench.Press(Key.Escape);
+            bench.Settle();
+        }
+        finally
+        {
+            SlateWindows.Canvas.CanvasSurfaceView.ShellOverlayChanged -= Asked;
+        }
+
+        Assert.False(bench.Host.Palette.IsOpen, "premise: the palette is still open");
+        Assert.Null(bench.Shell.OpenModalSurface);
+        Assert.True(bench.Editor.TextArea.IsKeyboardFocusWithin, $"premise: the palette's Escape left the keys on {bench.Where}, not in the editor");
+        Assert.Equal([false], told);
+    });
+
+    /// <summary>#1955 (the red team's L3 on 46-18a): a stacked twin. The palette's Quick
+    /// Open row opens Quick Open while the palette is still up, and the palette goes once the
+    /// command returns (P9 step 4), so as the palette closes Quick Open is open under it. Some surface is open throughout, and the popups
+    /// are told nothing.</summary>
+    [Fact]
+    public void ThePopupsAreToldNothingWhenThePaletteClosesOverAnotherSurface() => RunSta(() =>
+    {
+        static bool OverlayOpen() => SlateWindows.Canvas.CanvasSurfaceView.ShellOverlayIsOpen();
+
+        using var bench = new Bench();
+        bench.FocusTheEditor();
+        CommandPaletteViewModel palette = bench.Host.Palette;
+        _ = bench.Press(Key.P, ModifierKeys.Control | ModifierKeys.Shift);
+        Assert.True(PumpedDispatcher.PumpUntil(() => palette.IsOpen, TimeSpan.FromSeconds(5)), "premise: the palette did not open");
+        palette.Query = "quick open";
+        PumpedDispatcher.PumpUntilDrained(palette.RankCompletion);
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => palette.Rows.Any(row => row.Id == ChordTable.Ids.QuickOpen), TimeSpan.FromSeconds(10)),
+            "premise: the palette lists no Quick Open row");
+        bench.Settle();
+
+        int told = 0;
+        void Asked() => told++;
+
+        SlateWindows.Canvas.CanvasSurfaceView.ShellOverlayChanged += Asked;
+        try
+        {
+            palette.Invoke(palette.Rows.First(row => row.Id == ChordTable.Ids.QuickOpen));
+            Assert.True(PumpedDispatcher.PumpUntil(() => bench.Switcher.IsOpen, TimeSpan.FromSeconds(5)), "premise: the palette's row did not open Quick Open");
+            bench.Settle();
+        }
+        finally
+        {
+            SlateWindows.Canvas.CanvasSurfaceView.ShellOverlayChanged -= Asked;
+        }
+
+        Assert.False(bench.Host.Palette.IsOpen, "premise: the palette is still open");
+        Assert.Equal(ModalSurface.QuickOpen, bench.Shell.OpenModalSurface);
+        Assert.True(OverlayOpen(), "premise: the overlay probe reads nothing open under Quick Open");
+        Assert.True(told == 0, $"the popups were told {told} time(s) while the palette closed over Quick Open");
+    });
+
+    /// <summary>#1955 (the red team's L2 on 46-18a; #1790): a close waits for the keys to
+    /// settle, and the probe reads the surfaces as they are, so a popup asked in that wait
+    /// finds nothing open and opens. A surface that opens before the wait ends is told at
+    /// once, so the popup closes under it. The palette closes over the editor; before the
+    /// close is told, a popup is asked and Quick Open opens. A rise read against what was
+    /// last told was dropped, and the close, told at Background, found Quick Open open and
+    /// said nothing: the popup stayed over Quick Open.</summary>
+    [Fact]
+    public void ASurfaceThatOpensWhileACloseWaitsIsToldAtOnce() => RunSta(() =>
+    {
+        static bool OverlayOpen() => SlateWindows.Canvas.CanvasSurfaceView.ShellOverlayIsOpen();
+
+        using var bench = new Bench();
+        bench.FocusTheEditor();
+        _ = bench.Press(Key.P, ModifierKeys.Control | ModifierKeys.Shift);
+        Assert.True(PumpedDispatcher.PumpUntil(() => bench.Host.Palette.IsOpen, TimeSpan.FromSeconds(5)), "premise: the palette did not open");
+        bench.Settle();
+
+        bool openedInTheWait = false;
+        bool quickOpenPressed = false;
+        var toldSince = new List<bool>();
+        void Asked()
+        {
+            if (quickOpenPressed)
+            {
+                toldSince.Add(OverlayOpen());
+            }
+        }
+
+        SlateWindows.Canvas.CanvasSurfaceView.ShellOverlayChanged += Asked;
+        try
+        {
+            // The palette's Escape, with nothing pumped after it: its restore is queued at
+            // Normal priority, and the close it makes waits for Background.
+            _ = bench.Host.Press(Keyboard.FocusedElement ?? bench.Shell, Key.Escape, ModifierKeys.None);
+            Assert.False(bench.Host.Palette.IsOpen, "premise: Escape did not close the palette");
+            _ = Dispatcher.CurrentDispatcher.InvokeAsync(
+                () =>
+                {
+                    // Behind the restore, ahead of the close: a popup asked now opens.
+                    openedInTheWait = !OverlayOpen();
+                    quickOpenPressed = true;
+                    _ = bench.Host.Press(Keyboard.FocusedElement ?? bench.Shell, Key.O, ModifierKeys.Control);
+                },
+                DispatcherPriority.Normal);
+            Assert.True(PumpedDispatcher.PumpUntil(() => bench.Switcher.IsOpen, TimeSpan.FromSeconds(5)), "premise: Ctrl+O did not open Quick Open");
+            bench.Settle();
+        }
+        finally
+        {
+            SlateWindows.Canvas.CanvasSurfaceView.ShellOverlayChanged -= Asked;
+        }
+
+        Assert.True(openedInTheWait, "premise: the probe read a surface open in the close's wait, so no popup opened there");
+        Assert.Equal(ModalSurface.QuickOpen, bench.Shell.OpenModalSurface);
+        Assert.True(OverlayOpen(), "premise: the overlay probe reads nothing open under Quick Open");
+        Assert.True(
+            toldSince.Contains(true),
+            $"a popup that opened as the palette closed was never told Quick Open opened over it (told since: {string.Join(", ", toldSince)})");
+    });
+
     /// <summary>A same-item reload (a rescan's reload of a note changed outside Slate)
     /// replaces the tab's editor session while the keys are in its popover, with no change
     /// of the old session's open state. The presentation follows in the same turn: the
@@ -450,6 +998,13 @@ public sealed class ModalPopoverTests
         Assert.True(loading.Interactions.IsPopoverOpen, "Move To's cancel closed the popover");
     });
 
+    /// <summary>WPF's access-key cue property, internal to KeyboardNavigation: on while the
+    /// cues show, inherited from the window down.</summary>
+    private static DependencyProperty ShowKeyboardCues() =>
+        typeof(KeyboardNavigation).GetField(
+            "ShowKeyboardCuesProperty", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)?.GetValue(null) as DependencyProperty
+        ?? throw new InvalidOperationException("KeyboardNavigation.ShowKeyboardCuesProperty is gone");
+
     private static void RunSta(Action body) =>
         StaThread.RunPumped(body, TimeSpan.FromSeconds(180), "the CB-38b popover fact timed out.");
 
@@ -482,7 +1037,7 @@ public sealed class ModalPopoverTests
 
             Switcher = Host.AttachQuickOpen();
             Sidebar = Host.AttachFilesSidebar();
-            Workspace = Host.AttachWorkspace(_ => { }, "source.md");
+            Workspace = Host.AttachWorkspace(said => WorkspaceSaid.Add(said.ToString() ?? string.Empty), "source.md");
             Workspace.ShellRegionHost = Host.Shell;
             Settle();
             Tab = Workspace.ActiveGroup.ActiveTab!;
@@ -506,6 +1061,9 @@ public sealed class ModalPopoverTests
 
         public QuickSwitcherViewModel Switcher { get; }
 
+        /// <summary>What the workspace has announced, in order.</summary>
+        public List<string> WorkspaceSaid { get; } = [];
+
         public WorkspaceTabViewModel Tab { get; }
 
         public EditorInteractionCoordinator Interactions => Tab.EditorInteractions!;
@@ -523,6 +1081,20 @@ public sealed class ModalPopoverTests
         {
             Assert.True(Editor.FocusInputOwner(), "premise: the editor refused the keys");
             Settle();
+        }
+
+        /// <summary>The lifecycle's relay of the workspace's focus boundaries to the window,
+        /// as <c>VaultLifecycleViewModel.InitializeWorkspace</c> subscribes it (a workspace
+        /// attached through the setter has none; ShownShell's helper of the same name).</summary>
+        public void RelayFocusBoundaries()
+        {
+            var relay = (EventHandler<WorkspaceFocusBoundary>)Delegate.CreateDelegate(
+                typeof(EventHandler<WorkspaceFocusBoundary>),
+                Host.Lifecycle,
+                typeof(VaultLifecycleViewModel).GetMethod(
+                    "Workspace_FocusBoundaryRequested", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)
+                    ?? throw new InvalidOperationException("The lifecycle's boundary relay is gone"));
+            Workspace.FocusBoundaryRequested += relay;
         }
 
         /// <summary>Ctrl+E on the embed, waited until the preview has resolved with the keys
@@ -568,6 +1140,50 @@ public sealed class ModalPopoverTests
         public T? InPopover<T>(Func<T, bool> predicate)
             where T : DependencyObject =>
             Layer is { } layer ? ShownShell.Descendants(layer).OfType<T>().FirstOrDefault(predicate) : null;
+
+        /// <summary>Whether the keys are inside Settings.</summary>
+        public bool KeysInSettings =>
+            Keyboard.FocusedElement is DependencyObject keys && IsWithin(keys, Shell.SettingsOverlay);
+
+        /// <summary>Ctrl+O, waited until Quick Open is open with the keys in its field.</summary>
+        public TextBox OpenQuickOpenWithTheKeysInItsField()
+        {
+            Open(ModalSurface.QuickOpen);
+            TextBox field = Shell.QuickSwitcherSearchTextBox;
+            Assert.True(
+                PumpedDispatcher.PumpUntil(() => IsOpen(ModalSurface.QuickOpen) && ReferenceEquals(Keyboard.FocusedElement, field), TimeSpan.FromSeconds(10)),
+                $"premise: Ctrl+O did not open Quick Open with the keys in its field (they are on {Where})");
+            Settle();
+            Assert.Equal(ModalSurface.QuickOpen, Shell.OpenModalSurface);
+            return field;
+        }
+
+        /// <summary>Alt pressed and held, and the numpad's 2, 3 and 3 pressed and let go under
+        /// it, through the input manager, each with the scan code its numpad key sends (NumLock
+        /// on, so the key reads NumPad2; WPF counts a numpad key by its scan code, not
+        /// extended). The Alt is not let go. The composition WPF begins for the entry, as
+        /// <paramref name="field"/> hears it begin, or null when WPF counted no digit.</summary>
+        public TextComposition? AltNumpad233(UIElement field)
+        {
+            TextComposition? entry = null;
+            TextCompositionEventHandler begun = (_, e) => entry ??= e.TextComposition;
+            field.AddHandler(TextCompositionManager.PreviewTextInputStartEvent, begun, handledEventsToo: true);
+            try
+            {
+                Assert.False(SystemKeyDown(Key.LeftAlt, ModifierKeys.Alt), $"the entry's Alt was taken on its press (the keys are on {Where})");
+                foreach ((Key digit, int scanCode) in new[] { (Key.NumPad2, 0x50), (Key.NumPad3, 0x51), (Key.NumPad3, 0x51) })
+                {
+                    _ = SystemKeyDown(digit, ModifierKeys.Alt, scanCode);
+                    _ = SystemKeyUp(digit, ModifierKeys.Alt);
+                }
+            }
+            finally
+            {
+                field.RemoveHandler(TextCompositionManager.PreviewTextInputStartEvent, begun);
+            }
+
+            return entry;
+        }
 
         /// <summary>One of the eight surfaces opened by the route its chord or button takes.</summary>
         public void Open(ModalSurface surface)
@@ -642,24 +1258,87 @@ public sealed class ModalPopoverTests
         }
 
         /// <summary>Alt pressed and released alone through the input manager, as step 0 drove
-        /// it, so WPF's menu mode, which starts on the release, runs as for a real key. The
-        /// key's arguments are the shipped shell host's own, a system key marked as the input
-        /// manager marks Alt, raised from the element that holds the keys.</summary>
+        /// it, so WPF's menu mode, which starts on the release, runs as for a real key.
+        /// Whether either was handled.</summary>
         public bool AltAlone()
         {
-            PresentationSource source = PresentationSource.FromVisual(Shell)!;
-            bool down = false;
-            CommandPaletteTests.ThreadModifiers.Hold(ModifierKeys.Alt, () => down = InputManager.Current.ProcessInput(SystemAlt(source, Keyboard.PreviewKeyDownEvent)));
-            Settle();
-            bool up = InputManager.Current.ProcessInput(SystemAlt(source, Keyboard.PreviewKeyUpEvent));
-            Settle();
+            bool down = SystemKeyDown(Key.LeftAlt, ModifierKeys.Alt);
+            bool up = SystemKeyUp(Key.LeftAlt);
             return down || up;
         }
 
-        private static KeyEventArgs SystemAlt(PresentationSource source, RoutedEvent routed)
+        /// <summary>A system key's press through the input manager, with
+        /// <paramref name="held"/> in the thread's key state, so WPF's own steps after the
+        /// routes (the key-down it raises for an unhandled press, its access-key cues, its
+        /// menu mode, its Alt+numpad entry) run as for a real key. The key's arguments are the
+        /// shipped shell host's own, a system key marked as the input manager marks one, with
+        /// <paramref name="scanCode"/> when one is given, raised from the element that holds
+        /// the keys. Whether the press was handled, by a route or by WPF; settled
+        /// after.</summary>
+        public bool SystemKeyDown(Key key, ModifierKeys held, int scanCode = 0) =>
+            ThroughTheInputManager(key, Keyboard.PreviewKeyDownEvent, held, scanCode);
+
+        /// <summary>A system key's release the same way, with <paramref name="held"/> still
+        /// down: nothing, for a key let go last (at a bare Alt's release Keyboard.Modifiers
+        /// reads nothing). Whether the release was handled, by a route or by WPF's menu
+        /// mode.</summary>
+        public bool SystemKeyUp(Key key, ModifierKeys held = ModifierKeys.None) =>
+            ThroughTheInputManager(key, Keyboard.PreviewKeyUpEvent, held);
+
+        /// <summary>What the shell says while <paramref name="act"/> runs: the lines the
+        /// window's announcer posts, and what the palette, the Files sidebar and the
+        /// workspace announce.</summary>
+        public List<string> SaidDuring(Action act)
         {
-            KeyEventArgs args = CommandPaletteTests.ShippedShellHost.KeyArgs(source, Key.LeftAlt, system: true, routed);
+            AccessibilityNotificationDispatcher announcer = AccessibilityNotificationDispatcher.GetAnnouncer(Shell)
+                ?? throw new Xunit.Sdk.XunitException("the window has no announcer");
+            var prior = announcer.PostedForTests;
+            var said = new List<string>();
+            int palette = Host.Heard.Count;
+            int sidebar = Host.SidebarHeard.Count;
+            int workspace = WorkspaceSaid.Count;
+            announcer.PostedForTests = rendered =>
+            {
+                prior?.Invoke(rendered);
+                said.Add($"window: {rendered.Text}");
+            };
+            try
+            {
+                act();
+            }
+            finally
+            {
+                announcer.PostedForTests = prior;
+            }
+
+            said.AddRange(Host.Heard.Skip(palette).Select(heard => $"palette: {heard}"));
+            said.AddRange(Host.SidebarHeard.Skip(sidebar).Select(heard => $"sidebar: {heard}"));
+            said.AddRange(WorkspaceSaid.Skip(workspace).Select(heard => $"workspace: {heard}"));
+            return said;
+        }
+
+        private bool ThroughTheInputManager(Key key, RoutedEvent routed, ModifierKeys held, int scanCode = 0)
+        {
+            PresentationSource source = PresentationSource.FromVisual(Shell)!;
+            bool handled = false;
+            CommandPaletteTests.ThreadModifiers.Hold(held, () => handled = InputManager.Current.ProcessInput(SystemKeyArgs(source, key, routed, scanCode)));
+            Settle();
+            return handled;
+        }
+
+        private static KeyEventArgs SystemKeyArgs(PresentationSource source, Key key, RoutedEvent routed, int scanCode)
+        {
+            KeyEventArgs args = CommandPaletteTests.ShippedShellHost.KeyArgs(source, key, system: true, routed);
             args.Source = (object?)Keyboard.FocusedElement ?? source.RootVisual;
+            if (scanCode != 0)
+            {
+                // KeyEventArgs.ScanCode is internal; WPF's keyboard sets it from the message's
+                // lParam, and its Alt+numpad entry reads it (TextCompositionManager).
+                (typeof(KeyEventArgs).GetProperty("ScanCode", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)
+                        ?? throw new InvalidOperationException("KeyEventArgs.ScanCode is gone"))
+                    .SetValue(args, scanCode);
+            }
+
             return args;
         }
 

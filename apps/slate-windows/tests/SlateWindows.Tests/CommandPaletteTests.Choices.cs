@@ -488,6 +488,48 @@ public sealed partial class CommandPaletteTests
         Assert.Contains(ChordTable.Ids.SwitchTheme, host.PersistedRecents());
     });
 
+    /// <summary>#1955 (7148412636.1): Esc from the themes back to the commands puts the
+    /// reader's query back in the field with the caret at its end, where their typing left
+    /// it, so the next letter they type goes after what they typed, not before it.</summary>
+    [Fact]
+    public void EscapeBackFromChoicesLeavesTheCaretAtTheEndOfTheQuery() => RunSta(() =>
+    {
+        using var host = new PaletteShellHost();
+        host.Lifecycle.ThemePreference = new ThemePreference(new AppPreferencesStore(host.FileInFixture("preferences.json")), _ => { });
+        host.OpenThePalette();
+        System.Windows.Controls.TextBox field = host.Shell.CommandPaletteSearchTextBox;
+        const string typed = "switch th";
+        field.Text = typed;
+        field.CaretIndex = typed.Length;
+        Assert.True(PumpedDispatcher.PumpUntil(() => !host.Palette.IsRankPending, TimeSpan.FromSeconds(10)), "the query's rows never published");
+        host.Settle();
+        Assert.Equal(typed, host.Palette.Query);
+        host.Palette.Select(Assert.Single(host.Palette.Rows, row => row.Id == ChordTable.Ids.SwitchTheme));
+        host.PressEnterInThePalette();
+        Assert.True(PumpedDispatcher.PumpUntil(() => host.Palette.IsChoosing && host.Palette.Rows.Count == 3, TimeSpan.FromSeconds(10)), "the themes never published");
+        host.Settle();
+        Assert.Equal(string.Empty, field.Text);
+
+        var escape = new System.Windows.Input.KeyEventArgs(
+            System.Windows.Input.Keyboard.PrimaryDevice,
+            System.Windows.PresentationSource.FromVisual(field) ?? throw new InvalidOperationException("the palette field has no presentation source"),
+            Environment.TickCount,
+            System.Windows.Input.Key.Escape)
+        {
+            RoutedEvent = System.Windows.Input.Keyboard.PreviewKeyDownEvent,
+        };
+        field.RaiseEvent(escape);
+        Assert.True(escape.Handled, "the palette's key route did not take Esc");
+        host.Settle();
+
+        Assert.True(host.Palette.IsOpen, "Esc from the themes closed the palette");
+        Assert.False(host.Palette.IsChoosing, "Esc from the themes stayed in the themes");
+        Assert.Equal(typed, field.Text);
+        Assert.True(
+            field.CaretIndex == typed.Length && field.SelectionLength == 0,
+            $"back at the commands the caret is at {field.CaretIndex} of '{field.Text}' with {field.SelectionLength} selected, not at its end");
+    });
+
     /// <summary>The menu's route, with no vault and no commands to go back to.</summary>
     [Fact]
     public void SwitchThemeWorksAtTheWelcomeView() => RunSta(() =>
