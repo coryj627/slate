@@ -377,7 +377,7 @@ public partial class MainWindow : Window
     {
         MessageBoxResult result = MessageBox.Show(
             this,
-            $"The folder at {recent.Path} holds only Slate's data (.slate); the vault's files are not here.\n\nOpen it anyway?",
+            SlateOnlyRecentQuestion(recent, _viewModel.RecentVaults),
             "Vault Not Found",
             MessageBoxButton.YesNo,
             MessageBoxImage.Warning,
@@ -385,17 +385,33 @@ public partial class MainWindow : Window
         return Task.FromResult(result == MessageBoxResult.Yes);
     }
 
+    /// <summary>The slate-only "Vault Not Found" box's question for a recent
+    /// vault whose folder holds only Slate's data, among <paramref name="all"/>
+    /// the recent vaults: the vault as its welcome button names it
+    /// (<see cref="RecentVault.SpokenName"/>), never its path (plan 47 CB-46,
+    /// PR 46-19c).</summary>
+    internal static string SlateOnlyRecentQuestion(RecentVault recent, IReadOnlyList<RecentVault> all) =>
+        $"The folder for {RecentVault.SpokenName(recent, all)} holds only Slate's data (.slate); "
+        + "the vault's files are not here.\n\nOpen it anyway?";
+
     private Task<bool> ConfirmRemoveMissingRecentAsync(RecentVault recent)
     {
         MessageBoxResult result = MessageBox.Show(
             this,
-            $"{recent.DisplayName} is no longer at {recent.Path}.\n\nRemove it from Recent Vaults?",
+            MissingRecentQuestion(recent, _viewModel.RecentVaults),
             "Vault Not Found",
             MessageBoxButton.YesNo,
             MessageBoxImage.Warning,
             MessageBoxResult.No);
         return Task.FromResult(result == MessageBoxResult.Yes);
     }
+
+    /// <summary>The "Vault Not Found" box's question for a recent vault whose
+    /// folder is missing, among <paramref name="all"/> the recent vaults: the
+    /// vault as its welcome button names it (<see cref="RecentVault.SpokenName"/>),
+    /// never its path (plan 47 CB-46, PR 46-19c).</summary>
+    internal static string MissingRecentQuestion(RecentVault recent, IReadOnlyList<RecentVault> all) =>
+        $"Slate can't find the folder for {RecentVault.SpokenName(recent, all)}.\n\nRemove it from Recent Vaults?";
 
     /// <summary>
     /// The unsaved-changes prompt's display boundary: the native message

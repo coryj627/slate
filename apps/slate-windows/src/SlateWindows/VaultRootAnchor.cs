@@ -178,7 +178,7 @@ internal sealed class VaultRootAnchor : IDisposable
             if (error is 2 or 3)
             {
                 // A root that is gone: the stores' missing-root arm.
-                throw new DirectoryNotFoundException("The vault root is gone.");
+                throw new AppDirectoryNotFoundException("The vault root is gone.");
             }
 
             throw new IOException(
