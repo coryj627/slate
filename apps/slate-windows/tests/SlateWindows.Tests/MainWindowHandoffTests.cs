@@ -436,7 +436,7 @@ public sealed class MainWindowHandoffTests
             ReferenceEquals(behind, remembered),
             $"premise: the window remembers {remembered}, not {behind}, the element the reader left");
         Assert.False(
-            CanTakeTheKeys(remembered),
+            CanTakeTheKeys(behind!),
             $"premise: the window remembers {remembered}, which WPF's hand-on from the window would give the keys to");
         return (field, surface, expected);
     }
