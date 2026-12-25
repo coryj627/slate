@@ -1498,6 +1498,31 @@ public sealed class HistoryPanelTests : IDisposable
         });
     }
 
+    /// <summary>Escape in the wait of an Enter held back in the destination box: the row closes,
+    /// and nothing is committed, then or once the wait would have ended. The held-back Enter acted
+    /// ahead of every other key, Escape too, so it committed the path ahead of the box's own
+    /// Escape.</summary>
+    [Fact]
+    public void EscapeInTheWaitCommitsNothingAndClosesTheDestinationRow() => StaThread.RunPumped(() =>
+    {
+        using ShownHistory host = HistoryWithTwoVersions();
+        var commits = new List<string>();
+        host.History.RestoreAsFromSurface = (_, _, destination, _) => commits.Add(destination);
+        host.TakeTheKeysTo(host.FirstRestoreAsButton());
+        using var keys = new TimedKeys(host.Window);
+        keys.Pair(0);
+        _ = host.TheDestinationBox("HistoryRestoreAsRow");
+        keys.Pair(400);
+        Assert.True(commits.Count == 0 && keys.HeldOneBack, "premise: the Enter in the box was not held back");
+
+        keys.Down(450, Key.Escape);
+        keys.Up(530, Key.Escape);
+        keys.NoOtherEnterCame();
+
+        Assert.True(commits.Count == 0, $"Escape in the wait of the Enter held back in the box committed {string.Join(", ", commits)}");
+        Assert.True(host.History.DestinationStaging is null, "Escape in the wait left the destination row open");
+    });
+
     /// <summary>The rest of a hold whose press the keyboard sent: the keyboard's own repeats, or
     /// the pairs NVDA sends once it takes the hold over.</summary>
     private static void HoldOn(TimedKeys keys, bool underNvda)

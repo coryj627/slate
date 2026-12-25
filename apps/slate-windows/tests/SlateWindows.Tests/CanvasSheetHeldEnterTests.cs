@@ -305,6 +305,54 @@ public sealed class CanvasSheetHeldEnterTests
         Assert.Equal("evidence", bench.Document.Selection.Selected);
     });
 
+    /// <summary>Escape in the wait of an Enter held back in Convert to Note's field: the prompt
+    /// closes, and no note is written, then or once the wait would have ended. The held-back Enter
+    /// acted ahead of every other key, Escape too, so it submitted the prompt that Escape was
+    /// cancelling.</summary>
+    [Fact]
+    public void EscapeInTheWaitWritesNoNoteAndClosesThePrompt() => RunSta(() =>
+    {
+        using var bench = new Bench(TwoCards);
+        using var keys = new TimedKeys(bench.Window);
+        bench.PressEnterInTheFilesFilter(keys);
+        _ = bench.OpenThePrompt(ConvertToNote);
+        string onDisk = bench.OnDisk;
+        keys.Pair(400);
+        Assert.True(keys.HeldOneBack, "premise: the Enter in Convert to Note's field was not held back");
+
+        keys.Down(450, Key.Escape);
+        keys.Up(530, Key.Escape);
+        keys.NoOtherEnterCame();
+        bench.SettleTheCanvas();
+
+        Assert.False(bench.Exists(ConvertedNote), $"Escape in the wait of the Enter held back in Convert to Note wrote {ConvertedNote}");
+        Assert.Equal(onDisk, bench.OnDisk);
+        Assert.True(bench.Workspace.CanvasPromptSheet is null, "Escape in the wait left Convert to Note open");
+    });
+
+    /// <summary>The same in a card picker: Escape in the wait closes Place Below's picker, and
+    /// nothing is picked or placed.</summary>
+    [Fact]
+    public void EscapeInTheWaitPicksNothingAndClosesThePicker() => RunSta(() =>
+    {
+        using var bench = new Bench(TwoCards);
+        using var keys = new TimedKeys(bench.Window);
+        bench.PressEnterInTheFilesFilter(keys);
+        _ = bench.OpenThePicker(PlaceBelow);
+        string onDisk = bench.OnDisk;
+        keys.Pair(400);
+        Assert.True(keys.HeldOneBack, "premise: the Enter in the picker was not held back");
+
+        keys.Down(450, Key.Escape);
+        keys.Up(530, Key.Escape);
+        keys.NoOtherEnterCame();
+        bench.SettleTheCanvas();
+
+        Assert.Equal(onDisk, bench.OnDisk);
+        Assert.True(bench.Workspace.CanvasCardPickerSheet is null, "Escape in the wait left the Place Below picker open");
+        Assert.True(bench.Workspace.CanvasPromptSheet is null, "Escape in the wait of the Enter held back in the picker opened a prompt");
+    });
+
     /// <summary>Two repeats of an Enter pressed elsewhere: the keyboard's own, or the pairs NVDA
     /// sends in their place while it still takes the keys to be in a text. Two, so that unfenced
     /// the second reaches the sheet the first opened.</summary>

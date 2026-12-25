@@ -421,6 +421,27 @@ public sealed class EditorHeldEnterTests
         Assert.Equal(Note, host.Editor.Text);
     });
 
+    /// <summary>Escape in the wait of a line held back: the line is typed first, as for any other
+    /// key, and Escape then does what it does in the editor, which moves no keys (green on both: a
+    /// line the reader typed is still typed when Escape comes; only a row's or a box's act is
+    /// dropped).</summary>
+    [Fact]
+    public void AHeldBackLineIsTypedAheadOfEscape() => RunSta(() =>
+    {
+        using var host = new EditorHost();
+        using var keys = new TimedKeys(host.Window);
+        host.PressEnterInAnotherFieldThenHere(keys);
+        Assert.True(host.AddedLines == 0 && keys.HeldOneBack, "premise: the Enter in doubt was not held back");
+
+        keys.Down(430, Key.Escape);
+        keys.Up(500, Key.Escape);
+
+        Assert.True(host.AddedLines == 1, $"Escape in the wait of a line held back left {host.AddedLines} new lines, not one");
+        keys.NoOtherEnterCame();
+        Assert.True(host.AddedLines == 1, $"the wait's end after Escape left {host.AddedLines} new lines, not one");
+        Assert.True(ReferenceEquals(host.Editor.TextArea, Keyboard.FocusedElement), $"Escape moved the keys to {Keyboard.FocusedElement}");
+    });
+
     /// <summary>The keys leaving, or a press of the mouse in the text, lets the line be typed at
     /// once.</summary>
     [Theory]

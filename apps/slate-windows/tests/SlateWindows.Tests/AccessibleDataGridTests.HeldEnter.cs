@@ -492,6 +492,31 @@ public sealed partial class AccessibleDataGridTests
         Assert.Same(People[0], Assert.Single(opened));
     });
 
+    /// <summary>Escape in the wait of an Enter held back on a row: no row is opened, then or once
+    /// the wait would have ended, and the keys stay on the cell. The held-back Enter acted ahead of
+    /// every other key, Escape too, so the row opened.</summary>
+    [Fact]
+    public void EscapeInTheWaitActivatesNoRow() => RunSta(() =>
+    {
+        int activated = 0;
+        using var host = new HeldEnterGrid(grid => grid.Bind(
+            Columns(), People, "3 rows.", "People",
+            rowActivated: _ => activated++, rowKey: RowKey, rowAutomationName: Identity));
+        using var keys = new TimedKeys(host.Window);
+        host.TakeTheKeysElsewhere();
+        keys.Pair(0);
+        host.FocusCell(0, 0);
+        keys.Pair(400);
+        Assert.True(activated == 0 && keys.HeldOneBack, $"premise: the Enter on the row was not held back ({activated} rows activated)");
+
+        keys.Down(450, Key.Escape);
+        keys.Up(530, Key.Escape);
+        keys.NoOtherEnterCame();
+
+        Assert.True(activated == 0, $"Escape in the wait of the Enter held back on the row activated {activated} rows");
+        Assert.IsType<DataGridCell>(Keyboard.FocusedElement);
+    });
+
     /// <summary>What an editable grid's surface was handed.</summary>
     private sealed class EditRecord
     {

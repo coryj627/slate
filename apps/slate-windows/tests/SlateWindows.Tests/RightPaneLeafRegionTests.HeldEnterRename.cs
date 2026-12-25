@@ -147,6 +147,31 @@ public sealed partial class RightPaneLeafRegionTests
         Assert.Equal("Renamed notes", host.Workspace.SavedQueries.Single(query => query.Id == id).Name);
     });
 
+    /// <summary>Escape in the wait of an Enter held back in the box: the box closes, and nothing is
+    /// renamed, then or once the wait would have ended. The held-back Enter acted ahead of every
+    /// other key, Escape too, so it renamed the query before the box's own Escape closed it. Escape
+    /// says no, and a lost Enter is better than a wrong rename.</summary>
+    [Fact]
+    public void EscapeInTheWaitRenamesNothingAndClosesTheRenameBox() => RunSta(() =>
+    {
+        using var host = new ShownShell(startInteractionBackgroundWork: false, ("Notes.base", NotesBase), ("a.md", "# A\n"));
+        (_, TextBox box, string id) = TheKeysOnRename(host, "All notes");
+        using var keys = new TimedKeys(host.Shell);
+        OpenTheBoxByAPair(keys, box);
+        box.Text = "Renamed notes";
+        keys.Pair(400);
+        Assert.True(Renames(host) == 0 && keys.HeldOneBack, "premise: the Enter in the rename box was not held back");
+
+        keys.Down(450, Key.Escape);
+        keys.Up(530, Key.Escape);
+        keys.NoOtherEnterCame();
+        host.Settle();
+
+        Assert.True(Renames(host) == 0, $"Escape in the wait of the Enter held back in the rename box renamed the query {Renames(host)} times");
+        Assert.Equal("All notes", host.Workspace.SavedQueries.Single(query => query.Id == id).Name);
+        Assert.False(host.Shell.QueriesRenameRow.IsVisible, "Escape in the wait left the rename box open");
+    });
+
     /// <summary>The saved query <paramref name="name"/> listed and selected on the Queries leaf,
     /// and the keys on Rename…: Rename…, its box, closed, and the query's id.</summary>
     private static (Button Rename, TextBox Box, string Id) TheKeysOnRename(ShownShell host, string name)
