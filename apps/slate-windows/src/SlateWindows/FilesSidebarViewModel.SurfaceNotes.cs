@@ -90,7 +90,8 @@ internal sealed partial class FilesSidebarViewModel : ISurfaceNoteCreator
     private readonly List<long?> _opensAsked = [];
 
     /// <summary>Plan 47 CB-46 PR 46-21b: a publication left a create's rename arm or
-    /// a mutation's named row for the answer of an open from elsewhere.</summary>
+    /// a mutation's named row for the answer of an open from elsewhere. The mark goes
+    /// with the intent it held: a newer intent clears it (Codex round 1).</summary>
     private bool _rowHeldForAnOpen;
 
     /// <summary>Plan 47 CB-39: how many seats have landed the keys.</summary>
@@ -142,6 +143,11 @@ internal sealed partial class FilesSidebarViewModel : ISurfaceNoteCreator
         // fallback landing must not follow a newer intent (Codex round 7). A
         // mutation's own request arms its restore after this.
         _pendingTreeFocusRestore = false;
+        // Plan 47 CB-46 PR 46-21b (#2094), Codex round 1: a row held for an open's
+        // answer belongs to the intent that held it, and this one replaces it. Its
+        // own publication holds it again while the open is still asked; one that
+        // lands after the answer runs as any publication does.
+        _rowHeldForAnOpen = false;
     }
 
     /// <summary>A gesture that names no row, at the gesture: it drops a
