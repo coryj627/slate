@@ -192,10 +192,26 @@ internal sealed class HeadingStyleTextRange : ITextRangeProvider
     // a bare range, which then answers its rectangles as WPF does.
     private readonly HeadingStyleTextProvider? _view;
 
+    // A say all read: set only by say all's step, an End moved forward by Line (MoveEndpointByUnit),
+    // to where the line its read speaks starts, held leaning back (WhereTheLineItSpeaksStarts):
+    // null when its Start ends no line. Carried by Clone, and kept when MoveEndpointByRange moves
+    // the End and leaves the Start where it was, lean included, as NVDA does when it makes a copy
+    // of the read empty at its start. Any other move, a Start moved by range, an End moved by range
+    // that moves the Start or its lean, and an expansion make the range a range of its own again:
+    // null. Only Select reads it, and only while it lies in a paragraph or a rule of the range's
+    // document (WhereTheReadLands).
+    private TextPointer? _sayAllRead;
+
     public HeadingStyleTextRange(ITextRangeProvider inner, HeadingStyleTextProvider? view)
+        : this(inner, view, sayAllRead: null)
+    {
+    }
+
+    private HeadingStyleTextRange(ITextRangeProvider inner, HeadingStyleTextProvider? view, TextPointer? sayAllRead)
     {
         _inner = inner;
         _view = view;
+        _sayAllRead = sayAllRead;
     }
 
     /// <summary>WPF's range, put in order first (<see cref="CollapseIfInverted"/>).</summary>
@@ -576,7 +592,7 @@ internal sealed class HeadingStyleTextRange : ITextRangeProvider
 
     // --- pure forwarding, with unwrap where the base casts ------------
 
-    public ITextRangeProvider Clone() => new HeadingStyleTextRange(Inner.Clone(), _view);
+    public ITextRangeProvider Clone() => new HeadingStyleTextRange(Inner.Clone(), _view, _sayAllRead);
 
     public bool Compare(ITextRangeProvider range) => Inner.Compare(Unwrap(range));
 
@@ -589,6 +605,7 @@ internal sealed class HeadingStyleTextRange : ITextRangeProvider
     public void ExpandToEnclosingUnit(TextUnit unit)
     {
         CollapseIfInverted();
+        _sayAllRead = null;
         TextPointer? caret = unit == TextUnit.Line
             && _inner.CompareEndpoints(TextPatternRangeEndpoint.Start, _inner, TextPatternRangeEndpoint.End) == 0
             ? StartPointerOf(_inner)
@@ -807,19 +824,277 @@ internal sealed class HeadingStyleTextRange : ITextRangeProvider
 
     public string GetText(int maxLength) => Inner.GetText(maxLength);
 
-    public int Move(TextUnit unit, int count) => Inner.Move(unit, count);
+    public int Move(TextUnit unit, int count)
+    {
+        CollapseIfInverted();
+        _sayAllRead = null;
+        return _inner.Move(unit, count);
+    }
 
-    public int MoveEndpointByUnit(
-        TextPatternRangeEndpoint endpoint, TextUnit unit, int count) =>
-        Inner.MoveEndpointByUnit(endpoint, unit, count);
+    /// <summary>WPF's move. An End moved forward by Line, when it moves, makes the range a say
+    /// all read (<see cref="Select"/>) that holds where the line its read speaks starts
+    /// (<see cref="WhereTheLineItSpeaksStarts"/>), when its Start ends a line; any other endpoint
+    /// move makes it a range of its own again.</summary>
+    public int MoveEndpointByUnit(TextPatternRangeEndpoint endpoint, TextUnit unit, int count)
+    {
+        int moved = Inner.MoveEndpointByUnit(endpoint, unit, count);
+        _sayAllRead = endpoint == TextPatternRangeEndpoint.End && unit == TextUnit.Line && count > 0 && moved > 0
+            ? WhereTheLineItSpeaksStarts()
+            : null;
+        return moved;
+    }
 
+    /// <summary>WPF's move. A say all read whose End this moves stays a say all read while its
+    /// Start stays where it was, lean included, as when NVDA makes a copy of it empty at its
+    /// start. One whose Start this moves is a range of its own (<see cref="Select"/>), and so is
+    /// one whose End this moves before its Start: WPF then moves the Start to the End, and the
+    /// range no longer stands where the read did.</summary>
     public void MoveEndpointByRange(
         TextPatternRangeEndpoint endpoint,
         ITextRangeProvider targetRange,
-        TextPatternRangeEndpoint targetEndpoint) =>
-        Inner.MoveEndpointByRange(endpoint, Unwrap(targetRange), targetEndpoint);
+        TextPatternRangeEndpoint targetEndpoint)
+    {
+        CollapseIfInverted();
+        TextPointer? read = _sayAllRead;
+        TextPointer? startBefore = read is not null && endpoint == TextPatternRangeEndpoint.End ? StartAsItStands() : null;
+        _inner.MoveEndpointByRange(endpoint, Unwrap(targetRange), targetEndpoint);
+        _sayAllRead = startBefore is not null && StartStandsAt(startBefore) ? read : null;
+    }
 
-    public void Select() => Inner.Select();
+    /// <summary>A copy of the adaptor's start pointer with its lean. Null when it can't be
+    /// read.</summary>
+    private TextPointer? StartAsItStands()
+    {
+        try
+        {
+            return StartPointerOf(_inner) is { } start ? start.GetPositionAtOffset(0, start.LogicalDirection) : null;
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or ArgumentException)
+        {
+            // The pointer can't be copied: the range is no say all read.
+            return null;
+        }
+    }
+
+    /// <summary>Whether the adaptor's start stands at <paramref name="before"/> with the same
+    /// lean. False when the two can't be read or compared.</summary>
+    private bool StartStandsAt(TextPointer before)
+    {
+        try
+        {
+            return StartPointerOf(_inner) is { } start
+                && start.CompareTo(before) == 0
+                && start.LogicalDirection == before.LogicalDirection;
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or ArgumentException)
+        {
+            // A pointer from another container: the range is no say all read.
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// 46-92: NVDA's say all reads the reading view a line at a time: the caret's range with its
+    /// End moved by one Line, spoken, then the next read from that End. As speech reaches each
+    /// read, it puts the caret at the read's start by Select on a copy of the read made empty at
+    /// its start. WPF's Line move stops the End at the line's own end: before a paragraph's
+    /// break, a code block's newline or a LineBreak, at a rule's end, and at a soft wrap leaning
+    /// back onto the line. So each read after the first starts at the end of the line before the
+    /// one it speaks, and a reader who stopped say all found the caret on the line above the one
+    /// spoken. A say all read's empty copy that stands at a line's end now selects where the
+    /// next line starts, leaning forward onto it: the line that read speaks
+    /// (<see cref="NextLineStartFrom"/>). At a soft wrap that is the same place, and only the
+    /// lean changes. An empty line's start is its end, and WPF's End moved from an empty line
+    /// runs on into the next line, so a read that starts on one speaks the next line, and its
+    /// caret goes there. A copy that stands where a line with text starts (say all's first read,
+    /// from the caret), a range that holds text and any other range select as WPF selects them.
+    /// Where the line starts is found when say all's step moves the End, and held there
+    /// (<see cref="WhereTheLineItSpeaksStarts"/>), so it moves with the text: a diagram drawn or
+    /// failed in place of the source a read spoke leaves it on the line that read spoke, and a
+    /// later chunk of a long note, appended below the read, leaves it where it was. A held place
+    /// that no longer lies in a paragraph or a rule of the range's document, as when the note is
+    /// projected again, selects as WPF selects (<see cref="WhereTheReadLands"/>).
+    /// The read and its copies stay where they are.
+    /// </summary>
+    public void Select()
+    {
+        CollapseIfInverted();
+        if (_sayAllRead is { } landing && WhereTheReadLands(landing) is { } lineStart)
+        {
+            lineStart.Select();
+            return;
+        }
+
+        _inner.Select();
+    }
+
+    /// <summary>Where the line starts that follows the one this range's start ends, held leaning
+    /// back, so content put in where it stands goes after it: a diagram that finishes in place
+    /// at a paragraph's start leaves it at that paragraph's start. Null when the start ends no
+    /// line, and when the adaptor's pointer can't be read.</summary>
+    private TextPointer? WhereTheLineItSpeaksStarts()
+    {
+        try
+        {
+            return StartPointerOf(_inner) is { } start
+                && NextLineStartFrom(start) is { } next
+                && next.CompareTo(start) >= 0
+                    ? next.GetPositionAtOffset(0, LogicalDirection.Backward)
+                    : null;
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or ArgumentException)
+        {
+            // Layout not valid for the pointer: the range is no say all read.
+            return null;
+        }
+    }
+
+    /// <summary>An empty range at <paramref name="landing"/>, leaning forward onto the line it
+    /// starts, when this range is empty and the landing still lies in a text element (a
+    /// paragraph, an inline in one, or a rule's container) of the range's document. A note
+    /// projected again keeps its document and replaces its blocks, which leaves a held landing
+    /// outside them. Null otherwise, and when the adaptor's pointer can't be read or
+    /// placed.</summary>
+    private ITextRangeProvider? WhereTheReadLands(TextPointer landing)
+    {
+        try
+        {
+            return _inner.CompareEndpoints(TextPatternRangeEndpoint.Start, _inner, TextPatternRangeEndpoint.End) == 0
+                && StartPointerOf(_inner) is { } start
+                && landing.IsInSameDocument(start)
+                && landing.Parent is TextElement
+                    ? At(landing.GetPositionAtOffset(0, LogicalDirection.Forward))
+                    : null;
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or ArgumentException)
+        {
+            // Layout not valid for the pointer, or a pointer from another container: the caret
+            // goes where WPF puts it.
+            return null;
+        }
+    }
+
+    /// <summary>Where the line starts that follows the one <paramref name="end"/> ends, when
+    /// it ends one. In a rule: before its element, the rule's own start; after it, the first
+    /// position of the block after the rule (<see cref="NextBlockStart"/>). In a paragraph:
+    /// from its end, the next paragraph's or rule's first position
+    /// (<see cref="NextParagraphStart"/>); from a line's end inside it, past the break that
+    /// ends the line (<see cref="NextLineStart"/>; at a soft wrap the same position). An empty
+    /// line ends where it starts. Null where text or an embedded element lies before the next
+    /// line's start, and at the document's end.</summary>
+    private static TextPointer? NextLineStartFrom(TextPointer end) =>
+        end.Parent is BlockUIContainer rule
+            ? end.GetPointerContext(LogicalDirection.Forward) == TextPointerContext.EmbeddedElement
+                ? rule.ContentStart
+                : NextBlockStart(rule.ContentEnd, own: null)
+            : NextParagraphStart(end) ?? NextLineStart(end);
+
+    /// <summary>The first position of the next paragraph or rule, when nothing of
+    /// <paramref name="end"/>'s paragraph follows it but element edges (a link's end, say).
+    /// Null inside a paragraph's text and at the document's end.</summary>
+    private static TextPointer? NextParagraphStart(TextPointer end) =>
+        end.Paragraph is { } own && OnlyEdgesBetween(end, own.ContentEnd) ? NextBlockStart(end, own) : null;
+
+    /// <summary>The first insertion position after <paramref name="from"/> that starts a line
+    /// in another block: another paragraph's, or a rule's (the inside of a BlockUIContainer is
+    /// an insertion position, before and after its element), passing a table's row ends and a
+    /// cell that holds no paragraph. Null if anything but element edges lies before it.</summary>
+    private static TextPointer? NextBlockStart(TextPointer from, Paragraph? own)
+    {
+        TextPointer? next = from.GetNextInsertionPosition(LogicalDirection.Forward);
+        for (int step = 0; step < 6 && next is not null && !StartsALine(next, own); step++)
+        {
+            next = next.GetNextInsertionPosition(LogicalDirection.Forward);
+        }
+
+        return next is not null && StartsALine(next, own) && OnlyEdgesBetween(from, next) ? next : null;
+    }
+
+    private static bool StartsALine(TextPointer position, Paragraph? own) =>
+        position.Parent is BlockUIContainer
+        || position.Paragraph is { } paragraph && !ReferenceEquals(paragraph, own);
+
+    /// <summary>Whether only element starts and ends lie between <paramref name="from"/> and
+    /// <paramref name="to"/>: no text, no embedded element, no LineBreak.</summary>
+    private static bool OnlyEdgesBetween(TextPointer from, TextPointer to)
+    {
+        TextPointer position = from;
+        for (int step = 0; step < 64 && position.CompareTo(to) < 0; step++)
+        {
+            TextPointerContext context = position.GetPointerContext(LogicalDirection.Forward);
+            if (context is TextPointerContext.Text or TextPointerContext.EmbeddedElement or TextPointerContext.None
+                || context == TextPointerContext.ElementStart && position.GetAdjacentElement(LogicalDirection.Forward) is LineBreak
+                || position.GetNextContextPosition(LogicalDirection.Forward) is not { } next)
+            {
+                return false;
+            }
+            position = next;
+        }
+
+        return position.CompareTo(to) >= 0;
+    }
+
+    /// <summary>The start of the line after the one <paramref name="end"/> ends, in the same
+    /// paragraph, when only one break lies between them (<see cref="OnlyABreakBetween"/>).
+    /// Null otherwise.</summary>
+    private static TextPointer? NextLineStart(TextPointer end)
+    {
+        if (end.Paragraph is not { } own
+            || end.GetLineStartPosition(1) is not { } next
+            || !ReferenceEquals(next.Paragraph, own)
+            || next.CompareTo(end) < 0
+            || !OnlyABreakBetween(end, next))
+        {
+            return null;
+        }
+
+        return next;
+    }
+
+    /// <summary>Whether nothing lies between <paramref name="from"/> and <paramref name="to"/>
+    /// but element edges and one break: a LineBreak element, or a newline of one or two
+    /// characters in the text (or nothing, at a soft wrap). It holds wherever WPF puts the two
+    /// positions about the runs beside a LineBreak, inside them or between their edges.</summary>
+    private static bool OnlyABreakBetween(TextPointer from, TextPointer to)
+    {
+        int breaks = 0;
+        TextPointer position = from;
+        for (int step = 0; step < 16 && position.CompareTo(to) < 0; step++)
+        {
+            TextPointer? next;
+            switch (position.GetPointerContext(LogicalDirection.Forward))
+            {
+                case TextPointerContext.Text:
+                    int length = Math.Min(position.GetTextRunLength(LogicalDirection.Forward), position.GetOffsetToPosition(to));
+                    if (!IsOneBreak(position.GetTextInRun(LogicalDirection.Forward)[..length]))
+                    {
+                        return false;
+                    }
+                    breaks++;
+                    next = position.GetPositionAtOffset(length);
+                    break;
+                case TextPointerContext.ElementStart when position.GetAdjacentElement(LogicalDirection.Forward) is LineBreak:
+                    breaks++;
+                    next = position.GetNextContextPosition(LogicalDirection.Forward);
+                    break;
+                case TextPointerContext.ElementStart or TextPointerContext.ElementEnd:
+                    next = position.GetNextContextPosition(LogicalDirection.Forward);
+                    break;
+                default:
+                    return false;
+            }
+            if (breaks > 1 || next is null)
+            {
+                return false;
+            }
+            position = next;
+        }
+
+        return position.CompareTo(to) >= 0;
+    }
+
+    private static bool IsOneBreak(string text) =>
+        text is "\n" or "\r" or "\r\n" or "\u2028" or "\u2029" or "\u0085" or "\v" or "\f";
 
     public void AddToSelection() => Inner.AddToSelection();
 
