@@ -28,8 +28,10 @@ namespace SlateWindows.Tests;
 /// bullet included; that the first read's copy, a range that holds text, any range that is no say
 /// all read, a read whose End a client moves before its Start, a read kept while the note is
 /// projected again and a read of a diagram's source that the diagram, drawn or failed, replaced
-/// in place select as WPF selects them; and that the caret's neighbours and a range that holds
-/// text read as before.
+/// in place select as WPF selects them; that a Line move from the last line goes nowhere and
+/// leaves the range as it was, where WPF counted it, from a code line's start too; and that the
+/// caret's neighbours, the caret at the document's end and a range that holds text read as
+/// before.
 /// </summary>
 public sealed class ReadingSayAllLineTests
 {
@@ -94,6 +96,15 @@ public sealed class ReadingSayAllLineTests
     /// <summary>The blank-first-line note's lines that hold text, by words each holds.</summary>
     private static readonly string[] BlankFirstLineLines = ["Before code.", "Copy code", "alpha", "beta", "Closing line."];
 
+    /// <summary>A note that ends in a code block of two lines, "alpha" and "beta".</summary>
+    private const string LastCodeLineNote = "Before code.\n\n```\nalpha\nbeta\n```\n";
+
+    /// <summary>A note that ends in a code block of three lines, "alpha", "beta" and "gamma".</summary>
+    private const string CodeLineBeforeTheLastNote = "Before code.\n\n```\nalpha\nbeta\ngamma\n```\n";
+
+    private const string LineFeed = "LF";
+    private const string CarriageReturnLineFeed = "CRLF";
+
     private const string RuleNote = "Before rule.\n\n---\n\nAfter rule.\n";
 
     /// <summary>The rule note's paragraphs, by their ends.</summary>
@@ -111,6 +122,19 @@ public sealed class ReadingSayAllLineTests
     /// <summary>The embed note's lines, by words each holds.</summary>
     private static readonly string[] EmbedLines =
         ["Before embed.", "Jump to source", "Alpha line", "Beta line", "Gamma line", "Delta line"];
+
+    private const string ParagraphEnd = "First line.\n\nClosing line.\n";
+
+    private const string ListEnd = "First line.\n\n- item one\n- last item\n";
+
+    private const string EmptyEnd = "First line.\n\n- last item\n- \n";
+
+    private const string EmptyLastLine = "empty last line";
+
+    /// <summary>An empty bulleted item's paragraph as <see cref="Text"/> reads it: WPF's plain
+    /// text writes a list item's marker, "\u2022\t", at its start, and the trim leaves the bullet.
+    /// The caret's Line holds no marker: WPF's line starts inside the item's paragraph.</summary>
+    private const string EmptyItem = "\u2022";
 
     private static readonly string Words = string.Join(' ', Enumerable.Range(1, 40).Select(index => $"w{index:00}a"));
 
@@ -741,6 +765,182 @@ public sealed class ReadingSayAllLineTests
             $"The read kept while the note was projected again put the caret in \"{Shown(oursParagraph)}\"; WPF's Select put it in \"{Shown(wpfsParagraph)}\"");
     });
 
+    /// <summary>The review cursor's next line (its line, collapsed, moved by one Line, expanded
+    /// to a Line) from the document's start gives each line once, in order, none blank, and stops
+    /// at the last line. Before 46-92 WPF's Move counted a step from the last line, so the walk
+    /// read "Closing line." again up to its cap.</summary>
+    [Fact]
+    public void ReviewNextLineReadsEachLineOnce() => RunSta(() =>
+    {
+        using var host = new ShownShell(("SayAll.md", Note));
+        ITextProvider provider = OpenReading(host);
+        ITextRangeProvider review = CaretAt(host, provider, "Opening line.").Clone();
+        review.ExpandToEnclosingUnit(TextUnit.Line);
+        var reads = new List<string> { review.GetText(-1) };
+        for (int step = 0; step < 40; step++)
+        {
+            review.MoveEndpointByRange(TextPatternRangeEndpoint.End, review, TextPatternRangeEndpoint.Start);
+            if (review.Move(TextUnit.Line, 1) <= 0)
+            {
+                break;
+            }
+
+            review.ExpandToEnclosingUnit(TextUnit.Line);
+            reads.Add(review.GetText(-1));
+        }
+
+        Assert.True(
+            reads.All(read => LinesIn(read).Count == 1) && reads.SelectMany(LinesIn).SequenceEqual(Lines),
+            "The review cursor's next line read:\n" + string.Join('\n', reads.Select(read => $"\"{Shown(read)}\"")));
+    });
+
+    /// <summary>A forward Line move from the document's last line, from the line's start (where
+    /// the review cursor's next line moves from) and from the caret at the document's end (where
+    /// Ctrl+End leaves it), returns 0 and leaves the range where it was: no line follows. Before
+    /// 46-92 WPF's Move returned 1 and the range read the last line again.</summary>
+    [Theory]
+    [InlineData("paragraph")]
+    [InlineData("list item")]
+    [InlineData(EmptyLastLine)]
+    public void AMoveByLineFromTheLastLineGoesNowhere(string ending) => RunSta(() =>
+    {
+        using var host = new ShownShell(("End.md", Ending(ending).Note));
+        ITextProvider provider = OpenEnding(host, ending, out ReadingSurface surface);
+        ITextRangeProvider end = CaretAtTheEnd(host, surface, provider);
+        ITextRangeProvider lineStart = end.Clone();
+        lineStart.ExpandToEnclosingUnit(TextUnit.Line);
+        lineStart.MoveEndpointByRange(TextPatternRangeEndpoint.End, lineStart, TextPatternRangeEndpoint.Start);
+        var wrong = new List<string>();
+        foreach ((string from, ITextRangeProvider range) in new[] { ("the last line's start", lineStart), ("the document's end", end) })
+        {
+            ITextRangeProvider moved = range.Clone();
+            int count = moved.Move(TextUnit.Line, 1);
+            if (count != 0 || !moved.Compare(range))
+            {
+                wrong.Add($"from {from}: moved {count}, to \"{Shown(moved.GetText(-1))}\"{(moved.Compare(range) ? "" : ", not where it was")}");
+            }
+        }
+
+        Assert.True(wrong.Count == 0, $"A Line move past the last line ({ending}) counted a step:\n" + string.Join('\n', wrong));
+    });
+
+    /// <summary>A Move of five Lines from two lines before the end runs out at the last line: it
+    /// counts the two lines it passed and stands on the last line, as WPF's does.</summary>
+    [Fact]
+    public void AMoveOfFiveLinesTwoLinesFromTheEndCountsTwo() => RunSta(() =>
+    {
+        using var host = new ShownShell(("SayAll.md", Note));
+        ITextProvider provider = OpenReading(host);
+        ITextRangeProvider range = CaretAt(host, provider, "Block 100.").Clone();
+        int count = range.Move(TextUnit.Line, 5);
+        range.ExpandToEnclosingUnit(TextUnit.Line);
+        string line = range.GetText(-1).Trim();
+
+        Assert.True(count == 2 && line == "Closing line.", $"Five Lines from \"Block 100.\" moved {count}, to \"{Shown(line)}\"; expected 2, to \"Closing line.\"");
+    });
+
+    /// <summary>#1687's guard: the caret at the document's end (Ctrl+End) reads the last line by
+    /// Line, for a note that ends in a paragraph, in a list item and in an empty list item. The
+    /// empty item is the last line: its Line reads as blank (WPF's line starts inside the item's
+    /// paragraph, after its marker), not as the item before it. Green before and after 46-92 (its
+    /// Expand is unchanged).</summary>
+    [Theory]
+    [InlineData("paragraph")]
+    [InlineData("list item")]
+    [InlineData(EmptyLastLine)]
+    public void TheCaretAtTheDocumentsEndReadsTheLastLine(string ending) => RunSta(() =>
+    {
+        using var host = new ShownShell(("End.md", Ending(ending).Note));
+        ITextProvider provider = OpenEnding(host, ending, out ReadingSurface surface);
+        string last = Ending(ending).Last;
+        string line = Read(CaretAtTheEnd(host, surface, provider), TextUnit.Line);
+
+        Assert.True(line == last, $"The caret at the end of a note ending in a {ending} read \"{Shown(line)}\", not \"{Shown(last)}\"");
+    });
+
+    /// <summary>An empty last line is a line of its own: a Line move onto it from the line before
+    /// counts 1 and reads it as blank (no marker, as the caret's Line reads it).</summary>
+    [Fact]
+    public void AMoveOntoAnEmptyLastLineCounts() => RunSta(() =>
+    {
+        using var host = new ShownShell(("End.md", EmptyEnd));
+        ITextProvider provider = OpenEnding(host, EmptyLastLine, out _);
+        ITextRangeProvider range = CaretAt(host, provider, "last item").Clone();
+        range.ExpandToEnclosingUnit(TextUnit.Line);
+        range.MoveEndpointByRange(TextPatternRangeEndpoint.End, range, TextPatternRangeEndpoint.Start);
+        int count = range.Move(TextUnit.Line, 1);
+        range.ExpandToEnclosingUnit(TextUnit.Line);
+        string line = range.GetText(-1).Trim();
+
+        Assert.True(count == 1 && line.Length == 0, $"From \"last item\" a Line move counted {count}, to \"{Shown(line)}\"; expected 1, to the empty last line");
+    });
+
+    /// <summary>A client's own empty range just after a code block's line break, on the
+    /// document's last line, with a line feed and with a carriage return and line feed:
+    /// FindText's range for "beta", made empty at its start, which leans back onto the break.
+    /// Its Line reads "beta", and a forward Line move from it returns 0 and leaves both endpoints
+    /// where they were. WPF's Move takes such a range from the line before ("alpha") and counts
+    /// the step onto "beta" as a line moved.</summary>
+    [Theory]
+    [InlineData(LineFeed)]
+    [InlineData(CarriageReturnLineFeed)]
+    public void AMoveByLineFromAFoundCaretOnTheLastLineGoesNowhere(string newline) => RunSta(() =>
+    {
+        using var host = new ShownShell(("Code.md", LastCodeLineNote));
+        ITextRangeProvider caret = FoundInCode(host, ["Before code.", "Copy code", "beta"], newline, "beta");
+        ITextRangeProvider moved = caret.Clone();
+        int count = moved.Move(TextUnit.Line, 1);
+        int start = moved.CompareEndpoints(TextPatternRangeEndpoint.Start, caret, TextPatternRangeEndpoint.Start);
+        int end = moved.CompareEndpoints(TextPatternRangeEndpoint.End, caret, TextPatternRangeEndpoint.End);
+
+        Assert.True(
+            count == 0 && start == 0 && end == 0,
+            $"From the found caret on \"beta\" ({newline}), a Line move counted {count}, to \"{Shown(moved.GetText(-1))}\" "
+            + $"(its Start {start} and End {end} against the caret's); expected 0 and the range where it was");
+    });
+
+    /// <summary>The same found caret on "beta" with a line after it ("gamma"), with a line feed
+    /// and with a carriage return and line feed: a forward Line move counts 1 and the line it
+    /// reached reads "gamma". WPF's Move counted 1 and stood on "beta".</summary>
+    [Theory]
+    [InlineData(LineFeed)]
+    [InlineData(CarriageReturnLineFeed)]
+    public void AMoveByLineFromAFoundCaretAfterABreakReachesTheNextLine(string newline) => RunSta(() =>
+    {
+        using var host = new ShownShell(("Code.md", CodeLineBeforeTheLastNote));
+        ITextRangeProvider moved = FoundInCode(host, ["Before code.", "Copy code", "gamma"], newline, "beta").Clone();
+        int count = moved.Move(TextUnit.Line, 1);
+        string line = Read(moved, TextUnit.Line);
+
+        Assert.True(
+            count == 1 && line == "gamma",
+            $"From the found caret on \"beta\" ({newline}), a Line move counted {count}, to \"{Shown(line)}\"; expected 1, to \"gamma\"");
+    });
+
+    /// <summary>A caret inside the document's last line, a code block's "beta" (FindText's range
+    /// for "eta", made empty at its start): a forward Line move returns 0 and leaves both
+    /// endpoints where they were. WPF's Move expands the range to its line before it moves, so a
+    /// move that found no line after it still left the range holding "beta".</summary>
+    [Fact]
+    public void AMoveByLineFromInsideTheLastLineLeavesTheRangeWhereItWas() => RunSta(() =>
+    {
+        using var host = new ShownShell(("Code.md", LastCodeLineNote));
+        ITextProvider provider = OpenReading(host, "Code.md", ["Before code.", "Copy code", "beta"], out _);
+        ITextRangeProvider caret = Find(provider, "eta");
+        caret.MoveEndpointByRange(TextPatternRangeEndpoint.End, caret, TextPatternRangeEndpoint.Start);
+        string own = Read(caret, TextUnit.Line);
+        Assert.True(own == "beta", $"premise: the found caret on \"eta\" reads \"{Shown(own)}\" by Line");
+        ITextRangeProvider before = caret.Clone();
+        int count = caret.Move(TextUnit.Line, 1);
+        int start = caret.CompareEndpoints(TextPatternRangeEndpoint.Start, before, TextPatternRangeEndpoint.Start);
+        int end = caret.CompareEndpoints(TextPatternRangeEndpoint.End, before, TextPatternRangeEndpoint.End);
+
+        Assert.True(
+            count == 0 && start == 0 && end == 0,
+            $"From inside \"beta\", the last line, a Line move counted {count}, to \"{Shown(caret.GetText(-1))}\" "
+            + $"(its Start {start} and End {end} against the caret's before it); expected 0 and the range where it was");
+    });
+
     /// <summary>From the caret at "Block 100."'s start by each route: its Character and Word, its
     /// End moved by one Line, its Start moved back by one Line, and a Move by one Line either way,
     /// each count checked and each then read by Line.</summary>
@@ -1047,6 +1247,61 @@ public sealed class ReadingSayAllLineTests
         return starts.Zip(starts.Skip(1)).Select(pair => new TextRange(pair.First, pair.Second).Text.TrimEnd('\r', '\n')).ToList();
     }
 
+    /// <summary>A note that ends in a paragraph, a list item or an empty list item: its text, its
+    /// paragraphs by their ends as <see cref="Text"/> reads them (the empty item as its bullet),
+    /// and its last line's text as the caret's Line reads it (blank for the empty item).</summary>
+    private static (string Note, string[] Lines, string Last) Ending(string ending) => ending switch
+    {
+        "paragraph" => (ParagraphEnd, new[] { "First line.", "Closing line." }, "Closing line."),
+        "list item" => (ListEnd, new[] { "First line.", "item one", "last item" }, "last item"),
+        _ => (EmptyEnd, new[] { "First line.", "last item", EmptyItem }, ""),
+    };
+
+    /// <summary>The ending's note ("End.md") in the reading view. Premise for the empty item:
+    /// the document's last paragraph is a list item's and holds no text of its own (only Runs,
+    /// all blank), so <see cref="Text"/> reads it as its bullet alone.</summary>
+    private static ITextProvider OpenEnding(ShownShell host, string ending, out ReadingSurface surface)
+    {
+        ITextProvider provider = OpenReading(host, "End.md", Ending(ending).Lines, out surface);
+        Paragraph last = Paragraphs(surface.Document).Last();
+        Assert.True(
+            ending != EmptyLastLine
+                || (last.Parent is ListItem
+                    && last.Inlines.All(inline => inline is Run run && run.Text.Trim().Length == 0)
+                    && Text(last) == EmptyItem),
+            $"premise: the note's last paragraph isn't an empty list item's: \"{Shown(Text(last))}\"");
+        return provider;
+    }
+
+    /// <summary>The code note ("Code.md") in the reading view, with the premise that its
+    /// paragraphs that hold text are <paramref name="lines"/> and that its code block is one
+    /// Run. For <see cref="CarriageReturnLineFeed"/> each of the Run's line feeds becomes a
+    /// carriage return and line feed (the reading view writes a code block's breaks as line
+    /// feeds). Returns FindText's range for <paramref name="text"/> made empty at its start, as
+    /// a client that keeps its own range holds it, with the premise that its Line reads
+    /// <paramref name="text"/>.</summary>
+    private static ITextRangeProvider FoundInCode(ShownShell host, string[] lines, string newline, string text)
+    {
+        ITextProvider provider = OpenReading(host, "Code.md", lines, out ReadingSurface surface);
+        Paragraph code = Assert.Single(Paragraphs(surface.Document), p => Text(p).EndsWith(lines[^1], StringComparison.Ordinal));
+        Run run = Assert.IsType<Run>(Assert.Single(code.Inlines));
+        string lineBreak = newline == CarriageReturnLineFeed ? "\r\n" : "\n";
+        if (lineBreak != "\n")
+        {
+            run.Text = run.Text.Replace("\n", lineBreak, StringComparison.Ordinal);
+            host.Settle();
+        }
+
+        Assert.True(
+            run.Text.Contains($"alpha{lineBreak}beta", StringComparison.Ordinal),
+            $"premise: the code block's text is \"{Shown(run.Text)}\", not lines broken by {newline}");
+        ITextRangeProvider found = Find(provider, text);
+        found.MoveEndpointByRange(TextPatternRangeEndpoint.End, found, TextPatternRangeEndpoint.Start);
+        string line = Read(found, TextUnit.Line);
+        Assert.True(line == text, $"premise: the found caret on \"{text}\" ({newline}) reads \"{Shown(line)}\" by Line");
+        return found;
+    }
+
     /// <summary>The inline note ("Inline.md") in the reading view, with the premise that its
     /// link item's paragraph holds a Hyperlink and its bold item's paragraph a bold Run.</summary>
     private static ITextProvider OpenInline(ShownShell host)
@@ -1061,6 +1316,14 @@ public sealed class ReadingSayAllLineTests
             bold.Parent is ListItem && bold.Inlines.OfType<Run>().Any(run => run.FontWeight == System.Windows.FontWeights.Bold),
             "premise: the bold item isn't a list item's paragraph that holds a bold Run");
         return provider;
+    }
+
+    /// <summary>The caret at the document's end, where Ctrl+End puts it.</summary>
+    private static ITextRangeProvider CaretAtTheEnd(ShownShell host, ReadingSurface surface, ITextProvider provider)
+    {
+        EditingCommands.MoveToDocumentEnd.Execute(null, surface);
+        host.Settle();
+        return provider.GetSelection()[0];
     }
 
     /// <summary>The note's lines a read holds, in order: each of <paramref name="lines"/> (by

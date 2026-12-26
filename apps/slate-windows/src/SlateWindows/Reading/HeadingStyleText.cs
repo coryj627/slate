@@ -656,17 +656,23 @@ internal sealed class HeadingStyleTextRange : ITextRangeProvider
         }
     }
 
-    /// <summary>WPF's line expanded from the start of the line the caret is on. At a wrap the
-    /// caret's lean picks that line: leaning back, it is on the line the wrap closes. Just
-    /// after a mandatory break (Unicode's: a line feed, or in a code block a lone carriage
-    /// return, a line or paragraph separator, a next line, a vertical tab or a form feed) the
-    /// caret starts the next line, whichever way it leans; leaning back there, WPF puts it on
-    /// the line before (or a blank line before). After a LineBreak, WPF starts the next line
-    /// either way. Null when a line can't be placed.</summary>
+    /// <summary>WPF's line expanded from the start of the line the caret is on
+    /// (<see cref="OnItsLine"/>). Null when a line can't be placed.</summary>
     private ITextRangeProvider? LineHolding(TextPointer caret) =>
-        LineFrom((caret.GetTextInRun(LogicalDirection.Backward) is [.., '\n' or '\r' or '\u2028' or '\u2029' or '\u0085' or '\v' or '\f']
-            ? caret.GetPositionAtOffset(0, LogicalDirection.Forward)
-            : caret).GetLineStartPosition(0));
+        LineFrom(OnItsLine(caret).GetLineStartPosition(0));
+
+    /// <summary><paramref name="position"/> leaning onto the line it is on. At a wrap its
+    /// lean picks that line: leaning back, it is on the line the wrap closes, so it is kept.
+    /// Just after a mandatory break (Unicode's: a line feed, or in a code block a lone carriage
+    /// return, a line or paragraph separator, a next line, a vertical tab or a form feed) it
+    /// starts the next line, whichever way it leans; leaning back there, WPF puts it on the line
+    /// before (or a blank line before), so it leans forward. After a LineBreak, WPF starts the
+    /// next line either way.</summary>
+    private static TextPointer OnItsLine(TextPointer position) =>
+        position.GetTextInRun(LogicalDirection.Backward) is [.., '\n' or '\r' or '\u2028' or '\u2029' or '\u0085' or '\v' or '\f']
+            ? position.GetPositionAtOffset(0, LogicalDirection.Forward)
+            : position;
+
     private ITextRangeProvider? LineFrom(TextPointer? start)
     {
         if (start is null || At(start) is not { } line)
@@ -824,11 +830,95 @@ internal sealed class HeadingStyleTextRange : ITextRangeProvider
 
     public string GetText(int maxLength) => Inner.GetText(maxLength);
 
+    /// <summary>
+    /// 46-92: WPF counts a forward Line move from the document's last line as a step, though no
+    /// line follows it. Its line move finds no next line and moves 0 lines (TextDocumentView's
+    /// lines moved are those asked less those left), yet its Move counts any change of the
+    /// range's start, in place or lean, as a step of 1, leaving the range on the last line or at
+    /// the document's end. That breaks the Text pattern's contract (a move counts only the units
+    /// it moved), so a client without its own guard reads the last line again at every step:
+    /// NVDA's braille, scrolled forward at the end of the last line, went back to its start.
+    /// A forward Line move that ends on the line it started from now returns 0 and leaves the
+    /// range where it was. A move of several lines counts the lines it passed, as WPF's does,
+    /// and stands on the last line WPF's move reaches. An empty last line is a line of its own,
+    /// so a move onto it counts. The range's start is on the line its caret's Line reads
+    /// (<see cref="OnItsLine"/>): just after a mandatory break, leaning back, WPF took it from
+    /// the line before and counted the start's own line as the step, so the move starts there
+    /// leaning forward. WPF's move expands the range to its line before it moves, so one that
+    /// finds no line after it has changed the range though it counts nothing: any forward Line
+    /// move that returns 0 leaves the range as it was passed.
+    /// Backward moves and other units are WPF's, and
+    /// so is every endpoint move (say all's End moves by <see cref="MoveEndpointByUnit"/>).
+    /// </summary>
     public int Move(TextUnit unit, int count)
     {
         CollapseIfInverted();
         _sayAllRead = null;
-        return _inner.Move(unit, count);
+        if (unit != TextUnit.Line || count <= 0)
+        {
+            return _inner.Move(unit, count);
+        }
+
+        // The caller's range as it was passed, before any lean: what a move that goes nowhere
+        // leaves.
+        ITextRangeProvider before = _inner.Clone();
+        TextPointer? from = StartPointerOf(before);
+        LeanOntoItsLine(from);
+        int moved = _inner.Move(unit, count);
+        if (moved > 0 && !EndedOnTheLineItLeft(from))
+        {
+            return moved;
+        }
+
+        // No line follows the one the move started from. WPF's move has expanded the range to
+        // its line, or the lean has moved its start, even where it counts nothing.
+        _inner.MoveEndpointByRange(TextPatternRangeEndpoint.Start, before, TextPatternRangeEndpoint.Start);
+        _inner.MoveEndpointByRange(TextPatternRangeEndpoint.End, before, TextPatternRangeEndpoint.End);
+        return 0;
+    }
+
+    /// <summary>Leans the range's start onto the line it is on (<see cref="OnItsLine"/>) where
+    /// that changes its lean, so WPF's move goes from that line. The start stays where the lean
+    /// is already that line's or the adaptor's pointer can't be read or placed.</summary>
+    private void LeanOntoItsLine(TextPointer? start)
+    {
+        try
+        {
+            if (start is not null
+                && OnItsLine(start) is { } onItsLine
+                && onItsLine.LogicalDirection != start.LogicalDirection
+                && At(onItsLine) is { } leaned)
+            {
+                _inner.MoveEndpointByRange(TextPatternRangeEndpoint.Start, leaned, TextPatternRangeEndpoint.Start);
+            }
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or ArgumentException)
+        {
+            // Layout not valid for the pointer: the move goes from WPF's lean.
+        }
+    }
+
+    /// <summary>Whether the range stands on the line that <paramref name="from"/> is on, by
+    /// the two lines' starts, not by order: in a table a next line can start before the range's
+    /// own (a wrapped cell's second line, from the cell beside it). The line reached is read
+    /// from the range's start leaning forward: at a soft wrap that is the line after the wrap,
+    /// the one a move there lands on. False when a pointer can't be read, so the count stays
+    /// WPF's.</summary>
+    private bool EndedOnTheLineItLeft(TextPointer? from)
+    {
+        try
+        {
+            return from is not null
+                && StartPointerOf(_inner) is { } reached
+                && reached.GetPositionAtOffset(0, LogicalDirection.Forward).GetLineStartPosition(0) is { } line
+                && OnItsLine(from).GetLineStartPosition(0) is { } fromLine
+                && line.CompareTo(fromLine) == 0;
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or ArgumentException)
+        {
+            // Layout not valid for the pointer: the move stays WPF's.
+            return false;
+        }
     }
 
     /// <summary>WPF's move. An End moved forward by Line, when it moves, makes the range a say
