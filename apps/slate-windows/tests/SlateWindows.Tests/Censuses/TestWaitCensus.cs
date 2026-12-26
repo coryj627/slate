@@ -5241,6 +5241,8 @@ public sealed class TestWaitCensus
             "harness: a fact about the harness's own wedge report, whose 0.2 s budget the park outlives by design"),
         ("ReadingDiagramTests.cs", "RunSta", 1,
             "computed-budget: LandingWait's budget, at worst 110 s"),
+        ("ReadingSayAllLineTests.cs", "RunStaForDiagrams", 1,
+            "computed-budget: LandingWait's budget, at worst 110 s"),
         ("Censuses/ReadingEmbeddedElementCensus.cs", "Run", 1,
             "computed-budget: LandingWait's budget, at worst 130 s"),
         ("ConnectionsLeafTests.Model.cs", "FailedArrangement", 1,
