@@ -1622,7 +1622,8 @@ internal sealed partial class FilesSidebarViewModel
                 $"Duplicated {node.DisplayName} as {LeafName(created)}.");
             if (caveat is not null)
             {
-                ReportFailure(caveat);
+                // Queued after the created sentence, never over it (#2005).
+                ReportResult(caveat);
             }
         }
         catch (VaultException exception)
