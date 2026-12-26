@@ -4261,6 +4261,12 @@ fn census_bases_fail_loud() {
     }
 }
 
+/// #2255: the checked-in fixture views the engine cannot run, by fixture and
+/// view name, with the words each one gives. No fixture view fails in the
+/// engine today, so the list is empty; a view that starts refusing, or a
+/// listed one that stops, turns `census_bases_read_only` red.
+const READ_ONLY_CENSUS_REFUSALS: [(&str, &str, &str); 0] = [];
+
 #[test]
 fn census_bases_read_only() {
     let (tmp, session) = make_dql_corpus_vault();
@@ -4290,18 +4296,45 @@ fn census_bases_read_only() {
             before_open,
             "open_base changed vault bytes for {fixture}"
         );
-        for view in 0..views.len() {
+        for (view, summary) in views.iter().enumerate() {
             let before = vault_content_snapshot(tmp.path());
-            session
+            let executed = session
                 .base_execute(handle, view as u32, None, None, &CancelToken::new())
                 .unwrap_or_else(|error| {
                     panic!("execute Base fixture {fixture} view {view}: {error}")
                 });
-            session
-                .base_export(handle, view as u32, ExportFormat::Markdown, None)
-                .unwrap_or_else(|error| {
-                    panic!("export Base fixture {fixture} view {view}: {error}")
-                });
+            // #2255: a view the engine could not run is refused in its words;
+            // every other view exports what it shows, header row first.
+            let name = summary.name.as_str();
+            let refusal = READ_ONLY_CENSUS_REFUSALS
+                .iter()
+                .find(|(listed_fixture, listed_view, _)| {
+                    *listed_fixture == fixture && *listed_view == name
+                })
+                .map(|(_, _, words)| *words);
+            assert_eq!(
+                executed.view_error.as_deref(),
+                refusal,
+                "Base fixture {fixture} view {name}: the engine's failure is not the listed one"
+            );
+            let exported = session.base_export(handle, view as u32, ExportFormat::Markdown, None);
+            match refusal {
+                Some(words) => assert!(
+                    matches!(
+                        &exported,
+                        Err(VaultError::InvalidArgument { message }) if message == words
+                    ),
+                    "Base fixture {fixture} view {name}: not refused in the engine's words: \
+                     {exported:?}"
+                ),
+                None => assert_eq!(
+                    exported.unwrap_or_else(|error| {
+                        panic!("export Base fixture {fixture} view {name}: {error}")
+                    }),
+                    export_bases_result(&executed, ExportFormat::Markdown),
+                    "Base fixture {fixture} view {name}: the export is not the view it shows"
+                ),
+            }
             assert_eq!(
                 vault_content_snapshot(tmp.path()),
                 before,
@@ -5533,4 +5566,386 @@ fn a_bases_view_re_prepares_nothing_per_row() {
             cached.runs
         );
     }
+}
+
+// --- #2255: an export of a view the engine could not run is refused ----------
+
+/// #2255: the `.base` files the refused-export facts open, as a reader opens
+/// one. Every view but `Nowhere` fails in the engine; each failure names its
+/// place in the engine (`bases/engine.rs`, `execute`).
+const EXPORT_FACT_BASES: [(&str, &str); 7] = [
+    (
+        // The full-text index refuses a bare AND: a pushed-down conjunct.
+        "Queries/Search.base",
+        r#"views:
+  - type: table
+    name: Search
+    filters:
+      and:
+        - 'file.inFolder("Solo")'
+        - 'file.matches("AND")'
+    order:
+      - file.name
+"#,
+    ),
+    (
+        // A duration outside the grammar: a pushed-down conjunct.
+        "Queries/Window.base",
+        r#"views:
+  - type: table
+    name: Window
+    filters:
+      and:
+        - 'file.inFolder("Solo")'
+        - 'oplog.has_change_since("7x")'
+    order:
+      - file.name
+"#,
+    ),
+    (
+        // The same duration under `or:`: evaluated at the row.
+        "Queries/Either.base",
+        r#"views:
+  - type: table
+    name: Either
+    filters:
+      and:
+        - 'file.inFolder("Solo")'
+        - or:
+            - 'oplog.has_change_since("7x")'
+            - 'file.name == "never"'
+    order:
+      - file.name
+"#,
+    ),
+    (
+        // A filter that reads a formula which failed.
+        "Queries/Formula.base",
+        r#"formulas:
+  recent: 'oplog.has_change_since("7d")'
+views:
+  - type: table
+    name: Formula
+    filters:
+      and:
+        - 'file.inFolder("Solo")'
+        - formula.recent
+    order:
+      - file.name
+"#,
+    ),
+    (
+        // A sort key that fails at the row.
+        "Queries/Sorted.base",
+        r#"views:
+  - type: table
+    name: Sorted
+    filters: 'file.inFolder("Solo")'
+    order:
+      - file.name
+    slate:
+      sort:
+        - expr: 'oplog.has_change_since("7d")'
+          direction: asc
+"#,
+    ),
+    (
+        // A group key that reads a formula which failed.
+        "Queries/Grouped.base",
+        r#"formulas:
+  recent: 'oplog.has_change_since("7d")'
+views:
+  - type: table
+    name: Grouped
+    filters: 'file.inFolder("Solo")'
+    groupBy:
+      property: formula.recent
+      direction: ASC
+    order:
+      - file.name
+"#,
+    ),
+    (
+        // The guard: a view the engine runs that matches no note.
+        "Queries/Nowhere.base",
+        r#"views:
+  - type: table
+    name: Nowhere
+    filters: 'file.inFolder("Nowhere")'
+    order:
+      - file.name
+"#,
+    ),
+];
+
+/// #2255: `Solo` holds one note, so a failure that names its row names
+/// `Solo/A.md`. `Linky/A.md` and `Here.md` carry a link-valued property, and
+/// `Hub.md` links one note. Scanned.
+fn export_fact_vault() -> (tempfile::TempDir, VaultSession) {
+    let (tmp, session) = make_vault(|provider| {
+        provider.write_file("Target.md", b"# Target\n").unwrap();
+        provider.write_file("Solo/A.md", b"# A\n").unwrap();
+        provider
+            .write_file("Linky/A.md", b"---\nup: \"[[Target]]\"\n---\n# A\n")
+            .unwrap();
+        provider
+            .write_file("Here.md", b"---\nup: \"[[Target]]\"\n---\n# Here\n")
+            .unwrap();
+        provider
+            .write_file("Hub.md", b"# Hub\n\n[[Solo/A]]\n")
+            .unwrap();
+        for (path, source) in EXPORT_FACT_BASES {
+            provider.write_file(path, source.as_bytes()).unwrap();
+        }
+    });
+    session.scan_initial(&CancelToken::new()).unwrap();
+    (tmp, session)
+}
+
+/// How a refused-export case opens its view.
+enum RefusedExportRoute {
+    /// A `.base` file in the vault.
+    Base(&'static str),
+    /// A Dataview query.
+    Dql(&'static str),
+    /// A query handed over whole, as the builder and saved queries hand one,
+    /// with its `this` note.
+    Query(Box<crate::bases::SlateQuery>, Option<&'static str>),
+}
+
+/// The words a refused export carries.
+enum RefusedExportWords {
+    Exactly(&'static str),
+    /// A failed link lookup: `link lookup failed: ` and SQLite's own text,
+    /// then the row it failed at, when it failed at one.
+    LookupFailed(Option<&'static str>),
+}
+
+/// #2255: every kind of view the engine could not run, as `execute` reports
+/// it in band (`error_result`): the export, in CSV and in Markdown, is
+/// refused with the view's own error, word for word, instead of a table of
+/// its header row alone. Copy as Markdown composes through the same
+/// `base_export` on both hosts, so its refusal is the Markdown one. The group
+/// summaries' failure (engine.rs, `group_summaries`) is not a case of its
+/// own: the same summaries over every row run first and fail first, at the
+/// custom summary case.
+#[test]
+fn base_export_refuses_every_view_the_engine_could_not_run() {
+    use RefusedExportRoute::{Base, Dql, Query};
+    use RefusedExportWords::{Exactly, LookupFailed};
+
+    let (_tmp, session) = export_fact_vault();
+    let folder = |name: &str| crate::bases::QuerySource::Folder(name.to_string());
+    let unsupported = link_lookup_query(
+        crate::bases::QuerySource::Unsupported("future source".to_string()),
+        &["file.name"],
+    );
+    let deep = link_lookup_query(
+        crate::bases::QuerySource::Linked {
+            from_path: "Hub.md".to_string(),
+            depth: 2,
+            chosen_from_list: false,
+        },
+        &["file.name"],
+    );
+    let extensionless = link_lookup_query(
+        crate::bases::QuerySource::Linked {
+            from_path: "Hub".to_string(),
+            depth: 1,
+            chosen_from_list: false,
+        },
+        &["file.name"],
+    );
+    let this_note = link_lookup_query(folder("Solo"), &["file.name"]);
+    let property = link_lookup_query(folder("Linky"), &["up"]);
+    let mut formula = link_lookup_query(folder("Solo"), &["formula.up"]);
+    formula.formulas = vec![("up".to_string(), link_lookup_expr(r#"link("Target")"#))];
+    let column = link_lookup_query(folder("Solo"), &[r#"link("Target")"#]);
+    let mut summary = link_lookup_query(folder("Solo"), &["file.name"]);
+    summary.custom_summaries = vec![("probe".to_string(), link_lookup_expr(r#"link("Target")"#))];
+    summary.summaries = vec![(
+        "file.name".to_string(),
+        crate::bases::SummaryRef::Custom("probe".to_string()),
+    )];
+
+    let cases: [(&str, RefusedExportRoute, bool, RefusedExportWords); 15] = [
+        (
+            "an unsupported source",
+            Query(Box::new(unsupported), None),
+            false,
+            Exactly("future source"),
+        ),
+        (
+            "a linked source deeper than one",
+            Query(Box::new(deep), None),
+            false,
+            Exactly("linked source depth 2 is owned by a later Bases issue"),
+        ),
+        (
+            "an extensionless linked source whose lookup failed",
+            Query(Box::new(extensionless), None),
+            true,
+            LookupFailed(None),
+        ),
+        (
+            "a this note whose link lookup failed",
+            Query(Box::new(this_note), Some("Here.md")),
+            true,
+            LookupFailed(Some("Here.md")),
+        ),
+        (
+            "a refused full-text query, pushed down",
+            Base("Queries/Search.base"),
+            false,
+            Exactly("file.matches: Check the quotes, symbols and operators in your search."),
+        ),
+        (
+            "a duration outside the grammar, pushed down",
+            Base("Queries/Window.base"),
+            false,
+            Exactly(
+                r#"oplog.has_change_since: duration "7x" must match ^([1-9][0-9]*)(h|d|w)$ and fit the supported range (e.g. "7d")"#,
+            ),
+        ),
+        (
+            "a row whose link-valued property's lookup failed",
+            Query(Box::new(property), None),
+            true,
+            LookupFailed(Some("Linky/A.md")),
+        ),
+        (
+            "a formula whose link lookup failed",
+            Query(Box::new(formula), None),
+            true,
+            LookupFailed(Some("Solo/A.md")),
+        ),
+        (
+            "a filter that reads a failed formula",
+            Base("Queries/Formula.base"),
+            false,
+            Exactly(
+                "formula.recent: oplog.has_change_since is only valid in filter position (Solo/A.md)",
+            ),
+        ),
+        (
+            "a filter that fails at the row",
+            Base("Queries/Either.base"),
+            false,
+            Exactly(
+                r#"oplog.has_change_since: duration must match ^([1-9][0-9]*)(h|d|w)$ and fit the supported range (e.g. "7d") (Solo/A.md)"#,
+            ),
+        ),
+        (
+            "a column whose link lookup failed",
+            Query(Box::new(column), None),
+            true,
+            LookupFailed(Some("Solo/A.md")),
+        ),
+        (
+            "a sort key that fails at the row",
+            Base("Queries/Sorted.base"),
+            false,
+            Exactly("sort: oplog.has_change_since is only valid in filter position (Solo/A.md)"),
+        ),
+        (
+            "a group key that reads a failed formula",
+            Base("Queries/Grouped.base"),
+            false,
+            Exactly(
+                "groupBy formula.recent: oplog.has_change_since is only valid in filter position (Solo/A.md)",
+            ),
+        ),
+        (
+            "a Dataview SORT the collation cannot order",
+            Dql("TABLE file.name\nFROM \"Solo\"\nSORT file.name ASC\n"),
+            false,
+            Exactly(
+                "sort: DQL SORT: DQL locale collation is unsupported outside lowercase ASCII letters and digits",
+            ),
+        ),
+        (
+            "a custom summary whose link lookup failed",
+            Query(Box::new(summary), None),
+            true,
+            LookupFailed(None),
+        ),
+    ];
+
+    for (label, route, lookup_fault, words) in cases {
+        let handle = match &route {
+            Base(path) => session.open_base(path),
+            Dql(source) => session.open_dql(source, None),
+            Query(query, this_path) => session.open_query(
+                &serde_json::to_string(query).unwrap(),
+                this_path.map(str::to_string),
+            ),
+        }
+        .unwrap_or_else(|error| panic!("{label}: open failed: {error}"));
+        crate::links_db::LOOKUP_FAULT.with(|fault| fault.set(lookup_fault));
+        let executed = session.base_execute(handle, 0, None, None, &CancelToken::new());
+        let csv = session.base_export(handle, 0, ExportFormat::Csv, None);
+        let markdown = session.base_export(handle, 0, ExportFormat::Markdown, None);
+        crate::links_db::LOOKUP_FAULT.with(|fault| fault.set(false));
+        session.close_base(handle);
+
+        let view_error = executed
+            .unwrap_or_else(|error| panic!("{label}: execute failed: {error}"))
+            .view_error
+            .unwrap_or_else(|| panic!("{label}: premise: the engine ran the view"));
+        match words {
+            Exactly(expected) => assert_eq!(view_error, expected, "{label}: premise"),
+            LookupFailed(row) => {
+                assert!(
+                    view_error.contains("link lookup failed: "),
+                    "{label}: premise: {view_error}"
+                );
+                if let Some(row) = row {
+                    assert!(
+                        view_error.ends_with(&format!(" ({row})")),
+                        "{label}: premise: {view_error}"
+                    );
+                }
+            }
+        }
+        for (format, exported) in [("CSV", csv), ("Markdown", markdown)] {
+            match exported {
+                Err(VaultError::InvalidArgument { message }) => assert_eq!(
+                    message, view_error,
+                    "{label}, {format}: the refusal is not in the engine's words"
+                ),
+                other => panic!(
+                    "{label}, {format}: the export was not refused in the engine's words: {other:?}"
+                ),
+            }
+        }
+    }
+}
+
+/// #2255, a guard: a view the engine ran that matches no note is not a
+/// failure. Its export is its header row alone, as before.
+#[test]
+fn base_export_of_a_view_with_no_rows_is_its_header_row() {
+    let (_tmp, session) = export_fact_vault();
+    let handle = session.open_base("Queries/Nowhere.base").unwrap();
+    let executed = session
+        .base_execute(handle, 0, None, None, &CancelToken::new())
+        .unwrap();
+    assert_eq!(
+        executed.view_error, None,
+        "premise: the engine ran the view"
+    );
+    assert!(executed.rows.is_empty(), "premise: no note is in Nowhere");
+
+    assert_eq!(
+        session
+            .base_export(handle, 0, ExportFormat::Csv, None)
+            .unwrap(),
+        "file.name\r\n"
+    );
+    assert_eq!(
+        session
+            .base_export(handle, 0, ExportFormat::Markdown, None)
+            .unwrap(),
+        "| file.name |\n| --- |\n"
+    );
 }
