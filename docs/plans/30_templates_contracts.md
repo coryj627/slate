@@ -512,6 +512,18 @@ both discarded with the workspace.
   residue is gone. Out of scope, as before: the file-drop import
   funnels, which keep their own batch report. The two mac creates the
   spec did not list, New Canvas and the ghost-row note, are #1394.
+  *Recovery retired by #2238 (plan 47 PR 46-87):* a deleted file's
+  recovery and its Recover As reported a recovery that landed
+  unindexed as a failure ("Can't restore") on both platforms. Core's
+  `recover_deleted_file` and `recover_deleted_file_as` now return
+  `RecoverDeletedOutcome` (`Committed` or `PublishedUnindexed`), and
+  the FFI changes their return type in place. On the landed arm the
+  remnant leaves the Deleted list and `Created` fires, and both hosts
+  say `RestoredFile` or `RestoredFileAs`, then the caveat, with no
+  alert, and finish as a recovery that committed (Windows'
+  `CreateOutcomes.RecoverReportingEvent`, the Mac's
+  `AppState.recoverReporting`). A refusal, `DestinationExists` among
+  them, still throws.
 - **TR-6 — Case-alias identity is #1077's, inherited not forked**
   (codex round 2). A parked tab of a deleted `Ghost.md` plus a
   create of `ghost.md` addresses one physical file under two ordinal

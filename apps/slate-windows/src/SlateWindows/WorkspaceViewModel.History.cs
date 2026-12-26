@@ -636,7 +636,7 @@ internal sealed partial class WorkspaceViewModel
             return Task.CompletedTask;
         }
         var recovered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        void Publish(bool destinationExists, string? failure)
+        void Publish(bool destinationExists, string? failure, A11yEvent? caveat)
         {
             if (failure is not null && !destinationExists)
             {
@@ -653,7 +653,7 @@ internal sealed partial class WorkspaceViewModel
             }
             try
             {
-                FinishRecover(path, completed, destinationExists);
+                FinishRecover(path, completed, destinationExists, caveat);
             }
             catch (Exception exception)
             {
@@ -669,10 +669,16 @@ internal sealed partial class WorkspaceViewModel
         {
             bool destinationExists = false;
             string? failure = null;
+            A11yEvent? caveat = null;
             try
             {
                 hook?.Invoke();
-                _ = _session.RecoverDeletedFile(path);
+                // #2238: a recover whose bytes landed and whose index step
+                // failed is a LANDED recover. The note is on disk and off
+                // the Deleted list; only the index lags until the next scan.
+                caveat = CreateOutcomes.RecoverReportingEvent(
+                    _session.RecoverDeletedFile(path),
+                    System.IO.Path.GetFileName(path));
             }
             catch (VaultException.DestinationExists)
             {
@@ -692,7 +698,7 @@ internal sealed partial class WorkspaceViewModel
                 // ticket left holding the path's chain.
                 failure = FailureDetail.Of(exception);
             }
-            RunOnSaveDispatcher(() => Publish(destinationExists, failure));
+            RunOnSaveDispatcher(() => Publish(destinationExists, failure, caveat));
         });
         // The backstop, as a tab's task toggle has. The worker faulted
         // outside its catch, on one of the three faults the catch leaves
@@ -750,9 +756,10 @@ internal sealed partial class WorkspaceViewModel
     }
 
     /// <summary>The recover's publication when it did not fail: inside its
-    /// ticket.</summary>
+    /// ticket. <paramref name="caveat"/> is core's caveat for a recover that
+    /// landed unindexed (#2238), null when it committed.</summary>
     private void FinishRecover(
-        string path, Action<bool, bool> completed, bool destinationExists)
+        string path, Action<bool, bool> completed, bool destinationExists, A11yEvent? caveat)
     {
         if (_workspaceDisposed)
         {
@@ -796,6 +803,16 @@ internal sealed partial class WorkspaceViewModel
         [
             .. clean.Select<WorkspaceTabViewModel, Action>(samePath => () => samePath.ReloadKeepingQueuedSave()),
             () => _announce(new A11yEvent.RestoredFile(System.IO.Path.GetFileName(path))),
+            () =>
+            {
+                if (caveat is not null)
+                {
+                    // Landed but unindexed (#2238): the recover happened.
+                    // Core's caveat straight after the line, and no alert,
+                    // as a Restore As that landed says it (plan 47 PR 46-62).
+                    _announce(caveat);
+                }
+            },
             () => History.ReloadDeletedFilesIfLoaded(),
             () => completed(true, false),
         ]);
@@ -823,10 +840,14 @@ internal sealed partial class WorkspaceViewModel
         {
             string? refusal = null;
             string? failure = null;
+            A11yEvent? caveat = null;
             try
             {
                 hook?.Invoke();
-                _ = _session.RecoverDeletedFileAs(sourcePath, trimmed);
+                // #2238: as for the recover to the original path, above.
+                caveat = CreateOutcomes.RecoverReportingEvent(
+                    _session.RecoverDeletedFileAs(sourcePath, trimmed),
+                    System.IO.Path.GetFileName(trimmed));
             }
             catch (VaultException.DestinationExists)
             {
@@ -868,6 +889,15 @@ internal sealed partial class WorkspaceViewModel
                     () => _announce(new A11yEvent.RestoredFileAs(
                         System.IO.Path.GetFileName(sourcePath),
                         System.IO.Path.GetFileName(trimmed))),
+                    () =>
+                    {
+                        if (caveat is not null)
+                        {
+                            // Landed but unindexed (#2238): as for the
+                            // recover to the original path, above.
+                            _announce(caveat);
+                        }
+                    },
                     () => History.ReloadDeletedFilesIfLoaded(),
                     () => completed(true, null),
                     () => OpenPath(trimmed));

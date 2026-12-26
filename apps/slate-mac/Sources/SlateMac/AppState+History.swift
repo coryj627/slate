@@ -493,10 +493,15 @@ extension AppState {
             recoveryReservation: recoveryReservation)
         let refresher = structuralBatchRefreshRunner
         let task = Task { @MainActor [weak self] in
-            let result: Result<SaveReport, VaultError> =
+            // The landed-but-unindexed caveat (#2238), when the recovered
+            // bytes land and are not indexed: the recovery happened.
+            let result: Result<A11yEvent?, VaultError> =
                 await Task.detached(priority: .userInitiated) {
                     do {
-                        return .success(try session.recoverDeletedFile(path: path))
+                        let outcome = try session.recoverDeletedFile(path: path)
+                        return .success(
+                            AppState.recoverReporting(
+                                outcome, displayName: (path as NSString).lastPathComponent))
                     } catch let error as VaultError {
                         return .failure(error)
                     } catch {
@@ -510,7 +515,7 @@ extension AppState {
             else { return }
 
             switch result {
-            case .success:
+            case .success(let caveat):
                 await refresher(self)
                 guard !Task.isCancelled,
                     self.ownsStructuralMutation(token, session: session)
@@ -525,6 +530,9 @@ extension AppState {
                 // structural gate. No competing mutation can lose its undo here.
                 self.clearStructuralUndoStacks()
                 self.announcer.post(.restoredFile(filename: self.filename(of: path)))
+                // Core's caveat, after the restored sentence; no alert, as a
+                // Restore As… that landed says it.
+                if let caveat { self.announcer.post(caveat) }
             case .failure(.DestinationExists):
                 // #795: offer Restore As… straight from the collision —
                 // the alert copy names the block, the prompt takes a new
@@ -591,15 +599,18 @@ extension AppState {
         }
         let task = Task { @MainActor [weak self] in
             // The landed-but-unindexed caveat (#1140), when a version's
-            // copy lands and is not indexed: the restore happened.
+            // copy or a deleted file's recovery (#2238) lands and is not
+            // indexed: the restore happened.
             let result: Result<A11yEvent?, VaultError> =
                 await Task.detached(priority: .userInitiated) {
                 do {
                     switch prompt.source {
                     case .deletedFile(let path):
-                        _ = try session.recoverDeletedFileAs(
+                        let outcome = try session.recoverDeletedFileAs(
                             path: path, destination: trimmed)
-                        return .success(nil)
+                        return .success(
+                            AppState.recoverReporting(
+                                outcome, displayName: (trimmed as NSString).lastPathComponent))
                     case .version(let path, let hash, _):
                         // versionContent is integrity-verified — wrong
                         // bytes are never served, so never written.

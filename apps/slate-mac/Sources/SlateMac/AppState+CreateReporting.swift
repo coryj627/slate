@@ -53,8 +53,31 @@ extension AppState {
             return CreateLanding(
                 contentHash: contentHash,
                 fileIdentity: fileIdentity,
-                caveat: .createPublishedUnindexed(name: displayName, reason: errorMessage))
+                caveat: publishedUnindexedCaveat(name: displayName, reason: errorMessage))
         }
+    }
+
+    /// A deleted file's recovery's caveat (#2238): core's
+    /// CreatePublishedUnindexed event when the recovered bytes landed and
+    /// the index step failed, or nil when the recovery committed. The
+    /// recovery happened either way, so the funnel speaks its restored
+    /// sentence first. `displayName` is the LEAF the user sees.
+    nonisolated static func recoverReporting(
+        _ outcome: RecoverDeletedOutcome, displayName: String
+    ) -> A11yEvent? {
+        switch outcome {
+        case .committed:
+            return nil
+        case .publishedUnindexed(_, _, _, let errorMessage):
+            return publishedUnindexedCaveat(name: displayName, reason: errorMessage)
+        }
+    }
+
+    /// The landed-but-unindexed caveat itself: the one construction the
+    /// create and the recovery funnels share, the twin of Windows'
+    /// `CreateOutcomes.PublishedUnindexedEvent`.
+    nonisolated static func publishedUnindexedCaveat(name: String, reason: String) -> A11yEvent {
+        .createPublishedUnindexed(name: name, reason: reason)
     }
 
     /// A structural create's caveat, spoken on the channel its created

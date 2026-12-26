@@ -1879,8 +1879,10 @@ impl VaultSession {
 
     /// Recover a deleted file to its pre-deletion bytes; the recovered
     /// file keeps its history. Occupied destination →
-    /// `DestinationExists`, nothing written.
-    pub fn recover_deleted_file(&self, path: String) -> Result<SaveReport, VaultError> {
+    /// `DestinationExists`, nothing written. A recovery whose bytes landed
+    /// and whose index step failed is `PublishedUnindexed`, not an error
+    /// (#2238).
+    pub fn recover_deleted_file(&self, path: String) -> Result<RecoverDeletedOutcome, VaultError> {
         Ok(self.inner.recover_deleted_file(&path)?.into())
     }
 
@@ -1888,12 +1890,13 @@ impl VaultSession {
     /// index) → `DestinationExists`; else the standard save machinery.
     /// Restore As… (#795): recover a deleted file's tail content to
     /// a CALLER-CHOSEN destination (no-clobber; the remnant log
-    /// re-binds to the new path, history following the file).
+    /// re-binds to the new path, history following the file). Its outcome
+    /// is `recover_deleted_file`'s (#2238).
     pub fn recover_deleted_file_as(
         &self,
         path: String,
         destination: String,
-    ) -> Result<SaveReport, VaultError> {
+    ) -> Result<RecoverDeletedOutcome, VaultError> {
         Ok(self
             .inner
             .recover_deleted_file_as(&path, &destination)?
@@ -5923,6 +5926,48 @@ impl From<core::CreateExclusiveOutcome> for CreateExclusiveOutcome {
                 report: report.into(),
             },
             core::CreateExclusiveOutcome::PublishedUnindexed {
+                path,
+                content_hash,
+                file_identity,
+                error,
+            } => Self::PublishedUnindexed {
+                path,
+                content_hash,
+                file_identity,
+                error_message: error.to_string(),
+            },
+        }
+    }
+}
+
+/// The typed outcome of `recover_deleted_file` and
+/// `recover_deleted_file_as` (#2238), the shape of
+/// `CreateExclusiveOutcome`. `Committed` is the ordinary success;
+/// `PublishedUnindexed` is the post-publish failure: the recovered bytes
+/// are on disk at `path` with `content_hash`, not indexed, the note is
+/// off the Deleted list, and `error_message` is the failure core saw. The
+/// recovery HAPPENED: hosts finish it as one and never recover it again.
+#[derive(uniffi::Enum)]
+pub enum RecoverDeletedOutcome {
+    Committed {
+        report: SaveReport,
+    },
+    PublishedUnindexed {
+        path: String,
+        content_hash: String,
+        /// The recovered file's identity.
+        file_identity: Option<String>,
+        error_message: String,
+    },
+}
+
+impl From<core::RecoverDeletedOutcome> for RecoverDeletedOutcome {
+    fn from(outcome: core::RecoverDeletedOutcome) -> Self {
+        match outcome {
+            core::RecoverDeletedOutcome::Committed(report) => Self::Committed {
+                report: report.into(),
+            },
+            core::RecoverDeletedOutcome::PublishedUnindexed {
                 path,
                 content_hash,
                 file_identity,
