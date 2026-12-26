@@ -1540,13 +1540,21 @@ pub struct VaultSession {
     /// the same path in the same millisecond differ.
     next_oplog_stem_salt: AtomicU64,
     /// Deleted-file remnant logs discovered by the last scan reconcile
-    /// (O-1 #539). O-3's deleted-file recovery reads this; O-2's
-    /// retention sweep ages entries out on disk.
-    /// `(generation, remnants)` under ONE mutex: the generation bumps
-    /// with every mutation (reconcile refresh, recovery), and paging
-    /// snapshots both atomically — a cursor can never pair a stale
-    /// snapshot with a newer generation (adversarial review, O-3).
-    remnant_logs: Mutex<(u64, Vec<RemnantLog>)>,
+    /// (O-1 #539), and the stems of the logs a delete has unbound since
+    /// (#2230), each judged by the reconcile's own rule when the set is
+    /// next read (`remnant_snapshot`). O-3's deleted-file recovery reads
+    /// this; O-2's retention sweep ages entries out on disk.
+    /// `(generation, remnants, pending stems)` under ONE mutex: the
+    /// generation bumps with every mutation (reconcile refresh, recovery,
+    /// a delete that unbinds a log), and paging snapshots them atomically,
+    /// so a cursor can never pair a stale snapshot with a newer generation
+    /// (adversarial review, O-3).
+    remnant_logs: Mutex<(u64, Vec<RemnantLog>, Vec<String>)>,
+    /// Test seam (#2230): run once by the next `remnant_snapshot` that has
+    /// pending stems, after it judges them and before it settles them, with
+    /// no lock held, so a fact can put a second reader there.
+    #[cfg(test)]
+    remnant_settle_seam_for_tests: Mutex<Option<RemnantSettleSeam>>,
     /// True when this open created the cache database (fresh vault or
     /// rebuild). Gates the reconcile's content salvage — see `open`.
     cache_created_this_open: bool,
@@ -1672,7 +1680,8 @@ pub struct DeletedFileEntry {
 }
 
 /// A deleted file's surviving op log, discovered by the scan reconcile
-/// (O-1 #539): an on-disk log bound to no live `files` row, whose
+/// (O-1 #539) or unbound by a delete since (#2230): an on-disk log bound
+/// to no live `files` row, whose
 /// effective vault path is known from its header path record or its
 /// last `PathChanged` annotation. This is the reconcile's output
 /// interface to O-3's `list_deleted_files` / `recover_deleted_file`.
@@ -1687,6 +1696,36 @@ pub struct RemnantLog {
     /// Timestamp of the log's final entry.
     pub tail_timestamp_ms: i64,
 }
+
+/// What O-1 makes of one unbound log once its walk is done
+/// (`VaultSession::classify_unbound_log`).
+enum UnboundLog {
+    /// Step 3: adopt it onto this live file.
+    Adopt(i64),
+    /// Its path names a live file that has its own log: quarantined, and
+    /// reclaimed when every entry is past retention.
+    ClaimsBoundFile { path: String, expired: bool },
+    /// Every entry is past retention: reclaimed (O-2).
+    Expired,
+    /// Step 4: a deleted file's remnant.
+    Remnant(RemnantLog),
+    /// Step 5: no path record or no entries, so quarantined.
+    Pathless,
+}
+
+/// `classify_unbound_log`'s lookup of a path: its live file's id, and
+/// whether that file has a log.
+type LiveFileAt<'a> = dyn FnMut(&str) -> Result<Option<(i64, bool)>, VaultError> + 'a;
+
+/// `classify_unbound_log`'s content salvage: the one unbound live file
+/// whose content is in a log's `hash_after` set.
+type SalvageFor<'a> =
+    dyn FnMut(&std::collections::HashSet<&str>) -> Result<Option<i64>, VaultError> + 'a;
+
+/// Test seam (#2230): what `remnant_snapshot` runs between its judging of
+/// the pending stems and its settle.
+#[cfg(test)]
+type RemnantSettleSeam = Box<dyn FnOnce(&VaultSession) + Send>;
 
 /// Per-open-canvas state: the tolerant parse (the write surface
 /// mutates it), the derived model (serves navigation queries), and the
@@ -3047,7 +3086,9 @@ impl VaultSession {
             config,
             oplog_state,
             next_oplog_stem_salt: AtomicU64::new(0),
-            remnant_logs: Mutex::new((0, Vec::new())),
+            remnant_logs: Mutex::new((0, Vec::new(), Vec::new())),
+            #[cfg(test)]
+            remnant_settle_seam_for_tests: Mutex::new(None),
             cache_created_this_open,
             graph: Mutex::new(None),
             graph_generation_floor: AtomicU64::new(0),
@@ -4161,6 +4202,11 @@ impl VaultSession {
                 let mut guard = self.remnant_logs.lock().expect("remnant logs mutex");
                 guard.0 += 1;
                 guard.1 = remnants;
+                // #2230: the reconcile runs under the connection lock, as
+                // every delete's note of the logs it unbinds does, so each
+                // stem noted before it is in its set, and a stem noted
+                // after it comes after this clear.
+                guard.2.clear();
             }
             Err(e) => {
                 // Leave the previous remnant set in place — stale data
@@ -4284,107 +4330,36 @@ impl VaultSession {
                     }
                 };
 
-            // Effective path: last PathChanged wins over the creation
-            // record. Undecodable annotated payloads are skipped —
-            // best-effort metadata, never a walk-stopper here.
-            let mut effective_path: Option<String> = header.created_path.clone();
-            for entry in &entries {
-                if entry.op_kind == crate::oplog::OpKind::Annotated
-                    && let Ok((_, _, anns)) = crate::oplog::decode_annotated(&entry.payload_bytes)
-                {
-                    for ann in anns {
-                        if let crate::oplog::OpAnnotation::PathChanged { to, .. } = ann {
-                            effective_path = Some(to);
-                        }
-                    }
-                }
-            }
-
-            // Adoption by path.
-            if let Some(eff) = effective_path.as_deref()
-                && let Some(file) = by_path.get(eff)
-            {
-                if file.oplog_name.is_none() {
-                    claims.push((stem.clone(), file.id));
-                } else {
-                    // A live file at this path already has its own log
-                    // — e.g. a hand-copied log file. Never guess; but
-                    // DO age it out on the same retention rule as
-                    // remnants (O-2: quarantined logs are eventually
-                    // reclaimed too).
+            let effective_path = Self::log_effective_path(header.created_path, &entries);
+            let verdict = self.classify_unbound_log(
+                stem,
+                effective_path,
+                &entries,
+                &mut |path| Ok(by_path.get(path).map(|f| (f.id, f.oplog_name.is_some()))),
+                &mut |hashes| {
+                    let mut matches = live.iter().filter(|f| {
+                        f.oplog_name.is_none() && hashes.contains(f.content_hash.as_str())
+                    });
+                    Ok(match (matches.next(), matches.next()) {
+                        (Some(only), None) => Some(only.id),
+                        _ => None,
+                    })
+                },
+            )?;
+            match verdict {
+                UnboundLog::Adopt(file_id) => claims.push((stem.clone(), file_id)),
+                UnboundLog::ClaimsBoundFile { path, expired } => {
                     log::warn!(
                         "oplog reconcile: log {stem} claims an already-bound file; quarantined"
                     );
-                    log::debug!("oplog reconcile: {stem} claimed path {eff:?}");
-                    let cutoff = retention_cutoff_ms(self.retention_days());
-                    // Newest-timestamp rule — same backwards-clock
-                    // conservatism as the remnant branch below.
-                    if !entries.is_empty()
-                        && entries
-                            .iter()
-                            .map(|e| e.timestamp_ms)
-                            .max()
-                            .is_some_and(|ts| ts <= cutoff)
-                    {
+                    log::debug!("oplog reconcile: {stem} claimed path {path:?}");
+                    if expired {
                         Self::reclaim_log_and_sidecar(&self.interior, stem);
                     }
                 }
-                continue;
-            }
-
-            // Content salvage — REBUILD-ONLY (red-team hardening over
-            // the spec text): on an intact cache an unbound live file
-            // was never saved through Slate, so a content coincidence
-            // (two notes created from one template) must not attach a
-            // dead note's history to it. Only a rebuild legitimately
-            // orphans bindings; there, exactly one unbound live file
-            // whose current hash this log once produced is safe to
-            // re-bind.
-            if self.cache_created_this_open {
-                let hash_set: std::collections::HashSet<&str> = entries
-                    .iter()
-                    .map(|e| e.content_hash_after.as_str())
-                    .collect();
-                let mut matches = live.iter().filter(|f| {
-                    f.oplog_name.is_none() && hash_set.contains(f.content_hash.as_str())
-                });
-                if let (Some(only), None) = (matches.next(), matches.next()) {
-                    claims.push((stem.clone(), only.id));
-                    continue;
-                }
-            }
-
-            // Remnant (deleted file) or quarantine — with the O-2
-            // retention sweep applied first: an unbound log whose tail
-            // is older than the retention window is DELETED (`05` §7.5
-            // "old ops are discarded", applied to deleted files). This
-            // both bounds `.slate/oplog` disk and is the mechanism by
-            // which the deleted-files list ages out. Within retention,
-            // remnants are never rewritten — full fidelity for
-            // recovery. Unreadable logs are left in place (no
-            // timestamp to judge by; conservative).
-            // Age = the NEWEST wall-clock timestamp anywhere in the
-            // log, not the tail's (adversarial-review High): clocks
-            // step backwards, so a fresh deletion can carry a
-            // stale-looking tail — deleting on the tail alone would
-            // permanently destroy the only recovery copy. Requiring
-            // EVERY entry to be past the cutoff is the conservative
-            // reading; a log written entirely under a regressed clock
-            // can still age out early, which is the best a wall clock
-            // can do (documented limit).
-            let cutoff = retention_cutoff_ms(self.retention_days());
-            let newest_ts = entries.iter().map(|e| e.timestamp_ms).max();
-            match (effective_path, entries.last()) {
-                (_, Some(_)) if newest_ts.is_some_and(|ts| ts <= cutoff) => {
-                    Self::reclaim_log_and_sidecar(&self.interior, stem);
-                }
-                (Some(eff), Some(tail)) => remnants.push(RemnantLog {
-                    stem: stem.clone(),
-                    effective_path: eff,
-                    tail_hash: tail.content_hash_after.clone(),
-                    tail_timestamp_ms: tail.timestamp_ms,
-                }),
-                _ => {
+                UnboundLog::Expired => Self::reclaim_log_and_sidecar(&self.interior, stem),
+                UnboundLog::Remnant(remnant) => remnants.push(remnant),
+                UnboundLog::Pathless => {
                     log::warn!(
                         "oplog reconcile: log {stem} has no usable path record; quarantined"
                     );
@@ -4423,6 +4398,196 @@ impl VaultSession {
         }
         tx.commit()?;
         Ok(remnants)
+    }
+
+    /// A log's effective vault path (O-1 step 2): the last
+    /// `PathChanged.to` wins over the creation record. Undecodable
+    /// annotated payloads are skipped: best-effort metadata, never a
+    /// walk-stopper here.
+    fn log_effective_path(
+        created_path: Option<String>,
+        entries: &[crate::oplog::OpLogEntry],
+    ) -> Option<String> {
+        let mut effective_path = created_path;
+        for entry in entries {
+            if entry.op_kind == crate::oplog::OpKind::Annotated
+                && let Ok((_, _, anns)) = crate::oplog::decode_annotated(&entry.payload_bytes)
+            {
+                for ann in anns {
+                    if let crate::oplog::OpAnnotation::PathChanged { to, .. } = ann {
+                        effective_path = Some(to);
+                    }
+                }
+            }
+        }
+        effective_path
+    }
+
+    /// O-1 steps 3 to 5, with O-2's retention rule, for one unbound log
+    /// whose walk is done. The scan reconcile acts on every verdict; a
+    /// delete's remnant (#2230, `pending_remnant`) takes only a remnant,
+    /// so the Deleted list shows a deleted note as soon as it lands with
+    /// the row the next scan makes for it. `live_at` answers a path with
+    /// its live file's id and whether that file has a log; `salvage`
+    /// answers a log's `hash_after` set with the one unbound live file
+    /// whose content is in it.
+    fn classify_unbound_log(
+        &self,
+        stem: &str,
+        effective_path: Option<String>,
+        entries: &[crate::oplog::OpLogEntry],
+        live_at: &mut LiveFileAt<'_>,
+        salvage: &mut SalvageFor<'_>,
+    ) -> Result<UnboundLog, VaultError> {
+        // Adoption by path.
+        if let Some(eff) = effective_path.as_deref()
+            && let Some((file_id, has_log)) = live_at(eff)?
+        {
+            if !has_log {
+                return Ok(UnboundLog::Adopt(file_id));
+            }
+            // A live file at this path already has its own log, e.g. a
+            // hand-copied log file. Never guess; but DO age it out on the
+            // same retention rule as remnants (O-2: quarantined logs are
+            // eventually reclaimed too), with the same newest-timestamp
+            // rule as the remnant branch below.
+            let cutoff = retention_cutoff_ms(self.retention_days());
+            let expired = !entries.is_empty()
+                && entries
+                    .iter()
+                    .map(|e| e.timestamp_ms)
+                    .max()
+                    .is_some_and(|ts| ts <= cutoff);
+            return Ok(UnboundLog::ClaimsBoundFile {
+                path: eff.to_string(),
+                expired,
+            });
+        }
+
+        // Content salvage, REBUILD-ONLY (red-team hardening over the spec
+        // text): on an intact cache an unbound live file was never saved
+        // through Slate, so a content coincidence (two notes created from
+        // one template) must not attach a dead note's history to it. Only
+        // a rebuild legitimately orphans bindings; there, exactly one
+        // unbound live file whose current hash this log once produced is
+        // safe to re-bind.
+        if self.cache_created_this_open {
+            let hash_set: std::collections::HashSet<&str> = entries
+                .iter()
+                .map(|e| e.content_hash_after.as_str())
+                .collect();
+            if let Some(file_id) = salvage(&hash_set)? {
+                return Ok(UnboundLog::Adopt(file_id));
+            }
+        }
+
+        // Remnant (deleted file) or quarantine, with the O-2 retention
+        // sweep applied first: an unbound log whose tail is older than
+        // the retention window is DELETED (`05` §7.5 "old ops are
+        // discarded", applied to deleted files). This both bounds
+        // `.slate/oplog` disk and is the mechanism by which the
+        // deleted-files list ages out. Within retention, remnants are
+        // never rewritten: full fidelity for recovery. Unreadable logs
+        // never reach here (no timestamp to judge by; conservative).
+        // Age = the NEWEST wall-clock timestamp anywhere in the log, not
+        // the tail's (adversarial-review High): clocks step backwards, so
+        // a fresh deletion can carry a stale-looking tail, and deleting
+        // on the tail alone would permanently destroy the only recovery
+        // copy. Requiring EVERY entry to be past the cutoff is the
+        // conservative reading; a log written entirely under a regressed
+        // clock can still age out early, which is the best a wall clock
+        // can do (documented limit).
+        let cutoff = retention_cutoff_ms(self.retention_days());
+        let newest_ts = entries.iter().map(|e| e.timestamp_ms).max();
+        Ok(match (effective_path, entries.last()) {
+            (_, Some(_)) if newest_ts.is_some_and(|ts| ts <= cutoff) => UnboundLog::Expired,
+            (Some(eff), Some(tail)) => UnboundLog::Remnant(RemnantLog {
+                stem: stem.to_string(),
+                effective_path: eff,
+                tail_hash: tail.content_hash_after.clone(),
+                tail_timestamp_ms: tail.timestamp_ms,
+            }),
+            _ => UnboundLog::Pathless,
+        })
+    }
+
+    /// The remnant a scan would list now for `stem`, a log a delete has
+    /// unbound since the last scan (#2230): O-1's walk and verdict for
+    /// this one log, with the index answering its lookups. `Ok(None)`
+    /// where the scan would list nothing for it: the log is bound again
+    /// (a recovery took it), or it is adopted, quarantined or past
+    /// retention. An `Err` (the log or the index could not be read)
+    /// leaves the stem for the next read. Unlike the scan it binds and
+    /// reclaims nothing; the next scan does that.
+    fn pending_remnant(&self, stem: &str) -> Result<Option<RemnantLog>, VaultError> {
+        let (header, entries) = crate::oplog::read_oplog_with_header_in(&self.interior, stem)
+            .map_err(VaultError::Io)?;
+        let effective_path = Self::log_effective_path(header.created_path, &entries);
+        let conn = self.conn.lock().expect("session connection mutex");
+        let bound: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM files WHERE oplog_name = ?1)",
+            rusqlite::params![stem],
+            |row| row.get(0),
+        )?;
+        if bound {
+            return Ok(None);
+        }
+        let verdict = self.classify_unbound_log(
+            stem,
+            effective_path,
+            &entries,
+            &mut |path| {
+                Ok(conn
+                    .query_row(
+                        "SELECT id, oplog_name IS NOT NULL FROM files WHERE path = ?1",
+                        rusqlite::params![path],
+                        |row| Ok((row.get(0)?, row.get(1)?)),
+                    )
+                    .optional()?)
+            },
+            &mut |hashes| {
+                let mut statement =
+                    conn.prepare("SELECT id, content_hash FROM files WHERE oplog_name IS NULL")?;
+                let mut rows = statement.query([])?;
+                let mut only = None;
+                while let Some(row) = rows.next()? {
+                    let content_hash: String = row.get(1)?;
+                    if hashes.contains(content_hash.as_str()) {
+                        if only.is_some() {
+                            return Ok(None);
+                        }
+                        only = Some(row.get(0)?);
+                    }
+                }
+                Ok(only)
+            },
+        )?;
+        Ok(match verdict {
+            UnboundLog::Remnant(remnant) => Some(remnant),
+            _ => None,
+        })
+    }
+
+    /// #2230: the logs a delete has just unbound join the Deleted list
+    /// now, not at the next scan. Called while the delete still holds
+    /// the connection lock, so a scan's reconcile either ran before it
+    /// (and its set lacks them) or runs after it (and its set holds them,
+    /// clearing these). Only the stems are kept here: each is read and
+    /// judged when the set is next read (`remnant_snapshot`), so a delete
+    /// reads no log. The generation bump refuses a page cursor taken
+    /// before the delete; a delete that unbinds no log changes nothing.
+    fn note_deleted_remnants(&self, stems: impl IntoIterator<Item = String>) {
+        let stems: Vec<String> = stems.into_iter().collect();
+        if stems.is_empty() {
+            return;
+        }
+        let mut guard = self.remnant_logs.lock().expect("remnant logs mutex");
+        guard.0 += 1;
+        for stem in stems {
+            if !guard.2.contains(&stem) {
+                guard.2.push(stem);
+            }
+        }
     }
 
     /// Fetch full per-file metadata, including parsed headings.
@@ -5766,21 +5931,81 @@ impl VaultSession {
         None
     }
 
-    /// The deleted-file remnant logs from the most recent scan
-    /// reconcile (O-1 #539). Refreshed by every `scan_initial`.
+    /// The deleted-file remnant logs: the most recent scan reconcile's
+    /// (O-1 #539), refreshed by every `scan_initial`, with the logs a
+    /// delete has unbound since (#2230).
     pub fn remnant_logs(&self) -> Vec<RemnantLog> {
-        self.remnant_logs
-            .lock()
-            .expect("remnant logs mutex")
-            .1
-            .clone()
+        self.remnant_snapshot().1
     }
 
-    /// Atomic `(generation, remnants)` snapshot — the paging path must
+    /// Atomic `(generation, remnants)` snapshot: the paging path must
     /// never pair a stale set with a newer generation.
+    ///
+    /// #2230: the set holds the logs a delete has unbound since the last
+    /// scan. Each is judged here, on the reader's thread, by the scan's
+    /// own rule (`pending_remnant`), with no lock held. A stem that could
+    /// not be read stays pending for the next read.
+    ///
+    /// The verdicts are merged into the stored set under its lock, and
+    /// only if the generation still stands: a scan, a delete or a recovery
+    /// meanwhile voids them all. Settling does not move the generation, so
+    /// another reader may have settled some of these stems since the copy.
+    /// A verdict therefore lands only for a stem still pending, and the
+    /// stored set is never replaced by this reader's copy: a reader whose
+    /// judging failed cannot take away a row another reader settled.
     fn remnant_snapshot(&self) -> (u64, Vec<RemnantLog>) {
-        let guard = self.remnant_logs.lock().expect("remnant logs mutex");
-        (guard.0, guard.1.clone())
+        let (generation, mut remnants, pending) = {
+            let guard = self.remnant_logs.lock().expect("remnant logs mutex");
+            (guard.0, guard.1.clone(), guard.2.clone())
+        };
+        if pending.is_empty() {
+            return (generation, remnants);
+        }
+        let mut judged: Vec<(String, Option<RemnantLog>)> = Vec::new();
+        for stem in pending {
+            if let Ok(remnant) = self.pending_remnant(&stem) {
+                judged.push((stem, remnant));
+            }
+        }
+        #[cfg(test)]
+        self.fire_remnant_settle_seam();
+        let mut guard = self.remnant_logs.lock().expect("remnant logs mutex");
+        if guard.0 != generation {
+            // Nothing is stored, and the stems still pending are judged
+            // again on the next read. This read answers from its own copy,
+            // under its own generation.
+            drop(guard);
+            for (stem, remnant) in judged {
+                remnants.retain(|r| r.stem != stem);
+                remnants.extend(remnant);
+            }
+            return (generation, remnants);
+        }
+        for (stem, remnant) in judged {
+            let Some(at) = guard.2.iter().position(|waiting| *waiting == stem) else {
+                // Another reader settled it first; its verdict stands.
+                continue;
+            };
+            guard.2.swap_remove(at);
+            guard.1.retain(|r| r.stem != stem);
+            guard.1.extend(remnant);
+        }
+        (generation, guard.1.clone())
+    }
+
+    /// Test seam (#2230): run the fact's seam, once, where
+    /// `remnant_snapshot` has judged its pending stems and not yet settled
+    /// them. No lock is held, so the seam may read the set itself.
+    #[cfg(test)]
+    fn fire_remnant_settle_seam(&self) {
+        let seam = self
+            .remnant_settle_seam_for_tests
+            .lock()
+            .expect("remnant settle seam mutex")
+            .take();
+        if let Some(seam) = seam {
+            seam(self);
+        }
     }
 
     /// Register a session-event listener (O-2 #540). Returns an opaque
@@ -6712,9 +6937,10 @@ impl VaultSession {
         Ok(())
     }
 
-    /// The recoverable deleted files (O-3 #541): the scan reconcile's
-    /// remnant set joined with structural-journal `DeleteFile` rows for
-    /// timestamps. One row per path — delete → recreate → delete keeps
+    /// The recoverable deleted files (O-3 #541): the remnant set (the
+    /// scan reconcile's, with the logs a delete has unbound since, #2230)
+    /// joined with structural-journal `DeleteFile` rows for timestamps.
+    /// One row per path: delete → recreate → delete keeps
     /// the NEWEST remnant (older ones age out via O-2's reclamation).
     /// Ordered by `deleted_at_ms` desc, unknown timestamps last.
     /// Out-of-retention remnants don't appear because the sweep has
@@ -17232,6 +17458,17 @@ impl VaultSession {
             .iter()
             .flat_map(|plan| plan.deleted_files.iter().cloned())
             .collect::<Vec<_>>();
+        // #2230: the trashed notes' logs join the Deleted list now, while
+        // the connection lock still orders them against a scan's
+        // reconcile. A failed reconciliation left the rows, and so their
+        // bindings, for the rescan it asks for.
+        if !reconciliation_failed {
+            self.note_deleted_remnants(successful.iter().flat_map(|plan| {
+                plan.oplog_bindings
+                    .iter()
+                    .map(|binding| binding.oplog_name.clone())
+            }));
+        }
         drop(conn);
         drop(structural_operation);
         drop(vault_structural_lock);
@@ -18034,7 +18271,7 @@ impl VaultSession {
                 &crate::structural::StructuralOpPayload {
                     from: path.to_string(),
                     to: path.to_string(),
-                    oplog_name,
+                    oplog_name: oplog_name.clone(),
                     ..Default::default()
                 },
             )
@@ -18047,6 +18284,11 @@ impl VaultSession {
         // observe committed-DB-plus-stale-index (gpt-5.6-sol review
         // round 1, finding 1).
         self.graph_apply(graph_sink);
+        // #2230: the deleted note's log joins the Deleted list now, while
+        // the connection lock still orders it against a scan's reconcile.
+        if !recreated {
+            self.note_deleted_remnants(oplog_name);
+        }
         drop(conn);
         drop(structural_operation);
         drop(vault_structural_lock);
@@ -18143,6 +18385,7 @@ impl VaultSession {
         // cannot recreate mid-decision): proven absence deletes the
         // row and clears the marker; live or unknown keeps both.
         let mut recreated: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut unbound_stems: Vec<String> = Vec::new();
         let mut graph_sink = self.graph_sink();
         self.with_structural_tx(&mut conn, |tx| {
             for file in &deleted_files {
@@ -18179,6 +18422,19 @@ impl VaultSession {
                         })
                     })?;
                 }
+                // #2230: the log the member leaves unbound, read before
+                // its row goes.
+                if let Some(stem) = tx
+                    .query_row(
+                        "SELECT oplog_name FROM files WHERE path = ?1",
+                        rusqlite::params![file],
+                        |row| row.get::<_, Option<String>>(0),
+                    )
+                    .optional()?
+                    .flatten()
+                {
+                    unbound_stems.push(stem);
+                }
                 tx.execute("DELETE FROM files WHERE path = ?1", rusqlite::params![file])?;
             }
             let (lo, hi) = subtree_bounds(path).expect("non-root folder path");
@@ -18207,6 +18463,10 @@ impl VaultSession {
         })?;
         // Under the still-held connection lock (review round 1 #1).
         self.graph_apply(graph_sink);
+        // #2230: the deleted members' logs join the Deleted list now,
+        // while the connection lock still orders them against a scan's
+        // reconcile.
+        self.note_deleted_remnants(unbound_stems);
         drop(conn);
         drop(structural_operation);
         drop(vault_structural_lock);

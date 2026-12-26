@@ -2996,6 +2996,8 @@ public sealed class TestWaitCensus
     [
         ("FocusSettleWatchTests.cs", "SlowReadsThatAllSeeTheRowPass", 1,
             "deliberate-hold: each read takes 300 ms, as a loaded VM's UI Automation read did (#1611)"),
+        ("NavigationKeys.cs", "Type", 1,
+            "deliberate-hold: how long Enter stays down is what makes it a finger's tap to HeldEnterRule"),
         ("ShellAccessibilityTests.Announcements.cs", "Announcements_ReachADesktopScopedListenerFromLaunch", 1,
             "deliberate-hold: the window stays untouched for three seconds while the launch lines queue"),
         ("ShellAccessibilityTests.Announcements.cs", "AwaitHeard", 1,

@@ -144,7 +144,15 @@ internal static class Program
         if (grid.Grid.ContextMenu is { } persistentMenu)
         {
             persistentMenu.Opened += (_, _) => actionLog.Text = "menu-open";
-            persistentMenu.Closed += (_, _) => actionLog.Text = "menu-closed";
+            // An action runs before the menu it was chosen in has closed. The log keeps
+            // the action, so a read that comes after the close still finds it.
+            persistentMenu.Closed += (_, _) =>
+            {
+                if (!actionLog.Text.StartsWith("opened:", StringComparison.Ordinal))
+                {
+                    actionLog.Text = "menu-closed";
+                }
+            };
         }
         // The suite reads grid events cross-process through the log —
         // the observable that separates "input never arrived" from

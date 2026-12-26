@@ -27,7 +27,7 @@ public sealed partial class ShellAccessibilityTests
             Assert.True(query.Properties.HasKeyboardFocus.ValueOrDefault, "Ctrl+F did not land in the find bar's query");
 
             int before = SelectionStart(editor);
-            Keyboard.Type(VirtualKeyShort.RETURN);
+            NavigationKeys.Type(VirtualKeyShort.RETURN);
             Assert.True(
                 SpinWait.SpinUntil(() => SelectionStart(editor) != before, TimeSpan.FromSeconds(10)),
                 "Enter in the query did not move the editor's selection");
