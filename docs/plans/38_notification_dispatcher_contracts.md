@@ -1008,6 +1008,19 @@ and 5).
   a property write, the bulk rename's reconcile and a Bases cell write.
   CB-9b adds three occasions: after a tag edit, after a link rewrite, and at
   the bulk rename's catch-up. The remedy is filed as #1999.
+
+  Plan 47 CB-46 (the owner's call of 2026-12-24 on #1999: once a tab, since
+  the reader has heard it). The tab's reading model says the notice the
+  first time it shows the note past the ceiling, and every later projection
+  shows the notice without saying it: another writer's bytes, a watcher's
+  refresh, a math or code preference change, and the rebuild when the reader
+  comes back to the tab. The reader's own switch into reading mode says it
+  again when that switch builds the projection again; a switch over an
+  unchanged note builds nothing and says nothing, as before, and leaves the
+  notice heard. A note opened in the tab, a restored tab and a reopened tab
+  each have a new model, which says it once; a rescan's reload has a new
+  model too, which shows the notice under the rescan's one sentence and
+  counts it as heard. Facts: `ReadingViewTests` (five).
 - **No undo step back across another writer's bytes** (the plan lead's word
   of 2026-11-17; ruling 8). A property write, a bulk rename, a Bases cell
   write, a tag edit, a link rewrite and the catch-up put the new bytes into
