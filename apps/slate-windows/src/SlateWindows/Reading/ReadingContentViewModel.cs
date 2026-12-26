@@ -96,10 +96,15 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
     /// tab is a new model that has not given it.</summary>
     private bool _degradedNoticeHeard;
 
-    /// <summary>Plan 47 CB-46: the complete projection shown now ends in the
-    /// 2,000-block notice, so a refresh that ends in a memo hit leaves the
-    /// notice heard.</summary>
-    private bool _showsDegradedNotice;
+    /// <summary>Plan 47 CB-46 (Codex round 1): the reader's own switch into
+    /// reading mode asked for the notice, and nothing has answered yet. The
+    /// next projection this model completes answers it, saying the notice
+    /// when it ends in one; a memo hit or a terminal failure of the current
+    /// refresh answers it without a word. A refresh superseded, retired or
+    /// retried after a drift leaves it to the refresh after. The switch
+    /// never clears <see cref="_degradedNoticeHeard"/>, so no failure or
+    /// cancel path has a heard state to put back.</summary>
+    private bool _noticeRequested;
 
     // Finding 4: every background fetch in flight, drained by a close
     // before the session is disposed.
@@ -601,14 +606,16 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
     /// </summary>
     public void Activate()
     {
-        // Plan 47 CB-46 (#1999): the reader asked for reading mode, so the
-        // projection this refresh builds says the 2,000-block notice again.
-        _degradedNoticeHeard = false;
         if (_disposed || _synchronousForTests)
         {
             return;
         }
         AttachObserver();
+        // Plan 47 CB-46 (#1999, Codex round 1): the reader asked for reading
+        // mode, so the next projection this model completes says the
+        // 2,000-block notice again. The heard state stays as it was, so a
+        // refresh that fails before it builds leaves the notice heard.
+        _noticeRequested = true;
         Refresh();
     }
 
@@ -951,6 +958,10 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
         {
             return false;
         }
+        // Plan 47 CB-46 (Codex round 1): the failure answers the reader's
+        // request for the 2,000-block notice. The heard state stays as it
+        // was, so content kept here says nothing on another writer's bytes.
+        _noticeRequested = false;
         // Plan 47 CB-26 (found during the merge judge's fixes, beside M1): the
         // failed projection's stream ends with it, so a reader's key that
         // finishes a live stream (CompleteProjectionNow) never resumes it
@@ -1848,13 +1859,10 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
             ReadingSurface.CensusDiag($"reading publish {generation} memo hit");
             LiveRefreshGeneration = -1;
             // Plan 47 CB-46 (#1999): nothing is built, so nothing is said,
-            // as before, and the notice the shown projection ends in stays
-            // heard: a switch back to reading mode over an unchanged note
+            // as before. The memo hit answers the reader's request for the
+            // notice, so a switch back to reading mode over an unchanged note
             // leaves another writer's later bytes quiet.
-            if (_showsDegradedNotice)
-            {
-                _degradedNoticeHeard = true;
-            }
+            _noticeRequested = false;
             SettlePublicationWaiters(generation, failure: null);
             RunPendingFoldRebuild();
             return;
@@ -2175,7 +2183,10 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
         }
         _memo = key;
         _projectionComplete = true;
-        _showsDegradedNotice = degraded;
+        // Plan 47 CB-46 (Codex round 1): this projection answers the reader's
+        // request for the notice, whether or not it ends in one.
+        bool asked = _noticeRequested;
+        _noticeRequested = false;
         _rebindRecovery = false;
         // WB-20 (#1317): the projection is complete for its reader (WD11:
         // a held landing seats on it); its pending diagrams are the
@@ -2215,11 +2226,12 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
         // W7-7 PR 7 (round 2, finding 5): a rescan's re-projection shows
         // the notice without speaking it, and so does a fold's rebuild (plan
         // 47 CB-26, m2). Plan 47 CB-46 (#1999): so does every projection
-        // after this model has given the notice, until the reader switches
-        // into reading mode again; a notice shown here counts as given.
+        // after this model has given the notice, except the one that
+        // answers the reader's switch into reading mode; a notice shown here
+        // counts as given.
         bool heard = _degradedNoticeHeard;
         _degradedNoticeHeard = true;
-        if (!heard
+        if ((asked || !heard)
             && generation != _silentGeneration
             && generation != _quietDegradedGeneration)
         {
