@@ -2002,6 +2002,20 @@ public partial class MainWindow : Window
                 _viewModel.Workspace.CloseCanvasPrompt();
                 e.Handled = true;
             }
+            else if (e.Key == Key.Enter && ReferenceEquals(e.OriginalSource, CanvasPromptClearMarksButton))
+            {
+                // The owner's call (2026-12-24): Enter on a button presses the
+                // button. Enter on Clear All Marks is the button's: WPF's own
+                // Enter clicks it, as Space and a click do, so it clears every
+                // mark and submits nothing. A button clicks on every Enter
+                // key-down, so a held Enter's repeats stop here, as they stop on
+                // the Files pane's buttons (EnterRepeatPressesNothing_PreviewKeyDown),
+                // and an Enter in doubt presses at once, as there.
+                if (HeldKey.IsRepeating(e))
+                {
+                    e.Handled = true;
+                }
+            }
             else if (e.Key == Key.Enter && modifiers == ModifierKeys.None)
             {
                 // #2233: an Enter held down is one press. Its repeats submit
