@@ -198,10 +198,59 @@ internal sealed class HeadingStyleTextRange : ITextRangeProvider
         _view = view;
     }
 
-    internal ITextRangeProvider Inner => _inner;
+    /// <summary>WPF's range, put in order first (<see cref="CollapseIfInverted"/>).</summary>
+    internal ITextRangeProvider Inner
+    {
+        get
+        {
+            CollapseIfInverted();
+            return _inner;
+        }
+    }
+
+    /// <summary>
+    /// #2276: the reading view projects a note again by replacing the blocks of its one document
+    /// (a preference changed, or the note changed), and a diagram that finishes replaces its
+    /// source's inlines the same way. A pointer in content that goes keeps its lean and lands at
+    /// the edge of what replaced it: leaning forward, after it; leaning back, before it. WPF's
+    /// unit moves lean a moved Start forward and a moved End back, so a range that held text
+    /// across the replacement, such as a say all read from a caret leaning forward, comes back
+    /// with its Start after its End. WPF puts such a range in order only inside the calls that
+    /// normalize it. Its Clone builds a range from the two pointers as they stand, and the
+    /// constructor ends the process on that pair ("Invalid range, end &lt; start"), while NVDA
+    /// copies a range on nearly every command. So every member collapses an inverted range
+    /// before it touches WPF's, onto its End: the start of what was replaced, the note's start
+    /// when the whole note was. (WPF's normalization keeps the Start, the replacement's end.)
+    /// The collapse is WPF's MoveEndpointByRange, which builds no range and only copies the
+    /// pointer it is given. A range whose pointers can't be read stays as WPF holds it.
+    /// </summary>
+    private void CollapseIfInverted()
+    {
+        bool inverted;
+        try
+        {
+            inverted = StartPointerField.ForType(_inner.GetType()) is { } startField
+                && startField.GetValue(_inner) is TextPointer start
+                && startField.DeclaringType?.GetField("_end", BindingFlags.Instance | BindingFlags.NonPublic)
+                    ?.GetValue(_inner) is TextPointer end
+                && start.CompareTo(end) > 0;
+        }
+        catch
+        {
+            // The private adaptor shape is an optional compatibility seam, as StartPointerOf reads
+            // it: the range stays as WPF holds it.
+            inverted = false;
+        }
+
+        if (inverted)
+        {
+            _inner.MoveEndpointByRange(TextPatternRangeEndpoint.Start, _inner, TextPatternRangeEndpoint.End);
+        }
+    }
 
     public object? GetAttributeValue(int attributeId)
     {
+        CollapseIfInverted();
         if (attributeId is HeadingStyleTextProvider.StyleIdAttribute
             or HeadingStyleTextProvider.StyleNameAttribute)
         {
@@ -527,18 +576,19 @@ internal sealed class HeadingStyleTextRange : ITextRangeProvider
 
     // --- pure forwarding, with unwrap where the base casts ------------
 
-    public ITextRangeProvider Clone() => new HeadingStyleTextRange(_inner.Clone(), _view);
+    public ITextRangeProvider Clone() => new HeadingStyleTextRange(Inner.Clone(), _view);
 
-    public bool Compare(ITextRangeProvider range) => _inner.Compare(Unwrap(range));
+    public bool Compare(ITextRangeProvider range) => Inner.Compare(Unwrap(range));
 
     public int CompareEndpoints(
         TextPatternRangeEndpoint endpoint,
         ITextRangeProvider targetRange,
         TextPatternRangeEndpoint targetEndpoint) =>
-        _inner.CompareEndpoints(endpoint, Unwrap(targetRange), targetEndpoint);
+        Inner.CompareEndpoints(endpoint, Unwrap(targetRange), targetEndpoint);
 
     public void ExpandToEnclosingUnit(TextUnit unit)
     {
+        CollapseIfInverted();
         TextPointer? caret = unit == TextUnit.Line
             && _inner.CompareEndpoints(TextPatternRangeEndpoint.Start, _inner, TextPatternRangeEndpoint.End) == 0
             ? StartPointerOf(_inner)
@@ -649,6 +699,7 @@ internal sealed class HeadingStyleTextRange : ITextRangeProvider
 
     public ITextRangeProvider? FindAttribute(int attribute, object value, bool backward)
     {
+        CollapseIfInverted();
         if (attribute is HeadingStyleTextProvider.StyleIdAttribute
             or HeadingStyleTextProvider.StyleNameAttribute)
         {
@@ -694,7 +745,7 @@ internal sealed class HeadingStyleTextRange : ITextRangeProvider
 
     public ITextRangeProvider? FindText(string text, bool backward, bool ignoreCase)
     {
-        ITextRangeProvider? found = _inner.FindText(text, backward, ignoreCase);
+        ITextRangeProvider? found = Inner.FindText(text, backward, ignoreCase);
         return found is null ? null : new HeadingStyleTextRange(found, _view);
     }
 
@@ -717,6 +768,7 @@ internal sealed class HeadingStyleTextRange : ITextRangeProvider
     /// </summary>
     public double[] GetBoundingRectangles()
     {
+        CollapseIfInverted();
         if (_view is null
             || _inner.CompareEndpoints(TextPatternRangeEndpoint.Start, _inner, TextPatternRangeEndpoint.End) == 0)
         {
@@ -751,29 +803,29 @@ internal sealed class HeadingStyleTextRange : ITextRangeProvider
         return part.GetBoundingRectangles();
     }
 
-    public IRawElementProviderSimple GetEnclosingElement() => _inner.GetEnclosingElement();
+    public IRawElementProviderSimple GetEnclosingElement() => Inner.GetEnclosingElement();
 
-    public string GetText(int maxLength) => _inner.GetText(maxLength);
+    public string GetText(int maxLength) => Inner.GetText(maxLength);
 
-    public int Move(TextUnit unit, int count) => _inner.Move(unit, count);
+    public int Move(TextUnit unit, int count) => Inner.Move(unit, count);
 
     public int MoveEndpointByUnit(
         TextPatternRangeEndpoint endpoint, TextUnit unit, int count) =>
-        _inner.MoveEndpointByUnit(endpoint, unit, count);
+        Inner.MoveEndpointByUnit(endpoint, unit, count);
 
     public void MoveEndpointByRange(
         TextPatternRangeEndpoint endpoint,
         ITextRangeProvider targetRange,
         TextPatternRangeEndpoint targetEndpoint) =>
-        _inner.MoveEndpointByRange(endpoint, Unwrap(targetRange), targetEndpoint);
+        Inner.MoveEndpointByRange(endpoint, Unwrap(targetRange), targetEndpoint);
 
-    public void Select() => _inner.Select();
+    public void Select() => Inner.Select();
 
-    public void AddToSelection() => _inner.AddToSelection();
+    public void AddToSelection() => Inner.AddToSelection();
 
-    public void RemoveFromSelection() => _inner.RemoveFromSelection();
+    public void RemoveFromSelection() => Inner.RemoveFromSelection();
 
-    public void ScrollIntoView(bool alignToTop) => _inner.ScrollIntoView(alignToTop);
+    public void ScrollIntoView(bool alignToTop) => Inner.ScrollIntoView(alignToTop);
 
     /// <summary>
     /// CB-21 (#1330): an array, never null. WPF's adaptor answers null when the range holds no
@@ -782,7 +834,7 @@ internal sealed class HeadingStyleTextRange : ITextRangeProvider
     /// UI Automation's classic client API hands every client an empty array either way, so only
     /// the provider can see the difference. A range that holds children keeps WPF's array.
     /// </summary>
-    public IRawElementProviderSimple[] GetChildren() => _inner.GetChildren() ?? [];
+    public IRawElementProviderSimple[] GetChildren() => Inner.GetChildren() ?? [];
 
     private static ITextRangeProvider Unwrap(ITextRangeProvider range) =>
         range is HeadingStyleTextRange wrapped ? wrapped.Inner : range;
