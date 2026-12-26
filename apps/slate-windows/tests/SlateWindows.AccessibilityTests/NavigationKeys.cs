@@ -31,13 +31,32 @@ internal static class NavigationKeys
         [VirtualKeyShort.DELETE] = 0x53,
     };
 
+    /// <summary>How long Enter stays down. HeldEnterRule calls a key-up up to 45 ms after its
+    /// key-down a pair a program sent, as NVDA sends for a held key's repeats, and lets such a
+    /// pair in another control about 500 ms after the last one do nothing. A longer one is a
+    /// finger's tap, which acts whenever it comes.</summary>
+    private static readonly TimeSpan Tap = TimeSpan.FromMilliseconds(80);
+
     /// <summary>Types <paramref name="key"/>: a navigation-cluster key as
-    /// its extended scan code, any other key as its virtual key.</summary>
+    /// its extended scan code, Enter as a finger's tap, any other key as its
+    /// virtual key.</summary>
     public static void Type(VirtualKeyShort key)
     {
         if (ScanCodes.TryGetValue(key, out ushort scanCode))
         {
             Keyboard.TypeScanCode(scanCode, true);
+        }
+        else if (key == VirtualKeyShort.RETURN)
+        {
+            Keyboard.Press(key);
+            try
+            {
+                Thread.Sleep(Tap);
+            }
+            finally
+            {
+                Keyboard.Release(key);
+            }
         }
         else
         {

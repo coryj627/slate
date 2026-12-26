@@ -2968,7 +2968,7 @@ public sealed partial class ShellAccessibilityTests
                 backlinkRow.Properties.HelpText.ValueOrDefault);
             backlinkRow.Patterns.SelectionItem.Pattern.Select();
             backlinkRow.Focus();
-            Keyboard.Type(VirtualKeyShort.RETURN);
+            NavigationKeys.Type(VirtualKeyShort.RETURN);
             WaitForEditor(
                 window, automation, "target.md editor", TimeSpan.FromSeconds(10));
 
@@ -3319,7 +3319,7 @@ public sealed partial class ShellAccessibilityTests
                 "the type-cued title editor is absent");
             titleEditor!.Patterns.Value.Pattern.SetValue("Renamed");
             titleEditor.Focus();
-            Keyboard.Type(VirtualKeyShort.ENTER);
+            NavigationKeys.Type(VirtualKeyShort.ENTER);
             _ = ExpectFileText(
                 notePath,
                 text => text.Contains("title: Renamed", StringComparison.Ordinal),

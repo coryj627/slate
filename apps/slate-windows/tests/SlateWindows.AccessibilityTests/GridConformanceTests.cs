@@ -176,7 +176,7 @@ public sealed class GridConformanceTests
                     + "host log: "
                     + (actionLog.Properties.Name.ValueOrDefault ?? "<empty>"));
             NavigationKeys.Type(VirtualKeyShort.DOWN);
-            Keyboard.Type(VirtualKeyShort.RETURN);
+            NavigationKeys.Type(VirtualKeyShort.RETURN);
             Assert.True(
                 SpinWait.SpinUntil(
                     () => (actionLog.Properties.Name.ValueOrDefault ?? "")
