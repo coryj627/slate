@@ -1550,6 +1550,11 @@ pub struct VaultSession {
     /// so a cursor can never pair a stale snapshot with a newer generation
     /// (adversarial review, O-3).
     remnant_logs: Mutex<(u64, Vec<RemnantLog>, Vec<String>)>,
+    /// Test seam (#2230): run once by the next `remnant_snapshot` that has
+    /// pending stems, after it judges them and before it settles them, with
+    /// no lock held, so a fact can put a second reader there.
+    #[cfg(test)]
+    remnant_settle_seam_for_tests: Mutex<Option<RemnantSettleSeam>>,
     /// True when this open created the cache database (fresh vault or
     /// rebuild). Gates the reconcile's content salvage — see `open`.
     cache_created_this_open: bool,
@@ -1716,6 +1721,11 @@ type LiveFileAt<'a> = dyn FnMut(&str) -> Result<Option<(i64, bool)>, VaultError>
 /// whose content is in a log's `hash_after` set.
 type SalvageFor<'a> =
     dyn FnMut(&std::collections::HashSet<&str>) -> Result<Option<i64>, VaultError> + 'a;
+
+/// Test seam (#2230): what `remnant_snapshot` runs between its judging of
+/// the pending stems and its settle.
+#[cfg(test)]
+type RemnantSettleSeam = Box<dyn FnOnce(&VaultSession) + Send>;
 
 /// Per-open-canvas state: the tolerant parse (the write surface
 /// mutates it), the derived model (serves navigation queries), and the
@@ -3077,6 +3087,8 @@ impl VaultSession {
             oplog_state,
             next_oplog_stem_salt: AtomicU64::new(0),
             remnant_logs: Mutex::new((0, Vec::new(), Vec::new())),
+            #[cfg(test)]
+            remnant_settle_seam_for_tests: Mutex::new(None),
             cache_created_this_open,
             graph: Mutex::new(None),
             graph_generation_floor: AtomicU64::new(0),
@@ -5952,12 +5964,29 @@ impl VaultSession {
         }
         remnants.retain(|r| !settled.contains(&r.stem));
         remnants.extend(resolved);
+        #[cfg(test)]
+        self.fire_remnant_settle_seam();
         let mut guard = self.remnant_logs.lock().expect("remnant logs mutex");
         if guard.0 == generation {
             guard.1 = remnants.clone();
             guard.2.retain(|stem| !settled.contains(stem));
         }
         (generation, remnants)
+    }
+
+    /// Test seam (#2230): run the fact's seam, once, where
+    /// `remnant_snapshot` has judged its pending stems and not yet settled
+    /// them. No lock is held, so the seam may read the set itself.
+    #[cfg(test)]
+    fn fire_remnant_settle_seam(&self) {
+        let seam = self
+            .remnant_settle_seam_for_tests
+            .lock()
+            .expect("remnant settle seam mutex")
+            .take();
+        if let Some(seam) = seam {
+            seam(self);
+        }
     }
 
     /// Register a session-event listener (O-2 #540). Returns an opaque

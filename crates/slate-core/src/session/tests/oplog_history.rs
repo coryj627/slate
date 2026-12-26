@@ -1058,6 +1058,119 @@ fn a_deleted_note_is_judged_once_until_the_next_scan() {
     );
 }
 
+/// The log name the index binds to `path`.
+fn oplog_name_of(session: &VaultSession, path: &str) -> String {
+    session
+        .conn
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT oplog_name FROM files WHERE path = ?1",
+            rusqlite::params![path],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
+/// A log's bytes with a bad magic number: while the log holds them, its
+/// read fails, as on a passing I/O error.
+fn unreadable(bytes: &[u8]) -> Vec<u8> {
+    let mut bad = bytes.to_vec();
+    bad[0..4].copy_from_slice(b"XXXX");
+    bad
+}
+
+/// #2230 (Codex round 1): two readers settle one pending stem. Reader A's
+/// judging fails on a passing error: the log cannot be read just then.
+/// Reader B then judges the stem and settles it before A settles. A's
+/// settle keeps B's row: the note stays on the Deleted list and recovers,
+/// with no scan. The seam runs B inside A's read, after A's judging and
+/// before its settle, so the order is fixed and nothing sleeps.
+#[test]
+fn a_reader_whose_judging_failed_keeps_the_row_another_reader_settled() {
+    let (_tmp, session) = make_vault(|_| {});
+    session.scan_initial(&CancelToken::new()).unwrap();
+    session.save_text("kept.md", "kept\n", None).unwrap();
+    let stem = oplog_name_of(&session, "kept.md");
+    session.delete_file("kept.md").unwrap();
+
+    let log = crate::oplog::oplog_path_for_name(&session.config.cache_dir, &stem);
+    let readable = std::fs::read(&log).unwrap();
+    std::fs::write(&log, unreadable(&readable)).unwrap();
+    let (send_b_total, b_total) = std::sync::mpsc::channel();
+    *session.remnant_settle_seam_for_tests.lock().unwrap() =
+        Some(Box::new(move |reader_b: &VaultSession| {
+            std::fs::write(&log, &readable).unwrap();
+            let page = reader_b.list_deleted_files(Paging::first(10)).unwrap();
+            send_b_total.send(page.total_filtered).unwrap();
+        }));
+
+    let page_a = session.list_deleted_files(Paging::first(10)).unwrap();
+    assert_eq!(
+        b_total.try_recv(),
+        Ok(1),
+        "reader B judged the note and listed it"
+    );
+    let after = session.list_deleted_files(Paging::first(10)).unwrap();
+    assert_eq!(
+        after.total_filtered, 1,
+        "reader A's settle keeps the row reader B settled"
+    );
+    assert_eq!(after.items[0].path, "kept.md");
+    assert!(after.items[0].recoverable);
+    assert_eq!(
+        page_a.total_filtered, 1,
+        "reader A's own page shows the row reader B settled"
+    );
+    let outcome = session.recover_deleted_file("kept.md").unwrap();
+    assert!(
+        matches!(outcome, RecoverDeletedOutcome::Committed(_)),
+        "{outcome:?}"
+    );
+    assert_eq!(session.read_text("kept.md").unwrap(), "kept\n");
+}
+
+/// Guard (#2230): the other order. Reader B judges the stem and is held
+/// before its settle. Reader A then reads, its judging fails, and it
+/// settles first, leaving the stem pending. B's settle then lists the
+/// note, and it recovers.
+#[test]
+fn a_reader_that_settles_after_a_failed_judging_lists_the_note() {
+    let (_tmp, session) = make_vault(|_| {});
+    session.scan_initial(&CancelToken::new()).unwrap();
+    session.save_text("kept.md", "kept\n", None).unwrap();
+    let stem = oplog_name_of(&session, "kept.md");
+    session.delete_file("kept.md").unwrap();
+
+    let log = crate::oplog::oplog_path_for_name(&session.config.cache_dir, &stem);
+    let readable = std::fs::read(&log).unwrap();
+    let (send_a_total, a_total) = std::sync::mpsc::channel();
+    *session.remnant_settle_seam_for_tests.lock().unwrap() =
+        Some(Box::new(move |reader_a: &VaultSession| {
+            std::fs::write(&log, unreadable(&readable)).unwrap();
+            let page = reader_a.list_deleted_files(Paging::first(10)).unwrap();
+            std::fs::write(&log, &readable).unwrap();
+            send_a_total.send(page.total_filtered).unwrap();
+        }));
+
+    let page_b = session.list_deleted_files(Paging::first(10)).unwrap();
+    assert_eq!(
+        a_total.try_recv(),
+        Ok(0),
+        "reader A's judging failed, so it listed nothing"
+    );
+    assert_eq!(page_b.total_filtered, 1);
+    let after = session.list_deleted_files(Paging::first(10)).unwrap();
+    assert_eq!(after.total_filtered, 1);
+    assert_eq!(after.items[0].path, "kept.md");
+    assert!(after.items[0].recoverable);
+    let outcome = session.recover_deleted_file("kept.md").unwrap();
+    assert!(
+        matches!(outcome, RecoverDeletedOutcome::Committed(_)),
+        "{outcome:?}"
+    );
+}
+
 // --- History prefs (O-5 #543) -------------------------------------------
 
 #[test]
