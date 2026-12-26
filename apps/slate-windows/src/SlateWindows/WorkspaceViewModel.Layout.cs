@@ -518,8 +518,10 @@ internal sealed partial class WorkspaceViewModel
     /// the tab control's own move puts them. Where the keys are is read as the reader pressed
     /// and read again once admission is over. Any other close moves no keys: a tab that wasn't
     /// open, a pane the keys aren't in or left during the prompt, the pane's last tab, and a
-    /// Bases delete.</summary>
-    private void CloseTab(object? parameter, bool landTheKeys = false)
+    /// Bases delete. A close from the strip hears from <paramref name="stripOwes"/> which pane
+    /// still owes the keys the next tab's place on its strip: the closed tab's, when that tab was
+    /// still its pane's open one once admission was over.</summary>
+    private void CloseTab(object? parameter, bool landTheKeys = false, Action<WorkspaceGroupViewModel>? stripOwes = null)
     {
         if (parameter is not WorkspaceTabViewModel tab)
         {
@@ -602,12 +604,29 @@ internal sealed partial class WorkspaceViewModel
         {
             RequestActiveEditorFocus();
         }
+
+        // Plan 47 CB-46 (#2249; Codex round 1 on 46-89): from the pane and its open tab as
+        // admission left them, not as the reader pressed. A tab that was no longer open when its
+        // save landed leaves the open one, and the keys the reader took to it, alone.
+        if (stripOwes is not null
+            && wasOpen
+            && successor is not null
+            && ReferenceEquals(group.ActiveTab, successor))
+        {
+            stripOwes(group);
+        }
     }
 
     /// <summary>Plan 47 CB-46 (#2249): Delete on a focused tab in the strip, which keeps the
     /// keys on the strip (the owner's call): the close button's close, an unsaved tab's prompt
-    /// included, without the landing in the text.</summary>
-    internal void CloseTabFromTheStrip(WorkspaceTabViewModel tab) => RunWorkspaceMutation(() => CloseTab(tab));
+    /// included, without the landing in the text. Answers the pane whose strip still owes the
+    /// keys the next tab's place, or null when none does.</summary>
+    internal WorkspaceGroupViewModel? CloseTabFromTheStrip(WorkspaceTabViewModel tab)
+    {
+        WorkspaceGroupViewModel? owed = null;
+        RunWorkspaceMutation(() => CloseTab(tab, stripOwes: group => owed = group));
+        return owed;
+    }
 
     /// <summary>Plan 47 CB-46 (#2249): where the keys are for a pane of tabs, which the window
     /// answers: true on its strip or in its open tab, false on a live element anywhere else,

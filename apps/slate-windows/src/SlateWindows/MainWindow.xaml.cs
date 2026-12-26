@@ -2783,17 +2783,18 @@ public partial class MainWindow : Window
                 return;
             }
 
-            WorkspaceGroupViewModel? group = workspace.Groups.FirstOrDefault(candidate => candidate.Tabs.Contains(focused));
-            workspace.CloseTabFromTheStrip(focused);
-            if (group is not null && !group.Tabs.Contains(focused) && group.ActiveTab is WorkspaceTabViewModel next)
+            // The pane is the one the close answers once its admission is over (Codex round 1
+            // on 46-89): while an unsaved tab's save runs, the reader can go on to another tab.
+            if (workspace.CloseTabFromTheStrip(focused) is { ActiveTab: WorkspaceTabViewModel next } group)
             {
                 // After the tab control's own move, which takes the keys into the next tab's
                 // header when the closed tab held them. A newer landing supersedes this one,
-                // and keys the reader took out of the pane during a prompt stay there.
+                // keys the reader took out of the pane during a prompt stay there, and so do
+                // keys in a note's text.
                 _ = _editorLandings.Withdraw();
                 _ = _focusRequests.Post(Dispatcher, DispatcherPriority.Input, () =>
                 {
-                    if (IsStillTheLandingTab(group, next) && KeysAreInTabGroup(group) != false)
+                    if (IsStillTheLandingTab(group, next) && KeysAreInTabGroup(group) != false && !KeysAreInANotesText())
                     {
                         _ = FocusActiveTabItem(group);
                     }
@@ -3588,6 +3589,21 @@ public partial class MainWindow : Window
         }
 
         return ReferenceEquals(FindAncestorDataContext<WorkspaceGroupViewModel>((DependencyObject)keys), group);
+    }
+
+    /// <summary>Plan 47 CB-46 (#2249; Codex round 1 on 46-89): whether the keys are in a
+    /// note's text or its reading view, where a strip landing gives way.</summary>
+    private static bool KeysAreInANotesText()
+    {
+        for (DependencyObject? node = Keyboard.FocusedElement as DependencyObject; node is not null; node = ParentOf(node))
+        {
+            if (node is SlateTextEditor or Reading.ReadingSurface)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>The reading surface showing <paramref name="tab"/> (R-10):
