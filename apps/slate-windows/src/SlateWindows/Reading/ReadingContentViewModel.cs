@@ -235,8 +235,11 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
         }
     }
 
-    /// <summary>Plan 47 CB-46 (#1999): the buffer revision the shown
-    /// projection was published from; -1 before the first publish.</summary>
+    /// <summary>Plan 47 CB-46 (#1999): the buffer revision of the projection
+    /// on screen; -1 before the first. Codex round 2: it is recorded when a
+    /// projection completes or a memo hit finds it already shown, never by
+    /// a build that failed or was superseded, so a failure that keeps older
+    /// content leaves the rebind fast path a refresh to make.</summary>
     private long _publishedRevision = -1;
 
     /// <summary>Plan 47 CB-46 (#1999): the surface's rebind fast path shows
@@ -535,7 +538,9 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
     }
 
     /// <summary>Plan 47 CB-26 (#1775): the published blocks and artifacts the
-    /// last publication built from, which a fold rebuilds from.</summary>
+    /// last publication built from, which a fold rebuilds from. Plan 47 CB-46
+    /// (#1999, Codex round 2): with the buffer revision they were fetched
+    /// from, which a completed build of them records as shown.</summary>
     private PublishedProjection? _published;
 
     private sealed record PublishedProjection(
@@ -544,7 +549,8 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
         CodeBlock[] CodeBlocks,
         MathBlock[] MathBlocks,
         ReadingEmbedArtifact[] Embeds,
-        OutgoingLink[] Records);
+        OutgoingLink[] Records,
+        long Revision);
 
     /// <summary>Plan 47 CB-26 (R10): whether a callout is folded now, from the
     /// tab's store, the one source of truth; the authored marker when the
@@ -1896,10 +1902,6 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
             Refresh(generation == _silentGeneration, cancellation);
             return;
         }
-        // Plan 47 CB-46 (#1999): the buffer this publication shows, which the
-        // rebind fast path compares with the buffer it comes back to.
-        _publishedRevision = revision;
-
         var key = new MemoKey(
             fetched.Text,
             fetched.Citations,
@@ -1912,6 +1914,9 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
             // refresh settles (R-10) and so do its waiters (PR 7).
             ReadingSurface.CensusDiag($"reading publish {generation} memo hit");
             LiveRefreshGeneration = -1;
+            // Plan 47 CB-46 (#1999, Codex round 2): the projection on screen is
+            // this buffer's.
+            _publishedRevision = revision;
             // Plan 47 CB-46 (#1999): nothing is built, so nothing is said,
             // as before. The memo hit answers the reader's request for the
             // notice, so a switch back to reading mode over an unchanged note
@@ -1934,7 +1939,8 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
         // Plan 47 CB-26 (R10): a callout's fold rebuilds from these published
         // blocks, not by fetching them again.
         _published = new PublishedProjection(
-            model, key, fetched.CodeBlocks, fetched.MathBlocks, fetched.Embeds, fetched.Records);
+            model, key, fetched.CodeBlocks, fetched.MathBlocks, fetched.Embeds, fetched.Records,
+            revision);
         BuildProjection(generation, _published);
     }
 
@@ -1999,7 +2005,7 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
 
         if (firstEnd >= renderLimit)
         {
-            FinishPublish(key, degraded, renderLimit, streamed: false, generation, context);
+            FinishPublish(key, degraded, renderLimit, streamed: false, generation, context, published.Revision);
             return;
         }
 
@@ -2008,7 +2014,7 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
         _memo = null;
         var stream = new ProjectionStream(
             generation, model, renderLimit, key, degraded, context, codeBlocks, mathBlocks,
-            diagramBlocks, embeds, records)
+            diagramBlocks, embeds, records, published.Revision)
         {
             Index = firstEnd,
         };
@@ -2037,7 +2043,8 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
         MathBlock[] mathBlocks,
         DiagramBlock[] diagramBlocks,
         ReadingEmbedArtifact[] embeds,
-        OutgoingLink[] records)
+        OutgoingLink[] records,
+        long revision)
     {
         public int Generation { get; } = generation;
         public List<(ReadingBlock, ReadingBlockInlines)> Model { get; } = model;
@@ -2050,6 +2057,7 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
         public DiagramBlock[] DiagramBlocks { get; } = diagramBlocks;
         public ReadingEmbedArtifact[] Embeds { get; } = embeds;
         public OutgoingLink[] Records { get; } = records;
+        public long Revision { get; } = revision;
         public int Index { get; set; }
         public bool Done { get; set; }
     }
@@ -2177,7 +2185,7 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
             return true;
         }
         EndStream(stream);
-        FinishPublish(stream.Key, stream.Degraded, stream.RenderLimit, streamed: true, stream.Generation, stream.Context);
+        FinishPublish(stream.Key, stream.Degraded, stream.RenderLimit, streamed: true, stream.Generation, stream.Context, stream.Revision);
         return false;
     }
 
@@ -2218,7 +2226,8 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
         int renderedBlocks,
         bool streamed,
         int generation,
-        ReadingListBuildContext context)
+        ReadingListBuildContext context,
+        long revision)
     {
         // The projection is complete: the refresh has landed (R-10).
         ReadingSurface.CensusDiag($"reading projection complete ({renderedBlocks} blocks)");
@@ -2237,6 +2246,10 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
         }
         _memo = key;
         _projectionComplete = true;
+        // Plan 47 CB-46 (#1999, Codex round 2): the projection on screen is
+        // now this buffer's, which the rebind fast path compares with the
+        // buffer it comes back to.
+        _publishedRevision = revision;
         // Plan 47 CB-46 (Codex round 1): this projection answers the reader's
         // request for the notice, whether or not it ends in one.
         bool asked = _noticeRequested;
