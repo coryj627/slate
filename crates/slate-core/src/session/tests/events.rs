@@ -154,6 +154,159 @@ fn recovery_emits_created_at_the_destination() {
     );
 }
 
+/// The recovered note's text in the #2238 facts.
+const RECOVERED: &str = "recovered body\n";
+
+/// What both recovery members report for a recovery whose bytes landed
+/// and whose index step then failed (#2238).
+fn assert_recovered_unindexed(
+    root: &std::path::Path,
+    session: &VaultSession,
+    listener: &RecordingListener,
+    outcome: Result<RecoverDeletedOutcome, VaultError>,
+    deleted: &str,
+    destination: &str,
+) {
+    match outcome {
+        Ok(RecoverDeletedOutcome::PublishedUnindexed {
+            path,
+            content_hash,
+            error,
+            ..
+        }) => {
+            assert_eq!(path, destination, "the landed arm names the destination");
+            assert_eq!(
+                content_hash,
+                crate::vault::content_hash(RECOVERED.as_bytes()),
+                "the landed arm carries the recovered bytes' hash"
+            );
+            assert!(
+                matches!(error, VaultError::InvalidArgument { .. }),
+                "the landed arm carries the post-publish failure: {error:?}"
+            );
+        }
+        other => panic!("a recovery whose bytes landed reported {other:?}"),
+    }
+    assert_eq!(
+        std::fs::read_to_string(root.join(destination)).unwrap(),
+        RECOVERED,
+        "the recovered bytes are on disk"
+    );
+    assert!(
+        session
+            .remnant_logs()
+            .iter()
+            .all(|remnant| remnant.effective_path != deleted),
+        "the recovered note is still on the Deleted list"
+    );
+    assert_eq!(
+        changes_of(listener),
+        vec![(FileChangeKind::Created, destination.to_string(), None)],
+        "the landed recovery fires one Created change"
+    );
+}
+
+/// #2238: a recovery whose bytes landed and whose index step then failed
+/// is a recovery. `recover_deleted_file` reports it as
+/// `PublishedUnindexed`, never as an `Err`: the note is on disk, off the
+/// Deleted list, and announced once as `Created`.
+#[test]
+fn a_recovery_that_landed_unindexed_reports_the_landed_note() {
+    const PATH: &str = "recover-2238-landed.md";
+    let (tmp, session) = make_vault(|_| {});
+    session.scan_initial(&CancelToken::new()).unwrap();
+    session.save_text(PATH, RECOVERED, None).unwrap();
+    session.delete_file(PATH).unwrap();
+    session.scan_initial(&CancelToken::new()).unwrap();
+    let listener = Arc::new(RecordingListener::default());
+    session.register_event_listener(listener.clone());
+
+    let mut env = fault_guard();
+    env.set("SLATE_TEST_FAULT_AFTER_WRITE", PATH);
+    let outcome = session.recover_deleted_file(PATH);
+    env.clear("SLATE_TEST_FAULT_AFTER_WRITE");
+
+    assert_recovered_unindexed(tmp.path(), &session, &listener, outcome, PATH, PATH);
+}
+
+/// #2238: the same for `recover_deleted_file_as`. The copy lands at the
+/// chosen path, and the deleted note leaves the Deleted list.
+#[test]
+fn a_recovery_as_that_landed_unindexed_reports_the_landed_note() {
+    const SOURCE: &str = "recover-as-2238-source.md";
+    const DESTINATION: &str = "recover-as-2238-landed copy.md";
+    let (tmp, session) = make_vault(|_| {});
+    session.scan_initial(&CancelToken::new()).unwrap();
+    session.save_text(SOURCE, RECOVERED, None).unwrap();
+    session.delete_file(SOURCE).unwrap();
+    session.scan_initial(&CancelToken::new()).unwrap();
+    let listener = Arc::new(RecordingListener::default());
+    session.register_event_listener(listener.clone());
+
+    let mut env = fault_guard();
+    env.set("SLATE_TEST_FAULT_AFTER_WRITE", "recover-as-2238-landed");
+    let outcome = session.recover_deleted_file_as(SOURCE, DESTINATION);
+    env.clear("SLATE_TEST_FAULT_AFTER_WRITE");
+
+    assert_recovered_unindexed(
+        tmp.path(),
+        &session,
+        &listener,
+        outcome,
+        SOURCE,
+        DESTINATION,
+    );
+}
+
+/// #2238's guard: a recovery that wrote nothing stays an `Err`. An
+/// occupied destination is refused with `DestinationExists` by either
+/// member, the occupants are untouched, the remnant stays on the Deleted
+/// list, and no change is announced.
+#[test]
+fn a_recovery_onto_an_occupied_path_is_still_refused() {
+    const PATH: &str = "recover-2238-occupied.md";
+    const TAKEN: &str = "recover-2238-taken.md";
+    let (tmp, session) = make_vault(|_| {});
+    session.scan_initial(&CancelToken::new()).unwrap();
+    session.save_text(PATH, RECOVERED, None).unwrap();
+    session.delete_file(PATH).unwrap();
+    session.scan_initial(&CancelToken::new()).unwrap();
+    // Written outside the index, so the remnant stays listed.
+    std::fs::write(tmp.path().join(PATH), b"occupant\n").unwrap();
+    std::fs::write(tmp.path().join(TAKEN), b"taken\n").unwrap();
+    let listener = Arc::new(RecordingListener::default());
+    session.register_event_listener(listener.clone());
+
+    assert!(matches!(
+        session.recover_deleted_file(PATH),
+        Err(VaultError::DestinationExists { .. })
+    ));
+    assert!(matches!(
+        session.recover_deleted_file_as(PATH, TAKEN),
+        Err(VaultError::DestinationExists { .. })
+    ));
+
+    assert_eq!(
+        std::fs::read_to_string(tmp.path().join(PATH)).unwrap(),
+        "occupant\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(tmp.path().join(TAKEN)).unwrap(),
+        "taken\n"
+    );
+    assert!(
+        session
+            .remnant_logs()
+            .iter()
+            .any(|remnant| remnant.effective_path == PATH),
+        "a refused recovery took the note off the Deleted list"
+    );
+    assert!(
+        changes_of(&listener).is_empty(),
+        "a refused recovery announced a change"
+    );
+}
+
 #[test]
 fn scan_emits_the_phase_lifecycle_in_order() {
     let (_tmp, session) = make_vault(|p| {

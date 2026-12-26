@@ -583,6 +583,36 @@ pub enum CreateExclusiveOutcome {
     },
 }
 
+/// The typed outcome of a deleted file's recovery (#2238): the shape of
+/// [`CreateExclusiveOutcome`], for `recover_deleted_file` and
+/// `recover_deleted_file_as`.
+///
+/// A recovery publishes the remnant's bytes through the same no-replace
+/// create, so it has the same two failure classes. An `Err` is a REFUSAL:
+/// nothing was written (no history, a failed integrity check, an occupied
+/// destination, an invalid path). `PublishedUnindexed` means the bytes
+/// landed and the index step then failed: the note is on disk, off the
+/// Deleted list and announced as `Created`, and the next scan indexes it.
+/// Hosts that saw one `Err` for both reported a recovered note as a
+/// recovery that failed.
+#[derive(Debug)]
+pub enum RecoverDeletedOutcome {
+    /// Written, indexed and committed, with the history re-bound: the
+    /// ordinary success.
+    Committed(SaveReport),
+    /// The bytes are on disk at `path` (hash `content_hash`); the index
+    /// did not record them, and the history's re-binding rolled back with
+    /// the index row. The note is real: do not recover it again or under
+    /// another name. `error` is the post-publish failure.
+    PublishedUnindexed {
+        path: String,
+        content_hash: String,
+        /// The recovered file's identity.
+        file_identity: Option<String>,
+        error: VaultError,
+    },
+}
+
 /// Internal split of a create-if-absent failure at the write boundary.
 pub(crate) enum CreateFailure {
     /// Nothing landed.
@@ -596,8 +626,8 @@ pub(crate) enum CreateFailure {
 }
 
 impl CreateFailure {
-    /// The pre-#1123 shape: one error either way (the bytes-create and
-    /// deleted-file-recovery paths keep it).
+    /// The pre-#1123 shape: one error either way (the bytes-create path
+    /// keeps it).
     fn into_error(self) -> VaultError {
         match self {
             CreateFailure::Refused(error) | CreateFailure::Published { error, .. } => error,
@@ -6804,7 +6834,12 @@ impl VaultSession {
     /// **exclusively** (never clobbering an occupant), and re-bind the
     /// remnant log so the recovered file KEEPS its pre-deletion
     /// history — the recovery save appends onto it (O-3 #541).
-    pub fn recover_deleted_file(&self, path: &str) -> Result<SaveReport, VaultError> {
+    ///
+    /// `Err` is a refusal with nothing written (`DestinationExists` for an
+    /// occupant). `Ok(PublishedUnindexed)` means the bytes landed and the
+    /// index step failed: the recovery happened, so a host finishes it as
+    /// one (#2238, [`RecoverDeletedOutcome`]).
+    pub fn recover_deleted_file(&self, path: &str) -> Result<RecoverDeletedOutcome, VaultError> {
         let remnant = self
             .remnant_logs()
             .into_iter()
@@ -6822,12 +6857,13 @@ impl VaultSession {
     /// content lands at `destination` via the same no-clobber
     /// machinery, and the remnant log re-binds to the new path (its
     /// history — including the pre-delete versions — follows the
-    /// file, immediately queryable through the O-5 repopulation).
+    /// file, immediately queryable through the O-5 repopulation). Its
+    /// outcome is `recover_deleted_file`'s (#2238).
     pub fn recover_deleted_file_as(
         &self,
         path: &str,
         destination: &str,
-    ) -> Result<SaveReport, VaultError> {
+    ) -> Result<RecoverDeletedOutcome, VaultError> {
         let remnant = self
             .remnant_logs()
             .into_iter()
@@ -6843,11 +6879,17 @@ impl VaultSession {
     /// verify the remnant's content, publish it exclusively at
     /// `destination` with the log re-bound, and drop the remnant from
     /// the Deleted list.
+    ///
+    /// #2238: both landed arms take the remnant off the list and fire
+    /// `Created`; only a refusal, with nothing written, is an `Err`. The
+    /// list is held in memory, so taking the remnant off it has no failure
+    /// to report once the bytes have landed: only a poisoned lock stops it,
+    /// and that panics here as at every other use of the lock.
     fn recover_remnant_to(
         &self,
         remnant: RemnantLog,
         destination: &str,
-    ) -> Result<SaveReport, VaultError> {
+    ) -> Result<RecoverDeletedOutcome, VaultError> {
         let entries =
             crate::oplog::read_oplog_in(&self.interior, &remnant.stem).map_err(VaultError::Io)?;
         let content = crate::oplog::reconstruct_at_tail(&entries).map_err(|e| {
@@ -6862,25 +6904,37 @@ impl VaultSession {
                 reason: "deleted-file history failed integrity verification".into(),
             });
         }
-        let report = self
-            .create_exclusive_binding(
-                destination,
-                content.as_bytes(),
-                &content,
-                Some(&content),
-                Some(&remnant.stem),
-                &|_| Ok(()),
-            )
-            .map_err(CreateFailure::into_error)?;
-        // The remnant is a remnant no more (one lock hold: retain +
-        // generation bump are atomic together).
+        let outcome = match self.create_exclusive_binding(
+            destination,
+            content.as_bytes(),
+            &content,
+            Some(&content),
+            Some(&remnant.stem),
+            &|_| Ok(()),
+        ) {
+            Ok(report) => RecoverDeletedOutcome::Committed(report),
+            Err(CreateFailure::Refused(error)) => return Err(error),
+            Err(CreateFailure::Published {
+                content_hash,
+                file_identity,
+                error,
+            }) => RecoverDeletedOutcome::PublishedUnindexed {
+                path: destination.to_string(),
+                content_hash,
+                file_identity,
+                error,
+            },
+        };
+        // The remnant is a remnant no more, whether or not the index
+        // recorded the recovered file (one lock hold: retain + generation
+        // bump are atomic together).
         {
             let mut guard = self.remnant_logs.lock().expect("remnant logs mutex");
             guard.0 += 1;
             guard.1.retain(|r| r.stem != remnant.stem);
         }
         self.notify_file_change(FileChangeKind::Created, destination, None);
-        Ok(report)
+        Ok(outcome)
     }
 
     /// Create-if-absent write (O-3 #541): `save_text` silently
