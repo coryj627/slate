@@ -534,6 +534,10 @@ internal sealed partial class WorkspaceViewModel
         }
 
         int index = group.Tabs.IndexOf(tab);
+        // Plan 47 CB-46 (#2249): a tab closed while another is open leaves that one open, as
+        // on the Mac. By place alone the tab after the closed one took over, and the tab
+        // control handed it the keys.
+        bool wasOpen = ReferenceEquals(group.ActiveTab, tab);
         // The closed tab is named among the tabs it leaves, BEFORE it leaves
         // them (codex PR 3 round 8); its successor, below, after.
         string closedName = group.SpokenNameOf(tab);
@@ -552,10 +556,15 @@ internal sealed partial class WorkspaceViewModel
         ReleaseGraphDocumentIfUnreferenced();
         WorkspaceTabViewModel? successor = group.Tabs.Count == 0
             ? null
-            : group.Tabs[Math.Min(index, group.Tabs.Count - 1)];
+            : !wasOpen && group.ActiveTab is WorkspaceTabViewModel open && group.Tabs.Contains(open)
+                ? open
+                : group.Tabs[Math.Min(index, group.Tabs.Count - 1)];
         group.ActiveTab = successor;
+        // The successor is named active only in the active pane: a tab closed in another pane
+        // leaves that pane as it was, and "y is active" would name a tab the reader isn't in.
         _announce(new A11yEvent.TabClosed(
-            closedName, successor is null ? null : group.SpokenNameOf(successor)));
+            closedName,
+            successor is null || !ReferenceEquals(ActiveGroup, group) ? null : group.SpokenNameOf(successor)));
         if (group.Tabs.Count == 0 && Groups.Count > 1)
         {
             RemoveEmptyGroup(group);
