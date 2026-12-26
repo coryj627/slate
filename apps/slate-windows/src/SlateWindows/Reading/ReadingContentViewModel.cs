@@ -2106,6 +2106,13 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
         return true;
     }
 
+    /// <summary>Plan 47 CB-46 PR 46-90 (#2248, Codex round 2): a stream of
+    /// the current generation is running, so <see cref="CompleteProjectionNow"/>
+    /// can deliver what waits for a later chunk. False while a refresh's
+    /// fetch has not published: a stream the refresh replaced is of an older
+    /// generation and ends at its next step.</summary>
+    internal bool StreamsCurrentGeneration => _stream is { Done: false } stream && stream.Generation == _generation;
+
     private void QueueStreamStep(ProjectionStream stream) =>
         _ = _dispatcher!.InvokeAsync(
             () => RunPublishStep(

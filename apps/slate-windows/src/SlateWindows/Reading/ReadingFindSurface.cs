@@ -32,8 +32,13 @@ internal sealed class ReadingFindSurface : IFindInNoteSurface
 
     public FindInNoteMode Mode => FindInNoteMode.Reading;
 
-    /// <summary>Never the "Loading reading view…" placeholder.</summary>
-    public bool IsSearchable => _surface.ShowsSearchableContent;
+    /// <summary>Never the "Loading reading view…" placeholder. Plan 47
+    /// CB-46 PR 46-90 (#2248, Codex round 2): nor a view whose caret put-back
+    /// waits for a refresh that no stream can deliver yet
+    /// (<see cref="ReadingSurface.CaretWaitsForRefresh"/>): a query or a step
+    /// asked then is answered once, from the place, when the refresh's build
+    /// lands it, as one asked on the placeholder is.</summary>
+    public bool IsSearchable => _surface.ShowsSearchableContent && !_surface.CaretWaitsForRefresh;
 
     public ITextSource Text => Index.Text;
 

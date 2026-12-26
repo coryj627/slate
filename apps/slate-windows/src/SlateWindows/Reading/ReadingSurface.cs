@@ -1959,6 +1959,20 @@ internal sealed class ReadingSurface : RichTextBox
         _calloutCaret = null;
     }
 
+    /// <summary>Plan 47 CB-46 PR 46-90 (#2248, Codex round 2): a caret
+    /// put-back waits for the refresh in flight, and no stream can deliver it
+    /// yet: the refresh's fetch has not published, and a stream it replaced
+    /// is stale. The caret is then the first chunk's, not the reader's, so
+    /// the find bar waits (<see cref="ReadingFindSurface.IsSearchable"/>)
+    /// rather than search from it, since a find result would end the place.
+    /// A refresh in flight alone is not this state: it lasts a whole streamed
+    /// build, so every streamed rebuild or reload with a far anchor would
+    /// answer a query with "Waiting for the reading view." instead of the
+    /// count, though its stream can deliver the place at once.</summary>
+    internal bool CaretWaitsForRefresh =>
+        (_deferredCaretAnchor is not null || _calloutCaret is not null)
+        && _model is { RefreshInFlight: true, StreamsCurrentGeneration: false };
+
     /// <summary>Plan 47 CB-26 (the red team's L1): the model a callout element
     /// was made for, so one a client held across a tab switch does not fold
     /// through the other tab's store.</summary>
