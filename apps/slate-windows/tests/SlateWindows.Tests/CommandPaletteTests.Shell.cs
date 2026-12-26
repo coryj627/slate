@@ -260,14 +260,17 @@ public sealed partial class CommandPaletteTests
         }
 
         /// <summary>A workspace with no tab open, attached through the lifecycle's own setter,
-        /// so the shell shows the empty pane's launcher.</summary>
-        public WorkspaceViewModel AttachEmptyWorkspace()
+        /// so the shell shows the empty pane's launcher. <paramref name="dirtyCloseDecision"/>
+        /// answers an unsaved tab's close prompt, for a fact that closes one.</summary>
+        public WorkspaceViewModel AttachEmptyWorkspace(
+            Func<WorkspaceTabViewModel, WorkspaceDirtyNavigationDecision>? dirtyCloseDecision = null)
         {
             _workspace = new WorkspaceViewModel(
                 _session,
                 _fixture.Root,
                 () => [],
                 _ => { },
+                dirtyCloseDecision: dirtyCloseDecision,
                 startInteractionBackgroundWork: false,
                 preferencesStore: new AppPreferencesStore(Path.Combine(_fixture.Root, "preferences.json")));
             SetProperty(nameof(VaultLifecycleViewModel.Workspace), _workspace);
