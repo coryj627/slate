@@ -696,6 +696,368 @@ fn post_rebuild_deletion_lists_with_unknown_timestamp() {
     assert!(entry.recoverable);
 }
 
+/// The remnant set in stem order, for comparing two reads of it.
+fn sorted_remnants(session: &VaultSession) -> Vec<RemnantLog> {
+    let mut remnants = session.remnant_logs();
+    remnants.sort_by(|a, b| a.stem.cmp(&b.stem));
+    remnants
+}
+
+/// #2230: a note deleted through Slate is on the Deleted list as soon as
+/// the delete lands, before any scan, with its time, its size and its
+/// Restore. The next scan makes the same remnant and the same row.
+#[test]
+fn a_deleted_note_is_listed_before_any_scan_as_the_scan_lists_it() {
+    let (_tmp, session) = make_vault(|_| {});
+    session.scan_initial(&CancelToken::new()).unwrap();
+    let r0 = session.save_text("gone.md", "first\n", None).unwrap();
+    session
+        .save_text("gone.md", "first\nlast\n", Some(&r0.new_content_hash))
+        .unwrap();
+    session.delete_file("gone.md").unwrap();
+
+    let before_scan = session.list_deleted_files(Paging::first(10)).unwrap();
+    assert_eq!(
+        before_scan.total_filtered, 1,
+        "the deleted note is listed before any scan"
+    );
+    let entry = &before_scan.items[0];
+    assert_eq!(entry.path, "gone.md");
+    assert!(entry.recoverable);
+    assert_eq!(entry.size_bytes, Some("first\nlast\n".len() as u64));
+    assert!(
+        entry.deleted_at_ms.is_some(),
+        "the delete's journal time joins the row"
+    );
+    let remnants_before_scan = sorted_remnants(&session);
+
+    session.scan_initial(&CancelToken::new()).unwrap();
+    assert_eq!(
+        sorted_remnants(&session),
+        remnants_before_scan,
+        "the scan makes the remnant the delete made: stem, path, tail and time"
+    );
+    assert_eq!(
+        session.list_deleted_files(Paging::first(10)).unwrap().items,
+        before_scan.items,
+        "the scan lists the row the delete listed"
+    );
+}
+
+/// #2230: a folder's Delete lists each of its notes saved through Slate
+/// before any scan, and no row for a note never saved through Slate (the
+/// honesty rule). The next scan makes the same remnants.
+#[test]
+fn a_deleted_folders_saved_notes_are_listed_before_any_scan() {
+    let (_tmp, session) = make_vault(|p| {
+        p.write_file("box/never-saved.md", b"on disk only\n")
+            .unwrap();
+    });
+    session.scan_initial(&CancelToken::new()).unwrap();
+    session.save_text("box/a.md", "alpha\n", None).unwrap();
+    session.save_text("box/b.md", "beta\n", None).unwrap();
+    session.delete_folder("box").unwrap();
+
+    let page = session.list_deleted_files(Paging::first(10)).unwrap();
+    let mut rows: Vec<(&str, Option<u64>, bool)> = page
+        .items
+        .iter()
+        .map(|e| (e.path.as_str(), e.size_bytes, e.recoverable))
+        .collect();
+    rows.sort();
+    assert_eq!(
+        rows,
+        vec![("box/a.md", Some(6), true), ("box/b.md", Some(5), true)],
+        "each saved note of the folder is listed, the never-saved one is not"
+    );
+    let remnants_before_scan = sorted_remnants(&session);
+
+    session.scan_initial(&CancelToken::new()).unwrap();
+    assert_eq!(sorted_remnants(&session), remnants_before_scan);
+}
+
+/// #2230: Batch Trash lists each trashed note saved through Slate before
+/// any scan, each with the batch's journal time.
+#[test]
+fn batch_trashed_notes_are_listed_before_any_scan_with_their_times() {
+    use crate::structural_batch::{BatchTrashRequest, BatchTrashState, StructuralBatchItem};
+    let (_tmp, session) = make_vault(|_| {});
+    session.scan_initial(&CancelToken::new()).unwrap();
+    session.save_text("one.md", "one\n", None).unwrap();
+    session.save_text("two.md", "two\n", None).unwrap();
+    let item = |path: &str| StructuralBatchItem {
+        path: path.to_string(),
+        is_directory: false,
+    };
+    let report = session
+        .batch_trash(BatchTrashRequest {
+            items: vec![item("one.md"), item("two.md")],
+        })
+        .unwrap();
+    assert_eq!(report.state, BatchTrashState::Succeeded);
+
+    let page = session.list_deleted_files(Paging::first(10)).unwrap();
+    let mut paths: Vec<&str> = page.items.iter().map(|e| e.path.as_str()).collect();
+    paths.sort();
+    assert_eq!(paths, vec!["one.md", "two.md"]);
+    assert!(
+        page.items
+            .iter()
+            .all(|e| e.recoverable && e.deleted_at_ms.is_some()),
+        "{:?}",
+        page.items
+    );
+    let remnants_before_scan = sorted_remnants(&session);
+
+    session.scan_initial(&CancelToken::new()).unwrap();
+    assert_eq!(sorted_remnants(&session), remnants_before_scan);
+}
+
+/// #2230: a note deleted since the last scan can be restored at once, and
+/// it leaves the Deleted list for good.
+#[test]
+fn a_note_deleted_since_the_last_scan_recovers_and_leaves_the_list() {
+    let (_tmp, session) = make_vault(|_| {});
+    session.scan_initial(&CancelToken::new()).unwrap();
+    session.save_text("back.md", "kept\n", None).unwrap();
+    session.delete_file("back.md").unwrap();
+
+    let outcome = session.recover_deleted_file("back.md").unwrap();
+    assert!(
+        matches!(outcome, RecoverDeletedOutcome::Committed(_)),
+        "{outcome:?}"
+    );
+    assert_eq!(session.read_text("back.md").unwrap(), "kept\n");
+    assert_eq!(
+        session
+            .list_deleted_files(Paging::first(10))
+            .unwrap()
+            .total_filtered,
+        0,
+        "the recovered note leaves the Deleted list"
+    );
+    assert!(session.remnant_logs().is_empty());
+
+    session.scan_initial(&CancelToken::new()).unwrap();
+    assert_eq!(
+        session
+            .list_deleted_files(Paging::first(10))
+            .unwrap()
+            .total_filtered,
+        0,
+        "and the scan does not bring it back"
+    );
+}
+
+/// #2230: a delete changes the deleted-files set, so a page cursor taken
+/// before it is refused after it, as one taken before a recovery is.
+#[test]
+fn a_delete_refuses_a_deleted_files_cursor_taken_before_it() {
+    let (_tmp, session) = make_vault(|_| {});
+    session.scan_initial(&CancelToken::new()).unwrap();
+    for i in 0..3 {
+        let path = format!("d{i}.md");
+        session
+            .save_text(&path, &format!("body {i}\n"), None)
+            .unwrap();
+        session.delete_file(&path).unwrap();
+    }
+    session.scan_initial(&CancelToken::new()).unwrap();
+    let p1 = session.list_deleted_files(Paging::first(1)).unwrap();
+    assert_eq!(p1.total_filtered, 3);
+    let cursor = p1.next_cursor.clone().expect("more pages");
+
+    session.save_text("d3.md", "body 3\n", None).unwrap();
+    session.delete_file("d3.md").unwrap();
+
+    let err = session
+        .list_deleted_files(Paging::after(cursor, 1))
+        .unwrap_err();
+    assert!(
+        matches!(&err, VaultError::InvalidArgument { message }
+            if message == "deleted files changed, restart paging"),
+        "got {err:?}"
+    );
+    let fresh = session.list_deleted_files(Paging::first(10)).unwrap();
+    assert_eq!(fresh.total_filtered, 4);
+}
+
+/// Guard (#2230): a deleted note whose path is a live file again before
+/// the list is read is not listed, as a scan then lists nothing for its
+/// log (the reconcile quarantines a log whose path has a file with its
+/// own log).
+#[test]
+fn a_deleted_note_recreated_before_the_list_is_read_is_not_listed() {
+    let (_tmp, session) = make_vault(|_| {});
+    session.scan_initial(&CancelToken::new()).unwrap();
+    session.save_text("again.md", "old life\n", None).unwrap();
+    session.delete_file("again.md").unwrap();
+    session.save_text("again.md", "new life\n", None).unwrap();
+
+    assert_eq!(
+        session
+            .list_deleted_files(Paging::first(10))
+            .unwrap()
+            .total_filtered,
+        0
+    );
+    session.scan_initial(&CancelToken::new()).unwrap();
+    assert_eq!(
+        session
+            .list_deleted_files(Paging::first(10))
+            .unwrap()
+            .total_filtered,
+        0
+    );
+}
+
+/// Guard (#2230): after a delete and a scan, each log is one remnant and
+/// each path one row, however often the set is read.
+#[test]
+fn a_delete_then_a_scan_lists_each_remnant_once() {
+    let (_tmp, session) = make_vault(|_| {});
+    session.scan_initial(&CancelToken::new()).unwrap();
+    session.save_text("twice.md", "body\n", None).unwrap();
+    session.delete_file("twice.md").unwrap();
+    session.scan_initial(&CancelToken::new()).unwrap();
+
+    let remnants = sorted_remnants(&session);
+    assert_eq!(remnants.len(), 1, "{remnants:?}");
+    assert_eq!(remnants[0].effective_path, "twice.md");
+    assert_eq!(
+        session
+            .list_deleted_files(Paging::first(10))
+            .unwrap()
+            .total_filtered,
+        1
+    );
+    assert_eq!(sorted_remnants(&session), remnants);
+}
+
+/// Guard (#2230): a deleted note whose log is past retention is not
+/// listed, before or after the scan, and the scan reclaims its log. The
+/// limit stands as it stood: such a note never had a row.
+#[test]
+fn a_deleted_note_past_retention_is_not_listed() {
+    let (_tmp, session) = make_vault(|_| {});
+    session.scan_initial(&CancelToken::new()).unwrap();
+    session.save_text("aged.md", "body\n", None).unwrap();
+    let stem: String = session
+        .conn
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT oplog_name FROM files WHERE path = 'aged.md'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    // The note's log, rewritten with one entry from 200 days ago.
+    let cache_dir = &session.config.cache_dir;
+    let old_ts = now_ms() - 200 * 24 * 60 * 60 * 1000;
+    std::fs::remove_file(crate::oplog::oplog_path_for_name(cache_dir, &stem)).unwrap();
+    assert!(crate::oplog::try_create_log(cache_dir, &stem, "aged.md").unwrap());
+    crate::oplog::append_entry(
+        cache_dir,
+        &stem,
+        "aged.md",
+        &crate::oplog::OpLogEntry {
+            timestamp_ms: old_ts,
+            user_actor_id: "t".into(),
+            op_kind: crate::OpKind::WholeFileReplace,
+            content_hash_before: String::new(),
+            content_hash_after: hash("body\n"),
+            payload_bytes: b"body\n".to_vec(),
+        },
+    )
+    .unwrap();
+    session.delete_file("aged.md").unwrap();
+
+    assert_eq!(
+        session
+            .list_deleted_files(Paging::first(10))
+            .unwrap()
+            .total_filtered,
+        0
+    );
+    session.scan_initial(&CancelToken::new()).unwrap();
+    assert_eq!(
+        session
+            .list_deleted_files(Paging::first(10))
+            .unwrap()
+            .total_filtered,
+        0
+    );
+    assert!(
+        !crate::oplog::oplog_path_for_name(cache_dir, &stem).exists(),
+        "the scan reclaims the log"
+    );
+}
+
+/// #2230: a note deleted since the last scan is judged once. The first
+/// read of the list reads its log and keeps the verdict; a later read,
+/// with no delete or scan between, reads the log again only for the
+/// list's Restore check (as every row's is), and keeps the first verdict
+/// even though the log now says something else. The next scan judges it
+/// afresh.
+#[test]
+fn a_deleted_note_is_judged_once_until_the_next_scan() {
+    let (_tmp, session) = make_vault(|_| {});
+    session.scan_initial(&CancelToken::new()).unwrap();
+    session.save_text("gone.md", "first\n", None).unwrap();
+    session.delete_file("gone.md").unwrap();
+
+    let first = session.list_deleted_files(Paging::first(10)).unwrap();
+    assert_eq!(first.total_filtered, 1);
+    assert_eq!(first.items[0].path, "gone.md");
+    assert!(first.items[0].recoverable);
+    let judged = sorted_remnants(&session);
+    assert_eq!(judged.len(), 1, "{judged:?}");
+    let stem = judged[0].stem.clone();
+
+    // The log now names another path and another tail. Judging it again
+    // would give a remnant for "elsewhere.md".
+    let cache_dir = &session.config.cache_dir;
+    std::fs::remove_file(crate::oplog::oplog_path_for_name(cache_dir, &stem)).unwrap();
+    assert!(crate::oplog::try_create_log(cache_dir, &stem, "elsewhere.md").unwrap());
+    crate::oplog::append_entry(
+        cache_dir,
+        &stem,
+        "elsewhere.md",
+        &crate::oplog::OpLogEntry {
+            timestamp_ms: now_ms(),
+            user_actor_id: "t".into(),
+            op_kind: crate::OpKind::WholeFileReplace,
+            content_hash_before: String::new(),
+            content_hash_after: hash("other\n"),
+            payload_bytes: b"other\n".to_vec(),
+        },
+    )
+    .unwrap();
+
+    assert_eq!(
+        sorted_remnants(&session),
+        judged,
+        "a second read keeps the first verdict"
+    );
+    let second = session.list_deleted_files(Paging::first(10)).unwrap();
+    assert_eq!(second.total_filtered, 1);
+    assert_eq!(second.items[0].path, "gone.md");
+    assert!(
+        !second.items[0].recoverable,
+        "the Restore check reads the log as it is now: its tail is not the kept one"
+    );
+
+    session.scan_initial(&CancelToken::new()).unwrap();
+    let rescanned = sorted_remnants(&session);
+    assert_eq!(rescanned.len(), 1, "{rescanned:?}");
+    assert_eq!(rescanned[0].stem, stem);
+    assert_eq!(
+        rescanned[0].effective_path, "elsewhere.md",
+        "the scan judges the log afresh"
+    );
+}
+
 // --- History prefs (O-5 #543) -------------------------------------------
 
 #[test]
