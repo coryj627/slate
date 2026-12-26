@@ -1208,6 +1208,155 @@ public sealed class ReadingShellToggleTests
         }
     }, TimeSpan.FromSeconds(180), "The reading shell find place fixture timed out.");
 
+    /// <summary>
+    /// Plan 47 CB-46 PR 46-90 (#2248, the red team's finding 2): Ctrl+F from
+    /// the long note's tab after a split rebuilt its reading view, while the
+    /// reader's place on block 400 still waits for its chunk. The bar's keys
+    /// never reach the reading view, so nothing settled the place first: the
+    /// bar took its restore point on the first chunk's caret and searched from
+    /// there. Row "escape": a query with no match, then Escape once the note
+    /// had loaded, gave the caret back to block 0. Row "first-hit": the first
+    /// hit was the one above the place (block 41), not the first at or after
+    /// it (block 410). Row "escape-after-reload", found on the way: the same
+    /// wait follows a same-item reload of the shown note (a rescan's reload of
+    /// a note changed outside Slate), whose CB-26 anchor waits for its chunk;
+    /// Ctrl+F from the note's tab item while it waits recorded the top on the
+    /// current branch too. The bar now settles the place first, as a key in
+    /// the view does.
+    /// </summary>
+    [Theory]
+    [InlineData("no such words", "Block 400.", "escape", "split")]
+    [InlineData("Block 41", "Block 410.", "first-hit", "split")]
+    [InlineData("no such words", "Block 400.", "escape-after-reload", "reload")]
+    public void AFindOpenedWhileTheKeptPlaceWaitsStartsFromThePlace(string query, string expected, string label, string route) => StaThread.RunPumped(() =>
+    {
+        using FixtureVault fixture = FixtureVault.Create(0, $"reading-shell-place-find-{label}");
+        File.WriteAllText(Path.Combine(fixture.Root, "long.md"), LongNote());
+        using VaultSession session = OpenScanned(fixture.Root);
+        var announced = new List<A11yEvent>();
+        (MainWindow shell, VaultLifecycleViewModel lifecycle, WorkspaceViewModel workspace) =
+            ShowShell(fixture.Root, session, announced);
+        try
+        {
+            WorkspaceTabViewModel longTab = OpenTab(workspace, "long.md");
+            ReadingContentViewModel reading = ToReadingModeHeardOnce(longTab, announced);
+            ReadingSurface before = ShownSurface(shell, reading);
+            PutCaretOn(before, "Block 400.");
+            WorkspaceGroupViewModel first = workspace.ActiveGroup;
+            FindInNoteViewModel find = longTab.FindInNote;
+
+            // The reader's Ctrl+F from the long note's tab, after the merge
+            // that shows the view's first chunk and before the chunk that
+            // holds block 400: the stream's later steps run at Background
+            // priority, after this Normal one.
+            ReadingSurface? after = null;
+            bool armed = false;
+            bool queued = false;
+            bool ran = false;
+            bool waited = false;
+            Exception? failure = null;
+            void OpenFindNow()
+            {
+                queued = true;
+                _ = shell.Dispatcher.BeginInvoke(
+                    System.Windows.Threading.DispatcherPriority.Normal,
+                    new Action(() =>
+                    {
+                        try
+                        {
+                            ReadingContentViewModel? current = longTab.Reading;
+                            after = current is null ? null : SurfaceOf(shell, current);
+                            waited = after is not null
+                                && (route == "split"
+                                    ? !ReferenceEquals(after, before)
+                                    : ReferenceEquals(after, before) && !ReferenceEquals(current, reading))
+                                && after.ShowsSearchableContent
+                                && current is { ProjectionComplete: false }
+                                && !CaretIn(after, "Block 400.");
+                            workspace.SelectGroupFromKeyboardFocus(first);
+                            Assert.True(workspace.OpenFindInNote(), "premise: Ctrl+F did not open the long note's find bar");
+                            shell.UpdateLayout();
+                            ReadingFindSurface attached = Assert.IsType<ReadingFindSurface>(find.Surface);
+                            Assert.Same(after, attached.Surface);
+                            find.Query = query;
+                            find.FlushPendingForTests();
+                        }
+                        catch (Exception exception)
+                        {
+                            failure = exception;
+                        }
+                        finally
+                        {
+                            ran = true;
+                        }
+                    }));
+            }
+            // The split rebuilds the note in a new view: its first chunk is
+            // the model's Document change. The reload keeps the view: its
+            // first chunk is the view's first searchable replacement.
+            void OpenFindAsTheRebuiltViewsFirstChunkShows(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+            {
+                if (route == "split" && armed && !queued
+                    && e.PropertyName == nameof(ReadingContentViewModel.Document) && reading.Document is not null)
+                {
+                    OpenFindNow();
+                }
+            }
+            void OpenFindAsTheReloadsFirstChunkShows(ReadingContentChange change)
+            {
+                if (route == "reload" && armed && !queued
+                    && change == ReadingContentChange.Replaced && before.ShowsSearchableContent)
+                {
+                    OpenFindNow();
+                }
+            }
+            reading.PropertyChanged += OpenFindAsTheRebuiltViewsFirstChunkShows;
+            before.ContentChanged += OpenFindAsTheReloadsFirstChunkShows;
+            try
+            {
+                armed = true;
+                if (route == "split")
+                {
+                    workspace.SplitRightCommand.Execute(null);
+                }
+                else
+                {
+                    longTab.ReloadKeepingQueuedSave();
+                    Assert.NotSame(reading, longTab.Reading);
+                }
+                Assert.True(
+                    PumpedDispatcher.PumpUntil(
+                        () => ran && (failure is not null || longTab.Reading is { } model && Settled(model)),
+                        TimeSpan.FromSeconds(60)),
+                    "the view's projection never completed");
+                PumpedDispatcher.Drain();
+            }
+            finally
+            {
+                reading.PropertyChanged -= OpenFindAsTheRebuiltViewsFirstChunkShows;
+                before.ContentChanged -= OpenFindAsTheReloadsFirstChunkShows;
+            }
+            Assert.True(failure is null, $"the reader's Ctrl+F failed: {failure}");
+            Assert.True(waited, $"premise: after the {route} the find bar did not open while the place waited");
+            Assert.True(find.IsOpen, "premise: the find bar closed");
+            if (label.StartsWith("escape", StringComparison.Ordinal))
+            {
+                Assert.Equal(0, find.TotalCount);
+                find.Close();
+                PumpedDispatcher.Drain();
+            }
+            else
+            {
+                Assert.True(find.CurrentIndex > 0, "premise: the find bar made no hit current");
+            }
+            Assert.True(CaretIn(after!, expected), $"the caret is on \"{CaretLine(after!)}\", not on \"{expected}\"");
+        }
+        finally
+        {
+            CloseShell(shell, lifecycle, workspace);
+        }
+    }, TimeSpan.FromSeconds(180), "The reading shell find wait fixture timed out.");
+
     /// <summary>Opens a note in a new tab of the active group and returns
     /// the tab once it is the active one.</summary>
     private static WorkspaceTabViewModel OpenTab(WorkspaceViewModel workspace, string path)
