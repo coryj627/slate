@@ -796,6 +796,15 @@ internal sealed partial class FilesSidebarViewModel
             return;
         }
 
+        // Plan 47 CB-46 PR 46-21b (#2094): a named row waits for the answer of
+        // an open from elsewhere that is asked (OpenAnsweredInTheWorkspace); a
+        // focus restore that names no row runs now, as before.
+        if (_pendingSelectPath is not null && HoldsRowsForAnOpen)
+        {
+            _rowHeldForAnOpen = true;
+            return;
+        }
+
         _pendingTreeFocusRestore = false;
         string? pending = _pendingSelectPath;
         _pendingSelectPath = null;
@@ -1257,6 +1266,15 @@ internal sealed partial class FilesSidebarViewModel
     {
         if (_pendingRenameArmPath is not string pending)
         {
+            return;
+        }
+
+        // Plan 47 CB-46 PR 46-21b (#2094): an open from elsewhere is asked and
+        // not answered (its gate's dialog runs a modal loop): the arm waits for
+        // its answer, which drops it or runs it (OpenAnsweredInTheWorkspace).
+        if (HoldsRowsForAnOpen)
+        {
+            _rowHeldForAnOpen = true;
             return;
         }
 

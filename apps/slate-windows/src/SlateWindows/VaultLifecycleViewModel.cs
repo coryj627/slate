@@ -1489,6 +1489,8 @@ internal sealed partial class VaultLifecycleViewModel
         if (workspace is not null)
         {
             workspace.FileOpened -= Workspace_FileOpened;
+            workspace.OpenAsked -= Workspace_OpenAsked;
+            workspace.OpenAnswered -= Workspace_OpenAnswered;
             workspace.EditorTagActivated -= Workspace_EditorTagActivated;
             workspace.ReadingTagActivated -= Workspace_ReadingTagActivated;
             workspace.FocusBoundaryRequested -= Workspace_FocusBoundaryRequested;
@@ -1672,6 +1674,8 @@ internal sealed partial class VaultLifecycleViewModel
         var switcher = new QuickSwitcherViewModel(session, root, _announce);
 
         workspace.FileOpened += Workspace_FileOpened;
+        workspace.OpenAsked += Workspace_OpenAsked;
+        workspace.OpenAnswered += Workspace_OpenAnswered;
         workspace.EditorTagActivated += Workspace_EditorTagActivated;
         workspace.ReadingTagActivated += Workspace_ReadingTagActivated;
         workspace.FocusBoundaryRequested += Workspace_FocusBoundaryRequested;
@@ -2390,10 +2394,21 @@ internal sealed partial class VaultLifecycleViewModel
     private void Workspace_FileOpened(object? sender, string path)
     {
         QuickSwitcher?.RecordOpen(path);
-        // Plan 47 CB-39: an open is the reader's newer gesture; a Reveal still
-        // waiting ends, so its seat never opens its note over this one.
+        // Plan 47 CB-39: a silent seat's note that opened has had its open. The
+        // open's intent comes with its ask and its answer (PR 46-21b, #2094).
         FileSidebar?.NoteOpenedInTheWorkspace(path);
     }
+
+    /// <summary>Plan 47 CB-46 PR 46-21b (#2094): an open was asked, before the
+    /// workspace's dirty-tab gate: the Files sidebar takes its place among its
+    /// intents now.</summary>
+    private void Workspace_OpenAsked(object? sender, string path) =>
+        FileSidebar?.OpenAskedInTheWorkspace(path);
+
+    /// <summary>Plan 47 CB-46 PR 46-21b (#2094): the open asked last was answered,
+    /// opened or refused.</summary>
+    private void Workspace_OpenAnswered(object? sender, (string Path, bool Opened) answer) =>
+        FileSidebar?.OpenAnsweredInTheWorkspace(answer.Path, answer.Opened);
 
     /// <summary>W5-3 (T7): a template note was written outside the
     /// sidebar's own mutation paths, which refresh inline — this one

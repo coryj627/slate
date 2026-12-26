@@ -3179,6 +3179,19 @@ internal sealed partial class WorkspaceViewModel : BindableBase, IDisposable
     }
 
     public event EventHandler<string>? FileOpened;
+
+    /// <summary>Plan 47 CB-46 PR 46-21b (#2094): an open of a path was asked. Raised
+    /// before the dirty-tab gate, whose dialog runs a modal loop, so the Files
+    /// sidebar takes the open's place among its intents at the gesture, and work
+    /// published inside the loop finds it there. Every ask is answered once, by
+    /// <see cref="OpenAnswered"/>.</summary>
+    public event EventHandler<string>? OpenAsked;
+
+    /// <summary>Plan 47 CB-46 PR 46-21b (#2094): the open <see cref="OpenAsked"/>
+    /// announced has ended: opened (after <see cref="FileOpened"/>), refused (the
+    /// gate's Cancel, a failed save, a failed load) or thrown. An open asked inside
+    /// the gate's loop is answered before the open whose gate it is.</summary>
+    public event EventHandler<(string Path, bool Opened)>? OpenAnswered;
     public event EventHandler<string>? EditorTagActivated;
 
     /// <summary>W5-2 SD-4: a reading-view tag activation, bound for the
@@ -3736,14 +3749,25 @@ internal sealed partial class WorkspaceViewModel : BindableBase, IDisposable
         }
 
         WorkspaceItemState item = ItemForPath(path);
-        if (TryOpenItem(item, target, requestEditorFocus, fromSelection))
+        // Plan 47 CB-46 PR 46-21b (#2094): the open is asked before the dirty-tab
+        // gate and answered after it, opened or not.
+        OpenAsked?.Invoke(this, path);
+        bool opened = false;
+        try
         {
-            FileOpened?.Invoke(this, path);
-            Persist();
-            return true;
+            opened = TryOpenItem(item, target, requestEditorFocus, fromSelection);
+            if (opened)
+            {
+                FileOpened?.Invoke(this, path);
+                Persist();
+            }
+        }
+        finally
+        {
+            OpenAnswered?.Invoke(this, (path, opened));
         }
 
-        return false;
+        return opened;
     }
 
     public void OpenGraph()

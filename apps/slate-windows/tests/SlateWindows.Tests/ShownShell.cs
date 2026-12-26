@@ -56,10 +56,19 @@ internal sealed class ShownShell : IDisposable
     {
     }
 
+    /// <summary>Plan 47 CB-46 PR 46-21b (#2094): with the answer an open's unsaved prompt
+    /// gets, for a fact on an open that meets it. A factory: a constructor taking it would
+    /// be ambiguous beside the close prompt's for a null argument.</summary>
+    public static ShownShell WithNavigationDecision(
+        Func<WorkspaceTabViewModel, WorkspaceItemState, WorkspaceDirtyNavigationDecision> dirtyNavigationDecision,
+        params (string Path, string Text)[] notes) =>
+        new(null, startInteractionBackgroundWork: true, notes, dirtyNavigationDecision);
+
     private ShownShell(
         Func<WorkspaceTabViewModel, WorkspaceDirtyNavigationDecision>? dirtyCloseDecision,
         bool startInteractionBackgroundWork,
-        (string Path, string Text)[] notes)
+        (string Path, string Text)[] notes,
+        Func<WorkspaceTabViewModel, WorkspaceItemState, WorkspaceDirtyNavigationDecision>? dirtyNavigationDecision = null)
     {
         Assert.Null(Application.Current);
         // #1832: the app's window thread always has the dispatcher's context, and every
@@ -88,7 +97,14 @@ internal sealed class ShownShell : IDisposable
         }
 
         Workspace = new WorkspaceViewModel(
-            _session, _fixture.Root, Array.Empty<string>, Announced.Add, announceRendered: RenderedAnnounced.Add, dirtyCloseDecision: dirtyCloseDecision, startInteractionBackgroundWork: startInteractionBackgroundWork);
+            _session,
+            _fixture.Root,
+            Array.Empty<string>,
+            Announced.Add,
+            announceRendered: RenderedAnnounced.Add,
+            dirtyNavigationDecision: dirtyNavigationDecision,
+            dirtyCloseDecision: dirtyCloseDecision,
+            startInteractionBackgroundWork: startInteractionBackgroundWork);
         // Registers the pack: scheme and its application authority without
         // constructing an Application (TextBoxAccessibilityTests explains).
         System.Runtime.CompilerServices.RuntimeHelpers.RunClassConstructor(typeof(Application).TypeHandle);
