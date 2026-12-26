@@ -860,6 +860,66 @@ public sealed class CitationAsyncInterleavingTests : IDisposable
                     "# Cited\n\nChanged by another program.\n"),
             closeThePane: answer == "the pane close's save fails");
 
+    /// <summary>Plan 47 CB-46 (#1988, red team finding 3): cited.md's
+    /// citations have loaded and it has unsaved changes. The reader opens
+    /// other.md and chooses Yes, and while the save writes, with the window
+    /// enabled, presses Ctrl+Shift+J. The summary does not open inside the
+    /// save: the open that follows would put other.md under it. The press
+    /// waits for the open's end, which drops it, as it drops a press whose
+    /// note was left.</summary>
+    [Fact]
+    public void ACitationSummaryPressedWhileTheDirtyNavigationPromptsSaveWritesIsNotLeftOverTheNextNote()
+    {
+        StaThread.RunPumped(() =>
+        {
+            Assert.True(PanelWorkScheduler.CurrentContextIsUiDispatcher(),
+                "The save's citation summary fixture must own a serialized dispatcher context.");
+            var announced = new List<A11yEvent>();
+            using VaultSession session = OpenScanned();
+            System.Windows.Threading.Dispatcher window = System.Windows.Threading.Dispatcher.CurrentDispatcher;
+            int asked = 0;
+            using var workspace = new WorkspaceViewModel(
+                session, _fixture.Root, () => [], announced.Add,
+                dirtyNavigationDecision: (_, _) =>
+                {
+                    asked++;
+                    return WorkspaceDirtyNavigationDecision.Save;
+                },
+                startInteractionBackgroundWork: true);
+            workspace.OpenPath("cited.md");
+            PumpedDispatcher.PumpUntilDrained(QuiesceAsync(workspace));
+            Assert.Equal("cited.md", workspace.Citations.Path);
+            Assert.False(workspace.Citations.IsLoading);
+            WorkspaceTabViewModel tab = workspace.ActiveGroup.ActiveTab!;
+            bool pressed = false;
+            bool sheetInsideTheSave = false;
+            // Runs on the save worker before its write; the press runs on the
+            // window's thread, in the frame the save pumps.
+            tab.SaveWriteHookForTests = () => window.Invoke(() =>
+            {
+                workspace.OpenCitationSummary();
+                pressed = true;
+                sheetInsideTheSave = workspace.CitationSummary is not null;
+            });
+            try
+            {
+                tab.Text = "# Cited\n\nA citation [@knuth1984] and a ghost [@ghostkey], edited.\n";
+                workspace.OpenPath("other.md");
+            }
+            finally
+            {
+                tab.SaveWriteHookForTests = null;
+            }
+            PumpedDispatcher.PumpUntilDrained(QuiesceAsync(workspace));
+
+            Assert.Equal(1, asked);
+            Assert.True(pressed, "premise: the save never reached its write");
+            Assert.False(sheetInsideTheSave, "the citation summary opened inside the save");
+            Assert.Equal("other.md", workspace.ActiveGroup.ActiveTab!.Path);
+            AssertThePressWasDropped(workspace, announced, "other.md");
+        }, TimeSpan.FromSeconds(60), "The save's citation summary fixture timed out.");
+    }
+
     /// <summary>Plan 47 CB-46 (#1955, comment 6958267786): a parked press
     /// was answered in the same call as the publish that posts the leaf's
     /// count, and NVDA cancels speech for the sheet's ImportantMostRecent
