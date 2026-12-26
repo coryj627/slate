@@ -2941,7 +2941,9 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
         }
 
         // Plan 47 CB-39: the sidebar's own open took its intent at its gesture;
-        // the workspace's open it asks for takes none (NoteOpenedInTheWorkspace).
+        // the workspace's open it asks for takes none. Plan 47 CB-46 PR 46-21b
+        // (#2094): that open's ask reads the mark and clears it
+        // (OpenAskedInTheWorkspace); the finally puts back the outer value.
         bool outer = _sidebarOpening;
         _sidebarOpening = true;
         try

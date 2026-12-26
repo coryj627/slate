@@ -967,6 +967,300 @@ public sealed class RevealInFilesTests
         Assert.True(shell.EditorOf("park/here.md").IsKeyboardFocusWithin, $"the open's own landing did not put the keys in its editor; they are on {shell.KeysAt}");
     });
 
+    /// <summary>Plan 47 CB-46 PR 46-21b (#2094): as in the fact above, New note arms
+    /// the rename of the note it creates and opens it, its publication held, and the
+    /// reader types in it. The reader opens park/here.md as Quick Open opens a note,
+    /// and the open meets the unsaved prompt, under whose modal loop the create's
+    /// publication lands. The reader saves, or leaves the changes. The open is the
+    /// reader's newer gesture, asked before the prompt: the publication selects no
+    /// created row, says no "Selected:" and opens nothing under the prompt, the name
+    /// field does not take the keys, and the open lands them in park/here.md's
+    /// editor.</summary>
+    [Theory]
+    [InlineData("save")]
+    [InlineData("discard")]
+    public void AnOpenThatMeetsTheUnsavedPromptDropsACreatesRenameArm(string answer) => StaThread.RunPumped(() =>
+    {
+        using var shell = new RevealShell(heldTreeWork: true);
+        shell.CreateANoteAndTypeInItWhileItsPublicationIsHeld();
+        int asked = 0;
+        shell.NavigationDecision = (_, _) =>
+        {
+            if (++asked == 1)
+            {
+                shell.PublishTheHeldTreeWorkUnderAModalLoop();
+            }
+
+            return answer == "save" ? WorkspaceDirtyNavigationDecision.Save : WorkspaceDirtyNavigationDecision.Discard;
+        };
+        shell.Mark();
+
+        shell.Host.Workspace.OpenPath("park/here.md");
+        shell.SettleLoads();
+
+        Assert.True(asked > 0, "premise: the open did not meet the unsaved prompt");
+        Assert.Equal("park/here.md", shell.Host.Workspace.ActiveGroup.ActiveTab?.Path);
+        shell.AssertNeverSeated("Untitled.md");
+        Assert.NotEqual("Untitled.md", shell.Sidebar.MutationName);
+        Assert.False(shell.Host.Shell.SidebarMutationNameTextBox.IsKeyboardFocused, "the create's publication put the keys in the name field");
+        Assert.True(shell.EditorOf("park/here.md").IsKeyboardFocusWithin, $"the open did not land the keys in its editor; they are on {shell.KeysAt}");
+    });
+
+    /// <summary>Plan 47 CB-46 PR 46-21b (#2094), the lead's ruling (b): as in the
+    /// fact above, but the reader cancels the prompt and stays on Untitled.md. The
+    /// publication that lands under the prompt selects nothing there. Once the prompt
+    /// is answered, the create's rename hand-off runs as it would with no open asked:
+    /// Untitled.md is selected, "Selected: Untitled.md" is said once, and the name
+    /// field takes the keys.</summary>
+    [Fact]
+    public void AnOpenCancelledAtTheUnsavedPromptKeepsACreatesRenameHandOff() => StaThread.RunPumped(() =>
+    {
+        using var shell = new RevealShell(heldTreeWork: true);
+        shell.CreateANoteAndTypeInItWhileItsPublicationIsHeld();
+        int asked = 0;
+        string? selectedUnderThePrompt = null;
+        int linesUnderThePrompt = 0;
+        shell.NavigationDecision = (_, _) =>
+        {
+            if (++asked == 1)
+            {
+                shell.PublishTheHeldTreeWorkUnderAModalLoop();
+                selectedUnderThePrompt = shell.Sidebar.SelectedNode?.Path;
+                linesUnderThePrompt = shell.SelectedLinesSinceMark("Untitled.md");
+            }
+
+            return WorkspaceDirtyNavigationDecision.Cancel;
+        };
+        shell.Mark();
+
+        shell.Host.Workspace.OpenPath("park/here.md");
+        shell.SettleLoads();
+
+        Assert.True(asked > 0, "premise: the open did not meet the unsaved prompt");
+        Assert.Equal("Untitled.md", shell.Host.Workspace.ActiveGroup.ActiveTab?.Path);
+        Assert.NotEqual("Untitled.md", selectedUnderThePrompt);
+        Assert.Equal(0, linesUnderThePrompt);
+        shell.AssertSelectedOnBothHalves("Untitled.md");
+        Assert.Equal(1, shell.SelectedLinesSinceMark("Untitled.md"));
+        Assert.True(shell.Host.Shell.SidebarMutationNameTextBox.IsKeyboardFocused, $"the rename hand-off did not put the keys in the name field; they are on {shell.KeysAt}");
+    });
+
+    /// <summary>Plan 47 CB-46 PR 46-21b (#2094): a mutation's named row waits for the
+    /// answer of an open from elsewhere, as a create's rename arm does. park/here.md
+    /// has unsaved changes and a.md is selected in Files; Duplicate copies a.md, its
+    /// publication held, and asks for the copy's row. The reader opens b.md as Quick
+    /// Open opens a note, the open meets the unsaved prompt, and the duplicate's
+    /// publication lands under the prompt's modal loop. Leaving the changes opens
+    /// b.md, and the copy's row is never selected. Cancelling keeps the reader on
+    /// park/here.md, and the copy's row is selected once the prompt is answered, not
+    /// under it.</summary>
+    [Theory]
+    [InlineData("discard")]
+    [InlineData("cancel")]
+    public void AnOpenThatMeetsTheUnsavedPromptHoldsAMutationsNamedRowForItsAnswer(string answer) => StaThread.RunPumped(() =>
+    {
+        using var shell = new RevealShell(heldTreeWork: true);
+        shell.OpenAndParkKeysInTheEditor();
+        WorkspaceTabViewModel park = Assert.IsType<WorkspaceTabViewModel>(shell.Host.Workspace.ActiveGroup.ActiveTab);
+        MoveInTheEditor((ICSharpCode.AvalonEdit.Editing.TextArea)shell.EditorOf("park/here.md"), "typing");
+        Assert.True(park.IsDirty, "premise: typing left park/here.md without unsaved changes");
+        shell.SelectAndFocusRow("a.md");
+        shell.Host.Workspace.ActiveGroup.ActiveTab = park;
+        shell.Host.Settle();
+        Assert.Equal("a.md", shell.Sidebar.SelectedNode?.Path);
+        shell.HoldTreeWork();
+        shell.Sidebar.DuplicateCommand.Execute(null);
+        Assert.True(File.Exists(Path.Combine(shell.Host.Root, "a copy.md")), "premise: Duplicate did not copy a.md");
+        int asked = 0;
+        bool copySelectedUnderThePrompt = false;
+        shell.NavigationDecision = (_, _) =>
+        {
+            if (++asked == 1)
+            {
+                shell.PublishTheHeldTreeWorkUnderAModalLoop();
+                copySelectedUnderThePrompt = shell.Sidebar.SelectedNode?.Path == "a copy.md";
+            }
+
+            return answer == "cancel" ? WorkspaceDirtyNavigationDecision.Cancel : WorkspaceDirtyNavigationDecision.Discard;
+        };
+        shell.Mark();
+
+        shell.Host.Workspace.OpenPath("b.md");
+        shell.SettleLoads();
+
+        Assert.True(asked > 0, "premise: the open did not meet the unsaved prompt");
+        Assert.False(copySelectedUnderThePrompt, "the duplicate's publication selected the copy's row under the prompt");
+        if (answer == "cancel")
+        {
+            Assert.Equal("park/here.md", shell.Host.Workspace.ActiveGroup.ActiveTab?.Path);
+            Assert.Equal("a copy.md", shell.Sidebar.SelectedNode?.Path);
+            return;
+        }
+
+        Assert.Equal("b.md", shell.Host.Workspace.ActiveGroup.ActiveTab?.Path);
+        shell.AssertNeverSeated("a copy.md");
+    });
+
+    /// <summary>Plan 47 CB-46 PR 46-21b (#2094), Codex round 1: a row held for an
+    /// open's answer belongs to the intent that held it. As in the facts above, New
+    /// note arms the rename of the note it creates and opens it, its publication
+    /// held, and the reader types in it. The reader opens park/here.md as Quick Open
+    /// opens a note, the open meets the unsaved prompt, and the create's publication
+    /// lands under the prompt's modal loop, which leaves the rename arm for the
+    /// answer. In the prompt's turn (the Save's pumped wait lets such gestures in) the
+    /// reader makes a new folder, or duplicates a.md: that newer intent replaces the
+    /// held one, and its own publication is held past the answer. The reader saves.
+    /// Once the newer publication lands, New folder's rename hand-off runs, its row
+    /// selected and the keys in the name field, or the copy's row is
+    /// selected.</summary>
+    [Theory]
+    [InlineData("new folder")]
+    [InlineData("duplicate")]
+    public void AnIntentTakenUnderTheUnsavedPromptKeepsItsRowWhenItsPublicationLandsAfterTheAnswer(string newer) => StaThread.RunPumped(() =>
+    {
+        using var shell = new RevealShell(heldTreeWork: true);
+        shell.CreateANoteAndTypeInItWhileItsPublicationIsHeld();
+        FieldInfo armField = typeof(FilesSidebarViewModel).GetField("_pendingRenameArmPath", BindingFlags.NonPublic | BindingFlags.Instance)
+            ?? throw new InvalidOperationException("The sidebar's pending rename arm is gone");
+        FieldInfo rowField = typeof(FilesSidebarViewModel).GetField("_pendingSelectPath", BindingFlags.NonPublic | BindingFlags.Instance)
+            ?? throw new InvalidOperationException("The sidebar's pending named row is gone");
+        string newerRow = newer == "new folder" ? "Untitled Folder" : "a copy.md";
+        int asked = 0;
+        string? armHeldUnderThePrompt = null;
+        string? selectedAtTheGesture = null;
+        string? pendingBeforeTheAnswer = null;
+        shell.NavigationDecision = (_, _) =>
+        {
+            if (++asked == 1)
+            {
+                shell.PublishTheHeldTreeWorkUnderAModalLoop();
+                armHeldUnderThePrompt = (string?)armField.GetValue(shell.Sidebar);
+                selectedAtTheGesture = shell.Sidebar.SelectedNode?.Path;
+                shell.HoldTreeWork();
+                if (newer == "new folder")
+                {
+                    shell.Sidebar.CreateFolderCommand.Execute(null);
+                    pendingBeforeTheAnswer = (string?)armField.GetValue(shell.Sidebar);
+                }
+                else
+                {
+                    shell.Sidebar.DuplicateCommand.Execute(null);
+                    pendingBeforeTheAnswer = (string?)rowField.GetValue(shell.Sidebar);
+                }
+            }
+
+            return WorkspaceDirtyNavigationDecision.Save;
+        };
+        int armed = 0;
+        shell.Sidebar.InlineRenameRequested += () => armed++;
+        shell.Mark();
+
+        shell.Host.Workspace.OpenPath("park/here.md");
+        PumpedDispatcher.Drain();
+
+        Assert.True(asked > 0, "premise: the open did not meet the unsaved prompt");
+        Assert.Equal("Untitled.md", armHeldUnderThePrompt);
+        Assert.Equal("a.md", selectedAtTheGesture);
+        string written = Path.Combine(shell.Host.Root, newerRow);
+        Assert.True(File.Exists(written) || Directory.Exists(written), $"premise: {newer} wrote no {newerRow}");
+        // Premise: the newer intent replaced the held one before the answer.
+        Assert.Equal(newerRow, pendingBeforeTheAnswer);
+        Assert.Equal("park/here.md", shell.Host.Workspace.ActiveGroup.ActiveTab?.Path);
+        Assert.Equal(0, armed);
+
+        shell.ReleaseTreeWork();
+        shell.SettleLoads();
+
+        if (newer == "duplicate")
+        {
+            Assert.Equal(0, armed);
+            Assert.Equal("a copy.md", shell.Sidebar.SelectedNode?.Path);
+            return;
+        }
+
+        Assert.Equal(1, armed);
+        shell.AssertSelectedOnBothHalves("Untitled Folder");
+        Assert.True(shell.Host.Shell.SidebarMutationNameTextBox.IsKeyboardFocused, $"the rename hand-off left the keys out of the name field; they are on {shell.KeysAt}");
+    });
+
+    /// <summary>Plan 47 CB-46 PR 46-21b (#2094), found on the way: the sidebar's own
+    /// open marked itself while it ran, and the mark stood through its unsaved prompt.
+    /// park/here.md has unsaved changes, and b.md's row is opened in the tab, as
+    /// Enter opens it: the prompt rises. Under it a Reveal of docs/n.md is asked, its
+    /// folder's load held, and then start.md is opened in a new tab as Quick Open
+    /// opens a note (the Save's pumped wait lets such gestures in). That open is the
+    /// reader's newer gesture and ends the waiting Reveal: once the prompt is
+    /// cancelled and the folder lists, docs/n.md is never seated.</summary>
+    [Fact]
+    public void AnOpenFromElsewhereUnderAFilesRowsUnsavedPromptEndsAWaitingReveal() => StaThread.RunPumped(() =>
+    {
+        using var shell = new RevealShell(heldTreeWork: true);
+        shell.OpenAndParkKeysInTheEditor();
+        MoveInTheEditor((ICSharpCode.AvalonEdit.Editing.TextArea)shell.EditorOf("park/here.md"), "typing");
+        Assert.True(shell.Host.Workspace.ActiveGroup.ActiveTab?.IsDirty == true, "premise: typing left park/here.md without unsaved changes");
+        int asked = 0;
+        shell.NavigationDecision = (_, _) =>
+        {
+            if (++asked == 1)
+            {
+                shell.HoldTreeWork();
+                Assert.True(shell.Host.Workspace.RevealConnectionsRowFromSurface("docs/n.md"), "premise: the Reveal was refused");
+                shell.Host.Workspace.OpenPath("start.md", WorkspaceOpenTarget.NewTab);
+            }
+
+            return WorkspaceDirtyNavigationDecision.Cancel;
+        };
+        shell.Mark();
+
+        Assert.True(shell.Sidebar.OpenNode(shell.Row("b.md"), WorkspaceOpenTarget.CurrentTab), "premise: b.md's row has nothing to open");
+        shell.ReleaseTreeWork();
+        shell.SettleLoads();
+
+        Assert.True(asked > 0, "premise: the row's open did not meet the unsaved prompt");
+        Assert.Equal("start.md", shell.Host.Workspace.ActiveGroup.ActiveTab?.Path);
+        shell.AssertNeverSeated("docs/n.md");
+    });
+
+    /// <summary>Plan 47 CB-46 PR 46-21b (#2094), the guard PR 46-21a depends on: an
+    /// open's unsaved prompt is asked inside the workspace's mutation, whose depth
+    /// holds the boundary work (the panels' note, a parked citation's open) until
+    /// the mutation ends. park/here.md has unsaved changes, and b.md is opened in
+    /// the tab as Quick Open opens it, or from its Files row as Enter opens it. When
+    /// the prompt is asked, the mutation depth is above zero. The depth is read from
+    /// the workspace's own field; production has no other seam for it.</summary>
+    [Theory]
+    [InlineData("quick open")]
+    [InlineData("files row")]
+    public void AnOpensUnsavedPromptIsAskedInsideTheWorkspacesMutation(string route) => StaThread.RunPumped(() =>
+    {
+        using var shell = new RevealShell();
+        shell.OpenAndParkKeysInTheEditor();
+        MoveInTheEditor((ICSharpCode.AvalonEdit.Editing.TextArea)shell.EditorOf("park/here.md"), "typing");
+        Assert.True(shell.Host.Workspace.ActiveGroup.ActiveTab?.IsDirty == true, "premise: typing left park/here.md without unsaved changes");
+        FieldInfo depth = typeof(WorkspaceViewModel).GetField("_persistenceBatchDepth", BindingFlags.NonPublic | BindingFlags.Instance)
+            ?? throw new InvalidOperationException("The workspace's mutation depth is gone");
+        var depths = new List<int>();
+        shell.NavigationDecision = (_, _) =>
+        {
+            depths.Add((int)depth.GetValue(shell.Host.Workspace)!);
+            return WorkspaceDirtyNavigationDecision.Cancel;
+        };
+
+        if (route == "quick open")
+        {
+            shell.Host.Workspace.OpenPath("b.md");
+        }
+        else
+        {
+            Assert.True(shell.Sidebar.OpenNode(shell.Row("b.md"), WorkspaceOpenTarget.CurrentTab), "premise: b.md's row has nothing to open");
+        }
+
+        shell.Host.Settle();
+
+        Assert.True(depths.Count > 0, "premise: the open did not meet the unsaved prompt");
+        Assert.All(depths, asked => Assert.True(asked > 0, $"the unsaved prompt was asked at mutation depth {asked}"));
+    });
+
     /// <summary>The red team's item 2: a window narrow enough for one side pane.
     /// The keys on a Connections row for docs/n.md, docs not listed. The Reveal
     /// shows Files, which steps the right pane aside, and WPF hands the keys to
@@ -2628,7 +2922,9 @@ public sealed class RevealInFilesTests
 
         public RevealShell(bool heldTreeWork = false, params (string Path, string Text)[] extraNotes)
         {
-            Host = new ShownShell([.. Notes, .. extraNotes]);
+            Host = ShownShell.WithNavigationDecision(
+                (tab, item) => NavigationDecision?.Invoke(tab, item) ?? WorkspaceDirtyNavigationDecision.Cancel,
+                [.. Notes, .. extraNotes]);
             Host.Workspace.IsRightPaneVisible = false;
             Sidebar = new FilesSidebarViewModel(
                 Host.Session,
@@ -2653,6 +2949,9 @@ public sealed class RevealInFilesTests
                 Host.Lifecycle,
                 typeof(VaultLifecycleViewModel).GetMethod("Workspace_FileOpened", BindingFlags.NonPublic | BindingFlags.Instance)
                     ?? throw new InvalidOperationException("The lifecycle's open handler is gone"));
+            // Plan 47 CB-46 PR 46-21b (#2094): so do the open's ask and its answer.
+            RelayToTheLifecycle("OpenAsked", "Workspace_OpenAsked");
+            RelayToTheLifecycle("OpenAnswered", "Workspace_OpenAnswered");
             Host.Settle();
             _focus = Host.RecordFocusChanges();
         }
@@ -2756,6 +3055,10 @@ public sealed class RevealInFilesTests
 
         public List<string> Opens { get; } = [];
 
+        /// <summary>Plan 47 CB-46 PR 46-21b (#2094): the answer an open's unsaved
+        /// prompt gets; none answers Cancel, the workspace's own default.</summary>
+        public Func<WorkspaceTabViewModel, WorkspaceItemState, WorkspaceDirtyNavigationDecision>? NavigationDecision { get; set; }
+
         /// <summary>What the sidebar copied (Copy path, Copy link), in order.</summary>
         public List<string> Copied { get; } = [];
 
@@ -2777,6 +3080,50 @@ public sealed class RevealInFilesTests
             Volatile.Write(ref _treeGate, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
 
         public void ReleaseTreeWork() => Interlocked.Exchange(ref _treeGate, null)?.TrySetResult();
+
+        /// <summary>Plan 47 CB-46 PR 46-21b (#2094): the reader on a.md's row; New note
+        /// writes Untitled.md, arms its rename and opens it, its tree publication held;
+        /// the reader types in it, so its tab has unsaved changes.</summary>
+        public void CreateANoteAndTypeInItWhileItsPublicationIsHeld()
+        {
+            SelectAndFocusRow("a.md");
+            HoldTreeWork();
+            Sidebar.CreateNoteCommand.Execute(null);
+            Assert.True(File.Exists(Path.Combine(Host.Root, "Untitled.md")), "premise: New note wrote no note");
+            PumpedDispatcher.Drain();
+            WorkspaceTabViewModel? tab = Host.Workspace.ActiveGroup.ActiveTab;
+            Assert.NotNull(tab);
+            Assert.Equal("Untitled.md", tab.Path);
+            var area = (ICSharpCode.AvalonEdit.Editing.TextArea)EditorOf("Untitled.md");
+            Assert.True(area.Focus(), "premise: Untitled.md's editor did not take the keys");
+            area.PerformTextInput("x");
+            PumpedDispatcher.Drain();
+            Assert.True(tab.IsDirty, "premise: typing left Untitled.md's tab without unsaved changes");
+        }
+
+        /// <summary>Plan 47 CB-46 PR 46-21b (#2094): the held tree work released and its
+        /// publication run under a thread-modal loop, as it runs under the unsaved
+        /// prompt's message box.</summary>
+        public void PublishTheHeldTreeWorkUnderAModalLoop()
+        {
+            ComponentDispatcher.PushModal();
+            try
+            {
+                Assert.True(Host.Shell.ModalLoops.IsModalLoopActive, "premise: the shell sees no modal loop");
+                ReleaseTreeWork();
+                SettleLoads();
+            }
+            finally
+            {
+                ComponentDispatcher.PopModal();
+            }
+        }
+
+        /// <summary>How many times "Selected: ..." was said for the row at
+        /// <paramref name="path"/> since the mark.</summary>
+        public int SelectedLinesSinceMark(string path) =>
+            SaidSinceMark.Count(line => line is A11yEvent.RowSelected
+                && SlateUniffiMethods.A11yRender(line).Text == $"Selected: {Path.GetFileName(path)}");
 
         /// <summary>Releases the held tree work and waits, without pumping, until
         /// the worker has posted its publication to the window's dispatcher at
@@ -3064,6 +3411,22 @@ public sealed class RevealInFilesTests
             FrameworkElement framework => $"{framework.GetType().Name} '{AutomationProperties.GetName(framework)}' ({AutomationProperties.GetAutomationId(framework)})",
             _ => element.GetType().Name,
         };
+
+        /// <summary>The workspace's event <paramref name="workspaceEvent"/> reaches the
+        /// lifecycle's own handler <paramref name="handler"/>, subscribed as
+        /// <c>InitializeWorkspace</c> subscribes it (a workspace attached through the
+        /// setter has none).</summary>
+        private void RelayToTheLifecycle(string workspaceEvent, string handler)
+        {
+            EventInfo? raised = typeof(WorkspaceViewModel).GetEvent(workspaceEvent);
+            MethodInfo? method = typeof(VaultLifecycleViewModel).GetMethod(handler, BindingFlags.NonPublic | BindingFlags.Instance);
+            if (raised?.EventHandlerType is not { } type || method is null)
+            {
+                throw new InvalidOperationException($"The workspace's {workspaceEvent} or the lifecycle's {handler} is gone");
+            }
+
+            raised.AddEventHandler(Host.Workspace, Delegate.CreateDelegate(type, Host.Lifecycle, method));
+        }
 
         private void SetFileSidebar(FilesSidebarViewModel? sidebar) =>
             (typeof(VaultLifecycleViewModel).GetProperty(nameof(VaultLifecycleViewModel.FileSidebar), BindingFlags.Public | BindingFlags.Instance)
