@@ -2649,7 +2649,9 @@ public sealed partial class ReadingViewTests
     /// Plan 47 CB-46 (#1999, Codex round 1), the guard: the reader's own
     /// switch into reading mode whose refresh drifts (a vault write lands
     /// while it fetches) and retries still says the notice once its rebuild
-    /// completes.
+    /// completes. The retry is counted through the fetch seam
+    /// (FetchFaultForTests, once a fetch) and the publication seam
+    /// (PublicationQueuedHookForTests, once a finished fetch): two of each.
     /// </summary>
     [Fact]
     public void AReadersSwitchWhoseRefreshRetriesAfterADriftSaysTheNotice()
@@ -2679,20 +2681,31 @@ public sealed partial class ReadingViewTests
             // publication drifts and the refresh runs again.
             reading.Deactivate();
             tab.EditorDocument!.Insert(0, "The reader's own paragraph.\n\n");
-            bool bumped = false;
+            // The seams run on the fetch worker, so the counts are read and
+            // written with interlocked operations.
+            int bumped = 0;
+            int fetches = 0;
+            int queued = 0;
             reading.FetchFaultForTests = () =>
             {
-                if (!bumped)
+                _ = System.Threading.Interlocked.Increment(ref fetches);
+                if (System.Threading.Interlocked.Exchange(ref bumped, 1) == 0)
                 {
-                    bumped = true;
                     _ = session.ToggleTaskStatus("tasker.md", 0, "x", null);
                 }
                 return null;
             };
+            reading.PublicationQueuedHookForTests =
+                () => _ = System.Threading.Interlocked.Increment(ref queued);
             int before = completed;
             reading.Activate();
             WaitForProjection(reading, () => completed, before);
-            Assert.True(bumped, "premise: no core write landed during the switch's fetch");
+            Assert.Equal(1, System.Threading.Volatile.Read(ref bumped));
+            // The drift retry is the only second fetch: the observer was
+            // detached while the reader's edit landed, so no edit debounce
+            // runs, and no fetch threw, so the retry policy asked for none.
+            Assert.Equal(2, System.Threading.Volatile.Read(ref fetches));
+            Assert.Equal(2, System.Threading.Volatile.Read(ref queued));
             Assert.Contains("The reader's own paragraph.", SurfaceText(surface), StringComparison.Ordinal);
             Assert.Equal(2, DegradedNotices(announced));
         });

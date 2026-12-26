@@ -141,6 +141,194 @@ public sealed class ReadingShellToggleTests
         }
     }, TimeSpan.FromSeconds(120), "The reading shell fixture timed out.");
 
+    /// <summary>
+    /// Plan 47 CB-46 (#1999): the reader switches a long note to the editor
+    /// and back to reading mode, then moves to an editor tab before the
+    /// switch's projection lands. The group's one reading surface drops the
+    /// note's model, the return takes the fast path with no refresh, and a
+    /// later return through another reading tab rebuilds the note: none of
+    /// it says the 2,000-block notice again.
+    /// </summary>
+    [Fact]
+    public void ASwitchLeftForAnotherTabBeforeItLandsSaysNoNoticeOnTheReturns() => StaThread.RunPumped(() =>
+    {
+        using FixtureVault fixture = FixtureVault.Create(0, "reading-shell-notice-left");
+        var longNote = new System.Text.StringBuilder();
+        for (int i = 0; i < ReadingContentViewModel.MaximumRenderedBlocks + 100; i++)
+        {
+            longNote.Append("Block ").Append(i).Append(".\n\n");
+        }
+        File.WriteAllText(Path.Combine(fixture.Root, "long.md"), longNote.ToString());
+        File.WriteAllText(Path.Combine(fixture.Root, "other.md"), "# Other\n\nA short note.\n");
+        File.WriteAllText(Path.Combine(fixture.Root, "short.md"), "# Short\n\nAn editor tab.\n");
+        using VaultSession session = VaultSession.OpenFilesystem(fixture.Root);
+        using (var cancel = new CancelToken())
+        {
+            session.ScanInitial(cancel);
+        }
+        RuntimeHelpers.RunClassConstructor(typeof(Application).TypeHandle);
+        var shell = new MainWindow();
+        var lifecycle = Assert.IsType<VaultLifecycleViewModel>(shell.DataContext);
+        WorkspaceViewModel? workspace = null;
+        var announced = new List<A11yEvent>();
+        using var gate = new System.Threading.ManualResetEventSlim(false);
+        try
+        {
+            FieldInfo placement = typeof(MainWindow).GetField("_windowPlacement", BindingFlags.NonPublic | BindingFlags.Instance)
+                ?? throw new Xunit.Sdk.XunitException("MainWindow no longer holds its placement in _windowPlacement; "
+                    + "the fact must not show the shell against the user's placement store.");
+            placement.SetValue(shell, new WindowPlacementManager(shell, new WindowStateStore(Path.Combine(fixture.Root, "window-state.json"))));
+            ResourceDictionary[] layers = ThemeManager.DictionariesFor(SlateTheme.Light, highContrast: false);
+            for (int index = 0; index < layers.Length; index++)
+            {
+                shell.Resources.MergedDictionaries.Insert(index, layers[index]);
+            }
+            shell.WindowStartupLocation = WindowStartupLocation.Manual;
+            shell.Left = -20_000;
+            shell.Top = -20_000;
+            shell.ShowActivated = false;
+            shell.ShowInTaskbar = false;
+            workspace = new WorkspaceViewModel(
+                session,
+                fixture.Root,
+                () => [],
+                item =>
+                {
+                    lock (announced)
+                    {
+                        announced.Add(item);
+                    }
+                },
+                startInteractionBackgroundWork: true,
+                preferencesStore: new AppPreferencesStore(Path.Combine(fixture.Root, "preferences.json")));
+            SetProperty(lifecycle, nameof(VaultLifecycleViewModel.Workspace), workspace);
+            SetProperty(lifecycle, nameof(VaultLifecycleViewModel.IsVaultOpen), true);
+            shell.Show();
+            PumpedDispatcher.Drain();
+
+            // The long note in reading mode says its notice once.
+            WorkspaceTabViewModel longTab = OpenTab(workspace, "long.md");
+            longTab.ToggleViewMode();
+            ReadingContentViewModel reading = Assert.IsType<ReadingContentViewModel>(longTab.Reading);
+            int completed = 0;
+            reading.ProjectionCompleted += () => completed++;
+            Assert.True(
+                PumpedDispatcher.PumpUntil(() => Settled(reading) && Notices(announced) == 1, TimeSpan.FromSeconds(60)),
+                "the long note's first projection never said its notice");
+            ReadingSurface surface = Assert.Single(
+                Descendants<ReadingSurface>(shell),
+                candidate => ReferenceEquals(candidate.Model, reading));
+
+            // Another note in reading mode, and a note left in the editor.
+            WorkspaceTabViewModel otherTab = OpenTab(workspace, "other.md");
+            otherTab.ToggleViewMode();
+            ReadingContentViewModel other = Assert.IsType<ReadingContentViewModel>(otherTab.Reading);
+            Assert.True(
+                PumpedDispatcher.PumpUntil(() => ReferenceEquals(surface.Model, other) && Settled(other), TimeSpan.FromSeconds(60)),
+                "premise: the group's tabs share one reading surface");
+            WorkspaceTabViewModel shortTab = OpenTab(workspace, "short.md");
+            Assert.Null(shortTab.Reading);
+            Assert.True(
+                PumpedDispatcher.PumpUntil(() => surface.Model is null),
+                "premise: an editor tab with no reading model leaves the surface without one");
+
+            // Back to the long note: the tab's rebuild, which says nothing.
+            int before = completed;
+            workspace.ActiveGroup.ActiveTab = longTab;
+            Assert.True(
+                PumpedDispatcher.PumpUntil(
+                    () => ReferenceEquals(surface.Model, reading) && completed > before && Settled(reading),
+                    TimeSpan.FromSeconds(60)),
+                "the long note's rebuild on the return never completed");
+            Assert.Equal(1, Notices(announced));
+
+            // To the editor and back to reading mode, the switch's refresh held
+            // in its fetch, and a move to the editor tab before it lands.
+            object? shown = reading.Document;
+            int cancelled = reading.FetchesCancelledForTests;
+            reading.FetchFaultForTests = () =>
+            {
+                _ = gate.Wait(TimeSpan.FromSeconds(30));
+                return null;
+            };
+            longTab.ToggleViewMode();
+            longTab.ToggleViewMode();
+            Assert.True(reading.RefreshInFlight, "premise: the switch's refresh is in flight");
+            workspace.ActiveGroup.ActiveTab = shortTab;
+            Assert.True(
+                PumpedDispatcher.PumpUntil(() => surface.Model is null),
+                "the move to the editor tab never left the surface");
+            gate.Set();
+            Assert.True(
+                PumpedDispatcher.PumpUntil(() => reading.FetchesCancelledForTests > cancelled),
+                "premise: the move did not retire the switch's refresh");
+            reading.FetchFaultForTests = null;
+            PumpedDispatcher.Drain();
+
+            // The return takes the fast path: the same complete projection, and
+            // no refresh.
+            workspace.ActiveGroup.ActiveTab = longTab;
+            Assert.True(
+                PumpedDispatcher.PumpUntil(() => ReferenceEquals(surface.Model, reading)),
+                "the return never rebound the long note");
+            Assert.Same(shown, reading.Document);
+            Assert.False(reading.RefreshInFlight, "premise: the return took the fast path");
+            Assert.Equal(1, Notices(announced));
+
+            // A return through the other reading tab rebuilds the long note: the
+            // tab's rebuild, which says nothing once the notice was heard.
+            workspace.ActiveGroup.ActiveTab = otherTab;
+            Assert.True(
+                PumpedDispatcher.PumpUntil(() => ReferenceEquals(surface.Model, other) && Settled(other), TimeSpan.FromSeconds(60)),
+                "the other note never came back");
+            before = completed;
+            workspace.ActiveGroup.ActiveTab = longTab;
+            Assert.True(
+                PumpedDispatcher.PumpUntil(
+                    () => ReferenceEquals(surface.Model, reading) && completed > before && Settled(reading),
+                    TimeSpan.FromSeconds(60)),
+                "the long note's rebuild on the second return never completed");
+            Assert.Equal(1, Notices(announced));
+        }
+        finally
+        {
+            gate.Set();
+            workspace?.Panels.Shutdown();
+            SetProperty(lifecycle, nameof(VaultLifecycleViewModel.IsVaultOpen), false);
+            SetProperty(lifecycle, nameof(VaultLifecycleViewModel.Workspace), null);
+            shell.Close();
+            workspace?.Dispose();
+        }
+    }, TimeSpan.FromSeconds(180), "The reading shell notice fixture timed out.");
+
+    /// <summary>Opens a note in a new tab of the active group and returns
+    /// the tab once it is the active one.</summary>
+    private static WorkspaceTabViewModel OpenTab(WorkspaceViewModel workspace, string path)
+    {
+        workspace.OpenPath(path, WorkspaceOpenTarget.NewTab);
+        WorkspaceTabViewModel? tab = null;
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => (tab = workspace.ActiveGroup.ActiveTab) is { } active
+                && string.Equals(active.Path, path, StringComparison.Ordinal)),
+            $"{path} never opened");
+        return tab!;
+    }
+
+    /// <summary>The model shows a complete projection and no refresh is
+    /// live.</summary>
+    private static bool Settled(ReadingContentViewModel model) =>
+        model.ProjectionComplete && !model.RefreshInFlight;
+
+    /// <summary>How many times the 2,000-block notice was said.</summary>
+    private static int Notices(List<A11yEvent> announced)
+    {
+        lock (announced)
+        {
+            return announced.Count(item => SlateUniffiMethods.A11yRender(item).Text.Contains(
+                "first 2,000 blocks", StringComparison.Ordinal));
+        }
+    }
+
     /// <summary>A UIA client's walk of the window: every peer's name and
     /// children, as a client's descendant search asks for them.</summary>
     private static void WalkAutomationTree(UIElement root) =>
