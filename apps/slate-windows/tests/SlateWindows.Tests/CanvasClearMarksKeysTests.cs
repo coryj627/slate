@@ -47,10 +47,10 @@ public sealed class CanvasClearMarksKeysTests
         Assert.True(clear.IsEnabled, "Clear All Marks is off on the open marks list: nothing raised its command's CanExecuteChanged");
     });
 
-    /// <summary>Clear All Marks pressed (by the peer's Invoke: the prompt's Enter submits the
-    /// list) with the keys on it: it never goes off, the marks are cleared, the list closes,
-    /// and the keys land on the canvas. Its row is exempt as always on
-    /// (CanvasPromptClearMarksCommand); this fact holds its press.</summary>
+    /// <summary>Clear All Marks pressed (by the peer's Invoke, as a click presses it; Enter
+    /// presses it too, in CanvasSheetHeldEnterTests) with the keys on it: it never goes off, the
+    /// marks are cleared, the list closes, and the keys land on the canvas. Its row is exempt as
+    /// always on (CanvasPromptClearMarksCommand); this fact holds its press.</summary>
     [Fact]
     public void ClearAllMarksStaysOnAsItsPressClosesTheListAndTheKeysLandOnTheCanvas() => RunSta(() =>
     {

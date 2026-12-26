@@ -565,6 +565,133 @@ public sealed class CanvasSheetHeldEnterTests
         Assert.True(row.IsKeyboardFocused, $"the keys are on {Keyboard.FocusedElement}, not the highlighted row");
     });
 
+    /// <summary>The owner's call (2026-12-24): Enter on a button presses the button. A new Enter
+    /// on Clear All Marks presses it once, as a click does: the marks are gone and the list
+    /// closes. It jumps nowhere, so the selection stays on the first card. The window took every
+    /// Enter in the sheet: it jumped to the marked card, and once its act asked whether the keys
+    /// had left the control it was pressed in (HeldKey.KeysLeftTheControl), it did nothing at
+    /// all, for a press made on the button was made in neither the field nor the list.</summary>
+    [Fact]
+    public void ANewEnterOnClearAllMarksClearsEveryMarkAndJumpsNowhere() => RunSta(() =>
+    {
+        using var bench = new Bench(TwoCards);
+        _ = bench.OpenTheMarksList("evidence");
+        Button clear = bench.TheKeysOnClearAllMarks();
+        int presses = 0;
+        clear.Click += (sender, args) => presses++;
+
+        HeldKeys.Down(bench.Window, Key.Enter, held: false);
+        HeldKeys.Up(bench.Window, Key.Enter);
+        bench.SettleTheCanvas();
+
+        Assert.True(presses == 1, $"the Enter on Clear All Marks pressed it {presses} times");
+        Assert.Empty(bench.Document.AppliedPublication!.MarkedIntent);
+        Assert.True(bench.Workspace.CanvasPromptSheet is null, "the marks list stayed open after the Enter on Clear All Marks");
+        Assert.Equal("question", bench.Document.Selection.Selected);
+    });
+
+    /// <summary>The same Enter held down: its press clears the marks and closes the list, and its
+    /// repeats press nothing more. They go to whatever has the keys once the list is
+    /// closed.</summary>
+    [Fact]
+    public void AnEnterHeldOnClearAllMarksClearsTheMarksOnce() => RunSta(() =>
+    {
+        using var bench = new Bench(TwoCards);
+        _ = bench.OpenTheMarksList("evidence");
+        Button clear = bench.TheKeysOnClearAllMarks();
+        int presses = 0;
+        clear.Click += (sender, args) => presses++;
+        using var keys = new TimedKeys(bench.Window);
+
+        keys.Down(0);
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => bench.Workspace.CanvasPromptSheet is null, TimeSpan.FromSeconds(10)),
+            $"the press of the Enter held on Clear All Marks left the marks list open (Clear All Marks was pressed {presses} times)");
+        keys.RawRepeats(500, 3);
+        keys.Up(600);
+        bench.SettleTheCanvas();
+
+        Assert.True(presses == 1, $"the Enter held on Clear All Marks pressed it {presses} times");
+        Assert.Empty(bench.Document.AppliedPublication!.MarkedIntent);
+        Assert.True(bench.Workspace.CanvasCardEditorSheet is null, "a repeat of the Enter held on Clear All Marks opened a card editor");
+        Assert.Equal("question", bench.Document.Selection.Selected);
+    });
+
+    /// <summary>A repeat of an Enter pressed elsewhere presses nothing on Clear All Marks: the
+    /// marks and the list stay (green on both: the window took the Enter, and now the button's
+    /// repeats are stopped as the window's were).</summary>
+    [Fact]
+    public void AHeldEnterFromElsewherePressesNothingOnClearAllMarks() => RunSta(() =>
+    {
+        using var bench = new Bench(TwoCards);
+        CanvasMarksListPrompt marks = bench.OpenTheMarksList("evidence");
+        Button clear = bench.TheKeysOnClearAllMarks();
+        int presses = 0;
+        clear.Click += (sender, args) => presses++;
+
+        using var keys = new TimedKeys(bench.Window);
+        HoldFromElsewhere(keys, underNvda: false);
+        bench.SettleTheCanvas();
+
+        Assert.True(presses == 0, $"a repeat of an Enter pressed elsewhere pressed Clear All Marks {presses} times");
+        Assert.Contains("evidence", bench.Document.AppliedPublication!.MarkedIntent);
+        Assert.True(ReferenceEquals(marks, bench.Workspace.CanvasPromptSheet), "a repeat of an Enter pressed elsewhere closed the marks list");
+    });
+
+    /// <summary>A new Enter on the marks list still jumps to the chosen card, and clears no mark
+    /// (green on both).</summary>
+    [Fact]
+    public void ANewEnterOnTheMarksListStillJumps() => RunSta(() =>
+    {
+        using var bench = new Bench(TwoCards);
+        _ = bench.OpenTheMarksList("evidence");
+
+        HeldKeys.Down(bench.Window, Key.Enter, held: false);
+        HeldKeys.Up(bench.Window, Key.Enter);
+        bench.SettleTheCanvas();
+
+        Assert.True(bench.Workspace.CanvasPromptSheet is null, "the Enter on the marks list jumped nowhere");
+        Assert.Equal("evidence", bench.Document.Selection.Selected);
+        Assert.Contains("evidence", bench.Document.AppliedPublication!.MarkedIntent);
+    });
+
+    /// <summary>#2233: the same hold over a canvas mode. The reader moves or resizes the first card,
+    /// opens the marks list over the mode, which keeps it, and holds Enter on Clear All Marks. The
+    /// press clears the marks and closes the list, and the keys come back to the canvas with the
+    /// change not committed. Its repeats commit nothing there: the mode stays up and the file as it
+    /// was, and a new Enter then commits it. Red on the base: the window took the Enter on the
+    /// button and did nothing, so the list stayed open.</summary>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void AnEnterHeldOnClearAllMarksCommitsNoModeOnTheCanvas(bool resize, bool underNvda) => RunSta(() =>
+    {
+        using var bench = new Bench(TwoCards);
+        bench.ChangeTheFirstCardInAMode(resize);
+        string onDisk = bench.OnDisk;
+        _ = bench.OpenTheMarksList("evidence");
+        Assert.True(bench.Document.Modes.IsActive, "premise: the marks list ended the mode");
+        _ = bench.TheKeysOnClearAllMarks();
+        using var keys = new TimedKeys(bench.Window);
+
+        keys.Down(0);
+        bench.TheKeysBackOnTheCanvas("Clear All Marks");
+        Assert.Empty(bench.Document.AppliedPublication!.MarkedIntent);
+        Assert.True(bench.ModeUncommitted, "premise: clearing the marks ended the mode");
+        TheRestOfTheHold(keys, underNvda);
+        bench.SettleTheCanvas();
+
+        Assert.True(bench.ModeUncommitted, "a repeat of the Enter held on Clear All Marks committed the mode on the canvas");
+        Assert.Equal(onDisk, bench.OnDisk);
+
+        keys.Down(2600);
+        keys.Up(2680);
+        bench.TheModeEnds("a new Enter on the canvas after the hold left the mode up");
+        bench.TheFileChangesFrom(onDisk, "a new Enter on the canvas after the hold wrote nothing");
+    });
+
     /// <summary>Two repeats of an Enter pressed elsewhere: the keyboard's own, or the pairs NVDA
     /// sends in their place while it still takes the keys to be in a text. Two, so that unfenced
     /// the second reaches the sheet the first opened.</summary>
@@ -709,6 +836,17 @@ public sealed class CanvasSheetHeldEnterTests
             Document.SeatSelectionSilently("question");
             Document.OpenMarksList(Workspace.ActiveGroup.ActiveTab!);
             return Assert.IsType<CanvasMarksListPrompt>(ThePromptWithTheKeys(inTheDraft: false));
+        }
+
+        /// <summary>Clear All Marks on the open marks list, with the keys on it.</summary>
+        public Button TheKeysOnClearAllMarks()
+        {
+            Button clear = _host.Shell.CanvasPromptClearMarksButton;
+            Assert.True(
+                clear.Focus() && ReferenceEquals(clear, Keyboard.FocusedElement),
+                $"premise: Clear All Marks took no keys (they are on {Keyboard.FocusedElement})");
+            _host.Settle();
+            return clear;
         }
 
         /// <summary>The board rewritten on disk and reloaded, as an outside edit
