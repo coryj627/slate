@@ -462,6 +462,10 @@ internal sealed partial class WorkspaceTabViewModel : BindableBase, IDisposable
         if (IsReadingMode)
         {
             Mode = null;
+            // Plan 47 CB-46 (#1999, Codex round 2): the reader left reading
+            // mode, so a switch's ask for the 2,000-block notice goes; a
+            // projection still in flight lands in the editor without a word.
+            Reading?.WithdrawNoticeRequest();
             Reading?.Deactivate();
         }
         else
@@ -2613,6 +2617,11 @@ internal sealed class WorkspaceGroupViewModel : BindableBase
                 return;
             }
 
+            // Plan 47 CB-46 (#1999, Codex round 2): the outgoing tab stops being
+            // this group's shown tab, so a reading-mode switch's ask for the
+            // 2,000-block notice goes. A split or a collapse mounts the group's
+            // view again without coming here, and the ask stays.
+            _activeTab?.Reading?.WithdrawNoticeRequest();
             _activeTab?.Deactivate();
             if (SetField(ref _activeTab, value))
             {

@@ -1022,9 +1022,14 @@ and 5).
   the notice and never clears the heard state, and the next projection the
   model completes, a memo hit or a terminal failure answers the ask. A
   superseded or drifted refresh leaves the ask to the refresh after. The
-  reader leaving the tab before the switch's projection lands drops the
-  ask: the return's fast path shows the complete projection without a
-  refresh, and a rebuild on the return says nothing. A note opened in the
+  reader leaving the tab, or going back to the editor, before the switch's
+  projection lands drops the ask (Codex round 2): the return's fast path
+  shows the complete projection without a refresh, a rebuild on the return
+  says nothing, and a projection that lands in the editor says nothing. A
+  split or a collapse mounts the tab's reading view again with the tab
+  still shown, which is no leave: the ask stays, and the rebuild in the
+  view mounted again answers it, as does the re-fetch of a rebind that
+  finds the projection from before the switch. A note opened in the
   tab, a restored tab and a reopened tab
   each have a new model, which says it once; a rescan's reload has a new
   model too, which shows the notice under the rescan's one sentence and

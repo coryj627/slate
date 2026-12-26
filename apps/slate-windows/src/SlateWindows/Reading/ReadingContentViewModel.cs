@@ -101,11 +101,22 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
     /// next projection this model completes answers it, saying the notice
     /// when it ends in one; a memo hit or a terminal failure of the current
     /// refresh answers it without a word. A refresh superseded or retried
-    /// after a drift leaves it to the refresh after; the reader leaving the
-    /// tab (<see cref="OnSurfaceDetached"/>) drops it. The switch never
+    /// after a drift leaves it to the refresh after, and so does a surface's
+    /// detach (Codex round 2): a split or a collapse mounts the tab's view
+    /// again with the tab still shown. The reader leaving the tab or reading
+    /// mode drops it (<see cref="WithdrawNoticeRequest"/>). The switch never
     /// clears <see cref="_degradedNoticeHeard"/>, so no failure or cancel
     /// path has a heard state to put back.</summary>
     private bool _noticeRequested;
+
+    /// <summary>Plan 47 CB-46 (#1999, Codex round 2): the reader left this
+    /// tab, or left reading mode, before the switch's projection answered
+    /// the ask, so the ask goes. A return to the tab is no switch into
+    /// reading mode: its fast path shows the complete projection again, and
+    /// a rebuild on the return is the tab's, which says nothing once the
+    /// notice was heard. A projection that lands while the tab is in the
+    /// editor says nothing either.</summary>
+    internal void WithdrawNoticeRequest() => _noticeRequested = false;
 
     // Finding 4: every background fetch in flight, drained by a close
     // before the session is disposed.
@@ -413,12 +424,17 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
         _generation++;
         LiveRefreshGeneration = -1;
         RetireFetch();
-        // Plan 47 CB-46 (#1999): the reader left the tab before the switch's
-        // projection answered the ask, so the ask goes with the retired
-        // refresh. The rebind's fast path shows the complete projection again
-        // without a refresh, and a rebuild on the return is the tab's, which
-        // says nothing once the notice was heard.
-        _noticeRequested = false;
+        // Plan 47 CB-46 (#1999, Codex round 2): a switch's ask for the notice
+        // stays. A split or a collapse unbinds this surface with the tab still
+        // shown, and the rebuild in the view mounted again answers it; the
+        // reader leaving the tab or reading mode drops it there
+        // (WithdrawNoticeRequest). The refresh retired above owed the reader
+        // that answer, so a rebind through the fast path re-fetches it, as
+        // for a moved dependency.
+        if (_noticeRequested)
+        {
+            HasPendingDependencyRefresh = true;
+        }
         // WB-20: the stage stops with the surface; the rebind fast path
         // resumes it (_pendingDiagrams is kept).
         RetireDiagramStage();
