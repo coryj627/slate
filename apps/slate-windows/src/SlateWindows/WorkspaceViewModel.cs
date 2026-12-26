@@ -880,8 +880,13 @@ internal sealed partial class WorkspaceTabViewModel : BindableBase, IDisposable
         _saveEpoch++;
         Item = Item with { Path = path };
         _editorInteractions?.InvalidateExternalState();
-        // Plan 47 CB-46 PR 46-90 (#2248): a re-seat respells a missing tab's
-        // path before it reloads it; that reload keeps no reading place.
+        // Plan 47 CB-46 PR 46-90 (#2248): a missing tab's respelled path
+        // keeps no reading place at the tab's next replace. A re-seat that
+        // reloads the tab respells it first, and that reload follows at once.
+        // A re-seat that keeps the tab's buffer (KeepsBufferOnReseat) respells
+        // it and reloads nothing, so the flag waits for whatever same-item
+        // reload comes later: nothing vouches that the file at the new
+        // spelling is the note the place was taken in.
         _retargetedWhileMissing = _isMissingFromDisk;
         IsMissingFromDisk = false;
         Status = string.Empty;
