@@ -155,6 +155,20 @@ tree and the deleted list, as for a recovery that committed. The tree
 reads the index, so it lists the note after the next scan, as the
 caveat says.
 
+ADDENDUM (#2230, plan 47 PR 46-80): the DELIVERY NOTE above no longer
+holds. A note deleted through Slate (the Files sidebar's Delete, a
+folder's Delete, Delete Folder Note, Batch Trash) enters the Deleted
+list as soon as the delete lands, with the row the next scan makes for
+it: core keeps the log each delete unbinds and judges it by the
+reconcile's own rule when the list is next read, on the reader's
+thread. A deleted note whose log is past retention, or whose path is a
+live file again by then, is not listed, as at a scan. A folder's
+members carry no deletion time, as at a scan: the folder's journal
+row names no logs. A change made outside Slate still enters
+the list at the scan that sees it. The hosts are unchanged: each reads
+the list when the segment is shown, so a list already open when a
+delete lands keeps its rows until it is shown again (a separate issue).
+
 **H11 — Command + reveal.** `slate.history.showPanel` ("Show History
 Panel", View menu, no chord): un-hide the right pane, activate the
 leaf, announce the canonical `HistoryPanelShown` ONLY on an actual
