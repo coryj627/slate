@@ -269,6 +269,40 @@ public sealed class TabCloseLandingTests
         Assert.Empty(landings);
     });
 
+    /// <summary>Plan 47 CB-46 (#2249; the red team's sweep on 46-89): keys the reader takes to
+    /// another pane before a close's landing runs stay there. WPF runs keys and clicks typed
+    /// ahead before Input work, so a claim queued after Ctrl+W, after layout and before Input,
+    /// stands in for a click in the other pane's text.</summary>
+    [Fact]
+    public void AClickInAnotherPaneBeforeTheClosesLandingKeepsTheKeys() => RunSta(() =>
+    {
+        using var host = new ShownShell(("a.md", "A line.\n"), ("b.md", "B line.\n"), ("c.md", "C line.\n"));
+        host.Workspace.OpenPath("a.md");
+        host.Workspace.OpenPath("b.md", WorkspaceOpenTarget.SplitRight);
+        host.Workspace.OpenPath("c.md", WorkspaceOpenTarget.NewTab);
+        host.Settle();
+        WorkspaceTabViewModel a = TabOf(host, "a.md");
+        WorkspaceTabViewModel b = TabOf(host, "b.md");
+        WorkspaceTabViewModel c = TabOf(host, "c.md");
+        WorkspaceGroupViewModel right = host.Workspace.ActiveGroup;
+        Assert.Same(c, right.ActiveTab);
+        LandTheEditorRegion(host, () => KeysAreInTheTextOf(c), "c's text");
+        List<WorkspaceGroupViewModel> landings = RecordEditorLandings(host);
+        bool? claimed = null;
+
+        PressWithControl(host, Key.W);
+        _ = host.Shell.Dispatcher.InvokeAsync(
+            () => claimed = EditorShowing(host, a)?.FocusInputOwner() == true,
+            DispatcherPriority.Loaded);
+        Assert.True(PumpedDispatcher.PumpUntil(() => claimed is not null, TimeSpan.FromSeconds(15)), "premise: the claim never ran");
+        Assert.True(claimed, "premise: a's text refused the keys");
+
+        AssertTheKeysSettle(() => KeysAreInTheTextOf(a), "a's text, where the reader went");
+        Assert.DoesNotContain(c, right.Tabs);
+        Assert.Same(b, right.ActiveTab);
+        Assert.Same(right, Assert.Single(landings));
+    });
+
     /// <summary>An unsaved tab closed with Ctrl+W and its prompt answered Save: the note is
     /// saved, then the keys land in the next note's text.</summary>
     [Fact]
