@@ -1101,6 +1101,88 @@ public sealed class RevealInFilesTests
         shell.AssertNeverSeated("a copy.md");
     });
 
+    /// <summary>Plan 47 CB-46 PR 46-21b (#2094), Codex round 1: a row held for an
+    /// open's answer belongs to the intent that held it. As in the facts above, New
+    /// note arms the rename of the note it creates and opens it, its publication
+    /// held, and the reader types in it. The reader opens park/here.md as Quick Open
+    /// opens a note, the open meets the unsaved prompt, and the create's publication
+    /// lands under the prompt's modal loop, which leaves the rename arm for the
+    /// answer. In the prompt's turn (the Save's pumped wait lets such gestures in) the
+    /// reader makes a new folder, or duplicates a.md: that newer intent replaces the
+    /// held one, and its own publication is held past the answer. The reader saves.
+    /// Once the newer publication lands, New folder's rename hand-off runs, its row
+    /// selected and the keys in the name field, or the copy's row is
+    /// selected.</summary>
+    [Theory]
+    [InlineData("new folder")]
+    [InlineData("duplicate")]
+    public void AnIntentTakenUnderTheUnsavedPromptKeepsItsRowWhenItsPublicationLandsAfterTheAnswer(string newer) => StaThread.RunPumped(() =>
+    {
+        using var shell = new RevealShell(heldTreeWork: true);
+        shell.CreateANoteAndTypeInItWhileItsPublicationIsHeld();
+        FieldInfo armField = typeof(FilesSidebarViewModel).GetField("_pendingRenameArmPath", BindingFlags.NonPublic | BindingFlags.Instance)
+            ?? throw new InvalidOperationException("The sidebar's pending rename arm is gone");
+        FieldInfo rowField = typeof(FilesSidebarViewModel).GetField("_pendingSelectPath", BindingFlags.NonPublic | BindingFlags.Instance)
+            ?? throw new InvalidOperationException("The sidebar's pending named row is gone");
+        string newerRow = newer == "new folder" ? "Untitled Folder" : "a copy.md";
+        int asked = 0;
+        string? armHeldUnderThePrompt = null;
+        string? selectedAtTheGesture = null;
+        string? pendingBeforeTheAnswer = null;
+        shell.NavigationDecision = (_, _) =>
+        {
+            if (++asked == 1)
+            {
+                shell.PublishTheHeldTreeWorkUnderAModalLoop();
+                armHeldUnderThePrompt = (string?)armField.GetValue(shell.Sidebar);
+                selectedAtTheGesture = shell.Sidebar.SelectedNode?.Path;
+                shell.HoldTreeWork();
+                if (newer == "new folder")
+                {
+                    shell.Sidebar.CreateFolderCommand.Execute(null);
+                    pendingBeforeTheAnswer = (string?)armField.GetValue(shell.Sidebar);
+                }
+                else
+                {
+                    shell.Sidebar.DuplicateCommand.Execute(null);
+                    pendingBeforeTheAnswer = (string?)rowField.GetValue(shell.Sidebar);
+                }
+            }
+
+            return WorkspaceDirtyNavigationDecision.Save;
+        };
+        int armed = 0;
+        shell.Sidebar.InlineRenameRequested += () => armed++;
+        shell.Mark();
+
+        shell.Host.Workspace.OpenPath("park/here.md");
+        PumpedDispatcher.Drain();
+
+        Assert.True(asked > 0, "premise: the open did not meet the unsaved prompt");
+        Assert.Equal("Untitled.md", armHeldUnderThePrompt);
+        Assert.Equal("a.md", selectedAtTheGesture);
+        string written = Path.Combine(shell.Host.Root, newerRow);
+        Assert.True(File.Exists(written) || Directory.Exists(written), $"premise: {newer} wrote no {newerRow}");
+        // Premise: the newer intent replaced the held one before the answer.
+        Assert.Equal(newerRow, pendingBeforeTheAnswer);
+        Assert.Equal("park/here.md", shell.Host.Workspace.ActiveGroup.ActiveTab?.Path);
+        Assert.Equal(0, armed);
+
+        shell.ReleaseTreeWork();
+        shell.SettleLoads();
+
+        if (newer == "duplicate")
+        {
+            Assert.Equal(0, armed);
+            Assert.Equal("a copy.md", shell.Sidebar.SelectedNode?.Path);
+            return;
+        }
+
+        Assert.Equal(1, armed);
+        shell.AssertSelectedOnBothHalves("Untitled Folder");
+        Assert.True(shell.Host.Shell.SidebarMutationNameTextBox.IsKeyboardFocused, $"the rename hand-off left the keys out of the name field; they are on {shell.KeysAt}");
+    });
+
     /// <summary>Plan 47 CB-46 PR 46-21b (#2094), found on the way: the sidebar's own
     /// open marked itself while it ran, and the mark stood through its unsaved prompt.
     /// park/here.md has unsaved changes, and b.md's row is opened in the tab, as
