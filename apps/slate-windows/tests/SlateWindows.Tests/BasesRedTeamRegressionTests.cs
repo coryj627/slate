@@ -362,12 +362,18 @@ public sealed class BasesRedTeamRegressionTests : IDisposable
         // All-rows: the compose runs WITHOUT the filter.
         string? allRows = null;
         document.ExportText(
-            ExportFormat.Markdown, includeQuickFilter: false, text => allRows = text);
+            ExportFormat.Markdown,
+            includeQuickFilter: false,
+            text => allRows = text,
+            refusal => Assert.Fail("the compose was refused: " + refusal));
         Assert.Contains("note1", allRows, StringComparison.Ordinal);
         // Filtered: the compose keeps it.
         string? filtered = null;
         document.ExportText(
-            ExportFormat.Markdown, includeQuickFilter: true, text => filtered = text);
+            ExportFormat.Markdown,
+            includeQuickFilter: true,
+            text => filtered = text,
+            refusal => Assert.Fail("the compose was refused: " + refusal));
         Assert.DoesNotContain("note1", filtered, StringComparison.Ordinal);
     }
 

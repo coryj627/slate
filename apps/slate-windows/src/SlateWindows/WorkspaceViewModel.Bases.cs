@@ -573,31 +573,34 @@ internal sealed partial class WorkspaceViewModel
                 // C13's dispatch backstop (red team round 2: the whole
                 // prompt flow ran and then silently did nothing).
                 document.AnnounceEvent(new A11yEvent.BasesViewCopyFailed(
-                    "the base is not ready"));
+                    BaseDocumentViewModel.NotReadyDetail));
                 return;
             }
             if (!BasesResolveExportScope(document, "Copy", out bool includeFilter))
             {
                 return;
             }
-            document.ExportText(ExportFormat.Markdown, includeFilter, text =>
-            {
-                if (text is null)
+            document.ExportText(
+                ExportFormat.Markdown,
+                includeFilter,
+                text =>
                 {
-                    return;
-                }
-                try
-                {
-                    System.Windows.Clipboard.SetText(text);
-                }
-                catch (System.Runtime.InteropServices.ExternalException failure)
-                {
-                    document.AnnounceEvent(
-                        new A11yEvent.BasesViewCopyFailed(BasePhrase.ErrorDetail(failure)));
-                    return;
-                }
-                document.AnnounceEvent(new A11yEvent.BasesViewCopiedAsMarkdown());
-            });
+                    try
+                    {
+                        System.Windows.Clipboard.SetText(text);
+                    }
+                    catch (System.Runtime.InteropServices.ExternalException failure)
+                    {
+                        document.AnnounceEvent(
+                            new A11yEvent.BasesViewCopyFailed(BasePhrase.ErrorDetail(failure)));
+                        return;
+                    }
+                    document.AnnounceEvent(new A11yEvent.BasesViewCopiedAsMarkdown());
+                },
+                // Plan 47 CB-46 (#2056): the scope question can be up while
+                // the base reloads. Its refusal, and a compose that threw,
+                // are the copy's own failure.
+                refusal => document.AnnounceEvent(new A11yEvent.BasesViewCopyFailed(refusal)));
         });
 
     /// <summary>C13 admission, shared: content-scoped commands require
@@ -815,7 +818,7 @@ internal sealed partial class WorkspaceViewModel
             // C13's dispatch backstop (red team round 2: the prompt
             // and the save dialog both ran before the silent no-op).
             document.AnnounceEvent(new A11yEvent.BasesViewExportFailed(
-                "the base is not ready"));
+                BaseDocumentViewModel.NotReadyDetail));
             return;
         }
         if (!BasesResolveExportScope(document, "Export", out bool includeFilter))
@@ -848,26 +851,28 @@ internal sealed partial class WorkspaceViewModel
         {
             return;
         }
-        document.ExportText(format, includeFilter, text =>
-        {
-            if (text is null)
+        document.ExportText(
+            format,
+            includeFilter,
+            text =>
             {
-                // The compose failure already announced.
-                return;
-            }
-            try
-            {
-                System.IO.File.WriteAllText(targetPath, text);
-            }
-            catch (Exception failure) when (failure is System.IO.IOException
-                or UnauthorizedAccessException)
-            {
-                document.AnnounceEvent(
-                    new A11yEvent.BasesViewExportFailed(BasePhrase.ErrorDetail(failure)));
-                return;
-            }
-            document.AnnounceEvent(new A11yEvent.BasesViewExported());
-        });
+                try
+                {
+                    System.IO.File.WriteAllText(targetPath, text);
+                }
+                catch (Exception failure) when (failure is System.IO.IOException
+                    or UnauthorizedAccessException)
+                {
+                    document.AnnounceEvent(
+                        new A11yEvent.BasesViewExportFailed(BasePhrase.ErrorDetail(failure)));
+                    return;
+                }
+                document.AnnounceEvent(new A11yEvent.BasesViewExported());
+            },
+            // Plan 47 CB-46 (#2056): the scope question, the save dialog and
+            // the overwrite question can each be up while the base reloads.
+            // The refusal is said, as a compose that threw always was.
+            refusal => document.AnnounceEvent(new A11yEvent.BasesViewExportFailed(refusal)));
     }
 
     private void DeliverBasesExportIntoTheVault(
@@ -892,14 +897,10 @@ internal sealed partial class WorkspaceViewModel
                 {
                     return;
                 }
-                document.ExportText(format, includeFilter, text =>
-                {
-                    if (text is null)
-                    {
-                        // The compose failure already announced.
-                        return;
-                    }
-                    RunBasesExportWork(
+                document.ExportText(
+                    format,
+                    includeFilter,
+                    text => RunBasesExportWork(
                         () => PublishBasesExport(destination, text),
                         published =>
                         {
@@ -920,8 +921,10 @@ internal sealed partial class WorkspaceViewModel
                                         document.AnnounceEvent(caveat);
                                     }
                                 });
-                        });
-                });
+                        }),
+                    // Plan 47 CB-46 (#2056): as in BasesDeliverExport; the
+                    // overwrite question just asked is one of the dialogs.
+                    refusal => document.AnnounceEvent(new A11yEvent.BasesViewExportFailed(refusal)));
             });
     }
 

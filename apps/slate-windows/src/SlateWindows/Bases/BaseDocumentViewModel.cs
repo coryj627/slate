@@ -1269,6 +1269,11 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
     /// the workspace command layer's post seam.</summary>
     public void AnnounceEvent(A11yEvent @event) => _announce(@event);
 
+    /// <summary>Plan 47 CB-46 (#2056): the detail of every export and copy
+    /// refused because the base is not ready, at dispatch or after a
+    /// dialog: the words C13's dispatch backstops have always used.</summary>
+    internal const string NotReadyDetail = "the base is not ready";
+
     /// <summary>slate.bases.exportCsv/exportMarkdown/copyMarkdown:
     /// core composes the bytes (contract C14); the CALLER owns the
     /// C14 scope choice (includeQuickFilter), delivery, and its
@@ -1276,13 +1281,30 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
     /// result-proportional and shares the FFI lock with executes, so
     /// a dispatcher caller would freeze behind a slow query (INV-6;
     /// red team round 1 blocker). The continuation posts to the UI
-    /// context with null after an announced failure.</summary>
+    /// context with the text, or with the refusal's words.</summary>
+    /// <remarks>Plan 47 CB-46 (#2056): every refusal goes to
+    /// <paramref name="refuse"/>, and the caller says it as its own failure,
+    /// an export's or a copy's. A base that stopped being ready while a dialog
+    /// was up, and one whose handle closed before the compose took it, are
+    /// refused in the dispatch backstops' words (<see cref="NotReadyDetail"/>);
+    /// a compose that threw, in core's. Before, every caller had null for all
+    /// three and read it as a failure already said: the first two said
+    /// nothing, and a copy's compose failure said the export's sentence. A
+    /// document that has shut down calls neither, so a vault close says
+    /// nothing.</remarks>
     public void ExportText(
-        ExportFormat format, bool includeQuickFilter, Action<string?> deliver)
+        ExportFormat format,
+        bool includeQuickFilter,
+        Action<string> deliver,
+        Action<string> refuse)
     {
-        if (IsShutDown || State is BaseLoadState.Failed or BaseLoadState.Loading)
+        if (IsShutDown)
         {
-            deliver(null);
+            return;
+        }
+        if (State is BaseLoadState.Failed or BaseLoadState.Loading)
+        {
+            refuse(NotReadyDetail);
             return;
         }
         // View and filter are captured at DISPATCH (codex round 5):
@@ -1296,7 +1318,7 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
         {
             BeforeExportForTests?.Invoke();
             string? text = null;
-            string? failureMessage = null;
+            string? refusal = null;
             try
             {
                 lock (_ffiLock)
@@ -1314,7 +1336,7 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
             }
             catch (VaultException failure)
             {
-                failureMessage = BasePhrase.ErrorDetail(failure);
+                refusal = BasePhrase.ErrorDetail(failure);
             }
             Post(() =>
             {
@@ -1322,11 +1344,16 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                 {
                     return;
                 }
-                if (failureMessage is { } message)
+                if (text is { } composed)
                 {
-                    _announce(new A11yEvent.BasesViewExportFailed(message));
+                    deliver(composed);
                 }
-                deliver(text);
+                else
+                {
+                    // No compose and no fault: a reload closed the handle
+                    // and left the base loading or failed.
+                    refuse(refusal ?? NotReadyDetail);
+                }
             });
         });
     }

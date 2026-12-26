@@ -791,7 +791,10 @@ public sealed class BasesExportTests : IDisposable
     {
         string? text = null;
         Assert.IsType<BaseDocumentViewModel>(workspace.ActiveBaseDocument).ExportText(
-            extension == "csv" ? ExportFormat.Csv : ExportFormat.Markdown, includeQuickFilter: true, exported => text = exported);
+            extension == "csv" ? ExportFormat.Csv : ExportFormat.Markdown,
+            includeQuickFilter: true,
+            exported => text = exported,
+            refusal => Assert.Fail("the compose was refused: " + refusal));
         return Assert.IsType<string>(text);
     }
 
