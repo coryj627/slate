@@ -2327,6 +2327,295 @@ public sealed partial class ReadingViewTests
         });
     }
 
+    /// <summary>
+    /// Plan 47 CB-46 (#1999, the owner's call of 2026-12-24: once a tab,
+    /// since the reader has heard it): a reading-mode tab on a note past the
+    /// ceiling says the 2,000-block notice once. Another writer's bytes then
+    /// land in the tab (a property write, a bulk rename, a Bases cell, a tag
+    /// edit, a link rewrite and the catch-up each replace the live document
+    /// in place, so the model's debounced refresh re-projects it), and a
+    /// preference change rebuilds it: each shows the notice again and says
+    /// nothing. The model is the async one the app runs, observing the live
+    /// document.
+    /// </summary>
+    [Fact]
+    public void ALongNoteSaysItsNoticeOnceWhenAnotherWritersBytesLand()
+    {
+        RunSta(() =>
+        {
+            using var fixture = FixtureVault.Create(1, "reading-notice-once");
+            File.WriteAllText(Path.Combine(fixture.Root, "note0.md"), NoteOverTheCeiling());
+            using var session = VaultSession.OpenFilesystem(fixture.Root);
+            using var cancel = new CancelToken();
+            session.ScanInitial(cancel);
+
+            var announced = new List<A11yEvent>();
+            using var tab = NoticeTab(session, "note0.md");
+            using var reading = new SlateWindows.Reading.ReadingContentViewModel(
+                session, tab, announced.Add);
+            int completed = 0;
+            reading.ProjectionCompleted += () => completed++;
+            var surface = new ReadingSurface { Model = reading };
+            reading.Activate();
+            WaitForProjection(reading, () => completed, 0);
+            Assert.Equal(1, DegradedNotices(announced));
+
+            var document = tab.EditorDocument!;
+            int before = completed;
+            document.Insert(0, "Another writer's paragraph.\n\n");
+            WaitForProjection(reading, () => completed, before);
+            Assert.Contains("Another writer's paragraph.", SurfaceText(surface), StringComparison.Ordinal);
+            Assert.Equal(
+                "ReadingDegradedNotice",
+                System.Windows.Automation.AutomationProperties.GetAutomationId(
+                    surface.Document.Blocks.LastBlock));
+            Assert.Equal(1, DegradedNotices(announced));
+
+            before = completed;
+            reading.InvalidateForPrefsChange();
+            WaitForProjection(reading, () => completed, before);
+            Assert.Equal(1, DegradedNotices(announced));
+        });
+    }
+
+    /// <summary>
+    /// Plan 47 CB-46 (#1999): the reader's own switch out of reading mode
+    /// and back says the notice again when the switch builds the projection
+    /// again (here the reader edited in the editor), and another writer's
+    /// bytes after it say nothing. The app's mode switch deactivates the
+    /// tab's model and activates it again, with the surface still bound.
+    /// </summary>
+    [Fact]
+    public void TheReadersOwnSwitchBackToReadingModeSaysTheNoticeAgain()
+    {
+        RunSta(() =>
+        {
+            using var fixture = FixtureVault.Create(1, "reading-notice-switch");
+            File.WriteAllText(Path.Combine(fixture.Root, "note0.md"), NoteOverTheCeiling());
+            using var session = VaultSession.OpenFilesystem(fixture.Root);
+            using var cancel = new CancelToken();
+            session.ScanInitial(cancel);
+
+            var announced = new List<A11yEvent>();
+            using var tab = NoticeTab(session, "note0.md");
+            using var reading = new SlateWindows.Reading.ReadingContentViewModel(
+                session, tab, announced.Add);
+            int completed = 0;
+            reading.ProjectionCompleted += () => completed++;
+            var surface = new ReadingSurface { Model = reading };
+            reading.Activate();
+            WaitForProjection(reading, () => completed, 0);
+            Assert.Equal(1, DegradedNotices(announced));
+
+            var document = tab.EditorDocument!;
+            int before = completed;
+            document.Insert(0, "Another writer's paragraph.\n\n");
+            WaitForProjection(reading, () => completed, before);
+            Assert.Equal(1, DegradedNotices(announced));
+
+            // To the editor, an edit of the reader's own, and back.
+            reading.Deactivate();
+            document.Insert(0, "The reader's own paragraph.\n\n");
+            before = completed;
+            reading.Activate();
+            WaitForProjection(reading, () => completed, before);
+            Assert.Contains("The reader's own paragraph.", SurfaceText(surface), StringComparison.Ordinal);
+            Assert.Equal(2, DegradedNotices(announced));
+
+            before = completed;
+            document.Insert(0, "A second writer's paragraph.\n\n");
+            WaitForProjection(reading, () => completed, before);
+            Assert.Equal(2, DegradedNotices(announced));
+        });
+    }
+
+    /// <summary>
+    /// Plan 47 CB-46 (#1999): a switch back to reading mode over an
+    /// unchanged note builds nothing and says nothing, as before, and leaves
+    /// the notice heard: another writer's bytes after it say nothing.
+    /// </summary>
+    [Fact]
+    public void AnUnchangedSwitchBackToReadingModeLeavesTheNoticeHeard()
+    {
+        RunSta(() =>
+        {
+            using var fixture = FixtureVault.Create(1, "reading-notice-unchanged");
+            File.WriteAllText(Path.Combine(fixture.Root, "note0.md"), NoteOverTheCeiling());
+            using var session = VaultSession.OpenFilesystem(fixture.Root);
+            using var cancel = new CancelToken();
+            session.ScanInitial(cancel);
+
+            var announced = new List<A11yEvent>();
+            using var tab = NoticeTab(session, "note0.md");
+            using var reading = new SlateWindows.Reading.ReadingContentViewModel(
+                session, tab, announced.Add);
+            int completed = 0;
+            reading.ProjectionCompleted += () => completed++;
+            var surface = new ReadingSurface { Model = reading };
+            reading.Activate();
+            WaitForProjection(reading, () => completed, 0);
+            Assert.Equal(1, DegradedNotices(announced));
+
+            int before = completed;
+            reading.Deactivate();
+            reading.Activate();
+            WaitForUi(() => !reading.RefreshInFlight);
+            // The premise: the switch back ended in a memo hit and built nothing.
+            Assert.Equal(before, completed);
+            Assert.Equal(1, DegradedNotices(announced));
+
+            tab.EditorDocument!.Insert(0, "Another writer's paragraph.\n\n");
+            WaitForProjection(reading, () => completed, before);
+            Assert.Equal(
+                "ReadingDegradedNotice",
+                System.Windows.Automation.AutomationProperties.GetAutomationId(
+                    surface.Document.Blocks.LastBlock));
+            Assert.Equal(1, DegradedNotices(announced));
+        });
+    }
+
+    /// <summary>
+    /// Plan 47 CB-46 (#1999): each tab's reading model says its own notice
+    /// once. A second tab on a long note says it for that tab though the
+    /// first tab's was heard; switching back to the first tab rebuilds its
+    /// projection on the group's one surface without saying it again, and
+    /// another writer's bytes in it afterwards say nothing either.
+    /// </summary>
+    [Fact]
+    public void EachTabSaysItsOwnNoticeOnceAcrossATabSwitch()
+    {
+        RunSta(() =>
+        {
+            using var fixture = FixtureVault.Create(1, "reading-notice-tabs");
+            File.WriteAllText(Path.Combine(fixture.Root, "note0.md"), NoteOverTheCeiling());
+            File.WriteAllText(Path.Combine(fixture.Root, "second.md"), NoteOverTheCeiling());
+            using var session = VaultSession.OpenFilesystem(fixture.Root);
+            using var cancel = new CancelToken();
+            session.ScanInitial(cancel);
+
+            var heardInFirst = new List<A11yEvent>();
+            var heardInSecond = new List<A11yEvent>();
+            using var firstTab = NoticeTab(session, "note0.md");
+            using var secondTab = NoticeTab(session, "second.md");
+            using var first = new SlateWindows.Reading.ReadingContentViewModel(
+                session, firstTab, heardInFirst.Add);
+            using var second = new SlateWindows.Reading.ReadingContentViewModel(
+                session, secondTab, heardInSecond.Add);
+            int firstCompleted = 0;
+            int secondCompleted = 0;
+            first.ProjectionCompleted += () => firstCompleted++;
+            second.ProjectionCompleted += () => secondCompleted++;
+
+            var surface = new ReadingSurface { Model = first };
+            first.Activate();
+            WaitForProjection(first, () => firstCompleted, 0);
+            Assert.Equal(1, DegradedNotices(heardInFirst));
+
+            // The second tab opens in reading mode on the group's surface.
+            surface.Model = second;
+            second.Activate();
+            WaitForProjection(second, () => secondCompleted, 0);
+            Assert.Equal(1, DegradedNotices(heardInSecond));
+
+            // Back to the first tab: its projection is rebuilt, quietly.
+            int before = firstCompleted;
+            surface.Model = first;
+            WaitForProjection(first, () => firstCompleted, before);
+            Assert.Equal(
+                "ReadingDegradedNotice",
+                System.Windows.Automation.AutomationProperties.GetAutomationId(
+                    surface.Document.Blocks.LastBlock));
+            Assert.Equal(1, DegradedNotices(heardInFirst));
+
+            before = firstCompleted;
+            firstTab.EditorDocument!.Insert(0, "Another writer's paragraph.\n\n");
+            WaitForProjection(first, () => firstCompleted, before);
+            Assert.Equal(1, DegradedNotices(heardInFirst));
+            Assert.Equal(1, DegradedNotices(heardInSecond));
+        });
+    }
+
+    /// <summary>
+    /// Plan 47 CB-46 (#1999), the guard: a note under the ceiling says no
+    /// notice on its first projection, on another writer's bytes, or on the
+    /// reader's switch back to reading mode.
+    /// </summary>
+    [Fact]
+    public void AShortNoteSaysNoNoticeOnAnyProjection()
+    {
+        RunSta(() =>
+        {
+            using var fixture = FixtureVault.Create(1, "reading-notice-short");
+            File.WriteAllText(
+                Path.Combine(fixture.Root, "note0.md"), "# Short note\n\nOne paragraph.\n");
+            using var session = VaultSession.OpenFilesystem(fixture.Root);
+            using var cancel = new CancelToken();
+            session.ScanInitial(cancel);
+
+            var announced = new List<A11yEvent>();
+            using var tab = NoticeTab(session, "note0.md");
+            using var reading = new SlateWindows.Reading.ReadingContentViewModel(
+                session, tab, announced.Add);
+            int completed = 0;
+            reading.ProjectionCompleted += () => completed++;
+            var surface = new ReadingSurface { Model = reading };
+            reading.Activate();
+            WaitForProjection(reading, () => completed, 0);
+
+            var document = tab.EditorDocument!;
+            int before = completed;
+            document.Insert(document.TextLength, "\nAnother writer's paragraph.\n");
+            WaitForProjection(reading, () => completed, before);
+
+            reading.Deactivate();
+            document.Insert(document.TextLength, "\nThe reader's own paragraph.\n");
+            before = completed;
+            reading.Activate();
+            WaitForProjection(reading, () => completed, before);
+            Assert.Contains("The reader's own paragraph.", SurfaceText(surface), StringComparison.Ordinal);
+            Assert.Equal(0, DegradedNotices(announced));
+            Assert.DoesNotContain(
+                surface.Document.Blocks,
+                block => System.Windows.Automation.AutomationProperties.GetAutomationId(block)
+                    == "ReadingDegradedNotice");
+        });
+    }
+
+    /// <summary>Plan 47 CB-46: a note past the 2,000-block ceiling, one
+    /// paragraph a block.</summary>
+    private static string NoteOverTheCeiling()
+    {
+        var text = new System.Text.StringBuilder();
+        int total = SlateWindows.Reading.ReadingContentViewModel.MaximumRenderedBlocks + 100;
+        for (int i = 0; i < total; i++)
+        {
+            text.Append("Block ").Append(i).Append(".\n\n");
+        }
+        return text.ToString();
+    }
+
+    /// <summary>Plan 47 CB-46: a Markdown tab with no background work; the
+    /// fact makes the async reading model the app runs.</summary>
+    private static WorkspaceTabViewModel NoticeTab(VaultSession session, string path) =>
+        new(
+            session,
+            new WorkspaceTabState(
+                Guid.NewGuid(),
+                new WorkspaceItemState(WorkspaceItemKind.Markdown, path)),
+            startInteractionBackgroundWork: false);
+
+    /// <summary>Plan 47 CB-46: how many times the 2,000-block notice was
+    /// said.</summary>
+    private static int DegradedNotices(IEnumerable<A11yEvent> announced) =>
+        announced.Count(item => SlateUniffiMethods.A11yRender(item).Text.Contains(
+            "first 2,000 blocks", StringComparison.Ordinal));
+
+    /// <summary>Plan 47 CB-46: waits until a projection past the count given
+    /// has completed and no refresh is left in flight.</summary>
+    private static void WaitForProjection(
+        SlateWindows.Reading.ReadingContentViewModel reading, Func<int> completed, int after) =>
+        WaitForUi(() => completed() > after && !reading.RefreshInFlight);
+
     /// <summary>Chunk boundaries never split an authored list: a list
     /// run crossing the chunk size stays ONE list (structure and
     /// quick-nav stop count are load-bearing, G20).</summary>
