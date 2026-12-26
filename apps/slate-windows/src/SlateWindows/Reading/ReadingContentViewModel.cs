@@ -224,6 +224,33 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
         }
     }
 
+    /// <summary>Plan 47 CB-46 (#1999): the buffer revision the shown
+    /// projection was published from; -1 before the first publish.</summary>
+    private long _publishedRevision = -1;
+
+    /// <summary>Plan 47 CB-46 (#1999): the surface's rebind fast path shows
+    /// this model's complete projection again. In reading mode, buffer
+    /// observation resumes where <see cref="OnSurfaceDetached"/> paused it,
+    /// as <see cref="EnsureProjected"/> resumes it on a rebuild, so a later
+    /// edit from a peer pane or another writer re-projects. A buffer that
+    /// moved while the tab was hidden, or an edit still waiting for its
+    /// debounce when the reader left, marks the projection stale the way a
+    /// moved dependency does, and the fast path re-fetches it. A tab in the
+    /// editor gains no observer and no refresh: its reading view is not
+    /// shown.</summary>
+    internal void ResumeBufferObservation()
+    {
+        if (_disposed || _synchronousForTests || !_tab.IsReadingMode)
+        {
+            return;
+        }
+        AttachObserver();
+        if ((_tab.EditorSession?.Revision ?? -1) != _publishedRevision)
+        {
+            HasPendingDependencyRefresh = true;
+        }
+    }
+
     /// <summary>WB-21b (#1526): the reader's code preamble verbosity, read
     /// once per build; null reads Preamble only. Supplied at construction by
     /// the tab's one factory, never set afterwards.</summary>
@@ -378,8 +405,9 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
         // This is the true "no longer visible" signal — the shared
         // surface just rebound away — so buffer observation pauses
         // HERE, not on tab Deactivate (which also fires on split-pane
-        // focus moves while the tab stays visible). EnsureProjected
-        // re-attaches on the next bind.
+        // focus moves while the tab stays visible). EnsureProjected, or
+        // the fast path's ResumeBufferObservation, re-attaches on the next
+        // bind.
         ReadingSurface.CensusDiag($"reading detached at {_generation}");
         Deactivate();
         _generation++;
@@ -1852,6 +1880,9 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
             Refresh(generation == _silentGeneration, cancellation);
             return;
         }
+        // Plan 47 CB-46 (#1999): the buffer this publication shows, which the
+        // rebind fast path compares with the buffer it comes back to.
+        _publishedRevision = revision;
 
         var key = new MemoKey(
             fetched.Text,
