@@ -1045,6 +1045,66 @@ public sealed class RevealInFilesTests
         Assert.True(shell.Host.Shell.SidebarMutationNameTextBox.IsKeyboardFocused, $"the rename hand-off did not put the keys in the name field; they are on {shell.KeysAt}");
     });
 
+    /// <summary>Plan 47 CB-46 PR 46-21a (#1988), red team finding 1: as in the fact
+    /// above, and the reader has also pressed Ctrl+Shift+J on Untitled.md while its
+    /// citations load. Under the prompt's modal loop the load publishes and the
+    /// create's publication lands. The reader cancels. The create's rename hand-off
+    /// runs at the answer and queues the name field's focus; the parked press is
+    /// answered at the open's end, and the summary sheet opens and takes the keys.
+    /// The queued focus finds the sheet open and leaves the keys in it.</summary>
+    [Fact]
+    public void ACreatesRenameHandOffLeavesTheKeysInACitationSummaryAnsweredAtTheSamePrompt() => StaThread.RunPumped(() =>
+    {
+        using var shell = new RevealShell(heldTreeWork: true);
+        shell.CreateANoteAndTypeInItWhileItsPublicationIsHeld();
+        WorkspaceViewModel workspace = shell.Host.Workspace;
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => workspace.Citations.Path == "Untitled.md" && !workspace.Citations.IsLoading),
+            "premise: Untitled.md's citations never loaded");
+        using var held = new HeldWork(hook => workspace.Citations.InterleaveForTests = hook);
+        workspace.Citations.Refresh();
+        held.WaitUntilEntered();
+        workspace.OpenCitationSummary();
+        Assert.Null(workspace.CitationSummary);
+        int asked = 0;
+        bool sheetUnderThePrompt = false;
+        shell.NavigationDecision = (_, _) =>
+        {
+            if (++asked == 1)
+            {
+                ComponentDispatcher.PushModal();
+                try
+                {
+                    held.Release();
+                    Assert.True(
+                        PumpedDispatcher.PumpUntil(() => !workspace.Citations.IsLoading),
+                        "premise: the held citations load never published");
+                    shell.PublishTheHeldTreeWorkUnderAModalLoop();
+                    sheetUnderThePrompt = workspace.CitationSummary is not null;
+                }
+                finally
+                {
+                    ComponentDispatcher.PopModal();
+                }
+            }
+
+            return WorkspaceDirtyNavigationDecision.Cancel;
+        };
+        shell.Mark();
+
+        workspace.OpenPath("park/here.md");
+        shell.SettleLoads();
+        held.AssertHeldUntilReleased();
+
+        Assert.True(asked > 0, "premise: the open did not meet the unsaved prompt");
+        Assert.Equal("Untitled.md", workspace.ActiveGroup.ActiveTab?.Path);
+        Assert.False(sheetUnderThePrompt, "premise: the citation summary opened under the prompt");
+        Assert.Equal("Untitled.md", shell.Sidebar.SelectedNode?.Path);
+        Assert.NotNull(workspace.CitationSummary);
+        Assert.False(shell.Host.Shell.SidebarMutationNameTextBox.IsKeyboardFocused, "the rename hand-off took the keys out of the citation summary");
+        Assert.True(shell.Host.Shell.CitationSummaryOverlay.IsKeyboardFocusWithin, $"the keys are not in the citation summary; they are on {shell.KeysAt}");
+    });
+
     /// <summary>Plan 47 CB-46 PR 46-21b (#2094): a mutation's named row waits for the
     /// answer of an open from elsewhere, as a create's rename arm does. park/here.md
     /// has unsaved changes and a.md is selected in Files; Duplicate copies a.md, its
