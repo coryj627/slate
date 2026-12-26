@@ -257,7 +257,9 @@ internal sealed class ReadingSurface : RichTextBox
         // Plan 47 CB-26 (AGENTS.md's republish rule): a rescan reload of the
         // note this surface shows replaces its tab's model with one of the same
         // note; the reader's caret goes with it, by its anchor. A navigation in
-        // place changes the tab's note first, so it carries nothing.
+        // place changes the tab's note first, so it carries nothing. Plan 47
+        // CB-46 PR 46-90 (#2248): any other rebuild puts back the place the
+        // incoming model keeps for its note (below).
         CaretAnchor? reloadAnchor = null;
         bool reloadInSpeech = false;
         (string Key, int? AfterOffset, bool Folds)? reloadPlan = null;
@@ -289,6 +291,8 @@ internal sealed class ReadingSurface : RichTextBox
                 reloadAnchor = null;
             }
         }
+        ReadingPlace? leaving = null;
+        WorkspaceTabViewModel? leavingTab = null;
         if (surface._model is { } previous)
         {
             // Remember where the reader WAS (field, 2026-07-30: the
@@ -298,6 +302,14 @@ internal sealed class ReadingSurface : RichTextBox
             previous.SavedCaretOffsetForRebind =
                 surface.Document.ContentStart.GetOffsetToPosition(
                     surface.CaretPosition);
+            // Plan 47 CB-46 PR 46-90 (#2248): and where the reader was by
+            // block and offset, which a rebuild puts back (a split or a
+            // collapse mounted the group's view again, or the reader came
+            // back through another reading tab): the offset above fits only
+            // the same projection.
+            leaving = surface.PlaceToKeep(previous);
+            leavingTab = previous.Tab;
+            previous.Place = leaving;
             previous.PropertyChanged -= surface.Model_PropertyChanged;
             previous.BlocksAppended -= surface.Model_BlocksAppended;
             previous.TornDown -= surface.Model_TornDown;
@@ -366,6 +378,30 @@ internal sealed class ReadingSurface : RichTextBox
             // An accessible placeholder stands in until the projection
             // (or its failure notice) arrives through PropertyChanged.
             surface.ClearForModelSwitch();
+            // Plan 47 CB-46 PR 46-90 (#2248): a rebuild that is no rescan reload
+            // of the shown note puts back the reader's place in the incoming
+            // note: the one its model kept when a view let go of it, or the one
+            // a same-item reload of the tab handed to it. When that reload
+            // replaced the model this view shows and CB-26 took no anchor (the
+            // loading placeholder showed, or a rename while shown left the
+            // merged path behind), the place this view leaves now is the newer
+            // one. A place is only ever on the model of the note it was taken
+            // in: a change of item replaces the tab's model and hands over
+            // nothing, a re-seat of a missing tab hands over nothing (another
+            // note may have taken the path), and a rename keeps the model and
+            // its note.
+            if (reloadAnchor is null)
+            {
+                ReadingPlace? kept = model.ReplacedSameNote && leaving is not null && ReferenceEquals(leavingTab, model.Tab)
+                    ? leaving
+                    : model.Place;
+                if (kept is not null)
+                {
+                    reloadAnchor = kept.Anchor;
+                    reloadInSpeech = kept.InSpeech;
+                    reloadPlan = kept.CalloutPlan;
+                }
+            }
             surface._deferredCaretAnchor = reloadAnchor;
             surface._deferredReaderInSpeech = reloadInSpeech;
             surface._deferredFromReload = reloadAnchor is not null;
@@ -972,9 +1008,48 @@ internal sealed class ReadingSurface : RichTextBox
     /// -1). A callout is one top-level section of many paragraphs, so an
     /// offset across the whole block moved whenever an earlier paragraph of
     /// it changed length (an edit, a diagram rebuilt pending).</summary>
-    private readonly record struct CaretAnchor(int Block, int Leaf, int Offset)
+    internal readonly record struct CaretAnchor(int Block, int Leaf, int Offset)
     {
         public bool AtDocumentStart => Block == 0 && Leaf <= 0 && Offset == 0;
+    }
+
+    /// <summary>Plan 47 CB-46 PR 46-90 (#2248): where the reader was in a
+    /// note when a reading view let go of it: the caret's anchor, whether
+    /// the reader was on a hidden letter, and a fold's caret plan still
+    /// waiting, as a rescan reload carries them.</summary>
+    internal sealed record ReadingPlace(
+        CaretAnchor Anchor,
+        bool InSpeech,
+        (string Key, int? AfterOffset, bool Folds)? CalloutPlan);
+
+    /// <summary>Plan 47 CB-46 PR 46-90 (#2248): the reader's place in
+    /// <paramref name="outgoing"/>'s note as this view lets go of it. A
+    /// caret still waiting for its chunk is where the reader is. While the
+    /// loading placeholder or the failure notice shows, the caret rests on
+    /// no place in the note, so the place the model already keeps stands.</summary>
+    private ReadingPlace? PlaceToKeep(ReadingContentViewModel outgoing)
+    {
+        if (_deferredCaretAnchor is { } waiting)
+        {
+            return new ReadingPlace(waiting, _deferredReaderInSpeech, _calloutCaret);
+        }
+        if (_lastMerged is null || outgoing.PublishedFailureNotice)
+        {
+            return outgoing.Place;
+        }
+        try
+        {
+            return CaretAnchorOf(Document, CaretPosition) is { } anchor
+                ? new ReadingPlace(
+                    anchor,
+                    ReadingDocumentBuilder.VisibleCaretPast(CaretPosition) is not null,
+                    _calloutCaret)
+                : outgoing.Place;
+        }
+        catch (InvalidOperationException)
+        {
+            return outgoing.Place;
+        }
     }
 
     /// <summary>The caret's anchor; a caret between blocks anchors to the
@@ -1132,7 +1207,11 @@ internal sealed class ReadingSurface : RichTextBox
     /// and a switch to another model clears it as it installs the
     /// placeholder. Never the block count: the placeholder is a block. The
     /// first applied chunk of a streamed note is ready, because appends only
-    /// grow the tail and the reader starts at the top, which is there.</summary>
+    /// grow the tail. Plan 47 CB-46 PR 46-90 (#2248): the reader need not
+    /// start at the top (a rebuilt view puts back their kept place, which may
+    /// wait for a later chunk), but a landing also waits for the refresh to
+    /// settle (RefreshInFlight, checked beside this), and the projection's
+    /// completion puts a waiting place back before the settled landing runs.</summary>
     private bool ShowsAppliedProjection => _lastMerged is not null;
 
     /// <summary>WB-22 (#1112): raised once at the end of each path that
@@ -1539,7 +1618,9 @@ internal sealed class ReadingSurface : RichTextBox
 
     /// <summary>Plan 47 CB-26: whether the waiting anchor came from a rescan
     /// reload, whose placeholder scrolled the view back to the top; the caret's
-    /// line is brought back into view once it is put back.</summary>
+    /// line is brought back into view once it is put back. Plan 47 CB-46 PR
+    /// 46-90 (#2248): or from the place a rebuild puts back, which waits the
+    /// same way, through the placeholder too.</summary>
     private bool _deferredFromReload;
 
     /// <summary>Plan 47 CB-26: brings the caret's line into view once the
@@ -1827,8 +1908,23 @@ internal sealed class ReadingSurface : RichTextBox
     /// caret is back where it belongs (a fold's title past block 250) before
     /// the key acts on it: a second Space unfolds, a Down moves from the
     /// title. Whatever still waits after that ends, since the reader's own
-    /// key wins.</summary>
-    private void SettleWaitingCaret()
+    /// key wins. Plan 47 CB-46 PR 46-90 (#2248): the find bar asks for the
+    /// same before it takes its restore point or searches from the caret
+    /// (<see cref="ReadingFindSurface.SettleCaret"/>), since the bar's keys
+    /// never reach this view.</summary>
+    internal void SettleWaitingCaret() => SettleWaitingCaret(keepWhileRefreshing: false);
+
+    /// <summary>Plan 47 CB-46 PR 46-90 (#2248, Codex round 1): as
+    /// <see cref="SettleWaitingCaret()"/>, but when
+    /// <paramref name="keepWhileRefreshing"/> says so (the find bar's settle)
+    /// a put-back that no stream could deliver stays while a refresh is in
+    /// flight: that refresh's build delivers it, whether it is a fold queued
+    /// behind the refresh's fetch, or the reader's kept place or a far anchor
+    /// whose stream the refresh replaced. Opening the bar is no move of the
+    /// reader's. A result the reader takes
+    /// (<see cref="ReadingFindSurface.Reveal"/>), or the reader's own key or
+    /// press, still ends it.</summary>
+    internal void SettleWaitingCaret(bool keepWhileRefreshing)
     {
         for (int pass = 0;
              pass < 3
@@ -1838,6 +1934,10 @@ internal sealed class ReadingSurface : RichTextBox
              pass++)
         {
         }
+        if (keepWhileRefreshing && _model is { RefreshInFlight: true })
+        {
+            return;
+        }
         DropWaitingCaret();
     }
 
@@ -1845,8 +1945,10 @@ internal sealed class ReadingSurface : RichTextBox
     /// press ends any caret put-back still waiting, but for a rescan
     /// reload's while the loading placeholder shows (the merge judge's M2):
     /// the placeholder is no place a key or a press can choose, so the
-    /// reader's place waits for the incoming projection.</summary>
-    private void DropWaitingCaret()
+    /// reader's place waits for the incoming projection. Plan 47 CB-46 PR
+    /// 46-90 (#2248): so does a find result the reader takes
+    /// (<see cref="ReadingFindSurface.Reveal"/>).</summary>
+    internal void DropWaitingCaret()
     {
         if (_deferredFromReload && _lastMerged is null)
         {
@@ -1856,6 +1958,20 @@ internal sealed class ReadingSurface : RichTextBox
         _deferredFromReload = false;
         _calloutCaret = null;
     }
+
+    /// <summary>Plan 47 CB-46 PR 46-90 (#2248, Codex round 2): a caret
+    /// put-back waits for the refresh in flight, and no stream can deliver it
+    /// yet: the refresh's fetch has not published, and a stream it replaced
+    /// is stale. The caret is then the first chunk's, not the reader's, so
+    /// the find bar waits (<see cref="ReadingFindSurface.IsSearchable"/>)
+    /// rather than search from it, since a find result would end the place.
+    /// A refresh in flight alone is not this state: it lasts a whole streamed
+    /// build, so every streamed rebuild or reload with a far anchor would
+    /// answer a query with "Waiting for the reading view." instead of the
+    /// count, though its stream can deliver the place at once.</summary>
+    internal bool CaretWaitsForRefresh =>
+        (_deferredCaretAnchor is not null || _calloutCaret is not null)
+        && _model is { RefreshInFlight: true, StreamsCurrentGeneration: false };
 
     /// <summary>Plan 47 CB-26 (the red team's L1): the model a callout element
     /// was made for, so one a client held across a tab switch does not fold

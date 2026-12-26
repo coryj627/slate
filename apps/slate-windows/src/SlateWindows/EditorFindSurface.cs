@@ -229,6 +229,11 @@ internal sealed class EditorFindSurface : IFindInNoteSurface
 
     public void ReturnFocus() => _editor?.FocusInputOwner();
 
+    /// <summary>The editor's caret never waits for its text.</summary>
+    public void SettleCaret()
+    {
+    }
+
     /// <summary>Stops following the document (the bar detached it).</summary>
     public void Detach()
     {

@@ -2173,6 +2173,67 @@ public sealed class ReadingCalloutTests
         });
     }
 
+    /// <summary>
+    /// Plan 47 CB-46 PR 46-90 (#2248, Codex round 1): the reader collapses
+    /// the inner callout around the caret through its element while a
+    /// refresh is fetching, then opens find from the tab header (Ctrl+F there
+    /// reaches the tab's bar without a key in the view) and chooses no match.
+    /// The fold waits behind the fetch and the shown projection is complete,
+    /// so the bar's settle had no stream to complete, yet it dropped the
+    /// fold's caret plan: once the fetch landed, the caret went by its anchor
+    /// to the end of the outer callout, not to the folded title's start.
+    /// </summary>
+    [Fact]
+    public void OpeningFindWhileAFoldWaitsBehindAFetchLeavesTheCaretAtTheFoldedTitle()
+    {
+        RunSta(() =>
+        {
+            using var harness = Open(
+                "cb46-find-queued-fold",
+                "> [!note]+ Outer\n> Outer body.\n>\n> > [!tip]+ Inner\n> > Inner body.\n\nAfter.\n",
+                hosted: true);
+            ReadingSurface surface = harness.Surface;
+            Paragraph body = Paragraphs(surface.Document.Blocks).Single(paragraph => TextOf(paragraph) == "Inner body.");
+            surface.CaretPosition = PositionIn(body, "body");
+            // The tab's own bar, which the workspace's Ctrl+F opens. In the
+            // shell the bar attaches the view's surface as it opens, and that
+            // attach settles; attached first here, the open settles the same.
+            FindInNoteViewModel find = harness.Tab.FindInNote;
+            find.AttachSurface(new ReadingFindSurface(surface));
+            bool opened = false;
+            bool waited = false;
+            harness.Model.FetchStageHookForTests = _ =>
+            {
+                if (!opened)
+                {
+                    opened = true;
+                    ReadingCalloutPeer peer = CalloutPeers(surface).Single(candidate => candidate.GetName().Contains("Inner", StringComparison.Ordinal));
+                    ((IExpandCollapseProvider)peer.GetPattern(PatternInterface.ExpandCollapse)).Collapse();
+                    waited = harness.Model.ProjectionComplete && harness.Model.RefreshInFlight;
+                    find.Open();
+                }
+            };
+            try
+            {
+                harness.Model.Refresh();
+                harness.Model.FetchStageHookForTests = null;
+                PumpedDispatcher.Drain();
+            }
+            finally
+            {
+                find.AttachSurface(null);
+            }
+            Assert.True(opened, "premise: the fold and the find came during the refresh");
+            Assert.True(waited, "premise: the fold did not wait behind the refresh with the shown projection complete");
+            Assert.Equal(0, find.TotalCount);
+            Assert.True(CalloutOf(surface, "Inner").Folded);
+            Paragraph? now = surface.CaretPosition.Paragraph;
+            Assert.True(
+                TitleStart(Title(surface, "Inner")).CompareTo(surface.CaretPosition) == 0,
+                $"the caret is on \"{(now is null ? "-" : TextOf(now))}\" at {(now is null ? -1 : now.ContentStart.GetOffsetToPosition(surface.CaretPosition))}, not at the folded title's start");
+        });
+    }
+
     private static string RtfText(string rtf)
     {
         var recipient = new FlowDocument();

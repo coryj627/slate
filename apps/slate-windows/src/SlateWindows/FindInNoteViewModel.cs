@@ -205,6 +205,10 @@ internal sealed class FindInNoteViewModel : BindableBase, IDisposable
             RaiseCommands();
             if (_surface is not null)
             {
+                // Plan 47 CB-46 PR 46-90 (#2248): the point is where the reader
+                // is, a caret put-back still waiting settled first (see
+                // AttachSurface).
+                _surface.SettleCaret();
                 _restorePoint = _surface.CaptureRestorePoint();
                 _restoreMode = _surface.Mode;
             }
@@ -232,6 +236,16 @@ internal sealed class FindInNoteViewModel : BindableBase, IDisposable
         }
         surface.TextChanged += OnSurfaceTextChanged;
         Mode = surface.Mode;
+        // Plan 47 CB-46 PR 46-90 (#2248): a caret put-back the surface still
+        // owes the reader (a rebuilt reading view's kept place, a reload's or
+        // a fold's far anchor, waiting for its chunk) is where the reader is.
+        // It is settled before the restore point is taken and the set is
+        // searched from the caret, as a key in the view settles it: the bar's
+        // keys never reach the view.
+        if (IsOpen)
+        {
+            surface.SettleCaret();
+        }
         // Taken once per surface, at the open's first attach: a tab switch
         // and back, or a same-item reload, re-attaches without moving where
         // Close returns; a mode switch takes it on the new surface.
@@ -491,6 +505,9 @@ internal sealed class FindInNoteViewModel : BindableBase, IDisposable
         {
             return;
         }
+        // Plan 47 CB-46 PR 46-90 (#2248): the step goes from where the reader
+        // is (see AttachSurface).
+        surface.SettleCaret();
         if (surface.IsSearchable)
         {
             // The step itself answers a question the loading reading view
@@ -585,6 +602,14 @@ internal sealed class FindInNoteViewModel : BindableBase, IDisposable
         {
             _askedWhileWaiting = false;
             cause = Recompute.Options;
+        }
+        // Plan 47 CB-46 PR 46-90 (#2248): an option change reveals the first
+        // hit at or after the caret, so a caret put-back still waiting is
+        // settled before the text is read (see AttachSurface); a text change
+        // moves nothing.
+        if (cause == Recompute.Options)
+        {
+            surface.SettleCaret();
         }
         ISearchStrategy? strategy = CreateStrategy();
         if (strategy is null)

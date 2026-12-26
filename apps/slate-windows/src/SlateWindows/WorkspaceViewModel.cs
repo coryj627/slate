@@ -731,6 +731,14 @@ internal sealed partial class WorkspaceTabViewModel : BindableBase, IDisposable
             // belongs to the note it was made in; a same-item reload keeps it.
             ClearCalloutFolds();
         }
+        // Plan 47 CB-46 PR 46-90 (#2248): a same-item reload keeps the
+        // reader's place in the note for the tab's next reading model, as it
+        // keeps the note's folds. An in-place change of item keeps none, and
+        // nor does a re-seat of a missing tab (ReseatInPlace, or a rescan's,
+        // which may respell the path first): the note at the path now may be
+        // another one.
+        ReadingContentViewModel? replacedReading =
+            item == Item && !_isMissingFromDisk && !_retargetedWhileMissing ? Reading : null;
         BumpContentGeneration();
         _saveEpoch++;
         _itemEpoch++;
@@ -779,6 +787,7 @@ internal sealed partial class WorkspaceTabViewModel : BindableBase, IDisposable
         _isDirty = false;
         _status = string.Empty;
         _isMissingFromDisk = false;
+        _retargetedWhileMissing = false;
         _editorCaretOffset = 0;
         NotifyItemChanged();
         Load();
@@ -813,6 +822,7 @@ internal sealed partial class WorkspaceTabViewModel : BindableBase, IDisposable
         if (IsReadingMode && IsMarkdown)
         {
             Reading = CreateReading();
+            Reading.KeepPlaceOf(replacedReading);
             ReadingCreatedForTests?.Invoke(Reading);
             if (_reloadingForRescan)
             {
@@ -870,6 +880,14 @@ internal sealed partial class WorkspaceTabViewModel : BindableBase, IDisposable
         _saveEpoch++;
         Item = Item with { Path = path };
         _editorInteractions?.InvalidateExternalState();
+        // Plan 47 CB-46 PR 46-90 (#2248): a missing tab's respelled path
+        // keeps no reading place at the tab's next replace. A re-seat that
+        // reloads the tab respells it first, and that reload follows at once.
+        // A re-seat that keeps the tab's buffer (KeepsBufferOnReseat) respells
+        // it and reloads nothing, so the flag waits for whatever same-item
+        // reload comes later: nothing vouches that the file at the new
+        // spelling is the note the place was taken in.
+        _retargetedWhileMissing = _isMissingFromDisk;
         IsMissingFromDisk = false;
         Status = string.Empty;
         // #1266: the failure named the old file; the status line is cleared too.
@@ -2500,6 +2518,11 @@ internal sealed partial class WorkspaceTabViewModel : BindableBase, IDisposable
     // Plan 47 CB-38c (Design 3): set while a Slate-owned Created or Renamed
     // re-seats this missing tab in place (ReseatMissingTabs).
     private bool _reseatingInPlace;
+
+    // Plan 47 CB-46 PR 46-90 (#2248): set when a missing tab's path is
+    // respelled (both re-seats retarget before they reload); the next
+    // replace reads it and clears it.
+    private bool _retargetedWhileMissing;
 
     /// <summary>Plan 47 CB-38c: the funnel's re-seat of this missing tab, a
     /// same-item replace that carries an open popover the keys are in.</summary>

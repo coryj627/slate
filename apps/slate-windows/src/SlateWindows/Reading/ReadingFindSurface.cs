@@ -32,8 +32,13 @@ internal sealed class ReadingFindSurface : IFindInNoteSurface
 
     public FindInNoteMode Mode => FindInNoteMode.Reading;
 
-    /// <summary>Never the "Loading reading view…" placeholder.</summary>
-    public bool IsSearchable => _surface.ShowsSearchableContent;
+    /// <summary>Never the "Loading reading view…" placeholder. Plan 47
+    /// CB-46 PR 46-90 (#2248, Codex round 2): nor a view whose caret put-back
+    /// waits for a refresh that no stream can deliver yet
+    /// (<see cref="ReadingSurface.CaretWaitsForRefresh"/>): a query or a step
+    /// asked then is answered once, from the place, when the refresh's build
+    /// lands it, as one asked on the placeholder is.</summary>
+    public bool IsSearchable => _surface.ShowsSearchableContent && !_surface.CaretWaitsForRefresh;
 
     public ITextSource Text => Index.Text;
 
@@ -104,6 +109,15 @@ internal sealed class ReadingFindSurface : IFindInNoteSurface
         (TextPointer start, TextPointer end) = unit is null
             ? TextRangeOf(offset, length)
             : (index.StartOf(offset), index.EndOf(offset + length));
+        // Plan 47 CB-46 PR 46-90 (#2248): the find result the reader takes
+        // outranks a caret put-back still waiting for its chunk (a rebuild's
+        // kept place, a reload's or a fold's far anchor), which would take the
+        // caret off the match when that chunk arrives. Restore never does
+        // this: the bar settles a waiting put-back before it takes its point
+        // (SettleCaret), and a point taken on the loading placeholder, or
+        // before a reload or a fold began a put-back, goes stale at the
+        // replacement that follows, so Restore leaves the caret alone.
+        _surface.DropWaitingCaret();
         _surface.Selection.Select(start, end);
         TextPointer selected = _surface.Selection.Start;
         RevealedMatch = unit is not null
@@ -195,6 +209,12 @@ internal sealed class ReadingFindSurface : IFindInNoteSurface
     /// keys go straight back to it (as the editor surface's do); a landing
     /// request is the shell's alone (OD-12).</summary>
     public void ReturnFocus() => _surface.Focus();
+
+    /// <summary>Plan 47 CB-46 PR 46-90 (#2248): a caret put-back still waiting
+    /// for its chunk lands first, as a key in the view lands it. One that no
+    /// stream could deliver waits for the refresh in flight (Codex round 1):
+    /// opening the bar is no move of the reader's.</summary>
+    public void SettleCaret() => _surface.SettleWaitingCaret(keepWhileRefreshing: true);
 
     public void Detach()
     {
