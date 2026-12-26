@@ -1134,6 +1134,80 @@ public sealed class ReadingShellToggleTests
         }
     }, TimeSpan.FromSeconds(180), "The reading shell re-seat place fixture timed out.");
 
+    /// <summary>
+    /// Plan 47 CB-46 PR 46-90 (#2248), found on the way: a find result the
+    /// reader moves to while their place waits for its chunk keeps the caret.
+    /// A same-item reload of the shown long note carries the reader's caret on
+    /// block 400 by its anchor, which waits for the chunk past the first 250
+    /// blocks, and the reader moves to the find match on block 10 as the first
+    /// chunk shows. When block 400's chunk arrived, the waiting anchor took the
+    /// caret off the match. A rebuilt view's kept place waits the same way.
+    /// </summary>
+    [Fact]
+    public void AFindResultWhileThePlaceWaitsKeepsTheCaretOnTheMatch() => StaThread.RunPumped(() =>
+    {
+        using FixtureVault fixture = FixtureVault.Create(0, "reading-shell-place-find");
+        File.WriteAllText(Path.Combine(fixture.Root, "long.md"), LongNote());
+        using VaultSession session = OpenScanned(fixture.Root);
+        var announced = new List<A11yEvent>();
+        (MainWindow shell, VaultLifecycleViewModel lifecycle, WorkspaceViewModel workspace) =
+            ShowShell(fixture.Root, session, announced);
+        try
+        {
+            WorkspaceTabViewModel longTab = OpenTab(workspace, "long.md");
+            ReadingContentViewModel reading = ToReadingModeHeardOnce(longTab, announced);
+            ReadingSurface surface = ShownSurface(shell, reading);
+            PutCaretOn(surface, "Block 400.");
+            var find = new ReadingFindSurface(surface);
+            bool revealed = false;
+            bool streaming = false;
+            void RevealAsTheFirstChunkShows(ReadingContentChange change)
+            {
+                if (revealed || change != ReadingContentChange.Replaced || !surface.ShowsSearchableContent)
+                {
+                    return;
+                }
+                revealed = true;
+                // The reader's Find Next, after the merge that shows the first
+                // chunk and before the next chunk's append.
+                surface.Dispatcher.BeginInvoke(
+                    System.Windows.Threading.DispatcherPriority.Normal,
+                    new Action(() =>
+                    {
+                        streaming = longTab.Reading is { ProjectionComplete: false };
+                        int offset = find.Text.Text.IndexOf("Block 10.", StringComparison.Ordinal);
+                        Assert.True(offset >= 0, "premise: the first chunk has no block 10");
+                        find.Reveal(offset, "Block 10.".Length);
+                    }));
+            }
+            surface.ContentChanged += RevealAsTheFirstChunkShows;
+            ReadingContentViewModel? reloaded = null;
+            try
+            {
+                longTab.ReloadKeepingQueuedSave();
+                reloaded = Assert.IsType<ReadingContentViewModel>(longTab.Reading);
+                Assert.NotSame(reading, reloaded);
+                Assert.True(
+                    PumpedDispatcher.PumpUntil(() => revealed && Settled(reloaded), TimeSpan.FromSeconds(60)),
+                    "the reload's projection never completed");
+                PumpedDispatcher.Drain();
+            }
+            finally
+            {
+                surface.ContentChanged -= RevealAsTheFirstChunkShows;
+                find.Detach();
+            }
+            Assert.True(streaming, "premise: the find result came while the projection streamed");
+            Assert.Same(surface, SurfaceOf(shell, reloaded));
+            Assert.True(CaretIn(surface, "Block 10."), $"the caret left the find match for \"{CaretLine(surface)}\"");
+            Assert.False(surface.Selection.IsEmpty, "the find match is no longer selected");
+        }
+        finally
+        {
+            CloseShell(shell, lifecycle, workspace);
+        }
+    }, TimeSpan.FromSeconds(180), "The reading shell find place fixture timed out.");
+
     /// <summary>Opens a note in a new tab of the active group and returns
     /// the tab once it is the active one.</summary>
     private static WorkspaceTabViewModel OpenTab(WorkspaceViewModel workspace, string path)
