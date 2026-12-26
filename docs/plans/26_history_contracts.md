@@ -144,6 +144,17 @@ the CURRENT session enters the Deleted list at the next vault open,
 identically on mac; the segment is a recovery surface, not a live
 deletion feed (core-owned semantics, off-limits).
 
+ADDENDUM (#2238, plan 47 PR 46-87): a recovery or Recover As whose
+bytes land and whose index commit then fails is a recovery. Core
+returns `RecoverDeletedOutcome.PublishedUnindexed` in place of an
+error, takes the remnant off the Deleted list and fires `Created`.
+The host says `RestoredFile` (or `RestoredFileAs`), then core's
+`CreatePublishedUnindexed` caveat, and raises no alert. It reloads a
+clean tab on the path (Recover As opens the copy) and refreshes the
+tree and the deleted list, as for a recovery that committed. The tree
+reads the index, so it lists the note after the next scan, as the
+caveat says.
+
 **H11 — Command + reveal.** `slate.history.showPanel` ("Show History
 Panel", View menu, no chord): un-hide the right pane, activate the
 leaf, announce the canonical `HistoryPanelShown` ONLY on an actual

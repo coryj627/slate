@@ -31,7 +31,9 @@ internal static class CreateOutcomes
 
     /// <summary>The post-publish caveat as core's event, unrendered: what
     /// <see cref="PublishedUnindexedCaveat"/> renders and what
-    /// <see cref="CreateReportingEvent"/> returns (plan 47 PR 46-62).</summary>
+    /// <see cref="CreateReportingEvent"/> and
+    /// <see cref="RecoverReportingEvent"/> return (plan 47 PR 46-62,
+    /// #2238).</summary>
     private static A11yEvent PublishedUnindexedEvent(string name, string reason) =>
         new A11yEvent.CreatePublishedUnindexed(Name: name, Reason: reason);
 
@@ -66,4 +68,19 @@ internal static class CreateOutcomes
                 $"unknown create outcome {outcome.GetType().Name}"),
         };
     }
+
+    /// <summary>Core's caveat for a deleted file's recovery that landed
+    /// unindexed (#2238), as <see cref="CreateReportingEvent"/> returns one
+    /// for a create: null when the recovery committed. A pure mapping, so
+    /// the recovery's own core call stays in the lambda that runs it.
+    /// <paramref name="displayName"/> is the LEAF the user sees.</summary>
+    internal static A11yEvent? RecoverReportingEvent(RecoverDeletedOutcome outcome, string displayName) =>
+        outcome switch
+        {
+            RecoverDeletedOutcome.Committed => null,
+            RecoverDeletedOutcome.PublishedUnindexed published =>
+                PublishedUnindexedEvent(displayName, published.ErrorMessage),
+            _ => throw new InvalidOperationException(
+                $"unknown recover outcome {outcome.GetType().Name}"),
+        };
 }
