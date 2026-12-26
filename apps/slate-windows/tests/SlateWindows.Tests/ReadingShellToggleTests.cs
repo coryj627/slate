@@ -11,6 +11,11 @@ using System.Windows.Controls;
 using System.Windows.Media;
 using SlateWindows.Reading;
 using uniffi.slate_uniffi;
+using FlowDocument = System.Windows.Documents.FlowDocument;
+using LogicalDirection = System.Windows.Documents.LogicalDirection;
+using TextPointer = System.Windows.Documents.TextPointer;
+using TextPointerContext = System.Windows.Documents.TextPointerContext;
+using TextRange = System.Windows.Documents.TextRange;
 
 namespace SlateWindows.Tests;
 
@@ -301,6 +306,162 @@ public sealed class ReadingShellToggleTests
         }
     }, TimeSpan.FromSeconds(180), "The reading shell notice fixture timed out.");
 
+    /// <summary>
+    /// Plan 47 CB-46 (#1999): a reading tab the reader comes back to through
+    /// the group's fast path follows edits to its note. The note is in
+    /// reading mode beside an editor pane on the same note, opened with Split
+    /// Right. The reader moves to an editor tab and back, and the return
+    /// shows the complete projection without a rebuild. An edit in the other
+    /// pane then reaches the reading view, and so does an edit made there
+    /// while the reading tab was hidden, once the reader comes back. The
+    /// hidden tab neither observes its buffer nor projects, and the reader's
+    /// caret stays on its paragraph through each re-projection.
+    /// </summary>
+    [Fact]
+    public void AReadingTabBackThroughTheFastPathFollowsEditsToItsNote() => StaThread.RunPumped(() =>
+    {
+        using FixtureVault fixture = FixtureVault.Create(0, "reading-shell-fast-path-edits");
+        File.WriteAllText(Path.Combine(fixture.Root, "note.md"), "# Note\n\nFirst paragraph.\n\nSecond paragraph.\n");
+        File.WriteAllText(Path.Combine(fixture.Root, "short.md"), "# Short\n\nAn editor tab.\n");
+        using VaultSession session = VaultSession.OpenFilesystem(fixture.Root);
+        using (var cancel = new CancelToken())
+        {
+            session.ScanInitial(cancel);
+        }
+        RuntimeHelpers.RunClassConstructor(typeof(Application).TypeHandle);
+        var shell = new MainWindow();
+        var lifecycle = Assert.IsType<VaultLifecycleViewModel>(shell.DataContext);
+        WorkspaceViewModel? workspace = null;
+        using var gate = new System.Threading.ManualResetEventSlim(false);
+        try
+        {
+            FieldInfo placement = typeof(MainWindow).GetField("_windowPlacement", BindingFlags.NonPublic | BindingFlags.Instance)
+                ?? throw new Xunit.Sdk.XunitException("MainWindow no longer holds its placement in _windowPlacement; "
+                    + "the fact must not show the shell against the user's placement store.");
+            placement.SetValue(shell, new WindowPlacementManager(shell, new WindowStateStore(Path.Combine(fixture.Root, "window-state.json"))));
+            ResourceDictionary[] layers = ThemeManager.DictionariesFor(SlateTheme.Light, highContrast: false);
+            for (int index = 0; index < layers.Length; index++)
+            {
+                shell.Resources.MergedDictionaries.Insert(index, layers[index]);
+            }
+            shell.WindowStartupLocation = WindowStartupLocation.Manual;
+            shell.Left = -20_000;
+            shell.Top = -20_000;
+            shell.ShowActivated = false;
+            shell.ShowInTaskbar = false;
+            workspace = new WorkspaceViewModel(
+                session,
+                fixture.Root,
+                () => [],
+                _ => { },
+                startInteractionBackgroundWork: true,
+                preferencesStore: new AppPreferencesStore(Path.Combine(fixture.Root, "preferences.json")));
+            SetProperty(lifecycle, nameof(VaultLifecycleViewModel.Workspace), workspace);
+            SetProperty(lifecycle, nameof(VaultLifecycleViewModel.IsVaultOpen), true);
+            shell.Show();
+            PumpedDispatcher.Drain();
+
+            // An editor tab, and the note in reading mode beside it in the same
+            // group.
+            WorkspaceTabViewModel shortTab = OpenTab(workspace, "short.md");
+            WorkspaceTabViewModel noteTab = OpenTab(workspace, "note.md");
+            WorkspaceGroupViewModel group = workspace.ActiveGroup;
+            noteTab.ToggleViewMode();
+            ReadingContentViewModel reading = Assert.IsType<ReadingContentViewModel>(noteTab.Reading);
+            Assert.True(
+                PumpedDispatcher.PumpUntil(() => Settled(reading), TimeSpan.FromSeconds(60)),
+                "the note's first projection never completed");
+
+            // Split Right opens the same note in an editor pane beside it.
+            workspace.SplitRightCommand.Execute(null);
+            WorkspaceTabViewModel? peer = null;
+            Assert.True(
+                PumpedDispatcher.PumpUntil(() =>
+                    (peer = workspace.Groups
+                        .Where(other => !ReferenceEquals(other, group))
+                        .Select(other => other.ActiveTab)
+                        .SingleOrDefault()) is { Path: "note.md", EditorDocument: not null }),
+                "Split Right never opened the note in a second pane");
+            var peerText = peer!.EditorDocument!;
+            ReadingSurface? found = null;
+            Assert.True(
+                PumpedDispatcher.PumpUntil(
+                    () => (found = SurfaceOf(shell, reading)) is not null && Settled(reading),
+                    TimeSpan.FromSeconds(60)),
+                "the note's reading view never showed beside the split");
+            ReadingSurface surface = Assert.IsType<ReadingSurface>(found);
+
+            // The reader moves to the editor tab and back: the group's surface
+            // shows the note's complete projection again without a rebuild.
+            object? shown = reading.Document;
+            group.ActiveTab = shortTab;
+            Assert.True(
+                PumpedDispatcher.PumpUntil(() => surface.Model is null),
+                "the move to the editor tab never left the surface");
+            group.ActiveTab = noteTab;
+            Assert.True(
+                PumpedDispatcher.PumpUntil(() => ReferenceEquals(surface.Model, reading)),
+                "the return never rebound the note");
+            Assert.Same(shown, reading.Document);
+            Assert.False(reading.RefreshInFlight, "premise: the return took the fast path");
+
+            // An edit in the other pane reaches the reading view, and the
+            // reader's caret stays on its paragraph.
+            surface.CaretPosition = At(surface.Document, "Second paragraph");
+            peerText.Insert(peerText.TextLength, "\nAn edit after the return.\n");
+            Assert.True(
+                PumpedDispatcher.PumpUntil(
+                    () => UiaText(surface).Contains("An edit after the return", StringComparison.Ordinal) && Settled(reading),
+                    TimeSpan.FromSeconds(30)),
+                "the reading view never showed the other pane's edit after the fast-path return; it reads: "
+                + UiaText(surface));
+            Assert.True(CaretIn(surface, "Second paragraph"), "the re-projection moved the reader's caret off its paragraph");
+
+            // An edit made there while the reading tab is hidden: the hidden tab
+            // neither observes its buffer nor projects, and the return through
+            // the fast path shows the edit, the refresh held in its fetch until
+            // the return is seen keeping the shown projection.
+            shown = reading.Document;
+            group.ActiveTab = shortTab;
+            Assert.True(
+                PumpedDispatcher.PumpUntil(() => surface.Model is null),
+                "the second move to the editor tab never left the surface");
+            peerText.Insert(peerText.TextLength, "\nAn edit while the tab was hidden.\n");
+            PumpedDispatcher.Drain();
+            Assert.False(reading.ObservesEditorForTests, "the hidden reading tab observes its buffer");
+            Assert.False(reading.RefreshInFlight, "the hidden reading tab projected in the background");
+            reading.FetchFaultForTests = () =>
+            {
+                _ = gate.Wait(TimeSpan.FromSeconds(30));
+                return null;
+            };
+            group.ActiveTab = noteTab;
+            Assert.True(
+                PumpedDispatcher.PumpUntil(() => ReferenceEquals(surface.Model, reading)),
+                "the second return never rebound the note");
+            Assert.Same(shown, reading.Document);
+            gate.Set();
+            reading.FetchFaultForTests = null;
+            Assert.True(
+                PumpedDispatcher.PumpUntil(
+                    () => UiaText(surface).Contains("An edit while the tab was hidden", StringComparison.Ordinal) && Settled(reading),
+                    TimeSpan.FromSeconds(30)),
+                "the reading view never showed the edit made while the tab was hidden; it reads: "
+                + UiaText(surface));
+            Assert.True(CaretIn(surface, "Second paragraph"), "the return's re-projection moved the reader's caret off its paragraph");
+            Assert.True(reading.ObservesEditorForTests, "the return left the reading tab without its buffer observer");
+        }
+        finally
+        {
+            gate.Set();
+            workspace?.Panels.Shutdown();
+            SetProperty(lifecycle, nameof(VaultLifecycleViewModel.IsVaultOpen), false);
+            SetProperty(lifecycle, nameof(VaultLifecycleViewModel.Workspace), null);
+            shell.Close();
+            workspace?.Dispose();
+        }
+    }, TimeSpan.FromSeconds(180), "The reading shell fast-path edit fixture timed out.");
+
     /// <summary>Opens a note in a new tab of the active group and returns
     /// the tab once it is the active one.</summary>
     private static WorkspaceTabViewModel OpenTab(WorkspaceViewModel workspace, string path)
@@ -328,6 +489,37 @@ public sealed class ReadingShellToggleTests
                 "first 2,000 blocks", StringComparison.Ordinal));
         }
     }
+
+    /// <summary>The one shown reading surface bound to <paramref name="model"/>,
+    /// or null while there is none or more than one.</summary>
+    private static ReadingSurface? SurfaceOf(DependencyObject root, ReadingContentViewModel model) =>
+        Descendants<ReadingSurface>(root).Where(candidate => ReferenceEquals(candidate.Model, model)).ToList()
+            is [ReadingSurface only] ? only : null;
+
+    /// <summary>A position inside the first run of the reading view that holds
+    /// <paramref name="text"/>.</summary>
+    private static TextPointer At(FlowDocument document, string text)
+    {
+        for (TextPointer? at = document.ContentStart; at is not null; at = at.GetNextContextPosition(LogicalDirection.Forward))
+        {
+            if (at.GetPointerContext(LogicalDirection.Forward) == TextPointerContext.Text)
+            {
+                int index = at.GetTextInRun(LogicalDirection.Forward).IndexOf(text, StringComparison.Ordinal);
+                if (index >= 0)
+                {
+                    return at.GetPositionAtOffset(index + 1)
+                        ?? throw new Xunit.Sdk.XunitException($"the reading view's run of {text} has no inner position");
+                }
+            }
+        }
+        throw new Xunit.Sdk.XunitException($"the reading view does not show {text}");
+    }
+
+    /// <summary>The reader's caret sits in the paragraph that holds
+    /// <paramref name="text"/>.</summary>
+    private static bool CaretIn(ReadingSurface surface, string text) =>
+        surface.CaretPosition.Paragraph is { } paragraph
+        && new TextRange(paragraph.ContentStart, paragraph.ContentEnd).Text.Contains(text, StringComparison.Ordinal);
 
     /// <summary>A UIA client's walk of the window: every peer's name and
     /// children, as a client's descendant search asks for them.</summary>
