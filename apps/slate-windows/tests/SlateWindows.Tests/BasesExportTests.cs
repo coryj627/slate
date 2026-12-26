@@ -27,6 +27,21 @@ public sealed class BasesExportTests : IDisposable
 
     private static readonly byte[] Theirs = "written by someone else\n"u8.ToArray();
 
+    /// <summary>#2255: a view the engine cannot run. The full-text index
+    /// refuses a bare AND, a pushed-down conjunct, so the view's error names
+    /// no row.</summary>
+    private const string SearchBase =
+        "views:\n  - type: table\n    name: Search\n    filters: 'file.matches(\"AND\")'\n    order:\n      - file.name\n";
+
+    /// <summary>#2255: the engine's words for <see cref="SearchBase"/>: the
+    /// function, then core's sentence (FILE_MATCHES_REFUSED in core's
+    /// tests/bases_engine.rs).</summary>
+    private const string Refused = "file.matches: Check the quotes, symbols and operators in your search.";
+
+    /// <summary>#2255: a view the engine runs that matches no note.</summary>
+    private const string NowhereBase =
+        "views:\n  - type: table\n    name: Nowhere\n    filters: 'file.inFolder(\"Nowhere\")'\n    order:\n      - file.name\n";
+
     private readonly string _root;
     private readonly VaultSession _session;
     private readonly List<A11yEvent> _announced = [];
@@ -663,6 +678,110 @@ public sealed class BasesExportTests : IDisposable
         }
     }, TimeSpan.FromSeconds(60), "STA test body timed out.");
 
+    // ---- #2255: a view the engine could not run is never exported or copied ----
+
+    /// <summary>#2255: an export of a view the engine could not run says the
+    /// export failed, once, in the engine's words, and writes nothing: no file
+    /// is made, and a file already there keeps its bytes after the reader
+    /// agreed to replace it, inside the vault and outside it. Before #2255
+    /// core composed the view's header row alone, and the export wrote it and
+    /// said "Exported base view."</summary>
+    [Theory]
+    [InlineData("md", "absent")]
+    [InlineData("csv", "absent")]
+    [InlineData("md", "present")]
+    [InlineData("csv", "outside")]
+    public void AnExportOfAViewTheEngineFailedSaysItCouldNotBeExported(string extension, string destination)
+    {
+        File.WriteAllText(Path.Combine(_root, "Search.base"), SearchBase);
+        byte[] old = "old export\n"u8.ToArray();
+        string outside = Path.Combine(Path.GetTempPath(), $"slate-windows-bases-export-out-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(outside);
+        try
+        {
+            string target = destination switch
+            {
+                "present" => Seed($"export.{extension}", old),
+                "outside" => Path.Combine(outside, $"fresh.{extension}"),
+                _ => Path.Combine(_root, $"export.{extension}"),
+            };
+            Scan();
+            using WorkspaceViewModel workspace = Workspace(target, confirm: true, "Search.base", BaseLoadState.Degraded);
+            BaseDocumentViewModel document = Assert.IsType<BaseDocumentViewModel>(workspace.ActiveBaseDocument);
+            Assert.Equal(Refused, document.Result?.ViewError);
+
+            Export(workspace, extension);
+
+            A11yEvent.BasesViewExportFailed failed = Assert.IsType<A11yEvent.BasesViewExportFailed>(
+                Assert.Single(_announced, e => e is A11yEvent.BasesViewExportFailed));
+            Assert.Equal(Refused, failed.Detail);
+            Assert.Equal("Base view could not be exported: " + Refused, SlateUniffiMethods.A11yRender(failed).Text);
+            Assert.DoesNotContain(_announced, e => e is A11yEvent.BasesViewExported);
+            if (destination == "present")
+            {
+                Assert.Equal(old, File.ReadAllBytes(target));
+                Assert.Equal([target], _confirmed);
+            }
+            else
+            {
+                Assert.False(File.Exists(target), "an export of a view the engine could not run made a file");
+                Assert.Empty(_confirmed);
+            }
+        }
+        finally
+        {
+            Directory.Delete(outside, recursive: true);
+        }
+    }
+
+    /// <summary>#2255: Copy as Markdown of a view the engine could not run says
+    /// the copy failed, once, in the engine's words, and leaves the clipboard
+    /// as it was: its sequence number, which every change to the clipboard
+    /// moves (GetClipboardSequenceNumber), is the same after the copy. Before
+    /// #2255 the copy put the header row alone on the clipboard and said
+    /// "Copied base view as Markdown." The fact runs off STA, as the other
+    /// copy facts do, so a copy that reaches the clipboard throws instead of
+    /// writing the desktop's clipboard.</summary>
+    [Fact]
+    public void ACopyOfAViewTheEngineFailedSaysItCouldNotBeCopied()
+    {
+        File.WriteAllText(Path.Combine(_root, "Search.base"), SearchBase);
+        Scan();
+        using WorkspaceViewModel workspace = Workspace(
+            Path.Combine(_root, "unused.md"), confirm: true, "Search.base", BaseLoadState.Degraded);
+        uint clipboard = GetClipboardSequenceNumber();
+
+        workspace.BasesCopyMarkdownCommand.Execute(null);
+
+        A11yEvent.BasesViewCopyFailed failed = Assert.IsType<A11yEvent.BasesViewCopyFailed>(
+            Assert.Single(_announced, e => e is A11yEvent.BasesViewCopyFailed));
+        Assert.Equal(Refused, failed.Detail);
+        Assert.Equal("Base view could not be copied: " + Refused, SlateUniffiMethods.A11yRender(failed).Text);
+        Assert.DoesNotContain(_announced, e => e is A11yEvent.BasesViewCopiedAsMarkdown or A11yEvent.BasesViewExportFailed);
+        Assert.Equal(clipboard, GetClipboardSequenceNumber());
+    }
+
+    /// <summary>#2255, a guard: a view the engine ran that matches no note is
+    /// not a failure. Its export is its header row alone, and it says
+    /// "Exported base view." as before.</summary>
+    [Fact]
+    public void AnExportOfAViewWithNoRowsSaysExported()
+    {
+        File.WriteAllText(Path.Combine(_root, "Nowhere.base"), NowhereBase);
+        Scan();
+        string target = Path.Combine(_root, "export.md");
+        using WorkspaceViewModel workspace = Workspace(target, confirm: true, "Nowhere.base");
+
+        Export(workspace, "md");
+
+        Assert.Equal("| file.name |\n| --- |\n", File.ReadAllText(target));
+        Assert.Single(_announced, e => e is A11yEvent.BasesViewExported);
+        Assert.DoesNotContain(_announced, e => e is A11yEvent.BasesViewExportFailed);
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern uint GetClipboardSequenceNumber();
+
     /// <summary>Takes Status.base away and tells the workspace, as the vault
     /// watcher's change event does (VaultLifecycleViewModel.FileChanges).
     /// Headless, the reload runs inline and leaves the base failed.</summary>
@@ -765,15 +884,17 @@ public sealed class BasesExportTests : IDisposable
         return path;
     }
 
-    /// <summary>A headless workspace on Status.base whose export picks
+    /// <summary>A headless workspace on <paramref name="basePath"/>, loaded to
+    /// <paramref name="loaded"/>, whose export picks
     /// <paramref name="target"/> and whose overwrite question records the
     /// path and answers <paramref name="confirm"/>.</summary>
-    private WorkspaceViewModel Workspace(string target, bool confirm)
+    private WorkspaceViewModel Workspace(
+        string target, bool confirm, string basePath = "Status.base", BaseLoadState loaded = BaseLoadState.Ready)
     {
         var workspace = new WorkspaceViewModel(
             _session, _root, () => [], _announced.Add, startInteractionBackgroundWork: false);
-        workspace.OpenPath("Status.base");
-        Assert.Equal(BaseLoadState.Ready, Assert.IsType<BaseDocumentViewModel>(workspace.ActiveBaseDocument).State);
+        workspace.OpenPath(basePath);
+        Assert.Equal(loaded, Assert.IsType<BaseDocumentViewModel>(workspace.ActiveBaseDocument).State);
         workspace.PickBasesExportDestination = (_, _) => target;
         workspace.ConfirmBasesExportOverwrite = path =>
         {
