@@ -395,6 +395,355 @@ public sealed class BasesExportTests : IDisposable
         }
     }, TimeSpan.FromSeconds(60), "STA test body timed out.");
 
+    // ---- Plan 47 CB-46 (#2056): a base that fails under the export's dialogs ----
+
+    /// <summary>Plan 47 CB-46 (#2056): the live path. The workspace runs its
+    /// production scheduling. The save dialog's seam takes the base away and
+    /// hands the change to the workspace as the vault watcher's change event
+    /// does, then runs a native message loop in a common dialog's shape
+    /// (<see cref="CommonDialogLoop"/>) until the base has failed: the 500 ms
+    /// debounce, the reload's worker and its publication all run while that
+    /// loop owns the thread, as they do under the real Save As dialog. Then
+    /// the reader's Save. The export says the base is not ready and writes
+    /// nothing; before #2056 it did neither.</summary>
+    [Fact]
+    public void AnExportWhoseBaseFailedUnderTheDialogsLoopSaysSo() => StaThread.RunPumped(() =>
+    {
+        string target = Path.Combine(_root, "export.md");
+        var workspace = new WorkspaceViewModel(
+            _session, _root, () => [], _announced.Add, startInteractionBackgroundWork: true);
+        try
+        {
+            workspace.OpenPath("Status.base");
+            BaseDocumentViewModel document = Assert.IsType<BaseDocumentViewModel>(workspace.ActiveBaseDocument);
+            Assert.True(
+                PumpedDispatcher.PumpUntil(() => document.State == BaseLoadState.Ready, TimeSpan.FromSeconds(10)),
+                "the base never loaded");
+            bool failedUnderTheLoop = false;
+            workspace.PickBasesExportDestination = (suggested, extension) =>
+            {
+                BreakTheBase(workspace);
+                failedUnderTheLoop = CommonDialogLoop.RunUntil(
+                    () => document.State == BaseLoadState.Failed, TimeSpan.FromSeconds(10));
+                return target;
+            };
+            _announced.Clear();
+
+            workspace.BasesExportMarkdownCommand.Execute(null);
+
+            Assert.True(failedUnderTheLoop, "premise: the reload did not run under the dialog's loop");
+            Assert.True(
+                PumpedDispatcher.PumpUntil(
+                    () => _announced.Any(e => e is A11yEvent.BasesViewExportFailed or A11yEvent.BasesViewExported),
+                    TimeSpan.FromSeconds(10)),
+                "the export said nothing");
+            AssertTheExportSaidTheBaseIsNotReady();
+            Assert.False(File.Exists(target), "an export of a base that failed under its dialog was written");
+        }
+        finally
+        {
+            workspace.Dispose();
+            PumpedDispatcher.Drain();
+        }
+    }, TimeSpan.FromSeconds(60), "STA test body timed out.");
+
+    /// <summary>Plan 47 CB-46 (#2056): the save dialog is up when the base
+    /// fails. Before #2056 the compose refused it and handed the caller null,
+    /// which the caller read as a failure already said.</summary>
+    [Theory]
+    [InlineData("md")]
+    [InlineData("csv")]
+    public void AnExportWhoseBaseFailedDuringTheSaveDialogSaysSo(string extension)
+    {
+        string target = Path.Combine(_root, $"export.{extension}");
+        using WorkspaceViewModel workspace = Workspace(target, confirm: true);
+        BaseDocumentViewModel document = Assert.IsType<BaseDocumentViewModel>(workspace.ActiveBaseDocument);
+        workspace.PickBasesExportDestination = (suggested, chosenExtension) =>
+        {
+            BreakTheBase(workspace);
+            return target;
+        };
+
+        Export(workspace, extension);
+
+        Assert.Equal(BaseLoadState.Failed, document.State);
+        AssertTheExportSaidTheBaseIsNotReady();
+        Assert.False(File.Exists(target));
+        Assert.Empty(_confirmed);
+    }
+
+    /// <summary>Plan 47 CB-46 (#2056): the overwrite question is up when the
+    /// base fails; the reader answers yes. The file keeps its bytes.</summary>
+    [Fact]
+    public void AnExportWhoseBaseFailedDuringTheOverwriteQuestionSaysSo()
+    {
+        byte[] old = "old export\n"u8.ToArray();
+        string target = Seed("export.md", old);
+        using WorkspaceViewModel workspace = Workspace(target, confirm: true);
+        workspace.ConfirmBasesExportOverwrite = path =>
+        {
+            _confirmed.Add(path);
+            BreakTheBase(workspace);
+            return true;
+        };
+
+        Export(workspace, "md");
+
+        AssertTheExportSaidTheBaseIsNotReady();
+        Assert.Equal(old, File.ReadAllBytes(target));
+        Assert.Equal([target], _confirmed);
+    }
+
+    /// <summary>Plan 47 CB-46 (#2056): outside the vault the export writes the
+    /// file directly, and its refusal was just as silent.</summary>
+    [Fact]
+    public void AnExportOutsideTheVaultWhoseBaseFailedDuringTheSaveDialogSaysSo()
+    {
+        string outside = Path.Combine(Path.GetTempPath(), $"slate-windows-bases-export-out-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(outside);
+        try
+        {
+            string target = Path.Combine(outside, "fresh.md");
+            using (WorkspaceViewModel workspace = Workspace(target, confirm: true))
+            {
+                workspace.PickBasesExportDestination = (suggested, extension) =>
+                {
+                    BreakTheBase(workspace);
+                    return target;
+                };
+
+                Export(workspace, "md");
+            }
+
+            AssertTheExportSaidTheBaseIsNotReady();
+            Assert.False(File.Exists(target));
+        }
+        finally
+        {
+            Directory.Delete(outside, recursive: true);
+        }
+    }
+
+    /// <summary>Plan 47 CB-46 (#2056): Copy as Markdown asks its scope while a
+    /// quick filter is active, and the base fails while the question is up.
+    /// The refusal is the copy's sentence, not the export's.</summary>
+    [Fact]
+    public void ACopyWhoseBaseFailedDuringTheScopeQuestionSaysSo()
+    {
+        using WorkspaceViewModel workspace = Workspace(Path.Combine(_root, "unused.md"), confirm: true);
+        BaseDocumentViewModel document = Assert.IsType<BaseDocumentViewModel>(workspace.ActiveBaseDocument);
+        document.QuickFilterText = "note0";
+        document.ApplyQuickFilter();
+        Assert.True(document.QuickFilterActive, "premise: a quick filter is active, so Copy asks its scope");
+        string? asked = null;
+        workspace.BasesExportScopePrompt = verb =>
+        {
+            asked = verb;
+            BreakTheBase(workspace);
+            return WorkspaceViewModel.BasesExportScope.Filtered;
+        };
+        _announced.Clear();
+
+        workspace.BasesCopyMarkdownCommand.Execute(null);
+
+        Assert.Equal("Copy", asked);
+        A11yEvent.BasesViewCopyFailed failed = Assert.IsType<A11yEvent.BasesViewCopyFailed>(
+            Assert.Single(_announced, e => e is A11yEvent.BasesViewCopyFailed));
+        Assert.Equal("the base is not ready", failed.Detail);
+        Assert.DoesNotContain(_announced, e => e is A11yEvent.BasesViewExportFailed or A11yEvent.BasesViewCopiedAsMarkdown);
+    }
+
+    /// <summary>Plan 47 CB-46 (#2056): a copy whose compose throws says the
+    /// copy failed, in core's words. Before #2056 it said the export's
+    /// sentence, BasesViewExportFailed.</summary>
+    [Fact]
+    public void ACopyWhoseComposeFailsSaysTheCopyFailed()
+    {
+        using WorkspaceViewModel workspace = Workspace(Path.Combine(_root, "unused.md"), confirm: true);
+        var fault = new VaultException.Db("export fault");
+        Assert.IsType<BaseDocumentViewModel>(workspace.ActiveBaseDocument).ExportFaultForTests = () => fault;
+
+        workspace.BasesCopyMarkdownCommand.Execute(null);
+
+        A11yEvent.BasesViewCopyFailed failed = Assert.IsType<A11yEvent.BasesViewCopyFailed>(
+            Assert.Single(_announced, e => e is A11yEvent.BasesViewCopyFailed));
+        Assert.Equal(BasePhrase.ErrorDetail(fault), failed.Detail);
+        Assert.DoesNotContain(_announced, e => e is A11yEvent.BasesViewExportFailed or A11yEvent.BasesViewCopiedAsMarkdown);
+    }
+
+    /// <summary>Plan 47 CB-46 (#2056), a guard: an export whose compose throws
+    /// still says the export failed, in core's words, once the sentence is
+    /// built by its caller.</summary>
+    [Fact]
+    public void AnExportWhoseComposeFailsSaysTheExportFailed()
+    {
+        string target = Path.Combine(_root, "export.md");
+        using WorkspaceViewModel workspace = Workspace(target, confirm: true);
+        var fault = new VaultException.Db("export fault");
+        Assert.IsType<BaseDocumentViewModel>(workspace.ActiveBaseDocument).ExportFaultForTests = () => fault;
+
+        Export(workspace, "md");
+
+        A11yEvent.BasesViewExportFailed failed = Assert.IsType<A11yEvent.BasesViewExportFailed>(
+            Assert.Single(_announced, e => e is A11yEvent.BasesViewExportFailed));
+        Assert.Equal(BasePhrase.ErrorDetail(fault), failed.Detail);
+        Assert.DoesNotContain(_announced, e => e is A11yEvent.BasesViewExported);
+        Assert.False(File.Exists(target));
+    }
+
+    /// <summary>Plan 47 CB-46 (#2056): the base was ready when the export was
+    /// dispatched, and a reload closed its handle, and could not reopen it,
+    /// before the compose took the lock. Before #2056 it composed nothing and
+    /// said nothing.</summary>
+    [Fact]
+    public void AnExportWhoseHandleClosedBeforeItsComposeSaysSo()
+    {
+        string target = Path.Combine(_root, "export.md");
+        using WorkspaceViewModel workspace = Workspace(target, confirm: true);
+        BaseDocumentViewModel document = Assert.IsType<BaseDocumentViewModel>(workspace.ActiveBaseDocument);
+        document.BeforeExportForTests = () =>
+        {
+            document.BeforeExportForTests = null;
+            BreakTheBase(workspace);
+        };
+
+        Export(workspace, "md");
+
+        Assert.Equal(BaseLoadState.Failed, document.State);
+        AssertTheExportSaidTheBaseIsNotReady();
+        Assert.False(File.Exists(target));
+    }
+
+    /// <summary>Plan 47 CB-46 (#2056), a guard: an export whose compose is
+    /// still running when the workspace closes says nothing and writes
+    /// nothing, refused or not.</summary>
+    [Fact]
+    public void AnExportComposedAcrossTheWorkspacesCloseSaysNothing() => StaThread.RunPumped(() =>
+    {
+        string target = Path.Combine(_root, "export.md");
+        var workspace = new WorkspaceViewModel(
+            _session, _root, () => [], _announced.Add, startInteractionBackgroundWork: true);
+        workspace.OpenPath("Status.base");
+        BaseDocumentViewModel document = Assert.IsType<BaseDocumentViewModel>(workspace.ActiveBaseDocument);
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => document.State == BaseLoadState.Ready, TimeSpan.FromSeconds(10)),
+            "the base never loaded");
+        workspace.PickBasesExportDestination = (suggested, extension) => target;
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        document.BeforeExportForTests = () =>
+        {
+            entered.Set();
+            _ = release.Wait(Parks.Bound);
+        };
+        try
+        {
+            _announced.Clear();
+
+            workspace.BasesExportMarkdownCommand.Execute(null);
+            Assert.True(
+                PumpedDispatcher.PumpUntil(() => entered.IsSet, TimeSpan.FromSeconds(10)),
+                "the compose never started");
+            _ = Task.Run(() =>
+            {
+                Thread.Sleep(TimeSpan.FromSeconds(1));
+                release.Set();
+            });
+            workspace.Dispose();
+            PumpedDispatcher.PumpUntilDrained(document.DrainForTests(), TimeSpan.FromSeconds(30));
+            PumpedDispatcher.Drain();
+
+            Assert.True(release.IsSet, "premise: the compose was released");
+            Assert.False(File.Exists(target), "an export composed across the close was written");
+            Assert.DoesNotContain(_announced, e => e is A11yEvent.BasesViewExported or A11yEvent.BasesViewExportFailed);
+        }
+        finally
+        {
+            release.Set();
+        }
+    }, TimeSpan.FromSeconds(60), "STA test body timed out.");
+
+    /// <summary>Takes Status.base away and tells the workspace, as the vault
+    /// watcher's change event does (VaultLifecycleViewModel.FileChanges).
+    /// Headless, the reload runs inline and leaves the base failed.</summary>
+    private void BreakTheBase(WorkspaceViewModel workspace)
+    {
+        File.Delete(Path.Combine(_root, "Status.base"));
+        workspace.NotifyBasesOfVaultChange("Status.base");
+    }
+
+    private void AssertTheExportSaidTheBaseIsNotReady()
+    {
+        A11yEvent.BasesViewExportFailed failed = Assert.IsType<A11yEvent.BasesViewExportFailed>(
+            Assert.Single(_announced, e => e is A11yEvent.BasesViewExportFailed));
+        Assert.Equal("the base is not ready", failed.Detail);
+        Assert.DoesNotContain(_announced, e => e is A11yEvent.BasesViewExported);
+    }
+
+    /// <summary>A modal loop in a common dialog's shape, with no window: WPF's
+    /// thread-modal state (ComponentDispatcher.PushModal, as
+    /// CommandPaletteTests' CommonDialogShaped loop enters it), then the
+    /// thread's messages read and dispatched by PeekMessage and
+    /// DispatchMessage, with no WPF frame pushed, as a native dialog's own
+    /// loop reads them. WPF's posted work reaches the thread as messages to
+    /// its dispatcher's window, so it runs here only because a native loop
+    /// dispatches them.</summary>
+    private static class CommonDialogLoop
+    {
+        private const uint RemoveTheMessage = 0x0001;
+
+        /// <summary>Runs the loop until <paramref name="condition"/> holds or
+        /// <paramref name="bound"/> passes, and returns the read that ended it
+        /// (#1924).</summary>
+        internal static bool RunUntil(Func<bool> condition, TimeSpan bound)
+        {
+            System.Windows.Interop.ComponentDispatcher.PushModal();
+            try
+            {
+                using var limit = new CancellationTokenSource(bound);
+                bool held;
+                while (!(held = condition()) && !limit.IsCancellationRequested)
+                {
+                    while (PeekMessage(out NativeMessage message, IntPtr.Zero, 0, 0, RemoveTheMessage))
+                    {
+                        _ = TranslateMessage(ref message);
+                        _ = DispatchMessage(ref message);
+                    }
+                    Thread.Yield();
+                }
+                return held;
+            }
+            finally
+            {
+                System.Windows.Interop.ComponentDispatcher.PopModal();
+            }
+        }
+
+        [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+        private struct NativeMessage
+        {
+            public IntPtr Window;
+            public uint Message;
+            public IntPtr WParam;
+            public IntPtr LParam;
+            public uint Time;
+            public int X;
+            public int Y;
+        }
+
+        [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "PeekMessageW")]
+        [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+        private static extern bool PeekMessage(
+            out NativeMessage message, IntPtr window, uint first, uint last, uint remove);
+
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+        private static extern bool TranslateMessage(ref NativeMessage message);
+
+        [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "DispatchMessageW")]
+        private static extern IntPtr DispatchMessage(ref NativeMessage message);
+    }
+
     private string? IndexedHash(string relative)
     {
         using var cancel = new CancelToken();
