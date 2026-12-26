@@ -8016,6 +8016,152 @@ public sealed class SaveChainAdmissionTests
         }
     });
 
+    /// <summary>#2238: a deleted note's recover whose bytes landed and whose
+    /// index commit failed (#1123) is a recover, said the way a Restore As
+    /// that landed is (plan 47 PR 46-62). It says the note was restored,
+    /// then core's caveat, both before the row's answer, and raises no
+    /// alert. The row is answered that it worked, a clean tab on the path is
+    /// reloaded from the recovered bytes, the note leaves the Deleted list,
+    /// and the vault handles the recover's `Created` change, which refreshes
+    /// the Files tree, as for a recover that committed. Main raised "Can't
+    /// restore" with the note on disk.</summary>
+    [Fact]
+    public void ARecoverThatLandedUnindexedSaysRestoredThenTheCaveatAndRaisesNoAlert() => RunSta(() =>
+    {
+        const string Deleted = "cb46-87-landed-in-place.md";
+        using var v = new OpenedVault("cb46-87-landed-in-place", Deleted, Gone);
+        var alerts = new List<string>();
+        v.Workspace.HistoryAlert = (title, message) => alerts.Add($"{title}: {message}");
+        v.Workspace.OpenPath(Deleted, WorkspaceOpenTarget.NewTab);
+        // What a Deleted event does to a tab on the path, as in
+        // ARecoverReloadsACleanTabThatWasMissingOnItsPath.
+        v.Workspace.InvalidatePath(Deleted);
+        PumpedDispatcher.Drain();
+        WorkspaceTabViewModel tab = v.Workspace.Groups.SelectMany(group => group.Tabs).Single(candidate => candidate.Path == Deleted);
+        Assert.True(tab.IsMissingFromDisk, "premise: the tab on the deleted path does not report its file missing");
+        Assert.False(tab.IsDirty);
+        int document = tab.ItemIdentity;
+        HistoryDeletedRow deleted = DeletedRowFor(v, Deleted);
+        int handled = v.Lifecycle.FileChangesHandledForTests;
+        var answers = new ConcurrentQueue<(bool Ok, bool Collision, int SpokenBefore)>();
+        v.Events.Clear();
+
+        WhileWritesLandUnindexed(
+            "cb46-87-landed-in-place",
+            () => v.Workspace.RecoverDeletedFile(
+                deleted, (ok, collision) => answers.Enqueue((ok, collision, v.Events.Count))),
+            () => !answers.IsEmpty && v.Workspace.SavesIdle,
+            "the landed recover answering its row");
+
+        Assert.Empty(alerts);
+        (bool Ok, bool Collision, int SpokenBefore) answer = Assert.Single(answers);
+        Assert.True(answer.Ok, "the landed recover was answered that it failed");
+        Assert.False(answer.Collision);
+        A11yEvent.RestoredFile restored = Assert.IsType<A11yEvent.RestoredFile>(
+            Assert.Single(v.Events, e => e is A11yEvent.RestoredFile));
+        Assert.Equal(Deleted, restored.Filename);
+        A11yEvent.CreatePublishedUnindexed caveat = Assert.IsType<A11yEvent.CreatePublishedUnindexed>(
+            Assert.Single(v.Events, e => e is A11yEvent.CreatePublishedUnindexed));
+        Assert.Equal(Deleted, caveat.Name);
+        Assert.Contains(LandedUnindexedDetail, caveat.Reason, StringComparison.Ordinal);
+        Assert.True(v.Events.IndexOf(restored) < v.Events.IndexOf(caveat), "the caveat came before the recover's own line");
+        Assert.True(v.Events.IndexOf(caveat) < answer.SpokenBefore, "the row was answered before the caveat was said");
+        Assert.Equal(Gone, File.ReadAllText(Path.Combine(v.Root, Deleted)));
+        Assert.False(tab.IsMissingFromDisk);
+        Assert.Equal(Gone, tab.Text);
+        Assert.False(tab.IsDirty);
+        Assert.NotEqual(document, tab.ItemIdentity);
+        Assert.True(
+            PumpedDispatcher.PumpUntil(
+                () => v.Lifecycle.FileChangesHandledForTests > handled
+                    && !v.Lifecycle.DebouncedSidebarRefreshPendingForTests
+                    && v.Workspace.History.DeletedRows.All(row => row.Path != Deleted),
+                TimeSpan.FromSeconds(30)),
+            "the landed recover's Created change, its Files tree refresh or its Deleted list reload never ran");
+    });
+
+    /// <summary>#2238: a Recover As whose copy landed and whose index commit
+    /// failed is a Recover As. It says the deleted note was restored as the
+    /// copy, then core's caveat, both before the row's answer, and raises no
+    /// alert. The row is answered that it worked, the copy opens, the
+    /// deleted note leaves the Deleted list, and the vault handles the
+    /// copy's `Created` change, as for a Recover As that committed. Main
+    /// raised "Can't restore" with the copy on disk.</summary>
+    [Fact]
+    public void ARecoverAsThatLandedUnindexedSaysRestoredAsThenTheCaveatAndRaisesNoAlert() => RunSta(() =>
+    {
+        const string Deleted = "cb46-87-recover-as-source.md";
+        const string Destination = "cb46-87-landed-copy.md";
+        using var v = new OpenedVault("cb46-87-landed-copy", Deleted, Gone);
+        var alerts = new List<string>();
+        v.Workspace.HistoryAlert = (title, message) => alerts.Add($"{title}: {message}");
+        _ = DeletedRowFor(v, Deleted);
+        int handled = v.Lifecycle.FileChangesHandledForTests;
+        var answers = new ConcurrentQueue<(bool Ok, string? Refusal, int SpokenBefore)>();
+        v.Events.Clear();
+
+        WhileWritesLandUnindexed(
+            "cb46-87-landed-copy",
+            () => v.Workspace.CommitRestoreAsDeleted(
+                Deleted, Destination, (ok, refusal) => answers.Enqueue((ok, refusal, v.Events.Count))),
+            () => !answers.IsEmpty,
+            "the landed Recover As answering its row");
+
+        Assert.Empty(alerts);
+        (bool Ok, string? Refusal, int SpokenBefore) answer = Assert.Single(answers);
+        Assert.True(answer.Ok, answer.Refusal);
+        A11yEvent.RestoredFileAs restored = Assert.IsType<A11yEvent.RestoredFileAs>(
+            Assert.Single(v.Events, e => e is A11yEvent.RestoredFileAs));
+        Assert.Equal(Deleted, restored.SourceName);
+        Assert.Equal(Destination, restored.Filename);
+        A11yEvent.CreatePublishedUnindexed caveat = Assert.IsType<A11yEvent.CreatePublishedUnindexed>(
+            Assert.Single(v.Events, e => e is A11yEvent.CreatePublishedUnindexed));
+        Assert.Equal(Destination, caveat.Name);
+        Assert.Contains(LandedUnindexedDetail, caveat.Reason, StringComparison.Ordinal);
+        Assert.True(v.Events.IndexOf(restored) < v.Events.IndexOf(caveat), "the caveat came before the Recover As's own line");
+        Assert.True(v.Events.IndexOf(caveat) < answer.SpokenBefore, "the row was answered before the caveat was said");
+        Assert.Equal(Gone, File.ReadAllText(Path.Combine(v.Root, Destination)));
+        Assert.Contains(v.Workspace.Groups.SelectMany(group => group.Tabs), tab => tab.Path == Destination);
+        Assert.True(
+            PumpedDispatcher.PumpUntil(
+                () => v.Lifecycle.FileChangesHandledForTests > handled
+                    && !v.Lifecycle.DebouncedSidebarRefreshPendingForTests
+                    && v.Workspace.History.DeletedRows.All(row => row.Path != Deleted),
+                TimeSpan.FromSeconds(30)),
+            "the landed Recover As's Created change, its Files tree refresh or its Deleted list reload never ran");
+    });
+
+    /// <summary>The Deleted list's row for <paramref name="path"/>, once the
+    /// list has loaded.</summary>
+    private static HistoryDeletedRow DeletedRowFor(OpenedVault v, string path)
+    {
+        v.Workspace.History.LoadDeletedFiles();
+        Assert.True(
+            PumpedDispatcher.PumpUntil(
+                () => v.Workspace.History.DeletedRows.Any(row => row.Path == path), TimeSpan.FromSeconds(30)),
+            "the deleted files list never loaded");
+        return v.Workspace.History.DeletedRows.Single(row => row.Path == path);
+    }
+
+    /// <summary><see cref="WhileWritesLandUnindexed(Vault, string, Action, Func{bool}, string)"/>
+    /// for a vault opened through the lifecycle (<see cref="OpenedVault"/>).</summary>
+    private static void WhileWritesLandUnindexed(string label, Action act, Func<bool> ended, string what)
+    {
+        using (EnvFaultLock.Acquire())
+        {
+            Environment.SetEnvironmentVariable("SLATE_TEST_FAULT_AFTER_WRITE", label);
+            try
+            {
+                act();
+                Assert.True(PumpedDispatcher.PumpUntil(ended, TimeSpan.FromSeconds(30)), $"{what} never happened");
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable("SLATE_TEST_FAULT_AFTER_WRITE", null);
+            }
+        }
+    }
+
     /// <summary>Runs <paramref name="act"/> with core's after-write fault seam
     /// on every path holding <paramref name="label"/>, and pumps until
     /// <paramref name="ended"/>: those notes' bytes land and their index
