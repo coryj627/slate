@@ -5,6 +5,7 @@ using System.Windows.Automation.Peers;
 using System.Windows.Automation.Provider;
 using System.Windows.Automation.Text;
 using System.Windows.Documents;
+using System.Windows.Interop;
 using SlateWindows.Reading;
 
 namespace SlateWindows.Tests;
@@ -426,6 +427,10 @@ public sealed class ReadingSayAllLineTests
         bool lists = items == ListsCase;
         using var host = new ShownShell(lists ? ("Lists.md", ListNote) : ("Inline.md", InlineNote));
         ITextProvider provider = lists ? OpenReading(host, "Lists.md", ListLines, out _) : OpenInline(host);
+
+        // A read's child has a provider only once the window's automation root is connected: a
+        // screen reader's first question connects it, and a machine with none asks here.
+        NativeWindow.RequestUiaRoot(new WindowInteropHelper(host.Shell).Handle);
         List<string> gathered = SayAllReads(CaretAt(host, provider, lists ? "Heading here" : "Before."))
             .Select(read => AsAModelOfNvdasWalkGathersIt(provider, read.Read))
             .ToList();
@@ -1134,6 +1139,7 @@ public sealed class ReadingSayAllLineTests
     {
         var pieces = new List<string>();
         IRawElementProviderSimple[] children = read.GetChildren();
+        Assert.True(children.All(child => child is not null), "premise: a read's child has no provider: the window's automation root isn't connected.");
         if (children.Length == 0)
         {
             AppendByFormat(pieces, read);
