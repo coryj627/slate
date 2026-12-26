@@ -2927,6 +2927,11 @@ extension AppState {
                         session: session,
                         snapshot: snapshot,
                         observer: observer))
+            } catch let error as VaultError {
+                // Core's words, as Windows says them (#2255): a binding
+                // error's localizedDescription is its reflected form, with
+                // its type and field names (plan 47 CB-45c, Call D).
+                return .failure(vaultErrorDetail(error: error))
             } catch {
                 return .failure(error.localizedDescription)
             }
