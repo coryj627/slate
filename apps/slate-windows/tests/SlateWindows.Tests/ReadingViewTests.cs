@@ -2581,6 +2581,123 @@ public sealed partial class ReadingViewTests
         });
     }
 
+    /// <summary>
+    /// Plan 47 CB-46 (#1999, Codex round 1): a switch back to reading mode
+    /// whose refresh fails before it builds keeps the long projection on
+    /// screen and says the failure, and the notice stays heard: another
+    /// writer's bytes after it say nothing. A later switch whose rebuild
+    /// succeeds says the notice again.
+    /// </summary>
+    [Fact]
+    public void AFailedSwitchBackToReadingModeLeavesTheNoticeHeard()
+    {
+        RunSta(() =>
+        {
+            using var fixture = FixtureVault.Create(1, "reading-notice-failed-switch");
+            File.WriteAllText(Path.Combine(fixture.Root, "note0.md"), NoteOverTheCeiling());
+            using var session = VaultSession.OpenFilesystem(fixture.Root);
+            using var cancel = new CancelToken();
+            session.ScanInitial(cancel);
+
+            var announced = new List<A11yEvent>();
+            using var tab = NoticeTab(session, "note0.md");
+            using var reading = new SlateWindows.Reading.ReadingContentViewModel(
+                session, tab, announced.Add);
+            int completed = 0;
+            reading.ProjectionCompleted += () => completed++;
+            var surface = new ReadingSurface { Model = reading };
+            reading.Activate();
+            WaitForProjection(reading, () => completed, 0);
+            Assert.Equal(1, DegradedNotices(announced));
+
+            // To the editor and back, the switch's refresh failing before it
+            // builds: the complete long projection stays on screen.
+            reading.Deactivate();
+            reading.FetchFaultForTests = () => new InvalidOperationException("injected");
+            int before = completed;
+            reading.Activate();
+            WaitForUi(() => reading.LastRefreshFailed && !reading.RefreshInFlight);
+            reading.FetchFaultForTests = null;
+            Assert.Equal(before, completed);
+            Assert.Contains(
+                announced,
+                item => SlateUniffiMethods.A11yRender(item).Text.Contains(
+                    "could not load this note", StringComparison.Ordinal));
+            Assert.Equal(
+                "ReadingDegradedNotice",
+                System.Windows.Automation.AutomationProperties.GetAutomationId(
+                    surface.Document.Blocks.LastBlock));
+            Assert.Equal(1, DegradedNotices(announced));
+
+            var document = tab.EditorDocument!;
+            document.Insert(0, "Another writer's paragraph.\n\n");
+            WaitForProjection(reading, () => completed, before);
+            Assert.Equal(1, DegradedNotices(announced));
+
+            // The reader's own switch whose rebuild succeeds says it again.
+            reading.Deactivate();
+            document.Insert(0, "The reader's own paragraph.\n\n");
+            before = completed;
+            reading.Activate();
+            WaitForProjection(reading, () => completed, before);
+            Assert.Contains("The reader's own paragraph.", SurfaceText(surface), StringComparison.Ordinal);
+            Assert.Equal(2, DegradedNotices(announced));
+        });
+    }
+
+    /// <summary>
+    /// Plan 47 CB-46 (#1999, Codex round 1), the guard: the reader's own
+    /// switch into reading mode whose refresh drifts (a vault write lands
+    /// while it fetches) and retries still says the notice once its rebuild
+    /// completes.
+    /// </summary>
+    [Fact]
+    public void AReadersSwitchWhoseRefreshRetriesAfterADriftSaysTheNotice()
+    {
+        RunSta(() =>
+        {
+            using var fixture = FixtureVault.Create(1, "reading-notice-drift");
+            File.WriteAllText(Path.Combine(fixture.Root, "note0.md"), NoteOverTheCeiling());
+            File.WriteAllText(Path.Combine(fixture.Root, "tasker.md"), "- [ ] bump target\n");
+            using var session = VaultSession.OpenFilesystem(fixture.Root);
+            using var cancel = new CancelToken();
+            session.ScanInitial(cancel);
+
+            var announced = new List<A11yEvent>();
+            using var tab = NoticeTab(session, "note0.md");
+            using var reading = new SlateWindows.Reading.ReadingContentViewModel(
+                session, tab, announced.Add);
+            int completed = 0;
+            reading.ProjectionCompleted += () => completed++;
+            var surface = new ReadingSurface { Model = reading };
+            reading.Activate();
+            WaitForProjection(reading, () => completed, 0);
+            Assert.Equal(1, DegradedNotices(announced));
+
+            // To the editor, an edit of the reader's own, and back; an
+            // unrelated core write lands during the switch's fetch, so its
+            // publication drifts and the refresh runs again.
+            reading.Deactivate();
+            tab.EditorDocument!.Insert(0, "The reader's own paragraph.\n\n");
+            bool bumped = false;
+            reading.FetchFaultForTests = () =>
+            {
+                if (!bumped)
+                {
+                    bumped = true;
+                    _ = session.ToggleTaskStatus("tasker.md", 0, "x", null);
+                }
+                return null;
+            };
+            int before = completed;
+            reading.Activate();
+            WaitForProjection(reading, () => completed, before);
+            Assert.True(bumped, "premise: no core write landed during the switch's fetch");
+            Assert.Contains("The reader's own paragraph.", SurfaceText(surface), StringComparison.Ordinal);
+            Assert.Equal(2, DegradedNotices(announced));
+        });
+    }
+
     /// <summary>Plan 47 CB-46: a note past the 2,000-block ceiling, one
     /// paragraph a block.</summary>
     private static string NoteOverTheCeiling()
