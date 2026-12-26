@@ -104,6 +104,12 @@ internal sealed class ReadingFindSurface : IFindInNoteSurface
         (TextPointer start, TextPointer end) = unit is null
             ? TextRangeOf(offset, length)
             : (index.StartOf(offset), index.EndOf(offset + length));
+        // Plan 47 CB-46 PR 46-90 (#2248): the find result the reader takes
+        // outranks a caret put-back still waiting for its chunk (a rebuild's
+        // kept place, a reload's or a fold's far anchor), which would take the
+        // caret off the match when that chunk arrives. Restore never does
+        // this: the point it puts back was taken while the put-back waited.
+        _surface.DropWaitingCaret();
         _surface.Selection.Select(start, end);
         TextPointer selected = _surface.Selection.Start;
         RevealedMatch = unit is not null

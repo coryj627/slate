@@ -1926,8 +1926,10 @@ internal sealed class ReadingSurface : RichTextBox
     /// press ends any caret put-back still waiting, but for a rescan
     /// reload's while the loading placeholder shows (the merge judge's M2):
     /// the placeholder is no place a key or a press can choose, so the
-    /// reader's place waits for the incoming projection.</summary>
-    private void DropWaitingCaret()
+    /// reader's place waits for the incoming projection. Plan 47 CB-46 PR
+    /// 46-90 (#2248): so does a find result the reader takes
+    /// (<see cref="ReadingFindSurface.Reveal"/>).</summary>
+    internal void DropWaitingCaret()
     {
         if (_deferredFromReload && _lastMerged is null)
         {
