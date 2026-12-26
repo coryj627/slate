@@ -339,6 +339,11 @@ internal sealed class ReadingSurface : RichTextBox
                     surface.Document.ContentStart.GetPositionAtOffset(
                         Math.Max(0, model.SavedCaretOffsetForRebind))
                     ?? surface.Document.ContentEnd);
+                // Plan 47 CB-46 (#1999): buffer observation resumes as a
+                // rebuild's EnsureProjected resumes it, so an edit from a
+                // peer pane or another writer re-projects again, and a note
+                // edited while hidden is re-fetched like a moved dependency.
+                model.ResumeBufferObservation();
                 if (model.HasPendingDependencyRefresh)
                 {
                     model.RefreshForDependencies();

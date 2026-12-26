@@ -86,6 +86,38 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
     /// spoken.</summary>
     private int _quietDegradedGeneration = -1;
 
+    /// <summary>Plan 47 CB-46 (#1999, the owner's call of 2026-12-24: once a
+    /// tab, since the reader has heard it): this model has given the reader
+    /// the 2,000-block notice, spoken, or shown under a rescan's silence. A
+    /// later projection shows the notice without saying it again: another
+    /// writer's bytes, a watcher's refresh, a preference change, a tab
+    /// switch's rebuild. The reader's own switch into reading mode
+    /// (<see cref="Activate()"/>) gives it again, and a note opened in the
+    /// tab is a new model that has not given it.</summary>
+    private bool _degradedNoticeHeard;
+
+    /// <summary>Plan 47 CB-46 (Codex round 1): the reader's own switch into
+    /// reading mode asked for the notice, and nothing has answered yet. The
+    /// next projection this model completes answers it, saying the notice
+    /// when it ends in one; a memo hit or a terminal failure of the current
+    /// refresh answers it without a word. A refresh superseded or retried
+    /// after a drift leaves it to the refresh after, and so does a surface's
+    /// detach (Codex round 2): a split or a collapse mounts the tab's view
+    /// again with the tab still shown. The reader leaving the tab or reading
+    /// mode drops it (<see cref="WithdrawNoticeRequest"/>). The switch never
+    /// clears <see cref="_degradedNoticeHeard"/>, so no failure or cancel
+    /// path has a heard state to put back.</summary>
+    private bool _noticeRequested;
+
+    /// <summary>Plan 47 CB-46 (#1999, Codex round 2): the reader left this
+    /// tab, or left reading mode, before the switch's projection answered
+    /// the ask, so the ask goes. A return to the tab is no switch into
+    /// reading mode: its fast path shows the complete projection again, and
+    /// a rebuild on the return is the tab's, which says nothing once the
+    /// notice was heard. A projection that lands while the tab is in the
+    /// editor says nothing either.</summary>
+    internal void WithdrawNoticeRequest() => _noticeRequested = false;
+
     // Finding 4: every background fetch in flight, drained by a close
     // before the session is disposed.
     private readonly object _refreshWorkGate = new();
@@ -200,6 +232,36 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
         if (!_disposed)
         {
             Refresh();
+        }
+    }
+
+    /// <summary>Plan 47 CB-46 (#1999): the buffer revision of the projection
+    /// on screen; -1 before the first. Codex round 2: it is recorded when a
+    /// projection completes or a memo hit finds it already shown, never by
+    /// a build that failed or was superseded, so a failure that keeps older
+    /// content leaves the rebind fast path a refresh to make.</summary>
+    private long _publishedRevision = -1;
+
+    /// <summary>Plan 47 CB-46 (#1999): the surface's rebind fast path shows
+    /// this model's complete projection again. In reading mode, buffer
+    /// observation resumes where <see cref="OnSurfaceDetached"/> paused it,
+    /// as <see cref="EnsureProjected"/> resumes it on a rebuild, so a later
+    /// edit from a peer pane or another writer re-projects. A buffer that
+    /// moved while the tab was hidden, or an edit still waiting for its
+    /// debounce when the reader left, marks the projection stale the way a
+    /// moved dependency does, and the fast path re-fetches it. A tab in the
+    /// editor gains no observer and no refresh: its reading view is not
+    /// shown.</summary>
+    internal void ResumeBufferObservation()
+    {
+        if (_disposed || _synchronousForTests || !_tab.IsReadingMode)
+        {
+            return;
+        }
+        AttachObserver();
+        if ((_tab.EditorSession?.Revision ?? -1) != _publishedRevision)
+        {
+            HasPendingDependencyRefresh = true;
         }
     }
 
@@ -357,13 +419,25 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
         // This is the true "no longer visible" signal — the shared
         // surface just rebound away — so buffer observation pauses
         // HERE, not on tab Deactivate (which also fires on split-pane
-        // focus moves while the tab stays visible). EnsureProjected
-        // re-attaches on the next bind.
+        // focus moves while the tab stays visible). EnsureProjected, or
+        // the fast path's ResumeBufferObservation, re-attaches on the next
+        // bind.
         ReadingSurface.CensusDiag($"reading detached at {_generation}");
         Deactivate();
         _generation++;
         LiveRefreshGeneration = -1;
         RetireFetch();
+        // Plan 47 CB-46 (#1999, Codex round 2): a switch's ask for the notice
+        // stays. A split or a collapse unbinds this surface with the tab still
+        // shown, and the rebuild in the view mounted again answers it; the
+        // reader leaving the tab or reading mode drops it there
+        // (WithdrawNoticeRequest). The refresh retired above owed the reader
+        // that answer, so a rebind through the fast path re-fetches it, as
+        // for a moved dependency.
+        if (_noticeRequested)
+        {
+            HasPendingDependencyRefresh = true;
+        }
         // WB-20: the stage stops with the surface; the rebind fast path
         // resumes it (_pendingDiagrams is kept).
         RetireDiagramStage();
@@ -464,7 +538,9 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
     }
 
     /// <summary>Plan 47 CB-26 (#1775): the published blocks and artifacts the
-    /// last publication built from, which a fold rebuilds from.</summary>
+    /// last publication built from, which a fold rebuilds from. Plan 47 CB-46
+    /// (#1999, Codex round 2): with the buffer revision they were fetched
+    /// from, which a completed build of them records as shown.</summary>
     private PublishedProjection? _published;
 
     private sealed record PublishedProjection(
@@ -473,7 +549,8 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
         CodeBlock[] CodeBlocks,
         MathBlock[] MathBlocks,
         ReadingEmbedArtifact[] Embeds,
-        OutgoingLink[] Records);
+        OutgoingLink[] Records,
+        long Revision);
 
     /// <summary>Plan 47 CB-26 (R10): whether a callout is folded now, from the
     /// tab's store, the one source of truth; the authored marker when the
@@ -591,6 +668,11 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
             return;
         }
         AttachObserver();
+        // Plan 47 CB-46 (#1999, Codex round 1): the reader asked for reading
+        // mode, so the next projection this model completes says the
+        // 2,000-block notice again. The heard state stays as it was, so a
+        // refresh that fails before it builds leaves the notice heard.
+        _noticeRequested = true;
         Refresh();
     }
 
@@ -933,6 +1015,10 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
         {
             return false;
         }
+        // Plan 47 CB-46 (Codex round 1): the failure answers the reader's
+        // request for the 2,000-block notice. The heard state stays as it
+        // was, so content kept here says nothing on another writer's bytes.
+        _noticeRequested = false;
         // Plan 47 CB-26 (found during the merge judge's fixes, beside M1): the
         // failed projection's stream ends with it, so a reader's key that
         // finishes a live stream (CompleteProjectionNow) never resumes it
@@ -1816,7 +1902,6 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
             Refresh(generation == _silentGeneration, cancellation);
             return;
         }
-
         var key = new MemoKey(
             fetched.Text,
             fetched.Citations,
@@ -1829,6 +1914,14 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
             // refresh settles (R-10) and so do its waiters (PR 7).
             ReadingSurface.CensusDiag($"reading publish {generation} memo hit");
             LiveRefreshGeneration = -1;
+            // Plan 47 CB-46 (#1999, Codex round 2): the projection on screen is
+            // this buffer's.
+            _publishedRevision = revision;
+            // Plan 47 CB-46 (#1999): nothing is built, so nothing is said,
+            // as before. The memo hit answers the reader's request for the
+            // notice, so a switch back to reading mode over an unchanged note
+            // leaves another writer's later bytes quiet.
+            _noticeRequested = false;
             SettlePublicationWaiters(generation, failure: null);
             RunPendingFoldRebuild();
             return;
@@ -1846,7 +1939,8 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
         // Plan 47 CB-26 (R10): a callout's fold rebuilds from these published
         // blocks, not by fetching them again.
         _published = new PublishedProjection(
-            model, key, fetched.CodeBlocks, fetched.MathBlocks, fetched.Embeds, fetched.Records);
+            model, key, fetched.CodeBlocks, fetched.MathBlocks, fetched.Embeds, fetched.Records,
+            revision);
         BuildProjection(generation, _published);
     }
 
@@ -1911,7 +2005,7 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
 
         if (firstEnd >= renderLimit)
         {
-            FinishPublish(key, degraded, renderLimit, streamed: false, generation, context);
+            FinishPublish(key, degraded, renderLimit, streamed: false, generation, context, published.Revision);
             return;
         }
 
@@ -1920,7 +2014,7 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
         _memo = null;
         var stream = new ProjectionStream(
             generation, model, renderLimit, key, degraded, context, codeBlocks, mathBlocks,
-            diagramBlocks, embeds, records)
+            diagramBlocks, embeds, records, published.Revision)
         {
             Index = firstEnd,
         };
@@ -1949,7 +2043,8 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
         MathBlock[] mathBlocks,
         DiagramBlock[] diagramBlocks,
         ReadingEmbedArtifact[] embeds,
-        OutgoingLink[] records)
+        OutgoingLink[] records,
+        long revision)
     {
         public int Generation { get; } = generation;
         public List<(ReadingBlock, ReadingBlockInlines)> Model { get; } = model;
@@ -1962,6 +2057,7 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
         public DiagramBlock[] DiagramBlocks { get; } = diagramBlocks;
         public ReadingEmbedArtifact[] Embeds { get; } = embeds;
         public OutgoingLink[] Records { get; } = records;
+        public long Revision { get; } = revision;
         public int Index { get; set; }
         public bool Done { get; set; }
     }
@@ -2089,7 +2185,7 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
             return true;
         }
         EndStream(stream);
-        FinishPublish(stream.Key, stream.Degraded, stream.RenderLimit, streamed: true, stream.Generation, stream.Context);
+        FinishPublish(stream.Key, stream.Degraded, stream.RenderLimit, streamed: true, stream.Generation, stream.Context, stream.Revision);
         return false;
     }
 
@@ -2130,7 +2226,8 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
         int renderedBlocks,
         bool streamed,
         int generation,
-        ReadingListBuildContext context)
+        ReadingListBuildContext context,
+        long revision)
     {
         // The projection is complete: the refresh has landed (R-10).
         ReadingSurface.CensusDiag($"reading projection complete ({renderedBlocks} blocks)");
@@ -2149,6 +2246,14 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
         }
         _memo = key;
         _projectionComplete = true;
+        // Plan 47 CB-46 (#1999, Codex round 2): the projection on screen is
+        // now this buffer's, which the rebind fast path compares with the
+        // buffer it comes back to.
+        _publishedRevision = revision;
+        // Plan 47 CB-46 (Codex round 1): this projection answers the reader's
+        // request for the notice, whether or not it ends in one.
+        bool asked = _noticeRequested;
+        _noticeRequested = false;
         _rebindRecovery = false;
         // WB-20 (#1317): the projection is complete for its reader (WD11:
         // a held landing seats on it); its pending diagrams are the
@@ -2187,8 +2292,15 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
         BlocksAppended?.Invoke(document);
         // W7-7 PR 7 (round 2, finding 5): a rescan's re-projection shows
         // the notice without speaking it, and so does a fold's rebuild (plan
-        // 47 CB-26, m2).
-        if (generation != _silentGeneration && generation != _quietDegradedGeneration)
+        // 47 CB-26, m2). Plan 47 CB-46 (#1999): so does every projection
+        // after this model has given the notice, except the one that
+        // answers the reader's switch into reading mode; a notice shown here
+        // counts as given.
+        bool heard = _degradedNoticeHeard;
+        _degradedNoticeHeard = true;
+        if ((asked || !heard)
+            && generation != _silentGeneration
+            && generation != _quietDegradedGeneration)
         {
             _announce(new A11yEvent.HostComposed(notice, A11yPriority.High));
         }
