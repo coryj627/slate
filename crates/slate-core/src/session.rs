@@ -5943,9 +5943,16 @@ impl VaultSession {
     ///
     /// #2230: the set holds the logs a delete has unbound since the last
     /// scan. Each is judged here, on the reader's thread, by the scan's
-    /// own rule (`pending_remnant`). The judged stems move into the
-    /// stored set if nothing changed it meanwhile (the generation still
-    /// stands); a stem that could not be read waits for the next read.
+    /// own rule (`pending_remnant`), with no lock held. A stem that could
+    /// not be read stays pending for the next read.
+    ///
+    /// The verdicts are merged into the stored set under its lock, and
+    /// only if the generation still stands: a scan, a delete or a recovery
+    /// meanwhile voids them all. Settling does not move the generation, so
+    /// another reader may have settled some of these stems since the copy.
+    /// A verdict therefore lands only for a stem still pending, and the
+    /// stored set is never replaced by this reader's copy: a reader whose
+    /// judging failed cannot take away a row another reader settled.
     fn remnant_snapshot(&self) -> (u64, Vec<RemnantLog>) {
         let (generation, mut remnants, pending) = {
             let guard = self.remnant_logs.lock().expect("remnant logs mutex");
@@ -5954,24 +5961,36 @@ impl VaultSession {
         if pending.is_empty() {
             return (generation, remnants);
         }
-        let mut settled: Vec<String> = Vec::new();
-        let mut resolved: Vec<RemnantLog> = Vec::new();
-        for stem in &pending {
-            if let Ok(remnant) = self.pending_remnant(stem) {
-                settled.push(stem.clone());
-                resolved.extend(remnant);
+        let mut judged: Vec<(String, Option<RemnantLog>)> = Vec::new();
+        for stem in pending {
+            if let Ok(remnant) = self.pending_remnant(&stem) {
+                judged.push((stem, remnant));
             }
         }
-        remnants.retain(|r| !settled.contains(&r.stem));
-        remnants.extend(resolved);
         #[cfg(test)]
         self.fire_remnant_settle_seam();
         let mut guard = self.remnant_logs.lock().expect("remnant logs mutex");
-        if guard.0 == generation {
-            guard.1 = remnants.clone();
-            guard.2.retain(|stem| !settled.contains(stem));
+        if guard.0 != generation {
+            // Nothing is stored, and the stems still pending are judged
+            // again on the next read. This read answers from its own copy,
+            // under its own generation.
+            drop(guard);
+            for (stem, remnant) in judged {
+                remnants.retain(|r| r.stem != stem);
+                remnants.extend(remnant);
+            }
+            return (generation, remnants);
         }
-        (generation, remnants)
+        for (stem, remnant) in judged {
+            let Some(at) = guard.2.iter().position(|waiting| *waiting == stem) else {
+                // Another reader settled it first; its verdict stands.
+                continue;
+            };
+            guard.2.swap_remove(at);
+            guard.1.retain(|r| r.stem != stem);
+            guard.1.extend(remnant);
+        }
+        (generation, guard.1.clone())
     }
 
     /// Test seam (#2230): run the fact's seam, once, where
