@@ -8,6 +8,7 @@ using System.Windows.Automation.Provider;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Threading;
 using SlateWindows.Canvas;
 using SlateWindows.Reading;
 using uniffi.slate_uniffi;
@@ -371,6 +372,109 @@ public sealed class TabCloseLandingTests
         Assert.Empty(landings);
     });
 
+    /// <summary>Plan 47 CB-46 (#2249; Codex round 1 on 46-89): Delete on an unsaved tab's
+    /// strip stop, answered Save, with the save held on its write. While the close waits on it,
+    /// the reader goes on to the next tab (Next Tab), which lands in its text. The closed tab was
+    /// no longer its pane's open one once the save landed, so the strip owes the keys nothing,
+    /// and they stay in the text the reader went to.</summary>
+    [Fact]
+    public void ANextTabDuringADeletesSaveLeavesTheKeysInThatTabsText() => RunSta(() =>
+    {
+        using var asked = new ManualResetEventSlim(false);
+        using var parked = new ManualResetEventSlim(false);
+        using var release = new ManualResetEventSlim(false);
+        ShownShell? shown = null;
+        WorkspaceTabViewModel? other = null;
+        bool wentOn = false;
+        bool ranOut = false;
+        using var host = new ShownShell(
+            asking =>
+            {
+                asked.Set();
+                // Runs in the pumped wait of the save this answer starts.
+                _ = Dispatcher.CurrentDispatcher.InvokeAsync(
+                    () =>
+                    {
+                        try
+                        {
+                            Assert.True(parked.Wait(TimeSpan.FromSeconds(10)), "premise: the save never parked");
+                            shown!.Workspace.NextTabCommand.Execute(null);
+                            wentOn = PumpedDispatcher.PumpUntil(() => KeysAreInTheTextOf(other!), TimeSpan.FromSeconds(15));
+                        }
+                        finally
+                        {
+                            release.Set();
+                        }
+                    },
+                    DispatcherPriority.Background);
+                return WorkspaceDirtyNavigationDecision.Save;
+            },
+            ("other.md", OtherNote),
+            ("long.md", LongNote));
+        shown = host;
+        try
+        {
+            WorkspaceTabViewModel next = OpenNextAndAnUnsavedLong(host);
+            other = next;
+            WorkspaceTabViewModel closing = TabOf(host, "long.md");
+            closing.SaveWriteHookForTests = () =>
+            {
+                if (asked.IsSet && !parked.IsSet)
+                {
+                    parked.Set();
+                    if (!release.Wait(TimeSpan.FromSeconds(20)))
+                    {
+                        Volatile.Write(ref ranOut, true);
+                    }
+                }
+            };
+            Assert.True(TabItemOf(host, closing).Focus(), "premise: long's tab took no keys");
+
+            Press(host, Key.Delete);
+            host.Settle();
+
+            Assert.False(Volatile.Read(ref ranOut), "the held save was to wait for its release, and its 20 s bound ran out first");
+            Assert.True(wentOn, $"premise: Next Tab during the held save left the keys on {Describe(Keyboard.FocusedElement)}");
+            Assert.DoesNotContain(closing, host.Workspace.ActiveGroup.Tabs);
+            Assert.Equal("Edited before the close.\n", host.Read("long.md"));
+            Assert.Same(next, host.Workspace.ActiveGroup.ActiveTab);
+            AssertTheKeysSettle(() => KeysAreInTheTextOf(next), "the text the reader went to");
+        }
+        finally
+        {
+            release.Set();
+        }
+    });
+
+    /// <summary>Plan 47 CB-46 (#2249; the red team's sweep on 46-89): Delete on a focused tab,
+    /// with no save, and the reader goes on into the next note's text before the strip's
+    /// landing runs. WPF runs keys typed ahead before Input work, so a claim queued after
+    /// layout and before Input stands in for a Tab into the text. The keys stay there.</summary>
+    [Fact]
+    public void TheTextTakenBeforeADeletesLandingKeepsTheKeys() => RunSta(() =>
+    {
+        using var host = new ShownShell(("a.md", "A line.\n"), ("b.md", "B line.\n"), ("c.md", "C line.\n"));
+        host.Workspace.OpenPath("a.md");
+        host.Workspace.OpenPath("b.md", WorkspaceOpenTarget.NewTab);
+        host.Workspace.OpenPath("c.md", WorkspaceOpenTarget.NewTab);
+        host.Settle();
+        WorkspaceTabViewModel b = TabOf(host, "b.md");
+        WorkspaceTabViewModel c = TabOf(host, "c.md");
+        Assert.True(TabItemOf(host, c).Focus(), "premise: c's tab took no keys");
+        bool? claimed = null;
+
+        Press(host, Key.Delete);
+        _ = host.Shell.Dispatcher.InvokeAsync(
+            () => claimed = EditorShowing(host, b)?.FocusInputOwner() == true,
+            DispatcherPriority.Loaded);
+        Assert.True(PumpedDispatcher.PumpUntil(() => claimed is not null, TimeSpan.FromSeconds(15)), "premise: the claim never ran");
+        Assert.True(claimed, "premise: b's text refused the keys");
+
+        AssertTheKeysSettle(() => KeysAreInTheTextOf(b), "b's text, where the reader went");
+        Assert.DoesNotContain(c, host.Workspace.ActiveGroup.Tabs);
+        Assert.Same(b, host.Workspace.ActiveGroup.ActiveTab);
+    });
+
     /// <summary>A Bases delete closes the open tab on what it deleted with the keys in its
     /// pane, and asks for no landing: it is no close command of the reader's.</summary>
     [Fact]
@@ -520,6 +624,11 @@ public sealed class TabCloseLandingTests
 
     private static TabItem TabItemOf(ShownShell host, WorkspaceTabViewModel tab) =>
         ShownShell.Descendants(host.Shell.ContentPaneBorder).OfType<TabItem>().Single(item => ReferenceEquals(item.DataContext, tab));
+
+    /// <summary>The editor showing <paramref name="tab"/>, once layout has shown it.</summary>
+    private static SlateTextEditor? EditorShowing(ShownShell host, WorkspaceTabViewModel tab) =>
+        ShownShell.Descendants(host.Shell.ContentPaneBorder).OfType<SlateTextEditor>()
+            .FirstOrDefault(editor => editor.IsVisible && ReferenceEquals(editor.DataContext, tab));
 
     private static Button CloseButtonOf(ShownShell host, WorkspaceTabViewModel tab) =>
         ShownShell.Descendants(TabItemOf(host, tab)).OfType<Button>().Single();
