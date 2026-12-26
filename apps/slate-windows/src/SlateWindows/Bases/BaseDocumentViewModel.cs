@@ -233,6 +233,14 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
     /// throw is that read's failure.</summary>
     internal Action? DefinitionReadFaultForTests { get; set; }
 
+    /// <summary>Test seam (plan 47 CB-46, #2056): runs on the export's worker
+    /// as its compose starts, before it takes the FFI lock.</summary>
+    internal Action? BeforeExportForTests { get; set; }
+
+    /// <summary>Test seam (plan 47 CB-46, #2056): a fault thrown where
+    /// <c>BaseExport</c> runs, as core's compose failure.</summary>
+    internal Func<VaultException>? ExportFaultForTests { get; set; }
+
     /// <summary>Test seam (WB-14): whether a native handle is open.</summary>
     internal bool HasHandleForTests
     {
@@ -1286,6 +1294,7 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
         string? capturedFilter = includeQuickFilter ? NormalizedFilter() : null;
         StartWork(() =>
         {
+            BeforeExportForTests?.Invoke();
             string? text = null;
             string? failureMessage = null;
             try
@@ -1294,6 +1303,10 @@ internal sealed class BaseDocumentViewModel : PanelWorkScheduler
                 {
                     if (_handle is { } handle)
                     {
+                        if (ExportFaultForTests?.Invoke() is { } fault)
+                        {
+                            throw fault;
+                        }
                         text = _session.BaseExport(
                             handle, view, format, capturedFilter);
                     }
