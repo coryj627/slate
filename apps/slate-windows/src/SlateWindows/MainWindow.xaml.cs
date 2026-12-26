@@ -1213,9 +1213,20 @@ public partial class MainWindow : Window
             }
 
             // A modal loop that started after the arm owns the keys (the red
-            // team's item 4). A modal surface opened after it keeps them
-            // already: the name field cannot take them from the surface.
+            // team's item 4).
             if (_modalLoops.IsModalLoopActive)
+            {
+                return;
+            }
+
+            // So does a modal surface opened after the arm (plan 47 CB-46,
+            // #1988, red team finding 1: a citation summary answered at the
+            // end of the open whose unsaved prompt the arm waited out). Its
+            // landing put the keys in it and queued nothing, and nothing
+            // else refuses this focus: the shell under a sheet is not
+            // disabled, so the name field would take the keys out of the
+            // surface and leave its Esc dead.
+            if (OpenModalSurface is not null)
             {
                 return;
             }
