@@ -873,6 +873,9 @@ public sealed class W2EditorInteractionRedTeamTests
                     Assert.True(
                         deadline.Left <= TimeSpan.FromMilliseconds(400),
                         $"a check charged 600 ms left the deadline at {deadline.Left}");
+                    // The decoder gives its slot back after it says it is done,
+                    // so the first image's slot can still be live here.
+                    WaitUntil(() => Volatile.Read(ref slots.Live) == 0);
 
                     Assert.Null(EditorInteractionCoordinator.DecodeImage(
                         svgs[1], "image/svg+xml", null, deadline, out _, out string? second));
