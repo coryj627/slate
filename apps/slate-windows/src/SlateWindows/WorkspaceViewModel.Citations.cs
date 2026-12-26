@@ -232,26 +232,31 @@ internal sealed partial class WorkspaceViewModel
         return new BibliographySeedOutcome(BibliographySeedStatus.Seeded, notices);
     }
 
-    /// <summary>Ctrl+Shift+J (mac ⇧⌘J): the note's citation summary.
-    /// Counts come from the leaf's already-published rows and
-    /// references — no re-read, so the sheet can never disagree with
-    /// the panel behind it (contract 12).
-    ///
-    /// Refused while the leaf is still loading: the sheet's own name is
-    /// read on appear, so opening early announced "Citation Summary.
-    /// This note has no citations." for a note that has eight, with the
-    /// walk-through disabled and no re-read to correct it. Citation
-    /// loads are gated on the seed, so the pre-publish window is a
-    /// perfectly ordinary one at startup.</summary>
     /// <summary>Window-supplied modal admission for the citation summary
     /// (#1118, the TemplateOpenAdmission shape): consults
     /// <c>ModalSurfaces.DecideCitationSummaryOpen</c> and performs any
     /// dismissal it calls for, inside the open, so every opener passes
-    /// one gate. Consulted at the REQUEST — a parked request (loading
-    /// in flight) was admitted when the user asked and presents on
-    /// publish. Null (headless tests) admits.</summary>
+    /// one gate. Consulted at the request, and again when a parked
+    /// request (loading in flight, or made inside a workspace action) is
+    /// answered: at the publish, or at the end of the workspace action
+    /// whose pumped frame received the publish or the press, so never
+    /// from inside an unsaved-changes prompt or its save (plan 47
+    /// CB-46). Null (headless tests) admits.</summary>
     internal Func<bool>? CitationSummaryOpenAdmission { get; set; }
 
+    /// <summary>Ctrl+Shift+J (mac ⇧⌘J): the note's citation summary.
+    /// Counts come from the leaf's already-published rows and
+    /// references, with no re-read, so the sheet can never disagree
+    /// with the panel behind it (contract 12).
+    ///
+    /// Deferred while the leaf is still loading: the sheet's own name is
+    /// read on appear, so opening early announced "Citation Summary.
+    /// This note has no citations." for a note that has eight, with the
+    /// walk-through disabled and no re-read to correct it. Citation
+    /// loads are gated on the seed, so the pre-publish window is a
+    /// perfectly ordinary one at startup. Deferred as well while a
+    /// workspace action runs, which may put another note under the
+    /// sheet before it ends.</summary>
     internal void OpenCitationSummary()
     {
         if (CitationSummaryOpenAdmission?.Invoke() == false)
