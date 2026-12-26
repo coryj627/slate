@@ -1477,6 +1477,11 @@ public partial class MainWindow : Window
         // another sidebar by then, the landing runs as before.
         FilesSidebarViewModel? sidebar = _observedFileSidebar;
         long landing = sidebar?.NewestLanding ?? 0;
+        // Plan 47 CB-46 (#2249; the red team's sweep on 46-89): a tab close's landing. WPF runs
+        // the keys and clicks the reader makes meanwhile before it, so it re-reads where the keys
+        // are at its turn, as the strip's landing does: keys taken out of the pane (an F6, a
+        // click in another pane) stay there.
+        bool afterAClose = sender is WorkspaceViewModel { LandingFollowsAClose: true };
         _ = _focusRequests.Post(
             Dispatcher,
             DispatcherPriority.Input,
@@ -1485,6 +1490,11 @@ public partial class MainWindow : Window
                 if (sidebar is not null
                     && ReferenceEquals(_observedFileSidebar, sidebar)
                     && sidebar.NewestLanding != landing)
+                {
+                    return;
+                }
+
+                if (afterAClose && KeysAreInTabGroup(group) == false)
                 {
                     return;
                 }

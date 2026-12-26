@@ -602,7 +602,7 @@ internal sealed partial class WorkspaceViewModel
             && ReferenceEquals(ActiveGroup, group)
             && ReferenceEquals(group.ActiveTab, successor))
         {
-            RequestActiveEditorFocus();
+            RequestActiveEditorFocus(afterAClose: true);
         }
 
         // Plan 47 CB-46 (#2249; Codex round 1 on 46-89): from the pane and its open tab as
@@ -1430,15 +1430,30 @@ internal sealed partial class WorkspaceViewModel
     /// asked, under the window's slot before the request exists, and never
     /// under an open modal surface (<c>MainWindow.FocusEditorPane</c>).
     /// </summary>
-    internal void RequestActiveEditorFocus()
+    /// <param name="afterAClose">Plan 47 CB-46 (#2249; the red team's sweep on 46-89): a reader's
+    /// tab close asks, and the window's landing gives way at its turn to keys the reader took out
+    /// of the pane since (<see cref="LandingFollowsAClose"/>).</param>
+    internal void RequestActiveEditorFocus(bool afterAClose = false)
     {
         // W7-7 PR 8 (R-10): this request supersedes a landing the window
         // holds — in this pane or in the one it leaves — so that landing is
         // withdrawn NOW, before its content can arrive ahead of this request's
         // own (queued) landing and seat focus there.
         WithdrawHeldShellRegionLanding();
-        EditorPaneFocusRequested?.Invoke(this, ActiveGroup);
+        LandingFollowsAClose = afterAClose;
+        try
+        {
+            EditorPaneFocusRequested?.Invoke(this, ActiveGroup);
+        }
+        finally
+        {
+            LandingFollowsAClose = false;
+        }
     }
+
+    /// <summary>Plan 47 CB-46 (#2249): true only while <see cref="RequestActiveEditorFocus"/>
+    /// raises a reader's tab close's landing, for the window to read as it queues it.</summary>
+    internal bool LandingFollowsAClose { get; private set; }
 
     private void AnnounceActivePane()
     {
