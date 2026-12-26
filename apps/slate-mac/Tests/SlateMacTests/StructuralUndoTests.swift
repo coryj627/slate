@@ -1136,7 +1136,7 @@ final class StructuralUndoTests: XCTestCase {
         let funnels = [
             Funnel(
                 name: "requestRecoverDeleted", file: "AppState+History.swift",
-                createAnchor: "case .success:",
+                createAnchor: "case .success(let caveat):",
                 barrier: "clearStructuralUndoStacks()", successGuard: nil),
             Funnel(
                 name: "canvasConvertToNote", file: "Canvas/AppState+CanvasExtras.swift",
