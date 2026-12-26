@@ -2770,6 +2770,73 @@ public sealed partial class ReadingViewTests
         });
     }
 
+    /// <summary>
+    /// Plan 47 CB-46 (#1999, Codex round 2): an edit whose re-projection fails
+    /// in its first chunk keeps the shown projection, without the edit, and
+    /// says the failure. The reader leaves the tab and comes back through the
+    /// surface's fast path, which shows that projection again: the return
+    /// re-fetches the note and shows the edit, since the failed build never
+    /// counted as showing the buffer it was built from.
+    /// </summary>
+    [Fact]
+    public void AReturnAfterAFailedBuildShowsTheEditTheFailureKeptOut()
+    {
+        RunSta(() =>
+        {
+            using var fixture = FixtureVault.Create(1, "reading-failed-build-return");
+            File.WriteAllText(
+                Path.Combine(fixture.Root, "note0.md"), "# Note\n\nFirst paragraph.\n");
+            using var session = VaultSession.OpenFilesystem(fixture.Root);
+            using var cancel = new CancelToken();
+            session.ScanInitial(cancel);
+
+            // A tab in reading mode, which the fast path's resume asks for; the
+            // tab's own model projects synchronously in its constructor and is
+            // never bound.
+            var announced = new List<A11yEvent>();
+            using var tab = new WorkspaceTabViewModel(
+                session,
+                new WorkspaceTabState(
+                    Guid.NewGuid(),
+                    new WorkspaceItemState(WorkspaceItemKind.Markdown, "note0.md"),
+                    Mode: "reading"),
+                startInteractionBackgroundWork: false);
+            using var reading = new SlateWindows.Reading.ReadingContentViewModel(
+                session, tab, announced.Add);
+            int completed = 0;
+            reading.ProjectionCompleted += () => completed++;
+            var surface = new ReadingSurface { Model = reading };
+            reading.Activate();
+            WaitForProjection(reading, () => completed, 0);
+            object? shown = reading.Document;
+
+            // An edit whose re-projection fails in its first chunk, once.
+            int faults = 0;
+            reading.BuildFaultForTests = start => start == 0 && faults++ == 0
+                ? new InvalidOperationException("injected")
+                : null;
+            var document = tab.EditorDocument!;
+            document.Insert(document.TextLength, "\nAn edit the failure kept out.\n");
+            WaitForUi(() => reading.LastRefreshFailed && !reading.RefreshInFlight);
+            reading.BuildFaultForTests = null;
+            Assert.Equal(1, faults);
+            Assert.Same(shown, reading.Document);
+            Assert.True(reading.ProjectionComplete, "premise: the failure did not keep the complete projection");
+            Assert.DoesNotContain("An edit the failure kept out.", SurfaceText(surface), StringComparison.Ordinal);
+
+            // The reader leaves the tab and comes back: the fast path shows the
+            // same projection again and re-fetches the note.
+            surface.Model = null;
+            surface.Model = reading;
+            Assert.Same(shown, reading.Document);
+            Assert.True(
+                reading.RefreshInFlight,
+                "the fast-path return did not re-fetch a projection older than its buffer");
+            WaitForUi(() => !reading.RefreshInFlight);
+            Assert.Contains("An edit the failure kept out.", SurfaceText(surface), StringComparison.Ordinal);
+        });
+    }
+
     /// <summary>Plan 47 CB-46: a note past the 2,000-block ceiling, one
     /// paragraph a block.</summary>
     private static string NoteOverTheCeiling()
