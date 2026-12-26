@@ -1912,7 +1912,19 @@ internal sealed class ReadingSurface : RichTextBox
     /// same before it takes its restore point or searches from the caret
     /// (<see cref="ReadingFindSurface.SettleCaret"/>), since the bar's keys
     /// never reach this view.</summary>
-    internal void SettleWaitingCaret()
+    internal void SettleWaitingCaret() => SettleWaitingCaret(keepWhileRefreshing: false);
+
+    /// <summary>Plan 47 CB-46 PR 46-90 (#2248, Codex round 1): as
+    /// <see cref="SettleWaitingCaret()"/>, but when
+    /// <paramref name="keepWhileRefreshing"/> says so (the find bar's settle)
+    /// a put-back that no stream could deliver stays while a refresh is in
+    /// flight: that refresh's build delivers it, whether it is a fold queued
+    /// behind the refresh's fetch, or the reader's kept place or a far anchor
+    /// whose stream the refresh replaced. Opening the bar is no move of the
+    /// reader's. A result the reader takes
+    /// (<see cref="ReadingFindSurface.Reveal"/>), or the reader's own key or
+    /// press, still ends it.</summary>
+    internal void SettleWaitingCaret(bool keepWhileRefreshing)
     {
         for (int pass = 0;
              pass < 3
@@ -1921,6 +1933,10 @@ internal sealed class ReadingSurface : RichTextBox
              && model.CompleteProjectionNow();
              pass++)
         {
+        }
+        if (keepWhileRefreshing && _model is { RefreshInFlight: true })
+        {
+            return;
         }
         DropWaitingCaret();
     }

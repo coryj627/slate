@@ -206,8 +206,10 @@ internal sealed class ReadingFindSurface : IFindInNoteSurface
     public void ReturnFocus() => _surface.Focus();
 
     /// <summary>Plan 47 CB-46 PR 46-90 (#2248): a caret put-back still waiting
-    /// for its chunk lands first, as a key in the view lands it.</summary>
-    public void SettleCaret() => _surface.SettleWaitingCaret();
+    /// for its chunk lands first, as a key in the view lands it. One that no
+    /// stream could deliver waits for the refresh in flight (Codex round 1):
+    /// opening the bar is no move of the reader's.</summary>
+    public void SettleCaret() => _surface.SettleWaitingCaret(keepWhileRefreshing: true);
 
     public void Detach()
     {
