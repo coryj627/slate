@@ -668,6 +668,472 @@ public sealed class ReadingShellToggleTests
         }
     }, TimeSpan.FromSeconds(180), "The reading shell editor notice fixture timed out.");
 
+    /// <summary>
+    /// Plan 47 CB-46 PR 46-90 (#2248): Split Right mounts the long note's group
+    /// again, and a new reading view rebuilds the note. The reader was on block
+    /// 400, past the first chunk of 250 blocks. The rebuild puts the caret back
+    /// on block 400 with its line in view, and when the reader comes back to
+    /// the pane by Focus Pane Left, the keys land in the reading view and the
+    /// line a screen reader reads at the caret is block 400's. The caret and
+    /// the view went to the top of the note.
+    /// </summary>
+    [Fact]
+    public void ASplitKeepsTheReadersPlace() => StaThread.RunPumped(() =>
+    {
+        using FixtureVault fixture = FixtureVault.Create(0, "reading-shell-place-split");
+        File.WriteAllText(Path.Combine(fixture.Root, "long.md"), LongNote());
+        using VaultSession session = OpenScanned(fixture.Root);
+        var announced = new List<A11yEvent>();
+        (MainWindow shell, VaultLifecycleViewModel lifecycle, WorkspaceViewModel workspace) =
+            ShowShell(fixture.Root, session, announced);
+        try
+        {
+            WorkspaceTabViewModel longTab = OpenTab(workspace, "long.md");
+            ReadingContentViewModel reading = ToReadingModeHeardOnce(longTab, announced);
+            int completed = 0;
+            reading.ProjectionCompleted += () => completed++;
+            ReadingSurface before = ShownSurface(shell, reading);
+            PutCaretOn(before, "Block 400.");
+            WorkspaceGroupViewModel first = workspace.ActiveGroup;
+
+            int built = completed;
+            using var letGo = new LetGoWatch(shell, before, reading);
+            workspace.SplitRightCommand.Execute(null);
+            ReadingSurface after = RebuiltSurface(shell, reading, before, letGo, () => completed > built);
+            AssertPlaceKept(after, "Block 400.", "the split");
+
+            // The reader comes back to the pane by its chord: the keys land in
+            // the reading view, on the line they left.
+            Assert.NotSame(first, workspace.ActiveGroup);
+            workspace.FocusPaneLeftCommand.Execute(null);
+            AssertKeysIn(after, "Focus Pane Left");
+            Assert.Same(first, workspace.ActiveGroup);
+            Assert.True(CaretIn(after, "Block 400."), $"the landing moved the caret to \"{CaretLine(after)}\"");
+            Assert.Contains("Block 400.", LineAtCaret(after), StringComparison.Ordinal);
+        }
+        finally
+        {
+            CloseShell(shell, lifecycle, workspace);
+        }
+    }, TimeSpan.FromSeconds(180), "The reading shell split place fixture timed out.");
+
+    /// <summary>
+    /// Plan 47 CB-46 PR 46-90 (#2248): the long note in reading mode beside an
+    /// editor pane on it, the reader on block 400. The other pane goes, by
+    /// Close Pane or by closing its last tab: the split collapses, and a new
+    /// reading view rebuilds the long note. The caret is back on block 400
+    /// with its line in view. Close Pane lands the keys in the reading view,
+    /// where a screen reader reads block 400's line. Where the keys go after a
+    /// last tab's close is WPF's, not a landing, so that route checks the
+    /// place alone.
+    /// </summary>
+    [Theory]
+    [InlineData("Close Pane")]
+    [InlineData("Close Tab")]
+    public void ACollapseKeepsTheReadersPlace(string route) => StaThread.RunPumped(() =>
+    {
+        using FixtureVault fixture = FixtureVault.Create(0, $"reading-shell-place-{route.Replace(' ', '-')}");
+        File.WriteAllText(Path.Combine(fixture.Root, "long.md"), LongNote());
+        using VaultSession session = OpenScanned(fixture.Root);
+        var announced = new List<A11yEvent>();
+        (MainWindow shell, VaultLifecycleViewModel lifecycle, WorkspaceViewModel workspace) =
+            ShowShell(fixture.Root, session, announced);
+        try
+        {
+            WorkspaceTabViewModel longTab = OpenTab(workspace, "long.md");
+            ReadingContentViewModel reading = ToReadingModeHeardOnce(longTab, announced);
+            int completed = 0;
+            reading.ProjectionCompleted += () => completed++;
+            ReadingSurface original = ShownSurface(shell, reading);
+
+            // Split Right: the long note in reading mode beside an editor pane
+            // on it. The split mounts the reading view again.
+            int split = completed;
+            using var splitLetGo = new LetGoWatch(shell, original, reading);
+            workspace.SplitRightCommand.Execute(null);
+            ReadingSurface before = RebuiltSurface(shell, reading, original, splitLetGo, () => completed > split);
+            WorkspaceGroupViewModel other = Assert.Single(workspace.Groups, group => !group.Tabs.Contains(longTab));
+            PutCaretOn(before, "Block 400.");
+
+            // The other pane goes: the split collapses and the long note's
+            // group is mounted again.
+            workspace.SelectGroupFromKeyboardFocus(other);
+            Assert.Same(other, workspace.ActiveGroup);
+            int built = completed;
+            using var collapseLetGo = new LetGoWatch(shell, before, reading);
+            if (route == "Close Pane")
+            {
+                workspace.ClosePaneCommand.Execute(null);
+            }
+            else
+            {
+                Assert.Single(other.Tabs);
+                workspace.CloseActiveTabCommand.Execute(null);
+            }
+            ReadingSurface after = RebuiltSurface(shell, reading, before, collapseLetGo, () => completed > built);
+            Assert.Single(workspace.Groups);
+            AssertPlaceKept(after, "Block 400.", route);
+            if (route == "Close Pane")
+            {
+                AssertKeysIn(after, "Close Pane");
+                Assert.True(CaretIn(after, "Block 400."), $"the landing moved the caret to \"{CaretLine(after)}\"");
+                Assert.Contains("Block 400.", LineAtCaret(after), StringComparison.Ordinal);
+            }
+        }
+        finally
+        {
+            CloseShell(shell, lifecycle, workspace);
+        }
+    }, TimeSpan.FromSeconds(180), "The reading shell collapse place fixture timed out.");
+
+    /// <summary>
+    /// Plan 47 CB-46 PR 46-90 (#2248), the owner's call: a return to a reading
+    /// tab through another reading tab rebuilds its note in the group's
+    /// reading view, and the reader's place comes back with it: inside the
+    /// first chunk (block 100), past it (block 400), and on the ceiling's
+    /// notice after the last block shown. It went to the top of the note.
+    /// </summary>
+    [Theory]
+    [InlineData("Block 100.", "first-chunk")]
+    [InlineData("Block 400.", "past-first-chunk")]
+    [InlineData("first 2,000 blocks", "ceiling-notice")]
+    public void AReturnThroughAnotherReadingTabKeepsTheReadersPlace(string place, string label) => StaThread.RunPumped(() =>
+    {
+        using FixtureVault fixture = FixtureVault.Create(0, $"reading-shell-place-return-{label}");
+        File.WriteAllText(Path.Combine(fixture.Root, "long.md"), LongNote());
+        File.WriteAllText(Path.Combine(fixture.Root, "other.md"), "# Other note\n\nAnother paragraph.\n");
+        using VaultSession session = OpenScanned(fixture.Root);
+        var announced = new List<A11yEvent>();
+        (MainWindow shell, VaultLifecycleViewModel lifecycle, WorkspaceViewModel workspace) =
+            ShowShell(fixture.Root, session, announced);
+        try
+        {
+            WorkspaceTabViewModel longTab = OpenTab(workspace, "long.md");
+            ReadingContentViewModel reading = ToReadingModeHeardOnce(longTab, announced);
+            int completed = 0;
+            reading.ProjectionCompleted += () => completed++;
+            PutCaretOn(ShownSurface(shell, reading), place);
+
+            _ = ToAnotherReadingTab(workspace, shell, "other.md");
+
+            int built = completed;
+            workspace.ActiveGroup.ActiveTab = longTab;
+            AssertPlaceKept(ReturnedSurface(shell, reading, () => completed > built), place, "the return");
+        }
+        finally
+        {
+            CloseShell(shell, lifecycle, workspace);
+        }
+    }, TimeSpan.FromSeconds(180), "The reading shell return place fixture timed out.");
+
+    /// <summary>
+    /// Plan 47 CB-46 PR 46-90 (#2248): a same-item reload of a hidden reading
+    /// tab (the route a rescan's reload of a note changed outside Slate and a
+    /// History restore's reload take) makes a new reading model for the tab,
+    /// which keeps the reader's place as the tab keeps its folds. The return
+    /// puts the caret back on block 400 with its line in view.
+    /// </summary>
+    [Fact]
+    public void AReloadOfAHiddenReadingTabKeepsTheReadersPlace() => StaThread.RunPumped(() =>
+    {
+        using FixtureVault fixture = FixtureVault.Create(0, "reading-shell-place-reload");
+        File.WriteAllText(Path.Combine(fixture.Root, "long.md"), LongNote());
+        File.WriteAllText(Path.Combine(fixture.Root, "other.md"), "# Other note\n\nAnother paragraph.\n");
+        using VaultSession session = OpenScanned(fixture.Root);
+        var announced = new List<A11yEvent>();
+        (MainWindow shell, VaultLifecycleViewModel lifecycle, WorkspaceViewModel workspace) =
+            ShowShell(fixture.Root, session, announced);
+        try
+        {
+            WorkspaceTabViewModel longTab = OpenTab(workspace, "long.md");
+            ReadingContentViewModel reading = ToReadingModeHeardOnce(longTab, announced);
+            PutCaretOn(ShownSurface(shell, reading), "Block 400.");
+            _ = ToAnotherReadingTab(workspace, shell, "other.md");
+
+            longTab.ReloadKeepingQueuedSave();
+            ReadingContentViewModel reloaded = Assert.IsType<ReadingContentViewModel>(longTab.Reading);
+            Assert.NotSame(reading, reloaded);
+            int completed = 0;
+            reloaded.ProjectionCompleted += () => completed++;
+
+            int built = completed;
+            workspace.ActiveGroup.ActiveTab = longTab;
+            AssertPlaceKept(ReturnedSurface(shell, reloaded, () => completed > built), "Block 400.", "the return after the reload");
+        }
+        finally
+        {
+            CloseShell(shell, lifecycle, workspace);
+        }
+    }, TimeSpan.FromSeconds(180), "The reading shell reload place fixture timed out.");
+
+    /// <summary>
+    /// Plan 47 CB-46 PR 46-90 (#2248, the red team's finding 4): a same-item
+    /// reload of the shown long note while the loading placeholder shows (a
+    /// second reload before the first one's projection arrives) has no merged
+    /// note to take CB-26's anchor from. The place the view leaves, the first
+    /// reload's anchor still waiting, goes to the tab's next model, and the
+    /// caret comes back on block 400. It went to the top of the note.
+    /// </summary>
+    [Fact]
+    public void AReloadWhileTheLoadingPlaceholderShowsKeepsTheReadersPlace() => StaThread.RunPumped(() =>
+    {
+        using FixtureVault fixture = FixtureVault.Create(0, "reading-shell-place-placeholder");
+        File.WriteAllText(Path.Combine(fixture.Root, "long.md"), LongNote());
+        using VaultSession session = OpenScanned(fixture.Root);
+        var announced = new List<A11yEvent>();
+        (MainWindow shell, VaultLifecycleViewModel lifecycle, WorkspaceViewModel workspace) =
+            ShowShell(fixture.Root, session, announced);
+        try
+        {
+            WorkspaceTabViewModel longTab = OpenTab(workspace, "long.md");
+            ReadingContentViewModel reading = ToReadingModeHeardOnce(longTab, announced);
+            ReadingSurface surface = ShownSurface(shell, reading);
+            PutCaretOn(surface, "Block 400.");
+
+            longTab.ReloadKeepingQueuedSave();
+            Assert.False(surface.ShowsSearchableContent, "premise: the first reload left no loading placeholder");
+            longTab.ReloadKeepingQueuedSave();
+            ReadingContentViewModel reloaded = Assert.IsType<ReadingContentViewModel>(longTab.Reading);
+            Assert.NotSame(reading, reloaded);
+            Assert.Same(surface, ShownSurface(shell, reloaded));
+            AssertPlaceKept(surface, "Block 400.", "the second reload");
+        }
+        finally
+        {
+            CloseShell(shell, lifecycle, workspace);
+        }
+    }, TimeSpan.FromSeconds(180), "The reading shell placeholder place fixture timed out.");
+
+    /// <summary>
+    /// Plan 47 CB-46 PR 46-90 (#2248): a hidden reading tab's note shrinks to
+    /// 100 blocks, below the reader's place on block 400, and is reloaded. The
+    /// place's block is gone, so the return puts the caret at the note's end,
+    /// as CB-26 decided for a reload whose anchor's block never arrived (the
+    /// merge judge's M3), never at the top and never past the note.
+    /// </summary>
+    [Fact]
+    public void AReturnToANoteThatShrankBelowThePlaceGoesToItsEnd() => StaThread.RunPumped(() =>
+    {
+        using FixtureVault fixture = FixtureVault.Create(0, "reading-shell-place-shrink");
+        File.WriteAllText(Path.Combine(fixture.Root, "long.md"), LongNote());
+        File.WriteAllText(Path.Combine(fixture.Root, "other.md"), "# Other note\n\nAnother paragraph.\n");
+        using VaultSession session = OpenScanned(fixture.Root);
+        var announced = new List<A11yEvent>();
+        (MainWindow shell, VaultLifecycleViewModel lifecycle, WorkspaceViewModel workspace) =
+            ShowShell(fixture.Root, session, announced);
+        try
+        {
+            WorkspaceTabViewModel longTab = OpenTab(workspace, "long.md");
+            ReadingContentViewModel reading = ToReadingModeHeardOnce(longTab, announced);
+            PutCaretOn(ShownSurface(shell, reading), "Block 400.");
+            _ = ToAnotherReadingTab(workspace, shell, "other.md");
+
+            File.WriteAllText(Path.Combine(fixture.Root, "long.md"), NoteOf(100, "Block"));
+            longTab.ReloadKeepingQueuedSave();
+            ReadingContentViewModel reloaded = Assert.IsType<ReadingContentViewModel>(longTab.Reading);
+            Assert.DoesNotContain("Block 100.", longTab.Text, StringComparison.Ordinal);
+            int completed = 0;
+            reloaded.ProjectionCompleted += () => completed++;
+            // A note of 100 blocks streams nothing, so its projection may
+            // complete while the tab is hidden: the return's rebuild is the
+            // completion after the count taken here.
+            int built = completed;
+            workspace.ActiveGroup.ActiveTab = longTab;
+            AssertPlaceKept(ReturnedSurface(shell, reloaded, () => completed > built), "Block 99.", "the return to the shrunk note");
+        }
+        finally
+        {
+            CloseShell(shell, lifecycle, workspace);
+        }
+    }, TimeSpan.FromSeconds(180), "The reading shell shrink place fixture timed out.");
+
+    /// <summary>
+    /// Plan 47 CB-46 PR 46-90 (#2248): a rename while the tab is hidden keeps
+    /// the tab's reading model and its note, so the return puts the caret back
+    /// on block 400 under the note's new name.
+    /// </summary>
+    [Fact]
+    public void ARenameWhileHiddenKeepsTheReadersPlace() => StaThread.RunPumped(() =>
+    {
+        using FixtureVault fixture = FixtureVault.Create(0, "reading-shell-place-rename");
+        File.WriteAllText(Path.Combine(fixture.Root, "long.md"), LongNote());
+        File.WriteAllText(Path.Combine(fixture.Root, "other.md"), "# Other note\n\nAnother paragraph.\n");
+        using VaultSession session = OpenScanned(fixture.Root);
+        var announced = new List<A11yEvent>();
+        (MainWindow shell, VaultLifecycleViewModel lifecycle, WorkspaceViewModel workspace) =
+            ShowShell(fixture.Root, session, announced);
+        try
+        {
+            WorkspaceTabViewModel longTab = OpenTab(workspace, "long.md");
+            ReadingContentViewModel reading = ToReadingModeHeardOnce(longTab, announced);
+            int completed = 0;
+            reading.ProjectionCompleted += () => completed++;
+            PutCaretOn(ShownSurface(shell, reading), "Block 400.");
+            _ = ToAnotherReadingTab(workspace, shell, "other.md");
+
+            File.Move(Path.Combine(fixture.Root, "long.md"), Path.Combine(fixture.Root, "renamed.md"));
+            workspace.RetargetPath("long.md", "renamed.md");
+            Assert.Equal("renamed.md", longTab.Path);
+            Assert.Same(reading, longTab.Reading);
+
+            int built = completed;
+            workspace.ActiveGroup.ActiveTab = longTab;
+            AssertPlaceKept(ReturnedSurface(shell, reading, () => completed > built), "Block 400.", "the return after the rename");
+        }
+        finally
+        {
+            CloseShell(shell, lifecycle, workspace);
+        }
+    }, TimeSpan.FromSeconds(180), "The reading shell rename place fixture timed out.");
+
+    /// <summary>
+    /// Plan 47 CB-46 PR 46-90 (#2248, the red team's finding 9): the reader's
+    /// caret in a foldable callout's body past the first chunk; the reader
+    /// folds the callout, and the caret goes to its title (CB-26's R12). Split
+    /// Right rebuilds the note in a new reading view: the callout is still
+    /// folded (the tab keeps the fold) and the caret is back on its title.
+    /// It went to the top of the note.
+    /// </summary>
+    [Fact]
+    public void AFoldRoundTheCaretKeepsTheReadersPlaceAcrossASplit() => StaThread.RunPumped(() =>
+    {
+        using FixtureVault fixture = FixtureVault.Create(0, "reading-shell-place-fold");
+        File.WriteAllText(
+            Path.Combine(fixture.Root, "fold.md"),
+            NoteOf(300, "Block") + "> [!note]+ Far fold\n> Far body.\n\nAfter the fold.\n");
+        using VaultSession session = OpenScanned(fixture.Root);
+        var announced = new List<A11yEvent>();
+        (MainWindow shell, VaultLifecycleViewModel lifecycle, WorkspaceViewModel workspace) =
+            ShowShell(fixture.Root, session, announced);
+        try
+        {
+            WorkspaceTabViewModel foldTab = OpenTab(workspace, "fold.md");
+            foldTab.ToggleViewMode();
+            ReadingContentViewModel reading = Assert.IsType<ReadingContentViewModel>(foldTab.Reading);
+            int completed = 0;
+            reading.ProjectionCompleted += () => completed++;
+            ReadingSurface before = ShownSurface(shell, reading);
+            PutCaretOn(before, "Far body.");
+
+            // The reader folds the callout round the caret.
+            System.Windows.Documents.Paragraph title = Assert.IsType<System.Windows.Documents.Paragraph>(
+                At(before.Document, "Far fold").Paragraph);
+            ReadingCallout callout = Assert.IsType<ReadingCallout>(ReadingSemantics.CalloutOf(title));
+            before.ToggleCallout(callout, title);
+            Assert.True(
+                PumpedDispatcher.PumpUntil(
+                    () => Settled(reading) && CaretIn(before, "Far fold") && !TextOf(before).Contains("Far body.", StringComparison.Ordinal),
+                    TimeSpan.FromSeconds(60)),
+                $"premise: the fold did not land; the caret is on \"{CaretLine(before)}\"");
+
+            int built = completed;
+            using var letGo = new LetGoWatch(shell, before, reading);
+            workspace.SplitRightCommand.Execute(null);
+            ReadingSurface after = RebuiltSurface(shell, reading, before, letGo, () => completed > built);
+            AssertPlaceKept(after, "Far fold", "the split");
+            Assert.DoesNotContain("Far body.", TextOf(after), StringComparison.Ordinal);
+        }
+        finally
+        {
+            CloseShell(shell, lifecycle, workspace);
+        }
+    }, TimeSpan.FromSeconds(180), "The reading shell fold place fixture timed out.");
+
+    /// <summary>
+    /// Plan 47 CB-46 PR 46-90 (#2248): a place belongs to the note it was
+    /// taken in. The reader on block 400 of a long note opens another long
+    /// note in the same tab; the tab's new reading model starts at the top of
+    /// that note, not on its block 400. A guard: it holds before the fix too.
+    /// </summary>
+    [Fact]
+    public void ANoteOpenedInPlaceStartsAtItsTop() => StaThread.RunPumped(() =>
+    {
+        using FixtureVault fixture = FixtureVault.Create(0, "reading-shell-place-navigation");
+        File.WriteAllText(Path.Combine(fixture.Root, "long.md"), LongNote());
+        File.WriteAllText(Path.Combine(fixture.Root, "second.md"), NoteOf(ReadingContentViewModel.MaximumRenderedBlocks + 100, "Line"));
+        using VaultSession session = OpenScanned(fixture.Root);
+        var announced = new List<A11yEvent>();
+        (MainWindow shell, VaultLifecycleViewModel lifecycle, WorkspaceViewModel workspace) =
+            ShowShell(fixture.Root, session, announced);
+        try
+        {
+            WorkspaceTabViewModel longTab = OpenTab(workspace, "long.md");
+            ReadingContentViewModel reading = ToReadingModeHeardOnce(longTab, announced);
+            PutCaretOn(ShownSurface(shell, reading), "Block 400.");
+
+            workspace.OpenPath("second.md", WorkspaceOpenTarget.CurrentTab);
+            ReadingContentViewModel? next = null;
+            ReadingSurface? shown = null;
+            Assert.True(
+                PumpedDispatcher.PumpUntil(
+                    () => longTab.Path == "second.md"
+                        && (next = longTab.Reading) is not null
+                        && !ReferenceEquals(next, reading)
+                        && Settled(next)
+                        && (shown = SurfaceOf(shell, next)) is not null,
+                    TimeSpan.FromSeconds(60)),
+                "second.md never showed in the long note's tab");
+            Assert.True(CaretIn(shown!, "Line 0."), $"the note opened in place starts on \"{CaretLine(shown!)}\", not at its top");
+        }
+        finally
+        {
+            CloseShell(shell, lifecycle, workspace);
+        }
+    }, TimeSpan.FromSeconds(180), "The reading shell navigation place fixture timed out.");
+
+    /// <summary>
+    /// Plan 47 CB-46 PR 46-90 (#2248, the red team's finding 1): a re-seat of a
+    /// missing tab loads whatever note now has the path. The reader on block
+    /// 400 of a hidden reading tab; the note is deleted outside Slate and the
+    /// rescan drops it, then Slate creates another note at its path, whose
+    /// funnel re-seats the tab in place. The return starts at the top of the
+    /// new note, not on its block 400. A guard: it holds before the fix too.
+    /// </summary>
+    [Fact]
+    public void ANoteCreatedAtAMissingTabsPathStartsAtItsTop() => StaThread.RunPumped(() =>
+    {
+        using FixtureVault fixture = FixtureVault.Create(0, "reading-shell-place-reseat");
+        File.WriteAllText(Path.Combine(fixture.Root, "long.md"), LongNote());
+        File.WriteAllText(Path.Combine(fixture.Root, "other.md"), "# Other note\n\nAnother paragraph.\n");
+        using VaultSession session = OpenScanned(fixture.Root);
+        var announced = new List<A11yEvent>();
+        (MainWindow shell, VaultLifecycleViewModel lifecycle, WorkspaceViewModel workspace) =
+            ShowShell(fixture.Root, session, announced);
+        try
+        {
+            WorkspaceTabViewModel longTab = OpenTab(workspace, "long.md");
+            ReadingContentViewModel reading = ToReadingModeHeardOnce(longTab, announced);
+            PutCaretOn(ShownSurface(shell, reading), "Block 400.");
+            _ = ToAnotherReadingTab(workspace, shell, "other.md");
+
+            // The note goes outside Slate, and the rescan that follows drops
+            // its row (the lifecycle's Deleted arm marks the tab missing). Then
+            // Slate creates another note at its path: the Slate-owned create's
+            // funnel re-seats the missing tab in place.
+            File.Delete(Path.Combine(fixture.Root, "long.md"));
+            using (var cancel = new CancelToken())
+            {
+                _ = session.Rescan(cancel);
+            }
+            workspace.InvalidatePath("long.md");
+            Assert.True(longTab.IsMissingFromDisk, "premise: the tab is not missing");
+            session.CreateExclusive("long.md", NoteOf(ReadingContentViewModel.MaximumRenderedBlocks + 100, "Line"));
+            workspace.ReseatMissingTabs();
+            Assert.False(longTab.IsMissingFromDisk, "premise: the tab was not re-seated");
+            ReadingContentViewModel reseated = Assert.IsType<ReadingContentViewModel>(longTab.Reading);
+            Assert.NotSame(reading, reseated);
+            Assert.StartsWith("Line 0.", longTab.Text, StringComparison.Ordinal);
+
+            workspace.ActiveGroup.ActiveTab = longTab;
+            ReadingSurface shown = ShownSurface(shell, reseated);
+            Assert.True(CaretIn(shown, "Line 0."), $"the new note at the path starts on \"{CaretLine(shown)}\", not at its top");
+        }
+        finally
+        {
+            CloseShell(shell, lifecycle, workspace);
+        }
+    }, TimeSpan.FromSeconds(180), "The reading shell re-seat place fixture timed out.");
+
     /// <summary>Opens a note in a new tab of the active group and returns
     /// the tab once it is the active one.</summary>
     private static WorkspaceTabViewModel OpenTab(WorkspaceViewModel workspace, string path)
@@ -829,6 +1295,205 @@ public sealed class ReadingShellToggleTests
         tab.ToggleViewMode();
         Assert.True(tab.IsReadingMode, "premise: the switch back to reading mode did not run");
         Assert.True(reading.RefreshInFlight, "premise: the switch's refresh is in flight");
+    }
+
+    /// <summary>Plan 47 CB-46 PR 46-90: a session over <paramref name="root"/>
+    /// after its first scan.</summary>
+    private static VaultSession OpenScanned(string root)
+    {
+        VaultSession session = VaultSession.OpenFilesystem(root);
+        using var cancel = new CancelToken();
+        session.ScanInitial(cancel);
+        return session;
+    }
+
+    /// <summary>Plan 47 CB-46 PR 46-90: a note of <paramref name="blocks"/>
+    /// paragraphs, one a block, each <paramref name="word"/> and its index.</summary>
+    private static string NoteOf(int blocks, string word)
+    {
+        var text = new System.Text.StringBuilder();
+        for (int i = 0; i < blocks; i++)
+        {
+            text.Append(word).Append(' ').Append(i).Append(".\n\n");
+        }
+        return text.ToString();
+    }
+
+    /// <summary>Plan 47 CB-46 PR 46-90: the one reading view showing
+    /// <paramref name="model"/>, once it shows the whole projection.</summary>
+    private static ReadingSurface ShownSurface(DependencyObject root, ReadingContentViewModel model)
+    {
+        ReadingSurface? surface = null;
+        Assert.True(
+            PumpedDispatcher.PumpUntil(
+                () => Settled(model) && (surface = SurfaceOf(root, model)) is not null,
+                TimeSpan.FromSeconds(60)),
+            "the reading view never showed the whole note");
+        return surface!;
+    }
+
+    /// <summary>Plan 47 CB-46 PR 46-90: the new reading view a layout change
+    /// mounted for <paramref name="model"/> in place of <paramref name="before"/>,
+    /// once its rebuild completes (<paramref name="rebuilt"/>).</summary>
+    private static ReadingSurface RebuiltSurface(
+        DependencyObject root, ReadingContentViewModel model, ReadingSurface before, LetGoWatch letGo, Func<bool> rebuilt)
+    {
+        ReadingSurface? after = null;
+        Assert.True(
+            PumpedDispatcher.PumpUntil(
+                () => (after = SurfaceOf(root, model)) is not null && !ReferenceEquals(after, before),
+                TimeSpan.FromSeconds(30)),
+            "premise: the layout change did not mount the note's reading view again");
+        // Premise (the red team's finding 8): the old reading view let go of
+        // the note before the new one bound it, so the new view's rebuild
+        // read the place the old one left.
+        Assert.NotSame(model, before.Model);
+        Assert.True(
+            letGo.BoundWhenLetGo == 0,
+            $"premise: the old reading view let go of the note with {letGo.BoundWhenLetGo} reading views bound to it");
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => rebuilt() && Settled(model), TimeSpan.FromSeconds(60)),
+            "the note's rebuild in the new reading view never completed");
+        return after!;
+    }
+
+    /// <summary>Plan 47 CB-46 PR 46-90 (the red team's finding 8): watches a
+    /// reading view let go of a model and counts, at that moment, the reading
+    /// views already bound to it. None means the old view let go first, so
+    /// the place it left on the model is the one the new view's rebuild
+    /// reads.</summary>
+    private sealed class LetGoWatch : IDisposable
+    {
+        private readonly DependencyObject _root;
+        private readonly ReadingSurface _before;
+        private readonly ReadingContentViewModel _model;
+
+        public LetGoWatch(DependencyObject root, ReadingSurface before, ReadingContentViewModel model)
+        {
+            Assert.Same(model, before.Model);
+            _root = root;
+            _before = before;
+            _model = model;
+            _before.ModelChanged += OnModelChanged;
+        }
+
+        /// <summary>The reading views bound to the model when the old view
+        /// let go of it; -1 until it does.</summary>
+        public int BoundWhenLetGo { get; private set; } = -1;
+
+        public void Dispose() => _before.ModelChanged -= OnModelChanged;
+
+        private void OnModelChanged(object? sender, EventArgs e)
+        {
+            if (BoundWhenLetGo < 0 && !ReferenceEquals(_before.Model, _model))
+            {
+                BoundWhenLetGo = Descendants<ReadingSurface>(_root).Count(surface => ReferenceEquals(surface.Model, _model));
+            }
+        }
+    }
+
+    /// <summary>Plan 47 CB-46 PR 46-90: the reading view showing
+    /// <paramref name="model"/> on a return, once its rebuild completes
+    /// (<paramref name="rebuilt"/>).</summary>
+    private static ReadingSurface ReturnedSurface(DependencyObject root, ReadingContentViewModel model, Func<bool> rebuilt)
+    {
+        ReadingSurface? surface = null;
+        Assert.True(
+            PumpedDispatcher.PumpUntil(
+                () => rebuilt() && Settled(model) && (surface = SurfaceOf(root, model)) is not null,
+                TimeSpan.FromSeconds(60)),
+            "the note's rebuild on the return never completed");
+        return surface!;
+    }
+
+    /// <summary>Plan 47 CB-46 PR 46-90: opens <paramref name="path"/> in a new
+    /// tab of the active group, switches it to reading mode and waits until
+    /// the group's reading view shows its whole projection.</summary>
+    private static WorkspaceTabViewModel ToAnotherReadingTab(WorkspaceViewModel workspace, DependencyObject root, string path)
+    {
+        WorkspaceTabViewModel tab = OpenTab(workspace, path);
+        tab.ToggleViewMode();
+        ReadingContentViewModel reading = Assert.IsType<ReadingContentViewModel>(tab.Reading);
+        Assert.NotNull(ShownSurface(root, reading));
+        return tab;
+    }
+
+    /// <summary>Plan 47 CB-46 PR 46-90: the reader's caret on the paragraph
+    /// that holds <paramref name="place"/>.</summary>
+    private static void PutCaretOn(ReadingSurface surface, string place)
+    {
+        surface.CaretPosition = At(surface.Document, place);
+        Assert.True(CaretIn(surface, place), $"premise: the caret is not on \"{place}\"");
+    }
+
+    /// <summary>Plan 47 CB-46 PR 46-90: after <paramref name="route"/> the
+    /// caret is back on the paragraph that holds <paramref name="place"/>, and
+    /// its line is in view.</summary>
+    private static void AssertPlaceKept(ReadingSurface surface, string place, string route)
+    {
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => CaretIn(surface, place), TimeSpan.FromSeconds(10)),
+            $"after {route} the caret is on \"{CaretLine(surface)}\", not on \"{place}\"");
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => InView(surface), TimeSpan.FromSeconds(10)),
+            $"after {route} the caret's line is out of view");
+    }
+
+    /// <summary>Plan 47 CB-46 PR 46-90 (the red team's finding 6): after
+    /// <paramref name="route"/> the keyboard device's focused element is
+    /// <paramref name="surface"/>. The window is shown off screen and never
+    /// activated, and the device's focused element is what
+    /// ReadingLinkCloseLandingTests reads there: IsKeyboardFocusWithin
+    /// follows it a step later, and the focus scope's logical focus moves
+    /// without the keys.</summary>
+    private static void AssertKeysIn(ReadingSurface surface, string route)
+    {
+        PumpedDispatcher.Drain();
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => ReferenceEquals(System.Windows.Input.Keyboard.FocusedElement, surface)),
+            $"{route} did not land the keys in the reading view; they are on "
+                + (System.Windows.Input.Keyboard.FocusedElement?.GetType().Name ?? "nothing"));
+    }
+
+    /// <summary>The text of the paragraph the caret is in, for a failure's
+    /// message.</summary>
+    private static string CaretLine(ReadingSurface surface) =>
+        surface.CaretPosition.Paragraph is { } paragraph
+            ? new TextRange(paragraph.ContentStart, paragraph.ContentEnd).Text
+            : "-";
+
+    /// <summary>The whole text of the reading view's document.</summary>
+    private static string TextOf(ReadingSurface surface) =>
+        new TextRange(surface.Document.ContentStart, surface.Document.ContentEnd).Text;
+
+    /// <summary>Whether the caret is inside one of the Text pattern's visible
+    /// ranges (CB-21's): the reader's line is on screen.</summary>
+    private static bool InView(ReadingSurface surface)
+    {
+        surface.UpdateLayout();
+        var text = Assert.IsAssignableFrom<ITextProvider>(
+            UIElementAutomationPeer.CreatePeerForElement(surface).GetPattern(PatternInterface.Text));
+        ITextRangeProvider caret = text.GetSelection()[0];
+        return text.GetVisibleRanges().Any(range =>
+            range.CompareEndpoints(
+                System.Windows.Automation.Text.TextPatternRangeEndpoint.Start,
+                caret,
+                System.Windows.Automation.Text.TextPatternRangeEndpoint.Start) <= 0
+            && range.CompareEndpoints(
+                System.Windows.Automation.Text.TextPatternRangeEndpoint.End,
+                caret,
+                System.Windows.Automation.Text.TextPatternRangeEndpoint.End) >= 0);
+    }
+
+    /// <summary>The line a screen reader reads at the caret: the Text
+    /// pattern's selection, expanded to its line.</summary>
+    private static string LineAtCaret(ReadingSurface surface)
+    {
+        var text = Assert.IsAssignableFrom<ITextProvider>(
+            UIElementAutomationPeer.CreatePeerForElement(surface).GetPattern(PatternInterface.Text));
+        ITextRangeProvider line = text.GetSelection()[0].Clone();
+        line.ExpandToEnclosingUnit(System.Windows.Automation.Text.TextUnit.Line);
+        return line.GetText(-1);
     }
 
     /// <summary>A UIA client's walk of the window: every peer's name and
