@@ -1222,12 +1222,18 @@ public sealed class ReadingShellToggleTests
     /// a note changed outside Slate), whose CB-26 anchor waits for its chunk;
     /// Ctrl+F from the note's tab item while it waits recorded the top on the
     /// current branch too. The bar now settles the place first, as a key in
-    /// the view does.
+    /// the view does. Row "escape-after-refresh" (Codex round 1's reach): a
+    /// refresh replaces the stream the place waits on (a peer pane's edit, a
+    /// moved dependency) just before Ctrl+F. The settle found no stream that
+    /// could deliver the place and dropped it, so the refresh's build kept the
+    /// first chunk's caret and Escape left the reader at block 0. The place
+    /// now waits for the refresh's build, as it does without the bar.
     /// </summary>
     [Theory]
     [InlineData("no such words", "Block 400.", "escape", "split")]
     [InlineData("Block 41", "Block 410.", "first-hit", "split")]
     [InlineData("no such words", "Block 400.", "escape-after-reload", "reload")]
+    [InlineData("no such words", "Block 400.", "escape-after-refresh", "split-refresh")]
     public void AFindOpenedWhileTheKeptPlaceWaitsStartsFromThePlace(string query, string expected, string label, string route) => StaThread.RunPumped(() =>
     {
         using FixtureVault fixture = FixtureVault.Create(0, $"reading-shell-place-find-{label}");
@@ -1267,12 +1273,17 @@ public sealed class ReadingShellToggleTests
                             ReadingContentViewModel? current = longTab.Reading;
                             after = current is null ? null : SurfaceOf(shell, current);
                             waited = after is not null
-                                && (route == "split"
+                                && (route.StartsWith("split", StringComparison.Ordinal)
                                     ? !ReferenceEquals(after, before)
                                     : ReferenceEquals(after, before) && !ReferenceEquals(current, reading))
                                 && after.ShowsSearchableContent
                                 && current is { ProjectionComplete: false }
                                 && !CaretIn(after, "Block 400.");
+                            if (route == "split-refresh")
+                            {
+                                // A refresh replaces the stream the place waits on.
+                                current?.Refresh();
+                            }
                             workspace.SelectGroupFromKeyboardFocus(first);
                             Assert.True(workspace.OpenFindInNote(), "premise: Ctrl+F did not open the long note's find bar");
                             shell.UpdateLayout();
@@ -1296,7 +1307,7 @@ public sealed class ReadingShellToggleTests
             // first chunk is the view's first searchable replacement.
             void OpenFindAsTheRebuiltViewsFirstChunkShows(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
             {
-                if (route == "split" && armed && !queued
+                if (route.StartsWith("split", StringComparison.Ordinal) && armed && !queued
                     && e.PropertyName == nameof(ReadingContentViewModel.Document) && reading.Document is not null)
                 {
                     OpenFindNow();
@@ -1315,7 +1326,7 @@ public sealed class ReadingShellToggleTests
             try
             {
                 armed = true;
-                if (route == "split")
+                if (route.StartsWith("split", StringComparison.Ordinal))
                 {
                     workspace.SplitRightCommand.Execute(null);
                 }
