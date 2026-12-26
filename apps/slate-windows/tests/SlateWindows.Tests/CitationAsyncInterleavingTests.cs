@@ -808,6 +808,58 @@ public sealed class CitationAsyncInterleavingTests : IDisposable
             closeTheTab: true,
             (workspace, announced) => AssertThePressWasDropped(workspace, announced, "other.md"));
 
+    /// <summary>Plan 47 CB-46 (#1988, red team finding 2): the same press,
+    /// its load landed inside the unsaved-changes prompt of an open, a tab
+    /// close or a pane close. When the reader chooses Yes and the save fails
+    /// (another program changed cited.md), "Save blocked" is said and the
+    /// open or close is refused. A summary opened at the action's end would
+    /// cut that line with its own, so the press is dropped, silently, and the
+    /// reader presses again after hearing the failure. When the reader
+    /// chooses Cancel nothing was said, and the summary opens.</summary>
+    [Theory]
+    [InlineData("the open's save fails")]
+    [InlineData("the tab close's save fails")]
+    [InlineData("the pane close's save fails")]
+    [InlineData("cancel")]
+    public void AParkedSummaryAnsweredInsideAnUnsavedChangesPromptGivesWayToAFailedSave(string answer) =>
+        RunAnsweredInsideThePrompt(
+            answer == "cancel" ? WorkspaceDirtyNavigationDecision.Cancel : WorkspaceDirtyNavigationDecision.Save,
+            closeTheTab: answer == "the tab close's save fails",
+            (workspace, announced) =>
+            {
+                Assert.Equal(answer == "the pane close's save fails" ? 2 : 1, workspace.Groups.Count);
+                Assert.Equal("cited.md", workspace.ActiveGroup.ActiveTab!.Path);
+                Assert.Equal("cited.md", workspace.Citations.Path);
+                if (answer == "cancel")
+                {
+                    Assert.DoesNotContain(announced, item => item is A11yEvent.NoteSaveConflict);
+                    Assert.NotNull(workspace.CitationSummary);
+                    Assert.Equal(
+                        new A11yEvent.CitationSummaryShown(2, 2),
+                        Assert.Single(announced, item => item is A11yEvent.CitationSummaryShown));
+                    return;
+                }
+
+                _ = Assert.Single(announced, item => item is A11yEvent.NoteSaveConflict);
+                Assert.True(workspace.ActiveGroup.ActiveTab!.IsDirty, "premise: the failed save left cited.md saved");
+                Assert.Null(workspace.CitationSummary);
+                Assert.DoesNotContain(announced, item => item is A11yEvent.CitationSummaryShown);
+
+                // Dropped, not waiting: the leaf's next publish of cited.md
+                // opens nothing.
+                workspace.Citations.Refresh();
+                PumpedDispatcher.PumpUntilDrained(QuiesceAsync(workspace));
+                Assert.False(workspace.Citations.IsLoading);
+                Assert.Null(workspace.CitationSummary);
+                Assert.DoesNotContain(announced, item => item is A11yEvent.CitationSummaryShown);
+            },
+            beforeTheAnswer: answer == "cancel"
+                ? null
+                : () => File.WriteAllText(
+                    Path.Combine(_fixture.Root, "cited.md"),
+                    "# Cited\n\nChanged by another program.\n"),
+            closeThePane: answer == "the pane close's save fails");
+
     /// <summary>Plan 47 CB-46 (#1955, comment 6958267786): a parked press
     /// was answered in the same call as the publish that posts the leaf's
     /// count, and NVDA cancels speech for the sheet's ImportantMostRecent
@@ -905,11 +957,16 @@ public sealed class CitationAsyncInterleavingTests : IDisposable
     /// <paramref name="answer"/> after the held load is let go and the
     /// dispatcher pumped, as a message box pumps it while it is up. The
     /// summary neither opens nor speaks inside the prompt; what follows is
-    /// <paramref name="assertAfter"/>'s to check.</summary>
+    /// <paramref name="assertAfter"/>'s to check. <paramref name="beforeTheAnswer"/>,
+    /// when given, runs inside the prompt after the load has landed.
+    /// <paramref name="closeThePane"/> opens cited.md into a second pane and
+    /// closes that pane instead.</summary>
     private void RunAnsweredInsideThePrompt(
         WorkspaceDirtyNavigationDecision answer,
         bool closeTheTab,
-        Action<WorkspaceViewModel, List<A11yEvent>> assertAfter)
+        Action<WorkspaceViewModel, List<A11yEvent>> assertAfter,
+        Action? beforeTheAnswer = null,
+        bool closeThePane = false)
     {
         StaThread.RunPumped(() =>
         {
@@ -929,6 +986,7 @@ public sealed class CitationAsyncInterleavingTests : IDisposable
                 PumpedDispatcher.PumpUntilDrained(QuiesceAsync(workspace!));
                 sheetInsidePrompt |= workspace!.CitationSummary is not null;
                 saidInsidePrompt |= announced.Any(item => item is A11yEvent.CitationSummaryShown);
+                beforeTheAnswer?.Invoke();
                 return answer;
             }
             workspace = new WorkspaceViewModel(
@@ -943,6 +1001,15 @@ public sealed class CitationAsyncInterleavingTests : IDisposable
                     // The note whose tab follows cited.md's when it closes.
                     workspace.OpenPath("other.md");
                     PumpedDispatcher.PumpUntilDrained(QuiesceAsync(workspace));
+                }
+                else if (closeThePane)
+                {
+                    // A second pane, on other.md until cited.md opens in it.
+                    workspace.OpenPath("other.md");
+                    PumpedDispatcher.PumpUntilDrained(QuiesceAsync(workspace));
+                    workspace.SplitRightCommand.Execute(null);
+                    PumpedDispatcher.PumpUntilDrained(QuiesceAsync(workspace));
+                    Assert.Equal(2, workspace.Groups.Count);
                 }
                 held = new HeldWork(hook => workspace.Citations.InterleaveForTests = hook);
                 try
@@ -959,6 +1026,10 @@ public sealed class CitationAsyncInterleavingTests : IDisposable
                     if (closeTheTab)
                     {
                         workspace.CloseActiveTabCommand.Execute(null);
+                    }
+                    else if (closeThePane)
+                    {
+                        workspace.ClosePaneCommand.Execute(null);
                     }
                     else
                     {
