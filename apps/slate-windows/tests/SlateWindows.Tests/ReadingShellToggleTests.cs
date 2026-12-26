@@ -1227,13 +1227,23 @@ public sealed class ReadingShellToggleTests
     /// moved dependency) just before Ctrl+F. The settle found no stream that
     /// could deliver the place and dropped it, so the refresh's build kept the
     /// first chunk's caret and Escape left the reader at block 0. The place
-    /// now waits for the refresh's build, as it does without the bar.
+    /// now waits for the refresh's build, as it does without the bar. Row
+    /// "first-hit-after-refresh" (Codex round 2): the same refresh, then the
+    /// "Block 41" query, inside the operation that started the refresh, so
+    /// the refresh's fetch cannot publish first. The bar searched from the
+    /// first chunk's caret and made block 41 current, and that reveal ended
+    /// the waiting place, so the refresh's build kept the caret on block 41.
+    /// The bar now waits for the place, as the loading placeholder makes it
+    /// wait, and answers from the place once the refresh's build lands it.
+    /// Row "first-hit" also checks its hit at the query: a stream that can
+    /// deliver the place answers at once.
     /// </summary>
     [Theory]
     [InlineData("no such words", "Block 400.", "escape", "split")]
     [InlineData("Block 41", "Block 410.", "first-hit", "split")]
     [InlineData("no such words", "Block 400.", "escape-after-reload", "reload")]
     [InlineData("no such words", "Block 400.", "escape-after-refresh", "split-refresh")]
+    [InlineData("Block 41", "Block 410.", "first-hit-after-refresh", "split-refresh")]
     public void AFindOpenedWhileTheKeptPlaceWaitsStartsFromThePlace(string query, string expected, string label, string route) => StaThread.RunPumped(() =>
     {
         using FixtureVault fixture = FixtureVault.Create(0, $"reading-shell-place-find-{label}");
@@ -1291,6 +1301,23 @@ public sealed class ReadingShellToggleTests
                             Assert.Same(after, attached.Surface);
                             find.Query = query;
                             find.FlushPendingForTests();
+                            if (label == "first-hit")
+                            {
+                                // The rebuilt view's stream can deliver the place,
+                                // so the bar answers at once, from the place.
+                                Assert.True(find.CurrentIndex > 0, "at the query the find bar made no hit current, though the view's stream could deliver the place");
+                            }
+                            else if (label == "first-hit-after-refresh")
+                            {
+                                // The refresh's fetch cannot publish inside this
+                                // operation: the place waits, and the bar waits
+                                // with it rather than search from the first
+                                // chunk's caret.
+                                Assert.True(
+                                    !CaretIn(after!, "Block 41."),
+                                    $"at the query the caret is on \"{CaretLine(after!)}\": the find searched from the first chunk's caret while the place waited");
+                                Assert.Equal(0, find.CurrentIndex);
+                            }
                         }
                         catch (Exception exception)
                         {
@@ -1350,6 +1377,13 @@ public sealed class ReadingShellToggleTests
             Assert.True(failure is null, $"the reader's Ctrl+F failed: {failure}");
             Assert.True(waited, $"premise: after the {route} the find bar did not open while the place waited");
             Assert.True(find.IsOpen, "premise: the find bar closed");
+            if (route == "split-refresh")
+            {
+                // A query the bar held for the refresh is answered by the
+                // recount that the build's text change starts: run it now.
+                find.FlushPendingForTests();
+                PumpedDispatcher.Drain();
+            }
             if (label.StartsWith("escape", StringComparison.Ordinal))
             {
                 Assert.Equal(0, find.TotalCount);
