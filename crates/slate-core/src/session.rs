@@ -21807,6 +21807,10 @@ impl VaultSession {
         Ok(bases_result_from_engine(engine_result, warnings))
     }
 
+    /// The view's rows as CSV or Markdown, composed by core (contract C14).
+    /// #2255: a view the engine could not run (its `view_error`) has no rows
+    /// to show, so its export is refused with the engine's words, as
+    /// `slate query` refuses it, instead of composed as its header row alone.
     pub fn base_export(
         &self,
         handle: u64,
@@ -21815,6 +21819,9 @@ impl VaultSession {
         quick_filter: Option<String>,
     ) -> Result<String, VaultError> {
         let result = self.base_execute(handle, view, None, quick_filter, &CancelToken::new())?;
+        if let Some(message) = result.view_error.clone() {
+            return Err(VaultError::InvalidArgument { message });
+        }
         Ok(export_bases_result(&result, format))
     }
 
