@@ -108,7 +108,10 @@ internal sealed class ReadingFindSurface : IFindInNoteSurface
         // outranks a caret put-back still waiting for its chunk (a rebuild's
         // kept place, a reload's or a fold's far anchor), which would take the
         // caret off the match when that chunk arrives. Restore never does
-        // this: the point it puts back was taken while the put-back waited.
+        // this: the bar settles a waiting put-back before it takes its point
+        // (SettleCaret), and a point taken on the loading placeholder, or
+        // before a reload or a fold began a put-back, goes stale at the
+        // replacement that follows, so Restore leaves the caret alone.
         _surface.DropWaitingCaret();
         _surface.Selection.Select(start, end);
         TextPointer selected = _surface.Selection.Start;
@@ -201,6 +204,10 @@ internal sealed class ReadingFindSurface : IFindInNoteSurface
     /// keys go straight back to it (as the editor surface's do); a landing
     /// request is the shell's alone (OD-12).</summary>
     public void ReturnFocus() => _surface.Focus();
+
+    /// <summary>Plan 47 CB-46 PR 46-90 (#2248): a caret put-back still waiting
+    /// for its chunk lands first, as a key in the view lands it.</summary>
+    public void SettleCaret() => _surface.SettleWaitingCaret();
 
     public void Detach()
     {

@@ -1908,8 +1908,11 @@ internal sealed class ReadingSurface : RichTextBox
     /// caret is back where it belongs (a fold's title past block 250) before
     /// the key acts on it: a second Space unfolds, a Down moves from the
     /// title. Whatever still waits after that ends, since the reader's own
-    /// key wins.</summary>
-    private void SettleWaitingCaret()
+    /// key wins. Plan 47 CB-46 PR 46-90 (#2248): the find bar asks for the
+    /// same before it takes its restore point or searches from the caret
+    /// (<see cref="ReadingFindSurface.SettleCaret"/>), since the bar's keys
+    /// never reach this view.</summary>
+    internal void SettleWaitingCaret()
     {
         for (int pass = 0;
              pass < 3

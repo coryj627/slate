@@ -55,6 +55,13 @@ internal interface IFindInNoteSurface
 
     void Restore(object restorePoint);
 
+    /// <summary>Plan 47 CB-46 PR 46-90 (#2248): makes now a caret move the
+    /// surface still owes the reader (the reading view's put-back waiting
+    /// for its chunk), so a restore point and a search from the caret start
+    /// where the reader is. The bar's keys never reach the surface, so the
+    /// bar asks.</summary>
+    void SettleCaret();
+
     void ReturnFocus();
 
     /// <summary>Stops following the surface (the bar detached it): the
