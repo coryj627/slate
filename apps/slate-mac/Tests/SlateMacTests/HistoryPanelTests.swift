@@ -1125,6 +1125,105 @@ extension HistoryPanelTests {
         XCTAssertNil(state.historyAlert, "a landed restore is not \"Can't restore\"")
     }
 
+    /// #2238, the twin of Windows'
+    /// `ARecoverThatLandedUnindexedSaysRestoredThenTheCaveatAndRaisesNoAlert`:
+    /// a deleted note's recovery whose bytes land and whose index commit
+    /// then fails is a recovery. It speaks the restored sentence, then
+    /// core's `CreatePublishedUnindexed` caveat, shows neither "Can't
+    /// restore" nor the Restore As… prompt, and the note leaves the Deleted
+    /// list. Driven by core's `SLATE_TEST_FAULT_AFTER_WRITE` seam
+    /// (`AfterWriteFault`).
+    func testARecoverThatLandedUnindexedSaysRestoredThenTheCaveatAndRaisesNoAlert() async throws {
+        let announcer = RecordingAnnouncer()
+        let (state, dir) = try await openVault(announcer: announcer)
+        guard let session = state.currentSession else {
+            return XCTFail("no session")
+        }
+        let path = "Recovered-\(UUID().uuidString).md"
+        _ = try session.saveText(
+            path: path, contents: "recover me\n", expectedContentHash: nil)
+        try session.deleteFile(path: path)
+        // Remnants surface at the scan reconcile.
+        _ = try session.scanInitial(cancel: CancelToken())
+        await state.loadDeletedFiles()
+        XCTAssertEqual(state.deletedFiles.map(\.path), [path])
+        announcer.posts.removeAll()
+
+        await AfterWriteFault.during(path) {
+            await state.recoverDeleted(path: path)
+        }
+
+        // The note is back: its bytes, on disk and through core.
+        XCTAssertEqual(
+            try String(contentsOf: dir.appendingPathComponent(path), encoding: .utf8),
+            "recover me\n")
+        XCTAssertEqual(try session.readText(path: path), "recover me\n")
+        // The restored sentence, then the caveat: in that order, nothing else.
+        XCTAssertEqual(
+            announcer.posts.map(\.message),
+            ["Restored \(path).", AfterWriteFault.caveat(for: path)])
+        XCTAssertEqual(announcer.posts.map(\.priority), [.high, .medium])
+        XCTAssertNil(state.historyAlert, "a landed recovery is not \"Can't restore\"")
+        XCTAssertNil(
+            state.historyRestoreAsPrompt, "a landed recovery raises no Restore As… prompt")
+        XCTAssertTrue(
+            state.deletedFiles.allSatisfy { $0.path != path },
+            "the recovered note left the Deleted list")
+    }
+
+    /// #2238, the twin of Windows'
+    /// `ARecoverAsThatLandedUnindexedSaysRestoredAsThenTheCaveatAndRaisesNoAlert`:
+    /// a deleted note's Restore As… whose copy lands and whose index commit
+    /// then fails is a restore. It speaks the restored-as sentence, then
+    /// core's caveat, opens the copy, shows no "Can't restore", does not
+    /// re-raise the prompt, and the deleted note leaves the Deleted list.
+    func testARecoverAsThatLandedUnindexedSaysRestoredAsThenTheCaveatAndRaisesNoAlert() async throws {
+        let announcer = RecordingAnnouncer()
+        let (state, dir) = try await openVault(announcer: announcer)
+        guard let session = state.currentSession else {
+            return XCTFail("no session")
+        }
+        _ = try session.saveText(
+            path: "gone.md", contents: "recover me\n", expectedContentHash: nil)
+        try session.deleteFile(path: "gone.md")
+        _ = try session.scanInitial(cancel: CancelToken())
+        await state.loadDeletedFiles()
+        XCTAssertEqual(state.deletedFiles.map(\.path), ["gone.md"])
+        let prompt = RestoreAsPrompt(
+            source: .deletedFile(path: "gone.md"),
+            suggestedPath: "gone (restored).md",
+            sessionID: ObjectIdentifier(session))
+        let destination = "Recovered-\(UUID().uuidString).md"
+        announcer.posts.removeAll()
+
+        await AfterWriteFault.during(destination) {
+            await state.performRestoreAs(prompt, destination: destination)
+        }
+        await state.noteLoadTask?.value
+
+        // The copy exists: the deleted note's bytes, on disk and through core.
+        XCTAssertEqual(
+            try String(contentsOf: dir.appendingPathComponent(destination), encoding: .utf8),
+            "recover me\n")
+        XCTAssertEqual(try session.readText(path: destination), "recover me\n")
+        // The restored sentence, then the caveat: in that order, nothing else.
+        XCTAssertEqual(
+            announcer.posts.map(\.message),
+            [
+                "Restored gone.md as \(destination).",
+                AfterWriteFault.caveat(for: destination),
+            ])
+        XCTAssertEqual(announcer.posts.map(\.priority), [.high, .medium])
+        // The copy is open.
+        XCTAssertEqual(state.selectedFilePath, destination)
+        XCTAssertEqual(state.loadedFilePath, destination)
+        XCTAssertNil(state.historyRestoreAsPrompt, "the prompt is not re-raised")
+        XCTAssertNil(state.historyAlert, "a landed recovery is not \"Can't restore\"")
+        XCTAssertTrue(
+            state.deletedFiles.allSatisfy { $0.path != "gone.md" },
+            "the deleted note left the Deleted list")
+    }
+
     /// Adversarial review: a prompt staged in vault A and confirmed
     /// after switching to vault B must do NOTHING — a matching deleted
     /// path in B would otherwise recover B's unrelated remnant to the
