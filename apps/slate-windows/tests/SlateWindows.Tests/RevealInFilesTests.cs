@@ -3340,8 +3340,7 @@ public sealed class RevealInFilesTests
             MethodInfo? method = typeof(VaultLifecycleViewModel).GetMethod(handler, BindingFlags.NonPublic | BindingFlags.Instance);
             if (raised?.EventHandlerType is not { } type || method is null)
             {
-                // Before PR 46-21b's change the workspace raises no ask and no answer.
-                return;
+                throw new InvalidOperationException($"The workspace's {workspaceEvent} or the lifecycle's {handler} is gone");
             }
 
             raised.AddEventHandler(Host.Workspace, Delegate.CreateDelegate(type, Host.Lifecycle, method));

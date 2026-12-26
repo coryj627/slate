@@ -78,8 +78,20 @@ internal sealed partial class FilesSidebarViewModel : ISurfaceNoteCreator
 
     /// <summary>Plan 47 CB-39: set while the sidebar asks for an open of its own
     /// (a row's open, a selection's, a seat's, a create's), which took its intent
-    /// at its own gesture, so the workspace's open that follows takes none.</summary>
+    /// at its own gesture, so the workspace's open that follows takes none. Plan 47
+    /// CB-46 PR 46-21b (#2094): that open's ask reads it and clears it
+    /// (<see cref="OpenAskedInTheWorkspace"/>), so an open asked under its unsaved
+    /// prompt is not taken for the sidebar's.</summary>
     private bool _sidebarOpening;
+
+    /// <summary>Plan 47 CB-46 PR 46-21b (#2094): the workspace's opens asked and not
+    /// yet answered, the innermost last. An open from elsewhere holds the newest
+    /// intent number taken when it was asked; the sidebar's own holds null.</summary>
+    private readonly List<long?> _opensAsked = [];
+
+    /// <summary>Plan 47 CB-46 PR 46-21b: a publication left a create's rename arm or
+    /// a mutation's named row for the answer of an open from elsewhere.</summary>
+    private bool _rowHeldForAnOpen;
 
     /// <summary>Plan 47 CB-39: how many seats have landed the keys.</summary>
     private long _landingsTaken;
@@ -394,19 +406,11 @@ internal sealed partial class FilesSidebarViewModel : ISurfaceNoteCreator
         _revealGesturePlace = null;
     }
 
-    /// <summary>Plan 47 CB-39: the workspace opened a note (Quick Open, a
-    /// search hit, a link, a surface's open; the lifecycle's handler calls
-    /// this): the reader's newer gesture, which names no row. A Reveal still
-    /// waiting ends, so its seat never opens its note over the reader's, and a
-    /// create's rename arm and a mutation's named row drop, so their publication
-    /// neither selects their row over the reader's note nor takes the keys into
-    /// the name field (the red team's item 1). The sidebar's own opens took
-    /// their intent at their gesture and take none here; a seat's own open among
-    /// them ends no Reveal asked from the seat's own handlers (the red team's
-    /// minor 7).</summary>
-    /// <remarks>The workspace raises its open after its dirty-tab gate, whose
-    /// dialog runs a modal loop: work published inside that loop runs before
-    /// this intent is taken (a late seat ends there, under the loop).</remarks>
+    /// <summary>Plan 47 CB-39: the workspace opened a note (the lifecycle's
+    /// handler calls this). The open's intent is not taken here: Plan 47 CB-46
+    /// PR 46-21b (#2094) reads it when the open is asked, before the workspace's
+    /// dirty-tab gate (<see cref="OpenAskedInTheWorkspace"/>), and takes it when
+    /// the open is answered (<see cref="OpenAnsweredInTheWorkspace"/>).</summary>
     internal void NoteOpenedInTheWorkspace(string path)
     {
         ArgumentNullException.ThrowIfNull(path);
@@ -416,12 +420,73 @@ internal sealed partial class FilesSidebarViewModel : ISurfaceNoteCreator
         {
             _silentSeat = null;
         }
+    }
 
-        if (!_sidebarOpening)
+    /// <summary>Plan 47 CB-46 PR 46-21b (#2094): the workspace was asked to open a
+    /// note (the lifecycle's handler calls this), before its dirty-tab gate, whose
+    /// dialog runs a modal loop. The sidebar's own open (a row's, a selection's, a
+    /// seat's, a create's; <c>RequestOpen</c> marks it) took its intent at its own
+    /// gesture: the mark is read and cleared here, so another open asked under its
+    /// gate is not taken for the sidebar's. An open from elsewhere (Quick Open, a
+    /// search hit, a link, a surface's open) is the reader's gesture: the newest
+    /// intent number is read now, and until the open is answered a publication
+    /// leaves a create's rename arm and a mutation's named row where they
+    /// are.</summary>
+    internal void OpenAskedInTheWorkspace(string path)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+        bool own = _sidebarOpening;
+        _sidebarOpening = false;
+        _opensAsked.Add(own ? null : _intentsTaken);
+    }
+
+    /// <summary>Plan 47 CB-46 PR 46-21b (#2094): the innermost open asked was
+    /// answered (the lifecycle's handler calls this). An open from elsewhere that
+    /// opened is the reader's newer gesture, which names no row: a Reveal still
+    /// waiting ends, so its seat never opens its note over the reader's, and a
+    /// create's rename arm and a mutation's named row drop, so their publication
+    /// neither selects their row over the reader's note nor takes the keys into
+    /// the name field (CB-39, the red team's item 1). An intent taken while the
+    /// open was asked (a gesture inside the gate's Save, which pumps with the
+    /// window enabled) is newer and stands: the number read at the ask is compared
+    /// with the newest now. A refused open installs nothing. Then a publication
+    /// that came while the open was asked runs the steps it left, against the tree
+    /// as it is now, so a refused open keeps the create's rename hand-off and the
+    /// named row.</summary>
+    internal void OpenAnsweredInTheWorkspace(string path, bool opened)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+        if (_opensAsked.Count == 0)
+        {
+            // No ask recorded (the sidebar was attached after the open was
+            // asked) leaves nothing to answer.
+            return;
+        }
+
+        long? askedAt = _opensAsked[^1];
+        _opensAsked.RemoveAt(_opensAsked.Count - 1);
+        if (askedAt is not long newestAtTheAsk)
+        {
+            return;
+        }
+
+        if (opened && newestAtTheAsk == _intentsTaken)
         {
             _ = StateIntentNamingNoRow();
         }
+
+        if (_rowHeldForAnOpen && !HoldsRowsForAnOpen)
+        {
+            _rowHeldForAnOpen = false;
+            ConsumePendingRenameArm();
+            ConsumePendingSelection();
+        }
     }
+
+    /// <summary>Plan 47 CB-46 PR 46-21b (#2094): an open from elsewhere is asked
+    /// and not answered, so a publication leaves the pending row for its
+    /// answer.</summary>
+    private bool HoldsRowsForAnOpen => _opensAsked.Exists(asked => asked is not null);
 
     /// <summary>Plan 47 CB-39: a Reveal waiting on a load under
     /// <paramref name="folder"/> ends, when its path runs through it.</summary>
