@@ -1021,11 +1021,15 @@ and 5).
   the long projection kept on screen (Codex round 1): the switch asks for
   the notice and never clears the heard state, and the next projection the
   model completes, a memo hit or a terminal failure answers the ask. A
-  superseded, retired or drifted refresh leaves the ask to the refresh
-  after. A note opened in the tab, a restored tab and a reopened tab
+  superseded or drifted refresh leaves the ask to the refresh after. The
+  reader leaving the tab before the switch's projection lands drops the
+  ask: the return's fast path shows the complete projection without a
+  refresh, and a rebuild on the return says nothing. A note opened in the
+  tab, a restored tab and a reopened tab
   each have a new model, which says it once; a rescan's reload has a new
   model too, which shows the notice under the rescan's one sentence and
-  counts it as heard. Facts: `ReadingViewTests` (seven).
+  counts it as heard. Facts: `ReadingViewTests` (seven) and
+  `ReadingShellToggleTests` (one).
 - **No undo step back across another writer's bytes** (the plan lead's word
   of 2026-11-17; ruling 8). A property write, a bulk rename, a Bases cell
   write, a tag edit, a link rewrite and the catch-up put the new bytes into

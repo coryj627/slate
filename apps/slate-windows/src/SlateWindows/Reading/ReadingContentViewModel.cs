@@ -100,10 +100,11 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
     /// reading mode asked for the notice, and nothing has answered yet. The
     /// next projection this model completes answers it, saying the notice
     /// when it ends in one; a memo hit or a terminal failure of the current
-    /// refresh answers it without a word. A refresh superseded, retired or
-    /// retried after a drift leaves it to the refresh after. The switch
-    /// never clears <see cref="_degradedNoticeHeard"/>, so no failure or
-    /// cancel path has a heard state to put back.</summary>
+    /// refresh answers it without a word. A refresh superseded or retried
+    /// after a drift leaves it to the refresh after; the reader leaving the
+    /// tab (<see cref="OnSurfaceDetached"/>) drops it. The switch never
+    /// clears <see cref="_degradedNoticeHeard"/>, so no failure or cancel
+    /// path has a heard state to put back.</summary>
     private bool _noticeRequested;
 
     // Finding 4: every background fetch in flight, drained by a close
@@ -384,6 +385,12 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
         _generation++;
         LiveRefreshGeneration = -1;
         RetireFetch();
+        // Plan 47 CB-46 (#1999): the reader left the tab before the switch's
+        // projection answered the ask, so the ask goes with the retired
+        // refresh. The rebind's fast path shows the complete projection again
+        // without a refresh, and a rebuild on the return is the tab's, which
+        // says nothing once the notice was heard.
+        _noticeRequested = false;
         // WB-20: the stage stops with the surface; the rebind fast path
         // resumes it (_pendingDiagrams is kept).
         RetireDiagramStage();
