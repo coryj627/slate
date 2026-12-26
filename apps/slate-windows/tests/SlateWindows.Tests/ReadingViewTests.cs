@@ -2748,25 +2748,32 @@ public sealed partial class ReadingViewTests
             reading.Deactivate();
             reading.FetchFaultForTests = () =>
             {
-                _ = gate.Wait(TimeSpan.FromSeconds(30));
+                _ = gate.Wait(Parks.Bound);
                 return null;
             };
-            reading.Activate();
-            Assert.True(reading.RefreshInFlight, "premise: the switch's refresh is in flight");
+            try
+            {
+                reading.Activate();
+                Assert.True(reading.RefreshInFlight, "premise: the switch's refresh is in flight");
 
-            // The view lets go of the note and binds it again: the fast path
-            // shows the projection from before the switch.
-            int before = completed;
-            surface.Model = null;
-            surface.Model = reading;
-            Assert.Same(shown, reading.Document);
-            gate.Set();
-            reading.FetchFaultForTests = null;
-            Assert.True(
-                reading.RefreshInFlight,
-                "the rebind did not re-fetch the projection the switch asked for");
-            WaitForProjection(reading, () => completed, before);
-            Assert.Equal(2, DegradedNotices(announced));
+                // The view lets go of the note and binds it again: the fast path
+                // shows the projection from before the switch.
+                int before = completed;
+                surface.Model = null;
+                surface.Model = reading;
+                Assert.Same(shown, reading.Document);
+                gate.Set();
+                reading.FetchFaultForTests = null;
+                Assert.True(
+                    reading.RefreshInFlight,
+                    "the rebind did not re-fetch the projection the switch asked for");
+                WaitForProjection(reading, () => completed, before);
+                Assert.Equal(2, DegradedNotices(announced));
+            }
+            finally
+            {
+                gate.Set();
+            }
         });
     }
 

@@ -253,7 +253,7 @@ public sealed class ReadingShellToggleTests
             int cancelled = reading.FetchesCancelledForTests;
             reading.FetchFaultForTests = () =>
             {
-                _ = gate.Wait(TimeSpan.FromSeconds(30));
+                _ = gate.Wait(Parks.Bound);
                 return null;
             };
             longTab.ToggleViewMode();
@@ -432,7 +432,7 @@ public sealed class ReadingShellToggleTests
             Assert.False(reading.RefreshInFlight, "the hidden reading tab projected in the background");
             reading.FetchFaultForTests = () =>
             {
-                _ = gate.Wait(TimeSpan.FromSeconds(30));
+                _ = gate.Wait(Parks.Bound);
                 return null;
             };
             group.ActiveTab = noteTab;
@@ -823,7 +823,7 @@ public sealed class ReadingShellToggleTests
         }
         reading.FetchFaultForTests = () =>
         {
-            _ = gate.Wait(TimeSpan.FromSeconds(30));
+            _ = gate.Wait(Parks.Bound);
             return null;
         };
         tab.ToggleViewMode();
