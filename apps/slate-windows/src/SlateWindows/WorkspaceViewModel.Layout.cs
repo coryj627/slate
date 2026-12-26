@@ -745,6 +745,14 @@ internal sealed partial class WorkspaceViewModel
                         WorkspaceItemState saving = tab.Item;
                         if (!tab.Save() && tab.Item == saving)
                         {
+                            // Plan 47 CB-46 (#1988, red team finding 2): as in
+                            // AdmitDirtyTab, the failed save said so and the
+                            // pane close is refused; the end drops a parked
+                            // citation summary.
+                            if (_persistenceBatchDepth > 0)
+                            {
+                                _actionRefusedByAFailedSave = true;
+                            }
                             return;
                         }
                         break;
@@ -871,6 +879,15 @@ internal sealed partial class WorkspaceViewModel
                     WorkspaceItemState saving = tab.Item;
                     if (!tab.Save() && tab.Item == saving)
                     {
+                        // Plan 47 CB-46 (#1988, red team finding 2): the save
+                        // failed, said so ("Save blocked", PublishSave), and
+                        // the open or close is refused. A parked citation
+                        // summary answered at the action's end would cut that
+                        // line, so the end drops the press instead.
+                        if (_persistenceBatchDepth > 0)
+                        {
+                            _actionRefusedByAFailedSave = true;
+                        }
                         return false;
                     }
                     break;

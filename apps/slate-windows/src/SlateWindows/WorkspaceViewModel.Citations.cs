@@ -397,6 +397,13 @@ internal sealed partial class WorkspaceViewModel
     /// end and is not counted (plan 47 CB-46).</summary>
     internal int OpenSummaryWhenPublishedInvokedForTests { get; private set; }
 
+    /// <summary>Plan 47 CB-46 (#1988, red team finding 2): a save the
+    /// unsaved-changes prompt's Yes ran inside the current workspace action
+    /// failed, and the open or close was refused (<see cref="AdmitDirtyTab"/>,
+    /// <see cref="CloseActivePane"/>). Read and cleared at the action's
+    /// end.</summary>
+    private bool _actionRefusedByAFailedSave;
+
     /// <summary>WB-23 (#1314): the citations leaf no longer shows the note a
     /// parked press asked about (a close, a board or base, another note —
     /// even one left again before any publish, WD10): the press is dropped
@@ -413,7 +420,15 @@ internal sealed partial class WorkspaceViewModel
         {
             return;
         }
-        if (_summaryParked && !string.Equals(Citations.Path, _parkedSummaryPath, StringComparison.Ordinal))
+        // Plan 47 CB-46 (#1988, red team finding 2): the action, an open or a
+        // close, ended refused by a failed save, whose "Save blocked" line the
+        // summary's own would cut. The press is dropped like a press whose
+        // note was left; the reader presses again after hearing the failure.
+        bool refusedByAFailedSave = _actionRefusedByAFailedSave;
+        _actionRefusedByAFailedSave = false;
+        if (_summaryParked
+            && (refusedByAFailedSave
+                || !string.Equals(Citations.Path, _parkedSummaryPath, StringComparison.Ordinal)))
         {
             Citations.RowsPublished -= OpenSummaryWhenPublished;
             _summaryParked = false;
