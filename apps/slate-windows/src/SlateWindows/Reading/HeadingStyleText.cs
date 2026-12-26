@@ -667,11 +667,42 @@ internal sealed class HeadingStyleTextRange : ITextRangeProvider
     /// return, a line or paragraph separator, a next line, a vertical tab or a form feed) it
     /// starts the next line, whichever way it leans; leaning back there, WPF puts it on the line
     /// before (or a blank line before), so it leans forward. After a LineBreak, WPF starts the
-    /// next line either way.</summary>
+    /// next line either way. The break may end the Run before a Run's start, as in a highlighted
+    /// code block, whose lines lie in a Run for each token (<see cref="TextBefore"/>).</summary>
     private static TextPointer OnItsLine(TextPointer position) =>
-        position.GetTextInRun(LogicalDirection.Backward) is [.., '\n' or '\r' or '\u2028' or '\u2029' or '\u0085' or '\v' or '\f']
+        TextBefore(position) is [.., '\n' or '\r' or '\u2028' or '\u2029' or '\u0085' or '\v' or '\f']
             ? position.GetPositionAtOffset(0, LogicalDirection.Forward)
             : position;
+
+    /// <summary>The text of the Run that ends where <paramref name="position"/> stands, reached
+    /// back over the starts and ends of Runs and spans (a link, a bold word): a position after a
+    /// mandatory break starts the next line whatever such edges lie between, and WPF's Move
+    /// normalizes a pointer that leans back over a Run's edges onto the line before. Never past
+    /// another element's edge: a LineBreak, an inline container or the paragraph's start. Empty
+    /// when no text lies before those edges.</summary>
+    private static string TextBefore(TextPointer position)
+    {
+        TextPointer edge = position;
+        for (int step = 0; step < 16; step++)
+        {
+            TextPointerContext context = edge.GetPointerContext(LogicalDirection.Backward);
+            if (context == TextPointerContext.Text)
+            {
+                return edge.GetTextInRun(LogicalDirection.Backward);
+            }
+
+            if (context is not (TextPointerContext.ElementStart or TextPointerContext.ElementEnd)
+                || edge.GetAdjacentElement(LogicalDirection.Backward) is not (Run or Span)
+                || edge.GetNextContextPosition(LogicalDirection.Backward) is not { } before)
+            {
+                return string.Empty;
+            }
+
+            edge = before;
+        }
+
+        return string.Empty;
+    }
 
     private ITextRangeProvider? LineFrom(TextPointer? start)
     {

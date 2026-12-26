@@ -29,9 +29,9 @@ namespace SlateWindows.Tests;
 /// all read, a read whose End a client moves before its Start, a read kept while the note is
 /// projected again and a read of a diagram's source that the diagram, drawn or failed, replaced
 /// in place select as WPF selects them; that a Line move from the last line goes nowhere and
-/// leaves the range as it was, where WPF counted it, from a code line's start too; and that the
-/// caret's neighbours, the caret at the document's end and a range that holds text read as
-/// before.
+/// leaves the range as it was, where WPF counted it, from a code line's start too, in one Run or
+/// in a highlighted block's Runs; and that the caret's neighbours, the caret at the document's
+/// end and a range that holds text read as before.
 /// </summary>
 public sealed class ReadingSayAllLineTests
 {
@@ -104,6 +104,15 @@ public sealed class ReadingSayAllLineTests
 
     private const string LineFeed = "LF";
     private const string CarriageReturnLineFeed = "CRLF";
+
+    /// <summary>A code block's lines split into Runs as a highlighted block's token paragraph
+    /// splits them: a Run for each line with its break, or a Run for each token and one for each
+    /// break between them.</summary>
+    private const string RunPerLine = "a Run per line";
+    private const string RunPerToken = "a Run per token";
+
+    /// <summary>The three-line code note's code, as its code block's Run starts.</summary>
+    private const string ThreeCodeLines = "alpha\nbeta\ngamma";
 
     private const string RuleNote = "Before rule.\n\n---\n\nAfter rule.\n";
 
@@ -917,6 +926,30 @@ public sealed class ReadingSayAllLineTests
             $"From the found caret on \"beta\" ({newline}), a Line move counted {count}, to \"{Shown(line)}\"; expected 1, to \"gamma\"");
     });
 
+    /// <summary>A highlighted code block's lines lie in several Runs, so a line can start at a
+    /// Run's start with the break that ends the line before it at the end of the Run before.
+    /// FindText's range for "beta", made empty at its start, stands at that Run's start, leaning
+    /// back. Its Line reads "beta", and a forward Line move from it counts 1 and reaches "gamma".
+    /// WPF's Move takes such a range back over the Runs' edges onto "alpha"'s line and stands on
+    /// "beta", so the move counted 0 and left the caret where it was, as if no line followed.</summary>
+    [Theory]
+    [InlineData(RunPerLine)]
+    [InlineData(RunPerToken)]
+    public void AMoveByLineFromAFoundCaretAtARunsStartReachesTheNextLine(string split) => RunSta(() =>
+    {
+        using var host = new ShownShell(("Code.md", CodeLineBeforeTheLastNote));
+        ITextRangeProvider caret = FoundInRuns(host, split, "beta");
+        string own = Read(caret, TextUnit.Line);
+        ITextRangeProvider moved = caret.Clone();
+        int count = moved.Move(TextUnit.Line, 1);
+        string line = Read(moved, TextUnit.Line);
+
+        Assert.True(
+            own == "beta" && count == 1 && line == "gamma",
+            $"From the found caret on \"beta\" at a Run's start ({split}), its Line read \"{Shown(own)}\" and a Line move "
+            + $"counted {count}, to \"{Shown(line)}\"; expected \"beta\", then 1, to \"gamma\"");
+    });
+
     /// <summary>A caret inside the document's last line, a code block's "beta" (FindText's range
     /// for "eta", made empty at its start): a forward Line move returns 0 and leaves both
     /// endpoints where they were. WPF's Move expands the range to its line before it moves, so a
@@ -1299,6 +1332,39 @@ public sealed class ReadingSayAllLineTests
         found.MoveEndpointByRange(TextPatternRangeEndpoint.End, found, TextPatternRangeEndpoint.Start);
         string line = Read(found, TextUnit.Line);
         Assert.True(line == text, $"premise: the found caret on \"{text}\" ({newline}) reads \"{Shown(line)}\" by Line");
+        return found;
+    }
+
+    /// <summary>The three-line code note ("Code.md") in the reading view, its code block's one Run
+    /// replaced by Runs as the token paragraph of a highlighted block adds them: for
+    /// <see cref="RunPerLine"/> "alpha\n", "beta\n" and "gamma"; for <see cref="RunPerToken"/>
+    /// "alpha", "\n", "beta", "\n" and "gamma". Returns FindText's range for
+    /// <paramref name="text"/> made empty at its start.</summary>
+    private static ITextRangeProvider FoundInRuns(ShownShell host, string split, string text)
+    {
+        ITextProvider provider = OpenReading(host, "Code.md", ["Before code.", "Copy code", "gamma"], out ReadingSurface surface);
+        Paragraph code = Assert.Single(Paragraphs(surface.Document), p => Text(p).EndsWith("gamma", StringComparison.Ordinal));
+        Run run = Assert.IsType<Run>(Assert.Single(code.Inlines));
+        Assert.True(
+            run.Text.StartsWith(ThreeCodeLines, StringComparison.Ordinal),
+            $"premise: the code block's text is \"{Shown(run.Text)}\", not \"{Shown(ThreeCodeLines)}\"");
+        string whole = Text(code);
+        string rest = run.Text[ThreeCodeLines.Length..];
+        string[] pieces = split == RunPerLine
+            ? new[] { "alpha\n", "beta\n", "gamma" + rest }
+            : new[] { "alpha", "\n", "beta", "\n", "gamma" + rest };
+        code.Inlines.Clear();
+        foreach (string piece in pieces)
+        {
+            code.Inlines.Add(new Run(piece));
+        }
+
+        host.Settle();
+        Assert.True(
+            code.Inlines.Count == pieces.Length && Text(code) == whole,
+            $"premise: the code block isn't {pieces.Length} Runs holding its three lines ({code.Inlines.Count} inlines, \"{Shown(Text(code))}\")");
+        ITextRangeProvider found = Find(provider, text);
+        found.MoveEndpointByRange(TextPatternRangeEndpoint.End, found, TextPatternRangeEndpoint.Start);
         return found;
     }
 
