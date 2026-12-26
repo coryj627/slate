@@ -222,6 +222,30 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
     /// position on every tab switch).</summary>
     internal int SavedCaretOffsetForRebind { get; set; }
 
+    /// <summary>Plan 47 CB-46 PR 46-90 (#2248): the reader's place in this
+    /// model's note, kept when a reading view lets go of it, so the rebuild
+    /// in the next view puts the caret back (a split or a collapse mounted
+    /// the group's view again, or the reader came back through another
+    /// reading tab). A same-item reload of a note still on disk hands it to
+    /// the tab's next model (<see cref="KeepPlaceOf"/>). A model lives for
+    /// one note: a change of item replaces it, and a rename keeps it.</summary>
+    internal ReadingSurface.ReadingPlace? Place { get; set; }
+
+    /// <summary>Plan 47 CB-46 PR 46-90: whether this model replaced one of
+    /// the same note in a same-item reload (<see cref="KeepPlaceOf"/>), so a
+    /// view that showed the replaced model leaves its newer place to this
+    /// one.</summary>
+    internal bool ReplacedSameNote { get; private set; }
+
+    /// <summary>Plan 47 CB-46 PR 46-90: takes over the place
+    /// <paramref name="replaced"/> kept for the same note, as a same-item
+    /// reload keeps the note's folds; null hands over nothing.</summary>
+    internal void KeepPlaceOf(ReadingContentViewModel? replaced)
+    {
+        ReplacedSameNote = replaced is not null;
+        Place = replaced?.Place;
+    }
+
     /// <summary>The fast-path companion: re-fetch NOW that a surface
     /// is attached again. The artifact digest turns a false alarm
     /// into a memo hit; real changes republish through the normal
