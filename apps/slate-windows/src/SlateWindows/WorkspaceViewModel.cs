@@ -3114,11 +3114,13 @@ internal sealed partial class WorkspaceViewModel : BindableBase, IDisposable
         // active is the seeded mount's ONE load, consumed here.
         FinishConnectionsConstruction();
 
+        // Plan 47 CB-46 (#2249): the reader's close commands (Ctrl+W, Ctrl+F4, a tab's close
+        // button, Close Tab in the palette and the menus) land the keys in the next tab.
         CloseTabCommand = new RelayCommand(
-            parameter => RunWorkspaceMutation(() => CloseTab(parameter)),
+            parameter => RunWorkspaceMutation(() => CloseTab(parameter, landTheKeys: true)),
             parameter => parameter is WorkspaceTabViewModel);
         CloseActiveTabCommand = new RelayCommand(
-            _ => RunWorkspaceMutation(() => CloseTab(ActiveGroup.ActiveTab)),
+            _ => RunWorkspaceMutation(() => CloseTab(ActiveGroup.ActiveTab, landTheKeys: true)),
             _ => ActiveGroup.ActiveTab is not null);
         DuplicateTabCommand = new RelayCommand(
             _ => RunWorkspaceMutation(DuplicateActiveTab),

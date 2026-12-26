@@ -511,12 +511,28 @@ internal sealed partial class WorkspaceViewModel
         Groups.Count < WorkspacePersistence.MaxGroups
         && ActiveGroup.ActiveTab is { Item.Kind: not WorkspaceItemKind.Graph };
 
-    private void CloseTab(object? parameter)
+    /// <summary>Closes <paramref name="parameter"/>'s tab. Plan 47 CB-46 (#2249): a reader's
+    /// close command (<paramref name="landTheKeys"/>) that closes its pane's open tab with the
+    /// keys in that pane asks the one landing funnel for the next tab, so the keys go to its
+    /// text, or its reading view when it reads, and not to the first stop in its header, where
+    /// the tab control's own move puts them. Where the keys are is read as the reader pressed
+    /// and read again once admission is over. Any other close moves no keys: a tab that wasn't
+    /// open, a pane the keys aren't in or left during the prompt, the pane's last tab, and a
+    /// Bases delete.</summary>
+    private void CloseTab(object? parameter, bool landTheKeys = false)
     {
         if (parameter is not WorkspaceTabViewModel tab)
         {
             return;
         }
+
+        // Where the keys are, read as the reader pressed, before admission can pump a prompt
+        // that takes them; read again below once admission is over.
+        WorkspaceGroupViewModel? asked = GroupOf(tab);
+        bool keysInThePane = landTheKeys
+            && asked is not null
+            && ReferenceEquals(asked.ActiveTab, tab)
+            && KeysAreInTabGroup?.Invoke(asked) == true;
 
         // Admission may pump — the modal prompt, and a save-before-close
         // with the window enabled (#1280) — so the group is re-resolved by
@@ -538,6 +554,13 @@ internal sealed partial class WorkspaceViewModel
         // on the Mac. By place alone the tab after the closed one took over, and the tab
         // control handed it the keys.
         bool wasOpen = ReferenceEquals(group.ActiveTab, tab);
+        // Admission may have pumped (#1280), so nothing read before it stands alone: the same
+        // pane, its open tab, and keys that went nowhere else meanwhile. Keys on nothing are a
+        // prompt's, not yet given back, and do not count as elsewhere.
+        keysInThePane = keysInThePane
+            && ReferenceEquals(group, asked)
+            && wasOpen
+            && KeysAreInTabGroup?.Invoke(group) != false;
         // The closed tab is named among the tabs it leaves, BEFORE it leaves
         // them (codex PR 3 round 8); its successor, below, after.
         string closedName = group.SpokenNameOf(tab);
@@ -572,7 +595,25 @@ internal sealed partial class WorkspaceViewModel
 
         RaiseCommandStates();
         Persist();
+        if (keysInThePane
+            && successor is not null
+            && ReferenceEquals(ActiveGroup, group)
+            && ReferenceEquals(group.ActiveTab, successor))
+        {
+            RequestActiveEditorFocus();
+        }
     }
+
+    /// <summary>Plan 47 CB-46 (#2249): Delete on a focused tab in the strip, which keeps the
+    /// keys on the strip (the owner's call): the close button's close, an unsaved tab's prompt
+    /// included, without the landing in the text.</summary>
+    internal void CloseTabFromTheStrip(WorkspaceTabViewModel tab) => RunWorkspaceMutation(() => CloseTab(tab));
+
+    /// <summary>Plan 47 CB-46 (#2249): where the keys are for a pane of tabs, which the window
+    /// answers: true on its strip or in its open tab, false on a live element anywhere else,
+    /// null on nothing (a prompt's keys not given back yet). Null with no window, where no
+    /// close moves keys.</summary>
+    internal Func<WorkspaceGroupViewModel, bool?>? KeysAreInTabGroup { get; set; }
 
     private void RemoveEmptyGroup(WorkspaceGroupViewModel group)
     {
