@@ -424,6 +424,15 @@ public partial class MainWindow
         QueriesRenameBox.SelectAll();
     }
 
+    // #2233: Enter in the box renames once per press. Rename…'s press puts the keys here, and a
+    // held Enter's repeats came to the box: the first renamed the query to the name it already
+    // had and closed the box before the reader had it. A repeat now renames nothing, and an Enter
+    // in doubt renames a moment later, once it proves to be a press (HeldKey), and only while the
+    // box still renames the query and the name it was pressed on. The row holds the press: it is
+    // never rebuilt, and a republish of the Queries lists leaves the keys in its box
+    // (Queries_Republished moves them only off a control that goes off), so a republish keeps
+    // the press, and the keys leaving the box drop it. With no rename open the box's Enter
+    // still does nothing.
     private void QueriesRenameBox_KeyDown(object sender, KeyEventArgs e)
     {
         if (e.Key == Key.Escape)
@@ -441,11 +450,25 @@ public partial class MainWindow
         {
             return;
         }
-        BasesWorkspace?.RenameSavedQuery(id, QueriesRenameBox.Text);
+
+        string draft = QueriesRenameBox.Text;
+        HeldKey.Press(e, QueriesRenameRow, () =>
+        {
+            if (string.Equals(_pendingRenameSavedQueryId, id, StringComparison.Ordinal)
+                && string.Equals(QueriesRenameBox.Text, draft, StringComparison.Ordinal))
+            {
+                CommitTheRename(id, draft);
+            }
+        });
+    }
+
+    /// <summary>The rename made, its row closed, and the keys on the query's row.</summary>
+    private void CommitTheRename(string id, string name)
+    {
+        BasesWorkspace?.RenameSavedQuery(id, name);
         QueriesRenameRow.Visibility = Visibility.Collapsed;
         _pendingRenameSavedQueryId = null;
         LandOnSavedQueries();
-        e.Handled = true;
     }
 
     /// <summary>The saved query's row; a row that cannot be landed yet

@@ -477,6 +477,7 @@ internal sealed class HistorySurfaceView : UserControl
             "Restore…", $"Restore, {row.AbsoluteDate}",
             $"HistoryRowRestore{row.PositionFromTail}");
         restore.Click += (_, _) => Model?.RestoreFromSurface?.Invoke(row);
+        restore.PreviewKeyDown += EnterRepeatPressesNothing;
         var restoreAs = RowButton(
             "Restore As…", $"Restore as, {row.AbsoluteDate}",
             $"HistoryRowRestoreAs{row.PositionFromTail}");
@@ -515,6 +516,41 @@ internal sealed class HistorySurfaceView : UserControl
         // The max-two model may have dropped ANOTHER row's selection
         // (H6) — rebuild so every checkbox reflects the VM.
         RenderAll();
+    }
+
+    /// <summary>#2233: whether two stagings are the same destination row: the same flow, note,
+    /// anchor and version. The draft and the refusal may differ.</summary>
+    private static bool IsTheSameRow(HistoryDestinationStaging now, HistoryDestinationStaging pressed) =>
+        now.ForDeletedFile == pressed.ForDeletedFile
+        && string.Equals(now.NotePath, pressed.NotePath, StringComparison.Ordinal)
+        && now.AnchorPosition == pressed.AnchorPosition
+        && string.Equals(now.VersionHash, pressed.VersionHash, StringComparison.Ordinal);
+
+    /// <summary>#2233: no render's focus step is queued, and the keys have left the destination
+    /// box for another element in this surface, by the rule every sheet's held-back act keeps
+    /// (HeldKey.KeysLeftTheControl). A render rebuilds the box, so the box is known by its
+    /// automation id, not as the element the press was made in. Keys with a render's step still
+    /// queued are a republish's: its step hands them to the rebuilt box.</summary>
+    private bool KeysLeftTheBoxInTheSurface() =>
+        !_focusStepQueued && HeldKey.KeysLeftTheControl(this, IsTheDestinationBox);
+
+    /// <summary>The destination box, rebuilt or not.</summary>
+    private static bool IsTheDestinationBox(DependencyObject element) =>
+        element is TextBox
+        && AutomationProperties.GetAutomationId(element) is "HistoryRestoreAsRow" or "HistoryRecoverAsRow";
+
+    /// <summary>#2233: one physical press, one step, for a version's Restore…, whose box takes
+    /// the keys and whose default button, Cancel, gives them back to it, and for a deleted
+    /// file's Restore, whose failed recover opens an alert whose OK gives them back. A held
+    /// Enter's repeats answered the box and pressed the button again, opening the box once a
+    /// repeat. A repeat is the keyboard's (<see cref="HeldKey"/>), as the shell's own fence
+    /// reads it.</summary>
+    private static void EnterRepeatPressesNothing(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter && HeldKey.IsRepeating(e))
+        {
+            e.Handled = true;
+        }
     }
 
     private static Button RowButton(
@@ -615,8 +651,30 @@ internal sealed class HistorySurfaceView : UserControl
             {
                 return;
             }
-            keyArgs.Handled = true;
-            commit(box.Text, (ok, refusalMessage) =>
+            // #2233: an Enter held down is one press. The press on Restore
+            // As… or Restore opens this row with the keys in the box, and
+            // its repeats commit nothing, so the suggested path is not
+            // written before the reader has heard it. One in doubt commits
+            // once it proves to be a press, and only the path it was
+            // pressed on, while the same row is staged and the keys have
+            // not left the box for another element in the surface. The
+            // surface holds it, not the box, and it reads the staging, not
+            // the box: a republish in the wait rebuilds the box, and the
+            // press still commits.
+            string pressed = box.Text;
+            HeldKey.Press(keyArgs, this, () => CommitWhileUnchanged(pressed));
+        };
+
+        void CommitWhileUnchanged(string pressed)
+        {
+            if (Model?.DestinationStaging is not { } now
+                || !IsTheSameRow(now, staging)
+                || !string.Equals(now.Draft, pressed, StringComparison.Ordinal)
+                || KeysLeftTheBoxInTheSurface())
+            {
+                return;
+            }
+            commit(pressed, (ok, refusalMessage) =>
             {
                 if (ok)
                 {
@@ -633,7 +691,8 @@ internal sealed class HistorySurfaceView : UserControl
                     Model?.SetDestinationRefusal(refusalMessage);
                 }
             });
-        };
+        }
+
         entry.Children.Add(label);
         entry.Children.Add(box);
         panel.Children.Add(entry);
@@ -831,6 +890,9 @@ internal sealed class HistorySurfaceView : UserControl
                             WorkspaceViewModel.SuggestedRestoreCopyPath(row.Path)));
                     }
                 });
+            // #2233: a failed recover opens an alert whose OK gives the keys
+            // back here, so a held Enter's repeats ran the recover again.
+            restore.PreviewKeyDown += EnterRepeatPressesNothing;
             panel.Children.Add(restore);
         }
         var border = new AutomationNamedRowBorder

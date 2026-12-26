@@ -241,6 +241,61 @@ public sealed class WelcomeOpenVaultKeysTests
         Assert.Null(shell.Lifecycle.SettingsSheet);
     });
 
+    /// <summary>#2233: a held Enter on Open Vault raises the folder picker once. A cancelled
+    /// picker gives the keys back to Open Vault, which stays on while an open runs, so a repeat
+    /// that came after the picker closed pressed it again. Here the picker is the shell's seam,
+    /// which answers at once, so each repeat at base reached Open Vault; the fact shows the
+    /// fence, and counts the picker's openings. What a repeat does inside the real picker, a
+    /// native dialog, is not this fence's to change.</summary>
+    [Fact]
+    public void AHeldEnterOnOpenVaultRaisesThePickerOnce() => RunSta(() =>
+    {
+        using var shell = new WelcomeShell();
+        shell.PickAnswer = null;
+        _ = shell.Shell.Activate();
+        Button open = shell.Shell.OpenVaultButton;
+        TakeTheKeys(open);
+
+        HeldKeys.Hold(shell.Shell, Key.Enter, repeats: 6);
+        shell.WaitForTheOpenToEnd();
+
+        Assert.True(shell.PickCount == 1, $"a held Enter raised the folder picker {shell.PickCount} times");
+        Assert.Empty(shell.OpenRequests);
+        Assert.Same(open, Keyboard.FocusedElement);
+    });
+
+    /// <summary>#2233: the same for a recent vault whose folder is gone: its box asks whether to
+    /// remove it, and its default, No, gives the keys back to the recent vault's button. Each
+    /// key waits here for the open to end before the next, so at base each repeat pressed the
+    /// button again and asked again.</summary>
+    [Fact]
+    public void AHeldEnterOnAMissingRecentVaultAsksOnce() => RunSta(() =>
+    {
+        string missing = Path.Combine(Path.GetTempPath(), $"slate-gone-{Guid.NewGuid():N}");
+        using var shell = new WelcomeShell(missing);
+        shell.ReleaseParks();
+        _ = shell.Shell.Activate();
+        Button recent = shell.RecentButton(missing);
+        TakeTheKeys(recent);
+
+        HeldKeys.Down(shell.Shell, Key.Enter, held: false);
+        shell.WaitForTheOpenToEnd();
+        Assert.True(shell.ConfirmCount == 1, $"premise: Enter on the missing recent vault asked {shell.ConfirmCount} times");
+        Assert.Same(recent, Keyboard.FocusedElement);
+        for (int repeat = 0; repeat < 3; repeat++)
+        {
+            HeldKeys.Down(shell.Shell, Key.Enter, held: true);
+            shell.WaitForTheOpenToEnd();
+        }
+
+        HeldKeys.Up(shell.Shell, Key.Enter);
+        shell.Settle();
+
+        Assert.True(shell.ConfirmCount == 1, $"a held Enter asked to remove the missing recent vault {shell.ConfirmCount} times");
+        Assert.Empty(shell.OpenRequests);
+        Assert.Same(recent, Keyboard.FocusedElement);
+    });
+
     private static AutomationPeer PeerOf(UIElement element) => UIElementAutomationPeer.CreatePeerForElement(element);
 
     private static void TakeTheKeys(UIElement element)

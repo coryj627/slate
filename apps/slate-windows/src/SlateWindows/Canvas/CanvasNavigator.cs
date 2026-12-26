@@ -1838,6 +1838,11 @@ internal sealed class CanvasNavigator
     /// fall through would hand the key to whatever is underneath while
     /// the mode is still up.
     /// </para>
+    /// <para>
+    /// A held Enter's repeat never gets here (#2233). The surface's key route asks HeldKey first
+    /// (<c>CanvasSurfaceView.OnPreviewKeyDown</c>), so a sheet that closes over the mode in the
+    /// middle of a hold, and gives the canvas the keys again, leaves the change uncommitted.
+    /// </para>
     /// </remarks>
     private bool CommitModeFromKey()
     {

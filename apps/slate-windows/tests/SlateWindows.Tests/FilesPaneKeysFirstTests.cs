@@ -1280,6 +1280,149 @@ public sealed class FilesPaneKeysFirstTests
         Assert.True(ReferenceEquals(Keyboard.FocusedElement, importButton), $"the keys are on {Describe(Keyboard.FocusedElement)}, not Import…");
     });
 
+    /// <summary>#2233: a held Enter on a Files button that writes or speaks presses it once.
+    /// Each repeat that reached the button pressed it again: New folder made one more Untitled
+    /// folder, Duplicate one more copy, Pin and Unpin wrote the pins and spoke again, and Add
+    /// shortcut spoke again. The tree's reads are held while the key is down, so neither the new
+    /// name's rename field nor the new selection takes the keys from the button, the worst case,
+    /// where the tree publishes later than the keyboard repeats. The New note rows show the
+    /// fence on the button, not what the app does: this harness has no OpenTargetRequested
+    /// subscriber, so the new note never opens. In the app it opens and its editor takes the
+    /// keys before the first repeat, and the editor drops a hold that began elsewhere.</summary>
+    [Theory]
+    [InlineData("New note in the toolbar")]
+    [InlineData("New note")]
+    [InlineData("New folder")]
+    [InlineData("Duplicate")]
+    [InlineData("Pin")]
+    [InlineData("Unpin")]
+    [InlineData("Add shortcut")]
+    public void AHeldEnterOnAFilesButtonPressesItOnce(string which) => RunSta(() =>
+    {
+        using var host = new ShownShell(("a.md", "# A\n"));
+        var tree = new HeldTreeWorker();
+        using var pane = new FilesPane(host, treeWorker: tree.Run);
+        pane.Select("a.md");
+        if (which == "Unpin")
+        {
+            pane.Sidebar.PinCommand.Execute(null);
+            pane.SettleThePublication();
+            pane.Select("a.md");
+        }
+
+        Button button = FilesButton(host, pane, which);
+        pane.TakeTheKeys(button);
+        string[] before = WrittenEntries(host);
+        int heard = pane.Said.Count;
+        int clicks = 0;
+        button.Click += (_, _) => clicks++;
+        tree.Hold = true;
+        try
+        {
+            HeldKeys.Hold(host.Shell, Key.Enter, repeats: 6);
+            host.Settle();
+        }
+        finally
+        {
+            tree.Release();
+        }
+
+        pane.SettleThePublication();
+        Assert.True(clicks == 1, $"a held Enter pressed {which} {clicks} times");
+        string? spoken = which switch
+        {
+            "Pin" => "Pinned ",
+            "Unpin" => "Unpinned ",
+            "Add shortcut" => "Added ",
+            _ => null,
+        };
+        int done = spoken is not null
+            ? pane.Said.Skip(heard).Count(line => line is A11yEvent.HostComposed { Text: var text }
+                && text.StartsWith(spoken, StringComparison.Ordinal))
+            : WrittenEntries(host).Except(before).Count();
+        Assert.True(done == 1, $"a held Enter on {which} did its work {done} times");
+    });
+
+    /// <summary>A new press after a held Enter on New note presses it again, once (green on
+    /// both: only the press is counted).</summary>
+    [Fact]
+    public void ANewEnterAfterAHeldOneOnNewNotePressesItAgain() => RunSta(() =>
+    {
+        using var host = new ShownShell(("a.md", "# A\n"));
+        var tree = new HeldTreeWorker();
+        using var pane = new FilesPane(host, treeWorker: tree.Run);
+        Button button = FilesButton(host, pane, "New note in the toolbar");
+        pane.TakeTheKeys(button);
+        int clicks = 0;
+        button.Click += (_, _) => clicks++;
+        tree.Hold = true;
+        int afterTheHold;
+        try
+        {
+            HeldKeys.Hold(host.Shell, Key.Enter, repeats: 2);
+            afterTheHold = clicks;
+            HeldKeys.Down(host.Shell, Key.Enter, held: false);
+            HeldKeys.Up(host.Shell, Key.Enter);
+            host.Settle();
+        }
+        finally
+        {
+            tree.Release();
+        }
+
+        pane.SettleThePublication();
+        Assert.Equal(afterTheHold + 1, clicks);
+    });
+
+    /// <summary>The Files button a held-Enter fact presses, by what it says.</summary>
+    private static Button FilesButton(ShownShell host, FilesPane pane, string which) => which switch
+    {
+        "New note in the toolbar" => Assert.IsAssignableFrom<Button>(host.Body("SidebarNewNote")),
+        "New note" => pane.CommandButton("SidebarFileActionsExpander", pane.Sidebar.CreateNoteCommand),
+        "New folder" => pane.CommandButton("SidebarFileActionsExpander", pane.Sidebar.CreateFolderCommand),
+        "Duplicate" => pane.CommandButton("SidebarFileActionsExpander", pane.Sidebar.DuplicateCommand),
+        "Pin" => pane.CommandButton("SidebarFileActionsExpander", pane.Sidebar.PinCommand),
+        "Unpin" => pane.CommandButton("SidebarFileActionsExpander", pane.Sidebar.UnpinCommand),
+        "Add shortcut" => pane.CommandButton("SidebarFileActionsExpander", pane.Sidebar.AddShortcutCommand),
+        _ => throw new ArgumentOutOfRangeException(nameof(which), which, "no Files button by that name"),
+    };
+
+    /// <summary>The notes at the vault's root and its Untitled folders: what New note, New
+    /// folder and Duplicate write.</summary>
+    private static string[] WrittenEntries(ShownShell host) =>
+    [
+        .. Directory.EnumerateFiles(host.Root, "*.md").Select(Path.GetFileName).OfType<string>(),
+        .. Directory.EnumerateDirectories(host.Root, "Untitled*").Select(Path.GetFileName).OfType<string>(),
+    ];
+
+    /// <summary>#2233: a held Enter on Delete folder note opens its box once. The box's default,
+    /// No, gives the keys back to the button, so a repeat answered the box and the next pressed
+    /// the button again: the box opened once a repeat. Here the box is the pane's confirmation
+    /// seam, which answers No at once, so each repeat at base reached the button; the fact
+    /// shows the fence, and counts the box's openings.</summary>
+    [Fact]
+    public void AHeldEnterOnDeleteFolderNoteOpensItsBoxOnce() => RunSta(() =>
+    {
+        using var host = new ShownShell(("a.md", "# A\n"), ("docs/inner.md", "# Inner\n"), ("docs/docs.md", "# Docs\n"));
+        int asked = 0;
+        using var pane = new FilesPane(host, confirm: _ =>
+        {
+            asked++;
+            return false;
+        });
+        pane.Select("docs");
+        Assert.True(pane.Node("docs").HasFolderNote, "premise: the folder has no note");
+        Button deleteFolderNote = pane.CommandButton("SidebarFileActionsExpander", pane.Sidebar.DeleteFolderNoteCommand);
+        pane.TakeTheKeys(deleteFolderNote);
+
+        HeldKeys.Hold(host.Shell, Key.Enter, repeats: 6);
+        host.Settle();
+
+        Assert.True(asked == 1, $"a held Enter opened Delete folder note's box {asked} times");
+        Assert.True(File.Exists(Path.Combine(host.Root, "docs", "docs.md")), "the folder note went with the box answered No");
+        pane.AssertTheKeysAreOn(deleteFolderNote, "Delete folder note");
+    });
+
     /// <summary>Codex round 2: the box takes Enter's key-up, so the window never sees it.
     /// The reader cancels the box and presses Enter again, a new press by the keyboard's own
     /// account: Import… opens its box again. WPF, which saw no key-up, took the new press for
