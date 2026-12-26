@@ -1402,6 +1402,106 @@ public sealed class ReadingShellToggleTests
         }
     }, TimeSpan.FromSeconds(180), "The reading shell find wait fixture timed out.");
 
+    /// <summary>
+    /// Plan 47 CB-46 PR 46-90 (#2248, Codex round 2's follow-up): the find
+    /// bar waits for a caret put-back only while no stream can deliver it.
+    /// Here the shown note is projected again while the bar is open and the
+    /// caret is on block 400 (a re-projection with the memo dropped, as a
+    /// rebind makes; a peer pane's edit re-projects the same way). The first
+    /// chunk holds 250 blocks, so the place waits for a later chunk of the
+    /// refresh's own stream. A query asked then is answered at once, from the
+    /// place: the settle completes the live stream, and the first hit at or
+    /// after block 400 is block 410. A rule that waited on every refresh in
+    /// flight would answer "Waiting for the reading view." instead and make
+    /// no hit current.
+    /// </summary>
+    [Fact]
+    public void AFindAskedWhileAReprojectionStreamsTowardThePlaceAnswersAtOnce() => StaThread.RunPumped(() =>
+    {
+        using FixtureVault fixture = FixtureVault.Create(0, "reading-shell-place-find-reprojection");
+        File.WriteAllText(Path.Combine(fixture.Root, "long.md"), LongNote());
+        using VaultSession session = OpenScanned(fixture.Root);
+        var announced = new List<A11yEvent>();
+        (MainWindow shell, VaultLifecycleViewModel lifecycle, WorkspaceViewModel workspace) =
+            ShowShell(fixture.Root, session, announced);
+        try
+        {
+            WorkspaceTabViewModel longTab = OpenTab(workspace, "long.md");
+            ReadingContentViewModel reading = ToReadingModeHeardOnce(longTab, announced);
+            ReadingSurface surface = ShownSurface(shell, reading);
+            PutCaretOn(surface, "Block 400.");
+            FindInNoteViewModel find = longTab.FindInNote;
+            Assert.True(workspace.OpenFindInNote(), "premise: Ctrl+F did not open the long note's find bar");
+            shell.UpdateLayout();
+            ReadingFindSurface attached = Assert.IsType<ReadingFindSurface>(find.Surface);
+            Assert.Same(surface, attached.Surface);
+
+            // The query runs in the operation after the one that merges the
+            // re-projection's first chunk, at Normal priority, before the
+            // stream's next step at Background priority.
+            bool armed = false;
+            bool queued = false;
+            bool ran = false;
+            bool waited = false;
+            Exception? failure = null;
+            void AskAsTheFirstChunkShows(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+            {
+                if (!armed || queued || e.PropertyName != nameof(ReadingContentViewModel.Document) || reading.Document is null)
+                {
+                    return;
+                }
+                queued = true;
+                _ = shell.Dispatcher.BeginInvoke(
+                    System.Windows.Threading.DispatcherPriority.Normal,
+                    new Action(() =>
+                    {
+                        try
+                        {
+                            waited = reading.RefreshInFlight
+                                && reading.StreamsCurrentGeneration
+                                && !reading.ProjectionComplete
+                                && surface.ShowsSearchableContent
+                                && !CaretIn(surface, "Block 400.");
+                            find.Query = "Block 41";
+                            find.FlushPendingForTests();
+                            Assert.True(
+                                find.CurrentIndex > 0,
+                                $"at the query the find bar made no hit current (its count reads \"{find.CountText}\"), though the re-projection's stream could deliver the place");
+                            Assert.True(CaretIn(surface, "Block 410."), $"at the query the caret is on \"{CaretLine(surface)}\", not on \"Block 410.\"");
+                        }
+                        catch (Exception exception)
+                        {
+                            failure = exception;
+                        }
+                        finally
+                        {
+                            ran = true;
+                        }
+                    }));
+            }
+            reading.PropertyChanged += AskAsTheFirstChunkShows;
+            try
+            {
+                armed = true;
+                reading.EnsureProjected();
+                Assert.True(
+                    PumpedDispatcher.PumpUntil(() => ran && (failure is not null || Settled(reading)), TimeSpan.FromSeconds(60)),
+                    "the re-projection never completed");
+                PumpedDispatcher.Drain();
+            }
+            finally
+            {
+                reading.PropertyChanged -= AskAsTheFirstChunkShows;
+            }
+            Assert.True(failure is null, $"the reader's query failed: {failure}");
+            Assert.True(waited, "premise: the query did not come while the place waited on the re-projection's live stream");
+        }
+        finally
+        {
+            CloseShell(shell, lifecycle, workspace);
+        }
+    }, TimeSpan.FromSeconds(180), "The reading shell re-projection find fixture timed out.");
+
     /// <summary>Opens a note in a new tab of the active group and returns
     /// the tab once it is the active one.</summary>
     private static WorkspaceTabViewModel OpenTab(WorkspaceViewModel workspace, string path)
