@@ -334,6 +334,22 @@ dialog's shape), `AnExportWhoseBaseFailedDuringTheSaveDialogSaysSo`,
 `AnExportWhoseHandleClosedBeforeItsComposeSaysSo`; the guards
 `AnExportWhoseComposeFailsSaysTheExportFailed` and
 `AnExportComposedAcrossTheWorkspacesCloseSaysNothing`.
+*Note 2026-12-25 (plan 47 CB-46, part 46-91, #2255):* a view the engine could
+not run (its `view_error`) is no longer composed as its header row alone.
+`base_export` refuses it with the engine's words, as `VaultError::InvalidArgument`,
+and `slate query` already refused it. Export and Copy as Markdown say the refusal
+as their own failure, `BasesViewExportFailed` or `BasesViewCopyFailed` with that
+detail, and write nothing on either host. The Mac speaks the detail through
+`vaultErrorDetail`, as Windows does through `BasePhrase.ErrorDetail`. A view the
+engine ran that matches no note still exports its header row. The facts: in
+core, `base_export_refuses_every_view_the_engine_could_not_run`, the guard
+`base_export_of_a_view_with_no_rows_is_its_header_row`, and
+`census_bases_read_only`, which pins the checked-in fixture views that refuse
+(none); in `BasesExportTests` on both hosts,
+`AnExportOfAViewTheEngineFailedSaysItCouldNotBeExported`,
+`ACopyOfAViewTheEngineFailedSaysItCouldNotBeCopied` and the guard
+`AnExportOfAViewWithNoRowsSaysExported`; on the Mac,
+`testARefusedExportOrCopySpeaksCoresWordsNotTheBindingsFields`.
 
 **C15 — Commands, chords, matrix.** All 24 static `slate.bases.*` commands +
 the dynamic `savedQuery.run.*` family are registered palette commands with
