@@ -111,8 +111,15 @@ internal sealed class WorkspacePersistence
         _afterDirectoryAnchored = afterDirectoryAnchored;
     }
 
-    public WorkspaceSnapshot? Load()
+    public WorkspaceSnapshot? Load() => Load(out _);
+
+    /// <summary><see cref="Load"/>, also answering the read's own exception
+    /// when it gave up on a sharing violation, another process's open that
+    /// the read could not share (<see cref="AnchoredVaultStore.IsHeldOpen"/>):
+    /// no layout then means "unknown", not "none" (#1934).</summary>
+    internal WorkspaceSnapshot? Load(out IOException? held)
     {
+        held = null;
         try
         {
             using AnchoredVaultStore? store = AnchoredVaultStore.Open(
@@ -179,6 +186,7 @@ internal sealed class WorkspacePersistence
                 or JsonException
                 or InvalidOperationException)
         {
+            held = exception is IOException io && AnchoredVaultStore.IsHeldOpen(io) ? io : null;
             return null;
         }
     }

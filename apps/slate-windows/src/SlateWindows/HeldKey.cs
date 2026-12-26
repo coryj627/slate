@@ -67,9 +67,11 @@ internal static class HeldKey
     }
 
     /// <summary>A key event on its way to whatever has the keys. It handles nothing. A key other
-    /// than Enter first lets a held-back Enter act, so the two keep their order. A modifier does
-    /// nothing by itself, so the held-back Enter waits on: it may still prove to be a repeat, and
-    /// it acts as it was pressed, whatever is down by then.</summary>
+    /// than Enter first lets a held-back Enter act, so the two keep their order. Escape does not
+    /// let a row's or a box's act go first (#2233): it says no, so that act is dropped, and the box
+    /// Escape cancels commits nothing. A line held back in a text is still typed first. A modifier
+    /// does nothing by itself, so the held-back Enter waits on: it may still prove to be a repeat,
+    /// and it acts as it was pressed, whatever is down by then.</summary>
     internal static void Saw(KeyEventArgs e)
     {
         if (e.RoutedEvent == Keyboard.PreviewKeyUpEvent || e.RoutedEvent == Keyboard.KeyUpEvent)
@@ -107,7 +109,17 @@ internal static class HeldKey
 
         if (!IsEnter(e))
         {
-            state.LetTheHeldBackAct();
+            if (TheKeyOf(e) == Key.Escape && state.HeldBack is { ActsWhenTheKeysLeave: false })
+            {
+                // #2233: Escape says no. The row's or the box's act is not done, since a lost
+                // Enter is better than a wrong act, and the press ends as for any other key.
+                state.LetTheHeldBackGo();
+            }
+            else
+            {
+                state.LetTheHeldBackAct();
+            }
+
             state.Rule.AnotherKey();
             state.Remember(e, message, EnterPress.New);
             return EnterPress.New;
@@ -159,6 +171,8 @@ internal static class HeldKey
     /// Holds back what the Enter in doubt does. It acts once no Enter follows within one repeat
     /// interval, or at once when a key other than a modifier, or a mouse press, comes, ahead of it.
     /// It never acts when another Enter follows in time, for then the two are a hold's repeats.
+    /// Escape drops it, unless it is a line the reader typed: a lost Enter is better than a wrong
+    /// act, and a line is no act on anything.
     /// When the keys leave <paramref name="owner"/> first, a line the reader typed is still
     /// typed (<paramref name="actsWhenTheKeysLeave"/>), and a row is not opened behind the
     /// reader's back.
@@ -184,6 +198,48 @@ internal static class HeldKey
         {
             state.DropTheHeldBack();
         }
+    }
+
+    /// <summary>#2233: which of <paramref name="controls"/> has the keys, on it or inside it; null
+    /// when none has. A sheet's Enter takes it as the control the press was made in.</summary>
+    internal static FrameworkElement? ControlWithTheKeys(params FrameworkElement[] controls) =>
+        Keyboard.FocusedElement is FrameworkElement focused
+            ? Array.Find(controls, control => ReferenceEquals(control, focused) || control.IsAncestorOf(focused))
+            : null;
+
+    /// <summary>#2233: whether the keys have left <paramref name="pressedIn"/>, the control that
+    /// <see cref="ControlWithTheKeys"/> named at the press, by the rule of the overload that
+    /// follows. With none named, any live control in the sheet is another.</summary>
+    internal static bool KeysLeftTheControl(FrameworkElement sheet, FrameworkElement? pressedIn) =>
+        KeysLeftTheControl(sheet, element => ReferenceEquals(element, pressedIn));
+
+    /// <summary>#2233: the one rule for every act a sheet holds back on Enter: it runs only while
+    /// the keys are still in the control they were pressed in. The sheet holds the press, so keys
+    /// moved inside it, by UI Automation with no key, do not drop it (<see cref="HoldBack"/>), and
+    /// a reader who moved them to another control in the sheet has left what the press was for.
+    /// They have left when they are on a live element in <paramref name="sheet"/> that is not the
+    /// sheet, and neither is nor lies inside an element <paramref name="isTheControl"/> names. Keys
+    /// on the sheet itself, which holds them while no row can, or on an element a republish
+    /// detached, were moved by no reader, and have not left. A sheet whose republish queues the
+    /// keys' landing asks that first.</summary>
+    internal static bool KeysLeftTheControl(FrameworkElement sheet, Func<DependencyObject, bool> isTheControl)
+    {
+        if (Keyboard.FocusedElement is not FrameworkElement focused
+            || ReferenceEquals(focused, sheet)
+            || !sheet.IsAncestorOf(focused))
+        {
+            return false;
+        }
+
+        for (DependencyObject? at = focused; at is not null && !ReferenceEquals(at, sheet); at = VisualTreeHelper.GetParent(at))
+        {
+            if (isTheControl(at))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /// <summary>Whether the key is Enter. One an IME takes is: the Enter that commits a
@@ -325,13 +381,19 @@ internal static class HeldKey
         internal void LetTheHeldBackAct()
         {
             HeldBackPress? press = HeldBack;
+            LetTheHeldBackGo();
+            press?.Act();
+        }
+
+        /// <summary>What was held back is dropped, not done, and the Enter in doubt counts as a
+        /// press, as when it acts.</summary>
+        internal void LetTheHeldBackGo()
+        {
             DropTheHeldBack();
             if (Rule.InDoubt)
             {
                 Rule.TheDoubtWasAPress();
             }
-
-            press?.Act();
         }
 
         internal void DropTheHeldBack()
@@ -374,6 +436,10 @@ internal static class HeldKey
         internal UIElement Owner { get; }
 
         internal Action Act { get; }
+
+        /// <summary>Whether it is a line the reader typed, which is still typed when the keys
+        /// leave, and when Escape comes.</summary>
+        internal bool ActsWhenTheKeysLeave => _actsWhenTheKeysLeave;
 
         internal void StopWaiting()
         {

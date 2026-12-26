@@ -151,6 +151,7 @@
     "ui-state SlateWindows.Graph.GraphSurfaceView.ShowState _stateText Visibility": "guard: ContentPaneBorder",
     "ui-state SlateWindows.Graph.GraphSurfaceView.ShowState _table Visibility": "guard: ContentPaneBorder",
     "ui-state SlateWindows.Grids.AccessibleDataGrid.BuildRowActionsMenu item IsEnabled": "exempt: its own press never turns it off: no press writes it. BuildRowActionsMenu turns off a row it has just made, for an action that is off for the current row (AccessibleDataGrid.cs:1752-1760), while the grid's context-menu opening handler builds the menu (:1681); the row is off before it is shown, so the keys are never on it when it goes off",
+    "ui-state SlateWindows.MainWindow.CommitTheRename QueriesRenameRow Visibility": "guard: QueriesLeafBody",
     "ui-state SlateWindows.MainWindow.QueriesRenameBox_KeyDown QueriesRenameRow Visibility": "guard: QueriesLeafBody",
     "ui-state SlateWindows.MainWindow.QueriesRename_Click QueriesRenameRow Visibility": "guard: QueriesLeafBody",
     "ui-state SlateWindows.MainWindow.SetHoldsTheKeys overlay Focusable": "CommandPaletteTests.EscapeBeforeALateLandingStillClosesThePalette",

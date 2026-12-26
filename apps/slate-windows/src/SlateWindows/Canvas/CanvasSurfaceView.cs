@@ -660,6 +660,28 @@ internal sealed class CanvasSurfaceView : UserControl, ICanvasSurfacePresenter
         {
             return;
         }
+        // #2233: a held Enter's repeat never commits a mode. A sheet over the mode, the marks
+        // list among them, can close on the press and give the keys back to this canvas in the
+        // middle of the hold, and the next repeat committed the move or the size the reader had
+        // not finished. The window read the key ahead of this route (HeldKey.Saw), so HeldKey
+        // answers here as it did there. A new press commits now, as before. One in doubt commits
+        // once it proves to be a press, for the same mode, and CommitModeFromKey asks again that
+        // the keys are on the projection; the keys leaving this canvas drop it. A repeat commits
+        // nothing. Escape drops an Enter held back and cancels the mode, as before.
+        if (key == Key.Enter
+            && Keyboard.Modifiers == ModifierKeys.None
+            && model.Modes.Active is { } active
+            && ProjectionHasFocus)
+        {
+            HeldKey.Press(e, this, () =>
+            {
+                if (ReferenceEquals(Model, model) && ReferenceEquals(model.Modes.Active, active))
+                {
+                    _ = DeliverChord(model, Key.Enter, ModifierKeys.None, rightAltDown: false, source: null);
+                }
+            });
+            return;
+        }
         if (DeliverChord(model, key, Keyboard.Modifiers, Keyboard.IsKeyDown(Key.RightAlt), e.OriginalSource))
         {
             e.Handled = true;
