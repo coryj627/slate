@@ -975,6 +975,61 @@ public sealed class TemplateFlowTests
         });
     }
 
+    /// <summary>Plan 47 CB-46 PR 46-46 (#2005), a guard: a template note that
+    /// lands and is not indexed says its created sentence at High, then core's
+    /// caveat at Medium, queued behind it, with no High line between them.
+    /// The template flow spoke in this order before 46-46; the sidebar's
+    /// create routes now match it. The open that follows is not read
+    /// here.</summary>
+    [Fact]
+    public void ATemplateNoteThatLandedUnindexedSaysCreatedThenItsCaveatQueued()
+    {
+        RunSta(() =>
+        {
+            using FixtureVault fixture = FixtureVault.Create(1, "tpl-landed-unindexed");
+            WriteTemplate(fixture.Root, "Plain.md", "# {{title}}\n");
+            using VaultSession session = OpenScanned(fixture.Root);
+            var announced = new List<A11yEvent>();
+            using var workspace = new WorkspaceViewModel(
+                session, fixture.Root, () => [], announced.Add,
+                startInteractionBackgroundWork: false);
+
+            OpenFlowFor(workspace, "Plain");
+            TemplateFlowViewModel flow = workspace.TemplateFlowSheet!;
+            flow.NoteName = "cb46-46-template";
+            announced.Clear();
+            using (EnvFaultLock.Acquire())
+            {
+                Environment.SetEnvironmentVariable("SLATE_TEST_FAULT_AFTER_WRITE", "cb46-46-template");
+                try
+                {
+                    flow.CreateCommand.Execute(null);
+                }
+                finally
+                {
+                    Environment.SetEnvironmentVariable("SLATE_TEST_FAULT_AFTER_WRITE", null);
+                }
+            }
+
+            Assert.True(File.Exists(Path.Combine(fixture.Root, "cb46-46-template.md")));
+            string caveat = CreateOutcomes.PublishedUnindexedCaveat(
+                "cb46-46-template.md",
+                "invalid argument: test fault: injected failure after write, before index commit");
+            RenderedAnnouncement[] spoken = [.. announced.Select(item => SlateUniffiMethods.A11yRender(item))];
+            string said = string.Join(" | ", spoken.Select(line => $"{line.Priority}: {line.Text}"));
+            int createdAt = Array.FindIndex(
+                spoken, line => line.Text == "Created cb46-46-template.md from Plain.");
+            int caveatAt = Array.FindIndex(spoken, line => line.Text == caveat);
+            Assert.True(createdAt >= 0, $"the created sentence was not said; said: {said}");
+            Assert.True(caveatAt > createdAt, $"the caveat was not said after the created sentence; said: {said}");
+            Assert.Equal(A11yPriority.High, spoken[createdAt].Priority);
+            Assert.Equal(A11yPriority.Medium, spoken[caveatAt].Priority);
+            Assert.DoesNotContain(
+                spoken.Skip(createdAt + 1).Take(caveatAt - createdAt),
+                line => line.Priority == A11yPriority.High);
+        });
+    }
+
     // ---- Helpers ------------------------------------------------------
 
     private static void WriteTemplate(string root, string name, string body)

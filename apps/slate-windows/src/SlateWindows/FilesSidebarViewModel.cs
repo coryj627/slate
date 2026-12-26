@@ -2076,7 +2076,10 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
                 // opens (core reads from disk), but the tree cannot show
                 // it until the next scan, so the rename hand-off has no
                 // node to land on — say so, then open it.
-                ReportFailure(caveat);
+                // Plan 47 CB-46 (#2005): a result at Medium, core's tier for the
+                // caveat, so it queues after the created sentence; as a High
+                // failure line it cancelled that sentence under NVDA.
+                ReportResult(caveat);
             }
 
             RequestOpen(created);
@@ -2165,7 +2168,8 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
                 // The landed-but-unindexed arm: the canvas is real and
                 // opens (core reads from disk); the tree shows it after
                 // the next scan. Say so, then open it — never recreate.
-                ReportFailure(caveat);
+                // Queued after the created sentence, never over it (#2005).
+                ReportResult(caveat);
             }
 
             RequestOpen(created, WorkspaceOpenTarget.NewTab, trackHistory: true);
@@ -2300,7 +2304,8 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
             {
                 // #1123: landed but unindexed — real, readable, not yet
                 // in the tree.
-                ReportFailure(caveat);
+                // Queued after the created sentence, never over it (#2005).
+                ReportResult(caveat);
             }
 
             RequestOpen(path);

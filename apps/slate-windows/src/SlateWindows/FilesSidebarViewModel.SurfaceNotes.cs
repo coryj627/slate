@@ -233,7 +233,8 @@ internal sealed partial class FilesSidebarViewModel : ISurfaceNoteCreator
     public void SpeakCaveat(string caveat)
     {
         ArgumentNullException.ThrowIfNull(caveat);
-        ReportFailure(caveat);
+        // Queued after the created sentence, never over it (#2005).
+        ReportResult(caveat);
     }
 
     /// <summary>Select the node for a vault-relative path: expand its

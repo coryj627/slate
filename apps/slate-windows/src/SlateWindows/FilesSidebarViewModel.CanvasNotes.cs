@@ -58,7 +58,8 @@ internal sealed partial class FilesSidebarViewModel : ICanvasNoteCreator
         Refresh();
         if (caveat is not null)
         {
-            ReportFailure(caveat);
+            // Queued after the created sentence, never over it (#2005).
+            ReportResult(caveat);
         }
     }
 }

@@ -2034,6 +2034,233 @@ public sealed class FileManagementTests
             File.ReadAllText(Path.Combine(fixture.Root, "Untitled Canvas 2.canvas")));
     }
 
+    /// <summary>The post-publish reason core gives a create that
+    /// <c>SLATE_TEST_FAULT_AFTER_WRITE</c> lands unindexed (session.rs,
+    /// create_exclusive_reporting), as CreateOutcomeTests pins it.</summary>
+    private const string InjectedFaultReason =
+        "invalid argument: test fault: injected failure after write, before index commit";
+
+    /// <summary>Plan 47 CB-46 PR 46-46 (#2005): New Note in a folder, whose
+    /// bytes land and whose index commit fails, says "Created note
+    /// Untitled.md." and then core's caveat, both at Medium, so each queues
+    /// and neither cancels the other. Before 46-46 the caveat was a High
+    /// line, which cancels the created sentence under NVDA.</summary>
+    [Fact]
+    public async Task ANoteCreatedFromTheSidebarThatLandedUnindexedSaysCreatedThenItsCaveatQueued()
+    {
+        using FixtureVault fixture = FixtureVault.Create(0, "fm-46-46-note");
+        Directory.CreateDirectory(Path.Combine(fixture.Root, "cb46-46-note"));
+        File.WriteAllText(Path.Combine(fixture.Root, "cb46-46-note", "keep.md"), "# Keep\n");
+        using VaultSession session = OpenScanned(fixture.Root);
+        var announced = new SynchronizedAnnouncements();
+        SidebarRig rig = await NewSidebar(session, fixture, announced);
+        rig.Sidebar.SelectedNode = Node(rig, "cb46-46-note");
+        announced.Clear();
+
+        LandingUnindexed("cb46-46-note/Untitled", () => rig.Sidebar.CreateNoteCommand.Execute(null));
+        await rig.Settle();
+
+        Assert.True(File.Exists(Path.Combine(fixture.Root, "cb46-46-note", "Untitled.md")));
+        AssertSaidThenCaveatQueued(
+            announced,
+            "Created note Untitled.md.",
+            CreateOutcomes.PublishedUnindexedCaveat("Untitled.md", InjectedFaultReason));
+    }
+
+    /// <summary>Plan 47 CB-46 PR 46-46 (#2005): New Canvas in a folder, landed
+    /// and not indexed, says core's canvas-created sentence and then the
+    /// caveat, both queued.</summary>
+    [Fact]
+    public async Task ACanvasCreatedFromTheSidebarThatLandedUnindexedSaysCreatedThenItsCaveatQueued()
+    {
+        using FixtureVault fixture = FixtureVault.Create(0, "fm-46-46-canvas");
+        Directory.CreateDirectory(Path.Combine(fixture.Root, "cb46-46-canvas"));
+        File.WriteAllText(Path.Combine(fixture.Root, "cb46-46-canvas", "keep.md"), "# Keep\n");
+        using VaultSession session = OpenScanned(fixture.Root);
+        var announced = new SynchronizedAnnouncements();
+        SidebarRig rig = await NewSidebar(session, fixture, announced);
+        rig.Sidebar.SelectedNode = Node(rig, "cb46-46-canvas");
+        announced.Clear();
+
+        LandingUnindexed(
+            "cb46-46-canvas/Untitled Canvas", () => rig.Sidebar.CreateCanvasCommand.Execute(null));
+        await rig.Settle();
+
+        Assert.True(File.Exists(Path.Combine(fixture.Root, "cb46-46-canvas", "Untitled Canvas.canvas")));
+        AssertSaidThenCaveatQueued(
+            announced,
+            SlateUniffiMethods.A11yRender(new A11yEvent.Canvas(
+                new CanvasA11yEvent.CanvasFileCreated("Untitled Canvas"))).Text,
+            CreateOutcomes.PublishedUnindexedCaveat("Untitled Canvas.canvas", InjectedFaultReason));
+    }
+
+    /// <summary>Plan 47 CB-46 PR 46-46 (#2005): Create Folder Note, landed and
+    /// not indexed, says "Created folder note …" and then the caveat, which
+    /// names the note's leaf, both queued.</summary>
+    [Fact]
+    public async Task AFolderNoteThatLandedUnindexedSaysCreatedThenItsCaveatQueued()
+    {
+        using FixtureVault fixture = FixtureVault.Create(0, "fm-46-46-folder-note");
+        Directory.CreateDirectory(Path.Combine(fixture.Root, "cb46-46-folder-note"));
+        File.WriteAllText(Path.Combine(fixture.Root, "cb46-46-folder-note", "keep.md"), "# Keep\n");
+        using VaultSession session = OpenScanned(fixture.Root);
+        var announced = new SynchronizedAnnouncements();
+        SidebarRig rig = await NewSidebar(session, fixture, announced);
+        rig.Sidebar.SelectedNode = Node(rig, "cb46-46-folder-note");
+        announced.Clear();
+
+        LandingUnindexed(
+            "cb46-46-folder-note/cb46-46-folder-note.md",
+            () => rig.Sidebar.CreateFolderNoteCommand.Execute(null));
+        await rig.Settle();
+
+        Assert.True(File.Exists(Path.Combine(
+            fixture.Root, "cb46-46-folder-note", "cb46-46-folder-note.md")));
+        AssertSaidThenCaveatQueued(
+            announced,
+            "Created folder note cb46-46-folder-note/cb46-46-folder-note.md.",
+            CreateOutcomes.PublishedUnindexedCaveat("cb46-46-folder-note.md", InjectedFaultReason));
+    }
+
+    /// <summary>Plan 47 CB-46 PR 46-46 (#2005): Duplicate, whose copy lands and
+    /// is not indexed, says "Duplicated … as …" and then the caveat, both
+    /// queued.</summary>
+    [Fact]
+    public async Task ADuplicateThatLandedUnindexedSaysDuplicatedThenItsCaveatQueued()
+    {
+        using FixtureVault fixture = FixtureVault.Create(0, "fm-46-46-duplicate");
+        File.WriteAllText(Path.Combine(fixture.Root, "cb46-46-dup.md"), "# Dup\n");
+        using VaultSession session = OpenScanned(fixture.Root);
+        var announced = new SynchronizedAnnouncements();
+        SidebarRig rig = await NewSidebar(session, fixture, announced);
+        FileTreeNodeViewModel source = Node(rig, "cb46-46-dup.md");
+        string displayName = source.DisplayName;
+        rig.Sidebar.SelectedNode = source;
+        announced.Clear();
+
+        LandingUnindexed("cb46-46-dup copy", () => rig.Sidebar.DuplicateCommand.Execute(null));
+        await rig.Settle();
+
+        Assert.Equal("# Dup\n", File.ReadAllText(Path.Combine(fixture.Root, "cb46-46-dup copy.md")));
+        AssertSaidThenCaveatQueued(
+            announced,
+            $"Duplicated {displayName} as cb46-46-dup copy.md.",
+            CreateOutcomes.PublishedUnindexedCaveat("cb46-46-dup copy.md", InjectedFaultReason));
+    }
+
+    /// <summary>Plan 47 CB-46 PR 46-46 (#2005): Convert Card to Note… creates
+    /// through the sidebar (its ICanvasNoteCreator). A note that lands and is
+    /// not indexed: the canvas says its confirmation, then the sidebar's
+    /// landing says the caveat, both queued. The fact puts the canvas's
+    /// confirmation in where the canvas says it: the funnel says it before
+    /// the completion posts the landing (CanvasMutationFunnel's Transact,
+    /// then CanvasConvertToNote's completion).</summary>
+    [Fact]
+    public async Task ACardConvertedToANoteThatLandedUnindexedSaysConvertedThenItsCaveatQueued()
+    {
+        using FixtureVault fixture = FixtureVault.Create(0, "fm-46-46-convert");
+        using VaultSession session = OpenScanned(fixture.Root);
+        var announced = new SynchronizedAnnouncements();
+        SidebarRig rig = await NewSidebar(session, fixture, announced);
+        const string path = "cb46-46-convert.md";
+
+        long intent = rig.Sidebar.TakeCreateIntent();
+        SlateWindows.Canvas.CanvasNoteCreateResult result = null!;
+        LandingUnindexed("cb46-46-convert", () => result = rig.Sidebar.TryCreateNote(path, "Card text\n"));
+        var landed = Assert.IsType<SlateWindows.Canvas.CanvasNoteCreateResult.Landed>(result);
+        Assert.NotNull(landed.Caveat);
+        announced.Clear();
+        var confirmed = new A11yEvent.Canvas(new CanvasA11yEvent.CanvasConvertedToNote(path));
+        announced.Add(confirmed);
+        rig.Sidebar.NoteLanded(path, landed.Caveat, intent);
+        await rig.Settle();
+
+        AssertSaidThenCaveatQueued(
+            announced,
+            SlateUniffiMethods.A11yRender(confirmed).Text,
+            CreateOutcomes.PublishedUnindexedCaveat(path, InjectedFaultReason));
+    }
+
+    /// <summary>Plan 47 CB-46 PR 46-46 (#2005): a graph ghost create goes
+    /// through the sidebar (its ISurfaceNoteCreator). A note that lands and is
+    /// not indexed: the workspace says "Created note …", then the sidebar
+    /// says the caveat, both queued. The fact puts the workspace's line in
+    /// where GraphNoteCreationCompleted says it, after the landing and before
+    /// SpeakCaveat.</summary>
+    [Fact]
+    public async Task AGhostNoteThatLandedUnindexedSaysCreatedThenItsCaveatQueued()
+    {
+        using FixtureVault fixture = FixtureVault.Create(0, "fm-46-46-ghost");
+        using VaultSession session = OpenScanned(fixture.Root);
+        var announced = new SynchronizedAnnouncements();
+        SidebarRig rig = await NewSidebar(session, fixture, announced);
+        ISurfaceNoteCreator creator = rig.Sidebar;
+        const string path = "cb46-46-ghost.md";
+
+        long intent = creator.TakeCreateIntent();
+        NoteCreateResult result = null!;
+        LandingUnindexed("cb46-46-ghost", () => result = creator.TryCreateNote(path, string.Empty));
+        var landed = Assert.IsType<NoteCreateResult.Landed>(result);
+        string? caveat = landed.Caveat;
+        Assert.NotNull(caveat);
+        announced.Clear();
+        _ = creator.NoteLanded(path, intent);
+        var created = new A11yEvent.Graph(new GraphA11yEvent.GraphStatus(
+            new GraphStatusNote.NoteCreated(path)));
+        announced.Add(created);
+        creator.SpeakCaveat(caveat);
+        await rig.Settle();
+
+        AssertSaidThenCaveatQueued(
+            announced,
+            SlateUniffiMethods.A11yRender(created).Text,
+            CreateOutcomes.PublishedUnindexedCaveat(path, InjectedFaultReason));
+    }
+
+    /// <summary>Runs <paramref name="press"/> with core's post-publish fault
+    /// armed: <c>SLATE_TEST_FAULT_AFTER_WRITE</c> holds a vault-path
+    /// substring, and a create whose path holds it writes its bytes, then
+    /// fails before its index commit. Each fact's substring names only its
+    /// own file, so a create in another class running meanwhile never meets
+    /// it.</summary>
+    private static void LandingUnindexed(string pathPart, Action press)
+    {
+        using (EnvFaultLock.Acquire())
+        {
+            Environment.SetEnvironmentVariable("SLATE_TEST_FAULT_AFTER_WRITE", pathPart);
+            try
+            {
+                press();
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable("SLATE_TEST_FAULT_AFTER_WRITE", null);
+            }
+        }
+    }
+
+    /// <summary>Plan 47 CB-46 PR 46-46 (#2005): what a reader is given after a
+    /// create that landed unindexed, each line rendered by core, in the order
+    /// it was announced. <paramref name="created"/> is said, then
+    /// <paramref name="caveat"/> once, each at Medium, so each queues (D-1:
+    /// Other / All). No line after the created sentence is High: NVDA takes a
+    /// High line as ImportantMostRecent, which cancels the line before
+    /// it.</summary>
+    private static void AssertSaidThenCaveatQueued(
+        SynchronizedAnnouncements announced, string created, string caveat)
+    {
+        RenderedAnnouncement[] spoken = [.. announced.Select(item => SlateUniffiMethods.A11yRender(item))];
+        string said = string.Join(" | ", spoken.Select(line => $"{line.Priority}: {line.Text}"));
+        int createdAt = Array.FindIndex(spoken, line => line.Text == created);
+        int caveatAt = Array.FindIndex(spoken, line => line.Text == caveat);
+        Assert.True(createdAt >= 0, $"the created sentence was not said; said: {said}");
+        Assert.True(caveatAt > createdAt, $"the caveat was not said after the created sentence; said: {said}");
+        _ = Assert.Single(spoken, line => line.Text == caveat);
+        Assert.Equal(A11yPriority.Medium, spoken[createdAt].Priority);
+        Assert.Equal(A11yPriority.Medium, spoken[caveatAt].Priority);
+        Assert.DoesNotContain(spoken.Skip(createdAt + 1), line => line.Priority == A11yPriority.High);
+    }
+
     private sealed record SidebarRig(FilesSidebarViewModel Sidebar)
     {
         /// <summary>Settle the tree after a mutation's Refresh —
