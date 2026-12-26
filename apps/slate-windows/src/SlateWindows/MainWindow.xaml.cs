@@ -3573,11 +3573,14 @@ public partial class MainWindow : Window
     /// <summary>Plan 47 CB-46 (#2249): where the keys are for <paramref name="group"/>'s pane:
     /// true on its strip or in its open tab, false on a live element anywhere else, null on
     /// nothing, on the bare window or on an element no longer shown (a prompt's keys not given
-    /// back yet, or a closed tab's). With the palette open, where they were when it opened: the
-    /// palette runs its command before it gives them back.</summary>
+    /// back yet, or a closed tab's). Plan 47 CB-46 (#2249; Codex round 1 on 46-89): with the
+    /// palette open they are in the palette, outside every pane, so a close the palette runs asks
+    /// for no landing, and the palette's own restore gives the keys back once it closes. Read
+    /// live: while a close waits on a save, UI Automation can move the keys past the palette's
+    /// seal, and they stay where it put them.</summary>
     private bool? KeysAreInTabGroup(WorkspaceGroupViewModel group)
     {
-        IInputElement? keys = _viewModel.Palette.IsOpen ? _focusBeforePalette : Keyboard.FocusedElement;
+        IInputElement? keys = Keyboard.FocusedElement;
         // Null is "not elsewhere": after a message box the keys are on nothing until WPF gives them back.
         if (keys is not (UIElement { IsVisible: true } or ContentElement) || ReferenceEquals(keys, this))
         {
