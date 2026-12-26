@@ -313,6 +313,27 @@ copy-as-Markdown call `BaseExport` and deliver core's string unmodified
 seam with the structural gates; success/failure announce the canonical
 `BasesView*` events. The quick-filter scope prompt (filtered vs all rows)
 is a modal choice whose cancel announces `BasesQuickFilterChoiceCanceled`.
+*Note 2026-12-25 (plan 47 CB-46, part 46-47, #2056):* a refusal after the
+scope question, the save dialog or the overwrite question is said too, as C13's
+dispatch backstop says one before them. A vault change that reloads the base
+while one of them is up can leave it loading or failed, or close its handle
+before the compose takes it. `BaseDocumentViewModel.ExportText` hands each
+refusal to its caller, which says it as its own failure: `BasesViewExportFailed`
+for an export and `BasesViewCopyFailed` for Copy as Markdown, with "the base is
+not ready" (`BaseDocumentViewModel.NotReadyDetail`, the backstops' words), or
+with core's detail for a compose that threw. Before, the first two said nothing
+and wrote nothing, and Copy's compose failure said the export's sentence. A
+document shut down by a vault close still says nothing. The facts, in
+`BasesExportTests`: `AnExportWhoseBaseFailedUnderTheDialogsLoopSaysSo` (the
+production scheduling; the reload runs under a native message loop in a common
+dialog's shape), `AnExportWhoseBaseFailedDuringTheSaveDialogSaysSo`,
+`AnExportWhoseBaseFailedDuringTheOverwriteQuestionSaysSo`,
+`AnExportOutsideTheVaultWhoseBaseFailedDuringTheSaveDialogSaysSo`,
+`ACopyWhoseBaseFailedDuringTheScopeQuestionSaysSo`,
+`ACopyWhoseComposeFailsSaysTheCopyFailed` and
+`AnExportWhoseHandleClosedBeforeItsComposeSaysSo`; the guards
+`AnExportWhoseComposeFailsSaysTheExportFailed` and
+`AnExportComposedAcrossTheWorkspacesCloseSaysNothing`.
 
 **C15 — Commands, chords, matrix.** All 24 static `slate.bases.*` commands +
 the dynamic `savedQuery.run.*` family are registered palette commands with
