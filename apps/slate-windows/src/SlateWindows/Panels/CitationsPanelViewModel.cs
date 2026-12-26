@@ -300,16 +300,32 @@ internal sealed class CitationsPanelViewModel : PanelWorkScheduler
         LoadError = loadError;
         NotifyStateChanged();
 
+        // Plan 47 CB-46 (#1955, comment 6958267786): the handlers run
+        // before the count, so a parked Ctrl+Shift+J that this publish
+        // answers can say its sheet carries the count.
+        var published = new RowsPublishedEventArgs();
+        RowsPublished?.Invoke(this, published);
+
         // A1: once per path, only for a NON-EMPTY set, never on a
-        // stale publish (contract 4).
+        // stale publish (contract 4). A handler can move the leaf on (a
+        // sheet's admission ends a picker), so the publish is checked
+        // again here. When a handler's sheet says the count in its own
+        // sentence the leaf's is not posted: NVDA cancels speech for the
+        // sheet's High line, and the leaf's count was cut off under it.
+        // The path counts as said either way.
         if (loadError is null
             && Rows.Count > 0
+            && !IsShutDown
+            && generation == Interlocked.Read(ref _generation)
+            && requestId == _requestId
             && !string.Equals(_announcedPath, path, StringComparison.Ordinal))
         {
             _announcedPath = path;
-            _announce(new A11yEvent.CitationsCount((uint)Rows.Count));
+            if (!published.CountSaidBySheet)
+            {
+                _announce(new A11yEvent.CitationsCount((uint)Rows.Count));
+            }
         }
-        RowsPublished?.Invoke(this, EventArgs.Empty);
     }
 
     /// <summary>Raised once per publish, BEFORE the rows are rebuilt —
@@ -319,8 +335,20 @@ internal sealed class CitationsPanelViewModel : PanelWorkScheduler
 
     /// <summary>Raised once per publish, after the rows and references
     /// are in place. Lets a caller that arrived mid-load wait for a
-    /// real answer instead of reading zero.</summary>
+    /// real answer instead of reading zero. The arguments are a
+    /// <see cref="RowsPublishedEventArgs"/>, and the leaf's count is
+    /// posted after the handlers.</summary>
     internal event EventHandler? RowsPublished;
+
+    /// <summary>Plan 47 CB-46: what <see cref="RowsPublished"/>'s handlers
+    /// tell the publish that raised it.</summary>
+    internal sealed class RowsPublishedEventArgs : EventArgs
+    {
+        /// <summary>Set by a handler whose sheet opened on this publish
+        /// and says the leaf's count in its own sentence (the citation
+        /// summary's "2 citations"), so the leaf does not say it too.</summary>
+        internal bool CountSaidBySheet { get; set; }
+    }
 
     /// <summary>
     /// Whether the SETTLED row set still contains this citation key.

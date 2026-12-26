@@ -392,7 +392,9 @@ internal sealed partial class WorkspaceViewModel
     /// tab (<see cref="ParkedSummaryCanFollow"/>).</summary>
     private WorkspaceTabViewModel? _parkedSummaryTab;
 
-    /// <summary>WB-23 (#1314): how often the parked press's handler ran.</summary>
+    /// <summary>WB-23 (#1314): how often the parked press was answered. A
+    /// publish inside a workspace action leaves the answer to the action's
+    /// end and is not counted (plan 47 CB-46).</summary>
     internal int OpenSummaryWhenPublishedInvokedForTests { get; private set; }
 
     /// <summary>WB-23 (#1314): the citations leaf no longer shows the note a
@@ -432,6 +434,18 @@ internal sealed partial class WorkspaceViewModel
             _parkedSummaryTab = successor is not null && HoldTheSameNote(successor, closed)
                 ? successor
                 : null;
+        }
+        if (_summaryParked && !Citations.IsLoading)
+        {
+            // Plan 47 CB-46 (#1988): the press survived the checks above, so
+            // the leaf is on the note it asked about, and that note's load
+            // published while the action was pumping (an unsaved-changes
+            // prompt, its save, a settling save): a park is made only while
+            // the leaf loads, and a publish outside an action answers it at
+            // once. The action is over and the prompt gone, so it is
+            // answered now. A leaf loading again (a rename the action made)
+            // keeps the press for that load's publish.
+            AnswerParkedSummary(published: null);
         }
     }
 
@@ -550,8 +564,32 @@ internal sealed partial class WorkspaceViewModel
     /// <summary>The deferred Ctrl+Shift+J landing. Detaches on the
     /// first publish either way: an answer about a different note is
     /// not an answer, and re-parking it would leave a request armed
-    /// against a question nobody asked.</summary>
+    /// against a question nobody asked.
+    ///
+    /// Plan 47 CB-46 (#1988): except a publish inside a workspace action.
+    /// One can only be dispatched there by a frame the action pumps, the
+    /// unsaved-changes prompt above all, which is a message box: the
+    /// window's admission sees no modal surface behind it, so the sheet
+    /// opened and spoke inside the box, and when the reader chose No or
+    /// Yes the open then put the next note under it. The press stays
+    /// armed instead, and the action's end answers or drops it
+    /// (<see cref="DropParkedSummaryIfNoteChanged"/>).</summary>
     private void OpenSummaryWhenPublished(object? sender, EventArgs eventArgs)
+    {
+        if (_persistenceBatchDepth > 0)
+        {
+            return;
+        }
+        AnswerParkedSummary(eventArgs as CitationsPanelViewModel.RowsPublishedEventArgs);
+    }
+
+    /// <summary>Answer the parked press: open the summary when the leaf is
+    /// still on the note it asked about. When <paramref name="published"/>
+    /// is the publish that answers it and the sheet opened, the sheet's
+    /// sentence carries the leaf's count, and the leaf leaves its own out
+    /// (plan 47 CB-46, #1955 comment 6958267786). Read after the open, so a
+    /// refused admission keeps the count.</summary>
+    private void AnswerParkedSummary(CitationsPanelViewModel.RowsPublishedEventArgs? published)
     {
         OpenSummaryWhenPublishedInvokedForTests++;
         Citations.RowsPublished -= OpenSummaryWhenPublished;
@@ -561,7 +599,14 @@ internal sealed partial class WorkspaceViewModel
         _parkedSummaryTab = null;
         if (string.Equals(Citations.Path, asked, StringComparison.Ordinal))
         {
+            CitationSummaryViewModel? before = CitationSummary;
             OpenCitationSummary();
+            if (published is not null
+                && CitationSummary is { } opened
+                && !ReferenceEquals(opened, before))
+            {
+                published.CountSaidBySheet = true;
+            }
         }
     }
 
