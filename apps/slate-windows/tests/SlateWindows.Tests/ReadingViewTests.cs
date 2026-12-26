@@ -2711,6 +2711,65 @@ public sealed partial class ReadingViewTests
         });
     }
 
+    /// <summary>
+    /// Plan 47 CB-46 (#1999, Codex round 2): the reading view lets go of the
+    /// note and binds it again while the reader's switch into reading mode
+    /// is still fetching, as a view mounted again does with the tab still
+    /// shown. The rebind finds the complete projection from before the
+    /// switch and shows it at once, and the switch's retired refresh still
+    /// owes the reader an answer: the rebind re-fetches the note, and its
+    /// rebuild says the notice again.
+    /// </summary>
+    [Fact]
+    public void ARebindBeforeTheSwitchLandsSaysTheNotice()
+    {
+        RunSta(() =>
+        {
+            using var fixture = FixtureVault.Create(1, "reading-notice-rebind");
+            File.WriteAllText(Path.Combine(fixture.Root, "note0.md"), NoteOverTheCeiling());
+            using var session = VaultSession.OpenFilesystem(fixture.Root);
+            using var cancel = new CancelToken();
+            session.ScanInitial(cancel);
+
+            var announced = new List<A11yEvent>();
+            using var tab = NoticeTab(session, "note0.md");
+            using var reading = new SlateWindows.Reading.ReadingContentViewModel(
+                session, tab, announced.Add);
+            int completed = 0;
+            reading.ProjectionCompleted += () => completed++;
+            var surface = new ReadingSurface { Model = reading };
+            reading.Activate();
+            WaitForProjection(reading, () => completed, 0);
+            Assert.Equal(1, DegradedNotices(announced));
+            object? shown = reading.Document;
+
+            // To the editor and back, the switch's refresh held in its fetch.
+            using var gate = new System.Threading.ManualResetEventSlim(false);
+            reading.Deactivate();
+            reading.FetchFaultForTests = () =>
+            {
+                _ = gate.Wait(TimeSpan.FromSeconds(30));
+                return null;
+            };
+            reading.Activate();
+            Assert.True(reading.RefreshInFlight, "premise: the switch's refresh is in flight");
+
+            // The view lets go of the note and binds it again: the fast path
+            // shows the projection from before the switch.
+            int before = completed;
+            surface.Model = null;
+            surface.Model = reading;
+            Assert.Same(shown, reading.Document);
+            gate.Set();
+            reading.FetchFaultForTests = null;
+            Assert.True(
+                reading.RefreshInFlight,
+                "the rebind did not re-fetch the projection the switch asked for");
+            WaitForProjection(reading, () => completed, before);
+            Assert.Equal(2, DegradedNotices(announced));
+        });
+    }
+
     /// <summary>Plan 47 CB-46: a note past the 2,000-block ceiling, one
     /// paragraph a block.</summary>
     private static string NoteOverTheCeiling()

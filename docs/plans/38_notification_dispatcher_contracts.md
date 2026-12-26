@@ -1028,8 +1028,8 @@ and 5).
   tab, a restored tab and a reopened tab
   each have a new model, which says it once; a rescan's reload has a new
   model too, which shows the notice under the rescan's one sentence and
-  counts it as heard. Facts: `ReadingViewTests` (seven) and
-  `ReadingShellToggleTests` (one).
+  counts it as heard. Facts: `ReadingViewTests` (eight) and
+  `ReadingShellToggleTests` (four).
 - **No undo step back across another writer's bytes** (the plan lead's word
   of 2026-11-17; ruling 8). A property write, a bulk rename, a Bases cell
   write, a tag edit, a link rewrite and the catch-up put the new bytes into

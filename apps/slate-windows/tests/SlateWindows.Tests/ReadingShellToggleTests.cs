@@ -462,6 +462,212 @@ public sealed class ReadingShellToggleTests
         }
     }, TimeSpan.FromSeconds(180), "The reading shell fast-path edit fixture timed out.");
 
+    /// <summary>
+    /// Plan 47 CB-46 (#1999, Codex round 2): Split Right mounts the group's
+    /// view again with the same tab shown, and the reader has not left the
+    /// tab. The reader takes a long note to the editor and back to reading
+    /// mode, and the split runs while the switch's fetch is held. The
+    /// old reading view lets go of the note and a new one rebuilds it, and
+    /// that rebuild answers the reader's switch: the notice is said again.
+    /// </summary>
+    [Fact]
+    public void ASplitBeforeTheSwitchLandsStillSaysTheNotice() => StaThread.RunPumped(() =>
+    {
+        using FixtureVault fixture = FixtureVault.Create(0, "reading-shell-notice-split");
+        File.WriteAllText(Path.Combine(fixture.Root, "long.md"), LongNote());
+        using VaultSession session = VaultSession.OpenFilesystem(fixture.Root);
+        using (var cancel = new CancelToken())
+        {
+            session.ScanInitial(cancel);
+        }
+        var announced = new List<A11yEvent>();
+        using var gate = new System.Threading.ManualResetEventSlim(false);
+        (MainWindow shell, VaultLifecycleViewModel lifecycle, WorkspaceViewModel workspace) =
+            ShowShell(fixture.Root, session, announced);
+        try
+        {
+            WorkspaceTabViewModel longTab = OpenTab(workspace, "long.md");
+            ReadingContentViewModel reading = ToReadingModeHeardOnce(longTab, announced);
+            int completed = 0;
+            reading.ProjectionCompleted += () => completed++;
+            ReadingSurface? before = null;
+            Assert.True(
+                PumpedDispatcher.PumpUntil(() => (before = SurfaceOf(shell, reading)) is not null),
+                "the long note's reading view never showed");
+
+            SwitchBackToReadingWithTheFetchHeld(longTab, reading, gate, edit: false);
+
+            // Split Right while the switch's fetch is held: the long note stays
+            // its group's shown tab, and the group's view is mounted again.
+            int built = completed;
+            workspace.SplitRightCommand.Execute(null);
+            ReadingSurface? after = null;
+            Assert.True(
+                PumpedDispatcher.PumpUntil(
+                    () => (after = SurfaceOf(shell, reading)) is not null && !ReferenceEquals(after, before),
+                    TimeSpan.FromSeconds(30)),
+                "premise: the split did not mount the long note's reading view again");
+            // Premise: the old reading view let go of the note.
+            Assert.NotSame(reading, before!.Model);
+            Assert.Same(longTab, workspace.Groups.Single(group => group.Tabs.Contains(longTab)).ActiveTab);
+
+            // The fetch goes on, and the new view's rebuild completes.
+            reading.FetchFaultForTests = null;
+            gate.Set();
+            Assert.True(
+                PumpedDispatcher.PumpUntil(() => completed > built && Settled(reading), TimeSpan.FromSeconds(60)),
+                "the long note's rebuild in the new reading view never completed");
+            Assert.Equal(2, Notices(announced));
+        }
+        finally
+        {
+            gate.Set();
+            CloseShell(shell, lifecycle, workspace);
+        }
+    }, TimeSpan.FromSeconds(180), "The reading shell split notice fixture timed out.");
+
+    /// <summary>
+    /// Plan 47 CB-46 (#1999, Codex round 2): closing the other pane collapses
+    /// the split and mounts the long note's group again with its tab still
+    /// shown, which is no leave either. The note is in reading mode beside an
+    /// editor pane on it. The reader goes to the editor and back to reading
+    /// mode, and the other pane closes while the switch's fetch is held. The
+    /// rebuild in the view mounted again answers the switch: the notice is
+    /// said again.
+    /// </summary>
+    [Fact]
+    public void ACollapseBeforeTheSwitchLandsStillSaysTheNotice() => StaThread.RunPumped(() =>
+    {
+        using FixtureVault fixture = FixtureVault.Create(0, "reading-shell-notice-collapse");
+        File.WriteAllText(Path.Combine(fixture.Root, "long.md"), LongNote());
+        using VaultSession session = VaultSession.OpenFilesystem(fixture.Root);
+        using (var cancel = new CancelToken())
+        {
+            session.ScanInitial(cancel);
+        }
+        var announced = new List<A11yEvent>();
+        using var gate = new System.Threading.ManualResetEventSlim(false);
+        (MainWindow shell, VaultLifecycleViewModel lifecycle, WorkspaceViewModel workspace) =
+            ShowShell(fixture.Root, session, announced);
+        try
+        {
+            WorkspaceTabViewModel longTab = OpenTab(workspace, "long.md");
+            ReadingContentViewModel reading = ToReadingModeHeardOnce(longTab, announced);
+            int completed = 0;
+            reading.ProjectionCompleted += () => completed++;
+
+            // Split Right: the long note in reading mode beside an editor pane on it.
+            workspace.SplitRightCommand.Execute(null);
+            WorkspaceGroupViewModel? other = null;
+            Assert.True(
+                PumpedDispatcher.PumpUntil(() =>
+                    (other = workspace.Groups.SingleOrDefault(group => !group.Tabs.Contains(longTab)))
+                        is { ActiveTab: { Path: "long.md" } }),
+                "Split Right never opened the note in a second pane");
+            ReadingSurface? before = null;
+            Assert.True(
+                PumpedDispatcher.PumpUntil(
+                    () => (before = SurfaceOf(shell, reading)) is not null && Settled(reading),
+                    TimeSpan.FromSeconds(60)),
+                "the long note's reading view never showed beside the split");
+            Assert.Equal(1, Notices(announced));
+
+            SwitchBackToReadingWithTheFetchHeld(longTab, reading, gate, edit: false);
+
+            // The other pane closes while the switch's fetch is held: the split
+            // collapses, and the long note's group is mounted again with the
+            // note still its shown tab.
+            workspace.SelectGroupFromKeyboardFocus(other!);
+            Assert.Same(other, workspace.ActiveGroup);
+            int built = completed;
+            workspace.ClosePaneCommand.Execute(null);
+            ReadingSurface? after = null;
+            Assert.True(
+                PumpedDispatcher.PumpUntil(
+                    () => workspace.Groups.Count == 1
+                        && (after = SurfaceOf(shell, reading)) is not null
+                        && !ReferenceEquals(after, before),
+                    TimeSpan.FromSeconds(30)),
+                "premise: the collapse did not mount the long note's reading view again");
+            // Premise: the old reading view let go of the note.
+            Assert.NotSame(reading, before!.Model);
+            Assert.Same(longTab, workspace.ActiveGroup.ActiveTab);
+
+            // The fetch goes on, and the rebuild in the view mounted again completes.
+            reading.FetchFaultForTests = null;
+            gate.Set();
+            Assert.True(
+                PumpedDispatcher.PumpUntil(() => completed > built && Settled(reading), TimeSpan.FromSeconds(60)),
+                "the long note's rebuild after the collapse never completed");
+            Assert.Equal(2, Notices(announced));
+        }
+        finally
+        {
+            gate.Set();
+            CloseShell(shell, lifecycle, workspace);
+        }
+    }, TimeSpan.FromSeconds(180), "The reading shell collapse notice fixture timed out.");
+
+    /// <summary>
+    /// Plan 47 CB-46 (#1999, Codex round 2): the reader switches a long note
+    /// back to reading mode and goes back to the editor before the switch's
+    /// projection lands. The projection still completes, in the editor, and
+    /// says nothing: the reader left reading mode, so the ask went. A later
+    /// switch over the note as that projection built it builds nothing and
+    /// says nothing, as before.
+    /// </summary>
+    [Fact]
+    public void ABackToTheEditorBeforeTheSwitchLandsSaysNoNotice() => StaThread.RunPumped(() =>
+    {
+        using FixtureVault fixture = FixtureVault.Create(0, "reading-shell-notice-editor");
+        File.WriteAllText(Path.Combine(fixture.Root, "long.md"), LongNote());
+        using VaultSession session = VaultSession.OpenFilesystem(fixture.Root);
+        using (var cancel = new CancelToken())
+        {
+            session.ScanInitial(cancel);
+        }
+        var announced = new List<A11yEvent>();
+        using var gate = new System.Threading.ManualResetEventSlim(false);
+        (MainWindow shell, VaultLifecycleViewModel lifecycle, WorkspaceViewModel workspace) =
+            ShowShell(fixture.Root, session, announced);
+        try
+        {
+            WorkspaceTabViewModel longTab = OpenTab(workspace, "long.md");
+            ReadingContentViewModel reading = ToReadingModeHeardOnce(longTab, announced);
+            int completed = 0;
+            reading.ProjectionCompleted += () => completed++;
+
+            // An edit of the reader's own while in the editor, so the switch
+            // builds the projection again rather than finding it unchanged.
+            SwitchBackToReadingWithTheFetchHeld(longTab, reading, gate, edit: true);
+
+            // Back to the editor before the switch's projection lands; the
+            // switch's refresh is still in flight there.
+            int built = completed;
+            longTab.ToggleViewMode();
+            Assert.False(longTab.IsReadingMode);
+            Assert.True(reading.RefreshInFlight, "premise: going back to the editor retired the switch's refresh");
+            reading.FetchFaultForTests = null;
+            gate.Set();
+            Assert.True(
+                PumpedDispatcher.PumpUntil(() => completed > built && Settled(reading), TimeSpan.FromSeconds(60)),
+                "the switch's projection never completed in the editor");
+            Assert.Equal(1, Notices(announced));
+
+            // Back to reading mode over the note as that projection built it.
+            longTab.ToggleViewMode();
+            Assert.True(
+                PumpedDispatcher.PumpUntil(() => Settled(reading), TimeSpan.FromSeconds(60)),
+                "the switch back to reading mode never settled");
+            Assert.Equal(1, Notices(announced));
+        }
+        finally
+        {
+            gate.Set();
+            CloseShell(shell, lifecycle, workspace);
+        }
+    }, TimeSpan.FromSeconds(180), "The reading shell editor notice fixture timed out.");
+
     /// <summary>Opens a note in a new tab of the active group and returns
     /// the tab once it is the active one.</summary>
     private static WorkspaceTabViewModel OpenTab(WorkspaceViewModel workspace, string path)
@@ -520,6 +726,110 @@ public sealed class ReadingShellToggleTests
     private static bool CaretIn(ReadingSurface surface, string text) =>
         surface.CaretPosition.Paragraph is { } paragraph
         && new TextRange(paragraph.ContentStart, paragraph.ContentEnd).Text.Contains(text, StringComparison.Ordinal);
+
+    /// <summary>Plan 47 CB-46: a note past the 2,000-block ceiling, one
+    /// paragraph a block.</summary>
+    private static string LongNote()
+    {
+        var text = new System.Text.StringBuilder();
+        for (int i = 0; i < ReadingContentViewModel.MaximumRenderedBlocks + 100; i++)
+        {
+            text.Append("Block ").Append(i).Append(".\n\n");
+        }
+        return text.ToString();
+    }
+
+    /// <summary>The real MainWindow over a workspace with production
+    /// scheduling, shown off screen and never activated, as the facts above
+    /// show it; every announcement lands in <paramref name="announced"/>.</summary>
+    private static (MainWindow Shell, VaultLifecycleViewModel Lifecycle, WorkspaceViewModel Workspace) ShowShell(
+        string root,
+        VaultSession session,
+        List<A11yEvent> announced)
+    {
+        RuntimeHelpers.RunClassConstructor(typeof(Application).TypeHandle);
+        var shell = new MainWindow();
+        var lifecycle = Assert.IsType<VaultLifecycleViewModel>(shell.DataContext);
+        FieldInfo placement = typeof(MainWindow).GetField("_windowPlacement", BindingFlags.NonPublic | BindingFlags.Instance)
+            ?? throw new Xunit.Sdk.XunitException("MainWindow no longer holds its placement in _windowPlacement; "
+                + "the fact must not show the shell against the user's placement store.");
+        placement.SetValue(shell, new WindowPlacementManager(shell, new WindowStateStore(Path.Combine(root, "window-state.json"))));
+        ResourceDictionary[] layers = ThemeManager.DictionariesFor(SlateTheme.Light, highContrast: false);
+        for (int index = 0; index < layers.Length; index++)
+        {
+            shell.Resources.MergedDictionaries.Insert(index, layers[index]);
+        }
+        shell.WindowStartupLocation = WindowStartupLocation.Manual;
+        shell.Left = -20_000;
+        shell.Top = -20_000;
+        shell.ShowActivated = false;
+        shell.ShowInTaskbar = false;
+        var workspace = new WorkspaceViewModel(
+            session,
+            root,
+            () => [],
+            item =>
+            {
+                lock (announced)
+                {
+                    announced.Add(item);
+                }
+            },
+            startInteractionBackgroundWork: true,
+            preferencesStore: new AppPreferencesStore(Path.Combine(root, "preferences.json")));
+        SetProperty(lifecycle, nameof(VaultLifecycleViewModel.Workspace), workspace);
+        SetProperty(lifecycle, nameof(VaultLifecycleViewModel.IsVaultOpen), true);
+        shell.Show();
+        PumpedDispatcher.Drain();
+        return (shell, lifecycle, workspace);
+    }
+
+    /// <summary>The teardown the facts above run.</summary>
+    private static void CloseShell(MainWindow shell, VaultLifecycleViewModel lifecycle, WorkspaceViewModel workspace)
+    {
+        workspace.Panels.Shutdown();
+        SetProperty(lifecycle, nameof(VaultLifecycleViewModel.IsVaultOpen), false);
+        SetProperty(lifecycle, nameof(VaultLifecycleViewModel.Workspace), null);
+        shell.Close();
+        workspace.Dispose();
+    }
+
+    /// <summary>Plan 47 CB-46: switches a long note's tab to reading mode and
+    /// waits for its first projection, which says the notice once.</summary>
+    private static ReadingContentViewModel ToReadingModeHeardOnce(WorkspaceTabViewModel tab, List<A11yEvent> announced)
+    {
+        tab.ToggleViewMode();
+        ReadingContentViewModel reading = Assert.IsType<ReadingContentViewModel>(tab.Reading);
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => Settled(reading) && Notices(announced) == 1, TimeSpan.FromSeconds(60)),
+            "the long note's first projection never said its notice");
+        return reading;
+    }
+
+    /// <summary>Plan 47 CB-46: the reader takes a reading tab to the editor,
+    /// adds a paragraph of their own at the top when <paramref name="edit"/>
+    /// says so, and switches back to reading mode; the switch's refresh is
+    /// held in its fetch until the gate opens.</summary>
+    private static void SwitchBackToReadingWithTheFetchHeld(
+        WorkspaceTabViewModel tab,
+        ReadingContentViewModel reading,
+        System.Threading.ManualResetEventSlim gate,
+        bool edit)
+    {
+        tab.ToggleViewMode();
+        if (edit)
+        {
+            tab.EditorDocument!.Insert(0, "The reader's own paragraph.\n\n");
+        }
+        reading.FetchFaultForTests = () =>
+        {
+            _ = gate.Wait(TimeSpan.FromSeconds(30));
+            return null;
+        };
+        tab.ToggleViewMode();
+        Assert.True(tab.IsReadingMode, "premise: the switch back to reading mode did not run");
+        Assert.True(reading.RefreshInFlight, "premise: the switch's refresh is in flight");
+    }
 
     /// <summary>A UIA client's walk of the window: every peer's name and
     /// children, as a client's descendant search asks for them.</summary>
