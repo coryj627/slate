@@ -259,11 +259,19 @@ internal sealed partial class WorkspaceViewModel
             return;
         }
 
-        if (Citations.IsLoading)
+        if (Citations.IsLoading || _persistenceBatchDepth > 0)
         {
             // DEFER, never drop: a keypress that produces nothing reads
             // as a dead key, which is the same failure the Ctrl+J
             // design forbids.
+            //
+            // Plan 47 CB-46 (#1988, red team finding 3): a press inside a
+            // workspace action is deferred too, loaded or not. It can only
+            // arrive through a frame the action pumps (the save the
+            // unsaved-changes prompt's Yes runs, with the window enabled),
+            // and the action may then put another note under the sheet. The
+            // action's end answers it, or drops it if the note changed
+            // (DropParkedSummaryIfNoteChanged).
             //
             // The parked request carries the NOTE IT WAS ASKED ABOUT.
             // Without that it fired on the next publish of whatever was
@@ -453,10 +461,11 @@ internal sealed partial class WorkspaceViewModel
         if (_summaryParked && !Citations.IsLoading)
         {
             // Plan 47 CB-46 (#1988): the press survived the checks above, so
-            // the leaf is on the note it asked about, and that note's load
-            // published while the action was pumping (an unsaved-changes
-            // prompt, its save, a settling save): a park is made only while
-            // the leaf loads, and a publish outside an action answers it at
+            // the leaf is on the note it asked about and has published it.
+            // Either the load published while the action was pumping (an
+            // unsaved-changes prompt, its save, a settling save), or the
+            // press was made inside the action with the leaf loaded (red
+            // team finding 3); outside an action a publish answers a park at
             // once. The action is over and the prompt gone, so it is
             // answered now. A leaf loading again (a rename the action made)
             // keeps the press for that load's publish.
