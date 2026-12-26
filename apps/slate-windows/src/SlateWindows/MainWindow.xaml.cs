@@ -1246,6 +1246,7 @@ public partial class MainWindow : Window
         if (_observedWorkspace is not null)
         {
             _observedWorkspace.EditorPaneFocusRequested -= Workspace_EditorPaneFocusRequested;
+            _observedWorkspace.KeysAreInTabGroup = null;
             _observedWorkspace.CanvasNodeLandingRequested -= Workspace_CanvasNodeLandingRequested;
             _observedWorkspace.PropertyChanged -= Workspace_CanvasSheetChanged;
             _observedWorkspace.PropertyChanged -= ModalSource_PropertyChanged;
@@ -1266,6 +1267,8 @@ public partial class MainWindow : Window
             // DS-14: a pane that steps aside with the keys in it says so.
             workspace.KeysAreInPane = pane =>
                 (pane == ShellSidebar.Files ? (UIElement)FilesPaneBorder : RightPaneBorder).IsKeyboardFocusWithin;
+            // Plan 47 CB-46 (#2249): a reader's tab close lands the keys only from their pane.
+            workspace.KeysAreInTabGroup = KeysAreInTabGroup;
             workspace.WorkspaceRowWidth = ((FrameworkElement)WorkspaceColumns.Parent).ActualWidth;
             workspace.IsChoosingLeafByArrow = () => _railArrow;
             workspace.EditorPaneFocusRequested += Workspace_EditorPaneFocusRequested;
@@ -1474,6 +1477,11 @@ public partial class MainWindow : Window
         // another sidebar by then, the landing runs as before.
         FilesSidebarViewModel? sidebar = _observedFileSidebar;
         long landing = sidebar?.NewestLanding ?? 0;
+        // Plan 47 CB-46 (#2249; the red team's sweep on 46-89): a tab close's landing. WPF runs
+        // the keys and clicks the reader makes meanwhile before it, so it re-reads where the keys
+        // are at its turn, as the strip's landing does: keys taken out of the pane (an F6, a
+        // click in another pane) stay there.
+        bool afterAClose = sender is WorkspaceViewModel { LandingFollowsAClose: true };
         _ = _focusRequests.Post(
             Dispatcher,
             DispatcherPriority.Input,
@@ -1482,6 +1490,11 @@ public partial class MainWindow : Window
                 if (sidebar is not null
                     && ReferenceEquals(_observedFileSidebar, sidebar)
                     && sidebar.NewestLanding != landing)
+                {
+                    return;
+                }
+
+                if (afterAClose && KeysAreInTabGroup(group) == false)
                 {
                     return;
                 }
@@ -2760,15 +2773,44 @@ public partial class MainWindow : Window
     private void TabStrip_PreviewKeyDown(KeyEventArgs e)
     {
         // DS-8 (#1809): Delete on a focused tab closes it, through the close button's
-        // command, so an unsaved tab's prompt runs the same way. Imperative for the same
-        // reason as the Files tree's: a KeyBinding would eat Delete in the editor.
+        // close, so an unsaved tab's prompt runs the same way. Imperative for the same
+        // reason as the Files tree's: a KeyBinding would eat Delete in the editor. Plan 47
+        // CB-46 (#2249): Delete is the one strip key that keeps the keys on the strip, on the
+        // tab that takes the closed one's place, so a reader can close several in a row, one
+        // press each. Ctrl+F4 and Ctrl+W from the strip are close commands and land in the
+        // next note.
         ModifierKeys modifiers = Keyboard.Modifiers;
         if (e.Key == Key.Delete && modifiers == ModifierKeys.None
             && OpenModalSurface is null
             && Keyboard.FocusedElement is TabItem { DataContext: WorkspaceTabViewModel focused }
             && _viewModel.Workspace is WorkspaceViewModel workspace)
         {
-            workspace.CloseTabCommand.Execute(focused);
+            // The keys are back on the next tab before the key's next repeat, so a held Delete
+            // would close tab after tab: a repeat, as the keyboard marks it, closes nothing.
+            if (HeldKey.IsRepeating(e))
+            {
+                e.Handled = true;
+                return;
+            }
+
+            // The pane is the one the close answers once its admission is over (Codex round 1
+            // on 46-89): while an unsaved tab's save runs, the reader can go on to another tab.
+            if (workspace.CloseTabFromTheStrip(focused) is { ActiveTab: WorkspaceTabViewModel next } group)
+            {
+                // After the tab control's own move, which takes the keys into the next tab's
+                // header when the closed tab held them. A newer landing supersedes this one,
+                // keys the reader took out of the pane during a prompt stay there, and so do
+                // keys in a note's text.
+                _ = _editorLandings.Withdraw();
+                _ = _focusRequests.Post(Dispatcher, DispatcherPriority.Input, () =>
+                {
+                    if (IsStillTheLandingTab(group, next) && KeysAreInTabGroup(group) != false && !KeysAreInANotesText())
+                    {
+                        _ = FocusActiveTabItem(group);
+                    }
+                });
+            }
+
             e.Handled = true;
         }
     }
@@ -3537,6 +3579,41 @@ public partial class MainWindow : Window
 
         tabs.UpdateLayout();
         return tabs.ItemContainerGenerator.ContainerFromItem(activeTab) is TabItem item && item.Focus();
+    }
+
+    /// <summary>Plan 47 CB-46 (#2249): where the keys are for <paramref name="group"/>'s pane:
+    /// true on its strip or in its open tab, false on a live element anywhere else, null on
+    /// nothing, on the bare window or on an element no longer shown (a prompt's keys not given
+    /// back yet, or a closed tab's). Plan 47 CB-46 (#2249; Codex round 1 on 46-89): with the
+    /// palette open they are in the palette, outside every pane, so a close the palette runs asks
+    /// for no landing, and the palette's own restore gives the keys back once it closes. Read
+    /// live: while a close waits on a save, UI Automation can move the keys past the palette's
+    /// seal, and they stay where it put them.</summary>
+    private bool? KeysAreInTabGroup(WorkspaceGroupViewModel group)
+    {
+        IInputElement? keys = Keyboard.FocusedElement;
+        // Null is "not elsewhere": after a message box the keys are on nothing until WPF gives them back.
+        if (keys is not (UIElement { IsVisible: true } or ContentElement) || ReferenceEquals(keys, this))
+        {
+            return null;
+        }
+
+        return ReferenceEquals(FindAncestorDataContext<WorkspaceGroupViewModel>((DependencyObject)keys), group);
+    }
+
+    /// <summary>Plan 47 CB-46 (#2249; Codex round 1 on 46-89): whether the keys are in a
+    /// note's text or its reading view, where a strip landing gives way.</summary>
+    private static bool KeysAreInANotesText()
+    {
+        for (DependencyObject? node = Keyboard.FocusedElement as DependencyObject; node is not null; node = ParentOf(node))
+        {
+            if (node is SlateTextEditor or Reading.ReadingSurface)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>The reading surface showing <paramref name="tab"/> (R-10):

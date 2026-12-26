@@ -511,12 +511,30 @@ internal sealed partial class WorkspaceViewModel
         Groups.Count < WorkspacePersistence.MaxGroups
         && ActiveGroup.ActiveTab is { Item.Kind: not WorkspaceItemKind.Graph };
 
-    private void CloseTab(object? parameter)
+    /// <summary>Closes <paramref name="parameter"/>'s tab. Plan 47 CB-46 (#2249): a reader's
+    /// close command (<paramref name="landTheKeys"/>) that closes its pane's open tab with the
+    /// keys in that pane asks the one landing funnel for the next tab, so the keys go to its
+    /// text, or its reading view when it reads, and not to the first stop in its header, where
+    /// the tab control's own move puts them. Where the keys are is read as the reader pressed
+    /// and read again once admission is over. Any other close moves no keys: a tab that wasn't
+    /// open, a pane the keys aren't in or left during the prompt, the pane's last tab, and a
+    /// Bases delete. A close from the strip hears from <paramref name="stripOwes"/> which pane
+    /// still owes the keys the next tab's place on its strip: the closed tab's, when that tab was
+    /// still its pane's open one once admission was over.</summary>
+    private void CloseTab(object? parameter, bool landTheKeys = false, Action<WorkspaceGroupViewModel>? stripOwes = null)
     {
         if (parameter is not WorkspaceTabViewModel tab)
         {
             return;
         }
+
+        // Where the keys are, read as the reader pressed, before admission can pump a prompt
+        // that takes them; read again below once admission is over.
+        WorkspaceGroupViewModel? asked = GroupOf(tab);
+        bool keysInThePane = landTheKeys
+            && asked is not null
+            && ReferenceEquals(asked.ActiveTab, tab)
+            && KeysAreInTabGroup?.Invoke(asked) == true;
 
         // Admission may pump — the modal prompt, and a save-before-close
         // with the window enabled (#1280) — so the group is re-resolved by
@@ -534,6 +552,17 @@ internal sealed partial class WorkspaceViewModel
         }
 
         int index = group.Tabs.IndexOf(tab);
+        // Plan 47 CB-46 (#2249): a tab closed while another is open leaves that one open, as
+        // on the Mac. By place alone the tab after the closed one took over, and the tab
+        // control handed it the keys.
+        bool wasOpen = ReferenceEquals(group.ActiveTab, tab);
+        // Admission may have pumped (#1280), so nothing read before it stands alone: the same
+        // pane, its open tab, and keys that went nowhere else meanwhile. Keys on nothing are a
+        // prompt's, not yet given back, and do not count as elsewhere.
+        keysInThePane = keysInThePane
+            && ReferenceEquals(group, asked)
+            && wasOpen
+            && KeysAreInTabGroup?.Invoke(group) != false;
         // The closed tab is named among the tabs it leaves, BEFORE it leaves
         // them (codex PR 3 round 8); its successor, below, after.
         string closedName = group.SpokenNameOf(tab);
@@ -552,10 +581,15 @@ internal sealed partial class WorkspaceViewModel
         ReleaseGraphDocumentIfUnreferenced();
         WorkspaceTabViewModel? successor = group.Tabs.Count == 0
             ? null
-            : group.Tabs[Math.Min(index, group.Tabs.Count - 1)];
+            : !wasOpen && group.ActiveTab is WorkspaceTabViewModel open && group.Tabs.Contains(open)
+                ? open
+                : group.Tabs[Math.Min(index, group.Tabs.Count - 1)];
         group.ActiveTab = successor;
+        // The successor is named active only in the active pane: a tab closed in another pane
+        // leaves that pane as it was, and "y is active" would name a tab the reader isn't in.
         _announce(new A11yEvent.TabClosed(
-            closedName, successor is null ? null : group.SpokenNameOf(successor)));
+            closedName,
+            successor is null || !ReferenceEquals(ActiveGroup, group) ? null : group.SpokenNameOf(successor)));
         if (group.Tabs.Count == 0 && Groups.Count > 1)
         {
             RemoveEmptyGroup(group);
@@ -563,7 +597,42 @@ internal sealed partial class WorkspaceViewModel
 
         RaiseCommandStates();
         Persist();
+        if (keysInThePane
+            && successor is not null
+            && ReferenceEquals(ActiveGroup, group)
+            && ReferenceEquals(group.ActiveTab, successor))
+        {
+            RequestActiveEditorFocus(afterAClose: true);
+        }
+
+        // Plan 47 CB-46 (#2249; Codex round 1 on 46-89): from the pane and its open tab as
+        // admission left them, not as the reader pressed. A tab that was no longer open when its
+        // save landed leaves the open one, and the keys the reader took to it, alone.
+        if (stripOwes is not null
+            && wasOpen
+            && successor is not null
+            && ReferenceEquals(group.ActiveTab, successor))
+        {
+            stripOwes(group);
+        }
     }
+
+    /// <summary>Plan 47 CB-46 (#2249): Delete on a focused tab in the strip, which keeps the
+    /// keys on the strip (the owner's call): the close button's close, an unsaved tab's prompt
+    /// included, without the landing in the text. Answers the pane whose strip still owes the
+    /// keys the next tab's place, or null when none does.</summary>
+    internal WorkspaceGroupViewModel? CloseTabFromTheStrip(WorkspaceTabViewModel tab)
+    {
+        WorkspaceGroupViewModel? owed = null;
+        RunWorkspaceMutation(() => CloseTab(tab, stripOwes: group => owed = group));
+        return owed;
+    }
+
+    /// <summary>Plan 47 CB-46 (#2249): where the keys are for a pane of tabs, which the window
+    /// answers: true on its strip or in its open tab, false on a live element anywhere else,
+    /// null on nothing (a prompt's keys not given back yet). Null with no window, where no
+    /// close moves keys.</summary>
+    internal Func<WorkspaceGroupViewModel, bool?>? KeysAreInTabGroup { get; set; }
 
     private void RemoveEmptyGroup(WorkspaceGroupViewModel group)
     {
@@ -1361,15 +1430,30 @@ internal sealed partial class WorkspaceViewModel
     /// asked, under the window's slot before the request exists, and never
     /// under an open modal surface (<c>MainWindow.FocusEditorPane</c>).
     /// </summary>
-    internal void RequestActiveEditorFocus()
+    /// <param name="afterAClose">Plan 47 CB-46 (#2249; the red team's sweep on 46-89): a reader's
+    /// tab close asks, and the window's landing gives way at its turn to keys the reader took out
+    /// of the pane since (<see cref="LandingFollowsAClose"/>).</param>
+    internal void RequestActiveEditorFocus(bool afterAClose = false)
     {
         // W7-7 PR 8 (R-10): this request supersedes a landing the window
         // holds — in this pane or in the one it leaves — so that landing is
         // withdrawn NOW, before its content can arrive ahead of this request's
         // own (queued) landing and seat focus there.
         WithdrawHeldShellRegionLanding();
-        EditorPaneFocusRequested?.Invoke(this, ActiveGroup);
+        LandingFollowsAClose = afterAClose;
+        try
+        {
+            EditorPaneFocusRequested?.Invoke(this, ActiveGroup);
+        }
+        finally
+        {
+            LandingFollowsAClose = false;
+        }
     }
+
+    /// <summary>Plan 47 CB-46 (#2249): true only while <see cref="RequestActiveEditorFocus"/>
+    /// raises a reader's tab close's landing, for the window to read as it queues it.</summary>
+    internal bool LandingFollowsAClose { get; private set; }
 
     private void AnnounceActivePane()
     {
