@@ -708,12 +708,19 @@ public sealed class GraphEndToEndTests
             "the build never landed");
         Assert.Null(document.DiagramError);
         GraphDiagramModel model = document.DiagramModel!;
-        const uint Sixty = 3 * GraphLayoutDriver.IterationsPerStep;
+        const uint Sixty = SixtiethIteration;
         Assert.Equal(60u, Sixty);
+        // #1955 7578633837: the frame the driver published at the sixtieth
+        // tick, not the latest: in a loaded process a fourth step can land
+        // before the pump looks.
+        using var sixtiethTick = new SixtiethTickWatch(model);
         Assert.True(
-            PumpedDispatcher.PumpUntil(() => model.LastFrame is { } frame && frame.Iteration >= Sixty, TimeSpan.FromSeconds(60)),
+            PumpedDispatcher.PumpUntil(() => sixtiethTick.Frame is not null || sixtiethTick.PassedAt is not null, TimeSpan.FromSeconds(60)),
             "the driver never reached the sixtieth tick");
-        LayoutFrame sixtieth = model.LastFrame!;
+        Assert.True(
+            sixtiethTick.PassedAt is null,
+            $"the driver's first frame after the build was at tick {sixtiethTick.PassedAt}, past the sixtieth, so the sixtieth tick's frame was never seen");
+        LayoutFrame sixtieth = sixtiethTick.Frame!;
         Assert.Equal(Sixty, sixtieth.Iteration);
         Assert.False(sixtieth.Converged);
         window.UpdateLayout();
@@ -735,7 +742,7 @@ public sealed class GraphEndToEndTests
         // The sixtieth tick's positions through the SHELL's driver and model
         // equal the golden's layout section, quantised as the serializer
         // quantises them.
-        var positionOf = diagram.VisibleIds.ToDictionary(id => KeyOf(diagram, id), id => model.Positions[id]);
+        var positionOf = diagram.VisibleIds.ToDictionary(id => KeyOf(diagram, id), id => sixtiethTick.Positions![id]);
         foreach ((string key, long x, long y) in layout)
         {
             GraphPoint point = positionOf[key];
@@ -866,6 +873,63 @@ public sealed class GraphEndToEndTests
     });
 
     private static GraphRowCopy RowCopyOf(GraphTopologyNode node) => GraphDocumentViewModel.RowCopyOf(node);
+
+    /// <summary>The golden's layout section is the sixtieth tick: three of
+    /// the driver's steps.</summary>
+    private const uint SixtiethIteration = 3 * GraphLayoutDriver.IterationsPerStep;
+
+    /// <summary>
+    /// #1955 7578633837: keeps the frame the driver applies at the sixtieth
+    /// tick, and the positions the model adopted from it, as the driver
+    /// applies it. The driver steps on its own timer, so by the time a pump
+    /// reads <see cref="GraphDiagramModel.LastFrame"/> a fourth step can
+    /// have landed (a CI run read tick 80). A frame already past the
+    /// sixtieth when the watch starts, or the first one it sees, is kept in
+    /// <see cref="PassedAt"/>, so that case fails as itself.
+    /// </summary>
+    private sealed class SixtiethTickWatch : IDisposable
+    {
+        private readonly GraphDiagramModel _model;
+
+        public SixtiethTickWatch(GraphDiagramModel model)
+        {
+            _model = model;
+            if (model.LastFrame is { } last)
+            {
+                See(last);
+            }
+            model.Driver.FrameApplied += See;
+        }
+
+        /// <summary>The sixtieth tick's frame, once applied.</summary>
+        public LayoutFrame? Frame { get; private set; }
+
+        /// <summary>The model's positions as that frame left them.</summary>
+        public IReadOnlyDictionary<ulong, GraphPoint>? Positions { get; private set; }
+
+        /// <summary>The tick of a frame past the sixtieth seen before the
+        /// sixtieth itself; null otherwise.</summary>
+        public uint? PassedAt { get; private set; }
+
+        public void Dispose() => _model.Driver.FrameApplied -= See;
+
+        private void See(LayoutFrame frame)
+        {
+            if (Frame is not null || PassedAt is not null)
+            {
+                return;
+            }
+            if (frame.Iteration == SixtiethIteration)
+            {
+                Frame = frame;
+                Positions = _model.Positions;
+            }
+            else if (frame.Iteration > SixtiethIteration)
+            {
+                PassedAt = frame.Iteration;
+            }
+        }
+    }
 
     // --- F1, fact 4: the config round trip ----------------------------------
 
