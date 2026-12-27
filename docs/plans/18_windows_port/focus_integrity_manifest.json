@@ -12,6 +12,8 @@
     "collection SlateWindows.FilesSidebarViewModel.AdoptSettings Shortcuts": "guard: FilesPaneBorder",
     "collection SlateWindows.FilesSidebarViewModel.ApplyTags Tags": "FilesRegionLandingTests.ANestedTagsRefreshUnderTheKeysKeepsTheAppliedTagsRow",
     "collection SlateWindows.FilesSidebarViewModel.AssignShortcut Shortcuts": "guard: FilesPaneBorder",
+    "collection SlateWindows.FilesSidebarViewModel.EmptyTheDualPane DualPaneFiles": "guard: FilesPaneBorder",
+    "collection SlateWindows.FilesSidebarViewModel.ListThePaneFolderAt DualPaneFiles": "guard: FilesPaneBorder",
     "collection SlateWindows.FilesSidebarViewModel.LoadDualPane DualPaneFiles": "guard: FilesPaneBorder",
     "collection SlateWindows.FilesSidebarViewModel.OrderLevel rows": "FilesPinRowsTests.APinKeepsThePinnedRowAndEveryRowItDoesNotDisplace",
     "collection SlateWindows.FilesSidebarViewModel.PublishFilterResults FilterResults": "FilesRegionLandingTests.AFilterReRunKeepsEveryResultRowAndTheSelectedResult",

@@ -121,7 +121,16 @@ public partial class MainWindow : Window
         ContentPaneBorder.GotKeyboardFocus += KeysLeftTheFilesPane;
         RightPaneBorder.GotKeyboardFocus += KeysLeftTheFilesPane;
         ShellStatusBar.GotKeyboardFocus += KeysLeftTheFilesPane;
-        SelectorFocus.SetOwnLanding(dualPane, () => SelectorFocus.FocusFirstOrSelectedItem(dualPane) || LandOnFilesTree());
+        // Plan 47 CB-46 (46-18c): a relist takes the list's own selection, so
+        // a row of the new listing that is the sidebar's selection (a picked
+        // row the follow seated at its file's new path) takes the keys before
+        // the first row. It is focused, never selected, so nothing commits.
+        SelectorFocus.SetOwnLanding(dualPane, () =>
+            (_viewModel.FileSidebar is { SelectedNode: { } picked } sidebar
+                && sidebar.DualPaneFiles.Contains(picked)
+                && SelectorFocus.FocusItem(dualPane, picked))
+            || SelectorFocus.FocusFirstOrSelectedItem(dualPane)
+            || LandOnFilesTree());
         // DS-16: a restore onto the strip or More panels lands where the rail does now:
         // the open panel's row, or More panels when the menu holds it (Codex round 1).
         SelectorFocus.SetOwnLanding(RightPaneLeavesList, LandOnRail);
@@ -2685,7 +2694,7 @@ public partial class MainWindow : Window
         }
         else if (e.Key == Key.Escape && Keyboard.Modifiers == ModifierKeys.None)
         {
-            // Plan 47 CB-46 (#1955; the red team's F8): the box gives back the
+            // Plan 47 CB-46 (#1955): the box gives back the
             // name of the file it names.
             _viewModel.FileSidebar?.GiveTheNameBoxItsNameBack();
 
@@ -2708,8 +2717,8 @@ public partial class MainWindow : Window
     /// left the key alone on a landing's row that was not the selection, a
     /// file the reader could not hear; that row is now the one they take. The
     /// populated tree holding the keys itself (a landing that took nothing,
-    /// <see cref="LandingTreeView"/>) is on no row, so they take nothing there
-    /// (the red team's F6); an empty tree leaves them to the selection, as
+    /// <see cref="LandingTreeView"/>) is on no row, so they take nothing there;
+    /// an empty tree leaves them to the selection, as
     /// before.</summary>
     private bool FilesKeysAreOnTheActionRow() =>
         Keyboard.FocusedElement is TreeViewItem { DataContext: var node }
@@ -3074,13 +3083,6 @@ public partial class MainWindow : Window
         }
     }
 
-    /// <summary>W7-7 (R-3, codex PR 2 round 4): Escape in the Files filter
-    /// field is a user clear — the Clear filter button's and the palette's
-    /// Clear Sidebar Filter — while a filter or tag scope is active; with
-    /// nothing filtering the key is left unhandled for the window's own
-    /// Escape. The <c>windows.sidebarFilter.clear</c> chord row
-    /// (<c>ChordScope.SidebarFilter</c>); the field's HelpText speaks it
-    /// (contract 39 N-1).</summary>
     private void TabStrip_PreviewKeyDown(KeyEventArgs e)
     {
         // DS-8 (#1809): Delete on a focused tab closes it, through the close button's
@@ -3126,6 +3128,13 @@ public partial class MainWindow : Window
         }
     }
 
+    /// <summary>W7-7 (R-3): Escape in the Files filter
+    /// field is a user clear — the Clear filter button's and the palette's
+    /// Clear Sidebar Filter — while a filter or tag scope is active; with
+    /// nothing filtering the key is left unhandled for the window's own
+    /// Escape. The <c>windows.sidebarFilter.clear</c> chord row
+    /// (<c>ChordScope.SidebarFilter</c>); the field's HelpText speaks it
+    /// (contract 39 N-1).</summary>
     private void SidebarFilterTextBox_PreviewKeyDown(object sender, KeyEventArgs e)
     {
         ModifierKeys modifiers = Keyboard.Modifiers;
@@ -3152,7 +3161,7 @@ public partial class MainWindow : Window
     /// of the window's import cancellation. With no such row the box only
     /// names a new item, and once the rename has ended focus is back in the
     /// tree: either way the import keeps the key.</summary>
-    /// <remarks>Plan 47 CB-46 (#1955; the red team's F8 and N5): the row is
+    /// <remarks>Plan 47 CB-46 (#1955): the row is
     /// the file the box names (<see cref="FilesSidebarViewModel.NameBoxNamesAFile"/>),
     /// the row F2, a selection or the keys filled it from, while a list holds
     /// its row, shown or not.</remarks>

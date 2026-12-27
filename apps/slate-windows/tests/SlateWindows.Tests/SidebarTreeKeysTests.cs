@@ -1315,7 +1315,7 @@ public sealed class SidebarTreeKeysTests : IDisposable
     });
 
     /// <summary>
-    /// Plan 47 CB-46 (#2178; the red team's M1 on 46-18c): F2 on an
+    /// Plan 47 CB-46 (#2178): F2 on an
     /// unselected folder makes it the selection, and the dual pane follows
     /// the selection: it lists that folder's files, as a reader's pick of the
     /// folder does, while the name field is open and after Escape closes it.
@@ -1588,7 +1588,7 @@ public sealed class SidebarTreeKeysTests : IDisposable
     });
 
     /// <summary>
-    /// Plan 47 CB-46 (#2178; the red team's item 1 on 46-18c v5): a date
+    /// Plan 47 CB-46 (#2178): a date
     /// group's header holds no file to rename. With a note selected, Group by
     /// date on, and the keys on a header, F2 opens no name field, leaves the
     /// keys on the header, the selection on the note and the name box as it

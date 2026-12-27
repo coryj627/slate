@@ -183,7 +183,7 @@ internal sealed class FileTreeNodeViewModel : BindableBase
                 _owner?.FolderCollapsed(this);
             }
 
-            // Plan 47 CB-46 (#1955; the red team's F3 and N4): a row the keys
+            // Plan 47 CB-46 (#1955): a row the keys
             // came from inside it is hidden or shown again.
             _owner?.KeysRowsChanged();
         }
@@ -1139,13 +1139,12 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
     /// was hidden, Slate deleted its file), and no row the keys were on since
     /// is shown. The File actions refuse until the keys land on a row again. A
     /// gone header counts too, so Unpin All in Folder never falls back to the
-    /// selection's folder (the red team's G).</summary>
+    /// selection's folder.</summary>
     internal bool TheKeysRowIsGone => (_keysRowRecorded || _lastOnKey is not null) && ActionRow is null;
 
     /// <summary>Plan 47 CB-46 (#1955): whether the name box names a file a list
     /// still holds a row for, so its Escape is the box's (#1272). A file deleted,
-    /// by Slate or outside it, ends it once the publication takes its row (the
-    /// red team's H and R2).</summary>
+    /// by Slate or outside it, ends it once the publication takes its row.</summary>
     internal bool NameBoxNamesAFile => NamedFileRow() is not null;
 
     /// <summary>Plan 47 CB-46 (#1955): the window's record that a row of
@@ -1443,8 +1442,7 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
         _keysRowRecorded &= !choiceEnds;
         _lastOnKey = null;
         // The box shows a name without leading spaces, as its setter leaves
-        // it, so the file's name is compared that way (the carry's twin, the
-        // red team's F5 on 46-65).
+        // it, so the file's name is compared that way (the carry's twin).
         if (ActionRow is { IsPlaceholder: false, IsGroupHeader: false } taken
             && !string.Equals(taken.Path, _nameBoxPath, StringComparison.Ordinal)
             && string.Equals(MutationName, _nameBoxName?.TrimStart(), StringComparison.Ordinal))
@@ -1508,11 +1506,10 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
     /// list shows a row there; a deleted one never does. A delete leaves the
     /// box naming its file, as a delete outside Slate does: once no list holds
     /// the file's row, the box names no file a list holds, so Rename renames
-    /// nothing and never gives the box's text to another row (the red team's
-    /// R2). Only a delete asks the File actions' states now: a carry waits for
+    /// nothing and never gives the box's text to another row. Only a delete
+    /// asks the File actions' states now: a carry waits for
     /// the publication that lists the row at its new path and asks then, so a
-    /// Rename pressed by its button keeps the keys on it (the red team's
-    /// B).</summary>
+    /// Rename pressed by its button keeps the keys on it.</summary>
     private void KeysRowFollows(Func<string, string?> transform)
     {
         bool deleted = false;
@@ -1547,13 +1544,13 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
             && !string.Equals(carried, named, StringComparison.Ordinal))
         {
             string carriedName = carried[(carried.LastIndexOf('/') + 1)..];
-            // Codex round 2 on 46-65: a box that shows its file's own name
+            // A box that shows its file's own name
             // follows the file to its new name, as an undo's rename back gave
             // it on main; a name the reader typed stays, and the publication's
             // seat keeps it (SelectSilently). Only the text changes, never to or
             // from nothing, so no File action's state is asked again. The box
             // shows a name as its setter leaves it, without leading spaces, so
-            // the names are compared and written that way (the red team's F5).
+            // the names are compared and written that way.
             if (string.Equals(_mutationName, _nameBoxName?.TrimStart(), StringComparison.Ordinal))
             {
                 _ = SetField(ref _mutationName, carriedName.TrimStart(), nameof(MutationName));
@@ -1569,7 +1566,7 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
         }
     }
 
-    /// <summary>Plan 47 CB-46 (#1955; the red team's N4): something that can
+    /// <summary>Plan 47 CB-46 (#1955): something that can
     /// change what <see cref="ActionRow"/> resolves to changed (a publication,
     /// a filter run, a dual pane listing or toggle, a row opened or closed,
     /// Slate's delete of the row). The File actions' states are asked again while a chosen
@@ -1698,7 +1695,7 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
     /// actions are on no row before any choice, or on a date group's header or
     /// a placeholder, Rename renames
     /// nothing and, when the keys' row is gone, says the palette's sentence
-    /// for an unavailable command, as the palette does (the red team's R1: a
+    /// for an unavailable command, as the palette does (such as a
     /// press between Slate's own rename or move and the publication that lists
     /// the row). Otherwise, while the name box names a file a list holds a row
     /// for, Rename takes that file, as the box's Enter does
@@ -1749,13 +1746,12 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
     private FileTreeNodeViewModel? NamedFileRow() =>
         _nameBoxPath is { } path ? NamedRow(path) : null;
 
-    /// <summary>Plan 47 CB-46 (#1955; the red team's F8 and H): Escape in the
+    /// <summary>Plan 47 CB-46 (#1955): Escape in the
     /// name box gives back the name of the file it names while a list holds
     /// its row; with none, the selection's, and the box names the selection
-    /// then, so its text and its file agree (Codex round 3 on 46-65): a box
-    /// that showed the selection's name for another file kept that file, and
-    /// once a file came back at its path, Enter gave it the selection's
-    /// name.</summary>
+    /// then, so its text and its file agree: a box that shows the
+    /// selection's name never keeps another file, so a file that comes back
+    /// at its path never takes the selection's name from Enter.</summary>
     internal void GiveTheNameBoxItsNameBack()
     {
         if (NamedFileRow() is not null && _nameBoxName is { } name)
@@ -1917,13 +1913,21 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
         {
             // WB-6 (S1): the publication keeps rows now, so the row that held
             // the selection may still be shown, or hidden in a collapsed
-            // group; every other selected tree node lets go of it.
-            ClearOtherTreeSelections(node);
+            // group; every other selected tree node lets go of it. A list's
+            // row (the filter results, the dual pane) leaves the tree's own
+            // selected row as it is, as the setter and SeatTheKeysRow leave
+            // it, so the list's hand-off when it is hidden still finds that
+            // row (HandAnUnshownSelectionToTheTree).
+            if (!IsListRow(node))
+            {
+                ClearOtherTreeSelections(node);
 
-            // The view half (verification 1): without the container's
-            // IsSelected, the restore was invisible and the next arrow
-            // key jumped to the tree top and opened the first file.
-            node.IsSelected = true;
+                // The view half: the container's IsSelected shows the
+                // restore, so the next arrow key moves on from this row, not
+                // from the tree's top, where it would open the first file.
+                node.IsSelected = true;
+            }
+
             // Plan 47 CB-46 (#1955): a seat of a row of the chosen file in
             // another list takes the choice with it, and ends a close's mark.
             _ = TheChoiceGoesWithTheSelection();
@@ -1947,7 +1951,7 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
             // one: Slate's rename carried the box to the new path
             // (KeysRowFollows), so the box names this file already, and the
             // keys may have left the Files pane since, which ends the record
-            // but keeps the box (Codex rounds 2 and 3 on 46-65).
+            // but keeps the box.
             if ((!_keysRowRecorded || ReferenceEquals(node, ChosenRow()))
                 && !string.Equals(reseatOf ?? previous?.Path, node.Path, StringComparison.Ordinal))
             {
@@ -2116,8 +2120,23 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
             {
                 // Plan 47 CB-40 (#1669, D7): the dual pane's row no list
                 // shows any more goes back to the tree.
+                FileTreeNodeViewModel? before = SelectedNode;
                 HandAnUnshownSelectionToTheTree(pickedRowOnly: false);
-                // Plan 47 CB-46 (#1955; the red team's F2): a dual pane row the
+                // Plan 47 CB-46 (46-18c): the row the hand-off
+                // selects names the name box, as main's silent seat names it,
+                // so its Enter renames that row, with main's sentence. The box
+                // kept a file no shown list holds a row for, and Enter said
+                // the palette's sentence for an unavailable command where main
+                // asks core to rename the seated row. Only this hand-off names
+                // the box; every other silent seat keeps 46-65's rule.
+                if (SelectedNode is { IsPlaceholder: false, IsGroupHeader: false } handed
+                    && !string.Equals(handed.Path, before?.Path, StringComparison.Ordinal))
+                {
+                    NameTheBox(handed);
+                }
+
+                EmptyTheDualPane();
+                // Plan 47 CB-46 (#1955): a dual pane row the
                 // keys came from is in no shown list now, and the File actions go
                 // off under the keys.
                 KeysRowsChanged();
@@ -2392,6 +2411,13 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
         }
     }
 
+    /// <summary>Test seam (Plan 47 CB-46, 46-18c): answers the dual pane's
+    /// files-only listing in the session's place: the files-only branch of
+    /// <see cref="LoadDirectoryLevel"/>, which only <see cref="LoadDualPane"/>
+    /// takes. The load's failure report and the pane's own handling of it stay
+    /// the product's. Unset, the session answers.</summary>
+    internal Func<string, Paging, CancelToken, DirListingPage>? DualPaneFilesPageForTests { get; set; }
+
     private DirectoryLevel LoadDirectoryLevel(
         string parentPath,
         int level,
@@ -2415,7 +2441,7 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
                     parentPath,
                     new Paging(null, checked((uint)lookaheadLimit)),
                     nativeCancellation)
-                : _session.ListDirFilesPage(
+                : (DualPaneFilesPageForTests ?? _session.ListDirFilesPage)(
                     parentPath,
                     new Paging(null, checked((uint)lookaheadLimit)),
                     nativeCancellation);
@@ -3652,6 +3678,9 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
             {
                 RetargetRequested?.Invoke(change.OldPath, change.NewPath);
                 TransformStoredPaths(change.OldPath, change.NewPath, change.IsDirectory, deleted: false);
+                // Plan 47 CB-46 (46-18c): each item carries the dual pane's
+                // folder, as a single Move To does.
+                NoteWhereThePaneFolderMoved(change.OldPath, change.NewPath, change.IsDirectory);
             }
 
             // Plan 47 CB-9b (CD5(b); F9): clean tabs follow the rewritten
@@ -3929,6 +3958,21 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
         DualPaneFiles.Any(row =>
             !row.IsPlaceholder && string.Equals(ParentPath(row.Path), folderPath, StringComparison.Ordinal));
 
+    /// <summary>Plan 47 CB-46 (46-18c): a dual pane turned off
+    /// holds nothing. Its rows go, and the record of where its folder moved
+    /// (NoteWhereThePaneFolderMoved) with them, so no mutation while it is
+    /// off is noted, and the pane turned on shows only what it lists then. A
+    /// read that fails shows it empty and says "Could not load folder files"
+    /// (LoadDualPane). It showed the old rows again, which can name paths a
+    /// rename gave to other files, for Delete and Rename to act on.</summary>
+    private void EmptyTheDualPane()
+    {
+        DualPaneFiles.Clear();
+        _paneFolderListed = null;
+        _paneFolderMovedTo = null;
+        _paneRowsNowAt = null;
+    }
+
     private void LoadDualPane(string parentPath)
     {
         if (!IsDualPaneEnabled)
@@ -3953,6 +3997,19 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
             {
                 DualPaneFiles.Add(item);
             }
+
+            // Plan 47 CB-46 (46-18c): a listing is read from the
+            // index as it is now, so the record of where the pane's folder moved
+            // (NoteWhereThePaneFolderMoved) belonged to the rows it replaced, and
+            // goes with them. A picked folder or a seat's own listing then never
+            // follows an earlier folder, and no row of it is seated as that
+            // folder's file. A publication takes the record
+            // before it lists (ConsumePendingSelection). A read that fails lists
+            // nothing and keeps it. Where its files went (_paneRowsNowAt) goes
+            // with it too.
+            _paneFolderListed = null;
+            _paneFolderMovedTo = null;
+            _paneRowsNowAt = null;
 
             if (level.Truncated)
             {
@@ -4420,9 +4477,12 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
 
         BatchSelectionCount = _batchChecked.Count;
 
-        // Plan 47 CB-46 (#1955; the red team's N3): the row the keys came from
+        // Plan 47 CB-46 (#1955): the row the keys came from
         // and the file the name box names follow too.
         KeysRowFollows(Transform);
+        // Plan 47 CB-46 (46-18c): so do the dual pane's files,
+        // for the publication's follow of a row picked before it lands.
+        CarryThePaneRows(Transform);
 
         _historyIndex = Math.Clamp(_historyIndex, -1, _history.Count - 1);
         // Codex round 2: a failed settings write must not vanish under
