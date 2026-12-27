@@ -366,8 +366,6 @@ public sealed partial class FilesRegionLandingTests
         host.Initialize();
         List<string> opened = TrackOpens(host);
         FileTreeNodeViewModel d = ShowThePaneOf(host, "d");
-        d.IsExpanded = true;
-        Settle(host);
         host.HoldTreeWork();
         host.Sidebar.MutationName = "m";
         Assert.True(host.Sidebar.TryRenameRow(d), "premise: d was not renamed");
@@ -377,9 +375,7 @@ public sealed partial class FilesRegionLandingTests
         Settle(host);
         Assert.Equal(["d/a.md", "d/b.md", "d/c.md"], PanePathsNow(host));
         FileTreeNodeViewModel m = host.Sidebar.RootNodes.Single(node => node.Path == "m");
-        Assert.True(
-            PumpedDispatcher.PumpUntil(() => m.Children.Any(child => child.Path == "m/a.md")),
-            "premise: the tree does not show m/a.md");
+        ExpandAndList(host, m);
 
         host.HoldTreeWork();
         host.Sidebar.MutationName = "n.md";

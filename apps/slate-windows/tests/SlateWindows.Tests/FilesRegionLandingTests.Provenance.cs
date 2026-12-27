@@ -606,7 +606,8 @@ public sealed partial class FilesRegionLandingTests
     /// selection lets go of the retired path, as main's failed re-bind did;
     /// kept, it would point every File action at a file that no longer
     /// exists. The row is picked with the keys (plan 47 CB-46, #1955), so the
-    /// File actions take it.</summary>
+    /// File actions take it, and the pane relists docs at the rename's
+    /// publication (#2110), so they take the renamed file's row after.</summary>
     [Fact]
     public void ADualPaneRenameWithItsFolderCollapsedLeavesNoSelectionOnTheOldPath() => RunSta(() =>
     {
@@ -625,26 +626,31 @@ public sealed partial class FilesRegionLandingTests
         Settle(host);
 
         Assert.True(File.Exists(Path.Combine(host.Root, "docs", "aa.md")), "premise: the rename did not land");
-        AssertNoSelectionAndNoSelectionVerbs(host, "the rename");
+        AssertNoSelectionAndTheActionsTake(host, "docs/aa.md", "the rename");
         Assert.Empty(opened);
     });
 
-    /// <summary>The sidebar selects nothing, so the selection's verbs are
-    /// off: Rename, Delete and Move To (the red team's Minor 3 (d): any other
-    /// re-seat would leave them on).</summary>
-    private static void AssertNoSelectionAndNoSelectionVerbs(Host host, string step)
+    /// <summary>The sidebar selects nothing, and the keys are on the dual
+    /// pane's row of <paramref name="path"/>, a file on disk, which the File
+    /// actions take.</summary>
+    private static void AssertNoSelectionAndTheActionsTake(Host host, string path, string step)
     {
         Assert.True(host.Sidebar.SelectedNode is null, $"{step}: the selection is {host.Sidebar.SelectedNode?.Path}, not nothing");
-        Assert.False(host.Sidebar.RenameCommand.CanExecute(null), $"{step}: Rename is on");
-        Assert.False(host.Sidebar.DeleteCommand.CanExecute(null), $"{step}: Delete is on");
-        Assert.False(host.Sidebar.MoveToCommand.CanExecute(null), $"{step}: Move To is on");
+        Assert.True(File.Exists(Path.Combine(host.Root, path)), $"premise: {step} left no {path} on disk");
+        FileTreeNodeViewModel row = host.Sidebar.DualPaneFiles.Single(file => file.Path == path);
+        Assert.True(
+            Keyboard.FocusedElement is ListBoxItem { DataContext: FileTreeNodeViewModel keys } && ReferenceEquals(keys, row),
+            $"{step}: the keys are on {Keyboard.FocusedElement}, not on the pane's {path}");
+        Assert.Same(row, host.Sidebar.ActionRow);
     }
 
     /// <summary>D2 (c) with Slate's own move: the dual pane's row moved
     /// through Move To. Into a folder the tree has opened, the named
     /// successor seats on both halves (CB-39's slot); into one it has not,
-    /// the selection lets go of the retired path. The row is picked with the
-    /// keys (plan 47 CB-46, #1955), so Move To takes it.</summary>
+    /// the selection lets go of the retired path, and the pane, relisted at
+    /// the move's publication (#2110), lands the keys on the row that stayed.
+    /// The row is picked with the keys (plan 47 CB-46, #1955), so Move To
+    /// takes it.</summary>
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -680,7 +686,7 @@ public sealed partial class FilesRegionLandingTests
         }
         else
         {
-            AssertNoSelectionAndNoSelectionVerbs(host, "the move");
+            AssertNoSelectionAndTheActionsTake(host, "docs/b.md", "the move");
         }
     });
 
