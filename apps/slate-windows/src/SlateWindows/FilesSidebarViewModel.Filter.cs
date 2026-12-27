@@ -19,6 +19,10 @@ internal sealed partial class FilesSidebarViewModel
     /// (<see cref="ShowTransientStatus"/>).</summary>
     private const string FilteringFilesStatus = "Filtering files…";
 
+    /// <summary>The Files line of a filter whose results the list does not
+    /// show: a query core refused, and a run the close cancelled.</summary>
+    private const string FilterNotAppliedStatus = "Filter could not be applied.";
+
     private readonly SynchronizationContext? _filterUiContext;
     private readonly Func<Action, CancellationToken, Task> _runFilterWorker;
     private readonly Func<CancellationToken, Task> _filterDelay;
@@ -363,7 +367,7 @@ internal sealed partial class FilesSidebarViewModel
         {
             // Plan 47 CB-16 (#1791, W9): transient. The run's outcome or
             // failure writes its own line; a successor writes; a cancel with
-            // no successor (CancelFilter) and an ended filter put it back.
+            // no successor (CancelPendingFilter) and an ended filter put it back.
             ShowTransientStatus(FilteringFilesStatus);
         }
 
@@ -381,7 +385,29 @@ internal sealed partial class FilesSidebarViewModel
         }
     }
 
+    /// <summary>The close's cancel: a run still pending refuses the close, and
+    /// no run follows it. Plan 47 CB-46 (#1955): the field keeps its text, so
+    /// the rows of an earlier run would stand under a query they do not
+    /// answer. They go as a failed run's rows go, leaving a picked result
+    /// detached for the next run that decides, and the Files line says the filter
+    /// could not be applied, silently: the close's refusal is what is spoken.
+    /// The next run, typed or a publication's, lists the field's results and
+    /// writes its own line.</summary>
     internal bool CancelFilter()
+    {
+        bool wasPending = CancelPendingFilter();
+        if (wasPending && IsFilterActive)
+        {
+            PublishFilterResults([], decidesMatching: false);
+            KeysRowsChanged();
+            WriteFilterStatus(FilterNotAppliedStatus);
+            FilterRowsPublished?.Invoke(this, RowsPublishedEventArgs.SelectionKept);
+        }
+
+        return wasPending;
+    }
+
+    private bool CancelPendingFilter()
     {
         bool wasPending = IsFiltering;
         if (wasPending)
@@ -401,7 +427,7 @@ internal sealed partial class FilesSidebarViewModel
 
     internal Task CancelFilterAndGetCompletion()
     {
-        CancelFilter();
+        _ = CancelPendingFilter();
         return FilterCompletion;
     }
 
@@ -782,7 +808,7 @@ internal sealed partial class FilesSidebarViewModel
             exception is VaultException or FormatException or ArgumentOutOfRangeException)
         {
             HostLog.Write(HostDiagnosticEvent.SidebarFilterFailed, exception);
-            return new FilterOutcome([], 0, string.Empty, "Filter could not be applied.");
+            return new FilterOutcome([], 0, string.Empty, FilterNotAppliedStatus);
         }
     }
 

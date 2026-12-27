@@ -196,7 +196,7 @@ A tests-first commit carries every fact below, the core and FFI variants and fun
 22. `ALineWrittenWhileTheRefreshRanWins`: a failure detail written between the request and the publication stays.
 23. `SidebarTagFilterTests.cs:339` stays green.
 24. `APlainRefreshWithASettingsNoticeWritesNoCount`: the notice alone.
-25. `AFilterTheCloseCancelledPutsBackItsLine` (P3a, and with an automatic run superseding the user's), and `AFieldOfSpacesEndsTheFilterLineSilently` (P3b).
+25. `AFilterTheCloseCancelledSaysItCouldNotBeApplied` (P3a, renamed by CB-46, whose line says so; and with an automatic run superseding the user's), and `AFieldOfSpacesEndsTheFilterLineSilently` (P3b).
 
 **Censuses.** `FocusIntegrityManifestCensus` holds with the new and renamed `MF` rows. `A11yTriggerParityCensus` holds after `--write`. `A11yCorpusCensus` holds.
 
