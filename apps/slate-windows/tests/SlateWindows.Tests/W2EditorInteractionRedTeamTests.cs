@@ -341,6 +341,26 @@ public sealed class W2EditorInteractionRedTeamTests
             () => Assert.NotNull(EditorInteractionCoordinator.DecodeImage(svgs[3], "image/svg+xml", out _)));
     }
 
+    /// <summary>#2171: how long the ceiling fact holds each of its four
+    /// decodes before the release.</summary>
+    private static readonly TimeSpan CeilingHold = TimeSpan.FromSeconds(20);
+
+    /// <summary>#2171: the four held decodes' budget. A decode's budget runs
+    /// from its call, before its body starts, and the fact waits up to
+    /// <see cref="WaitUntil"/>'s 10 s for all four to start; so the budget
+    /// outlasts that wait and the hold together, and a hold that runs out
+    /// reports first, as itself, rather than as an abandoned decode.</summary>
+    private const int CeilingDecodeBudgetMilliseconds = 60_000;
+
+    /// <summary>#2171: the ceiling fact's held decodes are never abandoned
+    /// before their hold runs out.</summary>
+    [Fact]
+    public void TheCeilingFactsHeldDecodesOutlastTheirHold() =>
+        Assert.True(
+            TimeSpan.FromMilliseconds(CeilingDecodeBudgetMilliseconds) > CeilingHold + WaitUntilBound,
+            $"a held decode's budget of {CeilingDecodeBudgetMilliseconds} ms ends before the {WaitUntilBound.TotalSeconds:0} s "
+            + $"start wait and the {CeilingHold.TotalSeconds:0} s hold have both run out");
+
     /// <summary>#1581 (the plan 45 XB-10b review): decodes waited on from
     /// several threads at once count against a hard ceiling, so callers that
     /// all pass the abandoned cap before any is abandoned cannot pile up
@@ -356,11 +376,11 @@ public sealed class W2EditorInteractionRedTeamTests
         Thread[] callers = Enumerable.Range(0, EditorInteractionCoordinator.MaxLiveSvgDecodes)
             .Select(index => new Thread(() => WithSvgDecodeSeams(
                 slots,
-                budgetMilliseconds: 10_000,
+                budgetMilliseconds: CeilingDecodeBudgetMilliseconds,
                 body: (_, _) =>
                 {
                     Interlocked.Increment(ref started);
-                    if (!release.Wait(TimeSpan.FromSeconds(20)))
+                    if (!release.Wait(CeilingHold))
                     {
                         Volatile.Write(ref ranOut, true);
                     }
@@ -391,7 +411,10 @@ public sealed class W2EditorInteractionRedTeamTests
                 Volatile.Read(ref ranOut),
                 "a parked decode was to be held across the refusal, and its 20 s bound ran out before the release");
             // None was abandoned: their callers are still waiting.
-            Assert.Equal(0, Volatile.Read(ref slots.Abandoned));
+            int abandoned = Volatile.Read(ref slots.Abandoned);
+            Assert.True(
+                abandoned == 0,
+                $"{abandoned} held decode(s) passed their {CeilingDecodeBudgetMilliseconds} ms budget and were abandoned while held");
         }
         finally
         {
@@ -1696,8 +1719,10 @@ public sealed class W2EditorInteractionRedTeamTests
         }
     }
 
+    private static readonly TimeSpan WaitUntilBound = TimeSpan.FromSeconds(10);
+
     private static void WaitUntil(Func<bool> condition) =>
-        Assert.True(SpinWait.SpinUntil(condition, TimeSpan.FromSeconds(10)), "timed out");
+        Assert.True(SpinWait.SpinUntil(condition, WaitUntilBound), "timed out");
 
     /// <summary>Every host diagnostic written while alive, from any thread,
     /// chained to whatever observer was installed before.</summary>
