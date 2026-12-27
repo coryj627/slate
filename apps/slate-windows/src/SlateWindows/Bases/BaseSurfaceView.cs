@@ -375,9 +375,9 @@ internal sealed class BaseSurfaceView : UserControl
     /// <summary>Plan 47 CB-46 (#2177): whether the keys left this surface's open edit for another
     /// tab while this surface's tab is still open: another tab itself in any group, or another
     /// group's content. That is a tab switch, so the grid commits the edit WPF ends as the keys
-    /// leave; every other ending of WPF's own cancels, as before. A control inside a tab, its
-    /// close button on this tab or another (Codex round 2 on 46-66), is no tab switch: the press
-    /// that takes the keys there is the start of a close.</summary>
+    /// leave; every other ending of WPF's own cancels. A control inside a tab, such as the close
+    /// button of this tab or another, is no tab switch: the press that takes the keys there is
+    /// the start of a close.</summary>
     private bool TheKeysLeftForAnotherTab()
     {
         if (!IsOpenHere(Tab) || Keyboard.FocusedElement is not System.Windows.Media.Visual focused)
@@ -1031,9 +1031,9 @@ internal sealed class BaseSurfaceView : UserControl
             columns.Add(new AccessibleGridColumn
             {
                 Header = column.Label,
-                // Plan 47 CB-46 (#2177), the lead's round 2: WPF rebuilds a cell for an item
-                // that is no row (its disconnected item) as the grid leaves the window's tree with
-                // the cell still editing. That cell is never shown, and shows nothing.
+                // Plan 47 CB-46 (#2177): WPF rebuilds a cell for an item that is no row (its
+                // disconnected item) as the grid leaves the window's tree with the cell still
+                // editing. That cell is never shown, and shows nothing.
                 Cell = row => row is BaseGridRowViewModel bound ? bound.DisplayAt(columnIndex) : string.Empty,
                 IsRowHeader = column.Role == ColumnRole.Primary,
                 IsExternallySortable = true,

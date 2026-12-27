@@ -145,11 +145,11 @@ public sealed partial class SearchFieldPublicationTests
         Assert.Equal(before, host.Read(CountedNote));
     });
 
-    /// <summary>Codex round 1 on 46-66: a publication that lands while the edit is open is held
-    /// until the edit ends, and the click on another group's tab lets it go as WPF ends the edit
-    /// itself. The draft is still written once, to topic-41 and no other note, and the base says
-    /// the outcome once. With the row read after the held render had replaced the rows, the commit
-    /// was handed an item that is no row, and threw.</summary>
+    /// <summary>A publication that lands while the edit is open is held until the edit ends, and
+    /// the click on another group's tab lets it go as WPF ends the edit itself. The draft is still
+    /// written once, to topic-41 and no other note, and the base says the outcome once. The row
+    /// the commit writes is read before the held render replaces the rows; read after it, the row
+    /// is an item that is no row, and the commit throws.</summary>
     [Fact]
     public void TabSwitch_ToAnotherGroupWithAPublicationHeldWritesTheDraftOnceToItsNote() => Sta(() =>
     {
@@ -249,11 +249,10 @@ public sealed partial class SearchFieldPublicationTests
         Assert.Equal(before, host.Read(EditedNote));
     });
 
-    /// <summary>The lead's round 2 on 46-66: every other way the view that holds the edit leaves
-    /// the window's tree. On the base each threw as WPF rebuilt the cell that was still editing
-    /// for an item that is no row, and nothing in the app catches that. Each now ends the edit as
-    /// the close does (the M3 ruling): "Edit canceled" once, no outcome, and topic-41
-    /// unchanged.</summary>
+    /// <summary>Every other way the view that holds the edit leaves the window's tree. On the base
+    /// each threw as WPF rebuilt the cell that was still editing for an item that is no row, and
+    /// nothing in the app catches that. Each ends the edit as the close does: "Edit canceled"
+    /// once, no outcome, and topic-41 unchanged.</summary>
     [Theory]
     [InlineData(ByTheStripsClose)]
     [InlineData(ByClosePane)]
@@ -284,13 +283,11 @@ public sealed partial class SearchFieldPublicationTests
         Assert.Equal(before, host.Read(EditedNote));
     });
 
-    /// <summary>Codex round 2 on 46-66: a tab's close button sits inside the tab, takes the keys on
-    /// the press, and its click closes after that. The keys leave the cell's editor for the button,
-    /// WPF ends the edit itself, and that ending is no tab switch: the edit is canceled as on main,
-    /// "Edit canceled" once, and topic-41 unchanged, whichever tab the button closes. The base's
-    /// tab stays open and active when the closed tab is another one. On the head before this
-    /// change the press on another tab's close button counted as a switch and wrote the
-    /// draft.</summary>
+    /// <summary>A tab's close button sits inside the tab, takes the keys on the press, and its
+    /// click closes after that. The keys leave the cell's editor for the button, WPF ends the edit
+    /// itself, and that ending is no tab switch: the edit is canceled as on main, "Edit canceled"
+    /// once, and topic-41 unchanged, whichever tab the button closes. The base's tab stays open
+    /// and active when the closed tab is another one.</summary>
     [Theory]
     [InlineData(ItsOwnTabsClose)]
     [InlineData(ACloseInItsPane)]

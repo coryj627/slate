@@ -152,9 +152,9 @@ internal sealed class AccessibleDataGrid : UserControl
         _grid.ContextMenuOpening += OnContextMenuOpening;
         _grid.LoadingRow += OnLoadingRow;
         _grid.UnloadingRow += OnUnloadingRow;
-        // Plan 47 CB-46 (#2177), the lead's round 2: a view that leaves the window's tree with a
-        // cell edit open (a split, a split collapsing, a vault's close) ends the edit as a cancel,
-        // and a grid that comes back is read-only again.
+        // Plan 47 CB-46 (#2177): a view that leaves the window's tree with a cell edit open (a
+        // split, a split collapsing, a vault's close) ends the edit as a cancel, and a grid that
+        // comes back is read-only again.
         Unloaded += (_, _) => EndTheEditTheTreeTookAway();
         Loaded += (_, _) => RestoreAfterTheTreeTookTheEdit();
         // W7-7 PR 4 (#1247, R-5; codex round 5): a publication under the
@@ -1826,10 +1826,9 @@ internal sealed class AccessibleDataGrid : UserControl
         }
     }
 
-    /// <summary>Plan 47 CB-46 (#2177), the lead's round 2: ends an open edit as a cancel, for a
-    /// surface whose tab is closed, before WPF takes the grid out of the window's tree with the
-    /// cell still editing. The draft is dropped and the host says the edit was canceled, as the
-    /// keys leaving the editor made it do before.</summary>
+    /// <summary>Plan 47 CB-46 (#2177): ends an open edit as a cancel, for a surface whose tab is
+    /// closed, before WPF takes the grid out of the window's tree with the cell still editing.
+    /// The draft is dropped and the host says the edit was canceled.</summary>
     internal void CancelTheEditBeforeItLeaves()
     {
         if (!_editing)
@@ -1854,10 +1853,10 @@ internal sealed class AccessibleDataGrid : UserControl
     /// read-only again, and a render held for the edit runs, if it comes back.</summary>
     private bool _editTakenByTheTree;
 
-    /// <summary>Plan 47 CB-46 (#2177), the lead's round 2: an edit still open when the grid has
-    /// left the window's tree (its view replaced by a split, a split collapsing or a vault's
-    /// close) ends as a cancel. WPF has rebuilt the editing cell for no row by then, so the grid
-    /// itself is left alone until it comes back.</summary>
+    /// <summary>Plan 47 CB-46 (#2177): an edit still open when the grid has left the window's
+    /// tree (its view replaced by a split, a split collapsing or a vault's close) ends as a
+    /// cancel. WPF has rebuilt the editing cell for no row by then, so the grid itself is left
+    /// alone until it comes back.</summary>
     private void EndTheEditTheTreeTookAway()
     {
         if (!_editing)
@@ -1974,7 +1973,7 @@ internal sealed class AccessibleDataGrid : UserControl
             // Plan 47 CB-46 (#2177): WPF's own commit as the keys leave for another tab is a
             // tab switch, which commits the draft when the host says so. WPF has dropped the
             // current cell by now, so the row and column come from the ending itself. The row is
-            // read before the edit ends (Codex on 46-66), and is one the grid still shows.
+            // read before the edit ends, and is one the grid still shows.
             if (e.EditAction == DataGridEditAction.Commit
                 && _activeEditor is { } editor
                 && _editCommit is { } commit
@@ -2014,9 +2013,9 @@ internal sealed class AccessibleDataGrid : UserControl
         }
         if (insideTheGridsEnding)
         {
-            // Plan 47 CB-46 (#2177), the lead's round 2: inside WPF's own ending a render held
-            // for the edit would clear the columns under the cell WPF is still ending, and WPF
-            // would go on with a cell that has no row. The render waits until WPF has finished.
+            // Plan 47 CB-46 (#2177): inside WPF's own ending a render held for the edit would
+            // clear the columns under the cell WPF is still ending, and WPF would go on with a
+            // cell that has no row. The render waits until WPF has finished.
             _ = Dispatcher.InvokeAsync(
                 () =>
                 {
