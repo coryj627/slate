@@ -756,6 +756,378 @@ public sealed class CitationAsyncInterleavingTests : IDisposable
         }, TimeSpan.FromSeconds(60), "The deferred citation summary fixture timed out.");
     }
 
+    /// <summary>Plan 47 CB-46 (#1988): a press parked on cited.md is
+    /// answered while the unsaved-changes prompt is up, and the reader
+    /// chooses No. The prompt pumps the dispatcher, so the held load lands
+    /// inside it with the leaf still on cited.md. The summary neither opens
+    /// nor speaks there, and once the open has replaced the tab the press
+    /// is dropped, as a press whose note was left is dropped (WB-23).</summary>
+    [Fact]
+    public void ACitationSummaryAnsweredInsideTheDirtyNavigationPromptIsNotLeftOverTheNextNote() =>
+        RunAnsweredInsideThePrompt(
+            WorkspaceDirtyNavigationDecision.Discard,
+            closeTheTab: false,
+            (workspace, announced) => AssertThePressWasDropped(workspace, announced, "other.md"));
+
+    /// <summary>Plan 47 CB-46 (#1988): the same, and the reader chooses
+    /// Cancel. The reader stays on cited.md, so the summary opens once the
+    /// prompt is gone, with cited.md's counts, and says them once.</summary>
+    [Fact]
+    public void ACitationSummaryAnsweredInsideTheDirtyNavigationPromptOpensWhenTheReaderStays() =>
+        RunAnsweredInsideThePrompt(
+            WorkspaceDirtyNavigationDecision.Cancel,
+            closeTheTab: false,
+            (workspace, announced) =>
+            {
+                Assert.Equal("cited.md", workspace.ActiveGroup.ActiveTab!.Path);
+                Assert.Equal("cited.md", workspace.Citations.Path);
+                Assert.NotNull(workspace.CitationSummary);
+                Assert.Equal(2, workspace.CitationSummary!.Total);
+                Assert.Equal(
+                    new A11yEvent.CitationSummaryShown(2, 2),
+                    Assert.Single(announced, item => item is A11yEvent.CitationSummaryShown));
+            });
+
+    /// <summary>Plan 47 CB-46 (#1988): the same, and the reader chooses
+    /// Yes. The save pumps too; the open goes ahead once cited.md is saved,
+    /// and the press is dropped.</summary>
+    [Fact]
+    public void ACitationSummaryAnsweredInsideTheDirtyNavigationPromptIsNotLeftOverTheNextNoteWhenTheReaderSaves() =>
+        RunAnsweredInsideThePrompt(
+            WorkspaceDirtyNavigationDecision.Save,
+            closeTheTab: false,
+            (workspace, announced) => AssertThePressWasDropped(workspace, announced, "other.md"));
+
+    /// <summary>Plan 47 CB-46 (#1988): the close's prompt is the same kind
+    /// of frame. The reader closes cited.md's tab and chooses No; the tab
+    /// that follows shows other.md, and the press is dropped.</summary>
+    [Fact]
+    public void ACitationSummaryAnsweredInsideTheDirtyClosePromptIsNotLeftOverTheNextTab() =>
+        RunAnsweredInsideThePrompt(
+            WorkspaceDirtyNavigationDecision.Discard,
+            closeTheTab: true,
+            (workspace, announced) => AssertThePressWasDropped(workspace, announced, "other.md"));
+
+    /// <summary>Plan 47 CB-46 (#1988, red team finding 2): the same press,
+    /// its load landed inside the unsaved-changes prompt of an open, a tab
+    /// close or a pane close. When the reader chooses Yes and the save fails
+    /// (another program changed cited.md), "Save blocked" is said and the
+    /// open or close is refused. A summary opened at the action's end would
+    /// cut that line with its own, so the press is dropped, silently, and the
+    /// reader presses again after hearing the failure. When the reader
+    /// chooses Cancel nothing was said, and the summary opens.</summary>
+    [Theory]
+    [InlineData("the open's save fails")]
+    [InlineData("the tab close's save fails")]
+    [InlineData("the pane close's save fails")]
+    [InlineData("cancel")]
+    public void AParkedSummaryAnsweredInsideAnUnsavedChangesPromptGivesWayToAFailedSave(string answer) =>
+        RunAnsweredInsideThePrompt(
+            answer == "cancel" ? WorkspaceDirtyNavigationDecision.Cancel : WorkspaceDirtyNavigationDecision.Save,
+            closeTheTab: answer == "the tab close's save fails",
+            (workspace, announced) =>
+            {
+                Assert.Equal(answer == "the pane close's save fails" ? 2 : 1, workspace.Groups.Count);
+                Assert.Equal("cited.md", workspace.ActiveGroup.ActiveTab!.Path);
+                Assert.Equal("cited.md", workspace.Citations.Path);
+                if (answer == "cancel")
+                {
+                    Assert.DoesNotContain(announced, item => item is A11yEvent.NoteSaveConflict);
+                    Assert.NotNull(workspace.CitationSummary);
+                    Assert.Equal(
+                        new A11yEvent.CitationSummaryShown(2, 2),
+                        Assert.Single(announced, item => item is A11yEvent.CitationSummaryShown));
+                    return;
+                }
+
+                _ = Assert.Single(announced, item => item is A11yEvent.NoteSaveConflict);
+                Assert.True(workspace.ActiveGroup.ActiveTab!.IsDirty, "premise: the failed save left cited.md saved");
+                Assert.Null(workspace.CitationSummary);
+                Assert.DoesNotContain(announced, item => item is A11yEvent.CitationSummaryShown);
+
+                // Dropped, not waiting: the leaf's next publish of cited.md
+                // opens nothing.
+                workspace.Citations.Refresh();
+                PumpedDispatcher.PumpUntilDrained(QuiesceAsync(workspace));
+                Assert.False(workspace.Citations.IsLoading);
+                Assert.Null(workspace.CitationSummary);
+                Assert.DoesNotContain(announced, item => item is A11yEvent.CitationSummaryShown);
+            },
+            beforeTheAnswer: answer == "cancel"
+                ? null
+                : () => File.WriteAllText(
+                    Path.Combine(_fixture.Root, "cited.md"),
+                    "# Cited\n\nChanged by another program.\n"),
+            closeThePane: answer == "the pane close's save fails");
+
+    /// <summary>Plan 47 CB-46 (#1988, red team finding 3): cited.md's
+    /// citations have loaded and it has unsaved changes. The reader opens
+    /// other.md and chooses Yes, and while the save writes, with the window
+    /// enabled, presses Ctrl+Shift+J. The summary does not open inside the
+    /// save: the open that follows would put other.md under it. The press
+    /// waits for the open's end, which drops it, as it drops a press whose
+    /// note was left.</summary>
+    [Fact]
+    public void ACitationSummaryPressedWhileTheDirtyNavigationPromptsSaveWritesIsNotLeftOverTheNextNote()
+    {
+        StaThread.RunPumped(() =>
+        {
+            Assert.True(PanelWorkScheduler.CurrentContextIsUiDispatcher(),
+                "The save's citation summary fixture must own a serialized dispatcher context.");
+            var announced = new List<A11yEvent>();
+            using VaultSession session = OpenScanned();
+            System.Windows.Threading.Dispatcher window = System.Windows.Threading.Dispatcher.CurrentDispatcher;
+            int asked = 0;
+            using var workspace = new WorkspaceViewModel(
+                session, _fixture.Root, () => [], announced.Add,
+                dirtyNavigationDecision: (_, _) =>
+                {
+                    asked++;
+                    return WorkspaceDirtyNavigationDecision.Save;
+                },
+                startInteractionBackgroundWork: true);
+            workspace.OpenPath("cited.md");
+            PumpedDispatcher.PumpUntilDrained(QuiesceAsync(workspace));
+            Assert.Equal("cited.md", workspace.Citations.Path);
+            Assert.False(workspace.Citations.IsLoading);
+            WorkspaceTabViewModel tab = workspace.ActiveGroup.ActiveTab!;
+            bool pressed = false;
+            bool sheetInsideTheSave = false;
+            // Runs on the save worker before its write; the press runs on the
+            // window's thread, in the frame the save pumps.
+            tab.SaveWriteHookForTests = () => window.Invoke(() =>
+            {
+                workspace.OpenCitationSummary();
+                pressed = true;
+                sheetInsideTheSave = workspace.CitationSummary is not null;
+            });
+            try
+            {
+                tab.Text = "# Cited\n\nA citation [@knuth1984] and a ghost [@ghostkey], edited.\n";
+                workspace.OpenPath("other.md");
+            }
+            finally
+            {
+                tab.SaveWriteHookForTests = null;
+            }
+            PumpedDispatcher.PumpUntilDrained(QuiesceAsync(workspace));
+
+            Assert.Equal(1, asked);
+            Assert.True(pressed, "premise: the save never reached its write");
+            Assert.False(sheetInsideTheSave, "the citation summary opened inside the save");
+            Assert.Equal("other.md", workspace.ActiveGroup.ActiveTab!.Path);
+            AssertThePressWasDropped(workspace, announced, "other.md");
+        }, TimeSpan.FromSeconds(60), "The save's citation summary fixture timed out.");
+    }
+
+    /// <summary>Plan 47 CB-46 (#1955, comment 6958267786): a parked press
+    /// was answered in the same call as the publish that posts the leaf's
+    /// count, and NVDA cancels speech for the sheet's ImportantMostRecent
+    /// line, so the count was cut. The sheet's sentence carries the count,
+    /// so the leaf's is not posted for the publish the sheet answers, nor
+    /// later for the same note.</summary>
+    [Fact]
+    public void AParkedSummaryAnsweredOutsideAnyActionIsSaidOnceInTheSheetsSentence()
+    {
+        StaThread.RunPumped(() =>
+        {
+            Assert.True(PanelWorkScheduler.CurrentContextIsUiDispatcher(),
+                "The deferred summary fixture must own a serialized dispatcher context.");
+            var announced = new List<A11yEvent>();
+            using VaultSession session = OpenScanned();
+            using var workspace = MakeAsyncWorkspace(session, announced);
+            using var held = new HeldWork(hook => workspace.Citations.InterleaveForTests = hook);
+
+            try
+            {
+                workspace.OpenPath("cited.md");
+                held.WaitUntilEntered();
+                Assert.True(workspace.Citations.IsLoading);
+                workspace.OpenCitationSummary();
+                Assert.Null(workspace.CitationSummary);
+            }
+            finally
+            {
+                held.Release();
+            }
+            PumpedDispatcher.PumpUntilDrained(QuiesceAsync(workspace));
+            held.AssertHeldUntilReleased();
+
+            Assert.NotNull(workspace.CitationSummary);
+            Assert.Equal(
+                new A11yEvent.CitationSummaryShown(2, 2),
+                Assert.Single(announced, item => item is A11yEvent.CitationSummaryShown));
+            Assert.DoesNotContain(announced, item => item is A11yEvent.CitationsCount);
+
+            // A later publish for the same note, a save's re-read, says no
+            // count either: the note's count has been said.
+            workspace.Citations.NoteSaved("cited.md");
+            PumpedDispatcher.PumpUntilDrained(QuiesceAsync(workspace));
+            Assert.False(workspace.Citations.IsLoading);
+            Assert.DoesNotContain(announced, item => item is A11yEvent.CitationsCount);
+        }, TimeSpan.FromSeconds(60), "The deferred citation summary fixture timed out.");
+    }
+
+    /// <summary>Plan 47 CB-46: the leaf's count is left out only when the
+    /// sheet really opened. A press admitted when it was made and refused
+    /// when its answer lands (another sheet came up meanwhile) opens
+    /// nothing, so the leaf's count is said as before.</summary>
+    [Fact]
+    public void AParkedSummaryRefusedByTheAdmissionKeepsTheLeafsCount()
+    {
+        StaThread.RunPumped(() =>
+        {
+            Assert.True(PanelWorkScheduler.CurrentContextIsUiDispatcher(),
+                "The deferred summary fixture must own a serialized dispatcher context.");
+            var announced = new List<A11yEvent>();
+            using VaultSession session = OpenScanned();
+            using var workspace = MakeAsyncWorkspace(session, announced);
+            using var held = new HeldWork(hook => workspace.Citations.InterleaveForTests = hook);
+            bool admit = true;
+            workspace.CitationSummaryOpenAdmission = () => admit;
+
+            try
+            {
+                workspace.OpenPath("cited.md");
+                held.WaitUntilEntered();
+                Assert.True(workspace.Citations.IsLoading);
+                workspace.OpenCitationSummary();
+                Assert.Null(workspace.CitationSummary);
+                admit = false;
+            }
+            finally
+            {
+                held.Release();
+            }
+            PumpedDispatcher.PumpUntilDrained(QuiesceAsync(workspace));
+            held.AssertHeldUntilReleased();
+
+            Assert.Null(workspace.CitationSummary);
+            Assert.DoesNotContain(announced, item => item is A11yEvent.CitationSummaryShown);
+            Assert.Equal(
+                new A11yEvent.CitationsCount(2),
+                Assert.Single(announced, item => item is A11yEvent.CitationsCount));
+        }, TimeSpan.FromSeconds(60), "The deferred citation summary fixture timed out.");
+    }
+
+    /// <summary>Plan 47 CB-46 (#1988): a press parked on cited.md behind its
+    /// held load meets an unsaved-changes prompt. The note is edited, then
+    /// the reader opens other.md, or closes cited.md's tab when
+    /// <paramref name="closeTheTab"/>, and the prompt is answered with
+    /// <paramref name="answer"/> after the held load is let go and the
+    /// dispatcher pumped, as a message box pumps it while it is up. The
+    /// summary neither opens nor speaks inside the prompt; what follows is
+    /// <paramref name="assertAfter"/>'s to check. <paramref name="beforeTheAnswer"/>,
+    /// when given, runs inside the prompt after the load has landed.
+    /// <paramref name="closeThePane"/> opens cited.md into a second pane and
+    /// closes that pane instead.</summary>
+    private void RunAnsweredInsideThePrompt(
+        WorkspaceDirtyNavigationDecision answer,
+        bool closeTheTab,
+        Action<WorkspaceViewModel, List<A11yEvent>> assertAfter,
+        Action? beforeTheAnswer = null,
+        bool closeThePane = false)
+    {
+        StaThread.RunPumped(() =>
+        {
+            Assert.True(PanelWorkScheduler.CurrentContextIsUiDispatcher(),
+                "The prompt's citation summary fixture must own a serialized dispatcher context.");
+            var announced = new List<A11yEvent>();
+            using VaultSession session = OpenScanned();
+            HeldWork? held = null;
+            WorkspaceViewModel? workspace = null;
+            int asked = 0;
+            bool sheetInsidePrompt = false;
+            bool saidInsidePrompt = false;
+            WorkspaceDirtyNavigationDecision AnswerThePrompt()
+            {
+                asked++;
+                held!.Release();
+                PumpedDispatcher.PumpUntilDrained(QuiesceAsync(workspace!));
+                sheetInsidePrompt |= workspace!.CitationSummary is not null;
+                saidInsidePrompt |= announced.Any(item => item is A11yEvent.CitationSummaryShown);
+                beforeTheAnswer?.Invoke();
+                return answer;
+            }
+            workspace = new WorkspaceViewModel(
+                session, _fixture.Root, () => [], announced.Add,
+                dirtyNavigationDecision: (_, _) => AnswerThePrompt(),
+                dirtyCloseDecision: _ => AnswerThePrompt(),
+                startInteractionBackgroundWork: true);
+            using (workspace)
+            {
+                if (closeTheTab)
+                {
+                    // The note whose tab follows cited.md's when it closes.
+                    workspace.OpenPath("other.md");
+                    PumpedDispatcher.PumpUntilDrained(QuiesceAsync(workspace));
+                }
+                else if (closeThePane)
+                {
+                    // A second pane, on other.md until cited.md opens in it.
+                    workspace.OpenPath("other.md");
+                    PumpedDispatcher.PumpUntilDrained(QuiesceAsync(workspace));
+                    workspace.SplitRightCommand.Execute(null);
+                    PumpedDispatcher.PumpUntilDrained(QuiesceAsync(workspace));
+                    Assert.Equal(2, workspace.Groups.Count);
+                }
+                held = new HeldWork(hook => workspace.Citations.InterleaveForTests = hook);
+                try
+                {
+                    workspace.OpenPath(
+                        "cited.md",
+                        closeTheTab ? WorkspaceOpenTarget.NewTab : WorkspaceOpenTarget.CurrentTab);
+                    held.WaitUntilEntered();
+                    Assert.True(workspace.Citations.IsLoading);
+                    workspace.OpenCitationSummary();
+                    Assert.Null(workspace.CitationSummary);
+                    workspace.ActiveGroup.ActiveTab!.Text =
+                        "# Cited\n\nA citation [@knuth1984] and a ghost [@ghostkey], edited.\n";
+                    if (closeTheTab)
+                    {
+                        workspace.CloseActiveTabCommand.Execute(null);
+                    }
+                    else if (closeThePane)
+                    {
+                        workspace.ClosePaneCommand.Execute(null);
+                    }
+                    else
+                    {
+                        workspace.OpenPath("other.md");
+                    }
+                }
+                finally
+                {
+                    held.Release();
+                }
+                PumpedDispatcher.PumpUntilDrained(QuiesceAsync(workspace));
+                held.AssertHeldUntilReleased();
+
+                Assert.Equal(1, asked);
+                Assert.False(sheetInsidePrompt, "the citation summary opened inside the prompt");
+                Assert.False(saidInsidePrompt, "the citation summary spoke inside the prompt");
+                assertAfter(workspace, announced);
+            }
+        }, TimeSpan.FromSeconds(60), "The prompt's citation summary fixture timed out.");
+    }
+
+    /// <summary>The press is gone: the leaf is on <paramref name="leafPath"/>
+    /// with no summary and nothing said for it, and cited.md opened again
+    /// answers nothing.</summary>
+    private static void AssertThePressWasDropped(
+        WorkspaceViewModel workspace, List<A11yEvent> announced, string leafPath)
+    {
+        Assert.Equal(leafPath, workspace.Citations.Path);
+        Assert.Null(workspace.CitationSummary);
+        Assert.DoesNotContain(announced, item => item is A11yEvent.CitationSummaryShown);
+
+        workspace.OpenPath("cited.md");
+        PumpedDispatcher.PumpUntilDrained(QuiesceAsync(workspace));
+        Assert.Equal("cited.md", workspace.Citations.Path);
+        Assert.Null(workspace.CitationSummary);
+        Assert.DoesNotContain(announced, item => item is A11yEvent.CitationSummaryShown);
+    }
+
     /// <summary>Plan 47 CB-11 (#1714): a press parked while cited.md's
     /// citations load follows the note through Slate's own rename (the
     /// Files tree's: core moves the file, then the workspace is retargeted).
@@ -1645,8 +2017,9 @@ public sealed class CitationAsyncInterleavingTests : IDisposable
     /// sidebar retargets the workspace from core's report, the listener's
     /// Renamed event retargets it a second time and runs the re-seat and
     /// the dependents, and the tree's refresh selects the renamed row. The
-    /// press outlives all of it and is answered once, after the leaf's
-    /// count, with the renamed note's counts.</summary>
+    /// press outlives all of it and is answered once, with the renamed
+    /// note's counts in the sheet's sentence, which says the leaf's count
+    /// for it (CB-46).</summary>
     [Fact]
     public void ADeferredSummaryFollowsItsNoteThroughTheFilesTreesRename()
     {
@@ -1712,18 +2085,17 @@ public sealed class CitationAsyncInterleavingTests : IDisposable
         Assert.Equal(1, workspace.OpenSummaryWhenPublishedInvokedForTests);
 
         // What the reader hears from the rename on: its own sentence, then
-        // the leaves' counts for the new path, and the sheet's sentence
-        // straight after the citations leaf's count, each said once.
+        // the leaves' counts for the new path, the citations leaf's left to
+        // the sheet's sentence, which carries it, said once (CB-46: NVDA cut
+        // the leaf's count under the sheet's High line).
         A11yEvent[] said = [.. host.Announced.Skip(renameSaid).Select(item => item.Event)];
         string heard = string.Join("\n", said.Select(item => item.ToString()));
         Assert.True(said.Length > 0, "nothing was said after the rename");
         Assert.Equal(new A11yEvent.HostComposed("Renamed cited.md to renamed.md.", A11yPriority.Medium), said[0]);
-        int count = Array.FindIndex(said, item => item is A11yEvent.CitationsCount);
-        Assert.True(count > 0 && count + 1 < said.Length, heard);
-        Assert.Equal(new A11yEvent.CitationsCount(2), said[count]);
-        Assert.Equal(new A11yEvent.CitationSummaryShown(2, 2), said[count + 1]);
-        _ = Assert.Single(said, item => item is A11yEvent.CitationsCount);
-        _ = Assert.Single(said, item => item is A11yEvent.CitationSummaryShown);
+        Assert.False(said.Any(item => item is A11yEvent.CitationsCount), heard);
+        Assert.Equal(
+            new A11yEvent.CitationSummaryShown(2, 2),
+            Assert.Single(said, item => item is A11yEvent.CitationSummaryShown));
     }
 
     /// <summary>CB-11 (#1714), the Files tree's undo: the press is parked on
@@ -1799,19 +2171,22 @@ public sealed class CitationAsyncInterleavingTests : IDisposable
         Assert.NotNull(workspace.CitationSummary);
         Assert.Equal(2, workspace.CitationSummary!.Total);
         Assert.Equal(1, workspace.OpenSummaryWhenPublishedInvokedForTests);
+        // The sheet's sentence carries the leaf's count, so the leaf's is not
+        // said with it (CB-46).
         A11yEvent[] said = [.. host.Announced.Skip(undoSaid).Select(item => item.Event)];
         string heard = string.Join("\n", said.Select(item => item.ToString()));
-        int count = Array.FindIndex(said, item => item is A11yEvent.CitationsCount);
-        Assert.True(count > 0 && count + 1 < said.Length, heard);
-        Assert.Equal(new A11yEvent.CitationSummaryShown(2, 2), said[count + 1]);
-        _ = Assert.Single(said, item => item is A11yEvent.CitationSummaryShown);
+        Assert.False(said.Any(item => item is A11yEvent.CitationsCount), heard);
+        Assert.Equal(
+            new A11yEvent.CitationSummaryShown(2, 2),
+            Assert.Single(said, item => item is A11yEvent.CitationSummaryShown));
     }
 
     /// <summary>CB-11 (#1714), another session's rename through the
     /// lifecycle: another Slate session renames the note while its press is
     /// parked, and an explicit Refresh applies the change feed, which moves
     /// the tab. The press follows it, and is answered after the refresh's
-    /// own sentence and the leaf's count.</summary>
+    /// own sentence, in the sheet's sentence, which carries the leaf's
+    /// count (CB-46).</summary>
     [Fact]
     public void ADeferredSummaryFollowsItsNoteThroughAnotherSessionsRenameAppliedByARefresh()
     {
@@ -1864,19 +2239,18 @@ public sealed class CitationAsyncInterleavingTests : IDisposable
         Assert.Equal(2, workspace.CitationSummary!.Total);
         Assert.Equal(1, workspace.OpenSummaryWhenPublishedInvokedForTests);
 
-        // The refresh's own sentence before the citations leaf's count, and
-        // the sheet's sentence straight after that count, each said once.
+        // The refresh's own sentence before the sheet's, each said once, and
+        // the citations leaf's count left to the sheet's sentence (CB-46).
         A11yEvent[] said = [.. host.Announced.Skip(refreshSaid).Select(item => item.Event)];
         string heard = string.Join("\n", said.Select(item => item.ToString()));
         Assert.True(said.Length > 0, "nothing was said after the refresh");
         int finished = Array.FindIndex(said, item => item is A11yEvent.VaultRescanFinished);
-        int count = Array.FindIndex(said, item => item is A11yEvent.CitationsCount);
-        Assert.True(finished >= 0 && finished < count && count + 1 < said.Length, heard);
+        int sheet = Array.FindIndex(said, item => item is A11yEvent.CitationSummaryShown);
+        Assert.True(finished >= 0 && finished < sheet, heard);
         _ = Assert.Single(said, item => item is A11yEvent.VaultRescanFinished);
-        Assert.Equal(new A11yEvent.CitationsCount(2), said[count]);
-        Assert.Equal(new A11yEvent.CitationSummaryShown(2, 2), said[count + 1]);
-        _ = Assert.Single(said, item => item is A11yEvent.CitationsCount);
+        Assert.Equal(new A11yEvent.CitationSummaryShown(2, 2), said[sheet]);
         _ = Assert.Single(said, item => item is A11yEvent.CitationSummaryShown);
+        Assert.False(said.Any(item => item is A11yEvent.CitationsCount), heard);
     }
 
     /// <summary>CB-11 (#1714), from Codex's seventh round, through the
