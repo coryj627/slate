@@ -306,7 +306,13 @@ public sealed class ShellRegionCycleTests
     /// keyboard focus); the ring's response to a modal answer is
     /// <see cref="AModalSurfaceMakesThePressANoOp"/>. Plan 47 CB-38b (red team
     /// F13): only a popover in the window the ring asks about counts, so the
-    /// same open popover hosted in another window locks nothing here.</summary>
+    /// same open popover hosted in another window locks nothing here. Keys on
+    /// that other popover's host are away from this window, so this window's
+    /// remembered element decides, and it is outside every popover (the step
+    /// before put the keys there). The walk's own window check is pinned by a
+    /// context menu opened on a field of the other window's popover: a menu's
+    /// popup is no window, so those keys are not away, and the walk reaches the
+    /// other window's host, which does not answer for this window.</summary>
     [Fact]
     public void ThePopoverIsAModalSurfaceForTheRing()
     {
@@ -347,11 +353,18 @@ public sealed class ShellRegionCycleTests
                     _ = ((Panel)shell.WorkspaceRoot.Parent).Children.Add(panel);
                     host.Settle();
 
-                    // The same open popover hosted in another window.
+                    // The same open popover hosted in another window, with a field
+                    // whose context menu the window check's leg opens.
                     var otherInside = new Button { Content = "Inside another window's popover" };
+                    var otherMenuItem = new MenuItem { Header = "Copy" };
+                    var otherField = new TextBox { Text = "Other preview text", IsReadOnly = true, ContextMenu = new ContextMenu() };
+                    _ = otherField.ContextMenu.Items.Add(otherMenuItem);
+                    var otherContent = new StackPanel();
+                    _ = otherContent.Children.Add(otherInside);
+                    _ = otherContent.Children.Add(otherField);
                     var otherWindow = new Window
                     {
-                        Content = new EditorInteractionPopoverHost { InteractionSession = interactions, Content = otherInside },
+                        Content = new EditorInteractionPopoverHost { InteractionSession = interactions, Content = otherContent },
                         Width = 400,
                         Height = 300,
                         ShowInTaskbar = false,
@@ -380,6 +393,7 @@ public sealed class ShellRegionCycleTests
 
                         Assert.True(RingIsModalWithFocusOn(inside), "focus inside the open popover did not make F6 a no-op");
                         Assert.False(RingIsModalWithFocusOn(elsewhere), "the open popover silenced F6 with focus outside it");
+                        // Away from this window: the element it remembers, elsewhere, decides.
                         Assert.False(RingIsModalWithFocusOn(otherInside), "an open popover in another window silenced this window's F6");
 
                         // The field's context menu, open on it the way Shift+F10 opens it.
@@ -411,6 +425,46 @@ public sealed class ShellRegionCycleTests
                         }
 
                         field.ContextMenu.IsOpen = false;
+
+                        // The walk's window check (the merge judge's delta nit on CB-38b):
+                        // this window's remembered element outside every popover, then the
+                        // keys in a context menu on a field of the other window's popover.
+                        // The menu's popup is no window, so the keys are not away and the
+                        // remembered element is not read; the walk steps from the menu to
+                        // the field it was opened on and up to the other window's host,
+                        // which does not answer for this window.
+                        Assert.False(RingIsModalWithFocusOn(elsewhere), "premise: the keys outside the popover made the ring modal");
+                        otherField.ContextMenu.PlacementTarget = otherField;
+                        otherField.ContextMenu.IsOpen = true;
+                        try
+                        {
+                            Assert.True(
+                                PumpedDispatcher.PumpUntil(() => otherMenuItem.IsLoaded, TimeSpan.FromSeconds(10)),
+                                "premise: the other window's field's context menu did not open");
+                            if (otherMenuItem.Focus())
+                            {
+                                Assert.Same(otherMenuItem, Keyboard.FocusedElement);
+                                Assert.True(
+                                    ReferenceEquals(elsewhere, FocusManager.GetFocusedElement(shell)),
+                                    $"premise: this window remembers {FocusManager.GetFocusedElement(shell)?.GetType().Name ?? "nothing"}, not the element outside the popover");
+                                Assert.False(
+                                    ((IShellRegionHost)shell).ModalSurfaceOpen,
+                                    "a context menu on a field of another window's popover silenced this window's F6");
+                            }
+                            else
+                            {
+                                _output.WriteLine(
+                                    "DESKTOP REFUSED THE MENU: the other window's field's context menu: Focus() returned false and the keys "
+                                    + $"stayed on {Keyboard.FocusedElement?.GetType().Name ?? "null"}. The window check's leg cannot be exercised "
+                                    + "on this desktop (#1680).");
+                                Assert.Same(elsewhere, Keyboard.FocusedElement);
+                                Assert.False(((IShellRegionHost)shell).ModalSurfaceOpen, "the refused menu made the ring modal with the keys outside the popover");
+                            }
+                        }
+                        finally
+                        {
+                            otherField.ContextMenu.IsOpen = false;
+                        }
 
                         interactions.ClosePopoverCommand.Execute(null);
                         Assert.False(interactions.IsPopoverOpen);
