@@ -65,9 +65,16 @@ public sealed class ParksTests : IDisposable
     {
         CancellationToken ended = AnEndedFactsToken();
         using var gate = new ManualResetEventSlim(false);
-        (bool opened, Exception? thrown) = OnALateWorker(() => Parks.Hold(gate, ended), gate.Set);
-        Assert.Null(thrown);
-        Assert.False(opened, "the hold answered that a gate nothing opened had opened");
+        try
+        {
+            (bool opened, Exception? thrown) = OnALateWorker(() => Parks.Hold(gate, ended));
+            Assert.Null(thrown);
+            Assert.False(opened, "the hold answered that a gate nothing opened had opened");
+        }
+        finally
+        {
+            gate.Set();
+        }
     }
 
     /// <summary>A fact's body has ended and disposed its gate before its
@@ -79,9 +86,16 @@ public sealed class ParksTests : IDisposable
         CancellationToken ended = AnEndedFactsToken();
         var gate = new ManualResetEventSlim(false);
         gate.Dispose();
-        (bool opened, Exception? thrown) = OnALateWorker(() => Parks.Hold(gate, ended), () => { });
-        Assert.Null(thrown);
-        Assert.False(opened, "the hold answered that a disposed gate had opened");
+        try
+        {
+            (bool opened, Exception? thrown) = OnALateWorker(() => Parks.Hold(gate, ended));
+            Assert.Null(thrown);
+            Assert.False(opened, "the hold answered that a disposed gate had opened");
+        }
+        finally
+        {
+            gate.Set();
+        }
     }
 
     /// <summary>A worker that reaches a hold on an open gate after its fact
@@ -91,9 +105,16 @@ public sealed class ParksTests : IDisposable
     {
         CancellationToken ended = AnEndedFactsToken();
         using var gate = new ManualResetEvent(true);
-        (bool opened, Exception? thrown) = OnALateWorker(() => Parks.Hold(gate, ended), () => _ = gate.Set());
-        Assert.Null(thrown);
-        Assert.True(opened, "the hold answered that an open gate stayed shut");
+        try
+        {
+            (bool opened, Exception? thrown) = OnALateWorker(() => Parks.Hold(gate, ended));
+            Assert.Null(thrown);
+            Assert.True(opened, "the hold answered that an open gate stayed shut");
+        }
+        finally
+        {
+            _ = gate.Set();
+        }
     }
 
     /// <summary>Outside an STA run the fact's token is
@@ -128,9 +149,10 @@ public sealed class ParksTests : IDisposable
     }
 
     /// <summary>Runs <paramref name="hold"/> on a worker thread of its own,
-    /// releases the gate in a finally, and answers what the hold returned or
-    /// threw.</summary>
-    private static (bool Opened, Exception? Thrown) OnALateWorker(Func<bool> hold, Action release)
+    /// and answers what the hold returned or threw. The caller opens the gate
+    /// in a finally, so a worker still held when the join gives up is let
+    /// go.</summary>
+    private static (bool Opened, Exception? Thrown) OnALateWorker(Func<bool> hold)
     {
         bool opened = false;
         Exception? thrown = null;
@@ -146,16 +168,8 @@ public sealed class ParksTests : IDisposable
             }
         })
         { IsBackground = true, Name = "parks-late-worker" };
-        try
-        {
-            worker.Start();
-            Assert.True(worker.Join(Parks.Bound), "the late worker's hold never returned");
-        }
-        finally
-        {
-            release();
-            _ = worker.Join(Parks.Bound);
-        }
+        worker.Start();
+        Assert.True(worker.Join(Parks.Bound), "the late worker's hold never returned");
         return (opened, thrown);
     }
 }
