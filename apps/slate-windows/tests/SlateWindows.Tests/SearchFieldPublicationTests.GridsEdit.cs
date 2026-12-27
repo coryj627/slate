@@ -6,9 +6,11 @@ using System.Windows.Automation.Peers;
 using System.Windows.Automation.Provider;
 using System.Windows.Controls;
 using System.Windows.Data;
+using System.Windows.Documents;
 using System.Windows.Input;
 using SlateWindows.Bases;
 using SlateWindows.Grids;
+using SlateWindows.Reading;
 using uniffi.slate_uniffi;
 
 namespace SlateWindows.Tests;
@@ -28,6 +30,10 @@ public sealed partial class SearchFieldPublicationTests
 
     /// <summary>The note whose count the refusal facts edit (<see cref="CountFixture"/>).</summary>
     private const string CountedNote = "count-2.md";
+
+    /// <summary>The note the link fact shows in reading mode in a second group, one link added to
+    /// its text.</summary>
+    private const string LinkedNote = "topic-00.md";
 
     private const string ByShowNextTab = "by Show Next Tab";
     private const string ByTheChord = "by the chord from the cell's editor";
@@ -185,6 +191,65 @@ public sealed partial class SearchFieldPublicationTests
                 .Order(StringComparer.Ordinal),
         ];
         Assert.Equal(new[] { EditedNote }, doing);
+    });
+
+    /// <summary>A switch to a link in another group's reading view: the reader opens a cell edit on
+    /// topic-41's status in Notes.base, types "doing", and gives the keys to the link in topic-00's
+    /// reading view in the second group. A link is a content element, not a visual, and it sits in
+    /// that group's content, so the keys there are a switch, as a click on that group's tab is:
+    /// topic-41's status is written as doing once, the base says the saved value once, and nothing
+    /// says the edit was canceled. On the base the walk from the keys took visuals only, the link
+    /// counted as no switch, and the edit was canceled.</summary>
+    [Fact]
+    public void TabSwitch_ToALinkInAnotherGroupsReadingViewWritesTheDraftOnce() => Sta(() =>
+    {
+        using var host = new ShownShell(
+        [
+            .. BaseFixture(withStatus: true).Select(file => file.Path == LinkedNote
+                ? (file.Path, file.Text + "\nA line with [a link](https://example.com/) in it.\n")
+                : file),
+        ]);
+        WindowActivation.Activate(host.Shell);
+        (_, BaseDocumentViewModel notes) = OpenTheBase(host, 60);
+        WorkspaceGroupViewModel first = host.Workspace.ActiveGroup;
+        WorkspaceTabViewModel notesTab = first.ActiveTab ?? throw new InvalidOperationException("premise: no tab is active");
+        _ = SplitTheBaseRight(host, first);
+        WorkspaceGroupViewModel second = host.Workspace.ActiveGroup;
+        host.Workspace.OpenPath(LinkedNote);
+        host.Settle();
+        host.Workspace.ToggleReadingModeCommand.Execute(null);
+        host.Settle();
+        host.Settle();
+        WorkspaceTabViewModel noteTab = second.ActiveTab ?? throw new InvalidOperationException("premise: the second group has no active tab");
+        Assert.True(
+            noteTab.Path == LinkedNote && noteTab.IsReadingMode,
+            $"premise: the second group shows {noteTab.Path}, not {LinkedNote} in reading mode");
+        SettleUntil(host, () => TheLinkShown(host) is not null, $"premise: {LinkedNote}'s reading view never showed its link");
+        BaseSurfaceView surface = TheSurfaceShowing(host, notesTab, notes, 60);
+        HandTheKeysTo(host, surface);
+        AccessibleDataGrid grid = surface.GridForTests;
+        TextBox editor = OpenTheCellEdit(host, grid, notes, EditedNote, "note.status");
+        editor.Text = "doing";
+        Hyperlink link = TheLinkShown(host) ?? throw new InvalidOperationException($"premise: {LinkedNote}'s reading view shows no link");
+        host.Announced.Clear();
+
+        bool took = link.Focus();
+        host.Settle();
+        host.Settle();
+
+        Assert.True(
+            took && Keyboard.FocusedElement is DependencyObject focused && Above<TabControl>(focused) is { } control && control.Items.Contains(noteTab),
+            $"premise: the link refused the keys, or they went on to {Describe(Keyboard.FocusedElement)}, not into the second group");
+        Assert.False(grid.IsEditSessionOpen, "after the link took the keys Notes.base's cell edit is still open");
+        SettleUntil(
+            host,
+            () => host.Read(EditedNote).Contains("status: doing", StringComparison.Ordinal),
+            $"after the link took the keys {EditedNote}'s status was never written as doing");
+        DrainTheBase(host, notes);
+        SettleUntil(host, () => host.Announced.Any(IsACellOutcome), "after the link took the keys the base never said the cell's outcome");
+        var saved = Assert.IsType<A11yEvent.BasesCellSaved>(Assert.Single(host.Announced, IsACellOutcome));
+        Assert.Equal("doing", saved.Value);
+        Assert.DoesNotContain(host.Announced, e => e is A11yEvent.BasesCellEditCanceled);
     });
 
     /// <summary>A publication held for the open edit, then Escape in the cell's editor: the edit
@@ -354,6 +419,33 @@ public sealed partial class SearchFieldPublicationTests
             grid.Grid.Items.Cast<object>().Any(row => ReferenceEquals(row, held)),
             "premise: the publication rendered under the open edit");
         return held;
+    }
+
+    /// <summary>The first link in the shown reading view, once it shows one.</summary>
+    private static Hyperlink? TheLinkShown(ShownShell host) =>
+        Descendants<ReadingSurface>(host.Shell).FirstOrDefault(surface => surface.IsVisible) is { } reading
+            ? LinksIn(reading.Document).FirstOrDefault()
+            : null;
+
+    /// <summary>The links under <paramref name="root"/> in the logical tree, in document
+    /// order.</summary>
+    private static IEnumerable<Hyperlink> LinksIn(DependencyObject root)
+    {
+        foreach (object child in LogicalTreeHelper.GetChildren(root))
+        {
+            if (child is Hyperlink link)
+            {
+                yield return link;
+            }
+
+            if (child is DependencyObject nested)
+            {
+                foreach (Hyperlink inner in LinksIn(nested))
+                {
+                    yield return inner;
+                }
+            }
+        }
     }
 
     /// <summary>Three notes with a whole-number <c>count</c>, Notes.base showing each note's

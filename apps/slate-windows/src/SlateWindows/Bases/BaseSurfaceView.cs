@@ -374,18 +374,19 @@ internal sealed class BaseSurfaceView : UserControl
 
     /// <summary>Plan 47 CB-46 (#2177): whether the keys left this surface's open edit for another
     /// tab while this surface's tab is still open: another tab itself in any group, or another
-    /// group's content. That is a tab switch, so the grid commits the edit WPF ends as the keys
-    /// leave; every other ending of WPF's own cancels. A control inside a tab, such as the close
-    /// button of this tab or another, is no tab switch: the press that takes the keys there is
-    /// the start of a close.</summary>
+    /// group's content, a content element there included, such as a link in a reading view. That
+    /// is a tab switch, so the grid commits the edit WPF ends as the keys leave; every other
+    /// ending of WPF's own cancels. A control inside a tab, such as the close button of this tab
+    /// or another, is no tab switch: the press that takes the keys there is the start of a
+    /// close.</summary>
     private bool TheKeysLeftForAnotherTab()
     {
-        if (!IsOpenHere(Tab) || Keyboard.FocusedElement is not System.Windows.Media.Visual focused)
+        if (!IsOpenHere(Tab) || Keyboard.FocusedElement is not DependencyObject focused)
         {
             return false;
         }
 
-        for (DependencyObject? node = focused; node is not null; node = System.Windows.Media.VisualTreeHelper.GetParent(node))
+        for (DependencyObject? node = focused; node is not null; node = ParentTowardTheWindow(node))
         {
             if (node is TabItem header && ItemsControl.ItemsControlFromItemContainer(header) is TabControl owner)
             {
@@ -403,6 +404,17 @@ internal sealed class BaseSurfaceView : UserControl
 
         return false;
     }
+
+    /// <summary>The element above <paramref name="node"/> on the way to the window: a visual's
+    /// visual parent; for a content element, such as a link in a reading view, its content
+    /// parent, else its logical parent, up to the visual that hosts it, where the visual walk
+    /// goes on.</summary>
+    private static DependencyObject? ParentTowardTheWindow(DependencyObject node) => node switch
+    {
+        System.Windows.Media.Visual or System.Windows.Media.Media3D.Visual3D => System.Windows.Media.VisualTreeHelper.GetParent(node),
+        ContentElement content => ContentOperations.GetParent(content) ?? LogicalTreeHelper.GetParent(content),
+        _ => LogicalTreeHelper.GetParent(node),
+    };
 
     public WorkspaceTabViewModel? Tab
     {
