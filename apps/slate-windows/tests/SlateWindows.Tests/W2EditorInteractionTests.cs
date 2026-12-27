@@ -1701,6 +1701,7 @@ public sealed class W2EditorInteractionTests
 
         using var citationStarted = new ManualResetEventSlim();
         using var releaseCitation = new ManualResetEventSlim();
+        bool citationRanOut = false;
         var hoverAnnouncements = new List<A11yEvent>();
         using (var hoverTab = new WorkspaceTabViewModel(
             session,
@@ -1714,27 +1715,40 @@ public sealed class W2EditorInteractionTests
                 if (kind is EditorInteractionWorkerKind.Citation)
                 {
                     citationStarted.Set();
-                    releaseCitation.Wait();
+                    if (!releaseCitation.Wait(Parks.Bound))
+                    {
+                        Volatile.Write(ref citationRanOut, true);
+                    }
                 }
                 return null;
             }))
         {
-            hoverTab.EditorInteractions!.HoverAt(Inside(hoverTab.Text, "[@doe]"));
-            Assert.True(citationStarted.Wait(TimeSpan.FromSeconds(5)));
-            WaitForUi(() =>
-                hoverTab.EditorInteractions.HasPendingCitationInteractionForTests);
-            hoverTab.Deactivate();
-            Assert.False(
-                hoverTab.EditorInteractions.HasPendingCitationInteractionForTests);
-            releaseCitation.Set();
-            WaitForUi(() =>
-                hoverTab.EditorInteractions.CitationCacheLoadCountForTests == 1);
-            Assert.False(hoverTab.EditorInteractions.IsPopoverOpen);
-            Assert.Empty(hoverAnnouncements);
+            try
+            {
+                hoverTab.EditorInteractions!.HoverAt(Inside(hoverTab.Text, "[@doe]"));
+                Assert.True(citationStarted.Wait(TimeSpan.FromSeconds(5)));
+                WaitForUi(() =>
+                    hoverTab.EditorInteractions.HasPendingCitationInteractionForTests);
+                hoverTab.Deactivate();
+                Assert.False(
+                    hoverTab.EditorInteractions.HasPendingCitationInteractionForTests);
+                releaseCitation.Set();
+                WaitForUi(() =>
+                    hoverTab.EditorInteractions.CitationCacheLoadCountForTests == 1);
+                Assert.False(hoverTab.EditorInteractions.IsPopoverOpen);
+                Assert.Empty(hoverAnnouncements);
+            }
+            finally
+            {
+                releaseCitation.Set();
+            }
+
+            Assert.False(Volatile.Read(ref citationRanOut), "the citation worker's park ran out before the fact released it");
         }
 
         using var artifactStarted = new ManualResetEventSlim();
         using var releaseArtifact = new ManualResetEventSlim();
+        bool artifactRanOut = false;
         var terminalAnnouncements = new List<A11yEvent>();
         int artifactAttempts = 0;
         using var terminalTab = new WorkspaceTabViewModel(
@@ -1752,21 +1766,33 @@ public sealed class W2EditorInteractionTests
                 }
                 Interlocked.Increment(ref artifactAttempts);
                 artifactStarted.Set();
-                releaseArtifact.Wait();
+                if (!releaseArtifact.Wait(Parks.Bound))
+                {
+                    Volatile.Write(ref artifactRanOut, true);
+                }
                 return new IOException("Injected delayed terminal artifact failure.");
             });
-        terminalTab.EditorInteractions!.RefreshMathRangesForTests();
-        Assert.True(terminalTab.EditorInteractions.PreviewEmbedAt(0));
-        Assert.True(artifactStarted.Wait(TimeSpan.FromSeconds(5)));
-        terminalTab.Deactivate();
-        releaseArtifact.Set();
-        WaitForUi(() =>
-            artifactAttempts == 3
-            && !terminalTab.EditorInteractions.ArtifactCacheLoadingForTests);
-        Assert.False(terminalTab.EditorInteractions.IsPopoverOpen);
-        Assert.False(ContainsAnnouncement(
-            terminalAnnouncements,
-            "Editor interaction data could not be refreshed; try again."));
+        try
+        {
+            terminalTab.EditorInteractions!.RefreshMathRangesForTests();
+            Assert.True(terminalTab.EditorInteractions.PreviewEmbedAt(0));
+            Assert.True(artifactStarted.Wait(TimeSpan.FromSeconds(5)));
+            terminalTab.Deactivate();
+            releaseArtifact.Set();
+            WaitForUi(() =>
+                artifactAttempts == 3
+                && !terminalTab.EditorInteractions.ArtifactCacheLoadingForTests);
+            Assert.False(terminalTab.EditorInteractions.IsPopoverOpen);
+            Assert.False(ContainsAnnouncement(
+                terminalAnnouncements,
+                "Editor interaction data could not be refreshed; try again."));
+        }
+        finally
+        {
+            releaseArtifact.Set();
+        }
+
+        Assert.False(Volatile.Read(ref artifactRanOut), "the artifact worker's park ran out before the fact released it");
     }
 
     [Fact]
@@ -1783,6 +1809,7 @@ public sealed class W2EditorInteractionTests
         {
             using var started = new ManualResetEventSlim();
             using var release = new ManualResetEventSlim();
+            bool ranOut = false;
             int attempts = 0;
             var announcements = new List<A11yEvent>();
             using var tab = new WorkspaceTabViewModel(
@@ -1800,56 +1827,68 @@ public sealed class W2EditorInteractionTests
                     }
                     Interlocked.Increment(ref attempts);
                     started.Set();
-                    release.Wait();
+                    if (!release.Wait(Parks.Bound))
+                    {
+                        Volatile.Write(ref ranOut, true);
+                    }
                     return new IOException("Injected disposal worker fault.");
                 });
-            switch (kind)
+            try
             {
-                case EditorInteractionWorkerKind.Math:
-                    tab.EditorInteractions!.RefreshArtifactCacheForTests();
-                    Assert.True(tab.EditorInteractions.PreviewEmbedAt(0));
-                    break;
-                case EditorInteractionWorkerKind.Artifact:
-                    tab.EditorInteractions!.RefreshMathRangesForTests();
-                    Assert.True(tab.EditorInteractions.PreviewEmbedAt(0));
-                    break;
-                case EditorInteractionWorkerKind.Citation:
-                    tab.EditorInteractions!.RefreshMathRangesForTests();
-                    Assert.True(tab.EditorInteractions.ActivateAt(
-                        Inside(tab.Text, "[@doe]")));
-                    break;
-                case EditorInteractionWorkerKind.EmbedPreview:
-                    tab.EditorInteractions!.RefreshMathRangesForTests();
-                    tab.EditorInteractions.RefreshArtifactCacheForTests();
-                    Assert.True(tab.EditorInteractions.PreviewEmbedAt(0));
-                    break;
-                case EditorInteractionWorkerKind.SourceCheck:
-                    // Plan 47 CB-38c: Open source's check, a single attempt,
-                    // started by a press on the resolved card.
-                    tab.EditorInteractions!.RefreshMathRangesForTests();
-                    tab.EditorInteractions.RefreshArtifactCacheForTests();
-                    Assert.True(tab.EditorInteractions.PreviewEmbedAt(0));
-                    WaitForUi(() => tab.EditorInteractions.CanOpenPopoverSource);
-                    tab.EditorInteractions.OpenPopoverSourceCommand.Execute(null);
-                    break;
+                switch (kind)
+                {
+                    case EditorInteractionWorkerKind.Math:
+                        tab.EditorInteractions!.RefreshArtifactCacheForTests();
+                        Assert.True(tab.EditorInteractions.PreviewEmbedAt(0));
+                        break;
+                    case EditorInteractionWorkerKind.Artifact:
+                        tab.EditorInteractions!.RefreshMathRangesForTests();
+                        Assert.True(tab.EditorInteractions.PreviewEmbedAt(0));
+                        break;
+                    case EditorInteractionWorkerKind.Citation:
+                        tab.EditorInteractions!.RefreshMathRangesForTests();
+                        Assert.True(tab.EditorInteractions.ActivateAt(
+                            Inside(tab.Text, "[@doe]")));
+                        break;
+                    case EditorInteractionWorkerKind.EmbedPreview:
+                        tab.EditorInteractions!.RefreshMathRangesForTests();
+                        tab.EditorInteractions.RefreshArtifactCacheForTests();
+                        Assert.True(tab.EditorInteractions.PreviewEmbedAt(0));
+                        break;
+                    case EditorInteractionWorkerKind.SourceCheck:
+                        // Plan 47 CB-38c: Open source's check, a single attempt,
+                        // started by a press on the resolved card.
+                        tab.EditorInteractions!.RefreshMathRangesForTests();
+                        tab.EditorInteractions.RefreshArtifactCacheForTests();
+                        Assert.True(tab.EditorInteractions.PreviewEmbedAt(0));
+                        WaitForUi(() => tab.EditorInteractions.CanOpenPopoverSource);
+                        tab.EditorInteractions.OpenPopoverSourceCommand.Execute(null);
+                        break;
+                }
+
+                Assert.True(started.Wait(TimeSpan.FromSeconds(5)));
+                EditorInteractionCoordinator interactions = tab.EditorInteractions!;
+                tab.Dispose();
+                release.Set();
+                // Every worker has run to its end — a retry loop disposal failed
+                // to stop would have made its further attempts by now — and what
+                // it queued has run (no wall-clock sleep).
+                SettleWorkers(interactions);
+                Assert.Equal(1, attempts);
+                Assert.DoesNotContain(
+                    announcements,
+                    item => item is A11yEvent.HostComposed composed
+                        && composed.Priority is A11yPriority.High);
+                // A preview whose resolver failed after disposal is retired, not
+                // announced (W7-7 R-8).
+                Assert.DoesNotContain(announcements, item => item is A11yEvent.EmbedPreviewUnavailable);
+            }
+            finally
+            {
+                release.Set();
             }
 
-            Assert.True(started.Wait(TimeSpan.FromSeconds(5)));
-            EditorInteractionCoordinator interactions = tab.EditorInteractions!;
-            tab.Dispose();
-            release.Set();
-            // Every worker has run to its end — a retry loop disposal failed
-            // to stop would have made its further attempts by now — and what
-            // it queued has run (codex round 3; no wall-clock sleep).
-            SettleWorkers(interactions);
-            Assert.Equal(1, attempts);
-            Assert.DoesNotContain(
-                announcements,
-                item => item is A11yEvent.HostComposed composed
-                    && composed.Priority is A11yPriority.High);
-            // A preview whose resolver failed after disposal is retired, not
-            // announced (W7-7 R-8).
-            Assert.DoesNotContain(announcements, item => item is A11yEvent.EmbedPreviewUnavailable);
+            Assert.False(Volatile.Read(ref ranOut), $"the {kind} worker's park ran out before the fact released it");
         }
     }
     [Fact]

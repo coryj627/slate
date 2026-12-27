@@ -1244,7 +1244,8 @@ public sealed class PumpedSaveReentrancyTests
         internal ManualResetEventSlim TreeReadHeld { get; } = new();
 
         /// <summary>XB-11: the next tree reads wait, ignoring cancellation as
-        /// a slow directory would, until <see cref="ReleaseTreeReads"/>.</summary>
+        /// a slow directory would, until <see cref="ReleaseTreeReads"/>, for at
+        /// most <see cref="Parks.Bound"/>; <see cref="Dispose"/> releases them.</summary>
         internal void HoldTreeReads() => _treeReadsOpen.Reset();
 
         internal void ReleaseTreeReads() => _treeReadsOpen.Set();
@@ -1258,7 +1259,7 @@ public sealed class PumpedSaveReentrancyTests
                 if (!_treeReadsOpen.IsSet)
                 {
                     TreeReadHeld.Set();
-                    _treeReadsOpen.Wait();
+                    _ = _treeReadsOpen.Wait(Parks.Bound);
                 }
                 work();
             },

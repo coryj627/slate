@@ -5179,8 +5179,8 @@ public sealed class TestWaitCensus
     // SpinUntil(condition), Task.WaitAll(tasks)), or a bound that folds to
     // Timeout.Infinite, InfiniteTimeSpan or any negative. It never runs out,
     // so in a park's scope it is a park whatever reads its answer: 5a names
-    // it until it waits with the park bound, and only UntimedParkPins holds
-    // one, each entry until the part of 46-29b that fixes it. An entry
+    // it until it waits with the park bound. Only UntimedParkPins could
+    // hold one; it is empty and takes no new entry. An entry
     // names its member, its wait and its gate, the wait and the gate as
     // their tokens with no trivia (TokensOf): 5a counts the parks of each
     // member and wait, and 5c lets a park go only where an entry names its
@@ -5286,33 +5286,21 @@ public sealed class TestWaitCensus
             "diagnosis read: in the gate's journeys the answer and `failure` only shape the message of the Assert.Fail at NoteHeader 273, which fails either way; RestingPointerDiagnosisTests asserts the answer itself"),
     ];
 
-    /// <summary>#2168: the unit project's untimed parks on main, each named
-    /// until the part of 46-29b that fixes it (its Ends). An entry names a
-    /// member, a wait in it and that wait's gate, the wait and the gate as
+    /// <summary>#2168: the unit project's untimed parks, each named until
+    /// the part of 46-29b that fixes it (its Ends). An entry names a member,
+    /// a wait in it and that wait's gate, the wait and the gate as
     /// <see cref="TokensOf"/> reads them; its count is that wait's parks in
     /// the member. An entry holds untimed parks only, under 5a (counted by
     /// member and wait) and 5c (a filter by member, wait and gate). The list
-    /// only shrinks: a new untimed park waits with the park bound and takes
-    /// no entry (<see cref="UntimedParksOnMain"/>). The gate project has
-    /// none.</summary>
-    private static readonly (string File, string Member, string Wait, string Gate, int Count, string Ends)[] UntimedParkPins =
-    [
-        ("W2EditorInteractionTests.cs", "Deactivation_DropsDelayedCitationAndTerminalFailureState",
-            "releaseCitation.Wait()", "releaseCitation", 1, "fixed in 46-29b part 3"),
-        ("W2EditorInteractionTests.cs", "Deactivation_DropsDelayedCitationAndTerminalFailureState",
-            "releaseArtifact.Wait()", "releaseArtifact", 1, "fixed in 46-29b part 3"),
-        ("W2EditorInteractionTests.cs", "Disposal_StopsAllWorkerRetryLoopsWithoutTerminalAnnouncement",
-            "release.Wait()", "release", 1, "fixed in 46-29b part 3"),
-        ("PumpedSaveReentrancyTests.cs", "RunTreeRead",
-            "_treeReadsOpen.Wait()", "_treeReadsOpen", 1, "fixed in 46-29b part 3"),
-        ("Censuses/CallbackConcurrencyCensus.cs", "AllThreeForeignTraits_ConcurrentlyAgainstOneSession_NoDeadlockNoLoss",
-            "startBarrier.SignalAndWait()", "startBarrier", 3, "fixed in 46-29b part 3"),
-    ];
+    /// is empty, since every untimed park on main waits with the park bound,
+    /// and it stays as the ceiling: it takes no entry
+    /// (<see cref="UntimedParksOnMain"/>), so a new untimed park fails 5a by
+    /// name. The gate project has none.</summary>
+    private static readonly (string File, string Member, string Wait, string Gate, int Count, string Ends)[] UntimedParkPins = [];
 
-    /// <summary>The untimed parks main still has, which
-    /// <see cref="UntimedParkPins"/> names: it may hold fewer, never
-    /// more.</summary>
-    private const int UntimedParksOnMain = 7;
+    /// <summary>The untimed parks <see cref="UntimedParkPins"/> may hold:
+    /// none, as main has none.</summary>
+    private const int UntimedParksOnMain = 0;
 
     /// <summary>The gate's bounded <c>Thread.Join</c> calls on main, read by
     /// name: a new one is read and added here.</summary>
@@ -5446,9 +5434,9 @@ public sealed class TestWaitCensus
         Assert.True(faults.Count == 0, "Rule 5's pinned list:\n" + string.Join("\n", faults));
     }
 
-    /// <summary>#2168: each untimed park on main is named with its wait,
-    /// its gate and the part of 46-29b that fixes it, once per member, wait
-    /// and gate, and the list only shrinks.</summary>
+    /// <summary>#2168: an entry names its wait, its gate and the part of
+    /// 46-29b that fixes it, once per member, wait and gate, and the list
+    /// holds no more untimed parks than main has, which is none.</summary>
     [Fact]
     public void TheUntimedParksAreNamedUntilTheirFix()
     {
@@ -5508,7 +5496,7 @@ public sealed class TestWaitCensus
             untimed, [named, ("Planted.cs", "Unnamed", "gate.Wait(Timeout.Infinite)", "gate", 1, "fixed in 46-29b part 3")]));
     }
 
-    /// <summary>#2168, Codex on 46-29b: an entry holds its own wait, not
+    /// <summary>#2168: an entry holds its own wait, not
     /// its member's count. One wait swapped for another in a named member,
     /// the count kept, is new under 5a with the named wait stale, and 5c
     /// keeps the new wait's shut gate; an entry with the right wait and
@@ -5539,6 +5527,21 @@ public sealed class TestWaitCensus
         Assert.Single(UntimedShutUnnamed(swappedShut, [otherGate]));
         Assert.Empty(UntimedShutUnnamed(
             swappedShut, [("Planted.cs", "Named", "held.Wait()", "held", 1, "fixed in 46-29b part 2")]));
+    }
+
+    /// <summary>#2168: the named list is empty and takes no entry, so an
+    /// untimed park added back anywhere in the unit project is new under
+    /// 5a and keeps its shut gate under 5c.</summary>
+    [Fact]
+    public void AnUntimedParkAddedBackFailsTheEmptyList()
+    {
+        Assert.Empty(UntimedParkPins);
+        (IReadOnlyList<ClockSite> untimed, IReadOnlyList<ClockSite> shut) =
+            PlantUntimed("void Added() { var held = new ManualResetEventSlim(false); seam.HookForTests = () => { held.Wait(); }; }");
+        string added = Assert.Single(UntimedListFaults(untimed, UntimedPinsOf(UnitProject)));
+        Assert.StartsWith("new: Planted.cs (Added: held.Wait()) has 1 and the list holds 0", added, StringComparison.Ordinal);
+        ClockSite stillShut = Assert.Single(UntimedShutUnnamed(shut, UntimedPinsOf(UnitProject)));
+        Assert.Equal("Added: held.Wait() on held", stillShut.Member);
     }
 
     /// <summary>Rule 5's untimed lists on a source planted in the unit
