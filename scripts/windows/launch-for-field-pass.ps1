@@ -5,7 +5,7 @@
 # device-state root of its own, so the pass never reads or writes the
 # developer's %LOCALAPPDATA%\Slate (#1331):
 #
-#   pwsh -NoProfile -File scripts/windows/launch-for-field-pass.ps1 [-Vault '<path>[|<path>...]'] [-Seed] [-Keep] [-Exe <path>] [-Root <existing>]
+#   pwsh -NoProfile -File scripts/windows/launch-for-field-pass.ps1 [-Vault '<path>[|<path>...]'] [-Seed] [-Keep] [-Exe <path>] [-Root <existing>] [-SecondInstance]
 #
 # -Vault is ONE string: one vault folder, or several joined by '|'. `pwsh
 # -File` cannot bind an array (its arguments arrive as literal strings, so
@@ -13,12 +13,26 @@
 # is the one separator no Windows path can hold. PositionalBinding = $false
 # turns that old spelling into a binder error before anything runs.
 #
-# Without -Root the root is a fresh $env:TEMP\slate-field-pass-<stamp>,
+# Without -Root the root is a fresh $env:TEMP\slate-field-pass\<stamp>,
 # deleted when the app exits unless -Keep; with -Root an existing root is
 # reused, never deleted, so a pass that relaunches reads the device state it
 # wrote. -Seed writes the vaults into the root's recent-vaults.json, the
 # first the most recent. The app starts with the first vault as its one
 # argument; SLATE_TEST_* seams set in the calling window reach it.
+#
+# A fresh root sits in a folder the launcher makes, never directly in TEMP:
+# the app's hot-exit store flushes the root's parent to make the root
+# durable, Windows refuses that flush on TEMP itself, and a refused flush
+# leaves the app with no hot-exit store (#1995). A -Root of your own needs a
+# parent you can flush for the same reason.
+#
+# -SecondInstance starts the app beside any open Slate, on its own root, as
+# a two-session pass needs (two windows on one vault). Slate runs one
+# instance per user and session and hands a second launch to the first, so
+# the launcher gives this one its own instance identity
+# (SLATE_CENSUS_INSTANCE_ID, a fresh value each launch). That variable also
+# turns on the app's census-only diagnostics and seams; the seams stay inert
+# unless their own variables are set.
 
 [CmdletBinding(PositionalBinding = $false)]
 param(
@@ -26,7 +40,8 @@ param(
     [switch]$Seed,
     [switch]$Keep,
     [string]$Exe,
-    [string]$Root
+    [string]$Root,
+    [switch]$SecondInstance
 )
 
 $ErrorActionPreference = 'Stop'
@@ -77,10 +92,13 @@ if (-not (Test-Path -LiteralPath $Exe -PathType Leaf)) {
 # Slate runs one instance per user and session, whatever its file is named:
 # a launch while one is open hands its vault to that instance and exits, and
 # the pass would run on the instance's own device state, the developer's
-# profile. So no launch while any Slate runs.
-$open = @(Get-Process -Name 'SlateWindows' -ErrorAction SilentlyContinue)
-if ($open.Count -gt 0) {
-    Stop-Launch "close Slate first: pid $(($open | ForEach-Object Id) -join ', ') would receive this launch and run it on your own device state"
+# profile. So no launch while any Slate runs, unless -SecondInstance gives
+# this one an instance identity of its own.
+if (-not $SecondInstance) {
+    $open = @(Get-Process -Name 'SlateWindows' -ErrorAction SilentlyContinue)
+    if ($open.Count -gt 0) {
+        Stop-Launch "close Slate first, or pass -SecondInstance for a window beside it: pid $(($open | ForEach-Object Id) -join ', ') would receive this launch and run it on your own device state"
+    }
 }
 $profileSlate = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::Combine(
     [Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData), 'Slate'))
@@ -108,17 +126,26 @@ if ($reused) {
     }
 }
 else {
+    # One level below TEMP (#1995). The folder stays when a root is deleted:
+    # another launch may be making its own root in it.
+    $container = Join-Path ([IO.Path]::GetTempPath()) 'slate-field-pass'
+    New-Item -ItemType Directory -Path $container -Force | Out-Null
     $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
-    $Root = Join-Path ([IO.Path]::GetTempPath()) "slate-field-pass-$stamp"
+    $Root = Join-Path $container $stamp
     $n = 2
     while (Test-Path -LiteralPath $Root) {
-        $Root = Join-Path ([IO.Path]::GetTempPath()) "slate-field-pass-$stamp-$n"
+        $Root = Join-Path $container "$stamp-$n"
         $n++
     }
     New-Item -ItemType Directory -Path $Root | Out-Null
 }
 $env:SLATE_LOCAL_APP_DATA = $Root
 $env:SLATE_LOG_DIR = Join-Path $Root 'logs'
+if ($SecondInstance) {
+    # A fresh identity each launch, never one inherited from the calling
+    # window, which may be the identity of the window this one joins.
+    $env:SLATE_CENSUS_INSTANCE_ID = "field-pass-$([guid]::NewGuid().ToString('N'))"
+}
 
 if ($Seed) {
     # RecentVault.FromPath's shape (RecentVaultsStore.cs): the full path, the
