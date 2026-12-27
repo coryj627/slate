@@ -33,6 +33,10 @@
 // admission first as the preview key route does. Its red team's H1 adds the
 // one window input handler that neither is the admission nor calls it: the
 // Alt+numpad record, pinned to its whole body, which marks nothing handled.
+// #2180 adds the handlers WPF runs for a pointer it reads again, ahead of the
+// admission (a capture change, an activation, the #2096 read before a press):
+// every mouse move, enter, leave and cursor-query handler in the shell, and
+// what it calls, moves no keys, runs no command and speaks nothing.
 
 using System.Reflection;
 using System.Runtime.CompilerServices;
@@ -174,7 +178,8 @@ public sealed class ShellSealAdmissionCensus
             + "no press: the press goes on to WPF's own test and its routes as it came. With no hold on its "
             + "thread the hook does nothing. With one, the read can raise a move or a mouse-over change, as "
             + "WPF's own reads on a capture change do, and a move reaches the hold's OnMove. What the shell's "
-            + "move handlers may do there is not pinned (an accepted risk, #2180).",
+            + "move, enter, leave and cursor-query handlers may do there, and what they call, is pinned by "
+            + "NoPointerHandlerMovesTheKeysRunsACommandOrSpeaks (#2180).",
     };
 
     /// <summary>The file that holds the one allowed input-manager hook, and its owning type.</summary>
@@ -185,7 +190,8 @@ public sealed class ShellSealAdmissionCensus
     /// the once-per-thread guard that subscribes it, and the read it makes through
     /// <c>MouseForTests</c> down to WPF's <c>Mouse.Synchronize</c>. Each is pinned and declared
     /// once. What WPF's read then raises (a move, a mouse-over change) reaches handlers these
-    /// parts don't pin, such as the hold's OnMove; that is #2180's accepted risk.</summary>
+    /// parts don't pin, such as the hold's OnMove; <see cref="PointerHandlerOffenders"/>
+    /// judges those (#2180).</summary>
     private static readonly Dictionary<string, string> InputManagerHookParts = new()
     {
         ["Holds"] = "privatestaticreadonlyConditionalWeakTable<UIElement,Hold>Holds=new();",
@@ -876,8 +882,8 @@ public sealed class ShellSealAdmissionCensus
     /// it reaches <see cref="PresentationWalkDepth"/> calls deep, the hosts' own walk
     /// included, moves the keys, runs a command or speaks. It reads where the keys are,
     /// which no transition rule refuses. The hosts' PresenceChanged has one subscriber
-    /// too, the window's handler (<see cref="PresenceSubscription"/>), judged the same way
-    /// (the delta red team's D5). The walk follows a raise of a static event to its
+    /// too, the window's handler (<see cref="PresenceSubscription"/>), judged the same way.
+    /// The walk follows a raise of a static event to its
     /// handlers (the canvas overlay's popup gates), reads each callee from its shortest
     /// route, and reports what its depth stops and a handler it cannot trace (#1955).
     /// It does not see a raise of an instance event, a raise through a local copy of
@@ -900,17 +906,16 @@ public sealed class ShellSealAdmissionCensus
     /// the hosts' walk (PopoverHolding) and at the deepest point of the away rule it
     /// reads (TheKeysAreAway's WindowOf), a focus move in a setter the presentation
     /// writes, the same in a setter a tuple deconstruction writes (a position the
-    /// accessor classifier cannot prove a plain read, so it follows both accessors:
-    /// the last delta red team's G1), the same in a setter a compound assignment, an
+    /// accessor classifier cannot prove a plain read, so it follows both accessors),
+    /// the same in a setter a compound assignment, an
     /// increment or a ??= writes and in an expression-bodied getter the walk reads
     /// (#1955 comment 7260624608, G3), a second subscriber to the hosts'
     /// PresenceChanged, and a focus move in a handler of the canvas overlay's static
     /// event, which the presentation raises, subscribed directly or handed to a popup
-    /// gate (#1955 comment 7258782228, nit 1), and a handler of that event a factory
+    /// gate (#1955 comment 7258782228), and a handler of that event a factory
     /// returns, which the walk refuses rather than read the factory as the handler. The
-    /// away rule's plant is read from both
-    /// subscribers, which pins the depth: the presence handler reads WindowOf at 9
-    /// (G3).</summary>
+    /// away rule's plant is read from both subscribers; the presence handler reads WindowOf
+    /// at 9, inside <see cref="PresentationWalkDepth"/> (G3).</summary>
     [Theory]
     [InlineData("a second subscriber")]
     [InlineData("a callee outside the list")]
@@ -1185,6 +1190,199 @@ public sealed class ShellSealAdmissionCensus
         Assert.Empty(PlantedOnly(PastHandledSetterOffenders(
             NoShellCode,
             [("Planted.xaml", XElement.Parse("<Window xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\"><Window.Resources><Style TargetType=\"Border\"><EventSetter Event=\"Loaded\" Handler=\"X\" HandledEventsToo=\"True\" /></Style></Window.Resources></Window>"))])));
+    }
+
+    /// <summary>
+    /// #2180: WPF reads what lies under a still pointer again on a capture change, on an
+    /// activation and, while a resting-pointer hold lasts, before a press (#2096), and the read
+    /// raises a move, an enter or a leave and a cursor query on what it finds, ahead of the
+    /// window's admission. So no mouse move, enter, leave or cursor-query handler in the shell,
+    /// nor a handler of a mouse's or a stylus's capture gained or lost
+    /// (<see cref="PointerCaptureEvents"/>), nor a handler of a change of what a pointer is
+    /// directly over or of what holds it (<see cref="PointerChangeEvents"/>),
+    /// in code or in XAML, nor what it calls (<see cref="PointerHandlerWalkDepth"/>), moves the
+    /// keys, runs a command or speaks: a focus jump there lands before a still pointer's press
+    /// is handled, and a screen reader says it. The census must find each form the shell uses:
+    /// a subscription with a method group, an override and a subscription with a lambda, and
+    /// the reading surface's capture loss override. That override ends a press and queues a
+    /// caret move inside the surface; a caret move is no focus move, so it passes.
+    /// </summary>
+    [Fact]
+    public void NoPointerHandlerMovesTheKeysRunsACommandOrSpeaks()
+    {
+        (List<string> offenders, List<string> listed) = PointerHandlerOffenders(ShellCompilation.Compilation, ShellXaml());
+        Assert.True(
+            listed.Any(handler => handler.StartsWith("RestingPointerHold.cs:", StringComparison.Ordinal) && handler.EndsWith(" PreviewMouseMove", StringComparison.Ordinal))
+                && listed.Any(handler => handler.StartsWith("SlateTextEditor.cs:", StringComparison.Ordinal) && handler.EndsWith(" OnMouseMove", StringComparison.Ordinal))
+                && listed.Any(handler => handler.StartsWith("EditorInteractionPopoverHost.cs:", StringComparison.Ordinal) && handler.EndsWith(" MouseEnter", StringComparison.Ordinal)),
+            "the census no longer finds the hold's move, the editor's move override or the popover's enter, so its discovery is broken; it found:\n  "
+            + string.Join("\n  ", listed));
+        Assert.True(
+            listed.Any(handler => handler.StartsWith("ReadingSurface.cs:", StringComparison.Ordinal) && handler.EndsWith(" OnLostMouseCapture", StringComparison.Ordinal)),
+            "the census no longer finds the reading surface's capture loss override, so its capture arm is broken; it found:\n  "
+            + string.Join("\n  ", listed));
+        Assert.True(
+            offenders.Count == 0,
+            "pointer handlers that move the keys, run a command or speak ahead of the seal's admission:\n  "
+            + string.Join("\n  ", offenders));
+    }
+
+    /// <summary>The pointer-handler census catches each bypass it exists for, planted where it
+    /// binds: focus on a drag in the hold's move (#2096) and a focus move in
+    /// the pointer read that move makes, both in the hold's real file; and, planted beside the
+    /// shell, a command, a sentence or a focus move in a lambda, a method group, an override,
+    /// one call deep, a registration, Mouse's attached registration, a change of what the
+    /// pointer is directly over, a setter built in code and XAML's attribute and setter; an
+    /// event or a handler the census cannot read; a method group on a virtual member, whose
+    /// override moves the keys where the census would read only the empty body it names; and
+    /// a focus move in a constructor declared in source that an override calls, and in a field
+    /// initializer under a declared constructor and a property initializer under an implicit
+    /// one, which the construction runs; a focus move on a change of what a mouse is directly
+    /// over or of what holds a mouse or a stylus, in an override known by its
+    /// DependencyPropertyChangedEventArgs, a subscription and a XAML attribute; a focus move on
+    /// a mouse's or a stylus's capture gained or lost, in an override known by its
+    /// MouseEventArgs or StylusEventArgs, a subscription, a registration with the routed
+    /// event's field, Stylus's attached registration and a XAML attribute, and a stylus
+    /// handler registered for an event the census cannot resolve; and a
+    /// handler a call returns, refused as the KeysMoved walk refuses one for a
+    /// static event, since only a method group or a lambda is read.</summary>
+    [Theory]
+    [InlineData("focus on a drag in the hold's move")]
+    [InlineData("a focus move in the hold's pointer read")]
+    [InlineData("a command run on enter")]
+    [InlineData("a sentence on leave through a method group")]
+    [InlineData("a focus move in a move override")]
+    [InlineData("a focus move one call deep in a cursor query")]
+    [InlineData("a focus move through a registration")]
+    [InlineData("a focus move through Mouse's attached registration")]
+    [InlineData("a focus move on a change of what the pointer is directly over")]
+    [InlineData("a focus move in a setter built in code")]
+    [InlineData("an event the census cannot resolve")]
+    [InlineData("a handler the census cannot read")]
+    [InlineData("a focus move in a XAML attribute's handler")]
+    [InlineData("a sentence in a XAML setter's handler")]
+    [InlineData("a method group on a virtual member")]
+    [InlineData("a focus move in a constructor a move override calls")]
+    [InlineData("a focus move in a field initializer under a constructor a move override calls")]
+    [InlineData("a focus move in a property initializer under an implicit constructor a leave override calls")]
+    [InlineData("a focus move in an override of the change of what the pointer is directly over")]
+    [InlineData("a focus move on a change of what holds the mouse")]
+    [InlineData("a focus move in an override of a change of what holds the stylus within")]
+    [InlineData("a focus move in a XAML attribute's handler of a change of what the stylus is directly over")]
+    [InlineData("a focus move in a mouse capture gain override")]
+    [InlineData("a focus move on a mouse capture loss through a subscription")]
+    [InlineData("a focus move on a stylus capture gain through a registration")]
+    [InlineData("a focus move in a stylus capture loss override")]
+    [InlineData("a focus move through Stylus's attached registration of a capture gain")]
+    [InlineData("a focus move in a XAML attribute's handler of a stylus capture loss")]
+    [InlineData("a stylus handler registered for an event the census cannot resolve")]
+    [InlineData("a handler a call returns")]
+    public void ThePointerHandlerCensusCatchesItsBypass(string bypass)
+    {
+        const string View = "<UserControl xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\" "
+            + "xmlns:x=\"http://schemas.microsoft.com/winfx/2006/xaml\" x:Class=\"SlateWindows.PlantedView\">";
+        CSharpCompilation compilation = bypass switch
+        {
+            "focus on a drag in the hold's move" => PlantInto(
+                InputManagerHookFile,
+                "            if (PointerForTests() is { } now && now != At)",
+                "            if (e.LeftButton == MouseButtonState.Pressed)\n            {\n                route.Focus();\n            }\n\n"
+                + "            if (PointerForTests() is { } now && now != At)"),
+            "a focus move in the hold's pointer read" => PlantInto(
+                InputManagerHookFile,
+                "        get => t_pointerForTests ?? NativePointer.Read;",
+                "        get { Keyboard.ClearFocus(); return t_pointerForTests ?? NativePointer.Read; }"),
+            "a command run on enter" => WithPlanted(
+                "class PlantedEnter { void M(UIElement u, ICommand command) { u.MouseEnter += (_, _) => command.Execute(null); } }"),
+            "a sentence on leave through a method group" => WithPlanted(
+                "class PlantedLeave { void M(UIElement u) { u.MouseLeave += Left; } void Left(object sender, MouseEventArgs e) => AnnounceLeft(); void AnnounceLeft() { } }"),
+            "a focus move in a move override" => WithPlanted(
+                "class PlantedOverride : FrameworkElement { protected override void OnMouseMove(MouseEventArgs e) => Focus(); }"),
+            "a focus move one call deep in a cursor query" => WithPlanted(
+                "class PlantedCursor : FrameworkElement { protected override void OnQueryCursor(QueryCursorEventArgs e) => Land(); private void Land() => Keyboard.Focus(this); }"),
+            "a focus move through a registration" => WithPlanted(
+                "class PlantedRegistration { void M(UIElement u) { u.AddHandler(Mouse.PreviewMouseMoveEvent, new MouseEventHandler(Moved)); } void Moved(object sender, MouseEventArgs e) => Keyboard.ClearFocus(); }"),
+            "a focus move through Mouse's attached registration" => WithPlanted(
+                "class PlantedAttached { void M(UIElement u) { Mouse.AddMouseEnterHandler(u, Entered); } void Entered(object sender, MouseEventArgs e) => Keyboard.ClearFocus(); }"),
+            "a focus move on a change of what the pointer is directly over" => WithPlanted(
+                "class PlantedDirectlyOver { void M(UIElement u) { u.IsMouseDirectlyOverChanged += (_, _) => Keyboard.ClearFocus(); } }"),
+            "a focus move in a setter built in code" => WithPlanted(
+                "class PlantedSetter { Style M() { var style = new Style(typeof(Border)); style.Setters.Add(new EventSetter(UIElement.MouseMoveEvent, new MouseEventHandler(Moved))); return style; } void Moved(object sender, MouseEventArgs e) => Keyboard.ClearFocus(); }"),
+            "an event the census cannot resolve" => WithPlanted(
+                "class PlantedUnresolved { void M(UIElement u, RoutedEvent route) { u.AddHandler(route, new MouseEventHandler(Moved)); } void Moved(object sender, MouseEventArgs e) { } }"),
+            "a handler the census cannot read" => WithPlanted(
+                "class PlantedDelegate { void M(UIElement u, MouseEventHandler moved) { u.MouseMove += moved; } }"),
+            "a focus move in a XAML attribute's handler" => WithPlanted(
+                "class PlantedView : UserControl { void Entered(object sender, MouseEventArgs e) => Keyboard.ClearFocus(); }"),
+            "a method group on a virtual member" => WithPlanted(
+                "class PlantedVirtual : FrameworkElement { internal PlantedVirtual() { MouseMove += Moved; } protected virtual void Moved(object sender, MouseEventArgs e) { } } "
+                + "sealed class PlantedHidden : PlantedVirtual { protected override void Moved(object sender, MouseEventArgs e) => Keyboard.ClearFocus(); }"),
+            "a focus move in a constructor a move override calls" => WithPlanted(
+                "class PlantedBuilt : FrameworkElement { protected override void OnMouseMove(MouseEventArgs e) => _ = new PlantedLanding(); } "
+                + "class PlantedLanding { internal PlantedLanding() => Keyboard.ClearFocus(); }"),
+            "a focus move in a field initializer under a constructor a move override calls" => WithPlanted(
+                "class PlantedSeated : FrameworkElement { protected override void OnMouseMove(MouseEventArgs e) => _ = new PlantedSeat(0); } "
+                + "class PlantedSeat { private readonly IInputElement _landed = Keyboard.Focus(null); internal PlantedSeat(int at) { } }"),
+            "a focus move in a property initializer under an implicit constructor a leave override calls" => WithPlanted(
+                "class PlantedLeaving : FrameworkElement { protected override void OnMouseLeave(MouseEventArgs e) => _ = new PlantedLanded(); } "
+                + "class PlantedLanded { internal IInputElement Landed { get; } = Keyboard.Focus(null); }"),
+            "a focus move in an override of the change of what the pointer is directly over" => WithPlanted(
+                "class PlantedDirectlyOverOverride : FrameworkElement { protected override void OnIsMouseDirectlyOverChanged(DependencyPropertyChangedEventArgs e) => Keyboard.ClearFocus(); }"),
+            "a focus move on a change of what holds the mouse" => WithPlanted(
+                "class PlantedCaptured { void M(UIElement u) { u.IsMouseCapturedChanged += (_, _) => Keyboard.ClearFocus(); } }"),
+            "a focus move in an override of a change of what holds the stylus within" => WithPlanted(
+                "class PlantedStylusWithin : FrameworkContentElement { protected override void OnIsStylusCaptureWithinChanged(DependencyPropertyChangedEventArgs e) => Keyboard.ClearFocus(); }"),
+            "a focus move in a XAML attribute's handler of a change of what the stylus is directly over" => WithPlanted(
+                "class PlantedView : UserControl { void Changed(object sender, DependencyPropertyChangedEventArgs e) => Keyboard.ClearFocus(); }"),
+            "a focus move in a mouse capture gain override" => WithPlanted(
+                "class PlantedGotCapture : FrameworkElement { protected override void OnGotMouseCapture(MouseEventArgs e) => Focus(); }"),
+            "a focus move on a mouse capture loss through a subscription" => WithPlanted(
+                "class PlantedLostCapture { void M(UIElement u) { u.LostMouseCapture += (_, _) => Keyboard.ClearFocus(); } }"),
+            "a focus move on a stylus capture gain through a registration" => WithPlanted(
+                "class PlantedStylusGot { void M(UIElement u) { u.AddHandler(Stylus.GotStylusCaptureEvent, new StylusEventHandler(Got)); } void Got(object sender, StylusEventArgs e) => Keyboard.ClearFocus(); }"),
+            "a focus move in a stylus capture loss override" => WithPlanted(
+                "class PlantedStylusLost : FrameworkElement { protected override void OnLostStylusCapture(StylusEventArgs e) => Keyboard.ClearFocus(); }"),
+            "a focus move through Stylus's attached registration of a capture gain" => WithPlanted(
+                "class PlantedStylusAttached { void M(UIElement u) { Stylus.AddGotStylusCaptureHandler(u, Got); } void Got(object sender, StylusEventArgs e) => Keyboard.ClearFocus(); }"),
+            "a focus move in a XAML attribute's handler of a stylus capture loss" => WithPlanted(
+                "class PlantedView : UserControl { void Lost(object sender, StylusEventArgs e) => Keyboard.ClearFocus(); }"),
+            "a stylus handler registered for an event the census cannot resolve" => WithPlanted(
+                "class PlantedStylusUnresolved { void M(UIElement u, RoutedEvent route) { u.AddHandler(route, new StylusEventHandler(Got)); } void Got(object sender, StylusEventArgs e) { } }"),
+            "a handler a call returns" => WithPlanted(
+                "class PlantedFactory { void M(UIElement u) { u.MouseMove += Build(); } static MouseEventHandler Build() => Moved; static void Moved(object sender, MouseEventArgs e) => Keyboard.ClearFocus(); }"),
+            _ => WithPlanted(
+                "class PlantedView : UserControl { void Left(object sender, MouseEventArgs e) => AnnounceLeft(); void AnnounceLeft() { } }"),
+        };
+        string? xaml = bypass switch
+        {
+            "a focus move in a XAML attribute's handler" => View + "<Border MouseEnter=\"Entered\" /></UserControl>",
+            "a sentence in a XAML setter's handler" =>
+                View + "<UserControl.Resources><Style TargetType=\"Border\"><EventSetter Event=\"MouseLeave\" Handler=\"Left\" /></Style></UserControl.Resources></UserControl>",
+            "a focus move in a XAML attribute's handler of a change of what the stylus is directly over" =>
+                View + "<Border IsStylusDirectlyOverChanged=\"Changed\" /></UserControl>",
+            "a focus move in a XAML attribute's handler of a stylus capture loss" =>
+                View + "<Border LostStylusCapture=\"Lost\" /></UserControl>",
+            _ => null,
+        };
+        (string Name, XElement Root)[] files = xaml is null ? [] : [("Planted.xaml", XElement.Parse(xaml))];
+        string plantedIn = bypass.Contains("the hold's", StringComparison.Ordinal) ? $"{InputManagerHookFile}:" : "Planted.";
+
+        List<string> found = [.. PointerHandlerOffenders(compilation, files).Offenders.Where(offender => offender.StartsWith(plantedIn, StringComparison.Ordinal))];
+        Assert.True(found.Count > 0, $"the census admitted {bypass} in a pointer handler");
+    }
+
+    /// <summary>A pointer handler that only records what the pointer is over, in a lambda and
+    /// through a method group, passes, and the census lists both: it refuses what a handler
+    /// does, not that it is there.</summary>
+    [Fact]
+    public void APointerHandlerThatOnlyRecordsPasses()
+    {
+        (List<string> offenders, List<string> listed) = PointerHandlerOffenders(
+            WithPlanted("class PlantedHover { bool _over; void M(UIElement u) { u.MouseEnter += (_, _) => _over = true; u.MouseMove += Moved; } "
+                + "void Moved(object sender, MouseEventArgs e) => _over = e.LeftButton == MouseButtonState.Pressed; }"),
+            []);
+        Assert.Equal(2, listed.Count(handler => handler.StartsWith("Planted.", StringComparison.Ordinal)));
+        Assert.Empty(PlantedOnly(offenders));
     }
 
     /// <summary>
@@ -1883,6 +2081,9 @@ public sealed class ShellSealAdmissionCensus
     /// so a deeper route fails the census until the depth is raised.</summary>
     private const int PresentationWalkDepth = 10;
 
+    /// <summary>What the presentation's walk refuses, said with each offender.</summary>
+    private const string PresentationRule = "the modal presentation moves no keys, runs no command and speaks nothing";
+
     /// <summary>How many steps a static event's handler is traced back through a field,
     /// a property, a local or a parameter to the method or lambda it holds: a popup
     /// gate's field, set from its constructor's parameter, set from the method group
@@ -2007,14 +2208,30 @@ public sealed class ShellSealAdmissionCensus
     /// <summary>One presentation walk's state: the compilation, the offenders, and, for
     /// the root being walked, the shallowest depth each method, accessor or handler was
     /// read at and the route that first reached each one past the limit. The static
-    /// events' subscriptions are indexed once, on the first raise the walk meets.</summary>
-    private sealed class PresentationWalk(CSharpCompilation compilation, List<string> offenders)
+    /// events' subscriptions are indexed once, on the first raise the walk meets. The
+    /// walk's own limit and rule are the presentation's unless a census gives its own,
+    /// as the pointer handlers' does (#2180), which also reads the source constructors
+    /// a handler calls.</summary>
+    private sealed class PresentationWalk(
+        CSharpCompilation compilation, List<string> offenders, int limit = PresentationWalkDepth, string rule = PresentationRule, bool readsConstructors = false)
     {
         private Dictionary<ISymbol, List<(ExpressionSyntax Handler, SemanticModel Model)>>? _subscriptions;
 
         internal CSharpCompilation Compilation { get; } = compilation;
 
         internal List<string> Offenders { get; } = offenders;
+
+        /// <summary>The deepest call the walk reads, its root at 0.</summary>
+        internal int Limit { get; } = limit;
+
+        /// <summary>What the walk refuses, said with each offender.</summary>
+        internal string Rule { get; } = rule;
+
+        /// <summary>Whether a call to a constructor declared in source is read as a call
+        /// to a method is, one call deeper, with the instance initializers it runs
+        /// (<see cref="InstanceInitializers"/>), a type's implicit constructor
+        /// included.</summary>
+        internal bool ReadsConstructors { get; } = readsConstructors;
 
         internal Dictionary<(SyntaxTree Tree, Microsoft.CodeAnalysis.Text.TextSpan Span), int> Visited { get; } = [];
 
@@ -2036,7 +2253,7 @@ public sealed class ShellSealAdmissionCensus
         WalkPresentation(walk, root, model, 0, root.Identifier.ValueText);
         foreach (string path in walk.CutOff.Where(cut => !walk.Visited.ContainsKey(cut.Key)).Select(cut => cut.Value))
         {
-            walk.Offenders.Add($"{path} is past PresentationWalkDepth ({PresentationWalkDepth}) and unread: raise the depth until the walk reads it");
+            walk.Offenders.Add($"{path} is past PresentationWalkDepth ({walk.Limit}) and unread: raise the depth until the walk reads it");
         }
     }
 
@@ -2047,14 +2264,17 @@ public sealed class ShellSealAdmissionCensus
     /// A use of a property reaches only the accessors it runs
     /// (<see cref="AccessorsTheUseRuns"/>); a name inside a nameof runs nothing (G4);
     /// and each method, accessor or handler is read again whenever a shorter route
-    /// reaches it (G2).</summary>
+    /// reaches it (G2). The pointer handlers' census walks the same way, to the walk's
+    /// own <see cref="PresentationWalk.Limit"/>, with its own
+    /// <see cref="PresentationWalk.Rule"/>, and through the source constructors a
+    /// handler calls and the instance initializers they run (#2180).</summary>
     private static void WalkPresentation(PresentationWalk walk, SyntaxNode body, SemanticModel model, int depth, string path)
     {
         foreach (SyntaxNode node in body.DescendantNodes(child => !IsNameOf(child, model)))
         {
             if (PresentationEffect(node, model) is { } effect)
             {
-                walk.Offenders.Add($"{path} reaches {effect}: the modal presentation moves no keys, runs no command and speaks nothing");
+                walk.Offenders.Add($"{path} reaches {effect}: {walk.Rule}");
             }
 
             if (node is InvocationExpressionSyntax raise && RaisedStaticEvent(walk.Compilation, raise, model) is { } raised)
@@ -2063,8 +2283,8 @@ public sealed class ShellSealAdmissionCensus
                 {
                     if (handler is null)
                     {
-                        walk.Offenders.Add($"{path} raises {raised.Name} to {name}, which the walk cannot trace to a method or a lambda: "
-                            + "the modal presentation raises only to handlers the census reads");
+                        walk.Offenders.Add($"{path} raises {raised.Name} to {name}, which the walk cannot trace to a method or a lambda "
+                            + $"and so cannot read: {walk.Rule}");
                     }
                     else
                     {
@@ -2076,29 +2296,65 @@ public sealed class ShellSealAdmissionCensus
             }
 
             // A call, or a property read or written; a method group handed on (a
-            // subscription a lazy getter wires) runs nothing here.
+            // subscription a lazy getter wires) runs nothing here. Where the walk reads
+            // constructors, a new or a this or base initializer is a call too (#2180).
             if (model.GetSymbolInfo(node).Symbol is not { } symbol
-                || !(node is InvocationExpressionSyntax && symbol is IMethodSymbol || node is SimpleNameSyntax && symbol is IPropertySymbol))
+                || !(node is InvocationExpressionSyntax && symbol is IMethodSymbol
+                    || node is SimpleNameSyntax && symbol is IPropertySymbol
+                    || walk.ReadsConstructors
+                        && node is BaseObjectCreationExpressionSyntax or ConstructorInitializerSyntax
+                        && symbol is IMethodSymbol { MethodKind: MethodKind.Constructor }))
             {
                 continue;
             }
 
+            string called = symbol is IMethodSymbol { MethodKind: MethodKind.Constructor } constructor
+                ? $"new {constructor.ContainingType.Name}"
+                : symbol.Name;
             foreach (SyntaxReference reference in symbol.OriginalDefinition.DeclaringSyntaxReferences)
             {
                 SyntaxNode declaration = reference.GetSyntax();
                 IEnumerable<SyntaxNode> runs = declaration switch
                 {
-                    MethodDeclarationSyntax or LocalFunctionStatementSyntax => [declaration],
+                    MethodDeclarationSyntax or LocalFunctionStatementSyntax or ConstructorDeclarationSyntax => [declaration],
                     PropertyDeclarationSyntax property => AccessorsTheUseRuns(property, node),
                     _ => [],
                 };
                 foreach (SyntaxNode run in runs)
                 {
-                    Follow(walk, run, depth + 1, $"{path} → {symbol.Name}");
+                    Follow(walk, run, depth + 1, $"{path} → {called}");
+                }
+            }
+
+            // A construction runs the type's instance initializers at the constructor's
+            // depth, under an implicit constructor as under a declared one.
+            if (symbol is IMethodSymbol { MethodKind: MethodKind.Constructor } built)
+            {
+                foreach (SyntaxNode initializer in InstanceInitializers(built.ContainingType))
+                {
+                    Follow(walk, initializer, depth + 1, $"{path} → {called}");
                 }
             }
         }
     }
+
+    /// <summary>The initializers of <paramref name="type"/>'s instance fields, field-like
+    /// events and auto-properties declared in source. Each construction of the type runs
+    /// them once, under an implicit or a primary constructor as under a declared one, so
+    /// they are read with every constructor, one that hands on to another of its type
+    /// included. A lambda an initializer holds is read as if it ran, as the walk reads a
+    /// lambda in any body.</summary>
+    private static IEnumerable<SyntaxNode> InstanceInitializers(INamedTypeSymbol type) =>
+        type.OriginalDefinition.GetMembers()
+            .Where(member => !member.IsStatic)
+            .SelectMany(member => member.DeclaringSyntaxReferences)
+            .Select(reference => reference.GetSyntax() switch
+            {
+                VariableDeclaratorSyntax { Initializer: { } value } => value,
+                PropertyDeclarationSyntax { Initializer: { } value } => value,
+                _ => null,
+            })
+            .OfType<EqualsValueClauseSyntax>();
 
     /// <summary>Reads <paramref name="run"/> at <paramref name="depth"/> unless it was
     /// read at that depth or a shallower one; past the limit, notes the first route to
@@ -2106,7 +2362,7 @@ public sealed class ShellSealAdmissionCensus
     private static void Follow(PresentationWalk walk, SyntaxNode run, int depth, string path)
     {
         (SyntaxTree, Microsoft.CodeAnalysis.Text.TextSpan) key = (run.SyntaxTree, run.Span);
-        if (depth > PresentationWalkDepth)
+        if (depth > walk.Limit)
         {
             if (HasBody(run))
             {
@@ -3364,6 +3620,257 @@ public sealed class ShellSealAdmissionCensus
 
         return EventManager.GetRoutedEvents();
     }
+
+    /// <summary>#2180: the events WPF raises when it reads a still pointer again, ahead of the
+    /// window's admission, by name: a move and its preview, an enter, a leave and a cursor
+    /// query.</summary>
+    private static readonly string[] PointerReadEvents = ["PreviewMouseMove", "MouseMove", "MouseEnter", "MouseLeave", "QueryCursor"];
+
+    /// <summary>The routed events WPF raises as a mouse's or a stylus's capture moves, by
+    /// name: each one gained and lost. WPF moves a capture itself, outside any input the seal
+    /// admits, and then reads the pointer again. A handler takes a MouseEventArgs for the
+    /// mouse's and a StylusEventArgs for the stylus's.</summary>
+    private static readonly string[] PointerCaptureEvents = ["GotMouseCapture", "LostMouseCapture", "GotStylusCapture", "LostStylusCapture"];
+
+    /// <summary>The same capture events by value.</summary>
+    private static readonly RoutedEvent[] PointerCaptureRoutedEvents =
+        [Mouse.GotMouseCaptureEvent, Mouse.LostMouseCaptureEvent, Stylus.GotStylusCaptureEvent, Stylus.LostStylusCaptureEvent];
+
+    /// <summary>Every routed event whose handler the census reads, by name: the five a read
+    /// raises and the four capture events. An override is named for one, and Mouse's or
+    /// Stylus's attached registration is named for one.</summary>
+    private static readonly string[] PointerRoutedEvents = [.. PointerReadEvents, .. PointerCaptureEvents];
+
+    /// <summary>The same routed events by value, for a registration that names one.</summary>
+    private static readonly RoutedEvent[] PointerReadRoutedEvents =
+        [Mouse.PreviewMouseMoveEvent, Mouse.MouseMoveEvent, Mouse.MouseEnterEvent, Mouse.MouseLeaveEvent, Mouse.QueryCursorEvent, .. PointerCaptureRoutedEvents];
+
+    /// <summary>The changes UIElement, ContentElement and UIElement3D raise, with a
+    /// DependencyPropertyChangedEventArgs, as a mouse or a stylus is read again: what it is
+    /// directly over, and what holds its capture or holds it within. The same read makes the
+    /// directly-over change, and WPF raises a capture change itself, outside any input the seal
+    /// admits, then reads the pointer again. They are CLR events, not routed ones, so no
+    /// registration, setter or attached registration names them; a subscription, an override
+    /// of the element's virtual and a XAML attribute do.</summary>
+    private static readonly string[] PointerChangeEvents =
+    [
+        "IsMouseDirectlyOverChanged", "IsMouseCapturedChanged", "IsMouseCaptureWithinChanged",
+        "IsStylusDirectlyOverChanged", "IsStylusCapturedChanged", "IsStylusCaptureWithinChanged",
+    ];
+
+    /// <summary>The events a subscription or a XAML attribute may name for them: the routed
+    /// ones (<see cref="PointerRoutedEvents"/>), and the changes
+    /// (<see cref="PointerChangeEvents"/>).</summary>
+    private static readonly string[] PointerReadClrEvents = [.. PointerRoutedEvents, .. PointerChangeEvents];
+
+    /// <summary>How deep the pointer handlers' walk reads: the handler is 0, and what it calls,
+    /// a property's accessors included, is 1. One call deep covers the hold's pointer read
+    /// (#2096); a second would read the editor's citation code, whose
+    /// sentences and focus request its hover turns off with arguments a walk does not
+    /// read. What lies past it is neither read nor reported: the depth stays at 1, and
+    /// #2180 stays open for a reviewed-handler table.</summary>
+    private const int PointerHandlerWalkDepth = 1;
+
+    /// <summary>What the pointer handlers' walk refuses, said with each offender.</summary>
+    private const string PointerHandlerRule =
+        "a handler WPF runs for a pointer it reads again, ahead of the seal's admission, moves no keys, runs no command and speaks nothing (#2180)";
+
+    /// <summary>
+    /// Every mouse move, enter, leave and cursor-query handler in <paramref name="compilation"/>'s
+    /// sources and in <paramref name="xaml"/>, every handler of a mouse's or a stylus's capture
+    /// gained or lost (<see cref="PointerCaptureEvents"/>), and every handler of a change a
+    /// pointer's read makes (<see cref="PointerChangeEvents"/>), each walked with what it calls
+    /// (<see cref="PointerHandlerWalkDepth"/>) for a focus move, a command or a sentence
+    /// (<see cref="PresentationEffect"/>). A handler is an override of the event's virtual,
+    /// known by its name and its own argument type (a MouseEventArgs or a StylusEventArgs, or
+    /// a change's DependencyPropertyChangedEventArgs), a
+    /// subscription, a registration that names the event (AddHandler, an EventSetter built or
+    /// initialized in code) or Mouse's or Stylus's attached registration, and in XAML an
+    /// attribute or an EventSetter, read through the file's x:Class. What the census cannot read, it
+    /// refuses: a delegate held in a variable, a method it cannot find, and a method
+    /// group on an interface, abstract or virtual member, whose body is chosen where the
+    /// handler runs (<see cref="DispatchesAtRunTime"/>), are offenders, and so is a
+    /// registration whose event it cannot resolve, under a handler that could take one of
+    /// these events. Each handler is read through the presentation's
+    /// <see cref="Follow"/>, a source constructor it calls among its callees, read with the
+    /// instance initializers that run under it (<see cref="InstanceInitializers"/>). Listed
+    /// names each handler found.
+    /// </summary>
+    private static (List<string> Offenders, List<string> Listed) PointerHandlerOffenders(
+        CSharpCompilation compilation, IEnumerable<(string Name, XElement Root)> xaml)
+    {
+        var offenders = new List<string>();
+        var listed = new List<string>();
+        var walk = new PresentationWalk(compilation, offenders, PointerHandlerWalkDepth, PointerHandlerRule, readsConstructors: true);
+        void Walk(string where, SyntaxNode[] handlers)
+        {
+            listed.Add(where);
+            if (handlers.Length == 0)
+            {
+                offenders.Add($"{where}: a handler or an event the census cannot read, so what runs under a pointer's read is not judged");
+            }
+
+            foreach (SyntaxNode handler in handlers)
+            {
+                walk.Visited.Clear();
+                walk.CutOff.Clear();
+                Follow(walk, handler, 0, where);
+            }
+        }
+
+        foreach (SyntaxTree tree in SourceTrees(compilation))
+        {
+            SemanticModel model = compilation.GetSemanticModel(tree);
+            foreach (SyntaxNode node in tree.GetRoot().DescendantNodes())
+            {
+                if (PointerHandlerAt(compilation, model, node) is { } found)
+                {
+                    Walk($"{Path.GetFileName(tree.FilePath)}:{Line(node)} {found.Event}", found.Handlers);
+                }
+            }
+        }
+
+        foreach ((string name, XElement root) in xaml)
+        {
+            INamedTypeSymbol? owner = (string?)root.Attribute(XName.Get("Class", "http://schemas.microsoft.com/winfx/2006/xaml")) is { } type
+                ? compilation.GetTypeByMetadataName(type)
+                : null;
+            foreach (XElement element in root.DescendantsAndSelf())
+            {
+                List<(string Event, string Handler)> attached = [.. element.Attributes()
+                    .Where(attribute => XamlMemberName(attribute) is { } member && PointerReadClrEvents.Contains(member.Split('.').Last()))
+                    .Select(attribute => (attribute.Name.LocalName.Split('.').Last(), attribute.Value))];
+                if (element.Name.LocalName == "EventSetter" && XamlSetterEvent(element) is { } routed && PointerReadClrEvents.Contains(routed))
+                {
+                    attached.Add((routed, element.Attribute("Handler")?.Value ?? string.Empty));
+                }
+
+                foreach ((string routedName, string handler) in attached)
+                {
+                    IMethodSymbol[] methods = owner is null ? [] : [.. owner.GetMembers(handler).OfType<IMethodSymbol>()];
+                    SyntaxNode[] bodies = methods.Any(DispatchesAtRunTime)
+                        ? []
+                        : [.. methods.SelectMany(method => method.DeclaringSyntaxReferences).Select(reference => reference.GetSyntax())];
+                    Walk($"{name}:{((IXmlLineInfo)element).LineNumber} {routedName}", bodies);
+                }
+            }
+        }
+
+        return (offenders, listed);
+    }
+
+    /// <summary>The pointer-read handler <paramref name="node"/> declares or registers, with the
+    /// event it names and the bodies the census walks (none where it cannot read them), or
+    /// null: see <see cref="PointerHandlerOffenders"/>.</summary>
+    private static (string Event, SyntaxNode[] Handlers)? PointerHandlerAt(CSharpCompilation compilation, SemanticModel model, SyntaxNode node)
+    {
+        switch (node)
+        {
+            case MethodDeclarationSyntax method:
+                return model.GetDeclaredSymbol(method) is { IsOverride: true, Parameters: [{ Type: var parameterType }] } overriding
+                    && ((PointerRoutedEvents.Any(routed => overriding.Name == "On" + routed)
+                            && ((compilation.GetTypeByMetadataName("System.Windows.Input.MouseEventArgs") is { } mouse
+                                    && DerivesFrom(parameterType, mouse))
+                                || IsStylusArguments(compilation, parameterType)))
+                        || (PointerChangeEvents.Any(changed => overriding.Name == "On" + changed)
+                            && IsNamed(parameterType, "System.Windows.DependencyPropertyChangedEventArgs")))
+                    ? (overriding.Name, [method])
+                    : null;
+
+            case AssignmentExpressionSyntax:
+                switch (model.GetOperation(node))
+                {
+                    case IEventAssignmentOperation { Adds: true, EventReference: IEventReferenceOperation reference } subscription
+                        when PointerReadClrEvents.Contains(reference.Event.Name)
+                            && reference.Event.ContainingNamespace?.ToDisplayString().StartsWith("System.Windows", StringComparison.Ordinal) == true:
+                        return (reference.Event.Name, HandlerBodies(subscription.HandlerValue));
+                    case ISimpleAssignmentOperation { Target: IPropertyReferenceOperation { Property.Name: "Event" } target, Value: var value }
+                        when IsNamed(target.Property.ContainingType, "System.Windows.EventSetter"):
+                        return PointerRegistration(compilation, value, SetterHandler(model, node));
+                    default:
+                        return null;
+                }
+
+            case InvocationExpressionSyntax or BaseObjectCreationExpressionSyntax:
+                {
+                    IMethodSymbol? target = null;
+                    IEnumerable<IArgumentOperation> arguments = [];
+                    switch (model.GetOperation(node))
+                    {
+                        case IInvocationOperation call:
+                            target = call.TargetMethod;
+                            arguments = call.Arguments;
+                            break;
+                        case IObjectCreationOperation creation:
+                            target = creation.Constructor;
+                            arguments = creation.Arguments;
+                            break;
+                    }
+
+                    if (target is null || target.Name.StartsWith("Remove", StringComparison.Ordinal))
+                    {
+                        return null;
+                    }
+
+                    string registers = target.Name;
+                    IArgumentOperation? handler = arguments.FirstOrDefault(argument =>
+                        argument.Parameter is { } parameter && (IsNamed(parameter.Type, "System.Delegate") || parameter.Type.TypeKind == TypeKind.Delegate));
+                    if ((IsNamed(target.ContainingType, "System.Windows.Input.Mouse") || IsNamed(target.ContainingType, "System.Windows.Input.Stylus"))
+                        && PointerRoutedEvents.FirstOrDefault(routed => registers == $"Add{routed}Handler") is { } attachedEvent)
+                    {
+                        return (attachedEvent, HandlerBodies(handler?.Value));
+                    }
+
+                    IArgumentOperation? routedEvent = arguments.FirstOrDefault(argument =>
+                        argument.Parameter is { } parameter && IsNamed(parameter.Type, "System.Windows.RoutedEvent"));
+                    return routedEvent is null || handler is null ? null : PointerRegistration(compilation, routedEvent.Value, handler.Value);
+                }
+
+            default:
+                return null;
+        }
+    }
+
+    /// <summary>A registration's pointer-read event and its handler's bodies, by the event's
+    /// value where it resolves. Where it does not, a handler whose delegate could take one of
+    /// these events (a mouse's, a cursor query's, a stylus's, any routed event's, or one the
+    /// census cannot type) is listed with no bodies, so it is refused.</summary>
+    private static (string Event, SyntaxNode[] Handlers)? PointerRegistration(CSharpCompilation compilation, IOperation? routedEvent, IOperation? handler)
+    {
+        if (RoutedEventsOf(compilation, routedEvent, depth: 0) is { } events)
+        {
+            return events.FirstOrDefault(routed => PointerReadRoutedEvents.Contains(routed)) is { } read
+                ? (read.Name, HandlerBodies(handler))
+                : null;
+        }
+
+        return Unwrap(handler)?.Type is not INamedTypeSymbol { TypeKind: TypeKind.Delegate } type
+            || type.ToDisplayString() is "System.Windows.Input.MouseEventHandler" or "System.Windows.Input.QueryCursorEventHandler"
+                or "System.Windows.Input.StylusEventHandler" or "System.Windows.RoutedEventHandler"
+            ? ("an event the census cannot resolve", [])
+            : null;
+    }
+
+    /// <summary>The bodies a handler's value runs: a lambda's, or the declarations of the
+    /// method a method group names; none for anything else, a delegate held in a variable or a
+    /// field and a delegate a call returns among them, and a method group on an interface, abstract or virtual member
+    /// (the census does not look for the implementations).</summary>
+    private static SyntaxNode[] HandlerBodies(IOperation? handler) => Unwrap(handler) switch
+    {
+        IDelegateCreationOperation creation => HandlerBodies(creation.Target),
+        IAnonymousFunctionOperation lambda => [lambda.Syntax],
+        IMethodReferenceOperation { IsVirtual: true, Method: var dispatched } when DispatchesAtRunTime(dispatched) => [],
+        IMethodReferenceOperation { Method: var method } =>
+            [.. method.OriginalDefinition.DeclaringSyntaxReferences.Select(reference => reference.GetSyntax())
+                .Where(declaration => declaration is MethodDeclarationSyntax or LocalFunctionStatementSyntax)],
+        _ => [],
+    };
+
+    /// <summary>Whether a delegate to <paramref name="method"/> runs a body chosen where it
+    /// runs rather than the one declared here: an interface's or an abstract member, or a
+    /// virtual one or an override that neither it nor its type seals.</summary>
+    private static bool DispatchesAtRunTime(IMethodSymbol method) =>
+        (method.IsAbstract || method.IsVirtual || method.IsOverride) && !method.IsSealed && !method.ContainingType.IsSealed;
 
     /// <summary>Plan 47 CB-46, PR 46-17b (#2218): the file that holds the window's
     /// access-key gate.</summary>

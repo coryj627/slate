@@ -49,7 +49,7 @@
 //
 // The witness's limit: a keys-first or stays-on witness is checked for naming
 // the site and calling the recorder, not for the recorder's root being the
-// site's control or one of its ancestors (CB-17a's merge judge, m2; #1955
+// site's control or one of its ancestors (#1955
 // comment 7069935142). A witness that records the keys leaving some other
 // control passes. The owner accepted this as a limit on 2026-12-24 (plan 47
 // CB-46).
