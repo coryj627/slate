@@ -90,9 +90,9 @@ public sealed partial class ShellAccessibilityTests
                     failures.Add($"{kind}: \"{hidden}\" is not in the document");
                     continue;
                 }
-                if (PointsBeside(speech, page) is not { } points)
+                if (PointsBeside(speech, page, out string noMargin) is not { } points)
                 {
-                    failures.Add($"{kind}: its line has no margin on screen to press in");
+                    failures.Add($"{kind}: its line has no margin on screen to press in: {noMargin}");
                     continue;
                 }
                 (Point press, Point release, Rectangle box) = points;
@@ -139,9 +139,13 @@ public sealed partial class ShellAccessibilityTests
             // there, and a Shift-click back on the anchor collapses it. The
             // caret stays on its anchor; only a plain click is moved.
             FlaUI.Core.ITextRange? image = text.DocumentRange.FindText("Embedded image: box.svg", true, false);
-            if (image is null || PointsBeside(image, page) is not { } imagePoints)
+            if (image is null)
             {
-                failures.Add("image: its line has no margin on screen for the Shift-click");
+                failures.Add("image: \"Embedded image: box.svg\" is not in the document for the Shift-click");
+            }
+            else if (PointsBeside(image, page, out string noAnchorMargin) is not { } imagePoints)
+            {
+                failures.Add($"image: its line has no margin on screen for the Shift-click: {noAnchorMargin}");
             }
             else
             {
@@ -195,23 +199,46 @@ public sealed partial class ShellAccessibilityTests
     /// scrolled to the view's bottom, the line's lower part shows even when a
     /// tall diagram is taller than the view. The press is to the speech's
     /// left near that part's bottom, and the drag ends in the same line's
-    /// right margin. Null when the line shows no margin.</summary>
-    private static (Point Press, Point Release, Rectangle Box)? PointsBeside(FlaUI.Core.ITextRange speech, Rectangle page)
+    /// right margin. Null when the line shows no margin, and
+    /// <paramref name="noMargin"/> then says which check found none.</summary>
+    private static (Point Press, Point Release, Rectangle Box)? PointsBeside(
+        FlaUI.Core.ITextRange speech, Rectangle page, out string noMargin)
     {
         speech.ScrollIntoView(false);
         Rectangle[] boxes = [];
         _ = SpinWait.SpinUntil(() => (boxes = speech.GetBoundingRectangles()).Length > 0, TimeSpan.FromSeconds(5));
+        return MarginBeside(boxes, page, out noMargin);
+    }
+
+    /// <summary>#2080: the geometry of <see cref="PointsBeside"/>, from the
+    /// rectangles its poll got (none when the poll ran out at 5 s) and the
+    /// page. Null when the line shows no margin, and
+    /// <paramref name="noMargin"/> then names the check that found none
+    /// with its numbers: the rectangle and the page.</summary>
+    internal static (Point Press, Point Release, Rectangle Box)? MarginBeside(
+        Rectangle[] boxes, Rectangle page, out string noMargin)
+    {
         if (boxes.Length == 0)
         {
+            noMargin = $"its range answered no rectangle within 5 s; the page is {page}";
             return null;
         }
         Rectangle box = boxes[0];
         int top = Math.Max(box.Top, page.Top);
         int bottom = Math.Min(box.Bottom, page.Bottom);
-        if (bottom - top < 4 || box.Left - 12 <= page.Left + 2)
+        if (bottom - top < 4)
         {
+            noMargin = $"its first rectangle {box} (of {boxes.Length}) shows {Math.Max(0, bottom - top)} px of its "
+                + $"height inside the page {page}; a press needs 4";
             return null;
         }
+        if (box.Left - 12 <= page.Left + 2)
+        {
+            noMargin = $"its first rectangle {box} (of {boxes.Length}) starts {box.Left - page.Left} px from the "
+                + $"left edge of the page {page}; a press needs more than 14";
+            return null;
+        }
+        noMargin = string.Empty;
         int y = bottom - Math.Min(10, (bottom - top) / 2);
         return (new Point(box.Left - 12, y), new Point(page.Right - 40, y), box);
     }
