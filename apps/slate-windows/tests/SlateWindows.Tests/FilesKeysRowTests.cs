@@ -4160,14 +4160,15 @@ public sealed class FilesKeysRowTests
     /// f/y.md; then f opened and Down, which picks f/x.md in the tree; then the dual pane turned
     /// off again when <paramref name="dualPane"/> is "off". The palette opened by its chord;
     /// f/x.md deleted on disk by another program and the rescan's update published while the
-    /// palette holds the keys. The rescan does not list the pane again, so its rows still hold
-    /// f/x.md. The palette's close then lands the keys on a.md, the tree's first row, unselected.
+    /// palette holds the keys. The rescan does not list the pane again, so with the pane on its
+    /// rows still hold f/x.md; turned off, it lists nothing. The palette's close then lands the
+    /// keys on a.md, the tree's first row, unselected.
     /// The Delete key there does nothing and says nothing: nothing is staged, and a.md and f/y.md
     /// stay on disk. Main does the same: a.md is not its selection.</summary>
     [Theory]
     [InlineData("on")]
     [InlineData("off")]
-    public void ADeleteOnTheRowThePalettesCloseLandsOnDoesNothingWhileTheDualPaneListsTheGoneFile(string dualPane) => RunSta(() =>
+    public void ADeleteOnTheRowThePalettesCloseLandsOnDoesNothingWithTheDualPaneOnOrOff(string dualPane) => RunSta(() =>
     {
         using var host = new ShownShell(("a.md", "# A\n"), ("f/x.md", "# X\n"), ("f/y.md", "# Y\n"));
         using var pane = new KeysPane(host, deviceStateOutsideTheVault: true);
@@ -4190,9 +4191,7 @@ public sealed class FilesKeysRowTests
         File.Delete(Path.Combine(host.Root, "f", "x.md"));
         PublishARescan(host, pane);
         AssertTheRemovalLandedUnder(host, pane, host.Shell.CommandPaletteOverlay, ModalSurface.CommandPalette, "f/x.md");
-        Assert.True(
-            pane.Sidebar.DualPaneFiles.Any(row => row.Path == "f/x.md"),
-            "premise: the rescan listed the dual pane again");
+        Assert.Equal(dualPane == "on" ? ["f/x.md", "f/y.md"] : [], pane.Sidebar.DualPaneFiles.Select(row => row.Path).ToArray());
         host.Lifecycle.Palette.Dismiss();
         host.Settle();
 
@@ -4264,13 +4263,12 @@ public sealed class FilesKeysRowTests
     /// x.md picked, then the palette opened by its chord; x.md deleted on disk by another program
     /// and the rescan's update published under it; the palette's close lands the keys on y.md,
     /// unselected, and holds the Delete key back there. Then, with the keys still on y.md, the
-    /// reader's landing of the Files tree by <paramref name="route"/>: Ctrl+Alt+Left, or UI
-    /// Automation's SetFocus on the tree. The keys stay on y.md, so no row takes them anew. The
-    /// Delete key there stages y.md, and z.md stays on disk.</summary>
-    [Theory]
-    [InlineData("Ctrl+Alt+Left")]
-    [InlineData("SetFocus")]
-    public void AReadersLandingOnTheHeldRowTheKeysAreOnLetsDeleteTakeIt(string route) => RunSta(() =>
+    /// reader's landing of the Files tree by UI Automation's SetFocus on the tree. The keys stay
+    /// on y.md, so no row takes them anew. The Delete key there stages y.md, and z.md stays on
+    /// disk. (Ctrl+Alt+Left inside the Files pane is no landing: the pane is the leftmost, so
+    /// the window says no pane is there and moves nothing.)</summary>
+    [Fact]
+    public void AReadersLandingOnTheHeldRowTheKeysAreOnLetsDeleteTakeIt() => RunSta(() =>
     {
         using var host = new ShownShell(("x.md", "# X\n"), ("y.md", "# Y\n"), ("z.md", "# Z\n"));
         using var pane = new KeysPane(host, deviceStateOutsideTheVault: true);
@@ -4284,15 +4282,7 @@ public sealed class FilesKeysRowTests
         TreeViewItem y = AssertTheKeysAreOnTheTreeRow("y.md");
         Assert.True(pane.Sidebar.TheDeleteKeyIsHeldBack, "premise: the palette's close left the Delete key free on y.md");
 
-        if (route == "SetFocus")
-        {
-            UIElementAutomationPeer.CreatePeerForElement(host.Shell.FilesTree).SetFocus();
-        }
-        else
-        {
-            pane.Send(Key.Left, ModifierKeys.Control | ModifierKeys.Alt);
-        }
-
+        UIElementAutomationPeer.CreatePeerForElement(host.Shell.FilesTree).SetFocus();
         host.Settle();
         Assert.Same(y, AssertTheKeysAreOnTheTreeRow("y.md"));
         Assert.NotEqual("y.md", pane.Sidebar.SelectedNode?.Path);

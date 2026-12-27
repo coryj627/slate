@@ -387,8 +387,8 @@ public sealed class SaveChainAdmissionCensus
             + "no longer holds; a write after that read and the export are each guarded by a compare-and-swap (the "
             + "export also by the identity of the file its read found), so the later of the two is refused",
             "2026-12-27",
-            "standing by the lead's ruling for plan 47 CB-46 46-57 (2026-12-27); admitting the export to the "
-            + "destination's save chain ends it"),
+            "the export writes outside the destination's save chain, and the census lists such a write whatever hash "
+            + "guards it; admitting the export to that save chain ends it"),
     ];
 
     /// <summary>A reload that is right as it stands and is no reload of the

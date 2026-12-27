@@ -27,7 +27,14 @@ public partial class MainWindow : Window
     private WorkspaceViewModel? _observedWorkspace;
     private FilesSidebarViewModel? _observedFileSidebar;
     private Canvas.ICanvasPickerSheet? _observedCanvasPicker;
-    private bool _quickSwitcherCommitted;
+
+    /// <summary>Plan 47 CB-46 (#2092): each Quick Open session from its close to its own
+    /// Dismissed, the newest on top, and how many sessions have closed. A commit asks for
+    /// its open between the two, and the open's unsaved prompt can save with the window
+    /// enabled, where Quick Open can open, close and be dismissed again above the commit's
+    /// own session.</summary>
+    private readonly Stack<QuickOpenClose> _quickOpenCloses = new();
+    private int _quickOpenClosesCounted;
 
     /// <summary>XB-11: true while the window's own close decides. That close
     /// can pump (saves settling, a tree read awaited, #1590) with the window
@@ -1413,6 +1420,7 @@ public partial class MainWindow : Window
         if (_observedWorkspace is not null)
         {
             _observedWorkspace.EditorPaneFocusRequested -= Workspace_EditorPaneFocusRequested;
+            _observedWorkspace.OpenAnswered -= Workspace_OpenAnswered;
             _observedWorkspace.KeysAreInTabGroup = null;
             _observedWorkspace.CanvasNodeLandingRequested -= Workspace_CanvasNodeLandingRequested;
             _observedWorkspace.PropertyChanged -= Workspace_CanvasSheetChanged;
@@ -1439,6 +1447,7 @@ public partial class MainWindow : Window
             workspace.WorkspaceRowWidth = ((FrameworkElement)WorkspaceColumns.Parent).ActualWidth;
             workspace.IsChoosingLeafByArrow = () => _railArrow;
             workspace.EditorPaneFocusRequested += Workspace_EditorPaneFocusRequested;
+            workspace.OpenAnswered += Workspace_OpenAnswered;
             workspace.CanvasNodeLandingRequested += Workspace_CanvasNodeLandingRequested;
             workspace.PropertyChanged += Workspace_CanvasSheetChanged;
             workspace.PropertyChanged += ModalSource_PropertyChanged;
@@ -1709,6 +1718,9 @@ public partial class MainWindow : Window
         }
 
         _observedQuickSwitcher = switcher;
+        // Plan 47 CB-46 (#2092): a close whose Dismissed cannot reach the window once its
+        // switcher is unobserved leaves no record.
+        _quickOpenCloses.Clear();
         if (switcher is not null)
         {
             switcher.PropertyChanged += QuickSwitcher_PropertyChanged;
@@ -1752,7 +1764,6 @@ public partial class MainWindow : Window
             }
 
             _focusBeforeSwitcher ??= Keyboard.FocusedElement;
-            _quickSwitcherCommitted = false;
             // #1690: in the same turn, with a queued fallback only for a
             // field not yet able to take the keys (LandInOpeningSurface).
             LandInOpeningSurface(
@@ -1762,13 +1773,36 @@ public partial class MainWindow : Window
                 () => LandOnField(QuickSwitcherSearchTextBox),
                 () => _observedQuickSwitcher?.IsOpen == true);
         }
+        else if (eventArgs.PropertyName == nameof(QuickSwitcherViewModel.IsOpen))
+        {
+            // Plan 47 CB-46 (#2092): the session's close, its own until its Dismissed: the
+            // element that held the keys before it opened, the Files sidebar's newest intent,
+            // read before a commit asks for its open, so it holds no intent taken while that
+            // open's unsaved prompt saves, and the close's number among the closes.
+            _quickOpenCloses.Push(new QuickOpenClose(ConsumePreSwitcherFocus(), _observedFileSidebar, _observedFileSidebar?.NewestIntent ?? 0, ++_quickOpenClosesCounted));
+        }
     }
 
     private void QuickSwitcher_OpenRequested(
         object? sender,
         (string Path, WorkspaceOpenTarget Target) request)
     {
-        _quickSwitcherCommitted = true;
+        if (_quickOpenCloses.TryPeek(out QuickOpenClose? close))
+        {
+            close.Committed = true;
+        }
+    }
+
+    /// <summary>Plan 47 CB-46 (#2092): how an open the workspace was asked for ended, kept on
+    /// the newest Quick Open close. An open asked inside another's unsaved prompt is answered
+    /// before it, and a session closed inside that prompt is dismissed before it, so a
+    /// commit's own answer is the last its close keeps.</summary>
+    private void Workspace_OpenAnswered(object? sender, (string Path, bool Opened) answer)
+    {
+        if (_quickOpenCloses.TryPeek(out QuickOpenClose? close))
+        {
+            close.Opened = answer.Opened;
+        }
     }
 
     private void ViewModel_QuickSwitcherDismissed(object? sender, EventArgs e) =>
@@ -1825,6 +1859,18 @@ public partial class MainWindow : Window
             ?? ConsumePrePaletteFocus()
             ?? Keyboard.FocusedElement;
 
+    /// <summary>Plan 47 CB-46 (#2092): a Quick Open session's close, kept until its own
+    /// Dismissed. <c>Token</c> held the keys before the session opened, <c>Intent</c> is
+    /// <c>Sidebar</c>'s newest intent at the close, and <c>Number</c> counts the close among
+    /// the closes. <c>Committed</c> and <c>Opened</c> say whether it committed and how its
+    /// open was answered.</summary>
+    private sealed record QuickOpenClose(IInputElement? Token, FilesSidebarViewModel? Sidebar, long Intent, int Number)
+    {
+        public bool Committed { get; set; }
+
+        public bool? Opened { get; set; }
+    }
+
     /// <summary>
     /// The Quick Open dismissal restore. Red team after codex round
     /// 11: this restore previously lived anonymous inside the
@@ -1837,10 +1883,22 @@ public partial class MainWindow : Window
     /// </summary>
     private void RestoreFocusAfterQuickOpen()
     {
-        IInputElement? focusBeforeSwitcher = _focusBeforeSwitcher;
-        bool committed = _quickSwitcherCommitted;
-        _focusBeforeSwitcher = null;
-        _quickSwitcherCommitted = false;
+        // Plan 47 CB-46 (#2092): this Dismissed's own close, the newest: a session that
+        // opened and closed while this one's commit pumped is dismissed before it.
+        _ = _quickOpenCloses.TryPop(out QuickOpenClose? close);
+        bool committed = close?.Committed == true;
+        // The Files sidebar's newest intent, as Move To's return reads it (CB-39). A
+        // committed open is asked and answered before this. One that opened took its own
+        // intent at its answer, unless a gesture came during its unsaved prompt, and its
+        // own editor landing is queued after any such gesture: the number is read here,
+        // with that intent in it. Otherwise it is the one read at the close: a refused open
+        // took none, so every intent taken since is the reader's.
+        FilesSidebarViewModel? sidebar = _observedFileSidebar;
+        long closeIntent = close is not null
+            && ReferenceEquals(close.Sidebar, sidebar)
+            && (!committed || close.Opened == false)
+                ? close.Intent
+                : sidebar?.NewestIntent ?? 0;
         _ = Dispatcher.InvokeAsync(() =>
         {
             // The shared topmost-search rule first (invariant 4) —
@@ -1861,6 +1919,17 @@ public partial class MainWindow : Window
                 return;
             }
 
+            // Plan 47 CB-46 (#2092): a newer intent taken since the close that holds the
+            // keys outside Quick Open (a Reveal in File Tree that landed on its row, the
+            // reader's own selection) is where the reader is now, and the return gives
+            // way, the committed open's editor landing as well as the token's. One that
+            // moved no keys does not. A Quick Open session closed after this one has its own
+            // return, and this one gives way to it as well.
+            if (close?.Number < _quickOpenClosesCounted || ANewerIntentHoldsTheKeys(sidebar, closeIntent, QuickSwitcherOverlay))
+            {
+                return;
+            }
+
             if (committed)
             {
                 if (_viewModel.Workspace is WorkspaceViewModel workspace)
@@ -1868,7 +1937,7 @@ public partial class MainWindow : Window
                     LandEditorForRoute(workspace.ActiveGroup, onLanded: null);
                 }
             }
-            else if (LandToken(focusBeforeSwitcher))
+            else if (LandToken(close?.Token))
             {
             }
             else
