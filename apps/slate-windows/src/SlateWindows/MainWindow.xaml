@@ -2449,8 +2449,23 @@
                                                  ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                                                  MouseDoubleClick="QueriesSavedList_DoubleClick"
                                                  PreviewKeyDown="QueriesSavedList_PreviewKeyDown"
+                                                 ContextMenuOpening="QueriesSavedList_ContextMenuOpening"
                                                  AutomationProperties.AutomationId="QueriesSavedList" local:SiblingNames.NamePath="Name" local:SiblingNames.Noun="query"
                                                  AutomationProperties.Name="Saved queries">
+                                            <!-- #1955 (comment 7753102934): Shift+F10, the Applications key and a
+                                                 right-click open the row's menu: the buttons under the list, with
+                                                 their labels and their handlers, on the row the request targets. -->
+                                            <ListBox.ContextMenu>
+                                                <ContextMenu Closed="QueriesListMenu_Closed">
+                                                    <MenuItem Header="Run" Click="QueriesRun_Click" />
+                                                    <MenuItem Header="Pin/Unpin" Click="QueriesPin_Click" />
+                                                    <MenuItem Header="Edit in Builder" Click="QueriesEditInBuilder_Click" />
+                                                    <MenuItem Header="Rename…" Click="QueriesRename_Click" />
+                                                    <MenuItem Header="Export as .base…" Click="QueriesExport_Click" />
+                                                    <MenuItem Header="Dock" Click="QueriesDockQuery_Click" />
+                                                    <MenuItem Header="Delete…" Click="QueriesDelete_Click" />
+                                                </ContextMenu>
+                                            </ListBox.ContextMenu>
                                             <!-- #1790: a long row wraps, rather than running under the leaf's scroll bar. -->
                                             <ListBox.ItemTemplate>
                                                 <DataTemplate>
@@ -2532,8 +2547,15 @@
                                                  ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                                                  MouseDoubleClick="QueriesBaseFilesList_DoubleClick"
                                                  PreviewKeyDown="QueriesBaseFilesList_PreviewKeyDown"
+                                                 ContextMenuOpening="QueriesBaseFilesList_ContextMenuOpening"
                                                  AutomationProperties.AutomationId="QueriesBaseFilesList"
                                                  AutomationProperties.Name="Base files">
+                                            <ListBox.ContextMenu>
+                                                <ContextMenu Closed="QueriesListMenu_Closed">
+                                                    <MenuItem Header="Open" Click="QueriesOpenBaseFile_Click" />
+                                                    <MenuItem Header="Dock" Click="QueriesDockBaseFile_Click" />
+                                                </ContextMenu>
+                                            </ListBox.ContextMenu>
                                             <!-- #1790: a long row wraps, rather than running under the leaf's scroll bar. -->
                                             <ListBox.ItemTemplate>
                                                 <DataTemplate>
@@ -2595,8 +2617,17 @@
                                                  ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                                                  MouseDoubleClick="QueriesDashboardsList_DoubleClick"
                                                  PreviewKeyDown="QueriesDashboardsList_PreviewKeyDown"
+                                                 ContextMenuOpening="QueriesDashboardsList_ContextMenuOpening"
                                                  AutomationProperties.AutomationId="QueriesDashboardsList" local:SiblingNames.NamePath="Name" local:SiblingNames.Noun="dashboard"
                                                  AutomationProperties.Name="Dashboards">
+                                            <ListBox.ContextMenu>
+                                                <ContextMenu Closed="QueriesListMenu_Closed">
+                                                    <MenuItem Header="Open" Click="QueriesOpenDashboard_Click" />
+                                                    <MenuItem Header="Edit…" Click="QueriesEditDashboard_Click" />
+                                                    <MenuItem Header="Dock" Click="QueriesDockDashboard_Click" />
+                                                    <MenuItem Header="Delete…" Click="QueriesDeleteDashboard_Click" />
+                                                </ContextMenu>
+                                            </ListBox.ContextMenu>
                                             <!-- #1790: a long row wraps, rather than running under the leaf's scroll bar. -->
                                             <ListBox.ItemTemplate>
                                                 <DataTemplate>

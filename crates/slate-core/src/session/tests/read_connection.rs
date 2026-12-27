@@ -13,8 +13,11 @@
 use super::common::make_vault;
 use super::oplog_logging::{TEST_LOCK, capture_buffer, clear_this_thread, drain_this_thread};
 use super::*;
-use crate::session::read_seat::{Fallback, idle, read_seat_test_hook, read_seat_timing_test_hook};
+use crate::session::read_seat::{
+    Fallback, ReadSource, idle, read_seat_test_hook, read_seat_timing_test_hook,
+};
 use std::cell::Cell;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -905,6 +908,263 @@ fn a_rank_waiting_for_the_seat_is_cancelled_within_its_bound() {
         log,
         [ReadEvent::WaitingForSeat],
         "the rank waited on the seat, was cancelled there, and neither connection served it"
+    );
+}
+
+/// How many of the back-to-back reader's reads take the seat after its held
+/// read is released before it stops, when the waiting read has not
+/// answered: enough to tell a waiting read served at the hand-over from one
+/// served only once the other thread stops.
+const READS_PAST_THE_START: usize = 50;
+
+/// The longest the back-to-back reader reads, whatever happens.
+const BACK_TO_BACK_CAP: Duration = Duration::from_secs(10);
+
+/// How long each of the back-to-back reader's reads holds the seat.
+const HELD_PER_READ: Duration = Duration::from_millis(10);
+
+/// #2186: an ordinary read that waits for the seat while another thread
+/// reads through it back to back takes the seat at the next hand-over, on
+/// the read connection: once the other thread's read in flight lets the
+/// seat go, none of that thread's later reads takes the seat before the
+/// waiting read. Both threads lengthen their bounds through the timing
+/// seam, so a fallback at 250 ms answers for neither (1955/7273898338.3).
+#[test]
+fn a_read_waiting_for_the_seat_is_not_starved_by_a_thread_reading_back_to_back() {
+    let (_tmp, session) = scanned_vault(5);
+    rank(&session).unwrap();
+    let waited = waiting_read_beside_a_back_to_back_reader(&session, None);
+    assert!(
+        matches!(waited.source, ReadSource::Reader { .. }),
+        "the read connection served the waiting read: {:?}",
+        waited.source
+    );
+    assert_eq!(
+        waited.passed_by, 0,
+        "the other thread's reads that took the seat ahead of the waiting read"
+    );
+    assert!(
+        waited.still_reading,
+        "the waiting read was served only once the other thread stopped reading"
+    );
+}
+
+/// #2186: a page continuation pinned to the read connection, which waits
+/// for the seat with no bound, takes the seat at the next hand-over while
+/// another thread reads through it back to back, as the ordinary read does.
+#[test]
+fn a_pinned_continuation_is_not_starved_by_a_thread_reading_back_to_back() {
+    let (_tmp, session) = scanned_vault(5);
+    rank(&session).unwrap();
+    let issued_by = ReadSource::Reader { generation: 1 };
+    let pinned = Some((
+        issued_by,
+        crate::session::directory_page::stale_tag_tree_cursor_error as fn() -> VaultError,
+    ));
+    let waited = waiting_read_beside_a_back_to_back_reader(&session, pinned);
+    assert_eq!(
+        waited.source, issued_by,
+        "the read connection that issued it served it"
+    );
+    assert_eq!(
+        waited.passed_by, 0,
+        "the other thread's reads that took the seat ahead of the pinned continuation"
+    );
+    assert!(
+        waited.still_reading,
+        "the pinned continuation was served only once the other thread stopped reading"
+    );
+}
+
+/// What the waiting read of [`waiting_read_beside_a_back_to_back_reader`]
+/// came to.
+struct WaitedBesideABackToBackReader {
+    /// The source that served it.
+    source: ReadSource,
+    /// How many of the other thread's reads took the seat after its held
+    /// read let the seat go and before the waiting read ran.
+    passed_by: usize,
+    /// Whether the other thread was still reading when it ran.
+    still_reading: bool,
+}
+
+/// Cancels its token when dropped, so a waiting read is cancelled on every
+/// way out of the scope it guards, a failed `expect` included, and the
+/// scope can join it.
+struct CancelOnDrop(CancelToken);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
+
+/// Runs reads through the seat back to back on one thread. Its first read
+/// holds the seat until this thread releases it; each later one holds it
+/// for [`HELD_PER_READ`]. While the first read holds the seat, a second
+/// thread issues one read, pinned as `pinned`. Once that read has logged
+/// its wait for the seat, so it is in the line, this thread notes how many
+/// of the first thread's reads have taken the seat and releases the held
+/// read. The first thread stops when the second read answers, when
+/// [`READS_PAST_THE_START`] of its reads have taken the seat since the
+/// release, or after [`BACK_TO_BACK_CAP`]. Both threads lengthen their
+/// bounds to 30 s. Every wait is bounded: the held read is released when
+/// this thread drops its sender, on every way out, or after 30 s, and the
+/// second read's token is cancelled when this thread stops waiting for it,
+/// so a line that never hands over fails here instead of hanging the run.
+fn waiting_read_beside_a_back_to_back_reader(
+    session: &VaultSession,
+    pinned: crate::session::read_seat::Pinned,
+) -> WaitedBesideABackToBackReader {
+    session.take_read_log_for_tests();
+    let reading = AtomicBool::new(true);
+    let served = AtomicBool::new(false);
+    // The back-to-back reader's reads that have taken the seat, counted
+    // inside each read.
+    let took_the_seat = AtomicUsize::new(0);
+    // The count when the held read was released; `usize::MAX` until then.
+    let start = AtomicUsize::new(usize::MAX);
+    let cancel = CancelToken::new();
+    let (holding_tx, holding_rx) = mpsc::channel::<()>();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let (answer_tx, answer_rx) = mpsc::channel();
+    let answered = std::thread::scope(|scope| {
+        let (reading, served, took_the_seat, start) = (&reading, &served, &took_the_seat, &start);
+        let release = release_tx;
+        let _cancel_on_drop = CancelOnDrop(cancel.clone());
+        scope.spawn(move || {
+            read_seat_timing_test_hook::set_seat_wait_bound(Some(Duration::from_secs(30)));
+            let started = Instant::now();
+            let mut held = Some((holding_tx, release_rx));
+            loop {
+                let from = start.load(Ordering::SeqCst);
+                if served.load(Ordering::SeqCst)
+                    || (from != usize::MAX
+                        && took_the_seat.load(Ordering::SeqCst) >= from + READS_PAST_THE_START)
+                    || started.elapsed() >= BACK_TO_BACK_CAP
+                {
+                    break;
+                }
+                let hold = held.take();
+                session
+                    .read_indexed(&CancelToken::new(), |conn| {
+                        took_the_seat.fetch_add(1, Ordering::SeqCst);
+                        let _: i64 =
+                            conn.query_row("SELECT count(*) FROM files", [], |row| row.get(0))?;
+                        match &hold {
+                            Some((holding, release)) => {
+                                let _ = holding.send(());
+                                // Released when the test thread sends or
+                                // drops its sender, or after 30 s.
+                                let _ = release.recv_timeout(Duration::from_secs(30));
+                            }
+                            None => std::thread::sleep(HELD_PER_READ),
+                        }
+                        Ok(())
+                    })
+                    .expect("a back-to-back read");
+            }
+            reading.store(false, Ordering::SeqCst);
+        });
+        holding_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the back-to-back reader holds the seat");
+        let token = cancel.clone();
+        scope.spawn(move || {
+            read_seat_timing_test_hook::set_seat_wait_bound(Some(Duration::from_secs(30)));
+            let answer = session.read_indexed_from(&token, pinned, |conn, source| {
+                let _: i64 = conn.query_row("SELECT count(*) FROM files", [], |row| row.get(0))?;
+                Ok(WaitedBesideABackToBackReader {
+                    source,
+                    passed_by: took_the_seat.load(Ordering::SeqCst) - start.load(Ordering::SeqCst),
+                    still_reading: reading.load(Ordering::SeqCst),
+                })
+            });
+            served.store(true, Ordering::SeqCst);
+            let _ = answer_tx.send(answer);
+        });
+        // The second read is in the line once it has logged its wait: the
+        // held read keeps the seat, and nothing else logs a wait before the
+        // release.
+        let queued = Instant::now();
+        while !session.read_log_has_for_tests(ReadEvent::WaitingForSeat) {
+            assert!(
+                queued.elapsed() < Duration::from_secs(10),
+                "the waiting read never logged its wait for the seat"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        start.store(took_the_seat.load(Ordering::SeqCst), Ordering::SeqCst);
+        drop(release);
+        // The guard cancels a read still waiting when the scope's closure
+        // ends, so the scope can join it.
+        answer_rx.recv_timeout(Duration::from_secs(60))
+    });
+    answered
+        .expect("the waiting read answered within 60 s")
+        .expect("the waiting read")
+}
+
+/// #2186: a read that leaves the seat's line, cancelled while it waits,
+/// passes its turn on, whether the turn was its own or still ahead of it.
+/// With the seat held, three reads join the line in order; the second is
+/// cancelled, then the first, and once the seat is let go the read
+/// connection serves the third. Each read's thread lengthens its bound
+/// through the timing seam, so none leaves the line at 250 ms.
+#[test]
+fn reads_cancelled_in_the_seats_line_pass_their_turn_on() {
+    let (_tmp, session) = scanned_vault(5);
+    rank(&session).unwrap();
+    session.take_read_log_for_tests();
+    let tokens = [CancelToken::new(), CancelToken::new(), CancelToken::new()];
+    let (answer_tx, answer_rx) = mpsc::channel();
+    let (joined, second, first, third) = std::thread::scope(|scope| {
+        let session = &session;
+        let seat = session.hold_read_seat_for_tests();
+        let mut log = Vec::new();
+        let waits = |log: &[ReadEvent]| {
+            log.iter()
+                .filter(|event| **event == ReadEvent::WaitingForSeat)
+                .count()
+        };
+        for (index, token) in tokens.iter().enumerate() {
+            let token = token.clone();
+            let answer_tx = answer_tx.clone();
+            scope.spawn(move || {
+                read_seat_timing_test_hook::set_seat_wait_bound(Some(Duration::from_secs(30)));
+                let answer = session.read_indexed_from(&token, None, |_, source| Ok(source));
+                let _ = answer_tx.send((index, answer));
+            });
+            // Each read joins the line before the next one starts.
+            let started = Instant::now();
+            while waits(&log) <= index && started.elapsed() < Duration::from_secs(10) {
+                log.extend(session.take_read_log_for_tests());
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+        let joined = waits(&log);
+        tokens[1].cancel();
+        let second = answer_rx.recv_timeout(CANCELLED_ANSWER_BOUND);
+        tokens[0].cancel();
+        let first = answer_rx.recv_timeout(CANCELLED_ANSWER_BOUND);
+        drop(seat);
+        let third = answer_rx.recv_timeout(ANSWER_DEADLINE);
+        // A read still waiting is cancelled, so the scope can join it.
+        tokens[2].cancel();
+        (joined, second, first, third)
+    });
+    assert_eq!(joined, 3, "premise: three reads waited for the held seat");
+    assert!(
+        matches!(second, Ok((1, Err(VaultError::Cancelled)))),
+        "the second read was cancelled in the line: {second:?}"
+    );
+    assert!(
+        matches!(first, Ok((0, Err(VaultError::Cancelled)))),
+        "the first read was cancelled in the line: {first:?}"
+    );
+    assert!(
+        matches!(third, Ok((2, Ok(ReadSource::Reader { .. })))),
+        "the read connection served the third read once the seat was let go: {third:?}"
     );
 }
 

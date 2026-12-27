@@ -47,6 +47,16 @@ internal sealed class EditorEmbedPreviewView : ContentControl
             typeof(EditorEmbedPreviewView),
             new PropertyMetadata(null));
 
+    /// <summary>Plan 47 CB-46 (#1955 comment 7562081049, point 1): the view is
+    /// not a Tab stop. It has no peer of its own, so as a stop it sat unnamed
+    /// between the popover's Open source and the card's header; its controls
+    /// stay stops. It stays focusable: the popover's landing gives it the keys
+    /// when its card offers no stop (CB-38b), and the embeds leaf sets it
+    /// unfocusable where it hosts it.</summary>
+    static EditorEmbedPreviewView() =>
+        IsTabStopProperty.OverrideMetadata(
+            typeof(EditorEmbedPreviewView), new FrameworkPropertyMetadata(false));
+
     public EditorEmbedPreviewNode? Root
     {
         get => (EditorEmbedPreviewNode?)GetValue(RootProperty);

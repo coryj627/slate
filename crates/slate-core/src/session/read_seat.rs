@@ -17,10 +17,13 @@
 //!   progress when it returns, on every way out (a snapshot left open stops
 //!   every checkpoint and grows `-wal`);
 //! - the seat and the session's connection are never held together.
+//!
+//! Reads take the seat in the order they began to wait for it (plan 47
+//! CB-46, #2186): see [`SeatLine`].
 
 use super::{CancelToken, VaultError, VaultSession, db, directory_page};
 use rusqlite::Connection;
-use std::sync::{Mutex, MutexGuard, TryLockError};
+use std::sync::{Condvar, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::{Duration, Instant};
 
 /// The longest a read waits for the seat before it runs on the session's
@@ -41,7 +44,8 @@ fn seat_wait_bound() -> Duration {
 const REOPEN_SPACING: Duration = Duration::from_secs(1);
 
 /// The slice a cancellable wait polls its token and the mutex at, as
-/// `lock_cancellable`'s does.
+/// `lock_cancellable`'s does. A read waiting for the seat is woken sooner
+/// when the seat's line moves or the seat is let go (#2186).
 const WAIT_SLICE: Duration = Duration::from_millis(20);
 
 /// The session's read connection, or why there is none (the design §1, §3).
@@ -111,7 +115,8 @@ pub(super) type Pinned = Option<(ReadSource, fn() -> VaultError)>;
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ReadEvent {
-    /// A read found the seat taken and began its wait for it (once a wait).
+    /// A read found the seat taken, or another read's turn ahead of its
+    /// own, and began its wait for the seat (once a wait).
     WaitingForSeat,
     Opened {
         generation: u64,
@@ -211,6 +216,162 @@ pub(super) fn identity_at_open(opened: Option<db::FileIdentity>) -> Option<db::F
         return None;
     }
     opened
+}
+
+/// Plan 47 CB-46 (#2186): the order in which reads take the read seat. A
+/// read joins the line before it tries the seat, and tries it only when
+/// every read that joined before it has taken the seat or left the line.
+/// So a thread that reads back to back, which takes the seat again the
+/// moment it lets it go, waits behind a read that was already waiting
+/// instead of keeping the seat from it. Kept beside the seat, not inside
+/// it: a read must see the line without holding the seat. A waiting read
+/// sleeps on `moved` for at most a slice, and is woken when the turn passes
+/// or a read lets the seat go, so a change of reader leaves the seat idle
+/// only as long as a thread takes to wake. `db_cache_status` and the test
+/// seams take the seat's mutex outside the line; a read waiting behind them
+/// sees the seat free at the end of its slice.
+#[derive(Default)]
+pub(super) struct SeatLine {
+    line: Mutex<Line>,
+    moved: Condvar,
+}
+
+#[derive(Default)]
+struct Line {
+    /// The place the next read to join is given.
+    next: u64,
+    /// The place whose read may take the seat now.
+    serving: u64,
+    /// Places whose reads left the line before their turn came.
+    left: Vec<u64>,
+    /// How many times a read that took the seat through the line let it go,
+    /// so a release that lands between a failed try and the wait after it
+    /// is seen, not slept through.
+    releases: u64,
+}
+
+/// What a waiting read last saw of the line.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Look {
+    turn: bool,
+    releases: u64,
+}
+
+impl Line {
+    /// Passes the turn on from `place`: to the next place still in the line
+    /// when `place` has the turn, or, when it has not, by marking `place` to
+    /// be passed over once the turn reaches it.
+    fn pass(&mut self, place: u64) {
+        if place != self.serving {
+            self.left.push(place);
+            return;
+        }
+        self.serving += 1;
+        while let Some(index) = self.left.iter().position(|&gone| gone == self.serving) {
+            self.left.swap_remove(index);
+            self.serving += 1;
+        }
+    }
+
+    fn look(&self, place: u64) -> Look {
+        Look {
+            turn: self.serving == place,
+            releases: self.releases,
+        }
+    }
+}
+
+impl SeatLine {
+    /// The line's counters. Nothing that panics runs while they are held,
+    /// so a poisoned lock still holds them whole.
+    fn line(&self) -> MutexGuard<'_, Line> {
+        self.line.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// A place at the line's end, and what it sees there.
+    fn join(&self) -> (Place<'_>, Look) {
+        let mut line = self.line();
+        let place = line.next;
+        line.next += 1;
+        (Place { line: self, place }, line.look(place))
+    }
+
+    /// The seat, taken through the line.
+    fn holding<'a>(&'a self, seat: MutexGuard<'a, ReadSeat>) -> SeatGuard<'a> {
+        SeatGuard {
+            seat: Some(seat),
+            line: self,
+        }
+    }
+
+    /// Counts a release of the seat and wakes the waiting reads.
+    fn released(&self) {
+        self.line().releases += 1;
+        self.moved.notify_all();
+    }
+}
+
+/// A read's place in the line. Dropping it passes the turn on: the read
+/// took the seat, was cancelled, or ran out of its bound.
+struct Place<'a> {
+    line: &'a SeatLine,
+    place: u64,
+}
+
+impl Place<'_> {
+    /// Sleeps up to `slice` unless the line has moved since `seen`, and
+    /// answers what the place sees now.
+    fn wait(&self, seen: Look, slice: Duration) -> Look {
+        let line = self.line.line();
+        if line.look(self.place) != seen {
+            return line.look(self.place);
+        }
+        let (line, _) = self
+            .line
+            .moved
+            .wait_timeout(line, slice)
+            .unwrap_or_else(PoisonError::into_inner);
+        line.look(self.place)
+    }
+}
+
+impl Drop for Place<'_> {
+    fn drop(&mut self) {
+        self.line.line().pass(self.place);
+        self.line.moved.notify_all();
+    }
+}
+
+/// The seat, taken through the line. Letting it go counts a release and
+/// wakes the waiting reads, after the seat's mutex is unlocked.
+struct SeatGuard<'a> {
+    seat: Option<MutexGuard<'a, ReadSeat>>,
+    line: &'a SeatLine,
+}
+
+impl std::ops::Deref for SeatGuard<'_> {
+    type Target = ReadSeat;
+
+    fn deref(&self) -> &ReadSeat {
+        self.seat
+            .as_ref()
+            .expect("the seat is held until the guard drops")
+    }
+}
+
+impl std::ops::DerefMut for SeatGuard<'_> {
+    fn deref_mut(&mut self) -> &mut ReadSeat {
+        self.seat
+            .as_mut()
+            .expect("the seat is held until the guard drops")
+    }
+}
+
+impl Drop for SeatGuard<'_> {
+    fn drop(&mut self) {
+        drop(self.seat.take());
+        self.line.released();
+    }
 }
 
 /// What a read on the seat came to.
@@ -405,55 +566,62 @@ impl VaultSession {
     /// cancellable, and a seat poisoned by a panic inside a read is
     /// recovered, its connection retired, and its poison cleared, so one
     /// panic does not send every later read through the recovery (the
-    /// spec's red team, m3).
+    /// spec's red team, m3). The read waits in the seat's line (#2186):
+    /// it tries the seat only when it has the turn, and its place, dropped
+    /// on every way out, passes the turn on.
     fn take_read_seat(
         &self,
         cancel: &CancelToken,
         bound: Option<Duration>,
-    ) -> Result<Option<MutexGuard<'_, ReadSeat>>, VaultError> {
+    ) -> Result<Option<SeatGuard<'_>>, VaultError> {
         let started = Instant::now();
+        let (place, mut look) = self.read_line.join();
         #[cfg(test)]
         let mut logged_wait = false;
         loop {
             cancel.check()?;
-            match self.read_seat.try_lock() {
-                Ok(seat) => {
-                    cancel.check()?;
-                    return Ok(Some(seat));
-                }
-                Err(TryLockError::Poisoned(poisoned)) => {
-                    let mut seat = poisoned.into_inner();
-                    let retired = seat.retire(self.read_now());
-                    self.read_seat.clear_poison();
-                    log::warn!("a read on the session's read connection panicked; it was closed");
-                    #[cfg(test)]
-                    if let Some(generation) = retired {
-                        self.log_read(ReadEvent::Retired { generation });
+            if look.turn {
+                match self.read_seat.try_lock() {
+                    Ok(seat) => {
+                        let seat = self.read_line.holding(seat);
+                        cancel.check()?;
+                        return Ok(Some(seat));
                     }
-                    #[cfg(not(test))]
-                    let _ = retired;
-                    cancel.check()?;
-                    return Ok(Some(seat));
-                }
-                Err(TryLockError::WouldBlock) => {
-                    #[cfg(test)]
-                    if !logged_wait {
-                        logged_wait = true;
-                        self.log_read(ReadEvent::WaitingForSeat);
-                    }
-                    let slice = match bound {
-                        Some(bound) => {
-                            let waited = started.elapsed();
-                            if waited >= bound {
-                                return Ok(None);
-                            }
-                            WAIT_SLICE.min(bound - waited)
+                    Err(TryLockError::Poisoned(poisoned)) => {
+                        let mut seat = self.read_line.holding(poisoned.into_inner());
+                        let retired = seat.retire(self.read_now());
+                        self.read_seat.clear_poison();
+                        log::warn!(
+                            "a read on the session's read connection panicked; it was closed"
+                        );
+                        #[cfg(test)]
+                        if let Some(generation) = retired {
+                            self.log_read(ReadEvent::Retired { generation });
                         }
-                        None => WAIT_SLICE,
-                    };
-                    std::thread::sleep(slice);
+                        #[cfg(not(test))]
+                        let _ = retired;
+                        cancel.check()?;
+                        return Ok(Some(seat));
+                    }
+                    Err(TryLockError::WouldBlock) => {}
                 }
             }
+            #[cfg(test)]
+            if !logged_wait {
+                logged_wait = true;
+                self.log_read(ReadEvent::WaitingForSeat);
+            }
+            let slice = match bound {
+                Some(bound) => {
+                    let waited = started.elapsed();
+                    if waited >= bound {
+                        return Ok(None);
+                    }
+                    WAIT_SLICE.min(bound - waited)
+                }
+                None => WAIT_SLICE,
+            };
+            look = place.wait(look, slice);
         }
     }
 

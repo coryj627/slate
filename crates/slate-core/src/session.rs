@@ -46,7 +46,7 @@ pub use directory_page::DirListingPage;
 mod read_seat;
 #[cfg(test)]
 use read_seat::ReadEvent;
-use read_seat::ReadSeat;
+use read_seat::{ReadSeat, SeatLine};
 
 // Plan 43 PR 20a (#1267): the vault watcher's coalescer and
 // `start_watching` / `stop_watching`.
@@ -1398,6 +1398,9 @@ pub struct VaultSession {
     /// connection (or the compactor's) must close last and remove `-wal`
     /// and `-shm`, as before. Never held together with `conn`.
     read_seat: Mutex<ReadSeat>,
+    /// Plan 47 CB-46 (#2186): the order in which reads take the read seat,
+    /// kept outside the seat's mutex so a read sees it without the seat.
+    read_line: SeatLine,
     /// Test seam (CB-45b): what each read on the read seat did.
     #[cfg(test)]
     read_log: Mutex<Vec<ReadEvent>>,
@@ -3070,6 +3073,7 @@ impl VaultSession {
         let session = Self {
             provider,
             read_seat: Mutex::new(ReadSeat::unopened()),
+            read_line: SeatLine::default(),
             #[cfg(test)]
             read_log: Mutex::new(Vec::new()),
             #[cfg(test)]
