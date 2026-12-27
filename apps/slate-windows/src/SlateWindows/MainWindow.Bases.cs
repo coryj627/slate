@@ -132,9 +132,13 @@ public partial class MainWindow
         try
         {
             (string? query, string? file, string? dashboard) = _queriesSelection;
-            bool lost = !Reselect(QueriesSavedList, query, (SavedQuerySummary summary) => summary.Id)
-                | !Reselect(QueriesBaseFilesList, file, (BaseFileSummary summary) => summary.Path)
-                | !Reselect(QueriesDashboardsList, dashboard, (DashboardSummary summary) => summary.Id);
+            bool queryKept = Reselect(QueriesSavedList, query, (SavedQuerySummary summary) => summary.Id);
+            bool fileKept = Reselect(QueriesBaseFilesList, file, (BaseFileSummary summary) => summary.Path);
+            bool dashboardKept = Reselect(QueriesDashboardsList, dashboard, (DashboardSummary summary) => summary.Id);
+            CloseTheMenuOfARowThatWent(QueriesSavedList, queryKept);
+            CloseTheMenuOfARowThatWent(QueriesBaseFilesList, fileKept);
+            CloseTheMenuOfARowThatWent(QueriesDashboardsList, dashboardKept);
+            bool lost = !queryKept || !fileKept || !dashboardKept;
             if (!lost
                 || Keyboard.FocusedElement is not UIElement holder
                 || LeafBodyOf(QueriesSavedList) is not { } body
@@ -186,6 +190,36 @@ public partial class MainWindow
         }
 
         return null;
+    }
+
+    /// <summary>#1955 (comment 7753102934): a list's menu stays open only while its row is
+    /// listed. Its items act on the selection, so once the republish has taken the row away, as
+    /// its buttons go off, the menu closes rather than offer items that act on nothing. Once it
+    /// has closed, keys left outside the list land on its selected or first row, else in the
+    /// leaf, as a button's do.</summary>
+    private void CloseTheMenuOfARowThatWent(ListBox list, bool kept)
+    {
+        if (kept || list.ContextMenu is not { IsOpen: true } menu)
+        {
+            return;
+        }
+
+        void Closed(object sender, RoutedEventArgs e)
+        {
+            menu.Closed -= Closed;
+            if (list.IsKeyboardFocusWithin)
+            {
+                return;
+            }
+
+            if (!(list.HasItems && SelectorFocus.FocusFirstOrSelectedItem(list)) && !LandInLeaf(LeafBodyOf(list)))
+            {
+                // Not even the rail's row took them: WPF's own re-evaluation keeps them in the window.
+            }
+        }
+
+        menu.Closed += Closed;
+        menu.IsOpen = false;
     }
 
     /// <summary>Selects the item with <paramref name="id"/>; true when there
@@ -416,6 +450,19 @@ public partial class MainWindow
             }
         });
     }
+
+    // #1955 (comment 7753102934): each list's menu holds the buttons under it, which act on the
+    // selection. The request selects the row it is for, as on the Backlinks list: a right-click's
+    // row, or the row that holds the keys for Shift+F10 and the Applications key. With no such row
+    // no menu opens (PanelRowTargeting).
+    private void QueriesSavedList_ContextMenuOpening(object sender, ContextMenuEventArgs e) =>
+        PanelList_ContextMenuOpening(QueriesSavedList, e);
+
+    private void QueriesBaseFilesList_ContextMenuOpening(object sender, ContextMenuEventArgs e) =>
+        PanelList_ContextMenuOpening(QueriesBaseFilesList, e);
+
+    private void QueriesDashboardsList_ContextMenuOpening(object sender, ContextMenuEventArgs e) =>
+        PanelList_ContextMenuOpening(QueriesDashboardsList, e);
 
     private void QueriesPin_Click(object sender, RoutedEventArgs e)
     {
