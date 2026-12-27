@@ -1301,6 +1301,7 @@ public sealed partial class RescanTests
     [Fact]
     public void ACancelledRunAcknowledgesNothingAndTheNextRunReadsTheSameWindow() => RunSta(() =>
     {
+        CancellationToken fact = StaThread.Current;
         using var h = new Harness("feed-cancelled", ("alpha.md", "# Alpha\n"));
         List<ChangeFeedWindow> windows = RecordWindows(h);
         using (VaultSession other = VaultSession.OpenFilesystem(h.Root))
@@ -1315,7 +1316,7 @@ public sealed partial class RescanTests
             if (kind == "graph" && !started)
             {
                 started = true;
-                await parked.Task;
+                await parked.Task.WaitAsync(Parks.Bound, fact);
             }
 
             await publish();
@@ -1323,9 +1324,16 @@ public sealed partial class RescanTests
         h.CoreCalls.Clear();
 
         Task run = h.Lifecycle.RescanAsync(RescanReason.Explicit);
-        h.PumpUntil(() => started, "the run's graph publication parking");
-        h.Context.Await(h.Lifecycle.CancelRunningRescanForTests());
-        parked.SetResult();
+        try
+        {
+            h.PumpUntil(() => started, "the run's graph publication parking");
+            h.Context.Await(h.Lifecycle.CancelRunningRescanForTests());
+        }
+        finally
+        {
+            _ = parked.TrySetResult();
+        }
+
         h.Context.Await(run);
 
         Assert.Empty(h.Events);
@@ -1350,6 +1358,7 @@ public sealed partial class RescanTests
     [Fact]
     public void TheCancelSeamCancelsTheTokenBeforeTheRunCanDisposeIt() => RunSta(() =>
     {
+        CancellationToken fact = StaThread.Current;
         using var h = new Harness("feed-cancel-order", ("alpha.md", "# Alpha\n"));
         using (VaultSession other = VaultSession.OpenFilesystem(h.Root))
         {
@@ -1363,7 +1372,7 @@ public sealed partial class RescanTests
             if (kind == "graph" && !started)
             {
                 started = true;
-                await parked.Task;
+                await parked.Task.WaitAsync(Parks.Bound, fact);
             }
 
             await publish();
@@ -1402,6 +1411,7 @@ public sealed partial class RescanTests
         }
         finally
         {
+            _ = parked.TrySetResult();
             disposed.Set();
         }
 

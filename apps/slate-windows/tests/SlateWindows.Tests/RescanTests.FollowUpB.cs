@@ -194,6 +194,7 @@ public sealed partial class RescanTests
     [Fact]
     public void ACloseDuringARescanSpeaksOnlyTheClosesLine() => RunSta(() =>
     {
+        CancellationToken fact = StaThread.Current;
         using Harness h = DependentsHarness("close-line");
         var never = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         bool started = false;
@@ -202,7 +203,7 @@ public sealed partial class RescanTests
             if (publishing == "bases")
             {
                 started = true;
-                await never.Task;
+                await never.Task.WaitAsync(Parks.Bound, fact);
             }
 
             await publish();
@@ -211,9 +212,17 @@ public sealed partial class RescanTests
         h.Events.Clear();
 
         Task run = h.Lifecycle.RescanAsync(RescanReason.Explicit);
-        h.PumpUntil(() => started, "the bases publication parking");
-        h.Lifecycle.CloseVault();
-        h.PumpUntil(() => run.IsCompleted, "the closed rescan ending");
+        try
+        {
+            h.PumpUntil(() => started, "the bases publication parking");
+            h.Lifecycle.CloseVault();
+            h.PumpUntil(() => run.IsCompleted, "the closed rescan ending");
+        }
+        finally
+        {
+            // The close abandons the parked publication: its seam ends here.
+            _ = never.TrySetCanceled();
+        }
 
         A11yEvent spoken = Assert.Single(h.Events);
         Assert.IsType<A11yEvent.VaultClosed>(spoken);

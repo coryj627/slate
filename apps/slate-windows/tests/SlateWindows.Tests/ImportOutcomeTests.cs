@@ -379,7 +379,7 @@ public sealed class ImportOutcomeTests
             var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             using (token.Register(() => cancelled.TrySetCanceled(token)))
             {
-                await cancelled.Task.ConfigureAwait(false);
+                await cancelled.Task.WaitAsync(Parks.Bound).ConfigureAwait(false);
             }
 
             work();

@@ -1682,6 +1682,7 @@ public sealed class FilesPaneKeysFirstTests
     /// it or the import is cancelled. A cancelled held worker never runs its work.</summary>
     private sealed class HeldImport : IDisposable
     {
+        private readonly CancellationToken _fact = StaThread.Current;
         private readonly string _source = Path.Combine(Path.GetTempPath(), $"slate-import-source-{Guid.NewGuid():N}.md");
         private readonly List<TaskCompletionSource<IReadOnlyList<string>>> _picks = [];
         private readonly TaskCompletionSource _worker = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1732,7 +1733,7 @@ public sealed class FilesPaneKeysFirstTests
             Interlocked.Increment(ref _workersStarted);
             if (HoldTheWorker)
             {
-                await (HoldThroughTheCancel ? _worker.Task : _worker.Task.WaitAsync(cancellation)).ConfigureAwait(false);
+                await (HoldThroughTheCancel ? _worker.Task.WaitAsync(Parks.Bound, _fact) : _worker.Task.WaitAsync(Parks.Bound, cancellation)).ConfigureAwait(false);
             }
 
             cancellation.ThrowIfCancellationRequested();
@@ -1771,6 +1772,7 @@ public sealed class FilesPaneKeysFirstTests
     /// listing does not.</summary>
     private sealed class HeldTreeWorker
     {
+        private readonly CancellationToken _fact = StaThread.Current;
         private readonly TaskCompletionSource _gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly Queue<TaskCompletionSource> _reads = new();
         private int _held;
@@ -1793,7 +1795,7 @@ public sealed class FilesPaneKeysFirstTests
 
                 Interlocked.Increment(ref _held);
                 Task released = Task.WhenAny(_gate.Task, read.Task);
-                await (HoldPastCancellation ? released : released.WaitAsync(cancellation)).ConfigureAwait(false);
+                await (HoldPastCancellation ? released.WaitAsync(Parks.Bound, _fact) : released.WaitAsync(Parks.Bound, cancellation)).ConfigureAwait(false);
             }
 
             await Task.Run(work, cancellation).ConfigureAwait(false);
