@@ -245,7 +245,9 @@ internal sealed class AccessibleDataGrid : UserControl
     {
         if (_rowHeaderColumn is { } primary)
         {
-            e.Row.Header = primary.Cell(e.Row.Item);
+            // #2050: a header object, so the row header's peer keeps the
+            // value's underscores in its name (GridHeaderText).
+            e.Row.Header = new GridHeaderText(primary.Cell(e.Row.Item));
         }
         // W6-2 PR A (contract A-6): the UIA row Name and ItemStatus are
         // the consuming surface's delegates, applied per REALIZED row —
@@ -2231,4 +2233,23 @@ internal sealed class AccessibleGridRowAction
     public Func<object, bool> IsEnabled { get; init; } = _ => true;
 
     public string? DisabledReason { get; init; }
+}
+
+/// <summary>#2050: a grid header's text as a header object, not a string. WPF's header
+/// peers (DataGridColumnHeader's and DataGridRowHeader's, both ButtonBaseAutomationPeer)
+/// read a string Content as text with an access-key marker: they drop its first single
+/// underscore from the name a screen reader is given ("my_notes.md" was named
+/// "mynotes.md") and make a doubled one single, whatever the template draws and even over
+/// an explicit name. A Content that is not a string keeps the name whole: the peer takes
+/// it from <see cref="ToString"/>. A header's ContentPresenter draws it with its default
+/// template: a TextBlock whose text is set once from <see cref="ToString"/>, and no
+/// presenter reads an underscore in it as an access key. That TextBlock inherits the
+/// header's colour, weight and size as a string's text does, but it has no templated
+/// parent, so an unkeyed TextBlock style in a scope above a grid reaches it, where it never
+/// reached a string's text. No such style exists.</summary>
+internal sealed class GridHeaderText(string text)
+{
+    public string Text { get; } = text ?? string.Empty;
+
+    public override string ToString() => Text;
 }
