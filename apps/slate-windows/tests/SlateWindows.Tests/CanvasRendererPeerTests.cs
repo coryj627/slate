@@ -1466,7 +1466,300 @@ public sealed partial class CanvasRendererPeerTests : IDisposable
         Assert.Equal(CanvasPeerKey.Edge("e2"), board.Renderer.HoverKeyForTests);
     });
 
+    /// <summary>Plan 47 CB-46 (#1955, CB-36's first PR): the board's item search refuses a
+    /// property it does not search, AutomationId here, as the platform's invalid argument, in
+    /// process and to a UI Automation client, and realizes and pans nothing. WPF's own door
+    /// searches AutomationId; the board searches names only, on purpose. Before, it answered
+    /// null.</summary>
+    [Fact]
+    public void TheItemSearchRefusesAPropertyItDoesNotSearch() => RunSta(() =>
+    {
+        WriteFarCanvas("refuse.canvas");
+        using Board board = Open("refuse.canvas");
+        board.PanTo(0, 0);
+        CanvasViewportState before = board.Renderer.Engine.CommittedViewport;
+        nint handle = new System.Windows.Interop.WindowInteropHelper(board.Window).Handle;
+
+        Assert.Throws<ArgumentException>(() => ((IItemContainerProvider)board.Peer).FindItemByProperty(
+            null, AutomationElementIdentifiers.AutomationIdProperty.Id, "CanvasCard:far"));
+        string answer = AsAClient(() =>
+        {
+            var container = (ItemContainerPattern)ClientBoard(handle).GetCurrentPattern(ItemContainerPattern.Pattern);
+            try
+            {
+                return container.FindItemByProperty(null, AutomationElement.AutomationIdProperty, "CanvasCard:far") is null
+                    ? "nothing"
+                    : "an element";
+            }
+            catch (ArgumentException)
+            {
+                return "an argument error";
+            }
+        });
+        board.Settle();
+
+        Assert.Equal("an argument error", answer);
+        CanvasViewportState after = board.Renderer.Engine.CommittedViewport;
+        Assert.Equal((before.PanX, before.PanY, before.Zoom), (after.PanX, after.PanY, after.Zoom));
+        Assert.DoesNotContain(CanvasPeerKey.Card("far"), board.Renderer.Engine.Current!.Retained);
+    });
+
+    /// <summary>Plan 47 CB-46 (#1955, CB-36's first PR): a Name search whose value is not text
+    /// names no item, so the door answers nothing and realizes nothing. Called in process, since a
+    /// UI Automation client refuses a number for the Name property before it reaches the board.
+    /// A client has connected the board first, so an element the door handed out would reach it.
+    /// Before, the search walked to the first item and realized it.</summary>
+    [Fact]
+    public void TheItemSearchAnswersNothingForANameThatIsNotText() => RunSta(() =>
+    {
+        WriteFarCanvas("number.canvas");
+        using Board board = Open("number.canvas");
+        board.PanTo(0, 0);
+        nint handle = new System.Windows.Interop.WindowInteropHelper(board.Window).Handle;
+        _ = AsAClient(() => ClientBoard(handle).Current.Name);
+        CanvasViewportState before = board.Renderer.Engine.CommittedViewport;
+
+        IRawElementProviderSimple? found = ((IItemContainerProvider)board.Peer).FindItemByProperty(
+            null, AutomationElementIdentifiers.NameProperty.Id, 42);
+        board.Settle();
+
+        Assert.True(found is null, "the search for the Name 42 handed out an element.");
+        CanvasViewportState after = board.Renderer.Engine.CommittedViewport;
+        Assert.Equal((before.PanX, before.PanY, before.Zoom), (after.PanX, after.PanY, after.Zoom));
+        Assert.DoesNotContain(CanvasPeerKey.Card("home"), board.Renderer.Engine.Current!.Retained);
+    });
+
+    /// <summary>Plan 47 CB-46 (#1955, CB-36's first PR): a search that starts after an item of
+    /// another board (a second pane on the same canvas) is in no walk of this board's, so the
+    /// door answers nothing and realizes and pans nothing, as WPF's door answers a start it does
+    /// not hold. Before, it went on from the other board's item and realized the next one
+    /// here.</summary>
+    [Fact]
+    public void TheItemSearchAnswersNothingAfterAnotherBoardsItem() => RunSta(() =>
+    {
+        WriteFarCanvas("foreign.canvas");
+        using Board board = Open("foreign.canvas");
+        board.PanTo(0, 0);
+        using Board other = Open(board);
+        other.PanTo(0, 0);
+        nint handle = new System.Windows.Interop.WindowInteropHelper(board.Window).Handle;
+        nint otherHandle = new System.Windows.Interop.WindowInteropHelper(other.Window).Handle;
+        _ = AsAClient(() => ClientBoard(handle).Current.Name + ClientBoard(otherHandle).Current.Name);
+        IRawElementProviderSimple foreign = ((IItemContainerProvider)other.Peer).FindItemByProperty(
+            null, AutomationElementIdentifiers.NameProperty.Id, "Home")
+            ?? throw new Xunit.Sdk.XunitException("premise: the other board's door found no \"Home\".");
+        board.Settle();
+        CanvasViewportState before = board.Renderer.Engine.CommittedViewport;
+
+        IRawElementProviderSimple? found = ((IItemContainerProvider)board.Peer).FindItemByProperty(foreign, 0, null);
+        board.Settle();
+
+        Assert.True(found is null, "the search after the other board's \"Home\" handed out an element.");
+        CanvasViewportState after = board.Renderer.Engine.CommittedViewport;
+        Assert.Equal((before.PanX, before.PanY, before.Zoom), (after.PanX, after.PanY, after.Zoom));
+        Assert.DoesNotContain(CanvasPeerKey.Card("far"), board.Renderer.Engine.Current!.Retained);
+    });
+
+    /// <summary>Plan 47 CB-46 (#1955, CB-36's first PR): a seated card's selection item names
+    /// the board as its container, as the graph's node names its diagram, so a client reading the
+    /// container gets the board element. Before, it named none.</summary>
+    [Fact]
+    public void ACardsSelectionContainerIsTheBoard() => RunSta(() =>
+    {
+        WriteFarCanvas("container.canvas");
+        using Board board = Open("container.canvas");
+        board.PanTo(0, 0);
+        board.Document.SeatSelectionSilently("home");
+        board.SettleUntil(() => board.Renderer.Engine.Current!.Selection == "home");
+        nint handle = new System.Windows.Interop.WindowInteropHelper(board.Window).Handle;
+
+        (bool selected, bool theBoard) = AsAClient(() =>
+        {
+            AutomationElement boardElement = ClientBoard(handle);
+            AutomationElement card = boardElement.FindFirst(
+                TreeScope.Children, new PropertyCondition(AutomationElement.NameProperty, "Home"))
+                ?? throw new Xunit.Sdk.XunitException("premise: the client found no \"Home\" on the board.");
+            var item = (SelectionItemPattern)card.GetCurrentPattern(SelectionItemPattern.Pattern);
+            AutomationElement? container = item.Current.SelectionContainer;
+            return (item.Current.IsSelected, container is not null && Automation.Compare(container, boardElement));
+        });
+
+        Assert.True(selected, "premise: the client reads \"Home\" as not selected.");
+        Assert.True(theBoard, "the seated card's selection item names no container, or one that is not the board.");
+    });
+
+    /// <summary>Plan 47 CB-46 (#1955, CB-36's second PR): each card's and each labelled edge's
+    /// clickable point is the middle of what the board draws of it on the board: a whole card's
+    /// middle, the middle of the part of a card the board's edge leaves, a chip's middle; and a
+    /// reader's point there finds that element. An item off the window has no clickable point.
+    /// Before, every board item's clickable point was (0, 0), the screen's corner.</summary>
+    [Fact]
+    public void EachBoardItemsClickablePointIsOnWhatTheBoardDrawsOfIt() => RunSta(() =>
+    {
+        WriteCanvas(
+            "click.canvas",
+            [Card("a", "Alpha", 40, 40), Card("b", "Beta", 400, 40), Card("far", "Far One", 20_000, 40)],
+            [Edge("e1", "a", "b", "supports")]);
+        using Board board = Open("click.canvas");
+        board.ZoomTo(1);
+        board.PanTo(-140, 0);
+        List<AutomationPeer> children = board.Children();
+        AutomationPeer alpha = Assert.Single(children, peer => peer.GetName() == "Alpha");
+        AutomationPeer beta = Assert.Single(children, peer => peer.GetName() == "Beta");
+        CanvasEdgeAutomationPeer edge = Assert.Single(children.OfType<CanvasEdgeAutomationPeer>());
+        Rect onTheBoard = board.Peer.GetBoundingRectangle();
+        Rect betaBounds = beta.GetBoundingRectangle();
+        Assert.True(alpha.GetBoundingRectangle().Left < onTheBoard.Left, "premise: the board's edge does not cut Alpha.");
+        Assert.True(onTheBoard.Contains(betaBounds), "premise: Beta is not wholly on the board.");
+
+        Point betaPoint = beta.GetClickablePoint();
+
+        Assert.Equal(betaBounds.X + (betaBounds.Width / 2), betaPoint.X, 1);
+        Assert.Equal(betaBounds.Y + (betaBounds.Height / 2), betaPoint.Y, 1);
+        foreach (AutomationPeer peer in new AutomationPeer[] { alpha, beta, edge })
+        {
+            Point point = peer.GetClickablePoint();
+            Assert.True(onTheBoard.Contains(point), $"{peer.GetName()}'s clickable point {point} is off the board {onTheBoard}.");
+            Assert.Same(peer, board.Peer.GetPeerFromPoint(point));
+        }
+        CanvasCardAutomationPeer far = Assert.IsType<CanvasCardAutomationPeer>(board.Renderer.PeerFor(CanvasPeerKey.Card("far")));
+        Assert.True(far.IsOffscreen(), "premise: \"Far One\" is in the board's window.");
+        Point none = far.GetClickablePoint();
+        Assert.True(double.IsNaN(none.X) && double.IsNaN(none.Y), $"an item off the window has the clickable point {none}.");
+    });
+
+    /// <summary>Plan 47 CB-46 (#1955, CB-36's second PR): a card's title reads in its script's
+    /// direction, by Unicode's rule for a paragraph (its first strong letter). A title that
+    /// starts in Hebrew, or with digits before Hebrew, reads from the card's right inset; one that
+    /// starts with Latin letters reads from its left inset, with Hebrew after them or not.
+    /// Before, every title read from the left inset.</summary>
+    [Fact]
+    public void ACardsTitleReadsInItsScriptsDirection() => RunSta(() =>
+    {
+        WriteCanvas(
+            "direction.canvas",
+            [Card("he", Shalom, 40, 40), Card("digits", "12 " + Shalom, 300, 40),
+                Card("en", "Home", 40, 200), Card("mixed", "Home " + Shalom, 300, 200)],
+            []);
+        using Board board = Open("direction.canvas", "Slate.Light.xaml");
+        board.ZoomTo(1);
+
+        List<(Rect Card, Rect Ink)> titles = TitleInk(board.Renderer);
+
+        foreach ((string what, int x, int y, bool fromTheRight) in new[]
+        {
+            ("Hebrew", 40, 40, true),
+            ("digits then Hebrew", 300, 40, true),
+            ("Latin", 40, 200, false),
+            ("Latin then Hebrew", 300, 200, false),
+        })
+        {
+            (Rect card, Rect ink) = Assert.Single(titles, title => SameRect(title.Card, new Rect(x, y, 200, 100)));
+            Assert.False(ink.IsEmpty, $"premise: the {what} title drew no glyphs.");
+            Assert.True(
+                fromTheRight
+                    ? Math.Abs(ink.Right - (card.Right - 4)) <= 3
+                    : Math.Abs(ink.Left - (card.Left + 4)) <= 3,
+                $"the {what} title's glyphs span {ink} on the card {card}; they should start at its "
+                + (fromTheRight ? "right" : "left") + " inset.");
+        }
+    });
+
+    /// <summary>Plan 47 CB-46 (#1955, Codex on CB-36's second PR's finding): a card too narrow
+    /// for its insets, a 40-unit card at 20 percent zoom, draws no title, Hebrew or Latin. WPF
+    /// reads a MaxTextWidth of 0 as no limit, so before, a long title ran over the cards beside
+    /// it.</summary>
+    [Fact]
+    public void ACardTooNarrowForItsInsetsDrawsNoTitle() => RunSta(() =>
+    {
+        string hebrew = string.Join(" ", Enumerable.Repeat(Shalom + " " + Olam, 12));
+        string latin = string.Join(" ", Enumerable.Repeat("Alpha beta gamma delta", 8));
+        WriteCanvas(
+            "narrow.canvas",
+            [Card("he", hebrew, 40, 40, 40, 100), Card("en", latin, 200, 40, 40, 100)],
+            []);
+        using Board board = Open("narrow.canvas", "Slate.Light.xaml");
+        board.ZoomTo(0.2);
+
+        List<(Rect Card, Rect Ink)> titles = TitleInk(board.Renderer);
+
+        foreach ((string what, double x) in new[] { ("Hebrew", 8.0), ("Latin", 40.0) })
+        {
+            (Rect card, Rect ink) = Assert.Single(titles, title => SameRect(title.Card, new Rect(x, 8, 8, 20)));
+            Assert.True(ink.IsEmpty, $"the {what} title on the card {card}, which has no width for text, drew glyphs at {ink}.");
+        }
+    });
+
+    /// <summary>Plan 47 CB-46 (#1955, CB-36's second PR): a connection's label in a
+    /// right-to-left script reads from the chip's right, so where the label is cut off its
+    /// ellipsis stands at the chip's left, and the text stays inside the chip; a short one that
+    /// fits stays inside its chip too. Before, the label read left to right and its ellipsis
+    /// stood at the right.</summary>
+    [Fact]
+    public void ARightToLeftLabelCutOffEndsAtTheChipsLeft() => RunSta(() =>
+    {
+        string label = string.Join(" ", Enumerable.Repeat(Shalom + " " + Olam, 8));
+        WriteCanvas(
+            "rtlchip.canvas",
+            [Card("a", "Alpha", 40, 40), Card("b", "Beta", 400, 40), Card("c", "Gamma", 40, 300), Card("d", "Delta", 400, 300)],
+            [Edge("e1", "a", "b", label), Edge("e2", "c", "d", Shalom)]);
+        using Board board = Open("rtlchip.canvas", "Slate.Light.xaml");
+        board.ZoomTo(1);
+        var layer = Assert.IsType<System.Windows.Media.DrawingGroup>(board.Renderer.ChipsDrawingForTests);
+        Assert.Equal(2, layer.Children.Count);
+        List<DrawnChip> chips = Chips(board.Renderer);
+        Assert.Equal(2, chips.Count);
+        Rect box = chips[0].Box;
+        Rect shortBox = chips[1].Box;
+
+        Rect ellipsis = GlyphInk(layer.Children[0], System.Windows.Media.Matrix.Identity, run => run.Characters.Contains('\u2026'));
+        Rect words = GlyphInk(layer.Children[0], System.Windows.Media.Matrix.Identity, run => !run.Characters.Contains('\u2026'));
+        Rect shortWords = GlyphInk(layer.Children[1], System.Windows.Media.Matrix.Identity, _ => true);
+
+        Assert.False(ellipsis.IsEmpty, "premise: the long label is not cut off.");
+        Assert.False(words.IsEmpty, "premise: the long label's chip drew no words.");
+        Assert.False(shortWords.IsEmpty, "premise: the short label's chip drew no words.");
+        Assert.True(ellipsis.Right <= words.Left + 0.5, $"the ellipsis at {ellipsis} is not at the left of the words at {words}.");
+        Assert.True(
+            Math.Min(ellipsis.Left, words.Left) >= box.Left - 0.5 && Math.Max(ellipsis.Right, words.Right) <= box.Right + 0.5,
+            $"the long label's glyphs at {ellipsis} and {words} leave the chip {box}.");
+        Assert.True(
+            shortWords.Left >= shortBox.Left - 0.5 && shortWords.Right <= shortBox.Right + 0.5,
+            $"the short label's glyphs at {shortWords} leave the chip {shortBox}.");
+    });
+
+    /// <summary>Plan 47 CB-46 (#1955, found with CB-36's second PR's finding): the board's
+    /// tooltip shows a cut off title in its script's direction, as the card draws it: a Hebrew
+    /// title right to left, a Latin one left to right. Before, the tooltip's text always flowed
+    /// left to right.</summary>
+    [Fact]
+    public void TheTooltipShowsATitleInItsScriptsDirection() => RunSta(() =>
+    {
+        string hebrew = string.Join(" ", Enumerable.Repeat(Shalom + " " + Olam, 12));
+        string latin = string.Join(" ", Enumerable.Repeat("Alpha beta gamma delta", 8));
+        WriteCanvas("tipdirection.canvas", [Card("he", hebrew, 40, 40), Card("en", latin, 300, 40)], []);
+        using Board board = Open("tipdirection.canvas");
+        WindowActivation.Activate(board.Window);
+        board.ZoomTo(1);
+        var text = (System.Windows.Controls.TextBlock)board.Renderer.TooltipChromeForTests.Child;
+
+        board.Document.SeatSelectionSilently("he");
+        board.SettleUntil(() => board.Renderer.TooltipIsOpenForTests && board.Renderer.TooltipTextForTests == hebrew);
+        FlowDirection hebrewFlow = text.FlowDirection;
+        board.Document.SeatSelectionSilently("en");
+        board.SettleUntil(() => board.Renderer.TooltipIsOpenForTests && board.Renderer.TooltipTextForTests == latin);
+        FlowDirection latinFlow = text.FlowDirection;
+
+        Assert.Equal(FlowDirection.RightToLeft, hebrewFlow);
+        Assert.Equal(FlowDirection.LeftToRight, latinFlow);
+    });
+
     // --- Fixture -----------------------------------------------------------
+
+    /// <summary>Hebrew "shalom" and "olam", a right-to-left script's words.</summary>
+    private const string Shalom = "\u05E9\u05DC\u05D5\u05DD";
+
+    private const string Olam = "\u05E2\u05D5\u05DC\u05DD";
 
     private const string FarEdge =
         "Text card \"Alpha\" connects to Text card \"Beta\", labelled \"cites\"";
@@ -1511,6 +1804,52 @@ public sealed partial class CanvasRendererPeerTests : IDisposable
             }
         }
         return rectangles;
+    }
+
+    /// <summary>Each painted card's fill rectangle and the ink of its title's glyphs, in paint
+    /// order.</summary>
+    private static List<(Rect Card, Rect Ink)> TitleInk(CanvasRendererView renderer)
+    {
+        var titles = new List<(Rect Card, Rect Ink)>();
+        if (renderer.CardsDrawingForTests is System.Windows.Media.DrawingGroup layer)
+        {
+            foreach (System.Windows.Media.Drawing card in layer.Children)
+            {
+                if (card is System.Windows.Media.DrawingGroup { Children: [System.Windows.Media.GeometryDrawing { Geometry: System.Windows.Media.RectangleGeometry fill }, ..] })
+                {
+                    titles.Add((fill.Rect, GlyphInk(card, System.Windows.Media.Matrix.Identity, _ => true)));
+                }
+            }
+        }
+        return titles;
+    }
+
+    /// <summary>The union of the ink of the glyph runs <paramref name="take"/> accepts under a
+    /// drawing, each through the transforms of the groups above it (WPF draws right-to-left text
+    /// under a mirroring transform), in the drawing's coordinates.</summary>
+    private static Rect GlyphInk(
+        System.Windows.Media.Drawing drawing, System.Windows.Media.Matrix above, Func<System.Windows.Media.GlyphRun, bool> take)
+    {
+        Rect ink = Rect.Empty;
+        switch (drawing)
+        {
+            case System.Windows.Media.DrawingGroup group:
+                System.Windows.Media.Matrix within = group.Transform is { } transform ? transform.Value * above : above;
+                foreach (System.Windows.Media.Drawing child in group.Children)
+                {
+                    ink.Union(GlyphInk(child, within, take));
+                }
+                break;
+            case System.Windows.Media.GlyphRunDrawing { GlyphRun: { } run } when take(run):
+                Rect bounds = run.BuildGeometry().Bounds;
+                if (!bounds.IsEmpty)
+                {
+                    bounds.Transform(above);
+                    ink.Union(bounds);
+                }
+                break;
+        }
+        return ink;
     }
 
     private static Rect ViewRect(CanvasViewportState viewport, Rect document) => new(

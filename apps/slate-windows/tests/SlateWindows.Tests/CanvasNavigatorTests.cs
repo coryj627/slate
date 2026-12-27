@@ -1403,6 +1403,141 @@ public sealed partial class CanvasNavigatorTests : IDisposable
     });
 
     /// <summary>
+    /// Plan 47 CB-46 (#1955, CB-38b's merge judge, nit 3): the keys going from a canvas in a
+    /// mode straight into an editor popover in another pane end the mode, once, as a move into
+    /// that pane does. An overlay over the tab, the keys in its field, still keeps it.
+    /// </summary>
+    /// <remarks>
+    /// The shell counts the popover as a modal surface while the keys are in it, so its overlay
+    /// answer is true there, as this fact sets it; the canvas read that answer as an overlay over
+    /// its own tab and kept the mode alive behind a popover the reader had gone to. The popover
+    /// here is the shell's own host type, which is what the walk from the keys finds.
+    /// </remarks>
+    [Fact]
+    public void AModeEndsWhenTheKeysGoIntoAnEditorPopoverInAnotherPane() => RunSta(() =>
+    {
+        CanvasDocumentViewModel document = Open("board.canvas");
+        var restorations = 0;
+        var spec = new CanvasModeSpec(
+            CanvasMode.Move,
+            new CanvasModeObject.Card("Research"),
+            CanvasModeCommitResult.Refused,
+            () =>
+            {
+                restorations++;
+                return new CanvasModeRestoration.BackAt("Research");
+            });
+        var pane = new CanvasSurfaceView { Model = document, DataContext = new object() };
+        var close = new Button { Content = "Close" };
+        var popover = new EditorInteractionPopoverHost { Content = close };
+        var overlayField = new TextBox();
+        var root = new StackPanel();
+        root.Children.Add(pane);
+        root.Children.Add(popover);
+        root.Children.Add(overlayField);
+        using var host = Host(root);
+        Func<bool> overlayWas = CanvasSurfaceView.ShellOverlayIsOpen;
+
+        try
+        {
+            Assert.True(
+                pane.FocusRow(document.FilteredOutline[0].NodeId),
+                "premise: the row never took focus, so the reader is not on the projection.");
+            host.UpdateLayout();
+            Assert.True(document.Navigator.EnterMode(spec, pane));
+            host.UpdateLayout();
+
+            // An overlay over the tab, the keys in its field: the mode stays.
+            CanvasSurfaceView.ShellOverlayIsOpen = static () => true;
+            Assert.True(
+                overlayField.Focus(),
+                "premise: overlayField refused keyboard focus, so this arrangement never established.");
+            host.UpdateLayout();
+            Assert.True(document.Modes.IsActive, "an overlay over the tab ended the mode.");
+            CanvasSurfaceView.ShellOverlayIsOpen = overlayWas;
+            Assert.True(
+                pane.FocusRow(document.FilteredOutline[0].NodeId),
+                "premise: the row never took focus, so the reader is not back on the projection.");
+            host.UpdateLayout();
+            Assert.True(document.Modes.IsActive, "premise: the mode ended on the way back to the projection.");
+
+            // The popover in another pane, the shell's overlay answer true while the keys are in it.
+            CanvasSurfaceView.ShellOverlayIsOpen = static () => true;
+            Assert.True(
+                close.Focus(),
+                "premise: the popover's Close refused keyboard focus, so this arrangement never established.");
+            host.UpdateLayout();
+
+            Assert.False(
+                document.Modes.IsActive,
+                "the mode outlived the keys going into an editor popover in another pane.");
+            Assert.Equal(1, restorations);
+        }
+        finally
+        {
+            CanvasSurfaceView.ShellOverlayIsOpen = overlayWas;
+            document.Shutdown();
+        }
+    });
+
+    /// <summary>
+    /// Plan 47 CB-46 (#1955, with CB-38b's merge judge, nit 3): a landing the canvas deferred
+    /// for itself is withdrawn when the keys go into an editor popover in another pane, as it is
+    /// when they go into that pane (contract A14), so the load that finishes afterwards leaves
+    /// the reader in the popover. Before, the move read as an overlay over the tab, and the
+    /// landing was held.
+    /// </summary>
+    [Fact]
+    public void ALandingTheCanvasDeferredIsWithdrawnWhenTheKeysGoIntoAnEditorPopoverInAnotherPane() => RunSta(() =>
+    {
+        Func<bool> overlayWas = CanvasSurfaceView.ShellOverlayIsOpen;
+        try
+        {
+            var loading = new CanvasDocumentViewModel(
+                _session,
+                "board.canvas",
+                new CanvasAnnouncer(_announced.Add, TimeSpan.FromMinutes(1)),
+                synchronousForTests: true,
+                verbosity: () => _verbosity);
+            var surface = new CanvasSurfaceView { Model = loading, DataContext = new object() };
+            var close = new Button { Content = "Close" };
+            var popover = new EditorInteractionPopoverHost { Content = close };
+            var root = new StackPanel();
+            root.Children.Add(surface);
+            root.Children.Add(popover);
+            using ProbeWindow host = HostProbe(root);
+
+            Assert.Equal(CanvasLoadState.Loading, loading.State);
+            Assert.True(
+                surface.FilterFieldForTests.Focus(),
+                "premise: surface.FilterField refused keyboard focus, so this arrangement never established.");
+            host.UpdateLayout();
+            Assert.True(
+                PressKey(surface, Key.Escape, ModifierKeys.None),
+                "premise: the press was not consumed, so the rung under test never ran.");
+            host.UpdateLayout();
+            Assert.NotNull(loading.FocusRequest);
+
+            // The keys go into the popover, the shell's overlay answer true while they are in it.
+            CanvasSurfaceView.ShellOverlayIsOpen = static () => true;
+            Assert.True(
+                close.Focus(),
+                "premise: the popover's Close refused keyboard focus, so this arrangement never established.");
+            host.UpdateLayout();
+
+            Assert.Null(loading.FocusRequest);
+            loading.Load();
+            host.UpdateLayout();
+            Assert.True(close.IsKeyboardFocused, "the load pulled the reader out of the popover into the canvas.");
+            loading.Shutdown();
+        }
+        finally
+        {
+            CanvasSurfaceView.ShellOverlayIsOpen = overlayWas;
+        }
+    });
+
+    /// <summary>
     /// A mode cannot be entered without a pane to belong to.
     /// </summary>
     /// <remarks>
