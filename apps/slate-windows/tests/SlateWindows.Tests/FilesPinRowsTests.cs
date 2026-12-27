@@ -121,13 +121,17 @@ public sealed class FilesPinRowsTests
         watch.AssertNoTreeWork("the unpin");
     });
 
-    /// <summary>P4: the keys on <c>b.md</c>, unselected (the state a removal
-    /// landing leaves), while <c>m.md</c> is selected; the File menu gives the
-    /// keys back to <c>b.md</c> and Pin runs. <c>b.md</c> is displaced, so it
-    /// moves, and the keys land on its new container once, unselected; the
-    /// selection stays on <c>m.md</c>'s own container.</summary>
+    /// <summary>P4, restated for plan 47 CB-46 (#1955; the owner's answer of
+    /// 2026-12-24, "The one the keys are on"): the keys on <c>b.md</c>,
+    /// unselected (the state a removal landing leaves), while <c>m.md</c> is
+    /// selected; the File menu gives the keys back to <c>b.md</c> and Pin runs.
+    /// Pin takes <c>b.md</c>, the row the keys are on, seated first. The pinned
+    /// row anchors its level, so <c>b.md</c> keeps its container and the keys
+    /// stay on it, now selected, with no focus change; <c>a-folder</c>'s rows
+    /// move. Main pinned <c>m.md</c>. A landing once on a displaced row stays
+    /// the publication's (contract 40's R-5 addendum of 2026-12-25).</summary>
     [Fact]
-    public void APinWithTheKeysOnARowItDisplacesLandsThemOnItOnce() => RunSta(() =>
+    public void APinTakesTheRowTheKeysAreOnAndKeepsThemOnIt() => RunSta(() =>
     {
         using Host host = OpenVault();
         FileTreeNodeViewModel m = Note(host, "m.md");
@@ -141,23 +145,25 @@ public sealed class FilesPinRowsTests
         host.Sidebar.PinCommand.Execute(null);
         Settle(host);
 
-        Assert.Equal(["m.md", "a-folder", "b.md", "y.md", "z-folder"], Paths(host.Sidebar.RootNodes));
-        watch.AssertRebuiltOnly("the pin", [.. AFolderRows, "b.md"]);
-        AssertKeysOnUnselected(b);
-        Assert.Same(ContainerOf(host, b), Assert.Single(host.FocusChanges));
-        AssertSelected(host, m);
+        Assert.Equal(["b.md", "a-folder", "m.md", "y.md", "z-folder"], Paths(host.Sidebar.RootNodes));
+        watch.AssertRebuiltOnly("the pin", [.. AFolderRows]);
+        watch.AssertKeysStayOn(b, "the pin");
+        AssertSelected(host, b);
         Assert.Same(watch.ContainerHeld("m.md"), ContainerOf(host, m));
-        watch.AssertSaid("the pin", "Pinned m.md.");
+        watch.AssertSaidWithTheSeat("the pin", "Pinned b.md.");
         watch.AssertNoTreeWork("the pin");
     });
 
-    /// <summary>P5: the tree's <c>a-folder</c> selected with the keys on it,
-    /// and <c>a-folder/w.md</c> (the fourth of its level's four rows) picked in
-    /// the dual pane, so the dual pane's row is the selection. The pin keeps
-    /// that selection, on both halves of the dual pane, and the tree's own
-    /// selected <c>a-folder</c>. Nothing anchors <c>a-folder</c>'s level, so
-    /// the longer run in order stays: only <c>w.md</c>'s row is new. Nothing
-    /// says "Selected:", and Unpin stays on.</summary>
+    /// <summary>P5, restated for plan 47 CB-46 (#1955): the tree's
+    /// <c>a-folder</c> selected with the keys on it, and <c>a-folder/w.md</c>
+    /// (the fourth of its level's four rows) picked in the dual pane with the
+    /// keys, so the dual pane's row is the selection and the row the File
+    /// actions take. The pin keeps that selection, on both halves of the dual
+    /// pane, and the tree's own selected <c>a-folder</c>. Nothing anchors
+    /// <c>a-folder</c>'s level, so the longer run in order stays: only
+    /// <c>w.md</c>'s row is new. The keys stay on the dual pane's row, nothing
+    /// says "Selected:", and Unpin stays on. Before CB-46 the keys went back to
+    /// the tree first; on the tree's folder Pin is now off.</summary>
     [Fact]
     public void APinFromTheDualPaneKeepsItsRowAsTheSelection() => RunSta(() =>
     {
@@ -166,12 +172,10 @@ public sealed class FilesPinRowsTests
         Settle(host);
         FileTreeNodeViewModel folder = Note(host, "a-folder");
         SelectAndLand(host, folder);
-        FileTreeNodeViewModel listRow = PickInList(host, "SidebarDualPane", host.Sidebar.DualPaneFiles, "a-folder/w.md");
-        Assert.True(host.Shell.LandOnFilesTree(), "premise: the keys did not come back to the tree");
-        PumpedDispatcher.Drain();
-        Assert.Same(folder, FocusedNode());
+        FileTreeNodeViewModel listRow = PickByKeys(host, "SidebarDualPane", host.Sidebar.DualPaneFiles, "a-folder/w.md");
         Assert.Same(folder, host.Tree.SelectedItem);
         ListBox dualPane = host.ElementWithId<ListBox>("SidebarDualPane");
+        var keys = (ListBoxItem)dualPane.ItemContainerGenerator.ContainerFromItem(listRow);
         using TreeClient client = TreeClient.Connect(host);
         var watch = new Watch(host, client);
 
@@ -186,14 +190,16 @@ public sealed class FilesPinRowsTests
         watch.AssertRebuiltOnly("the pin", ["a-folder/w.md"]);
         Assert.Same(folder, host.Tree.SelectedItem);
         Assert.True(watch.ContainerHeld("a-folder").IsSelected, "the tree's a-folder let go of its selection");
-        watch.AssertKeysStayOn(folder, "the pin");
+        Assert.Same(keys, Keyboard.FocusedElement);
+        Assert.True(host.FocusChanges.Count == 0, $"the pin moved the keys: {string.Join(" -> ", host.FocusChanges)}");
         watch.AssertSaid("the pin", "Pinned w.md.");
         Assert.True(host.Sidebar.UnpinCommand.CanExecute(null), "Unpin is off after the pin");
         watch.AssertNoTreeWork("the pin");
     });
 
     /// <summary>P6: the tree's <c>m.md</c> selected, then the filter "other"
-    /// and its <c>a-folder/other.md</c> result picked, so the result is the
+    /// and its <c>a-folder/other.md</c> result picked with the keys (plan 47
+    /// CB-46, #1955), so the result is the
     /// selection and the tree is hidden. The pin keeps the result as the
     /// selection: nothing opens, nothing says "Selected:", and the tree's
     /// <c>m.md</c> keeps its container and its selection. In
@@ -210,7 +216,7 @@ public sealed class FilesPinRowsTests
         FileTreeNodeViewModel folder = Note(host, "a-folder");
         SelectAndLand(host, m);
         host.Sidebar.FilterText = "other";
-        FileTreeNodeViewModel result = PickInList(host, "SidebarFilterResults", host.Sidebar.FilterResults, "a-folder/other.md");
+        FileTreeNodeViewModel result = PickByKeys(host, "SidebarFilterResults", host.Sidebar.FilterResults, "a-folder/other.md");
         var watch = new Watch(host, client: null);
 
         host.Sidebar.PinCommand.Execute(null);
@@ -393,7 +399,8 @@ public sealed class FilesPinRowsTests
     });
 
     /// <summary>P10: <c>a-folder</c> listed, then collapsed and selected, and
-    /// its <c>w.md</c> picked in the dual pane. The pin sorts the collapsed
+    /// its <c>w.md</c> picked in the dual pane with the keys (plan 47 CB-46,
+    /// #1955). The pin sorts the collapsed
     /// folder's loaded rows, so expanding it shows <c>w.md</c> first, with no
     /// tree work for the pin or the expansion. The selection stays the dual
     /// pane's row.</summary>
@@ -407,7 +414,7 @@ public sealed class FilesPinRowsTests
         Settle(host);
         Assert.True(folder.HasLoadedChildren, "premise: the collapsed a-folder let go of its rows");
         SelectAndLand(host, folder);
-        FileTreeNodeViewModel listRow = PickInList(host, "SidebarDualPane", host.Sidebar.DualPaneFiles, "a-folder/w.md");
+        FileTreeNodeViewModel listRow = PickByKeys(host, "SidebarDualPane", host.Sidebar.DualPaneFiles, "a-folder/w.md");
         var watch = new Watch(host, client: null);
 
         host.Sidebar.PinCommand.Execute(null);
@@ -1133,6 +1140,16 @@ public sealed class FilesPinRowsTests
             Assert.Equal(said, _host.Announced.Select(item => SlateUniffiMethods.A11yRender(item).Text));
             Assert.True(_opened.Count == 0, $"{step}: opened {string.Join(", ", _opened)}");
             Assert.True(_intent == _host.Sidebar.NewestIntent, $"{step}: took an intent ({_intent} to {_host.Sidebar.NewestIntent})");
+        }
+
+        /// <summary>Plan 47 CB-46 (#1955): the step said exactly
+        /// <paramref name="said"/>, opened nothing and took one intent, the
+        /// File action's seat of the row the keys are on.</summary>
+        public void AssertSaidWithTheSeat(string step, params string[] said)
+        {
+            Assert.Equal(said, _host.Announced.Select(item => SlateUniffiMethods.A11yRender(item).Text));
+            Assert.True(_opened.Count == 0, $"{step}: opened {string.Join(", ", _opened)}");
+            Assert.True(_intent + 1 == _host.Sidebar.NewestIntent, $"{step}: took {_host.Sidebar.NewestIntent - _intent} intents, not the seat's one");
         }
 
         public void AssertNoTreeWork(string step) =>
