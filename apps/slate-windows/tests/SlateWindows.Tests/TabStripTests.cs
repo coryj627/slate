@@ -88,7 +88,8 @@ public sealed class TabStripTests
         TabItem tab = Tabs(host).Single();
         Button close = CloseButton(tab);
 
-        Assert.Equal(((char)0xE711).ToString(), close.Content);
+        // #2050: held as a Char, so no access key is read out of the button's name.
+        Assert.Equal((char)0xE711, close.Content);
         Assert.Equal(40, close.ActualWidth, 1);
         Assert.Equal(32, close.ActualHeight, 1);
         Assert.Equal($"Close {((WorkspaceTabViewModel)tab.DataContext).Title}", AutomationProperties.GetName(close));
