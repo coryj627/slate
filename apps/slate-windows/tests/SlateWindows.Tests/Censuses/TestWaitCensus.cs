@@ -5140,12 +5140,13 @@ public sealed class TestWaitCensus
 
     // ---- Rule 5 (#2150): a park outlasts its fact, and every path releases it ----
     //
-    // A park is a wait whose answer is discarded, with a bound, on a thread
-    // other than its fact's. Rule 5 reads one as a wait (by the method's
-    // symbol: ManualResetEventSlim, SemaphoreSlim and CountdownEvent's
-    // Wait, Task.Wait and Task.WaitAll, WaitHandle.WaitOne and WaitAll,
-    // Barrier.SignalAndWait, Thread.Join, SpinWait.SpinUntil) with a bound
-    // argument, whose answer is not used, and whose innermost function is
+    // A park is a wait with a bound whose answer is discarded, or a wait
+    // with no time limit, on a thread other than its fact's. Rule 5 reads
+    // one as a wait (by the method's symbol: ManualResetEventSlim,
+    // SemaphoreSlim and CountdownEvent's Wait, Task.Wait and Task.WaitAll,
+    // WaitHandle.WaitOne and WaitAll, Barrier.SignalAndWait, Thread.Join,
+    // SpinWait.SpinUntil) with a bound argument whose answer is not used, or
+    // with no time limit (below), and whose innermost function is
     // none of: a fact's own body (an attribute deriving from xUnit's
     // FactAttribute); a lambda handed as the body to StaThread.Run or
     // RunPumped, or to a member that hands its own delegate parameter to one
@@ -5173,14 +5174,25 @@ public sealed class TestWaitCensus
     //     GateParkBound, and each park bound plus 2 min is at or under the
     //     hang dump of every workflow step that runs its project.
     //
+    // A wait with no time limit (#2168): an overload with no timeout
+    // (Wait(), Wait(token), WaitOne(), Join(), SignalAndWait(),
+    // SpinUntil(condition), Task.WaitAll(tasks)), or a bound that folds to
+    // Timeout.Infinite, InfiniteTimeSpan or any negative. It never runs out,
+    // so in a park's scope it is a park whatever reads its answer: 5a names
+    // it until it waits with the park bound, and only UntimedParkPins holds
+    // one, each entry until the part of 46-29b that fixes it. 5c reads its
+    // gate as any park's; it has no expiry for 5d to hold, and 5e leaves it
+    // to 5a. A bound that folds to zero is a poll, which never parks.
+    //
     // What rule 5 does not prove. It reads shapes, not runs: a bound past
     // every budget is a margin for a plain fact, not a proof. Its scope is by
     // symbol, so a new helper that runs a lambda on the fact's thread makes
-    // that lambda's waits parks until it is named here. A wait with no bound
-    // is outside it, and so is one whose bound folds to Timeout.Infinite,
-    // InfiniteTimeSpan or any negative (it never runs out) or to zero (a
-    // poll, which never parks). Whether a park's expiry is its fact's
-    // design is a reading; the rule sees only whether its answer is used.
+    // that lambda's waits parks until it is named here, and an untimed wait
+    // on the fact's own thread is outside it. So is an await (#2168's other
+    // half), and a wait reached through a method group, a delegate,
+    // Task.Result or GetAwaiter().GetResult(). Whether a park's expiry is
+    // its fact's design is a reading; the rule sees only whether its answer
+    // is used.
 
     /// <summary>The gate project's park bound: its job's hang dump is 5 min
     /// (windows.yml, the flaui job), so <see cref="Parks.Bound"/> would
@@ -5270,6 +5282,75 @@ public sealed class TestWaitCensus
             "diagnosis read: in the gate's journeys the answer and `failure` only shape the message of the Assert.Fail at NoteHeader 273, which fails either way; RestingPointerDiagnosisTests asserts the answer itself"),
     ];
 
+    /// <summary>#2168: the unit project's untimed parks on main, each named
+    /// until the part of 46-29b that fixes it (its Ends). A count is the
+    /// member's untimed parks; the shape is the wait as it stands. An entry
+    /// holds untimed parks only, under 5a (counted) and 5c (a filter). The
+    /// list only shrinks: a new untimed park waits with the park bound and
+    /// takes no entry (<see cref="UntimedParksOnMain"/>). The gate project
+    /// has none.</summary>
+    private static readonly (string File, string Member, int Count, string Shape, string Ends)[] UntimedParkPins =
+    [
+        ("W1ChildExpansionTests.cs", "OrdinaryExpansionReturnsBeforeBlockedProviderAndPublishesOneBoundedCollection", 1,
+            "releaseChild.Wait() in a worker's Task.Run", "fixed in 46-29b part 2"),
+        ("W1ChildExpansionTests.cs", "CollapseAndReExpandAllowOnlyTheNewestRequestToPublish", 1,
+            "releaseFirst.Wait() in a worker's Task.Run", "fixed in 46-29b part 2"),
+        ("W1ChildExpansionTests.cs", "SharedProviderLaneSerializesSiblingExpansionAndSkipsCanceledQueuedWork", 1,
+            "releaseFirst.Wait() in a worker's Task.Run", "fixed in 46-29b part 2"),
+        ("W1ChildExpansionTests.cs", "RefreshRejectsPublicationIntoTheDetachedExpandedNode", 1,
+            "releaseChild.Wait() in a worker's Task.Run", "fixed in 46-29b part 2"),
+        ("W1ChildExpansionTests.cs", "ARefreshListsAKeptOpenFolderWhoseExpansionItCanceled", 1,
+            "releaseChild.Wait() in a worker's Task.Run", "fixed in 46-29b part 2"),
+        ("W1ChildExpansionTests.cs", "ExpansionStartedDuringRefreshWaitsAndRejectsTheReplacedNodeBeforeProviderWork", 1,
+            "releaseRefresh.Wait() in a worker's Task.Run", "fixed in 46-29b part 2"),
+        ("W1ChildExpansionTests.cs", "BulkExpansionStartedDuringRefreshUsesOnlyThePublishedReplacementTree", 1,
+            "releaseRefresh.Wait() in a worker's Task.Run", "fixed in 46-29b part 2"),
+        ("W1ChildExpansionTests.cs", "CloseDuringRefreshCancelsDeferredOrdinaryExpansion", 1,
+            "releaseRefresh.Wait() in a worker's Task.Run", "fixed in 46-29b part 2"),
+        ("W1ChildExpansionTests.cs", "CloseDuringRefreshCancelsDeferredBulkExpansion", 1,
+            "releaseRefresh.Wait() in a worker's Task.Run", "fixed in 46-29b part 2"),
+        ("W1ChildExpansionTests.cs", "InteractiveCloseCancelsOrdinaryExpansionAndDefersUntilItDrains", 1,
+            "releaseChild.Wait() in a worker's Task.Run", "fixed in 46-29b part 2"),
+        ("W1ChildExpansionTests.cs", "DirectDisposalWaitsForAdmittedChildProviderWithoutUiPumping", 1,
+            "releaseChild.Wait() in a worker's Task.Run", "fixed in 46-29b part 2"),
+        ("W1HardeningTests.cs", "DirectDisposalJoinsActiveSessionLoadingBeforeRelease", 1,
+            "releaseLoad.Wait() in the session load worker's Task.Run", "fixed in 46-29b part 2"),
+        ("W1HardeningTests.cs", "APendingTreeRefreshIsAwaitedByApplicationClose", 1,
+            "releaseProvider.Wait() in the tree worker's Task.Run", "fixed in 46-29b part 2"),
+        ("W1HardeningTests.cs", "DirectDisposalJoinsAPendingTreeRefreshBeforeReleasingTheSession", 1,
+            "releaseProvider.Wait() in the tree worker's Task.Run", "fixed in 46-29b part 2"),
+        ("W1HardeningTests.cs", "DirectDisposalCancelsTreeRefreshAcrossCompletionPublication", 1,
+            "cancellationToken.WaitHandle.WaitOne() in the tree worker", "fixed in 46-29b part 2"),
+        ("W1HardeningTests.cs", "DirectDisposalJoinsASupersededSidebarFilter", 1,
+            "releaseFirstWorker.Wait() in the filter worker's Task.Run", "fixed in 46-29b part 2"),
+        ("W1HardeningTests.cs", "DirectDisposalJoinsBulkExpansionSessionWork", 1,
+            "releaseExpansionWorker.Wait() in the tree worker's Task.Run", "fixed in 46-29b part 2"),
+        ("W1HardeningTests.cs", "DirectDisposalJoinsImportSessionWork", 1,
+            "releaseImportWorker.Wait() in the import worker's Task.Run", "fixed in 46-29b part 2"),
+        ("W1HardeningTests.cs", "FiveThousandItemRefreshReturnsWithinTheUiDispatchBudget", 1,
+            "releaseProvider.Wait() in the tree worker's Task.Run", "fixed in 46-29b part 2"),
+        ("W1HardeningTests.cs", "QueuedStaleTreePublicationCannotReplaceTheLatestGeneration", 1,
+            "releaseSecondProvider.Wait() in the tree worker's Task.Run", "fixed in 46-29b part 2"),
+        ("QuickSwitcherRankCoordinatorTests.cs", "Rank", 1,
+            "releaseFirst.Wait() in the local rank function", "fixed in 46-29b part 2"),
+        ("QuickSwitcherRankCoordinatorTests.cs", "FirstRank", 1,
+            "releaseFirst.Wait() in the local rank function", "fixed in 46-29b part 2"),
+        ("QuickSwitcherRankCoordinatorTests.cs", "CancelledQueuedRankNeverEntersNativeWork", 1,
+            "releaseFirst.Wait() in the first rank's lambda", "fixed in 46-29b part 2"),
+        ("W2EditorInteractionTests.cs", "Deactivation_DropsDelayedCitationAndTerminalFailureState", 2,
+            "releaseCitation.Wait() and releaseArtifact.Wait() in the interaction fault seams", "fixed in 46-29b part 3"),
+        ("W2EditorInteractionTests.cs", "Disposal_StopsAllWorkerRetryLoopsWithoutTerminalAnnouncement", 1,
+            "release.Wait() in the interaction fault seam", "fixed in 46-29b part 3"),
+        ("PumpedSaveReentrancyTests.cs", "RunTreeRead", 1,
+            "_treeReadsOpen.Wait() in the tree read's Task.Run", "fixed in 46-29b part 3"),
+        ("Censuses/CallbackConcurrencyCensus.cs", "AllThreeForeignTraits_ConcurrentlyAgainstOneSession_NoDeadlockNoLoss", 3,
+            "startBarrier.SignalAndWait() in each dedicated thread", "fixed in 46-29b part 3"),
+    ];
+
+    /// <summary>The untimed parks <see cref="UntimedParkPins"/> held when
+    /// it was made: it may hold fewer, never more.</summary>
+    private const int UntimedParksOnMain = 30;
+
     /// <summary>The gate's bounded <c>Thread.Join</c> calls on main, read by
     /// name: a new one is read and added here.</summary>
     private static readonly (string File, string Member)[] GateJoins =
@@ -5302,6 +5383,19 @@ public sealed class TestWaitCensus
 
     private static HashSet<string> WordsExempting(string rule) =>
         new(ParkReasons.Where(pair => pair.Value.Contains(rule)).Select(pair => pair.Key), StringComparer.Ordinal);
+
+    private static (string File, string Member, int Count, string Shape, string Ends)[] UntimedPinsOf(string project) =>
+        project == UnitProject ? UntimedParkPins : [];
+
+    private static readonly HashSet<string> UntimedWords = new(["untimed"], StringComparer.Ordinal);
+
+    /// <summary>The named list's check (#2168): <see cref="PinnedListFaults"/>
+    /// over each entry as a pin whose reason is <c>untimed</c> and its
+    /// shape.</summary>
+    internal static IReadOnlyList<string> UntimedListFaults(
+        IReadOnlyList<ClockSite> found,
+        IReadOnlyList<(string File, string Member, int Count, string Shape, string Ends)> named) =>
+        PinnedListFaults(found, [.. named.Select(entry => (entry.File, entry.Member, entry.Count, "untimed: " + entry.Shape))], UntimedWords);
 
     /// <summary>A project's park bound: <see cref="Parks.Bound"/>, read by
     /// folding its initialiser from the unit compilation, or
@@ -5345,6 +5439,69 @@ public sealed class TestWaitCensus
         Assert.True(faults.Count == 0, "Rule 5's pinned list:\n" + string.Join("\n", faults));
     }
 
+    /// <summary>#2168: each untimed park on main is named with its shape
+    /// and the part of 46-29b that fixes it, once per member, and the list
+    /// only shrinks.</summary>
+    [Fact]
+    public void TheUntimedParksAreNamedUntilTheirFix()
+    {
+        List<string> faults = [];
+        foreach ((string file, string member, int count, string shape, string ends) in UntimedParkPins)
+        {
+            if (shape.Trim().Length == 0)
+            {
+                faults.Add($"{file} ({member}) gives no shape");
+            }
+            if (ends is not ("fixed in 46-29b part 2" or "fixed in 46-29b part 3"))
+            {
+                faults.Add($"{file} ({member}) ends \"{ends}\", not \"fixed in 46-29b part 2\" or \"fixed in 46-29b part 3\"");
+            }
+            if (count < 1)
+            {
+                faults.Add($"{file} ({member}) holds {count}; an entry holds at least one");
+            }
+        }
+        foreach (var twice in UntimedParkPins.GroupBy(entry => (entry.File, entry.Member)).Where(group => group.Count() > 1))
+        {
+            faults.Add($"{twice.Key.File} ({twice.Key.Member}) is named {twice.Count()} times; one entry holds the member's count");
+        }
+        int held = UntimedParkPins.Sum(entry => entry.Count);
+        if (held > UntimedParksOnMain)
+        {
+            faults.Add($"the list holds {held} untimed parks, past the {UntimedParksOnMain} on main when it was made: "
+                + "a new untimed park waits with the park bound and takes no entry");
+        }
+        Assert.True(faults.Count == 0, "The untimed parks' named list:\n" + string.Join("\n", faults));
+    }
+
+    /// <summary>#2168: an untimed park the named list does not hold is a
+    /// new fault of 5a's check, a count past what the list holds is a stale
+    /// one, and a list that holds each passes.</summary>
+    [Fact]
+    public void AnUntimedParkTheListDoesNotNameFails()
+    {
+        CSharpCompilation host = Walk.Value.Single(read => read.Name == UnitProject).Compilation;
+        SyntaxTree tree = CSharpSyntaxTree.ParseText(
+            PlantedParkOpening(UnitProject)
+                + "void Named() { seam.HookForTests = () => { gate.Wait(); }; } "
+                + "void Unnamed() { seam.HookForTests = () => { _ = gate.Wait(Timeout.Infinite); }; }\n}\n",
+            (CSharpParseOptions)host.SyntaxTrees.First().Options,
+            path: "Planted.cs");
+        CSharpCompilation compilation = host.AddSyntaxTrees(tree);
+        (IReadOnlyList<ClockSite> timed, IReadOnlyList<ClockSite> untimed) =
+            ParksOffTheBoundByKind(compilation, [tree], _ => "Planted.cs", ParkBoundIn(compilation), "Parks.Bound");
+        Assert.Empty(timed);
+        (string File, string Member, int Count, string Shape, string Ends) named =
+            ("Planted.cs", "Named", 1, "gate.Wait() in a seam lambda", "fixed in 46-29b part 2");
+        string unnamed = Assert.Single(UntimedListFaults(untimed, [named]));
+        Assert.StartsWith("new: Planted.cs (Unnamed) has 1 and the list holds 0", unnamed, StringComparison.Ordinal);
+        string stale = Assert.Single(UntimedListFaults(
+            untimed, [named, ("Planted.cs", "Unnamed", 2, "gate.Wait(Timeout.Infinite) in a seam lambda", "fixed in 46-29b part 3")]));
+        Assert.StartsWith("stale: Planted.cs (Unnamed) has 1 and the list holds 2", stale, StringComparison.Ordinal);
+        Assert.Empty(UntimedListFaults(
+            untimed, [named, ("Planted.cs", "Unnamed", 1, "gate.Wait(Timeout.Infinite) in a seam lambda", "fixed in 46-29b part 3")]));
+    }
+
     [Fact]
     public void EveryParkHoldsTheParkBound()
     {
@@ -5353,7 +5510,8 @@ public sealed class TestWaitCensus
         {
             TimeSpan bound = ParkBoundOf(read);
             string boundName = BoundNameOf(read.Name);
-            IReadOnlyList<ClockSite> found = ParksOffTheBound(read.Compilation, read.Sources, FileIn(read.Name), bound, boundName);
+            (IReadOnlyList<ClockSite> found, IReadOnlyList<ClockSite> untimed) =
+                ParksOffTheBoundByKind(read.Compilation, read.Sources, FileIn(read.Name), bound, boundName);
             IReadOnlyList<string> faults = PinnedListFaults(found, PinsExempting(read.Name, "5a"), WordsExempting("5a"));
             AddUnless(
                 failures,
@@ -5366,6 +5524,16 @@ public sealed class TestWaitCensus
                 + "assert the answer; or wait with the park bound; or, where the expiry is the fact's design, record "
                 + "the expiry and assert the record (the recorded form). stale: lower or remove the entry.\n"
                 + string.Join("\n", faults));
+            IReadOnlyList<string> unnamed = UntimedListFaults(untimed, UntimedPinsOf(read.Name));
+            AddUnless(
+                failures,
+                unnamed.Count == 0,
+                $"{read.Name}: a park waits with no time limit (#2168). Only its release ends it: when the release "
+                + "never comes, its thread waits for the rest of the run, a join on that thread hangs until the job's "
+                + "hang dump, and no fact names the wait. new: wait with "
+                + $"{boundName} ({bound}), and assert the answer or record the expiry and assert the record (the "
+                + "recorded form); UntimedParkPins takes no new entry. stale: lower or remove the entry.\n"
+                + string.Join("\n", unnamed));
         }
         AssertNoneFailed(failures);
     }
@@ -5418,8 +5586,13 @@ public sealed class TestWaitCensus
             // under 5a, which flags every site 5c can (lead ruling,
             // 2026-12-14).
             HashSet<(string File, string Member)> pinned = [.. PinsExempting(read.Name, "5c").Select(pin => (pin.File, pin.Member))];
-            List<ClockSite> found = [.. ParksNotReleased(read.Compilation, read.Sources, FileIn(read.Name))
-                .Where(site => !pinned.Contains((site.File, site.Member)))];
+            // An untimed park's entry acts on 5c the same way, and holds
+            // only untimed parks (#2168).
+            HashSet<(string File, string Member)> named = [.. UntimedPinsOf(read.Name).Select(entry => (entry.File, entry.Member))];
+            (IReadOnlyList<ClockSite> timed, IReadOnlyList<ClockSite> untimed) =
+                ParksNotReleasedByKind(read.Compilation, read.Sources, FileIn(read.Name));
+            List<ClockSite> found = [.. timed.Where(site => !pinned.Contains((site.File, site.Member))),
+                .. untimed.Where(site => !named.Contains((site.File, site.Member)))];
             AddUnless(
                 failures,
                 found.Count == 0,
@@ -5542,14 +5715,32 @@ public sealed class TestWaitCensus
         return faults;
     }
 
-    /// <summary>5a: every park whose bound is not the park bound.</summary>
+    /// <summary>5a: every park whose bound is not the park bound, the
+    /// untimed parks (#2168) among them.</summary>
     internal static IReadOnlyList<ClockSite> ParksOffTheBound(
+        CSharpCompilation compilation, IReadOnlyList<SyntaxTree> sources, Func<SyntaxTree, string> fileOf, TimeSpan bound, string boundName)
+    {
+        (IReadOnlyList<ClockSite> timed, IReadOnlyList<ClockSite> untimed) = ParksOffTheBoundByKind(compilation, sources, fileOf, bound, boundName);
+        return [.. timed, .. untimed];
+    }
+
+    /// <summary>5a's two lists: the timed parks off the bound, which the
+    /// rule's pins hold, and the untimed parks, which only
+    /// <see cref="UntimedParkPins"/> holds.</summary>
+    internal static (IReadOnlyList<ClockSite> Timed, IReadOnlyList<ClockSite> Untimed) ParksOffTheBoundByKind(
         CSharpCompilation compilation, IReadOnlyList<SyntaxTree> sources, Func<SyntaxTree, string> fileOf, TimeSpan bound, string boundName)
     {
         var reading = new ParkReading(compilation, sources);
         List<ClockSite> found = [];
+        List<ClockSite> untimed = [];
         foreach (ParkReading.Park park in reading.Parks())
         {
+            if (park.Untimed)
+            {
+                untimed.Add(new ClockSite(fileOf(park.Call.SyntaxTree), ClockSyntax.MemberOf(park.Call), LineOf(park.Call),
+                    $"{TextOf(park.Call)} (it has no time limit: wait with {boundName} {bound})"));
+                continue;
+            }
             if (park.Bound == bound)
             {
                 continue;
@@ -5578,7 +5769,7 @@ public sealed class TestWaitCensus
                 : $"the bound does not fold: use {boundName}";
             found.Add(new ClockSite(fileOf(park.Call.SyntaxTree), ClockSyntax.MemberOf(park.Call), LineOf(park.Call), $"{TextOf(park.Call)} ({said})"));
         }
-        return found;
+        return (found, untimed);
     }
 
     /// <summary>5b's reading: the budgets that reach the park bound, the
@@ -5654,8 +5845,18 @@ public sealed class TestWaitCensus
     internal static IReadOnlyList<ClockSite> ParksNotReleased(
         CSharpCompilation compilation, IReadOnlyList<SyntaxTree> sources, Func<SyntaxTree, string> fileOf)
     {
+        (IReadOnlyList<ClockSite> timed, IReadOnlyList<ClockSite> untimed) = ParksNotReleasedByKind(compilation, sources, fileOf);
+        return [.. timed, .. untimed];
+    }
+
+    /// <summary>5c's two lists: the timed parks some path leaves shut, and
+    /// the untimed ones (#2168), each filtered by its own pins.</summary>
+    internal static (IReadOnlyList<ClockSite> Timed, IReadOnlyList<ClockSite> Untimed) ParksNotReleasedByKind(
+        CSharpCompilation compilation, IReadOnlyList<SyntaxTree> sources, Func<SyntaxTree, string> fileOf)
+    {
         var reading = new ParkReading(compilation, sources);
         List<ClockSite> found = [];
+        List<ClockSite> untimed = [];
         foreach (ParkReading.Park park in reading.Parks().ToList())
         {
             if (reading.GateOf(park) is not { } gate || reading.Unreleased(gate) is not { } shut)
@@ -5665,10 +5866,10 @@ public sealed class TestWaitCensus
             string names = string.Join(" or ", shut
                 .Select(key => key.Elements ? $"every element of {key.Symbol.Name}" : key.Symbol.Name)
                 .Order(StringComparer.Ordinal));
-            found.Add(new ClockSite(fileOf(park.Call.SyntaxTree), ClockSyntax.MemberOf(park.Call), LineOf(park.Call),
+            (park.Untimed ? untimed : found).Add(new ClockSite(fileOf(park.Call.SyntaxTree), ClockSyntax.MemberOf(park.Call), LineOf(park.Call),
                 $"{TextOf(park.Call)} (nothing in a finally or the owner's Dispose releases {names})"));
         }
-        return found;
+        return (found, untimed);
     }
 
     /// <summary>5d: every holder of a record that asserts none of it, reads
@@ -5695,7 +5896,9 @@ public sealed class TestWaitCensus
         List<ClockSite> found = [];
         foreach (ParkReading.Park park in reading.Parks().ToList())
         {
-            if (reading.PlainFactRelease(park) is not { } selected)
+            // An untimed park is 5a's until it waits with the park bound,
+            // and then this rule reads it (#2168).
+            if (park.Untimed || reading.PlainFactRelease(park) is not { } selected)
             {
                 continue;
             }
@@ -5733,9 +5936,10 @@ public sealed class TestWaitCensus
         private Dictionary<string, List<InvocationExpressionSyntax>>? _callsByName;
         private HashSet<(ISymbol Method, int Parameter)>? _staWrappers;
 
-        /// <summary>One park: the wait, its method, and its bound folded
-        /// (null where it does not fold).</summary>
-        public sealed record Park(InvocationExpressionSyntax Call, IMethodSymbol Method, ExpressionSyntax BoundArgument, TimeSpan? Bound);
+        /// <summary>One park: the wait, its method, its bound argument (none
+        /// for an overload with no timeout), its bound folded (null where it
+        /// does not fold), and whether it has no time limit (#2168).</summary>
+        public sealed record Park(InvocationExpressionSyntax Call, IMethodSymbol Method, ExpressionSyntax? BoundArgument, TimeSpan? Bound, bool Untimed = false);
 
         /// <summary>The field and property records the parks' answers reach,
         /// which 5d holds to their holders.</summary>
@@ -5848,7 +6052,8 @@ public sealed class TestWaitCensus
         public List<(InvocationExpressionSyntax Call, string Parameter, TimeSpan? Passed)> BoundsAtCalls(Park park)
         {
             SemanticModel model = ModelOf(park.Call);
-            if (model.GetSymbolInfo(ClockSyntax.Bare(park.BoundArgument)).Symbol is not IParameterSymbol { ContainingSymbol: IMethodSymbol { MethodKind: not MethodKind.AnonymousFunction } member } parameter)
+            if (park.BoundArgument is not { } argument
+                || model.GetSymbolInfo(ClockSyntax.Bare(argument)).Symbol is not IParameterSymbol { ContainingSymbol: IMethodSymbol { MethodKind: not MethodKind.AnonymousFunction } member } parameter)
             {
                 return [];
             }
@@ -5869,9 +6074,10 @@ public sealed class TestWaitCensus
             return calls;
         }
 
-        /// <summary>Every park of the sources: a wait with a bound that is not
-        /// infinite, whose answer is not used, outside the fact's own
-        /// thread.</summary>
+        /// <summary>Every park of the sources, outside the fact's own thread:
+        /// a wait with a bound that is not infinite whose answer is not used,
+        /// and a wait with no time limit, whatever reads its answer
+        /// (#2168).</summary>
         public IEnumerable<Park> Parks()
         {
             foreach (SyntaxTree tree in sources)
@@ -5881,18 +6087,38 @@ public sealed class TestWaitCensus
                 {
                     if (ClockSyntax.NameCalled(call.Expression) is not ("Wait" or "WaitAll" or "WaitOne" or "SignalAndWait" or "Join" or "SpinUntil")
                         || model.GetSymbolInfo(call).Symbol is not IMethodSymbol method
-                        || !IsAWait(method)
-                        || method.ReturnType.SpecialType != SpecialType.System_Boolean
+                        || !IsAWait(method))
+                    {
+                        continue;
+                    }
+                    if (!method.Parameters.Any(parameter => parameter.Name is "timeout" or "millisecondsTimeout"))
+                    {
+                        // An overload with no timeout: it never runs out.
+                        if (IsParked(call))
+                        {
+                            yield return new Park(call, method, null, null, Untimed: true);
+                        }
+                        continue;
+                    }
+                    if (method.ReturnType.SpecialType != SpecialType.System_Boolean
                         || BoundOf(call, method, model) is not { } bound)
                     {
                         continue;
                     }
                     TimeSpan? folded = FoldBound(bound, method, model);
-                    if (folded is { } span && span <= TimeSpan.Zero)
+                    if (folded == TimeSpan.Zero)
+                    {
+                        // A poll, which answers at once and never parks.
+                        continue;
+                    }
+                    if (folded is { } span && span < TimeSpan.Zero)
                     {
                         // Timeout.Infinite, InfiniteTimeSpan or any negative:
-                        // outside rule 5 (it never runs out). Zero: a poll,
-                        // which answers at once and never parks.
+                        // it never runs out either.
+                        if (IsParked(call))
+                        {
+                            yield return new Park(call, method, bound, folded, Untimed: true);
+                        }
                         continue;
                     }
                     if (!IsParked(call))
