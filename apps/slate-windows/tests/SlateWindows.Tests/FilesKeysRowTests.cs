@@ -3463,37 +3463,356 @@ public sealed class FilesKeysRowTests
         }
     });
 
-    /// <summary>The landing after a trash of checked rows holds the Delete key back too. x.md
-    /// picked and checked by Space, then the palette opened by its chord there and its Move
-    /// Checked Items to the Recycle Bin run; the palette gives the keys back to x.md, and once
-    /// the trash has finished and its update landed, R-9's landing puts them on y.md, unselected.
-    /// The Delete key then does nothing and says nothing: y.md and z.md stay on disk and the keys
-    /// stay on y.md. Main does the same: y.md is not its selection. The change before this fix
-    /// held the key back only after the trash of one row.</summary>
+    /// <summary>The landing after a trash of checked rows holds the Delete key back too, with
+    /// the palette closed before the trash finishes. x.md picked and checked by Space, then the
+    /// palette opened by its chord there and its Move Checked Items to the Recycle Bin run, with
+    /// the trash's workers held; the palette's close gives the keys back to x.md while the trash
+    /// still runs, and only then is the trash let finish. Its update lands with no surface open,
+    /// and R-9's landing puts the keys on y.md, unselected. The Delete key then does nothing and
+    /// says nothing: y.md and z.md stay on disk and the keys stay on y.md. Main does the same:
+    /// y.md is not its selection. The change before this fix held the key back only after the
+    /// trash of one row. The other order, the update landed under the open palette, is
+    /// <see cref="ADeleteOnTheRowThePalettesCloseLandsOnAfterATrashUnderItDoesNothing"/>.</summary>
     [Fact]
     public void ADeleteOnTheRowACheckedTrashFromThePaletteLandedOnDoesNothing() => RunSta(() =>
     {
         using var host = new ShownShell(("x.md", "# X\n"), ("y.md", "# Y\n"), ("z.md", "# Z\n"));
         using var pane = new KeysPane(host);
+        using var trashGate = new ManualResetEventSlim(initialState: false);
+        pane.Sidebar.TrashWorkerStartingForTesting = token =>
+        {
+            _ = trashGate.Wait(Parks.Bound);
+        };
+        try
+        {
+            _ = pane.PickTreeRow("x.md");
+            pane.Send(Key.Space, ModifierKeys.None);
+            Assert.Equal(1, pane.Sidebar.BatchSelectionCount);
+
+            pane.RunFromThePalettesChord(ChordTable.Ids.SidebarTrashSelected);
+            Assert.True(pane.Sidebar.IsTrashing, "premise: the trash finished before the palette closed");
+            _ = AssertTheKeysAreOnTheTreeRow("x.md");
+
+            trashGate.Set();
+            pane.SettleTheTrash();
+            pane.SettleThePublication();
+            Assert.False(File.Exists(Path.Combine(host.Root, "x.md")), "premise: the trash left x.md on disk");
+            TreeViewItem y = AssertTheKeysAreOnTheTreeRow("y.md");
+            int said = pane.Said.Count;
+            pane.Send(Key.Delete, ModifierKeys.None);
+            pane.SettleTheTrash();
+            pane.SettleThePublication();
+
+            Assert.Equal(new[] { "x.md" }, pane.Staged);
+            pane.AssertOnDisk("y.md", "z.md");
+            Assert.Same(y, Keyboard.FocusedElement);
+            Assert.DoesNotContain(pane.Said.Skip(said), e => e is A11yEvent.PaletteCommandUnavailable);
+        }
+        finally
+        {
+            trashGate.Set();
+        }
+    });
+
+    /// <summary>Slate's own trash finishes, and its update lands, while the palette is still
+    /// open; then the palette's close, then the Delete key. x.md picked, and checked by Space
+    /// (<paramref name="route"/> "checked"); the palette opened by its chord, which chooses
+    /// x.md, and its Move Checked Items to the Recycle Bin run, or its Move to Trash ("row");
+    /// the trash let finish and its update land with the palette open, so R-9's landing gives
+    /// way to the palette. The close's return then lands the keys on y.md, unselected. The
+    /// Delete key there does nothing and says nothing: y.md and z.md stay on disk and the keys
+    /// stay on y.md. Main does the same: y.md is not its selection. The change before this fix
+    /// held the key back only on R-9's landing, so the press trashed y.md.</summary>
+    [Theory]
+    [InlineData("checked")]
+    [InlineData("row")]
+    public void ADeleteOnTheRowThePalettesCloseLandsOnAfterATrashUnderItDoesNothing(string route) => RunSta(() =>
+    {
+        using var host = new ShownShell(("x.md", "# X\n"), ("y.md", "# Y\n"), ("z.md", "# Z\n"));
+        using var pane = new KeysPane(host);
         pane.Sidebar.TrashWorkerStartingForTesting = null;
         _ = pane.PickTreeRow("x.md");
-        pane.Send(Key.Space, ModifierKeys.None);
-        Assert.Equal(1, pane.Sidebar.BatchSelectionCount);
+        if (route == "checked")
+        {
+            pane.Send(Key.Space, ModifierKeys.None);
+            Assert.Equal(1, pane.Sidebar.BatchSelectionCount);
+        }
 
-        pane.RunFromThePalettesChord(ChordTable.Ids.SidebarTrashSelected);
+        pane.RunFromThePalettesChordAndKeepItOpen(route == "checked" ? ChordTable.Ids.SidebarTrashSelected : ChordTable.Ids.DeleteEntry);
         pane.SettleTheTrash();
         pane.SettleThePublication();
-        Assert.False(File.Exists(Path.Combine(host.Root, "x.md")), "premise: the trash left x.md on disk");
-        TreeViewItem y = AssertTheKeysAreOnTheTreeRow("y.md");
-        int said = pane.Said.Count;
+        AssertTheRemovalLandedUnder(host, pane, host.Shell.CommandPaletteOverlay, ModalSurface.CommandPalette, "x.md");
+        host.Lifecycle.Palette.Dismiss();
+        host.Settle();
+
+        AssertADeleteDoesNothingOnTheLandedRow(pane, "y.md", staged: ["x.md"], kept: ["y.md", "z.md"]);
+    });
+
+    /// <summary>The same under a sheet. x.md picked; then the Delete key, with the trash's
+    /// workers held, and Settings opened while the trash runs, then the trash let finish
+    /// (<paramref name="removal"/> "trash"); or Settings opened, then x.md deleted on disk by
+    /// another program and the rescan's update published ("outside"). The update lands while
+    /// Settings holds the keys, so R-9's landing gives way to it. Settings' close then lands the
+    /// keys on y.md, unselected. The Delete key there does nothing and says nothing: y.md and
+    /// z.md stay on disk. Main does the same: y.md is not its selection. The change before this
+    /// fix held the key back only on R-9's landing, so the press trashed y.md.</summary>
+    [Theory]
+    [InlineData("trash")]
+    [InlineData("outside")]
+    public void ADeleteOnTheRowASheetsCloseLandsOnAfterARemovalUnderItDoesNothing(string removal) => RunSta(() =>
+    {
+        using var host = new ShownShell(("x.md", "# X\n"), ("y.md", "# Y\n"), ("z.md", "# Z\n"));
+        // The device state sits outside the vault, so the rescan lists no folder of the
+        // sidebar's own above y.md.
+        using var pane = new KeysPane(host, deviceStateOutsideTheVault: true);
+        using var trashGate = new ManualResetEventSlim(initialState: false);
+        if (removal == "trash")
+        {
+            pane.Sidebar.TrashWorkerStartingForTesting = token =>
+            {
+                _ = trashGate.Wait(Parks.Bound);
+            };
+        }
+
+        try
+        {
+            _ = pane.PickTreeRow("x.md");
+            if (removal == "trash")
+            {
+                pane.Send(Key.Delete, ModifierKeys.None);
+                Assert.True(pane.Sidebar.IsTrashing, "premise: the Delete key started no trash");
+            }
+
+            OpenSettings(host);
+            if (removal == "trash")
+            {
+                trashGate.Set();
+                pane.SettleTheTrash();
+                pane.SettleThePublication();
+            }
+            else
+            {
+                File.Delete(Path.Combine(host.Root, "x.md"));
+                PublishARescan(host, pane);
+            }
+
+            AssertTheRemovalLandedUnder(host, pane, host.Shell.SettingsOverlay, ModalSurface.Settings, "x.md");
+            host.Lifecycle.CloseSettings();
+            host.Settle();
+
+            if (removal == "trash")
+            {
+                AssertADeleteDoesNothingOnTheLandedRow(pane, "y.md", staged: ["x.md"], kept: ["y.md", "z.md"]);
+            }
+            else
+            {
+                AssertADeleteDoesNothingOnTheLandedRow(pane, "y.md", staged: [], kept: ["y.md", "z.md"]);
+            }
+        }
+        finally
+        {
+            trashGate.Set();
+        }
+    });
+
+    /// <summary>The same with a delete outside Slate under the palette. x.md picked, then the
+    /// palette opened by its chord; x.md deleted on disk by another program and the rescan's
+    /// update published while the palette holds the keys, so R-9's landing gives way to it. The
+    /// palette's close then lands the keys on y.md, unselected. The Delete key there does nothing
+    /// and says nothing: nothing is staged, and y.md and z.md stay on disk. Main does the same:
+    /// y.md is not its selection. The change before this fix held the key back only on R-9's
+    /// landing, so the press staged y.md.</summary>
+    [Fact]
+    public void ADeleteOnTheRowThePalettesCloseLandsOnAfterAnOutsideDeleteUnderItDoesNothing() => RunSta(() =>
+    {
+        using var host = new ShownShell(("x.md", "# X\n"), ("y.md", "# Y\n"), ("z.md", "# Z\n"));
+        // The device state sits outside the vault, so the rescan lists no folder of the
+        // sidebar's own above y.md.
+        using var pane = new KeysPane(host, deviceStateOutsideTheVault: true);
+        _ = pane.PickTreeRow("x.md");
+        pane.OpenThePaletteByItsChord();
+
+        File.Delete(Path.Combine(host.Root, "x.md"));
+        PublishARescan(host, pane);
+        AssertTheRemovalLandedUnder(host, pane, host.Shell.CommandPaletteOverlay, ModalSurface.CommandPalette, "x.md");
+        host.Lifecycle.Palette.Dismiss();
+        host.Settle();
+
+        AssertADeleteDoesNothingOnTheLandedRow(pane, "y.md", staged: [], kept: ["y.md", "z.md"]);
+    });
+
+    /// <summary>The reader's own move after the palette's close lets the Delete key act. Slate's
+    /// own trash of x.md from the palette's Move to Trash, finished with its update landed under
+    /// the open palette; the close's return lands the keys on y.md, where the Delete key does
+    /// nothing. Then Down and Up, which pick z.md and y.md, and the Delete key, which trashes
+    /// y.md; z.md stays on disk. Main does the same. The change before this fix trashed y.md at
+    /// the first press.</summary>
+    [Fact]
+    public void AnArrowAwayAndBackAfterThePalettesCloseLetsDeleteTakeTheLandedRow() => RunSta(() =>
+    {
+        using var host = new ShownShell(("x.md", "# X\n"), ("y.md", "# Y\n"), ("z.md", "# Z\n"));
+        using var pane = new KeysPane(host);
+        pane.Sidebar.TrashWorkerStartingForTesting = null;
+        _ = pane.PickTreeRow("x.md");
+        pane.RunFromThePalettesChordAndKeepItOpen(ChordTable.Ids.DeleteEntry);
+        pane.SettleTheTrash();
+        pane.SettleThePublication();
+        AssertTheRemovalLandedUnder(host, pane, host.Shell.CommandPaletteOverlay, ModalSurface.CommandPalette, "x.md");
+        host.Lifecycle.Palette.Dismiss();
+        host.Settle();
+        AssertADeleteDoesNothingOnTheLandedRow(pane, "y.md", staged: ["x.md"], kept: ["y.md", "z.md"]);
+
+        pane.Send(Key.Down, ModifierKeys.None);
+        Assert.Equal("z.md", pane.Sidebar.SelectedNode?.Path);
+        pane.Send(Key.Up, ModifierKeys.None);
+        Assert.Equal("y.md", pane.Sidebar.SelectedNode?.Path);
         pane.Send(Key.Delete, ModifierKeys.None);
         pane.SettleTheTrash();
         pane.SettleThePublication();
 
-        Assert.Equal(new[] { "x.md" }, pane.Staged);
-        pane.AssertOnDisk("y.md", "z.md");
-        Assert.Same(y, Keyboard.FocusedElement);
-        Assert.DoesNotContain(pane.Said.Skip(said), e => e is A11yEvent.PaletteCommandUnavailable);
+        Assert.Equal(new[] { "x.md", "y.md" }, pane.Staged);
+        Assert.False(File.Exists(Path.Combine(host.Root, "y.md")), "the Delete key left y.md on disk once the reader came back to it");
+        pane.AssertOnDisk("z.md");
+    });
+
+    /// <summary>A delete outside Slate under the palette while the dual pane still lists the
+    /// gone file. The dual pane turned on and f picked in the tree, so the pane lists f/x.md and
+    /// f/y.md; then f opened and Down, which picks f/x.md in the tree; then the dual pane turned
+    /// off again when <paramref name="dualPane"/> is "off". The palette opened by its chord;
+    /// f/x.md deleted on disk by another program and the rescan's update published while the
+    /// palette holds the keys. The rescan does not list the pane again, so its rows still hold
+    /// f/x.md. The palette's close then lands the keys on a.md, the tree's first row, unselected.
+    /// The Delete key there does nothing and says nothing: nothing is staged, and a.md and f/y.md
+    /// stay on disk. Main does the same: a.md is not its selection.</summary>
+    [Theory]
+    [InlineData("on")]
+    [InlineData("off")]
+    public void ADeleteOnTheRowThePalettesCloseLandsOnDoesNothingWhileTheDualPaneListsTheGoneFile(string dualPane) => RunSta(() =>
+    {
+        using var host = new ShownShell(("a.md", "# A\n"), ("f/x.md", "# X\n"), ("f/y.md", "# Y\n"));
+        using var pane = new KeysPane(host, deviceStateOutsideTheVault: true);
+        pane.Sidebar.IsDualPaneEnabled = true;
+        host.Settle();
+        _ = pane.PickTreeRow("f");
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => pane.Sidebar.DualPaneFiles.Count == 2, TimeSpan.FromSeconds(30)),
+            "premise: the dual pane never listed f");
+        pane.Expand("f");
+        pane.Send(Key.Down, ModifierKeys.None);
+        Assert.Equal("f/x.md", pane.Sidebar.SelectedNode?.Path);
+        if (dualPane == "off")
+        {
+            pane.Sidebar.IsDualPaneEnabled = false;
+            host.Settle();
+        }
+
+        pane.OpenThePaletteByItsChord();
+        File.Delete(Path.Combine(host.Root, "f", "x.md"));
+        PublishARescan(host, pane);
+        AssertTheRemovalLandedUnder(host, pane, host.Shell.CommandPaletteOverlay, ModalSurface.CommandPalette, "f/x.md");
+        Assert.True(
+            pane.Sidebar.DualPaneFiles.Any(row => row.Path == "f/x.md"),
+            "premise: the rescan listed the dual pane again");
+        host.Lifecycle.Palette.Dismiss();
+        host.Settle();
+
+        AssertADeleteDoesNothingOnTheLandedRow(pane, "a.md", staged: [], kept: ["a.md", "f/y.md"]);
+    });
+
+    /// <summary>Escape in the name box after a delete outside Slate. x.md picked and the keys
+    /// handed to the name box; x.md deleted on disk by another program and the rescan's update
+    /// published while the box holds the keys, so no landing comes. Then Escape, whose landing
+    /// puts the keys on y.md, the tree's first row, unselected. The Delete key there does nothing
+    /// and says nothing: nothing is staged, and y.md and z.md stay on disk. Main does the same:
+    /// y.md is not its selection.</summary>
+    [Fact]
+    public void ADeleteOnTheRowEscapeFromTheNameBoxLandsOnAfterAnOutsideDeleteDoesNothing() => RunSta(() =>
+    {
+        using var host = new ShownShell(("x.md", "# X\n"), ("y.md", "# Y\n"), ("z.md", "# Z\n"));
+        using var pane = new KeysPane(host, deviceStateOutsideTheVault: true);
+        _ = pane.PickTreeRow("x.md");
+        var nameBox = (TextBox)host.Shell.FindName("SidebarMutationNameTextBox");
+        pane.TakeTheKeys(nameBox);
+
+        File.Delete(Path.Combine(host.Root, "x.md"));
+        PublishARescan(host, pane);
+        Assert.DoesNotContain(pane.Sidebar.RootNodes, node => node.Path == "x.md");
+        Assert.Same(nameBox, Keyboard.FocusedElement);
+        Assert.True(Press(nameBox, Key.Escape), "Escape in the name box went unhandled");
+        host.Settle();
+
+        AssertADeleteDoesNothingOnTheLandedRow(pane, "y.md", staged: [], kept: ["y.md", "z.md"]);
+    });
+
+    /// <summary>The reader's own landing on the held row lets the Delete key take it. x.md
+    /// picked, then the palette opened by its chord; x.md deleted on disk by another program and
+    /// the rescan's update published under it; the palette's close lands the keys on y.md,
+    /// unselected, and holds the Delete key back there. Then the ring's landing of the status bar
+    /// and of the Files pane, as F6 lands them, which puts the keys on y.md again by the reader's
+    /// own move. The Delete key there stages y.md, and z.md stays on disk. Main stages nothing:
+    /// y.md is not its selection.</summary>
+    [Fact]
+    public void AnF6LandingOnTheHeldRowLetsDeleteTakeIt() => RunSta(() =>
+    {
+        using var host = new ShownShell(("x.md", "# X\n"), ("y.md", "# Y\n"), ("z.md", "# Z\n"));
+        using var pane = new KeysPane(host, deviceStateOutsideTheVault: true);
+        _ = pane.PickTreeRow("x.md");
+        pane.OpenThePaletteByItsChord();
+        File.Delete(Path.Combine(host.Root, "x.md"));
+        PublishARescan(host, pane);
+        AssertTheRemovalLandedUnder(host, pane, host.Shell.CommandPaletteOverlay, ModalSurface.CommandPalette, "x.md");
+        host.Lifecycle.Palette.Dismiss();
+        host.Settle();
+        _ = AssertTheKeysAreOnTheTreeRow("y.md");
+        Assert.True(pane.Sidebar.TheDeleteKeyIsHeldBack, "premise: the palette's close left the Delete key free on y.md");
+
+        Assert.True(host.Land(ShellRegionKind.StatusBar), "premise: the ring could not land the status bar");
+        host.Settle();
+        Assert.True(host.Land(ShellRegionKind.Files), "premise: the ring could not land the Files pane");
+        host.Settle();
+        _ = AssertTheKeysAreOnTheTreeRow("y.md");
+        Assert.NotEqual("y.md", pane.Sidebar.SelectedNode?.Path);
+        pane.Send(Key.Delete, ModifierKeys.None);
+        pane.SettleTheTrash();
+        pane.SettleThePublication();
+
+        Assert.Equal(new[] { "y.md" }, pane.Staged);
+        pane.AssertOnDisk("z.md");
+    });
+
+    /// <summary>The reader's own landing frees the Delete key on the row the keys are already on.
+    /// x.md picked, then the palette opened by its chord; x.md deleted on disk by another program
+    /// and the rescan's update published under it; the palette's close lands the keys on y.md,
+    /// unselected, and holds the Delete key back there. Then, with the keys still on y.md, the
+    /// reader's landing of the Files tree by UI Automation's SetFocus on the tree. The keys stay
+    /// on y.md, so no row takes them anew. The Delete key there stages y.md, and z.md stays on
+    /// disk. (Ctrl+Alt+Left inside the Files pane is no landing: the pane is the leftmost, so
+    /// the window says no pane is there and moves nothing.)</summary>
+    [Fact]
+    public void AReadersLandingOnTheHeldRowTheKeysAreOnLetsDeleteTakeIt() => RunSta(() =>
+    {
+        using var host = new ShownShell(("x.md", "# X\n"), ("y.md", "# Y\n"), ("z.md", "# Z\n"));
+        using var pane = new KeysPane(host, deviceStateOutsideTheVault: true);
+        _ = pane.PickTreeRow("x.md");
+        pane.OpenThePaletteByItsChord();
+        File.Delete(Path.Combine(host.Root, "x.md"));
+        PublishARescan(host, pane);
+        AssertTheRemovalLandedUnder(host, pane, host.Shell.CommandPaletteOverlay, ModalSurface.CommandPalette, "x.md");
+        host.Lifecycle.Palette.Dismiss();
+        host.Settle();
+        TreeViewItem y = AssertTheKeysAreOnTheTreeRow("y.md");
+        Assert.True(pane.Sidebar.TheDeleteKeyIsHeldBack, "premise: the palette's close left the Delete key free on y.md");
+
+        UIElementAutomationPeer.CreatePeerForElement(host.Shell.FilesTree).SetFocus();
+        host.Settle();
+        Assert.Same(y, AssertTheKeysAreOnTheTreeRow("y.md"));
+        Assert.NotEqual("y.md", pane.Sidebar.SelectedNode?.Path);
+        pane.Send(Key.Delete, ModifierKeys.None);
+        pane.SettleTheTrash();
+        pane.SettleThePublication();
+
+        Assert.Equal(new[] { "y.md" }, pane.Staged);
+        pane.AssertOnDisk("z.md");
     });
 
     /// <summary>A key that moves nothing ends nothing. x.md picked and trashed by the Delete key,
@@ -3762,6 +4081,74 @@ public sealed class FilesKeysRowTests
         pane.AssertOnDisk("y.md", "z.md");
     });
 
+    /// <summary>A delete outside Slate takes the filter result the keys are on while a dual pane
+    /// file is the chosen row. The dual pane on and docs picked, the keys on the pane's docs/x.md
+    /// and the Menu key there, which chooses it; then the filter alpha, and the keys on its first
+    /// result, unselected. That result's file deleted on disk by another program and the
+    /// rescan's update published: the filter runs again, and the results list lands the keys on
+    /// the result in its place, unselected. The Delete key there chooses nothing, stages nothing
+    /// and says nothing: the name box still names x.md. The Delete button then stages docs/x.md,
+    /// and the two other results stay on disk. Main's Delete key trashes nothing in the results
+    /// either.</summary>
+    [Fact]
+    public void ADeleteOnTheResultAnOutsideDeleteLandsOnLeavesTheChosenDualPaneFile() => RunSta(() =>
+    {
+        using var host = ResultsVault();
+        using var pane = new KeysPane(host, deviceStateOutsideTheVault: true);
+        Button delete = pane.CommandButton("SidebarFileActionsExpander", pane.Sidebar.DeleteCommand);
+        ListBoxItem landed = LandOnAResultAfterAnOutsideDelete(host, pane);
+        string[] results = [.. pane.Sidebar.FilterResults.Select(row => row.Path)];
+        int said = pane.Said.Count;
+
+        pane.Send(Key.Delete, ModifierKeys.None);
+        pane.SettleTheTrash();
+
+        Assert.Empty(pane.Staged);
+        Assert.Equal("x.md", pane.Sidebar.MutationName);
+        Assert.Same(landed, Keyboard.FocusedElement);
+        Assert.DoesNotContain(pane.Said.Skip(said), e => e is A11yEvent.PaletteCommandUnavailable);
+
+        pane.TakeTheKeys(delete);
+        Invoke(delete);
+        pane.SettleTheTrash();
+
+        Assert.Equal(new[] { "docs/x.md" }, pane.Staged);
+        pane.AssertOnDisk(results);
+        pane.AssertOnDisk("docs/a.md");
+    });
+
+    /// <summary>The reader's arrow after that landing lets the Delete key choose. The same
+    /// landing on a result after a delete outside Slate, with docs/x.md chosen in the dual pane;
+    /// then Down, which picks the other result. The Delete key there chooses it and stages
+    /// nothing; the name box names it, and the Delete button stages it. docs/x.md and docs/a.md
+    /// stay on disk.</summary>
+    [Fact]
+    public void AnArrowToAnotherResultAfterAnOutsideDeleteLetsDeleteChooseIt() => RunSta(() =>
+    {
+        using var host = ResultsVault();
+        using var pane = new KeysPane(host, deviceStateOutsideTheVault: true);
+        Button delete = pane.CommandButton("SidebarFileActionsExpander", pane.Sidebar.DeleteCommand);
+        ListBoxItem landed = LandOnAResultAfterAnOutsideDelete(host, pane);
+
+        pane.Send(Key.Down, ModifierKeys.None);
+        ListBoxItem picked = Assert.IsAssignableFrom<ListBoxItem>(Keyboard.FocusedElement);
+        Assert.NotSame(landed, picked);
+        FileTreeNodeViewModel row = Assert.IsAssignableFrom<FileTreeNodeViewModel>(picked.DataContext);
+        Assert.Contains(row, pane.Sidebar.FilterResults);
+        Assert.Equal(row.Path, pane.Sidebar.SelectedNode?.Path);
+        pane.Send(Key.Delete, ModifierKeys.None);
+        pane.SettleTheTrash();
+
+        Assert.Empty(pane.Staged);
+        Assert.Equal(row.Name, pane.Sidebar.MutationName);
+        pane.TakeTheKeys(delete);
+        Invoke(delete);
+        pane.SettleTheTrash();
+
+        Assert.Equal(new[] { row.Path }, pane.Staged);
+        pane.AssertOnDisk("docs/x.md", "docs/a.md");
+    });
+
     /// <summary>The vault rescanned and its tree update published, as the lifecycle does after
     /// an outside change.</summary>
     private static void PublishARescan(ShownShell host, KeysPane pane)
@@ -3774,6 +4161,49 @@ public sealed class FilesKeysRowTests
         Task<ulong> refresh = pane.Sidebar.RefreshForRescanAsync(reportCount: false, CancellationToken.None);
         Assert.True(PumpedDispatcher.PumpUntil(() => refresh.IsCompleted, TimeSpan.FromSeconds(30)), "the rescan's tree update never published");
         host.Settle();
+    }
+
+    /// <summary>Settings opened over the keys, as its command opens it, and holding
+    /// them.</summary>
+    private static void OpenSettings(ShownShell host)
+    {
+        host.Lifecycle.OpenSettingsCommand.Execute(null);
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => host.Shell.OpenModalSurface == ModalSurface.Settings, TimeSpan.FromSeconds(30)),
+            "premise: Settings never opened");
+        host.Settle();
+        Assert.True(host.Shell.SettingsOverlay.IsKeyboardFocusWithin, $"premise: Settings took no keys; they are on {Keyboard.FocusedElement}");
+    }
+
+    /// <summary>The file at <paramref name="path"/> is gone from disk and from the tree while
+    /// <paramref name="surface"/> is open and its <paramref name="overlay"/> still holds the
+    /// keys: the update landed under it.</summary>
+    private static void AssertTheRemovalLandedUnder(ShownShell host, KeysPane pane, UIElement overlay, ModalSurface surface, string path)
+    {
+        Assert.False(File.Exists(Path.Combine(host.Root, path)), $"premise: {path} is still on disk");
+        Assert.DoesNotContain(pane.Sidebar.RootNodes, node => node.Path == path);
+        Assert.Equal<ModalSurface?>(surface, host.Shell.OpenModalSurface);
+        Assert.True(overlay.IsKeyboardFocusWithin, $"premise: the update took the keys out of the {surface} to {Keyboard.FocusedElement}");
+    }
+
+    /// <summary>The keys on the tree's row of <paramref name="landed"/>, which is not the
+    /// selection; then the Delete key. Only <paramref name="staged"/> was staged, every file in
+    /// <paramref name="kept"/> stays on disk, the keys stay on the row, and the palette's
+    /// sentence for an unavailable command is not said.</summary>
+    private static void AssertADeleteDoesNothingOnTheLandedRow(KeysPane pane, string landed, string[] staged, string[] kept)
+    {
+        TreeViewItem row = AssertTheKeysAreOnTheTreeRow(landed);
+        Assert.NotEqual(landed, pane.Sidebar.SelectedNode?.Path);
+        int said = pane.Said.Count;
+
+        pane.Send(Key.Delete, ModifierKeys.None);
+        pane.SettleTheTrash();
+        pane.SettleThePublication();
+
+        Assert.Equal(staged, pane.Staged);
+        pane.AssertOnDisk(kept);
+        Assert.Same(row, Keyboard.FocusedElement);
+        Assert.DoesNotContain(pane.Said.Skip(said), e => e is A11yEvent.PaletteCommandUnavailable);
     }
 
     /// <summary>Codex round 7 on 46-65, its first high: a row chosen without being selected
@@ -4246,6 +4676,47 @@ public sealed class FilesKeysRowTests
         pane.AssertOnDisk("f/x.md", "f/z.md");
     });
 
+    /// <summary>The vault the results facts filter: docs holds a.md and x.md, and three files
+    /// beside it match alpha.</summary>
+    private static ShownShell ResultsVault() =>
+        new ShownShell(("docs/a.md", "# A\n"), ("docs/x.md", "# X\n"), ("alphaone.md", "# One\n"), ("alphatwo.md", "# Two\n"), ("alphathree.md", "# Three\n"));
+
+    /// <summary>The dual pane on and docs picked, so the pane lists docs/a.md and docs/x.md;
+    /// the keys on the pane's docs/x.md and the Menu key there, which chooses it; then the filter
+    /// alpha, and the keys on its first result, unselected. That result's file deleted on disk by
+    /// another program, the rescan's update published, and the filter's run after it published
+    /// without the file. The keys are on another result, unselected, where the results list
+    /// landed them, and the name box names x.md. That result's row.</summary>
+    private static ListBoxItem LandOnAResultAfterAnOutsideDelete(ShownShell host, KeysPane pane)
+    {
+        pane.Sidebar.IsDualPaneEnabled = true;
+        host.Settle();
+        _ = pane.PickTreeRow("docs");
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => pane.Sidebar.DualPaneFiles.Count == 2, TimeSpan.FromSeconds(30)),
+            "premise: the dual pane never listed docs");
+        host.Settle();
+        pane.Choose(pane.KeysOnListRow(pane.DualPane, "docs/x.md"));
+        Assert.Equal("x.md", pane.Sidebar.MutationName);
+        pane.Filter("alpha", shown: ["alphaone.md", "alphathree.md", "alphatwo.md"]);
+        string gone = Assert.IsAssignableFrom<FileTreeNodeViewModel>(pane.FilterResultsList.Items[0]).Path;
+        Assert.False(pane.KeysOnListRow(pane.FilterResultsList, gone).IsSelected, $"premise: {gone}'s result took the selection with the keys");
+
+        File.Delete(Path.Combine(host.Root, gone));
+        PublishARescan(host, pane);
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => pane.Sidebar.FilterResults.All(row => row.Path != gone), TimeSpan.FromSeconds(30)),
+            $"premise: the filter's run after the update still lists {gone}");
+        host.Settle();
+
+        ListBoxItem landed = Assert.IsAssignableFrom<ListBoxItem>(Keyboard.FocusedElement);
+        Assert.Same(pane.FilterResultsList, ItemsControl.ItemsControlFromItemContainer(landed));
+        Assert.NotEqual(gone, Assert.IsAssignableFrom<FileTreeNodeViewModel>(landed.DataContext).Path);
+        Assert.False(landed.IsSelected, "premise: the results list's landing selected the result");
+        Assert.Equal("x.md", pane.Sidebar.MutationName);
+        return landed;
+    }
+
     /// <summary>The keys are on the tree's row of <paramref name="path"/>, a top-level row;
     /// that row.</summary>
     private static TreeViewItem AssertTheKeysAreOnTheTreeRow(string path)
@@ -4424,13 +4895,20 @@ public sealed class FilesKeysRowTests
             ?? throw new InvalidOperationException("MainWindow.OpenAppMenu is gone; the facts open the menu by the window's Alt route");
 
         private readonly ShownShell _host;
+        private readonly string? _outsideDeviceState;
         private int _trashWorkers;
         private TaskCompletionSource? _treeGate;
 
-        public KeysPane(ShownShell host, PendingImport? import = null)
+        // deviceStateOutsideTheVault: the sidebar's device state in a folder of its own outside
+        // the vault, deleted at the end, so a rescan lists no folder of the sidebar's own.
+        public KeysPane(ShownShell host, PendingImport? import = null, bool deviceStateOutsideTheVault = false)
         {
             _host = host;
             string root = host.Root;
+            _outsideDeviceState = deviceStateOutsideTheVault
+                ? Path.Combine(Path.GetTempPath(), $"slate-keys-row-{Guid.NewGuid():N}")
+                : null;
+            string deviceState = _outsideDeviceState ?? Path.Combine(root, "device-state");
             Sidebar = import is null
                 ? new FilesSidebarViewModel(
                     host.Session,
@@ -4438,7 +4916,7 @@ public sealed class FilesKeysRowTests
                     copyText: Copied.Add,
                     vaultRoot: root,
                     confirmDestructive: _ => false,
-                    localAppDataRoot: Path.Combine(root, "device-state"),
+                    localAppDataRoot: deviceState,
                     treeWorker: RunTreeWork)
                 : new FilesSidebarViewModel(
                     host.Session,
@@ -4447,7 +4925,7 @@ public sealed class FilesKeysRowTests
                     vaultRoot: root,
                     confirmDestructive: _ => false,
                     pickImportSources: import.PickSources,
-                    localAppDataRoot: Path.Combine(root, "device-state"),
+                    localAppDataRoot: deviceState,
                     importWorker: import.Run,
                     treeWorker: RunTreeWork);
             PumpedDispatcher.PumpUntilDrained(Sidebar.TreeRefreshCompletion, TimeSpan.FromSeconds(30));
@@ -4672,14 +5150,29 @@ public sealed class FilesKeysRowTests
         /// dismissed.</summary>
         public void RunFromThePalettesChord(string id)
         {
-            Send(Key.P, ModifierKeys.Control | ModifierKeys.Shift);
-            Assert.True(((UIElement)_host.Shell.FindName("CommandPaletteOverlay")).IsKeyboardFocusWithin, "premise: the palette's chord opened no palette");
+            RunFromThePalettesChordAndKeepItOpen(id);
+            _host.Lifecycle.Palette.Dismiss();
+            _host.Settle();
+        }
+
+        /// <summary>The palette opened by its chord, as <see cref="RunFromThePalettesChord"/>
+        /// opens it, and <paramref name="id"/> run while it holds the keys; the palette stays
+        /// open.</summary>
+        public void RunFromThePalettesChordAndKeepItOpen(string id)
+        {
+            OpenThePaletteByItsChord();
             ICommand command = SlateCommandRegistrar.Resolve(_host.Lifecycle, id)
                 ?? throw new InvalidOperationException($"no command for {id}");
             Assert.True(command.CanExecute(null), $"premise: {id} is not available");
             command.Execute(null);
-            _host.Lifecycle.Palette.Dismiss();
-            _host.Settle();
+        }
+
+        /// <summary>The palette opened by its chord, Ctrl+Shift+P, as the keyboard sends it where
+        /// the keys are, and holding them: its opening chooses the row they are on.</summary>
+        public void OpenThePaletteByItsChord()
+        {
+            Send(Key.P, ModifierKeys.Control | ModifierKeys.Shift);
+            Assert.True(((UIElement)_host.Shell.FindName("CommandPaletteOverlay")).IsKeyboardFocusWithin, "premise: the palette's chord opened no palette");
         }
 
         /// <summary>The reader's choice of <paramref name="row"/>, the row the keys are on, by
@@ -4865,7 +5358,30 @@ public sealed class FilesKeysRowTests
             }
             finally
             {
-                PumpedDispatcher.PumpUntilDrained(Sidebar.BeginSessionShutdownAndCaptureWork().SessionWork, TimeSpan.FromSeconds(30));
+                try
+                {
+                    PumpedDispatcher.PumpUntilDrained(Sidebar.BeginSessionShutdownAndCaptureWork().SessionWork, TimeSpan.FromSeconds(30));
+                }
+                finally
+                {
+                    DeleteTheOutsideDeviceState();
+                }
+            }
+        }
+
+        private void DeleteTheOutsideDeviceState()
+        {
+            if (_outsideDeviceState is null)
+            {
+                return;
+            }
+
+            try
+            {
+                Directory.Delete(_outsideDeviceState, recursive: true);
+            }
+            catch (IOException)
+            {
             }
         }
 
