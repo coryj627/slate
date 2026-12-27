@@ -946,7 +946,10 @@ public sealed class RevealInFilesTests
     /// in the editor, not on the collapsed sheet or the window. The load's late seat then
     /// selects docs/n.md and leaves the keys in the editor. A Reveal that lands on its row
     /// still wins over the return: MoveTosQueuedFocusReturnGivesWayToANewerReveal's
-    /// cancel row.</summary>
+    /// cancel row. The window's own focus is cleared before the cancel, as an opener that
+    /// went away under the sheet leaves it, so WPF's re-evaluation of the closed filter box
+    /// hands the keys to the window and no further, and only the return can land
+    /// them.</summary>
     [Fact]
     public void MoveTosQueuedFocusReturnLandsPastARevealStillWaitingForItsFolder() => StaThread.RunPumped(() =>
     {
@@ -969,6 +972,9 @@ public sealed class RevealInFilesTests
 
         shell.HoldTreeWork();
         shell.Mark();
+        FocusManager.SetFocusedElement(shell.Host.Shell, null);
+        Assert.True(filter.IsKeyboardFocused, $"premise: clearing the window's focus moved the keys to {shell.KeysAt}");
+        Assert.Null(FocusManager.GetFocusedElement(shell.Host.Shell));
         picker.CancelCommand.Execute(null);
         Assert.Null(shell.Sidebar.MoveToSheet);
         Assert.True(shell.Host.Workspace.RevealConnectionsRowFromSurface("docs/n.md"));
@@ -1091,7 +1097,12 @@ public sealed class RevealInFilesTests
     /// waits for docs' held load. It takes an intent but moves no keys: the return puts
     /// them back in the editor, and the load's late seat then selects docs/n.md without
     /// taking them.</item>
-    /// </list></summary>
+    /// </list>
+    /// In every row but "reveal" the window's own focus is cleared once
+    /// <paramref name="control"/> holds the keys, as an opener that went away under the
+    /// surface (a Queries row its builder's save rebuilt) leaves it. WPF's re-evaluation of
+    /// the closed control then hands the keys to the window and no further, so only the
+    /// return can put them back in the editor.</summary>
     private static void AssertACloseRestoreGivesWayToANewerReveal(
         ModalSurface surface,
         Action<RevealShell> open,
@@ -1118,7 +1129,7 @@ public sealed class RevealInFilesTests
         shell.Host.Settle();
         Assert.Equal(surface, shell.Host.Shell.OpenModalSurface);
         Assert.False(editor.IsKeyboardFocusWithin, $"premise: {surface} left the keys in the editor");
-        if (heldLoad)
+        if (after != "reveal")
         {
             UIElement inside = control(shell.Host.Shell);
             _ = inside.Focus();
@@ -1131,6 +1142,13 @@ public sealed class RevealInFilesTests
         }
 
         shell.Mark();
+        if (after != "reveal")
+        {
+            FocusManager.SetFocusedElement(shell.Host.Shell, null);
+            Assert.True(control(shell.Host.Shell).IsKeyboardFocusWithin, $"premise: clearing the window's focus moved the keys to {shell.KeysAt}");
+            Assert.Null(FocusManager.GetFocusedElement(shell.Host.Shell));
+        }
+
         close(shell);
         Assert.Null(shell.Host.Shell.OpenModalSurface);
         if (after == "reveal")
