@@ -448,10 +448,13 @@ public partial class MainWindow
     /// land them: on the row of the menu's item, which the republish re-seated as the selection,
     /// else on the list's first row, else in the leaf. Keys live anywhere else are where the
     /// reader has gone since, and a sheet or a modal loop over the shell holds them, so the close
-    /// takes nothing.</summary>
+    /// takes nothing. A window that is not active lands nothing either: the reader has gone to
+    /// another program, a landing would call SetFocus, which can bring the window back to the
+    /// front, and the window's return lands the keys (RestoreFocusAfterActivation).</summary>
     private void QueriesListMenu_Closed(object sender, RoutedEventArgs e)
     {
         if (sender is ContextMenu { PlacementTarget: ListBox list }
+            && IsActive
             && OpenModalSurface is null
             && !_modalLoops.IsModalLoopActive
             && (Keyboard.FocusedElement is null or Window or UIElement { IsVisible: false }

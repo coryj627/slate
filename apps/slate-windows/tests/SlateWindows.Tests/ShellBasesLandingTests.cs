@@ -678,6 +678,8 @@ public sealed class ShellBasesLandingTests : IDisposable
         (ListBox box, object target, _) = ShowTheQueriesList(host, "Saved queries");
         (_, _, object other, _) = RowsOf(host.Workspace, host.Shell, "Saved queries");
         ListBoxItem row = PutTheKeysOn(box, target, other);
+        // The reader's window is active: an inactive one's Closed lands nothing.
+        WindowActivation.Activate(host.Shell);
         host.Settle();
 
         PressApplicationsKey(row);
@@ -718,6 +720,8 @@ public sealed class ShellBasesLandingTests : IDisposable
         (ListBox box, object target, _) = ShowTheQueriesList(host, "Saved queries");
         (_, _, object other, _) = RowsOf(host.Workspace, host.Shell, "Saved queries");
         ListBoxItem row = PutTheKeysOn(box, target, other);
+        // The reader's window is active: an inactive one's Closed lands nothing.
+        WindowActivation.Activate(host.Shell);
         host.Settle();
 
         ContextMenu menu = OpenTheMenuWithTheKeysInIt(host, box, row, "Saved queries");
@@ -795,6 +799,53 @@ public sealed class ShellBasesLandingTests : IDisposable
         Assert.True(
             ReferenceEquals(editor, Keyboard.FocusedElement),
             $"the menu's late Closed moved the keys from the editor to {Keyboard.FocusedElement?.GetType().Name ?? "nothing"}");
+    });
+
+    /// <summary>#1955 (comment 7753102934): going to another program shuts an open menu and
+    /// leaves WPF's keys on nothing. The menu's Closed then comes to a window that is not active
+    /// and lands nothing: a landing calls SetFocus, which can bring the window back to the front
+    /// over the program the reader went to. When the reader comes back, the window's own return
+    /// lands the keys on the row the menu was opened on. The leaving and the return are sent as
+    /// Windows sends them (<see cref="WindowActivation.GoAway"/>,
+    /// <see cref="WindowActivation.ComeBack"/>).</summary>
+    [Fact]
+    public void AMenuShutByGoingToAnotherProgramLandsNothingUntilTheWindowComesBack() => RunSta(() =>
+    {
+        using ShownShell host = QueriesLeafHost();
+        (ListBox box, object target, _) = ShowTheQueriesList(host, "Saved queries");
+        (_, _, object other, _) = RowsOf(host.Workspace, host.Shell, "Saved queries");
+        ListBoxItem row = PutTheKeysOn(box, target, other);
+        WindowActivation.Activate(host.Shell);
+        host.Settle();
+
+        PressApplicationsKey(row);
+        host.Settle();
+        ContextMenu? menu = box.ContextMenu;
+        Assert.True(menu is { IsOpen: true }, "the Applications key on a saved query's row opened no menu");
+        ContextMenu shown = menu!;
+        int closed = 0;
+        shown.Closed += (_, _) => closed++;
+        WindowActivation.GoAway(host.Shell);
+        // The other program takes the keys from the menu's own window too, and the menu shuts.
+        Keyboard.ClearFocus();
+        shown.IsOpen = false;
+        Assert.True(
+            !host.Shell.IsActive && Keyboard.FocusedElement is null && closed == 0,
+            $"premise: away, the window is active {host.Shell.IsActive}, the keys are on {Keyboard.FocusedElement?.GetType().Name ?? "nothing"}, and Closed came {closed} times");
+        Assert.True(PumpedDispatcher.PumpUntil(() => closed > 0, TimeSpan.FromSeconds(5)), "the menu never raised Closed");
+        host.Settle();
+
+        Assert.True(
+            Keyboard.FocusedElement is null,
+            $"the menu's Closed in a window that is not active landed the keys on {Keyboard.FocusedElement?.GetType().Name}");
+        Assert.False(host.Shell.IsActive, "the menu's Closed brought the window back to the front");
+
+        WindowActivation.ComeBack(host.Shell);
+        host.Settle();
+
+        Assert.True(
+            ReferenceEquals(row, Keyboard.FocusedElement),
+            $"after the window came back the keys were on {Keyboard.FocusedElement?.GetType().Name ?? "nothing"}, not the row the menu was opened on");
     });
 
     /// <summary>#1955 (comment 7753102934): a right-click on a base file's row opens the list's
