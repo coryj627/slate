@@ -23,6 +23,7 @@ public sealed class ConnectionsLeafViewTests
 {
     private const string Hub = "hub.md";
     private const string Two = "2.md";
+    private const string EmptyDestination = "empty-destination.md";
 
     private sealed class Host : IDisposable
     {
@@ -1290,6 +1291,119 @@ public sealed class ConnectionsLeafViewTests
         Assert.Equal(group.Name, group.ToString());
         group.Name = "Incoming, renamed";
         Assert.Equal("Incoming, renamed", group.ToString());
+    }
+
+    /// <summary>A note whose one link is a Markdown link with an empty
+    /// destination, <c>[link]()</c>. Core keeps the link, leaves it
+    /// unresolved and labels its ghost with the empty destination, so at
+    /// terse the row's Name is empty.</summary>
+    private static void WriteAnEmptyDestination(Host host)
+    {
+        File.WriteAllText(Path.Combine(host.Root, EmptyDestination), "# Empty destination\n\nA link with no destination: [link]().\n");
+        using var cancel = new CancelToken();
+        host.Session.ScanInitial(cancel);
+    }
+
+    /// <summary>The empty destination's row under Links to.</summary>
+    private static ConnectionsRowViewModel EmptyDestinationRow(ConnectionsLeafView view) =>
+        Assert.Single(view.RootsForTests[1].Children, row => row.Row is { Kind: GraphNodeKind.Ghost, Label: "" });
+
+    /// <summary>#1955 (46-86, Codex round 1): WPF reads the item where a
+    /// row's container gives no name. At terse an empty Markdown
+    /// destination's row is named by its label, which is empty; there it
+    /// reads its badge, "Unresolved", never nothing.</summary>
+    [Fact]
+    public void AnEmptyDestinationsRowReadsItsBadgeWhereWpfReadsTheItemAtTerse()
+    {
+        RunSta(() =>
+        {
+            using var host = new Host("empty-destination-terse");
+            WriteAnEmptyDestination(host);
+            host.Workspace.GraphPreferences.SetVerbosityCommand.Execute("terse");
+            PumpedDispatcher.Drain();
+            Assert.Equal(GraphVerbosity.Terse, host.Leaf.Verbosity);
+            host.ActivateLeaf();
+            host.OpenNote(EmptyDestination);
+            host.Settle();
+            (Window window, ConnectionsLeafView view) = Show(host.Leaf);
+            try
+            {
+                ConnectionsRowViewModel row = EmptyDestinationRow(view);
+                Assert.True(SpeechKey.IsSilent(row.Name), $"premise: terse names the row by its empty label; got '{row.Name}'.");
+                Assert.Equal(ConnectionsPhrase.BadgeUnresolved, row.Status);
+                Assert.Equal(ConnectionsPhrase.BadgeUnresolved, row.ToString());
+            }
+            finally
+            {
+                window.Close();
+            }
+        });
+    }
+
+    /// <summary>#1955 (46-86, Codex round 1): a change to terse renames the
+    /// retained rows in place (C-9's re-label), so the empty destination's
+    /// row, the same object, turns silent under the reader. Where WPF reads
+    /// the item, the row reads its copy before the change and its badge
+    /// after it.</summary>
+    [Fact]
+    public void AnEmptyDestinationsRowReadsItsBadgeWhereWpfReadsTheItemAfterAChangeToTerse()
+    {
+        RunSta(() =>
+        {
+            using var host = new Host("empty-destination-relabel");
+            WriteAnEmptyDestination(host);
+            host.ActivateLeaf();
+            host.OpenNote(EmptyDestination);
+            host.Settle();
+            (Window window, ConnectionsLeafView view) = Show(host.Leaf);
+            try
+            {
+                ConnectionsRowViewModel before = EmptyDestinationRow(view);
+                Assert.Equal(host.Leaf.RowName(before.Row!), before.Name);
+                Assert.False(SpeechKey.IsSilent(before.Name), $"premise: the standard copy names the row; got '{before.Name}'.");
+                Assert.Equal(before.Name, before.ToString());
+
+                host.Workspace.GraphPreferences.SetVerbosityCommand.Execute("terse");
+                PumpedDispatcher.Drain();
+
+                ConnectionsRowViewModel after = EmptyDestinationRow(view);
+                Assert.Same(before, after);
+                Assert.True(SpeechKey.IsSilent(after.Name), $"premise: the change renamed the row in place by its empty label; got '{after.Name}'.");
+                Assert.Equal(ConnectionsPhrase.BadgeUnresolved, after.ToString());
+            }
+            finally
+            {
+                window.Close();
+            }
+        });
+    }
+
+    /// <summary>#1955 (46-86, Codex round 1): a note's label can be silent
+    /// too (a file named " .md" has the stem " "), and a plain note carries
+    /// no badge. Where WPF reads the item, such a row at terse reads its copy
+    /// at the standard level, the name the same row has there.</summary>
+    [Fact]
+    public void ANoteRowWithASilentLabelReadsItsStandardCopyWhereWpfReadsTheItemAtTerse()
+    {
+        RunSta(() =>
+        {
+            using var host = new Host("silent-note-terse");
+            host.Workspace.GraphPreferences.SetVerbosityCommand.Execute("terse");
+            PumpedDispatcher.Drain();
+            host.ActivateLeaf();
+            host.OpenNote(Hub);
+            host.Settle();
+            GraphConnectionRow note = host.Leaf.Publication.Tree!.Outgoing.First(r => r is { Kind: GraphNodeKind.Note, EmbedOnly: false });
+            GraphConnectionRow silent = note with { Label = " " };
+
+            ConnectionsRowViewModel row = ConnectionsRowViewModel.ForRow(host.Leaf, silent, snippet: null);
+
+            Assert.True(SpeechKey.IsSilent(row.Name), $"premise: terse names the row by its silent label; got '{row.Name}'.");
+            Assert.True(SpeechKey.IsSilent(row.Status), $"premise: a plain note carries no badge; got '{row.Status}'.");
+            string standard = GraphAnnouncer.RenderLabel(new GraphA11yEvent.GraphRow(GraphVerbosity.Standard, ConnectionsLeafViewModel.RowCopy(silent)));
+            Assert.False(SpeechKey.IsSilent(standard), $"premise: the standard copy says something; got '{standard}'.");
+            Assert.Equal(standard, row.ToString());
+        });
     }
 
 }
