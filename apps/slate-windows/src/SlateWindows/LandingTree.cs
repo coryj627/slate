@@ -86,7 +86,19 @@ internal class LandingTreeView : TreeView
 
     protected override void OnItemsChanged(NotifyCollectionChangedEventArgs e)
     {
-        base.OnItemsChanged(e);
+        // #2220: on a Remove, TreeView's own handling does one thing: when the
+        // selected row's container has left the tree, it selects the first row
+        // (TreeView.OnItemsChanged, SelectFirstItem), and a selection in the
+        // shell's trees acts (a Files row opens its note, a tag filters). A
+        // landing tree never selects a row of its own: the selection stays
+        // where it was until its owner or the reader moves it. Reset, Replace,
+        // Add and Move keep WPF's handling, and ItemsControl's own
+        // OnItemsChanged is empty, so nothing else is skipped.
+        if (e.Action != NotifyCollectionChangedAction.Remove)
+        {
+            base.OnItemsChanged(e);
+        }
+
         LeavingRowPeers.Forget();
         RealizedRowHold.HoldThroughTheNextLayout(this, e);
         if (!IsKeyboardFocused || !HasItems || _landingAfterPublication)
