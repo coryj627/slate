@@ -119,6 +119,13 @@ internal sealed class ConnectionsRowViewModel : BindableBase
 
     public string Display => Name;
 
+    /// <summary>#1955: the row's Name wherever WPF reads the item in place
+    /// of its container's Name: a row rebuilt under the keys takes them
+    /// before its container's Name is applied (its TwoWay IsSelected comes
+    /// first), and a row a refresh removed has no container. Both read the
+    /// item's text, which was this type's name.</summary>
+    public override string ToString() => Name;
+
     public ObservableCollection<ConnectionsRowViewModel> Children { get; } = [];
 
     public bool IsExpanded
