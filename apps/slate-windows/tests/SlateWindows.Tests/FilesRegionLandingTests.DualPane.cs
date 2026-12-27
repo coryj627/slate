@@ -398,6 +398,49 @@ public sealed partial class FilesRegionLandingTests
         AssertNothingOpenedOrSaid(host, opened, "the open's answer and the rename's publication");
     });
 
+    /// <summary>A name used again in the dual pane's folder names the file that
+    /// holds it now. While an open from elsewhere is asked, Slate renames
+    /// d/b.md to d/z.md and then d/a.md to d/b.md, and the pane relists d after
+    /// each. The reader picks the pane's d/b.md, and Slate moves the checked d
+    /// into g. The selection follows its file to g/d/b.md, there and after the
+    /// open's answer. Before a relist dropped the record of where the rows it
+    /// replaced went, the selection went to g/d/z.md, the file that had the
+    /// name before.</summary>
+    [Fact]
+    public void APickedDualPaneRowWhoseNameAnotherFileHadFollowsItsOwnFile() => RunSta(() =>
+    {
+        using var host = new Host();
+        SeedPaneVault(host);
+        host.Initialize();
+        _ = ShowThePaneOf(host, "d");
+        host.Sidebar.OpenAskedInTheWorkspace("q.md");
+        foreach ((string from, string to) in new[] { ("d/b.md", "z.md"), ("d/a.md", "b.md") })
+        {
+            host.Sidebar.MutationName = to;
+            Assert.True(host.Sidebar.TryRenameRow(PaneRowAt(host, from)), $"premise: {from} was not renamed");
+            Settle(host);
+        }
+
+        Assert.Equal(["d/b.md", "d/c.md", "d/z.md"], PanePathsNow(host));
+        host.Sidebar.SelectedNode = PaneRowAt(host, "d/b.md");
+        Settle(host);
+        Assert.Equal("d/b.md", host.Sidebar.SelectedNode?.Path);
+
+        host.Sidebar.RootNodes.Single(node => node.Path == "d").IsBatchSelected = true;
+        host.Sidebar.MoveDestination = "g";
+        host.Sidebar.BatchMoveCommand.Execute(null);
+        Settle(host);
+
+        Assert.True(File.Exists(Path.Combine(host.Root, "g", "d", "b.md")), "premise: d was not moved into g");
+        Assert.Equal(["g/d/b.md", "g/d/c.md", "g/d/z.md"], PanePathsNow(host));
+        Assert.Equal("g/d/b.md", host.Sidebar.SelectedNode?.Path);
+
+        host.Sidebar.OpenAnsweredInTheWorkspace("q.md", opened: false);
+        Settle(host);
+
+        Assert.Equal("g/d/b.md", host.Sidebar.SelectedNode?.Path);
+    });
+
     /// <summary>Folder d with a.md, b.md and c.md; folder e with no note;
     /// folder g with w.md; r.md and s.md at the top. d and e each keep a
     /// <c>.keep</c> file, so either stays a folder with no note in it.</summary>
