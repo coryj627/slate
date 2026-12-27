@@ -236,6 +236,10 @@ public partial class MainWindow
     {
         IInputElement? previous = _focusBeforeSheet;
         _focusBeforeSheet = null;
+        // Plan 47 CB-46 (#2092): the Files sidebar's newest intent at the close, as
+        // Move To's return reads it (CB-39).
+        FilesSidebarViewModel? sidebar = _observedFileSidebar;
+        long closeIntent = sidebar?.NewestIntent ?? 0;
         _ = Dispatcher.InvokeAsync(
             () =>
             {
@@ -253,6 +257,14 @@ public partial class MainWindow
                 // Plan 47 CB-17b PR 2: never beneath the topmost surface still open
                 // (a sheet presented over another and closed).
                 if (RestoreGivesWayToTheTopmost(previous))
+                {
+                    return;
+                }
+
+                // Plan 47 CB-46 (#2092): a newer intent taken since the close (a
+                // Reveal in File Tree that landed on its row, the reader's own
+                // selection) is where the reader is now, and the return gives way.
+                if (sidebar is not null && sidebar.NewestIntent != closeIntent)
                 {
                     return;
                 }
