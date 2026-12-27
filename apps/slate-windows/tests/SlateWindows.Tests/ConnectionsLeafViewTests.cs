@@ -1276,4 +1276,20 @@ public sealed class ConnectionsLeafViewTests
         });
     }
 
+    /// <summary>#1955: WPF reads a row's item where its container gives no
+    /// name: a row rebuilt under the keys before its container's Name is
+    /// applied, and a row a refresh removed. A connections row reads its own
+    /// Name there, never its type's, and follows a re-label.</summary>
+    [Fact]
+    public void AConnectionsRowReadsItsNameWhereWpfReadsTheItem()
+    {
+        ConnectionsRowViewModel empty = ConnectionsRowViewModel.ForEmpty("in:empty", "No links yet");
+        ConnectionsRowViewModel group = ConnectionsRowViewModel.ForGroup("in", "Incoming", 2);
+
+        Assert.Equal("No links yet", empty.ToString());
+        Assert.Equal(group.Name, group.ToString());
+        group.Name = "Incoming, renamed";
+        Assert.Equal("Incoming, renamed", group.ToString());
+    }
+
 }
