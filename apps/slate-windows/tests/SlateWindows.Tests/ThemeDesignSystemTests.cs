@@ -382,7 +382,7 @@ public sealed class ThemeDesignSystemTests
         host.Shell.Content = row;
         host.Settle();
 
-        Button remove = ShownShell.Descendants(presenter).OfType<Button>().Single(button => button.Content is "Remove");
+        Button remove = ShownShell.Descendants(presenter).OfType<Button>().Single(button => button.Content is TextBlock { Text: "Remove" });
         double right = remove.TranslatePoint(new Point(remove.ActualWidth, 0), row).X;
         Assert.True(right <= 170, $"Remove ends at {right:F0}px in a 170px row.");
     });

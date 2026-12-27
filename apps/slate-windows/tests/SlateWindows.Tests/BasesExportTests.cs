@@ -11,9 +11,10 @@ namespace SlateWindows.Tests;
 /// WB-12 (#1508, WD5): a Bases export saved inside the open vault is written
 /// through core, as the session's own write. The destination is observed on
 /// disk before the app asks to replace it, and the publication is bound to
-/// that observation: created exclusively when it was absent, saved under the
-/// observed hash when it was present (core re-reads the disk bytes in its
-/// writer lock), never replaced when it could not be observed. Every refusal
+/// that observation: created exclusively when it was absent, never replaced
+/// when it could not be observed, and, when it was present and the reader
+/// said yes, read again and saved under the hash that read found (plan 47
+/// CB-46; core re-reads the disk bytes in its writer lock). Every refusal
 /// leaves the newer bytes on disk. Outside the vault the export writes the
 /// file directly, after the same question.
 /// </summary>
@@ -115,7 +116,7 @@ public sealed class BasesExportTests : IDisposable
     [Theory]
     [InlineData("md")]
     [InlineData("csv")]
-    public void AnExportOverAnExistingVaultFileReplacesItUnderTheObservedHash(string extension)
+    public void AnExportOverAnExistingVaultFileReplacesIt(string extension)
     {
         string target = Seed($"export.{extension}", "old export\n"u8.ToArray());
         using WorkspaceViewModel workspace = Workspace(target, confirm: true);
@@ -129,11 +130,17 @@ public sealed class BasesExportTests : IDisposable
         Assert.Equal([target], _confirmed);
     }
 
+    /// <summary>Plan 47 CB-46 (census PublishBasesExport; owner,
+    /// 2026-12-24): the reader's yes replaces the file as it is after the
+    /// question. Bytes rewritten while the question was up are replaced, and
+    /// the export is said once. Main published under the hash read before
+    /// the question, and core refused it.</summary>
     [Fact]
-    public void AnExportWhoseDestinationChangedDuringTheConfirmationIsRefused()
+    public void AnExportWhoseDestinationChangedDuringTheConfirmationReplacesIt()
     {
         string target = Seed("export.md", "old export\n"u8.ToArray());
         using WorkspaceViewModel workspace = Workspace(target, confirm: true);
+        string expected = ExpectedText(workspace, "md");
         workspace.ConfirmBasesExportOverwrite = path =>
         {
             _confirmed.Add(path);
@@ -143,9 +150,158 @@ public sealed class BasesExportTests : IDisposable
 
         Export(workspace, "md");
 
-        AssertRefusedWithTheirBytes(target, "the file changed after you confirmed replacing it; nothing was replaced");
+        Assert.DoesNotContain(_announced, e => e is A11yEvent.BasesViewExportFailed);
+        Assert.Single(_announced, e => e is A11yEvent.BasesViewExported);
+        Assert.Equal(expected, File.ReadAllText(target));
+        Assert.Equal([target], _confirmed);
     }
 
+    /// <summary>Plan 47 CB-46 guard: a destination removed while the
+    /// question was up is not made again, and the export is refused with
+    /// the existing words.</summary>
+    [Fact]
+    public void AnExportWhoseDestinationWasRemovedDuringTheConfirmationIsRefused()
+    {
+        string target = Seed("export.md", "old export\n"u8.ToArray());
+        using WorkspaceViewModel workspace = Workspace(target, confirm: true);
+        workspace.ConfirmBasesExportOverwrite = path =>
+        {
+            _confirmed.Add(path);
+            File.Delete(target);
+            return true;
+        };
+
+        Export(workspace, "md");
+
+        Assert.False(File.Exists(target), "the export made the removed destination again");
+        A11yEvent.BasesViewExportFailed failed = Assert.IsType<A11yEvent.BasesViewExportFailed>(
+            Assert.Single(_announced, e => e is A11yEvent.BasesViewExportFailed));
+        Assert.Equal("the file changed after you confirmed replacing it; nothing was replaced", failed.Detail);
+        Assert.DoesNotContain(_announced, e => e is A11yEvent.BasesViewExported);
+    }
+
+    /// <summary>Plan 47 CB-46 guard: a destination rewritten while the
+    /// question was up into bytes that are not UTF-8 is never replaced, and
+    /// the export is refused with the existing words.</summary>
+    [Fact]
+    public void AnExportWhoseDestinationTurnedUnreadableDuringTheConfirmationIsRefused()
+    {
+        byte[] invalid = [0xFF, 0xFE, 0x00];
+        string target = Seed("export.md", "old export\n"u8.ToArray());
+        using WorkspaceViewModel workspace = Workspace(target, confirm: true);
+        workspace.ConfirmBasesExportOverwrite = path =>
+        {
+            _confirmed.Add(path);
+            File.WriteAllBytes(target, invalid);
+            return true;
+        };
+
+        Export(workspace, "md");
+
+        Assert.Equal(invalid, File.ReadAllBytes(target));
+        A11yEvent.BasesViewExportFailed failed = Assert.IsType<A11yEvent.BasesViewExportFailed>(
+            Assert.Single(_announced, e => e is A11yEvent.BasesViewExportFailed));
+        Assert.Equal("the file changed after you confirmed replacing it; nothing was replaced", failed.Detail);
+        Assert.DoesNotContain(_announced, e => e is A11yEvent.BasesViewExported);
+    }
+
+    /// <summary>Plan 47 CB-46 guard (Codex round 1): a folder swapped for a
+    /// junction while the question was up leaves no file the reader agreed
+    /// to replace. A/export.md is confirmed; during the question A moves
+    /// aside and a junction named A points at B, whose export.md holds other
+    /// bytes. The export is refused with the existing words and writes
+    /// nothing: B's file and the moved file keep their bytes.</summary>
+    [Fact]
+    public void AnExportWhoseFolderBecameAJunctionDuringTheConfirmationIsRefused()
+    {
+        byte[] old = "old export\n"u8.ToArray();
+        Directory.CreateDirectory(Path.Combine(_root, "A"));
+        Directory.CreateDirectory(Path.Combine(_root, "B"));
+        File.WriteAllBytes(Path.Combine(_root, "B", "export.md"), Theirs);
+        string target = Seed(Path.Combine("A", "export.md"), old);
+        string junction = Path.Combine(_root, "A");
+        using WorkspaceViewModel workspace = Workspace(target, confirm: true);
+        workspace.ConfirmBasesExportOverwrite = path =>
+        {
+            _confirmed.Add(path);
+            Directory.Move(junction, Path.Combine(_root, "A-aside"));
+            MakeJunction(junction, Path.Combine(_root, "B"));
+            return true;
+        };
+        try
+        {
+            Export(workspace, "md");
+
+            Assert.Equal(Theirs, File.ReadAllBytes(Path.Combine(_root, "B", "export.md")));
+            Assert.Equal(old, File.ReadAllBytes(Path.Combine(_root, "A-aside", "export.md")));
+            A11yEvent.BasesViewExportFailed failed = Assert.IsType<A11yEvent.BasesViewExportFailed>(
+                Assert.Single(_announced, e => e is A11yEvent.BasesViewExportFailed));
+            Assert.Equal("the file changed after you confirmed replacing it; nothing was replaced", failed.Detail);
+            Assert.DoesNotContain(_announced, e => e is A11yEvent.BasesViewExported);
+            Assert.Equal([target], _confirmed);
+        }
+        finally
+        {
+            // Remove the junction itself, never its target's contents.
+            if (Directory.Exists(junction))
+            {
+                Directory.Delete(junction);
+            }
+        }
+    }
+
+    /// <summary>Plan 47 CB-46 guard (Codex round 3): a folder swapped for a
+    /// junction inside the export's read of the destination after the yes,
+    /// between its read of the content and its read of the path, leaves no
+    /// file the reader agreed to replace. The export is refused with the
+    /// existing words and writes nothing: B's file, with other bytes, and
+    /// the moved file keep theirs.</summary>
+    [Fact]
+    public void AnExportWhoseFolderBecameAJunctionInsideItsReadAgainIsRefused()
+    {
+        byte[] old = "old export\n"u8.ToArray();
+        Directory.CreateDirectory(Path.Combine(_root, "A"));
+        Directory.CreateDirectory(Path.Combine(_root, "B"));
+        File.WriteAllBytes(Path.Combine(_root, "B", "export.md"), Theirs);
+        string target = Seed(Path.Combine("A", "export.md"), old);
+        string junction = Path.Combine(_root, "A");
+        using WorkspaceViewModel workspace = Workspace(target, confirm: true);
+        bool swapped = false;
+        workspace.BasesExportObservingForTests = relative =>
+        {
+            if (_confirmed.Count == 0 || swapped)
+            {
+                return;
+            }
+            swapped = true;
+            Directory.Move(junction, Path.Combine(_root, "A-aside"));
+            MakeJunction(junction, Path.Combine(_root, "B"));
+        };
+        try
+        {
+            Export(workspace, "md");
+
+            A11yEvent.BasesViewExportFailed failed = Assert.IsType<A11yEvent.BasesViewExportFailed>(
+                Assert.Single(_announced, e => e is A11yEvent.BasesViewExportFailed));
+            Assert.Equal("the file changed after you confirmed replacing it; nothing was replaced", failed.Detail);
+            Assert.True(swapped, "premise: the folder was swapped inside the read after the yes");
+            Assert.Equal(Theirs, File.ReadAllBytes(Path.Combine(_root, "B", "export.md")));
+            Assert.Equal(old, File.ReadAllBytes(Path.Combine(_root, "A-aside", "export.md")));
+            Assert.DoesNotContain(_announced, e => e is A11yEvent.BasesViewExported);
+        }
+        finally
+        {
+            // Remove the junction itself, never its target's contents.
+            if (Directory.Exists(junction))
+            {
+                Directory.Delete(junction);
+            }
+        }
+    }
+
+    /// <summary>Plan 47 CB-46: the seam runs after the export read the
+    /// destination again, so this is a change after that read, and core's
+    /// compare-and-swap refuses it.</summary>
     [Fact]
     public void AnExportWhoseDestinationChangedAfterTheConfirmationIsRefused()
     {
@@ -873,6 +1029,70 @@ public sealed class BasesExportTests : IDisposable
     {
         using var cancel = new CancelToken();
         _ = _session.Rescan(cancel);
+    }
+
+    /// <summary>Plan 47 CB-46 (Codex round 3): a folder swapped for a
+    /// junction after the export read the destination again, in the
+    /// moment before core's save, onto a file with the same bytes, is not
+    /// written. The hash cannot tell the two files apart; the identity of
+    /// the file the read found can. The export is refused with the
+    /// existing words, B keeps its bytes, and nothing is exported.</summary>
+    [Fact]
+    public void AnExportWhoseFolderBecameAJunctionBeforeItsSaveOntoTheSameBytesIsRefused()
+    {
+        byte[] old = "old export\n"u8.ToArray();
+        Directory.CreateDirectory(Path.Combine(_root, "A"));
+        Directory.CreateDirectory(Path.Combine(_root, "B"));
+        File.WriteAllBytes(Path.Combine(_root, "B", "export.md"), old);
+        string target = Seed(Path.Combine("A", "export.md"), old);
+        string junction = Path.Combine(_root, "A");
+        using WorkspaceViewModel workspace = Workspace(target, confirm: true);
+        bool swapped = false;
+        workspace.BasesExportPublishingForTests = relative =>
+        {
+            if (swapped)
+            {
+                return;
+            }
+            swapped = true;
+            Directory.Move(junction, Path.Combine(_root, "A-aside"));
+            MakeJunction(junction, Path.Combine(_root, "B"));
+        };
+        try
+        {
+            Export(workspace, "md");
+
+            A11yEvent.BasesViewExportFailed failed = Assert.IsType<A11yEvent.BasesViewExportFailed>(
+                Assert.Single(_announced, e => e is A11yEvent.BasesViewExportFailed));
+            Assert.Equal("the file changed after you confirmed replacing it; nothing was replaced", failed.Detail);
+            Assert.True(swapped, "premise: the folder was swapped before the save");
+            Assert.Equal(old, File.ReadAllBytes(Path.Combine(_root, "B", "export.md")));
+            Assert.Equal(old, File.ReadAllBytes(Path.Combine(_root, "A-aside", "export.md")));
+            Assert.DoesNotContain(_announced, e => e is A11yEvent.BasesViewExported);
+        }
+        finally
+        {
+            // Remove the junction itself, never its target's contents.
+            if (Directory.Exists(junction))
+            {
+                Directory.Delete(junction);
+            }
+        }
+    }
+
+    /// <summary>A directory junction at <paramref name="link"/> to
+    /// <paramref name="target"/>, made as FilesSidebarPinTests makes one: it
+    /// needs neither elevation nor Developer Mode.</summary>
+    private static void MakeJunction(string link, string target)
+    {
+        var start = new System.Diagnostics.ProcessStartInfo("cmd.exe", $"/c mklink /J \"{link}\" \"{target}\"")
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+        };
+        using System.Diagnostics.Process mklink = System.Diagnostics.Process.Start(start)
+            ?? throw new InvalidOperationException("premise: cmd.exe did not start to run mklink /J");
+        Assert.True(mklink.WaitForExit(10_000) && mklink.ExitCode == 0, "premise: mklink /J made the junction");
     }
 
     /// <summary>A file at the vault's top level, indexed.</summary>

@@ -31,8 +31,10 @@ public sealed partial class GlyphsNameNothingCensus
             string directText = string.Concat(element.Nodes().OfType<XText>().Select(text => text.Value));
             if (kind.EndsWith("Button", StringComparison.Ordinal))
             {
+                // #2050: a glyph may be held as a Char, so the button's name keeps its underscores.
                 bool glyph = HasGlyph((string?)element.Attribute("Content")) || HasGlyph(directText)
-                    || ((string?)element.Attribute("Style"))?.Contains("SubtleIcon", StringComparison.Ordinal) == true;
+                    || ((string?)element.Attribute("Style"))?.Contains("SubtleIcon", StringComparison.Ordinal) == true
+                    || element.Elements().Any(child => child.Name.LocalName == "Char" && HasGlyph(child.Value));
                 string? name = (string?)element.Attribute("AutomationProperties.Name");
                 if (glyph && string.IsNullOrWhiteSpace(name))
                 {
@@ -67,6 +69,7 @@ public sealed partial class GlyphsNameNothingCensus
     [InlineData("<RepeatButton Content=\"&#xE70E;\" />")]
     [InlineData("<ToggleButton Content=\"&#xE70E;\" />")]
     [InlineData("<Button>&#xE711;</Button>")]
+    [InlineData("<Button><sys:Char xmlns:sys=\"clr-namespace:System;assembly=System.Runtime\">&#xE711;</sys:Char></Button>")]
     [InlineData("<Button Style=\"{DynamicResource Slate.SubtleIconButtonStyle}\" Content=\"{Binding Glyph}\" />")]
     [InlineData("<TextBlock Text=\"&#xE711;\" />")]
     [InlineData("<TextBlock>&#xE711;</TextBlock>")]
@@ -79,6 +82,7 @@ public sealed partial class GlyphsNameNothingCensus
     [Theory]
     [InlineData("<Button Content=\"&#xE711;\" AutomationProperties.Name=\"Close\" />")]
     [InlineData("<Button Content=\"Close\" />")]
+    [InlineData("<Button AutomationProperties.Name=\"Close\"><sys:Char xmlns:sys=\"clr-namespace:System;assembly=System.Runtime\">&#xE711;</sys:Char></Button>")]
     [InlineData("<Button Style=\"{DynamicResource Slate.SubtleIconButtonStyle}\" Content=\"&#xE711;\" AutomationProperties.Name=\"{Binding Label}\" />")]
     [InlineData("<local:AutomationPresentationTextBlock Text=\"&#xE711;\" />")]
     [InlineData("<ControlTemplate><TextBlock Text=\"&#xE711;\" /></ControlTemplate>")]
@@ -151,7 +155,7 @@ public sealed partial class GlyphsNameNothingCensus
         {
             switch (element)
             {
-                case ButtonBase button when HasGlyph(button.Content as string):
+                case ButtonBase button when HasGlyph(button.Content as string ?? (button.Content as char?)?.ToString()):
                     string name = System.Windows.Automation.AutomationProperties.GetName(button);
                     if (string.IsNullOrWhiteSpace(name) || HasGlyph(name))
                     {

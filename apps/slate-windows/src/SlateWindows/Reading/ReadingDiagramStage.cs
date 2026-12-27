@@ -26,10 +26,11 @@ internal abstract record DiagramOutcome
         : DiagramOutcome;
 
     /// <summary>An honest failure: the header, the reason and the source go
-    /// in the paragraph's text. <paramref name="Transient"/> marks a refusal
-    /// that a retry may not repeat — core's "busy" or "starting" render or the
-    /// host's "image-busy" decode — which is shown but never remembered, so the
-    /// next refresh retries it (the owner's call of 2026-10-26).</summary>
+    /// in the paragraph's text. <paramref name="Transient"/> marks an outcome
+    /// that a retry may not repeat: core's "busy" or "starting" refusal, a render
+    /// core's time budget stopped (#2152), or the host's "image-busy" decode. It
+    /// is shown but never remembered, so the next refresh retries it (the owner's
+    /// call of 2026-10-26).</summary>
     internal sealed record Failed(
         string Description, string Landing, string Header, string Reason, bool Transient)
         : DiagramOutcome;

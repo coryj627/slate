@@ -772,7 +772,8 @@ internal sealed partial class WorkspaceViewModel
     /// cancelled. The default is the save dialog with its own overwrite
     /// prompt OFF: the app asks after it has observed the destination
     /// (<see cref="ConfirmBasesExportOverwrite"/>), so the reader agrees to
-    /// replace the bytes the publication is then bound to.</summary>
+    /// replace the file, which the publication reads again after the yes
+    /// (plan 47 CB-46).</summary>
     internal Func<string, string, string?> PickBasesExportDestination { get; set; } =
         (suggested, extension) =>
         {
@@ -792,24 +793,39 @@ internal sealed partial class WorkspaceViewModel
     internal Func<string, bool> ConfirmBasesExportOverwrite { get; set; } = _ => false;
 
     /// <summary>WB-12 test seam: runs on the publication's worker with the
-    /// vault-relative destination, before anything is written.</summary>
+    /// vault-relative destination, after a present destination is read
+    /// again and before anything is written.</summary>
     internal Action<string>? BasesExportPublishingForTests { get; set; }
 
-    /// <summary>What the destination held when the export observed it, before
-    /// the reader was asked: nothing (<see cref="Hash"/> null), or the
-    /// whole file's hash on disk under its stored spelling.</summary>
-    private sealed record ExportDestination(string Path, string? Hash);
+    /// <summary>Plan 47 CB-46 test seam: runs on the worker while the export
+    /// observes the destination, with its vault-relative path.</summary>
+    internal Action<string>? BasesExportObservingForTests { get; set; }
+
+    /// <summary>What the destination held when the export observed it:
+    /// nothing (<see cref="Hash"/> null), or the whole file's hash on disk
+    /// under its stored spelling, with the identity of the file read where
+    /// the platform gives one. It is observed before the reader is asked,
+    /// and a present file again after the reader's yes (plan 47
+    /// CB-46).</summary>
+    private sealed record ExportDestination(string Path, string? Hash, string? Identity = null);
+
+    /// <summary>The export's words for a destination that is no longer the
+    /// file the reader agreed to replace (plan 47 CB-46).</summary>
+    private const string ExportDestinationChanged =
+        "the file changed after you confirmed replacing it; nothing was replaced";
 
     /// <summary>Export delivery (contract C14): the scope choice, a save
     /// panel, then core's bytes composed OFF the dispatcher; success/failure
     /// announce the canonical events. WB-12 (#1508): a destination inside
     /// the open vault is written through core, as this session's own write —
     /// the watcher sees an echo, so "Exported." is the one sentence. It is
-    /// observed on disk before the reader is asked to replace it, and
-    /// published under that observation: created exclusively when it was
-    /// absent, saved under its observed hash when it was present (core
-    /// re-reads the disk bytes in its writer lock), never replaced when it
-    /// could not be observed.</summary>
+    /// observed on disk before the reader is asked to replace it: created
+    /// exclusively when it was absent, never replaced when it could not be
+    /// observed, and, when it was present and the reader said yes, read
+    /// again and saved under the hash that read found (plan 47 CB-46; core
+    /// re-reads the disk bytes in its writer lock). A present file gone or
+    /// unreadable at that read keeps the first hash, and core refuses it;
+    /// a read that resolves to another path is refused.</summary>
     private void BasesDeliverExport(
         BaseDocumentViewModel document, ExportFormat format)
     {
@@ -929,16 +945,28 @@ internal sealed partial class WorkspaceViewModel
     }
 
     /// <summary>The destination on disk, on a worker: absent, or present
-    /// with the whole file's hash under its stored spelling. Any refusal —
-    /// not UTF-8, too large, a hidden path, an I/O error, the file gone
-    /// between the two reads — is the failure.</summary>
+    /// with the whole file's hash under its stored spelling. The content is
+    /// read before the stored spelling (plan 47 CB-46), so a folder swapped
+    /// before or during the read shows as the path it now resolves to. Any
+    /// refusal is the failure: not UTF-8, too large, a hidden path, an I/O
+    /// error, the file gone before its read. A file gone after its read is
+    /// absent.</summary>
     private (ExportDestination? Destination, string? Failure) ObserveExportDestination(string relative)
     {
         try
         {
+            // Plan 47 CB-46 (Codex round 3): the content first, then the
+            // path, so a swap before or during the read names the path it
+            // resolves to, which the publication's exact-path check refuses.
+            if (_session.CanonicalPath(relative) is null)
+            {
+                return (new ExportDestination(relative, null), null);
+            }
+            NotePartsBundle read = _session.ReadNoteParts(relative);
+            BasesExportObservingForTests?.Invoke(relative);
             return _session.CanonicalPath(relative) is not { } stored
                 ? (new ExportDestination(relative, null), null)
-                : (new ExportDestination(stored, _session.ReadNoteParts(stored).ContentHash), null);
+                : (new ExportDestination(stored, read.ContentHash, read.FileIdentity), null);
         }
         catch (VaultException failure)
         {
@@ -952,10 +980,14 @@ internal sealed partial class WorkspaceViewModel
         }
     }
 
-    /// <summary>The publication, on a worker, under the observation taken
-    /// before the reader was asked: the failure's words, null on success,
-    /// and, for an export that landed and was not indexed, core's caveat.
-    /// The hash is the observed one, never re-read here.</summary>
+    /// <summary>The publication, on a worker: the failure's words, null on
+    /// success, and, for an export that landed and was not indexed, core's
+    /// caveat. An absent destination is created exclusively. A present one,
+    /// which the reader agreed to replace, is read again here, after the
+    /// yes, and saved under the hash that read found while it names the
+    /// confirmed path; a read that resolves to another path is refused
+    /// (plan 47 CB-46, census PublishBasesExport: the owner's answer
+    /// supersedes WB-12's "never re-read after the prompt").</summary>
     /// <remarks>Plan 47 CB-46 (#1955): a new file goes through
     /// CreateExclusiveReporting, which tells a create that landed unindexed
     /// from one refused. CreateExclusiveBytes threw the same error for both,
@@ -963,6 +995,29 @@ internal sealed partial class WorkspaceViewModel
     /// text's UTF-8 with no byte order mark.</remarks>
     private (string? Failure, A11yEvent? Unindexed) PublishBasesExport(ExportDestination destination, string text)
     {
+        // Plan 47 CB-46 (census PublishBasesExport; owner, 2026-12-24): the
+        // replace the reader confirmed reads the file again now, after the
+        // yes, so bytes rewritten while the question was up are replaced, as
+        // the reader agreed. A file gone or unreadable at this read keeps the
+        // hash read before the question, and core refuses it as changed.
+        // Codex round 1: the read's hash is taken only for the confirmed
+        // path. A read that resolves to another path (a folder swapped for a
+        // junction) is refused, and nothing is written. A read that differs
+        // only in letter case keeps the first hash, as main does, so core
+        // decides as it did. Both spellings come from CanonicalPath; any
+        // other difference, a separator among them, is refused.
+        if (destination.Hash is not null
+            && ObserveExportDestination(destination.Path).Destination is { Hash: not null } current)
+        {
+            if (string.Equals(current.Path, destination.Path, StringComparison.Ordinal))
+            {
+                destination = current;
+            }
+            else if (!string.Equals(current.Path, destination.Path, StringComparison.OrdinalIgnoreCase))
+            {
+                return (ExportDestinationChanged, null);
+            }
+        }
         BasesExportPublishingForTests?.Invoke(destination.Path);
         try
         {
@@ -976,8 +1031,13 @@ internal sealed partial class WorkspaceViewModel
                 }
                 return (null, null);
             }
+            // Plan 47 CB-46 (Codex round 3): the save also checks the identity
+            // of the file the read found, so a folder swapped for a junction
+            // after that read, onto a file with the same bytes, is refused.
+            // Where the platform gives no identity, the hash alone guards it.
             LandedWrite landed = WriteLanded(
-                destination.Path, () => _session.SaveText(destination.Path, text, observed).NewContentHash);
+                destination.Path,
+                () => _session.SaveTextChecked(destination.Path, text, observed, destination.Identity).NewContentHash);
             return (null, landed.Unindexed);
         }
         catch (VaultException.DestinationExists)
@@ -986,7 +1046,7 @@ internal sealed partial class WorkspaceViewModel
         }
         catch (VaultException.WriteConflict)
         {
-            return ("the file changed after you confirmed replacing it; nothing was replaced", null);
+            return (ExportDestinationChanged, null);
         }
         catch (VaultException failure)
         {

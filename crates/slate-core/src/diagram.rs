@@ -130,8 +130,9 @@ fn render_diagram_within(raw: &RawDiagramBlock, budgets: DiagramBudgets) -> Diag
 }
 
 /// One render's block, and whether its outcome is transient: a render
-/// refused while earlier renders run on says nothing about the note, so the
-/// session does not cache it (#1580).
+/// refused while earlier renders run on (#1580), or stopped or refused by a
+/// time budget (#2152), says nothing final about the note, so the session
+/// does not cache it.
 struct DiagramAttempt {
     block: DiagramBlock,
     transient: bool,
@@ -472,7 +473,8 @@ pub fn render_diagram_blocks(raws: &[RawDiagramBlock]) -> Vec<DiagramBlock> {
 }
 
 /// A note's rendered blocks, and whether any outcome among them is
-/// transient (a render refused while earlier renders ran on, #1580).
+/// transient (a render refused while earlier renders ran on, #1580, or
+/// stopped or refused by a time budget, #2152).
 pub(crate) struct RenderedDiagrams {
     pub(crate) blocks: Vec<DiagramBlock>,
     pub(crate) transient: bool,
@@ -915,8 +917,9 @@ fn classify_mermaid_kind(first_line_lower: &str) -> MermaidKind {
 enum RenderError {
     Unsupported(String),
     Failed(String),
-    /// Refused while earlier renders ran on past their budget: transient.
-    Busy(String),
+    /// Stopped or refused by a time budget (#2152), or refused while earlier
+    /// renders ran on past theirs (#1580): transient.
+    Transient(String),
 }
 
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
@@ -981,7 +984,7 @@ fn render_mermaid_with_validation(
         Err(RenderError::Failed(message)) => {
             (None, DiagramRenderStatus::RenderFailed { message }, false)
         }
-        Err(RenderError::Busy(message)) => {
+        Err(RenderError::Transient(message)) => {
             (None, DiagramRenderStatus::RenderFailed { message }, true)
         }
     }
@@ -1069,7 +1072,7 @@ fn try_render_mermaid(
         // Our own outcome (a budget, the cap, the thread): its message is
         // final, never classified as the renderer's.
         Ok(Err(RendererError::Bounded(message))) => Err(RenderError::Failed(message)),
-        Ok(Err(RendererError::Busy(message))) => Err(RenderError::Busy(message)),
+        Ok(Err(RendererError::Transient(message))) => Err(RenderError::Transient(message)),
         Ok(Err(RendererError::Upstream(error))) => Err(classify_upstream_error(error)),
         // The payload is dropped: the panic hook has already been given the
         // panic's own message and place, and the default one prints them.
@@ -1171,11 +1174,14 @@ impl UpstreamError {
 enum RendererError {
     /// The renderer's own error: `try_render_mermaid` classifies it.
     Upstream(UpstreamError),
-    /// Ours: a budget stopped the render, or its thread could not run.
+    /// Ours: the render's thread could not run, or ended without a result.
     /// The message is final.
     Bounded(String),
-    /// Ours: refused at the abandoned-render cap. Final, and transient.
-    Busy(String),
+    /// Ours: a time budget stopped the render or left no time to start it
+    /// (#2152), or the abandoned-render cap or the warm-up refused it. The
+    /// message is final, and the outcome transient: the next view renders
+    /// again.
+    Transient(String),
 }
 
 /// A render for the facts to stand in for mermaid-rs-renderer: it runs on
@@ -1313,7 +1319,9 @@ type RenderThreadOutcome = std::thread::Result<Result<String, UpstreamError>>;
 /// returns the sentence of the budget that ran out and the thread is
 /// abandoned: it runs on, holding a slot in `ABANDONED_RENDERS` until it
 /// ends. A render due past the note's deadline, or asked for while
-/// `max_abandoned_renders` are still running, is not started.
+/// `max_abandoned_renders` are still running, is not started. Each of these
+/// outcomes is transient (#2152): a slow machine can stop a trivial diagram,
+/// so nothing caches it and the next view renders it again.
 fn mermaid_renderer_render(
     source: &str,
     budgets: DiagramBudgets,
@@ -1323,7 +1331,7 @@ fn mermaid_renderer_render(
     // warm-up still running past its own budget refuses the render, and
     // the refusal is transient: the next view renders once it has ended.
     if !budgets.warm_up.ensure(budgets.max_warm_up_time) {
-        return Err(RendererError::Busy(render_time_exceeded_message(
+        return Err(RendererError::Transient(render_time_exceeded_message(
             "starting",
             budget_seconds(budgets.max_warm_up_time),
         )));
@@ -1333,7 +1341,7 @@ fn mermaid_renderer_render(
         || render_time_exceeded_message("note", budget_seconds(budgets.max_render_time_per_note));
     let (wait, timed_out) =
         match note_deadline.map(|deadline| deadline.saturating_duration_since(Instant::now())) {
-            Some(left) if left.is_zero() => return Err(RendererError::Bounded(note_sentence())),
+            Some(left) if left.is_zero() => return Err(RendererError::Transient(note_sentence())),
             Some(left) if left < per_diagram => (left, note_sentence()),
             _ => (
                 per_diagram,
@@ -1341,7 +1349,7 @@ fn mermaid_renderer_render(
             ),
         };
     if ABANDONED_RENDERS.load(Ordering::SeqCst) >= budgets.max_abandoned_renders {
-        return Err(RendererError::Busy(render_time_exceeded_message(
+        return Err(RendererError::Transient(render_time_exceeded_message(
             "busy",
             budget_seconds(per_diagram),
         )));
@@ -1399,7 +1407,7 @@ fn mermaid_renderer_render(
                 )
                 .is_ok()
             {
-                return Err(RendererError::Bounded(timed_out));
+                return Err(RendererError::Transient(timed_out));
             }
             // It finished as the budget ran out: its outcome is already sent.
             ABANDONED_RENDERS.fetch_sub(1, Ordering::SeqCst);
@@ -2796,6 +2804,158 @@ mod tests {
             session.get_diagram_blocks("note.md").unwrap()[0].render_status,
             DiagramRenderStatus::Ok,
             "the refusal was cached"
+        );
+    }
+
+    /// Opens a parked seam's gate once `bound` has passed if the call waiting on
+    /// it has not returned, so a fact whose budget wait never ends fails within
+    /// the bound instead of holding the renderer's lock for every later fact.
+    /// Answers whether it fired, and a guard that stops it when dropped, on an
+    /// assertion's unwind too.
+    fn seam_watchdog(
+        gate: &std::sync::Arc<AtomicBool>,
+        bound: Duration,
+    ) -> (std::sync::Arc<AtomicBool>, GateGuard) {
+        let fired = std::sync::Arc::new(AtomicBool::new(false));
+        let stopped = std::sync::Arc::new(AtomicBool::new(false));
+        let (gate, fired_here, stop) = (
+            std::sync::Arc::clone(gate),
+            std::sync::Arc::clone(&fired),
+            std::sync::Arc::clone(&stopped),
+        );
+        std::thread::spawn(move || {
+            let deadline = Instant::now() + bound;
+            while !stop.load(Ordering::SeqCst) {
+                if Instant::now() >= deadline {
+                    fired_here.store(true, Ordering::SeqCst);
+                    gate.store(true, Ordering::SeqCst);
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        });
+        (fired, GateGuard(stopped))
+    }
+
+    /// #2152: a render past its time budget says nothing final about the
+    /// diagram (on a slow machine a two-node flowchart passes it), so it is
+    /// transient, and once the render ends the same diagram is drawn.
+    #[test]
+    fn a_render_past_its_budget_is_transient() {
+        let _guard = renderer_test_guard();
+        let released = std::sync::Arc::new(AtomicBool::new(false));
+        let gate = std::sync::Arc::clone(&released);
+        let _seam = render_seam(move |_| {
+            while !gate.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Ok(SEAM_SVG.to_string())
+        });
+        let _gate = GateGuard(std::sync::Arc::clone(&released));
+        let (watchdog_fired, watchdog) = seam_watchdog(&released, Duration::from_secs(30));
+        let budgets = budgets_with(Duration::from_millis(50));
+        let timed_out = render_diagram_blocks_reporting(&[flowchart()], budgets);
+        drop(watchdog);
+        assert!(
+            !watchdog_fired.load(Ordering::SeqCst),
+            "the render's budget never ended the wait; the watchdog opened the seam"
+        );
+        assert_eq!(
+            timed_out.blocks[0].render_status,
+            DiagramRenderStatus::RenderFailed {
+                message: render_time_exceeded_message("diagram", 1)
+            }
+        );
+        assert!(
+            timed_out.transient,
+            "a render past its budget must not be cached"
+        );
+
+        released.store(true, Ordering::SeqCst);
+        assert!(
+            abandoned_renders_settle(),
+            "the abandoned render never released its slot"
+        );
+        let after =
+            render_diagram_blocks_reporting(&[flowchart()], budgets_with(Duration::from_secs(5)));
+        assert_eq!(after.blocks[0].render_status, DiagramRenderStatus::Ok);
+        assert!(!after.transient);
+    }
+
+    /// #2152: a render the note's time budget left no time to start is
+    /// transient too, so the next view renders the note again.
+    #[test]
+    fn a_render_past_the_note_deadline_is_transient() {
+        let _guard = renderer_test_guard();
+        let refused = render_diagram_blocks_reporting(
+            &[flowchart()],
+            DiagramBudgets {
+                max_render_time_per_note: Duration::ZERO,
+                ..DiagramBudgets::default()
+            },
+        );
+        assert_eq!(
+            refused.blocks[0].render_status,
+            DiagramRenderStatus::RenderFailed {
+                message: render_time_exceeded_message("note", budget_seconds(Duration::ZERO))
+            }
+        );
+        assert!(
+            refused.transient,
+            "a render past the note's deadline must not be cached"
+        );
+    }
+
+    /// #2152: the session does not cache a render past its time budget. Once
+    /// the render ends, the same note's next view draws the diagram. This
+    /// fact waits out the real per-diagram budget once, under a watchdog.
+    #[test]
+    fn a_render_past_its_budget_is_not_cached_by_the_session() {
+        let _guard = renderer_test_guard();
+        let released = std::sync::Arc::new(AtomicBool::new(false));
+        let gate = std::sync::Arc::clone(&released);
+        let _seam = render_seam(move |_| {
+            while !gate.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Ok(SEAM_SVG.to_string())
+        });
+        let _gate = GateGuard(std::sync::Arc::clone(&released));
+
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join("note.md"),
+            "```mermaid\nflowchart LR\nA --> B\n```\n",
+        )
+        .unwrap();
+        let session =
+            crate::session::VaultSession::from_filesystem(tmp.path().to_path_buf()).unwrap();
+        session
+            .scan_initial(&crate::session::CancelToken::new())
+            .unwrap();
+        let timed_out = DiagramRenderStatus::RenderFailed {
+            message: render_time_exceeded_message(
+                "diagram",
+                budget_seconds(MAX_RENDER_TIME_PER_DIAGRAM),
+            ),
+        };
+        let (watchdog_fired, watchdog) = seam_watchdog(&released, Duration::from_secs(30));
+        let first = session.get_diagram_blocks("note.md").unwrap()[0]
+            .render_status
+            .clone();
+        drop(watchdog);
+        assert!(
+            !watchdog_fired.load(Ordering::SeqCst),
+            "the session's render budget never ended the wait; the watchdog opened the seam"
+        );
+        assert_eq!(first, timed_out);
+
+        released.store(true, Ordering::SeqCst);
+        assert!(abandoned_renders_settle());
+        assert_eq!(
+            session.get_diagram_blocks("note.md").unwrap()[0].render_status,
+            DiagramRenderStatus::Ok,
+            "the time-out was cached"
         );
     }
 

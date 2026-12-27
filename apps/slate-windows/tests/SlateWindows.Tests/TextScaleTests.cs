@@ -652,7 +652,7 @@ public sealed partial class TextScaleTests
         host.Settle();
         PropertyRowGrid row = ShownShell.Descendants(host.Shell).OfType<PropertyRowGrid>().Single();
         row.SetCurrentValue(FrameworkElement.WidthProperty, 180.0);
-        Button[] buttons = ShownShell.Descendants(row).OfType<Button>().Where(button => button.Content is "Save" or "Revert" or "Delete").ToArray();
+        Button[] buttons = ShownShell.Descendants(row).OfType<Button>().Where(button => button.Content is TextBlock { Text: "Save" or "Revert" or "Delete" }).ToArray();
         Assert.Equal(3, buttons.Length);
         foreach (Button button in buttons)
         {
@@ -665,7 +665,7 @@ public sealed partial class TextScaleTests
         foreach (Button button in buttons)
         {
             Rect bounds = button.TransformToAncestor(row).TransformBounds(new Rect(0, 0, button.ActualWidth, button.ActualHeight));
-            Assert.True(bounds.Right <= row.ActualWidth + 0.5, $"{button.Content} ends at {bounds.Right:F0} of {row.ActualWidth:F0}.");
+            Assert.True(bounds.Right <= row.ActualWidth + 0.5, $"{((TextBlock)button.Content).Text} ends at {bounds.Right:F0} of {row.ActualWidth:F0}.");
         }
 
         string[] cut = CutText(row);

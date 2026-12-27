@@ -335,7 +335,7 @@ public sealed class NarrowWindowLayoutTests
         System.Windows.Controls.TextBox value = ShownShell.Descendants(rows).OfType<System.Windows.Controls.TextBox>().Single();
         System.Windows.Controls.Button delete = ShownShell.Descendants(rows)
             .OfType<System.Windows.Controls.Button>()
-            .Single(button => Equals(button.Content, "Delete"));
+            .Single(button => button.Content is System.Windows.Controls.TextBlock { Text: "Delete" });
         Assert.True(value.ActualWidth >= 140, $"the value is {value.ActualWidth:F0}px wide.");
         double right = delete.TranslatePoint(new Point(delete.ActualWidth, 0), rows).X;
         Assert.True(right <= rows.ActualWidth, $"Delete ends at {right:F0}px in {rows.ActualWidth:F0}px of rows.");

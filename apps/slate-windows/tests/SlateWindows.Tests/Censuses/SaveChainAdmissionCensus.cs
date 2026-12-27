@@ -380,11 +380,15 @@ public sealed class SaveChainAdmissionCensus
         new(
             "WorkspaceViewModel.Bases.cs",
             "PublishBasesExport",
-            ["SaveText"],
-            "a Bases view exported onto an existing vault file writes on the hash seen before the reader confirmed; "
-            + "the export and a save of that file are each guarded by a compare-and-swap, and both refusals are true",
-            "2026-11-16",
-            "accepted until the owner answers in CB-46's table"),
+            ["SaveTextChecked"],
+            "a Bases view exported onto an existing vault file writes on the hash read again after the reader confirmed "
+            + "(the owner's answer in CB-46's table, 2026-12-24), so it replaces any readable change that landed before "
+            + "that read, a save of the file from Slate's own tab included, and such a tab is left clean on text the file "
+            + "no longer holds; a write after that read and the export are each guarded by a compare-and-swap (the "
+            + "export also by the identity of the file its read found), so the later of the two is refused",
+            "2026-12-27",
+            "standing by the lead's ruling for plan 47 CB-46 46-57 (2026-12-27); admitting the export to the "
+            + "destination's save chain ends it"),
     ];
 
     /// <summary>A reload that is right as it stands and is no reload of the
@@ -2779,10 +2783,10 @@ public sealed class SaveChainAdmissionCensus
     /// chain.</summary>
     [Theory]
     [InlineData(
-        "a second SaveText in another overload of PublishBasesExport",
+        "a second SaveTextChecked in another overload of PublishBasesExport",
         "WorkspaceViewModel.Bases.cs",
-        "partial class WorkspaceViewModel { void PublishBasesExport(int planted) { _ = _session.SaveText(\"a.md\", \"text\", null); } }",
-        "WorkspaceViewModel.Bases.cs (PublishBasesExport): SaveText is called at 2 site(s) and the row lists 1")]
+        "partial class WorkspaceViewModel { void PublishBasesExport(int planted) { _ = _session.SaveTextChecked(\"a.md\", \"text\", null, null); } }",
+        "WorkspaceViewModel.Bases.cs (PublishBasesExport): SaveTextChecked is called at 2 site(s) and the row lists 1")]
     [InlineData(
         "a second BatchMove in another overload of BatchMove",
         "FilesSidebarViewModel.cs",

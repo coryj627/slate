@@ -6,7 +6,8 @@
                     xmlns:reading="clr-namespace:SlateWindows.Reading"
                     xmlns:bases="clr-namespace:SlateWindows.Bases"
                     xmlns:canvas="clr-namespace:SlateWindows.Canvas"
-                    xmlns:graph="clr-namespace:SlateWindows.Graph">
+                    xmlns:graph="clr-namespace:SlateWindows.Graph"
+                    xmlns:sys="clr-namespace:System;assembly=System.Runtime">
     <!-- #1767: a control with a local style loses Fluent's and falls back to WPF's
          classic template, whose colours are literals no resource key can change: a
          list turns fixed white, a button pale. Every local ListBox, Button and
@@ -379,13 +380,18 @@
              A reader walks visual order, which follows ZIndex, so that keeps what it's always
              heard: the title, the dirty marker, then the close button. -->
         <DockPanel>
+            <!-- #2050: the glyph is a Char, not a string, so the button's peer keeps an
+                 underscore in the title in the name below; with a string content it
+                 strips the first one as an access-key marker. The template draws the
+                 Char as it drew the string. -->
             <Button DockPanel.Dock="Right"
                     Panel.ZIndex="3"
                     Style="{DynamicResource Slate.TabCloseButtonStyle}"
-                    Content="&#xE711;"
                     AutomationProperties.Name="{Binding Title, StringFormat=Close {0}}"
                     Command="{Binding DataContext.Workspace.CloseTabCommand, RelativeSource={RelativeSource AncestorType=Window}}"
-                    CommandParameter="{Binding}" />
+                    CommandParameter="{Binding}">
+                <sys:Char>&#xE711;</sys:Char>
+            </Button>
             <TextBlock DockPanel.Dock="Right"
                        Panel.ZIndex="2"
                        Text="{Binding DirtyMarker}"
@@ -467,18 +473,22 @@
                     <KeyBinding Key="Back" Modifiers="Control" Command="{Binding DeleteCommand}" />
                 </TextBox.InputBindings>
             </TextBox>
+            <!-- #2050: each glyph is a Char, as the tab's Close button's is, so the
+                 key in the name below keeps its underscore. -->
             <RepeatButton Grid.Column="1"
                           Margin="4,0,0,0"
                           Style="{DynamicResource Slate.SubtleIconButtonStyle}"
-                          Content="&#xE70E;"
                           Command="{Binding StepUpCommand}"
-                          AutomationProperties.Name="{Binding StepUpLabel}" />
+                          AutomationProperties.Name="{Binding StepUpLabel}">
+                <sys:Char>&#xE70E;</sys:Char>
+            </RepeatButton>
             <RepeatButton Grid.Column="2"
                           Margin="2,0,0,0"
                           Style="{DynamicResource Slate.SubtleIconButtonStyle}"
-                          Content="&#xE70D;"
                           Command="{Binding StepDownCommand}"
-                          AutomationProperties.Name="{Binding StepDownLabel}" />
+                          AutomationProperties.Name="{Binding StepDownLabel}">
+                <sys:Char>&#xE70D;</sys:Char>
+            </RepeatButton>
         </Grid>
     </DataTemplate>
 
@@ -509,13 +519,20 @@
                     <KeyBinding Key="Back" Modifiers="Control" Command="{Binding DeleteCommand}" />
                 </TextBox.InputBindings>
             </TextBox>
+            <!-- #2050: a property row's button labels are TextBlocks, so each button's
+                 peer keeps an underscore in the property's key in the name; with a
+                 string content it strips the first one as an access-key marker. The
+                 label takes its presenter's colour, as a string's generated TextBlock
+                 does. -->
             <Button Grid.Column="1"
                     Margin="6,0,0,0"
                     Padding="8,2"
-                    Content="Pick…"
                     Command="{Binding DataContext.Workspace.PickWikilinkTargetCommand, RelativeSource={RelativeSource AncestorType=Window}}"
                     CommandParameter="{Binding}"
-                    AutomationProperties.Name="{Binding PickerLabel}" />
+                    AutomationProperties.Name="{Binding PickerLabel}">
+                <local:AutomationPresentationTextBlock Text="Pick…"
+                                                       Foreground="{Binding (TextElement.Foreground), RelativeSource={RelativeSource AncestorType=ContentPresenter}}" />
+            </Button>
         </Grid>
     </DataTemplate>
 
@@ -548,22 +565,28 @@
                                     <KeyBinding Key="Back" Modifiers="Control" Command="{Binding DeleteCommand}" />
                                 </TextBox.InputBindings>
                             </TextBox>
+                            <!-- #2050: a TextBlock label, as Pick…'s is. -->
                             <Button Grid.Column="1"
                                     Margin="6,0,0,0"
                                     Padding="8,2"
-                                    Content="Remove"
                                     Command="{Binding RemoveCommand}"
-                                    AutomationProperties.Name="{Binding RemoveLabel}" />
+                                    AutomationProperties.Name="{Binding RemoveLabel}">
+                                <local:AutomationPresentationTextBlock Text="Remove"
+                                                                       Foreground="{Binding (TextElement.Foreground), RelativeSource={RelativeSource AncestorType=ContentPresenter}}" />
+                            </Button>
                         </Grid>
                     </DataTemplate>
                 </local:LayoutItemsControl.ItemTemplate>
             </local:LayoutItemsControl>
+            <!-- #2050: a TextBlock label, as Pick…'s is. -->
             <Button Margin="0,4,0,0"
                     Padding="8,2"
                     HorizontalAlignment="Left"
-                    Content="{Binding AddItemVisibleText}"
                     Command="{Binding AddItemCommand}"
-                    AutomationProperties.Name="{Binding AddItemLabel}" />
+                    AutomationProperties.Name="{Binding AddItemLabel}">
+                <local:AutomationPresentationTextBlock Text="{Binding AddItemVisibleText}"
+                                                       Foreground="{Binding (TextElement.Foreground), RelativeSource={RelativeSource AncestorType=ContentPresenter}}" />
+            </Button>
         </StackPanel>
     </DataTemplate>
 
@@ -620,10 +643,10 @@
                        Margin="8,0,0,0"
                        VerticalAlignment="Center">
                 <!-- Row traversal: editor → Save → Revert (dirty
-                     only) → Delete → validation error (§2.3). -->
+                     only) → Delete → validation error (§2.3).
+                     #2050: TextBlock labels, as the link editor's Pick… has. -->
                 <Button Margin="0,0,6,2"
                         Padding="8,2"
-                        Content="Save"
                         Command="{Binding CommitCommand}"
                         AutomationProperties.Name="{Binding SaveLabel}">
                     <Button.Style>
@@ -639,17 +662,20 @@
                             </Style.Triggers>
                         </Style>
                     </Button.Style>
+                    <local:AutomationPresentationTextBlock Text="Save"
+                                                           Foreground="{Binding (TextElement.Foreground), RelativeSource={RelativeSource AncestorType=ContentPresenter}}" />
                 </Button>
                 <Button Margin="0,0,6,2"
                         Padding="8,2"
-                        Content="Revert"
                         Command="{Binding RevertCommand}"
                         Visibility="{Binding IsDirty, Converter={StaticResource BooleanToVisibilityConverter}}"
                         AutomationProperties.Name="{Binding RevertLabel}"
-                        AutomationProperties.HelpText="{Binding RevertHint}" />
+                        AutomationProperties.HelpText="{Binding RevertHint}">
+                    <local:AutomationPresentationTextBlock Text="Revert"
+                                                           Foreground="{Binding (TextElement.Foreground), RelativeSource={RelativeSource AncestorType=ContentPresenter}}" />
+                </Button>
                 <Button Margin="0,0,0,2"
                         Padding="8,2"
-                        Content="Delete"
                         Command="{Binding DeleteCommand}"
                         AutomationProperties.Name="{Binding DeleteLabel}">
                     <Button.Style>
@@ -666,6 +692,8 @@
                             </Style.Triggers>
                         </Style>
                     </Button.Style>
+                    <local:AutomationPresentationTextBlock Text="Delete"
+                                                           Foreground="{Binding (TextElement.Foreground), RelativeSource={RelativeSource AncestorType=ContentPresenter}}" />
                 </Button>
             </WrapPanel>
             <TextBlock Grid.Row="1"

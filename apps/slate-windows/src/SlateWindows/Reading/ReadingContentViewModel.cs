@@ -466,6 +466,14 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
         // resumes it (_pendingDiagrams is kept).
         RetireDiagramStage();
         _memo = null;
+        // Plan 47 CB-46 (#2152): a landed stage left a fence to retry, and the
+        // rebind fast path would show it again as it stands (a switch to
+        // another tab and back is the reader's next show), so that path
+        // re-fetches, as for a moved dependency, and the retry asks core again.
+        if (_diagramRetryOwed)
+        {
+            HasPendingDependencyRefresh = true;
+        }
         // Plan 47 CB-26 (Codex round 2): a fold queued behind the refresh
         // this detach retired never rebuilt the content the rebind fast path
         // shows again, so that path re-fetches it, as for a moved dependency.
@@ -2390,6 +2398,13 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
     /// publication hashes nothing on the dispatcher.</summary>
     private string _landedDigest = DiagramArtifactDigest(Array.Empty<DiagramBlock>(), degraded: false);
 
+    /// <summary>Plan 47 CB-46 (#2152): the last stage that landed left a fence
+    /// to retry (no artifact matched, or a transient refusal or time-out). The
+    /// rebind fast path shows that projection again without asking anything, so
+    /// a detach with a retry owed marks the projection stale, as a moved
+    /// dependency does, and the rebind re-fetches it.</summary>
+    private bool _diagramRetryOwed;
+
     /// <summary>The fences the shown projection left pending, and what the
     /// stage needs to complete them. The work belongs to that projection,
     /// not to the refresh that published it.</summary>
@@ -2556,7 +2571,8 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
     /// refuses them when that stage was retired or the projection is no
     /// longer the one shown (AR-60). A landing never restores a memo dropped
     /// while it ran, and leaves the memo empty when any fence is to be
-    /// retried (no artifact matched, or a transient refusal).</summary>
+    /// retried (no artifact matched, or a transient refusal), and records the
+    /// retry for the rebind fast path (<see cref="_diagramRetryOwed"/>).</summary>
     private void LandDiagramStage(
         PendingDiagrams pending,
         CoreRequestCancellation stage,
@@ -2574,10 +2590,11 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
         ReadingSurface.CensusDiag($"reading diagram stage landed ({outcomes.Count} diagrams)");
         _landedDiagrams = landed;
         _landedDigest = landedDigest;
+        bool retries = outcomes.Any(outcome =>
+            outcome.Outcome is DiagramOutcome.Unmatched or DiagramOutcome.Failed { Transient: true });
+        _diagramRetryOwed = retries;
         if (ReferenceEquals(_memo, pending.PublishedMemo))
         {
-            bool retries = outcomes.Any(outcome =>
-                outcome.Outcome is DiagramOutcome.Unmatched or DiagramOutcome.Failed { Transient: true });
             _memo = retries ? null : pending.PublishedMemo.WithLanded(landedDigest);
         }
         _pendingDiagrams = null;

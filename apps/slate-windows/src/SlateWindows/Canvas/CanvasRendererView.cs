@@ -503,10 +503,11 @@ internal sealed class CanvasRendererView : FrameworkElement
         double fontSize = Math.Max(ChipMinimumFontSize, ChipFontSize * TextScaleService.CurrentFactor * zoom);
         double maxTextWidth = Math.Max(1, (ChipCap * zoom) - (2 * ChipPadding));
         var typeface = new Typeface(TypeRamp.TextFamily, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
+        FlowDirection flow = TextFlow(line);
         var text = new FormattedText(
             line,
             System.Globalization.CultureInfo.CurrentUICulture,
-            FlowDirection.LeftToRight,
+            flow,
             typeface,
             fontSize,
             textBrush,
@@ -522,7 +523,12 @@ internal sealed class CanvasRendererView : FrameworkElement
         double width = cutOff ? maxTextWidth + (2 * ChipPadding) : whole + (2 * ChipPadding);
         double height = fontSize * ChipHeightRatio;
         var box = new Rect(centre.X - (width / 2), centre.Y - (height / 2), width, height);
-        var origin = new Point(box.X + ChipPadding, box.Y + ((height - text.Height) / 2));
+        // A cut-off label has MaxTextWidth set, inside which WPF right-aligns a right-to-left
+        // line, so its origin stays at the left padding. With no MaxTextWidth WPF draws a
+        // right-to-left line leftward from its origin, so an uncut one starts at the right padding.
+        var origin = new Point(
+            flow == FlowDirection.RightToLeft && !cutOff ? box.Right - ChipPadding : box.X + ChipPadding,
+            box.Y + ((height - text.Height) / 2));
         return new ChipLayout(edge.EdgeId, box, text, origin, cutOff, label);
     }
 
@@ -543,6 +549,38 @@ internal sealed class CanvasRendererView : FrameworkElement
         }
         return line.ToString().Trim();
     }
+
+    /// <summary>The direction a card's title or a chip's label reads in: right to left when its
+    /// first strong character is a letter of a right-to-left script (Hebrew, Arabic and their
+    /// neighbours) or the right-to-left or Arabic letter mark, else left to right (#1955). It
+    /// approximates Unicode's rule for a paragraph's direction (P2 and P3): isolates are not
+    /// skipped, left-to-right characters that are not letters are, and every letter outside
+    /// the right-to-left blocks counts as left to right.</summary>
+    private static FlowDirection TextFlow(string text)
+    {
+        foreach (System.Text.Rune rune in text.EnumerateRunes())
+        {
+            bool letter = System.Text.Rune.IsLetter(rune);
+            if (rune.Value is 0x200F or 0x061C || (letter && IsRightToLeftScript(rune.Value)))
+            {
+                return FlowDirection.RightToLeft;
+            }
+            if (letter || rune.Value == 0x200E)
+            {
+                return FlowDirection.LeftToRight;
+            }
+        }
+        return FlowDirection.LeftToRight;
+    }
+
+    /// <summary>The blocks of the right-to-left scripts: Hebrew to Arabic Extended-A, the Hebrew
+    /// and Arabic presentation forms, and the right-to-left supplementary blocks.</summary>
+    private static bool IsRightToLeftScript(int value) =>
+        value is (>= 0x0590 and <= 0x08FF)
+            or (>= 0xFB1D and <= 0xFDFF)
+            or (>= 0xFE70 and <= 0xFEFF)
+            or (>= 0x10800 and <= 0x10FFF)
+            or (>= 0x1E800 and <= 0x1EFFF);
 
     /// <summary>A labelled connection's chip as the installed state draws it, in view
     /// coordinates; null when the connection draws no chip there (off the window, unlabelled,
@@ -630,10 +668,22 @@ internal sealed class CanvasRendererView : FrameworkElement
     private void DrawTitle(
         DrawingContext context, CanvasSceneNode node, Rect rect, double fontSize)
     {
+        // A card too narrow for its insets has no width for text. WPF reads a MaxTextWidth of 0
+        // as no limit, so the title would run over the cards beside it: it is not drawn, and the
+        // whole title is cut off for the tooltip (ID-9).
+        if (rect.Width - 8 <= 0)
+        {
+            if (node.Title.Length > 0)
+            {
+                _ = _truncated.Add(node.NodeId);
+            }
+            return;
+        }
+        FlowDirection flow = TextFlow(node.Title);
         var text = new FormattedText(
             node.Title,
             System.Globalization.CultureInfo.CurrentUICulture,
-            FlowDirection.LeftToRight,
+            flow,
             new Typeface(TypeRamp.TextFamily, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal),
             fontSize,
             BrushOf("Slate.Canvas.TextBrush"),
@@ -649,7 +699,7 @@ internal sealed class CanvasRendererView : FrameworkElement
         var unconstrained = new FormattedText(
             node.Title,
             System.Globalization.CultureInfo.CurrentUICulture,
-            FlowDirection.LeftToRight,
+            flow,
             new Typeface(TypeRamp.TextFamily, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal),
             fontSize,
             Brushes.Transparent,
@@ -659,6 +709,8 @@ internal sealed class CanvasRendererView : FrameworkElement
         {
             _ = _truncated.Add(node.NodeId);
         }
+        // With MaxTextWidth set, WPF lays a right-to-left line out right-aligned inside
+        // [origin, origin + MaxTextWidth], so the origin stays at the left inset either way.
         context.DrawText(text, new Point(rect.X + 4, rect.Y + 4));
     }
 
@@ -1667,6 +1719,8 @@ internal sealed class CanvasRendererView : FrameworkElement
             _tooltip.HorizontalOffset = (node.X * zoom) + state.Viewport.PanX;
             _tooltip.VerticalOffset = ((node.Y + node.Height) * zoom) + state.Viewport.PanY;
         }
+        // The full text reads in its script's direction, as the card or the chip draws it.
+        _tooltipText.FlowDirection = TextFlow(_tooltipText.Text);
         _tooltipSubject = key;
         _tooltip.IsOpen = true;
     }

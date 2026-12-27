@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Cory Joseph
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Automation;
@@ -531,6 +532,51 @@ public sealed class EditorSemanticTextRangeTests
         Assert.Throws<ElementNotAvailableException>(() => other.GetName());
         Assert.Throws<ElementNotAvailableException>(() => other.GetPattern(PatternInterface.Invoke));
     });
+
+    /// <summary>#2127: a link element that a UI Automation client still holds after
+    /// the note was replaced keeps neither the replaced buffer session nor its
+    /// document alive, and it still answers that it is not available. The test
+    /// holds the link's peer, as the client's provider wrapper does.</summary>
+    [Fact]
+    public void AHeldLinkKeepsNoReplacedSessionOrDocumentAlive() => OnSta(() =>
+    {
+        var editor = new SlateTextEditor();
+        using var replacement = new AvalonDocumentBufferSession("[[Replacement]]", _ => { });
+        (EditorHyperlinkPeer held, WeakReference session, WeakReference document) = HoldALinkAcrossAReplacement(editor, replacement);
+        for (int collection = 0; collection < 6 && (session.IsAlive || document.IsAlive); collection++)
+        {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+        }
+
+        Assert.False(session.IsAlive, "A held link keeps the replaced buffer session alive.");
+        Assert.False(document.IsAlive, "A held link keeps the replaced document alive.");
+        Assert.Throws<ElementNotAvailableException>(() => held.GetName());
+        Assert.Throws<ElementNotAvailableException>(() => held.GetPattern(PatternInterface.Invoke));
+    });
+
+    /// <summary>A link's peer taken from <paramref name="editor"/>'s first note and held
+    /// while that note is replaced by <paramref name="replacement"/> and its session
+    /// disposed, as a reload replaces a tab's note, with weak references to the replaced
+    /// session and document. Not inlined, so no local of the fact keeps either alive.</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static (EditorHyperlinkPeer Held, WeakReference Session, WeakReference Document) HoldALinkAcrossAReplacement(
+        SlateTextEditor editor, AvalonDocumentBufferSession replacement)
+    {
+        var replaced = new AvalonDocumentBufferSession("Before [[Target]] after.", _ => { });
+        editor.Document = replaced.Document;
+        editor.HighlightSession = replaced;
+        var peer = Assert.IsType<SlateTextEditorAutomationPeer>(UIElementAutomationPeer.CreatePeerForElement(editor));
+        EditorHyperlinkPeer held = Assert.IsType<EditorHyperlinkPeer>(Assert.Single(peer.GetChildren()!));
+        Assert.Equal("[[Target]]", held.GetName());
+        editor.Document = replacement.Document;
+        editor.HighlightSession = replacement;
+        replaced.Dispose();
+        editor.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+        Assert.Equal("[[Replacement]]", Assert.Single(peer.GetChildren()!).GetName());
+        return (held, new WeakReference(replaced), new WeakReference(replaced.Document));
+    }
 
     [Fact]
     public void StructuralEditsRevalidateDistantLinksAndWpfChildCaches() => OnSta(() =>
