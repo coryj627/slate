@@ -1688,13 +1688,18 @@ public sealed class ReadingCalloutTests
 
     /// <summary>Found during the merge judge's fixes, beside M1: a projection
     /// whose later chunk fails ends its stream with the failure. With the
-    /// caret far down the note, the fold's caret plan waits for a later chunk;
-    /// a reader's key then finishes a live stream, and it must not resume the
-    /// failed one after the failure notice (which would then count as a
-    /// complete projection, so the next refresh would keep it). The next
-    /// refresh builds the note again, as it was before the fold, since the
-    /// failed fold put the reader's choice back (the delta red team's
-    /// F2).</summary>
+    /// caret far down the note, in a later top-level block, the fold sets no
+    /// caret plan; the merge's deferred caret anchor waits for the chunk that
+    /// holds the caret. A reader's key then finishes a live stream, and it
+    /// must not resume the failed one after the failure notice (which would
+    /// then count as a complete projection, so the next refresh would keep
+    /// it). The next refresh builds the whole note again. This harness builds
+    /// its reading model synchronously, so the later chunk's fault is met
+    /// inside the fold's own boundary, which puts the reader's choice back
+    /// (the delta red team's F2), and the refresh shows the callout open. In
+    /// the app later chunks stream in dispatcher steps of their own and the
+    /// put-back does not run for them (#1955, the CB-26 entry's R1), so the
+    /// last two asserts hold in this harness only.</summary>
     [Fact]
     public void AKeyAfterAFoldsRebuildFailedMidStreamLeavesTheNoticeAlone()
     {
@@ -1724,6 +1729,11 @@ public sealed class ReadingCalloutTests
             harness.Model.Refresh();
             PumpedDispatcher.Drain();
             Assert.Contains("Filler 599.", DocumentText(surface), StringComparison.Ordinal);
+
+            // This harness only: its synchronous build met the later chunk's
+            // fault inside the fold's own boundary, which put the reader's
+            // choice back. In the app the chunk streams in a step of its own,
+            // and the fold is kept (#1955, the CB-26 entry's R1).
             Assert.Contains("Long fold body.", DocumentText(surface), StringComparison.Ordinal);
             Assert.False(CalloutOf(surface, "Long fold").Folded);
         });
