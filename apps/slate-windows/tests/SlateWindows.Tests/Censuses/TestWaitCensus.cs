@@ -5297,52 +5297,6 @@ public sealed class TestWaitCensus
     /// none.</summary>
     private static readonly (string File, string Member, string Wait, string Gate, int Count, string Ends)[] UntimedParkPins =
     [
-        ("W1ChildExpansionTests.cs", "OrdinaryExpansionReturnsBeforeBlockedProviderAndPublishesOneBoundedCollection",
-            "releaseChild.Wait()", "releaseChild", 1, "fixed in 46-29b part 2"),
-        ("W1ChildExpansionTests.cs", "CollapseAndReExpandAllowOnlyTheNewestRequestToPublish",
-            "releaseFirst.Wait()", "releaseFirst", 1, "fixed in 46-29b part 2"),
-        ("W1ChildExpansionTests.cs", "SharedProviderLaneSerializesSiblingExpansionAndSkipsCanceledQueuedWork",
-            "releaseFirst.Wait()", "releaseFirst", 1, "fixed in 46-29b part 2"),
-        ("W1ChildExpansionTests.cs", "RefreshRejectsPublicationIntoTheDetachedExpandedNode",
-            "releaseChild.Wait()", "releaseChild", 1, "fixed in 46-29b part 2"),
-        ("W1ChildExpansionTests.cs", "ARefreshListsAKeptOpenFolderWhoseExpansionItCanceled",
-            "releaseChild.Wait()", "releaseChild", 1, "fixed in 46-29b part 2"),
-        ("W1ChildExpansionTests.cs", "ExpansionStartedDuringRefreshWaitsAndRejectsTheReplacedNodeBeforeProviderWork",
-            "releaseRefresh.Wait()", "releaseRefresh", 1, "fixed in 46-29b part 2"),
-        ("W1ChildExpansionTests.cs", "BulkExpansionStartedDuringRefreshUsesOnlyThePublishedReplacementTree",
-            "releaseRefresh.Wait()", "releaseRefresh", 1, "fixed in 46-29b part 2"),
-        ("W1ChildExpansionTests.cs", "CloseDuringRefreshCancelsDeferredOrdinaryExpansion",
-            "releaseRefresh.Wait()", "releaseRefresh", 1, "fixed in 46-29b part 2"),
-        ("W1ChildExpansionTests.cs", "CloseDuringRefreshCancelsDeferredBulkExpansion",
-            "releaseRefresh.Wait()", "releaseRefresh", 1, "fixed in 46-29b part 2"),
-        ("W1ChildExpansionTests.cs", "InteractiveCloseCancelsOrdinaryExpansionAndDefersUntilItDrains",
-            "releaseChild.Wait()", "releaseChild", 1, "fixed in 46-29b part 2"),
-        ("W1ChildExpansionTests.cs", "DirectDisposalWaitsForAdmittedChildProviderWithoutUiPumping",
-            "releaseChild.Wait()", "releaseChild", 1, "fixed in 46-29b part 2"),
-        ("W1HardeningTests.cs", "DirectDisposalJoinsActiveSessionLoadingBeforeRelease",
-            "releaseLoad.Wait()", "releaseLoad", 1, "fixed in 46-29b part 2"),
-        ("W1HardeningTests.cs", "APendingTreeRefreshIsAwaitedByApplicationClose",
-            "releaseProvider.Wait()", "releaseProvider", 1, "fixed in 46-29b part 2"),
-        ("W1HardeningTests.cs", "DirectDisposalJoinsAPendingTreeRefreshBeforeReleasingTheSession",
-            "releaseProvider.Wait()", "releaseProvider", 1, "fixed in 46-29b part 2"),
-        ("W1HardeningTests.cs", "DirectDisposalCancelsTreeRefreshAcrossCompletionPublication",
-            "cancellationToken.WaitHandle.WaitOne()", "cancellationToken.WaitHandle", 1, "fixed in 46-29b part 2"),
-        ("W1HardeningTests.cs", "DirectDisposalJoinsASupersededSidebarFilter",
-            "releaseFirstWorker.Wait()", "releaseFirstWorker", 1, "fixed in 46-29b part 2"),
-        ("W1HardeningTests.cs", "DirectDisposalJoinsBulkExpansionSessionWork",
-            "releaseExpansionWorker.Wait()", "releaseExpansionWorker", 1, "fixed in 46-29b part 2"),
-        ("W1HardeningTests.cs", "DirectDisposalJoinsImportSessionWork",
-            "releaseImportWorker.Wait()", "releaseImportWorker", 1, "fixed in 46-29b part 2"),
-        ("W1HardeningTests.cs", "FiveThousandItemRefreshReturnsWithinTheUiDispatchBudget",
-            "releaseProvider.Wait()", "releaseProvider", 1, "fixed in 46-29b part 2"),
-        ("W1HardeningTests.cs", "QueuedStaleTreePublicationCannotReplaceTheLatestGeneration",
-            "releaseSecondProvider.Wait()", "releaseSecondProvider", 1, "fixed in 46-29b part 2"),
-        ("QuickSwitcherRankCoordinatorTests.cs", "Rank",
-            "releaseFirst.Wait()", "releaseFirst", 1, "fixed in 46-29b part 2"),
-        ("QuickSwitcherRankCoordinatorTests.cs", "FirstRank",
-            "releaseFirst.Wait()", "releaseFirst", 1, "fixed in 46-29b part 2"),
-        ("QuickSwitcherRankCoordinatorTests.cs", "CancelledQueuedRankNeverEntersNativeWork",
-            "releaseFirst.Wait()", "releaseFirst", 1, "fixed in 46-29b part 2"),
         ("W2EditorInteractionTests.cs", "Deactivation_DropsDelayedCitationAndTerminalFailureState",
             "releaseCitation.Wait()", "releaseCitation", 1, "fixed in 46-29b part 3"),
         ("W2EditorInteractionTests.cs", "Deactivation_DropsDelayedCitationAndTerminalFailureState",
@@ -5355,9 +5309,10 @@ public sealed class TestWaitCensus
             "startBarrier.SignalAndWait()", "startBarrier", 3, "fixed in 46-29b part 3"),
     ];
 
-    /// <summary>The untimed parks <see cref="UntimedParkPins"/> held when
-    /// it was made: it may hold fewer, never more.</summary>
-    private const int UntimedParksOnMain = 30;
+    /// <summary>The untimed parks main still has, which
+    /// <see cref="UntimedParkPins"/> names: it may hold fewer, never
+    /// more.</summary>
+    private const int UntimedParksOnMain = 7;
 
     /// <summary>The gate's bounded <c>Thread.Join</c> calls on main, read by
     /// name: a new one is read and added here.</summary>
@@ -5527,7 +5482,7 @@ public sealed class TestWaitCensus
         int held = UntimedParkPins.Sum(entry => entry.Count);
         if (held > UntimedParksOnMain)
         {
-            faults.Add($"the list holds {held} untimed parks, past the {UntimedParksOnMain} on main when it was made: "
+            faults.Add($"the list holds {held} untimed parks, past the {UntimedParksOnMain} on main: "
                 + "a new untimed park waits with the park bound and takes no entry");
         }
         Assert.True(faults.Count == 0, "The untimed parks' named list:\n" + string.Join("\n", faults));

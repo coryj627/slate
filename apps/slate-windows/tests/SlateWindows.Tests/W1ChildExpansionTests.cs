@@ -26,6 +26,7 @@ public sealed class W1ChildExpansionTests
         var context = new PumpSynchronizationContext();
         using var childStarted = new ManualResetEventSlim();
         using var releaseChild = new ManualResetEventSlim();
+        bool childRanOut = false;
         int workerInvocation = 0;
         int providerThread = 0;
         int uiThread = Environment.CurrentManagedThreadId;
@@ -40,51 +41,63 @@ public sealed class W1ChildExpansionTests
                 {
                     providerThread = Environment.CurrentManagedThreadId;
                     childStarted.Set();
-                    releaseChild.Wait();
+                    if (!releaseChild.Wait(Parks.Bound))
+                    {
+                        Volatile.Write(ref childRanOut, true);
+                    }
                 }
 
                 work();
             }, cancellationToken));
-        await DrainUntilComplete(sidebar.TreeRefreshCompletion, context);
-        FileTreeNodeViewModel folder = Assert.Single(sidebar.RootNodes, node => node.Path == "folder");
-        var originalChildren = folder.Children;
-        int collectionMutations = 0;
-        int childrenReplacements = 0;
-        int publicationThread = 0;
-        originalChildren.CollectionChanged += (_, _) => collectionMutations++;
-        folder.PropertyChanged += (_, args) =>
+        try
         {
-            if (args.PropertyName == nameof(FileTreeNodeViewModel.Children))
+            await DrainUntilComplete(sidebar.TreeRefreshCompletion, context);
+            FileTreeNodeViewModel folder = Assert.Single(sidebar.RootNodes, node => node.Path == "folder");
+            var originalChildren = folder.Children;
+            int collectionMutations = 0;
+            int childrenReplacements = 0;
+            int publicationThread = 0;
+            originalChildren.CollectionChanged += (_, _) => collectionMutations++;
+            folder.PropertyChanged += (_, args) =>
             {
-                childrenReplacements++;
-                publicationThread = Environment.CurrentManagedThreadId;
-            }
-        };
+                if (args.PropertyName == nameof(FileTreeNodeViewModel.Children))
+                {
+                    childrenReplacements++;
+                    publicationThread = Environment.CurrentManagedThreadId;
+                }
+            };
 
-        folder.IsExpanded = true;
-        Task completion = sidebar.ChildExpansionCompletion;
+            folder.IsExpanded = true;
+            Task completion = sidebar.ChildExpansionCompletion;
 
-        Assert.True(childStarted.Wait(TimeSpan.FromSeconds(5)));
-        Assert.NotEqual(uiThread, providerThread);
-        Assert.True(folder.IsExpanded);
-        Assert.Equal(FileTreeChildLoadState.Loading, folder.ChildLoadState);
-        Assert.Single(folder.Children, node => node.IsPlaceholder && node.Name == "Loading…");
-        Assert.Equal(0, childrenReplacements);
-        Assert.Equal(0, collectionMutations);
+            Assert.True(childStarted.Wait(TimeSpan.FromSeconds(5)));
+            Assert.NotEqual(uiThread, providerThread);
+            Assert.True(folder.IsExpanded);
+            Assert.Equal(FileTreeChildLoadState.Loading, folder.ChildLoadState);
+            Assert.Single(folder.Children, node => node.IsPlaceholder && node.Name == "Loading…");
+            Assert.Equal(0, childrenReplacements);
+            Assert.Equal(0, collectionMutations);
 
-        releaseChild.Set();
-        await DrainUntilComplete(completion, context, TimeSpan.FromSeconds(15));
+            releaseChild.Set();
+            await DrainUntilComplete(completion, context, TimeSpan.FromSeconds(15));
 
-        Assert.Equal(FileTreeChildLoadState.Loaded, folder.ChildLoadState);
-        Assert.Equal(
-            FilesSidebarViewModel.MaxMaterializedDirectoryItems,
-            folder.Children.Count(node => !node.IsPlaceholder));
-        Assert.Single(folder.Children, node => node.IsPlaceholder);
-        Assert.Equal(1, childrenReplacements);
-        Assert.Equal(uiThread, publicationThread);
-        Assert.Equal(0, collectionMutations);
-        Assert.Equal(2, Volatile.Read(ref workerInvocation));
-        Assert.Contains("Showing the first 5,000 items", sidebar.Status, StringComparison.Ordinal);
+            Assert.Equal(FileTreeChildLoadState.Loaded, folder.ChildLoadState);
+            Assert.Equal(
+                FilesSidebarViewModel.MaxMaterializedDirectoryItems,
+                folder.Children.Count(node => !node.IsPlaceholder));
+            Assert.Single(folder.Children, node => node.IsPlaceholder);
+            Assert.Equal(1, childrenReplacements);
+            Assert.Equal(uiThread, publicationThread);
+            Assert.Equal(0, collectionMutations);
+            Assert.Equal(2, Volatile.Read(ref workerInvocation));
+            Assert.Contains("Showing the first 5,000 items", sidebar.Status, StringComparison.Ordinal);
+        }
+        finally
+        {
+            releaseChild.Set();
+        }
+
+        Assert.False(Volatile.Read(ref childRanOut), "the child provider's park ran out before the fact released it");
     }
 
     /// <summary>Plan 44 WB-6 (the red team's L3): the selection on the
@@ -132,6 +145,7 @@ public sealed class W1ChildExpansionTests
         var context = new PumpSynchronizationContext();
         using var firstStarted = new ManualResetEventSlim();
         using var releaseFirst = new ManualResetEventSlim();
+        bool firstRanOut = false;
         using var secondStarted = new ManualResetEventSlim();
         int workerInvocation = 0;
         var sidebar = CreateSidebar(
@@ -144,7 +158,10 @@ public sealed class W1ChildExpansionTests
                 if (invocation == 2)
                 {
                     firstStarted.Set();
-                    releaseFirst.Wait();
+                    if (!releaseFirst.Wait(Parks.Bound))
+                    {
+                        Volatile.Write(ref firstRanOut, true);
+                    }
                 }
                 else if (invocation == 3)
                 {
@@ -153,33 +170,42 @@ public sealed class W1ChildExpansionTests
 
                 work();
             }, cancellationToken));
-        await DrainUntilComplete(sidebar.TreeRefreshCompletion, context);
-        FileTreeNodeViewModel folder = Assert.Single(sidebar.RootNodes, node => node.Path == "folder");
-        int replacements = 0;
-        folder.PropertyChanged += (_, args) =>
+        try
         {
-            if (args.PropertyName == nameof(FileTreeNodeViewModel.Children))
+            await DrainUntilComplete(sidebar.TreeRefreshCompletion, context);
+            FileTreeNodeViewModel folder = Assert.Single(sidebar.RootNodes, node => node.Path == "folder");
+            int replacements = 0;
+            folder.PropertyChanged += (_, args) =>
             {
-                replacements++;
-            }
-        };
+                if (args.PropertyName == nameof(FileTreeNodeViewModel.Children))
+                {
+                    replacements++;
+                }
+            };
 
-        folder.IsExpanded = true;
-        Assert.True(firstStarted.Wait(TimeSpan.FromSeconds(5)));
-        folder.IsExpanded = false;
-        Assert.Equal(FileTreeChildLoadState.Unloaded, folder.ChildLoadState);
-        folder.IsExpanded = true;
-        Task completion = sidebar.ChildExpansionCompletion;
-        Assert.Equal(FileTreeChildLoadState.Loading, folder.ChildLoadState);
+            folder.IsExpanded = true;
+            Assert.True(firstStarted.Wait(TimeSpan.FromSeconds(5)));
+            folder.IsExpanded = false;
+            Assert.Equal(FileTreeChildLoadState.Unloaded, folder.ChildLoadState);
+            folder.IsExpanded = true;
+            Task completion = sidebar.ChildExpansionCompletion;
+            Assert.Equal(FileTreeChildLoadState.Loading, folder.ChildLoadState);
 
-        releaseFirst.Set();
-        Assert.True(secondStarted.Wait(TimeSpan.FromSeconds(5)));
-        await DrainUntilComplete(completion, context);
+            releaseFirst.Set();
+            Assert.True(secondStarted.Wait(TimeSpan.FromSeconds(5)));
+            await DrainUntilComplete(completion, context);
 
-        Assert.Equal(3, Volatile.Read(ref workerInvocation));
-        Assert.Equal(1, replacements);
-        Assert.Equal(FileTreeChildLoadState.Loaded, folder.ChildLoadState);
-        Assert.Single(folder.Children, node => node.Path == "folder/child.md");
+            Assert.Equal(3, Volatile.Read(ref workerInvocation));
+            Assert.Equal(1, replacements);
+            Assert.Equal(FileTreeChildLoadState.Loaded, folder.ChildLoadState);
+            Assert.Single(folder.Children, node => node.Path == "folder/child.md");
+        }
+        finally
+        {
+            releaseFirst.Set();
+        }
+
+        Assert.False(Volatile.Read(ref firstRanOut), "the first expansion's park ran out before the fact released it");
     }
 
     [Fact]
@@ -194,6 +220,7 @@ public sealed class W1ChildExpansionTests
         var context = new PumpSynchronizationContext();
         using var firstStarted = new ManualResetEventSlim();
         using var releaseFirst = new ManualResetEventSlim();
+        bool firstRanOut = false;
         using var secondStarted = new ManualResetEventSlim();
         int workerInvocations = 0;
         int activeProviders = 0;
@@ -212,7 +239,10 @@ public sealed class W1ChildExpansionTests
                     if (invocation == 2)
                     {
                         firstStarted.Set();
-                        releaseFirst.Wait();
+                        if (!releaseFirst.Wait(Parks.Bound))
+                        {
+                            Volatile.Write(ref firstRanOut, true);
+                        }
                     }
                     else if (invocation == 3)
                     {
@@ -226,30 +256,39 @@ public sealed class W1ChildExpansionTests
                     Interlocked.Decrement(ref activeProviders);
                 }
             }));
-        await DrainUntilComplete(sidebar.TreeRefreshCompletion, context);
-        FileTreeNodeViewModel first = Assert.Single(
-            sidebar.RootNodes,
-            node => node.Path == "first");
-        FileTreeNodeViewModel second = Assert.Single(
-            sidebar.RootNodes,
-            node => node.Path == "second");
+        try
+        {
+            await DrainUntilComplete(sidebar.TreeRefreshCompletion, context);
+            FileTreeNodeViewModel first = Assert.Single(
+                sidebar.RootNodes,
+                node => node.Path == "first");
+            FileTreeNodeViewModel second = Assert.Single(
+                sidebar.RootNodes,
+                node => node.Path == "second");
 
-        first.IsExpanded = true;
-        Assert.True(firstStarted.Wait(TimeSpan.FromSeconds(5)));
-        second.IsExpanded = true;
-        Task completion = sidebar.ChildExpansionCompletion;
+            first.IsExpanded = true;
+            Assert.True(firstStarted.Wait(TimeSpan.FromSeconds(5)));
+            second.IsExpanded = true;
+            Task completion = sidebar.ChildExpansionCompletion;
 
-        Assert.Equal(1, Volatile.Read(ref maximumProviders));
-        second.IsExpanded = false;
-        releaseFirst.Set();
-        await DrainUntilComplete(completion, context);
+            Assert.Equal(1, Volatile.Read(ref maximumProviders));
+            second.IsExpanded = false;
+            releaseFirst.Set();
+            await DrainUntilComplete(completion, context);
 
-        Assert.Equal(2, Volatile.Read(ref workerInvocations));
-        Assert.Equal(1, Volatile.Read(ref maximumProviders));
-        Assert.False(secondStarted.IsSet);
-        Assert.Single(first.Children, node => node.Path == "first/one.md");
-        Assert.Equal(FileTreeChildLoadState.Unloaded, second.ChildLoadState);
-        Assert.Single(second.Children, node => node.IsPlaceholder && node.Name == "Loading…");
+            Assert.Equal(2, Volatile.Read(ref workerInvocations));
+            Assert.Equal(1, Volatile.Read(ref maximumProviders));
+            Assert.False(secondStarted.IsSet);
+            Assert.Single(first.Children, node => node.Path == "first/one.md");
+            Assert.Equal(FileTreeChildLoadState.Unloaded, second.ChildLoadState);
+            Assert.Single(second.Children, node => node.IsPlaceholder && node.Name == "Loading…");
+        }
+        finally
+        {
+            releaseFirst.Set();
+        }
+
+        Assert.False(Volatile.Read(ref firstRanOut), "the first expansion's park ran out before the fact released it");
     }
 
     /// <summary>A refresh that lets go of an expanded folder's row — the
@@ -272,6 +311,7 @@ public sealed class W1ChildExpansionTests
         var context = new PumpSynchronizationContext();
         using var childStarted = new ManualResetEventSlim();
         using var releaseChild = new ManualResetEventSlim();
+        bool childRanOut = false;
         int workerInvocation = 0;
         var sidebar = CreateSidebar(
             session,
@@ -282,33 +322,45 @@ public sealed class W1ChildExpansionTests
                 if (Interlocked.Increment(ref workerInvocation) == 2)
                 {
                     childStarted.Set();
-                    releaseChild.Wait();
+                    if (!releaseChild.Wait(Parks.Bound))
+                    {
+                        Volatile.Write(ref childRanOut, true);
+                    }
                 }
 
                 work();
             }, cancellationToken));
-        await DrainUntilComplete(sidebar.TreeRefreshCompletion, context);
-        FileTreeNodeViewModel detached = Assert.Single(sidebar.RootNodes, node => node.Path == "folder");
+        try
+        {
+            await DrainUntilComplete(sidebar.TreeRefreshCompletion, context);
+            FileTreeNodeViewModel detached = Assert.Single(sidebar.RootNodes, node => node.Path == "folder");
 
-        detached.IsExpanded = true;
-        Task childCompletion = sidebar.ChildExpansionCompletion;
-        Assert.True(childStarted.Wait(TimeSpan.FromSeconds(5)));
-        ObservableCollection<FileTreeNodeViewModel> published = sidebar.RootNodes;
-        _ = session.RenameFolderWithNote("folder", "moved");
-        sidebar.Refresh();
-        Task refreshCompletion = sidebar.TreeRefreshCompletion;
-        releaseChild.Set();
-        await DrainUntilComplete(Task.WhenAll(childCompletion, refreshCompletion), context);
+            detached.IsExpanded = true;
+            Task childCompletion = sidebar.ChildExpansionCompletion;
+            Assert.True(childStarted.Wait(TimeSpan.FromSeconds(5)));
+            ObservableCollection<FileTreeNodeViewModel> published = sidebar.RootNodes;
+            _ = session.RenameFolderWithNote("folder", "moved");
+            sidebar.Refresh();
+            Task refreshCompletion = sidebar.TreeRefreshCompletion;
+            releaseChild.Set();
+            await DrainUntilComplete(Task.WhenAll(childCompletion, refreshCompletion), context);
 
-        Assert.Same(published, sidebar.RootNodes);
-        Assert.Equal(FileTreeChildLoadState.Failed, detached.ChildLoadState);
-        Assert.Single(
-            detached.Children,
-            node => node.IsPlaceholder
-                && node.Name == "Folder loading was canceled. Collapse and expand to retry.");
-        Assert.DoesNotContain(sidebar.RootNodes, node => ReferenceEquals(node, detached));
-        FileTreeNodeViewModel current = Assert.Single(sidebar.RootNodes, node => node.Path == "moved");
-        Assert.NotSame(detached, current);
+            Assert.Same(published, sidebar.RootNodes);
+            Assert.Equal(FileTreeChildLoadState.Failed, detached.ChildLoadState);
+            Assert.Single(
+                detached.Children,
+                node => node.IsPlaceholder
+                    && node.Name == "Folder loading was canceled. Collapse and expand to retry.");
+            Assert.DoesNotContain(sidebar.RootNodes, node => ReferenceEquals(node, detached));
+            FileTreeNodeViewModel current = Assert.Single(sidebar.RootNodes, node => node.Path == "moved");
+            Assert.NotSame(detached, current);
+        }
+        finally
+        {
+            releaseChild.Set();
+        }
+
+        Assert.False(Volatile.Read(ref childRanOut), "the child provider's park ran out before the fact released it");
     }
 
     /// <summary>Plan 44 WB-6: a refresh keeps an open folder it did not
@@ -326,6 +378,7 @@ public sealed class W1ChildExpansionTests
         var context = new PumpSynchronizationContext();
         using var childStarted = new ManualResetEventSlim();
         using var releaseChild = new ManualResetEventSlim();
+        bool childRanOut = false;
         int workerInvocation = 0;
         var sidebar = CreateSidebar(
             session,
@@ -336,35 +389,47 @@ public sealed class W1ChildExpansionTests
                 if (Interlocked.Increment(ref workerInvocation) == 2)
                 {
                     childStarted.Set();
-                    releaseChild.Wait();
+                    if (!releaseChild.Wait(Parks.Bound))
+                    {
+                        Volatile.Write(ref childRanOut, true);
+                    }
                 }
 
                 work();
             }, cancellationToken));
-        await DrainUntilComplete(sidebar.TreeRefreshCompletion, context);
-        FileTreeNodeViewModel folder = Assert.Single(sidebar.RootNodes, node => node.Path == "folder");
-        var shown = new List<string>();
-        folder.PropertyChanged += (_, e) =>
+        try
         {
-            if (e.PropertyName == nameof(FileTreeNodeViewModel.Children))
+            await DrainUntilComplete(sidebar.TreeRefreshCompletion, context);
+            FileTreeNodeViewModel folder = Assert.Single(sidebar.RootNodes, node => node.Path == "folder");
+            var shown = new List<string>();
+            folder.PropertyChanged += (_, e) =>
             {
-                shown.Add(string.Join(" | ", folder.Children.Select(node => node.Name)));
-            }
-        };
+                if (e.PropertyName == nameof(FileTreeNodeViewModel.Children))
+                {
+                    shown.Add(string.Join(" | ", folder.Children.Select(node => node.Name)));
+                }
+            };
 
-        folder.IsExpanded = true;
-        Task childCompletion = sidebar.ChildExpansionCompletion;
-        Assert.True(childStarted.Wait(TimeSpan.FromSeconds(5)));
-        sidebar.Refresh();
-        Task refreshCompletion = sidebar.TreeRefreshCompletion;
-        releaseChild.Set();
-        await DrainUntilComplete(Task.WhenAll(childCompletion, refreshCompletion), context);
+            folder.IsExpanded = true;
+            Task childCompletion = sidebar.ChildExpansionCompletion;
+            Assert.True(childStarted.Wait(TimeSpan.FromSeconds(5)));
+            sidebar.Refresh();
+            Task refreshCompletion = sidebar.TreeRefreshCompletion;
+            releaseChild.Set();
+            await DrainUntilComplete(Task.WhenAll(childCompletion, refreshCompletion), context);
 
-        Assert.Same(folder, Assert.Single(sidebar.RootNodes, node => node.Path == "folder"));
-        Assert.Contains("Folder loading was canceled. Collapse and expand to retry.", shown);
-        Assert.True(folder.IsExpanded);
-        Assert.Equal(FileTreeChildLoadState.Loaded, folder.ChildLoadState);
-        Assert.Single(folder.Children, node => node.Path == "folder/child.md");
+            Assert.Same(folder, Assert.Single(sidebar.RootNodes, node => node.Path == "folder"));
+            Assert.Contains("Folder loading was canceled. Collapse and expand to retry.", shown);
+            Assert.True(folder.IsExpanded);
+            Assert.Equal(FileTreeChildLoadState.Loaded, folder.ChildLoadState);
+            Assert.Single(folder.Children, node => node.Path == "folder/child.md");
+        }
+        finally
+        {
+            releaseChild.Set();
+        }
+
+        Assert.False(Volatile.Read(ref childRanOut), "the child provider's park ran out before the fact released it");
     }
 
     /// <summary>A row a refresh let go of — its folder renamed, so the
@@ -421,6 +486,7 @@ public sealed class W1ChildExpansionTests
         var context = new PumpSynchronizationContext();
         using var refreshStarted = new ManualResetEventSlim();
         using var releaseRefresh = new ManualResetEventSlim();
+        bool refreshRanOut = false;
         int workerInvocations = 0;
         var sidebar = CreateSidebar(
             session,
@@ -431,30 +497,42 @@ public sealed class W1ChildExpansionTests
                 if (Interlocked.Increment(ref workerInvocations) == 2)
                 {
                     refreshStarted.Set();
-                    releaseRefresh.Wait();
+                    if (!releaseRefresh.Wait(Parks.Bound))
+                    {
+                        Volatile.Write(ref refreshRanOut, true);
+                    }
                 }
 
                 work();
             }, cancellationToken));
-        await DrainUntilComplete(sidebar.TreeRefreshCompletion, context);
-        FileTreeNodeViewModel detached = Assert.Single(
-            sidebar.RootNodes,
-            node => node.Path == "folder");
+        try
+        {
+            await DrainUntilComplete(sidebar.TreeRefreshCompletion, context);
+            FileTreeNodeViewModel detached = Assert.Single(
+                sidebar.RootNodes,
+                node => node.Path == "folder");
 
-        sidebar.Refresh();
-        Task refresh = sidebar.TreeRefreshCompletion;
-        Assert.True(refreshStarted.Wait(TimeSpan.FromSeconds(5)));
-        detached.IsExpanded = true;
-        Task expansion = sidebar.ChildExpansionCompletion;
+            sidebar.Refresh();
+            Task refresh = sidebar.TreeRefreshCompletion;
+            Assert.True(refreshStarted.Wait(TimeSpan.FromSeconds(5)));
+            detached.IsExpanded = true;
+            Task expansion = sidebar.ChildExpansionCompletion;
 
-        Assert.Equal(2, Volatile.Read(ref workerInvocations));
-        releaseRefresh.Set();
-        await DrainUntilComplete(Task.WhenAll(refresh, expansion), context);
+            Assert.Equal(2, Volatile.Read(ref workerInvocations));
+            releaseRefresh.Set();
+            await DrainUntilComplete(Task.WhenAll(refresh, expansion), context);
 
-        Assert.Equal(2, Volatile.Read(ref workerInvocations));
-        Assert.NotSame(
-            detached,
-            Assert.Single(sidebar.RootNodes, node => node.Path == "folder"));
+            Assert.Equal(2, Volatile.Read(ref workerInvocations));
+            Assert.NotSame(
+                detached,
+                Assert.Single(sidebar.RootNodes, node => node.Path == "folder"));
+        }
+        finally
+        {
+            releaseRefresh.Set();
+        }
+
+        Assert.False(Volatile.Read(ref refreshRanOut), "the refresh's park ran out before the fact released it");
     }
 
     /// <summary>Expand Loaded pressed while a refresh is in flight waits for
@@ -472,6 +550,7 @@ public sealed class W1ChildExpansionTests
         var context = new PumpSynchronizationContext();
         using var refreshStarted = new ManualResetEventSlim();
         using var releaseRefresh = new ManualResetEventSlim();
+        bool refreshRanOut = false;
         int workerInvocations = 0;
         var sidebar = CreateSidebar(
             session,
@@ -482,37 +561,49 @@ public sealed class W1ChildExpansionTests
                 if (Interlocked.Increment(ref workerInvocations) == 2)
                 {
                     refreshStarted.Set();
-                    releaseRefresh.Wait();
+                    if (!releaseRefresh.Wait(Parks.Bound))
+                    {
+                        Volatile.Write(ref refreshRanOut, true);
+                    }
                 }
 
                 work();
             }, cancellationToken));
-        await DrainUntilComplete(sidebar.TreeRefreshCompletion, context);
-        FileTreeNodeViewModel detached = Assert.Single(
-            sidebar.RootNodes,
-            node => node.Path == "folder");
+        try
+        {
+            await DrainUntilComplete(sidebar.TreeRefreshCompletion, context);
+            FileTreeNodeViewModel detached = Assert.Single(
+                sidebar.RootNodes,
+                node => node.Path == "folder");
 
-        ObservableCollection<FileTreeNodeViewModel> published = sidebar.RootNodes;
-        _ = session.RenameFolderWithNote("folder", "moved");
-        sidebar.Refresh();
-        Task refresh = sidebar.TreeRefreshCompletion;
-        Assert.True(refreshStarted.Wait(TimeSpan.FromSeconds(5)));
-        sidebar.ExpandLoadedCommand.Execute(null);
-        Task expansion = sidebar.ExpandLoadedCompletion;
+            ObservableCollection<FileTreeNodeViewModel> published = sidebar.RootNodes;
+            _ = session.RenameFolderWithNote("folder", "moved");
+            sidebar.Refresh();
+            Task refresh = sidebar.TreeRefreshCompletion;
+            Assert.True(refreshStarted.Wait(TimeSpan.FromSeconds(5)));
+            sidebar.ExpandLoadedCommand.Execute(null);
+            Task expansion = sidebar.ExpandLoadedCompletion;
 
-        Assert.Equal(2, Volatile.Read(ref workerInvocations));
-        releaseRefresh.Set();
-        await DrainUntilComplete(Task.WhenAll(refresh, expansion), context);
+            Assert.Equal(2, Volatile.Read(ref workerInvocations));
+            releaseRefresh.Set();
+            await DrainUntilComplete(Task.WhenAll(refresh, expansion), context);
 
-        Assert.Same(published, sidebar.RootNodes);
-        FileTreeNodeViewModel current = Assert.Single(
-            sidebar.RootNodes,
-            node => node.Path == "moved");
-        Assert.NotSame(detached, current);
-        Assert.False(detached.IsExpanded);
-        Assert.True(current.IsExpanded);
-        Assert.Single(current.Children, node => node.Path == "moved/child.md");
-        Assert.Equal(3, Volatile.Read(ref workerInvocations));
+            Assert.Same(published, sidebar.RootNodes);
+            FileTreeNodeViewModel current = Assert.Single(
+                sidebar.RootNodes,
+                node => node.Path == "moved");
+            Assert.NotSame(detached, current);
+            Assert.False(detached.IsExpanded);
+            Assert.True(current.IsExpanded);
+            Assert.Single(current.Children, node => node.Path == "moved/child.md");
+            Assert.Equal(3, Volatile.Read(ref workerInvocations));
+        }
+        finally
+        {
+            releaseRefresh.Set();
+        }
+
+        Assert.False(Volatile.Read(ref refreshRanOut), "the refresh's park ran out before the fact released it");
     }
 
     [Fact]
@@ -524,6 +615,7 @@ public sealed class W1ChildExpansionTests
         var context = new PumpSynchronizationContext();
         using var refreshStarted = new ManualResetEventSlim();
         using var releaseRefresh = new ManualResetEventSlim();
+        bool refreshRanOut = false;
         int workerInvocations = 0;
         using var lifecycle = CreateLifecycle(
             fixture.Root,
@@ -533,36 +625,48 @@ public sealed class W1ChildExpansionTests
                 if (Interlocked.Increment(ref workerInvocations) == 2)
                 {
                     refreshStarted.Set();
-                    releaseRefresh.Wait();
+                    if (!releaseRefresh.Wait(Parks.Bound))
+                    {
+                        Volatile.Write(ref refreshRanOut, true);
+                    }
                 }
 
                 work();
             }, cancellationToken));
-        await OpenDrainingAsync(lifecycle, fixture.Root, context);
-        FilesSidebarViewModel sidebar = Assert.IsType<FilesSidebarViewModel>(
-            lifecycle.FileSidebar);
-        await DrainUntilComplete(sidebar.TreeRefreshCompletion, context);
-        FileTreeNodeViewModel folder = Assert.Single(
-            sidebar.RootNodes,
-            node => node.Path == "folder");
+        try
+        {
+            await OpenDrainingAsync(lifecycle, fixture.Root, context);
+            FilesSidebarViewModel sidebar = Assert.IsType<FilesSidebarViewModel>(
+                lifecycle.FileSidebar);
+            await DrainUntilComplete(sidebar.TreeRefreshCompletion, context);
+            FileTreeNodeViewModel folder = Assert.Single(
+                sidebar.RootNodes,
+                node => node.Path == "folder");
 
-        sidebar.Refresh();
-        Task refresh = sidebar.TreeRefreshCompletion;
-        Assert.True(refreshStarted.Wait(TimeSpan.FromSeconds(5)));
-        folder.IsExpanded = true;
-        Task expansion = sidebar.ChildExpansionCompletion;
+            sidebar.Refresh();
+            Task refresh = sidebar.TreeRefreshCompletion;
+            Assert.True(refreshStarted.Wait(TimeSpan.FromSeconds(5)));
+            folder.IsExpanded = true;
+            Task expansion = sidebar.ChildExpansionCompletion;
 
-        Assert.False(lifecycle.PrepareForApplicationClose());
-        releaseRefresh.Set();
-        await DrainUntilComplete(Task.WhenAll(refresh, expansion), context);
+            Assert.False(lifecycle.PrepareForApplicationClose());
+            releaseRefresh.Set();
+            await DrainUntilComplete(Task.WhenAll(refresh, expansion), context);
 
-        Assert.Equal(2, Volatile.Read(ref workerInvocations));
-        Assert.Equal(FileTreeChildLoadState.Failed, folder.ChildLoadState);
-        Assert.Single(
-            folder.Children,
-            node => node.IsPlaceholder
-                && node.Name == "Folder loading was canceled. Collapse and expand to retry.");
-        Assert.True(lifecycle.PrepareForApplicationClose());
+            Assert.Equal(2, Volatile.Read(ref workerInvocations));
+            Assert.Equal(FileTreeChildLoadState.Failed, folder.ChildLoadState);
+            Assert.Single(
+                folder.Children,
+                node => node.IsPlaceholder
+                    && node.Name == "Folder loading was canceled. Collapse and expand to retry.");
+            Assert.True(lifecycle.PrepareForApplicationClose());
+        }
+        finally
+        {
+            releaseRefresh.Set();
+        }
+
+        Assert.False(Volatile.Read(ref refreshRanOut), "the refresh's park ran out before the fact released it");
     }
 
     [Fact]
@@ -574,6 +678,7 @@ public sealed class W1ChildExpansionTests
         var context = new PumpSynchronizationContext();
         using var refreshStarted = new ManualResetEventSlim();
         using var releaseRefresh = new ManualResetEventSlim();
+        bool refreshRanOut = false;
         int workerInvocations = 0;
         using var lifecycle = CreateLifecycle(
             fixture.Root,
@@ -583,33 +688,45 @@ public sealed class W1ChildExpansionTests
                 if (Interlocked.Increment(ref workerInvocations) == 2)
                 {
                     refreshStarted.Set();
-                    releaseRefresh.Wait();
+                    if (!releaseRefresh.Wait(Parks.Bound))
+                    {
+                        Volatile.Write(ref refreshRanOut, true);
+                    }
                 }
 
                 work();
             }, cancellationToken));
-        await OpenDrainingAsync(lifecycle, fixture.Root, context);
-        FilesSidebarViewModel sidebar = Assert.IsType<FilesSidebarViewModel>(
-            lifecycle.FileSidebar);
-        await DrainUntilComplete(sidebar.TreeRefreshCompletion, context);
-        FileTreeNodeViewModel folder = Assert.Single(
-            sidebar.RootNodes,
-            node => node.Path == "folder");
+        try
+        {
+            await OpenDrainingAsync(lifecycle, fixture.Root, context);
+            FilesSidebarViewModel sidebar = Assert.IsType<FilesSidebarViewModel>(
+                lifecycle.FileSidebar);
+            await DrainUntilComplete(sidebar.TreeRefreshCompletion, context);
+            FileTreeNodeViewModel folder = Assert.Single(
+                sidebar.RootNodes,
+                node => node.Path == "folder");
 
-        sidebar.Refresh();
-        Task refresh = sidebar.TreeRefreshCompletion;
-        Assert.True(refreshStarted.Wait(TimeSpan.FromSeconds(5)));
-        sidebar.ExpandLoadedCommand.Execute(null);
-        Task expansion = sidebar.ExpandLoadedCompletion;
+            sidebar.Refresh();
+            Task refresh = sidebar.TreeRefreshCompletion;
+            Assert.True(refreshStarted.Wait(TimeSpan.FromSeconds(5)));
+            sidebar.ExpandLoadedCommand.Execute(null);
+            Task expansion = sidebar.ExpandLoadedCompletion;
 
-        Assert.False(lifecycle.PrepareForApplicationClose());
-        releaseRefresh.Set();
-        await DrainUntilComplete(Task.WhenAll(refresh, expansion), context);
+            Assert.False(lifecycle.PrepareForApplicationClose());
+            releaseRefresh.Set();
+            await DrainUntilComplete(Task.WhenAll(refresh, expansion), context);
 
-        Assert.Equal(2, Volatile.Read(ref workerInvocations));
-        Assert.False(folder.IsExpanded);
-        Assert.False(sidebar.IsExpandingLoaded);
-        Assert.True(lifecycle.PrepareForApplicationClose());
+            Assert.Equal(2, Volatile.Read(ref workerInvocations));
+            Assert.False(folder.IsExpanded);
+            Assert.False(sidebar.IsExpandingLoaded);
+            Assert.True(lifecycle.PrepareForApplicationClose());
+        }
+        finally
+        {
+            releaseRefresh.Set();
+        }
+
+        Assert.False(Volatile.Read(ref refreshRanOut), "the refresh's park ran out before the fact released it");
     }
 
     [Fact]
@@ -708,6 +825,7 @@ public sealed class W1ChildExpansionTests
         var context = new PumpSynchronizationContext();
         using var childStarted = new ManualResetEventSlim();
         using var releaseChild = new ManualResetEventSlim();
+        bool childRanOut = false;
         int workerInvocation = 0;
         using var lifecycle = CreateLifecycle(
             fixture.Root,
@@ -717,37 +835,49 @@ public sealed class W1ChildExpansionTests
                 if (Interlocked.Increment(ref workerInvocation) == 2)
                 {
                     childStarted.Set();
-                    releaseChild.Wait();
+                    if (!releaseChild.Wait(Parks.Bound))
+                    {
+                        Volatile.Write(ref childRanOut, true);
+                    }
                 }
 
                 work();
             }, cancellationToken));
-        await OpenDrainingAsync(lifecycle, fixture.Root, context);
-        FilesSidebarViewModel sidebar = Assert.IsType<FilesSidebarViewModel>(lifecycle.FileSidebar);
-        await DrainUntilComplete(sidebar.TreeRefreshCompletion, context);
-        FileTreeNodeViewModel folder = Assert.Single(sidebar.RootNodes, node => node.Path == "folder");
+        try
+        {
+            await OpenDrainingAsync(lifecycle, fixture.Root, context);
+            FilesSidebarViewModel sidebar = Assert.IsType<FilesSidebarViewModel>(lifecycle.FileSidebar);
+            await DrainUntilComplete(sidebar.TreeRefreshCompletion, context);
+            FileTreeNodeViewModel folder = Assert.Single(sidebar.RootNodes, node => node.Path == "folder");
 
-        folder.IsExpanded = true;
-        Task completion = sidebar.ChildExpansionCompletion;
-        Assert.True(childStarted.Wait(TimeSpan.FromSeconds(5)));
-        Assert.False(lifecycle.PrepareForApplicationClose());
+            folder.IsExpanded = true;
+            Task completion = sidebar.ChildExpansionCompletion;
+            Assert.True(childStarted.Wait(TimeSpan.FromSeconds(5)));
+            Assert.False(lifecycle.PrepareForApplicationClose());
 
-        Assert.False(releaseChild.IsSet);
-        Assert.Contains("Folder expansion cancellation requested", lifecycle.StatusText);
-        releaseChild.Set();
-        await completion.WaitAsync(TimeSpan.FromSeconds(5));
-        context.Drain();
+            Assert.False(releaseChild.IsSet);
+            Assert.Contains("Folder expansion cancellation requested", lifecycle.StatusText);
+            releaseChild.Set();
+            await completion.WaitAsync(TimeSpan.FromSeconds(5));
+            context.Drain();
 
-        const string canceled = "Folder loading was canceled. Collapse and expand to retry.";
-        Assert.Equal(FileTreeChildLoadState.Failed, folder.ChildLoadState);
-        Assert.Single(folder.Children, node => node.IsPlaceholder && node.Name == canceled);
-        folder.IsExpanded = false;
-        folder.IsExpanded = true;
-        await DrainUntilComplete(sidebar.ChildExpansionCompletion, context);
+            const string canceled = "Folder loading was canceled. Collapse and expand to retry.";
+            Assert.Equal(FileTreeChildLoadState.Failed, folder.ChildLoadState);
+            Assert.Single(folder.Children, node => node.IsPlaceholder && node.Name == canceled);
+            folder.IsExpanded = false;
+            folder.IsExpanded = true;
+            await DrainUntilComplete(sidebar.ChildExpansionCompletion, context);
 
-        Assert.Equal(FileTreeChildLoadState.Loaded, folder.ChildLoadState);
-        Assert.Single(folder.Children, node => node.Path == "folder/child.md");
-        Assert.True(lifecycle.PrepareForApplicationClose());
+            Assert.Equal(FileTreeChildLoadState.Loaded, folder.ChildLoadState);
+            Assert.Single(folder.Children, node => node.Path == "folder/child.md");
+            Assert.True(lifecycle.PrepareForApplicationClose());
+        }
+        finally
+        {
+            releaseChild.Set();
+        }
+
+        Assert.False(Volatile.Read(ref childRanOut), "the child provider's park ran out before the fact released it");
     }
 
     [Fact]
@@ -759,6 +889,7 @@ public sealed class W1ChildExpansionTests
         var context = new PumpSynchronizationContext();
         using var childStarted = new ManualResetEventSlim();
         using var releaseChild = new ManualResetEventSlim();
+        bool childRanOut = false;
         int workerInvocation = 0;
         var lifecycle = CreateLifecycle(
             fixture.Root,
@@ -768,25 +899,37 @@ public sealed class W1ChildExpansionTests
                 if (Interlocked.Increment(ref workerInvocation) == 2)
                 {
                     childStarted.Set();
-                    releaseChild.Wait();
+                    if (!releaseChild.Wait(Parks.Bound))
+                    {
+                        Volatile.Write(ref childRanOut, true);
+                    }
                 }
 
                 work();
             }, cancellationToken));
-        await OpenDrainingAsync(lifecycle, fixture.Root, context);
-        FilesSidebarViewModel sidebar = Assert.IsType<FilesSidebarViewModel>(lifecycle.FileSidebar);
-        await DrainUntilComplete(sidebar.TreeRefreshCompletion, context);
-        FileTreeNodeViewModel folder = Assert.Single(sidebar.RootNodes, node => node.Path == "folder");
-        folder.IsExpanded = true;
-        Assert.True(childStarted.Wait(TimeSpan.FromSeconds(5)));
+        try
+        {
+            await OpenDrainingAsync(lifecycle, fixture.Root, context);
+            FilesSidebarViewModel sidebar = Assert.IsType<FilesSidebarViewModel>(lifecycle.FileSidebar);
+            await DrainUntilComplete(sidebar.TreeRefreshCompletion, context);
+            FileTreeNodeViewModel folder = Assert.Single(sidebar.RootNodes, node => node.Path == "folder");
+            folder.IsExpanded = true;
+            Assert.True(childStarted.Wait(TimeSpan.FromSeconds(5)));
 
-        Task dispose = Task.Run(lifecycle.Dispose);
-        Assert.True(SpinWait.SpinUntil(
-            () => sidebar.SessionShutdownStarted,
-            TimeSpan.FromSeconds(5)));
-        Assert.False(dispose.IsCompleted);
-        releaseChild.Set();
-        await dispose.WaitAsync(TimeSpan.FromSeconds(5));
+            Task dispose = Task.Run(lifecycle.Dispose);
+            Assert.True(SpinWait.SpinUntil(
+                () => sidebar.SessionShutdownStarted,
+                TimeSpan.FromSeconds(5)));
+            Assert.False(dispose.IsCompleted);
+            releaseChild.Set();
+            await dispose.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        finally
+        {
+            releaseChild.Set();
+        }
+
+        Assert.False(Volatile.Read(ref childRanOut), "the child provider's park ran out before the fact released it");
     }
 
     private static VaultLifecycleViewModel CreateLifecycle(
