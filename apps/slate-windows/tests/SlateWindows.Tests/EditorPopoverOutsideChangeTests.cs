@@ -2482,6 +2482,40 @@ public sealed class EditorPopoverOutsideChangeTests
         Assert.Empty(witness.Posts);
     });
 
+    /// <summary>Plan 47 CB-46 (#1955 comment 7562081049, point 1): the card's
+    /// own view is no Tab stop. Tab from Open source lands on the card's header,
+    /// the disclosure its title names, and Shift+Tab from the header goes back to
+    /// Open source, with no unnamed stop between them. The view still takes the
+    /// keys when asked, as the popover's landing needs (CB-38b).</summary>
+    [Fact]
+    public void TabFromOpenSourceLandsOnTheCardsHeader() => Run(bench =>
+    {
+        bench.OpenThePopover("open-source");
+        Button open = Assert.IsType<Button>(bench.PlaceTheKeys("open-source"));
+        var card = (EditorEmbedPreviewView)bench.Card();
+        Expander disclosure = Assert.IsType<Expander>(card.Content);
+        Assert.Equal(bench.Interactions.PopoverEmbedRoot?.Title, AutomationProperties.GetName(disclosure));
+
+        Assert.True(open.MoveFocus(new TraversalRequest(FocusNavigationDirection.Next)), "premise: Tab from Open source went nowhere");
+        bench.Settle();
+
+        Assert.False(Keyboard.FocusedElement is EditorEmbedPreviewView, $"Tab from Open source rested on the card's unnamed view ({bench.Where})");
+        var header = Assert.IsAssignableFrom<FrameworkElement>(Keyboard.FocusedElement);
+        Assert.True(
+            ReferenceEquals(disclosure, header) || ReferenceEquals(disclosure, header.TemplatedParent),
+            $"Tab from Open source went to {bench.Where}, not the card's header");
+        Assert.Same(FirstStopIn(card), header);
+
+        Assert.True(header.MoveFocus(new TraversalRequest(FocusNavigationDirection.Previous)), "premise: Shift+Tab from the card's header went nowhere");
+        bench.Settle();
+
+        Assert.True(ReferenceEquals(open, Keyboard.FocusedElement), $"Shift+Tab from the card's header went to {bench.Where}, not Open source");
+        Assert.True(card.Focus(), "the card's view refused the keys when asked");
+        bench.Settle();
+
+        Assert.True(ReferenceEquals(card, Keyboard.FocusedElement), $"the keys asked onto the card's view went to {bench.Where}");
+    });
+
     // ---- The bench -----------------------------------------------------------------
 
     private static bool IsTheWatchersSentence(string post) =>
