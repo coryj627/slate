@@ -407,7 +407,9 @@ public sealed class SidebarTagFilterTests
         Assert.Equal(["a/b", "a/d"], [.. a.Children.Select(tag => tag.Full)]);
         Assert.Equal(["a/b/c"], [.. a.Children[0].Children.Select(tag => tag.Full)]);
         Assert.Equal(["e/f"], [.. sidebar.Tags[1].Children.Select(tag => tag.Full)]);
-        sidebar.BeginSessionShutdownAndCaptureWork().SessionWork.Wait(TimeSpan.FromSeconds(10));
+        Assert.True(
+            sidebar.BeginSessionShutdownAndCaptureWork().SessionWork.Wait(TimeSpan.FromSeconds(10)),
+            "the sidebar's session work was still running 10 s after its shutdown began");
     }
 
     /// <summary>WB-25 (codex round 1): core refuses a page whose index
@@ -470,7 +472,9 @@ public sealed class SidebarTagFilterTests
 
         Assert.Equal(FilesSidebarViewModel.MaxTagTreeRestarts + 1, requested.Count);
         Assert.StartsWith("Could not load tags", sidebar.Status, StringComparison.Ordinal);
-        sidebar.BeginSessionShutdownAndCaptureWork().SessionWork.Wait(TimeSpan.FromSeconds(10));
+        Assert.True(
+            sidebar.BeginSessionShutdownAndCaptureWork().SessionWork.Wait(TimeSpan.FromSeconds(10)),
+            "the sidebar's session work was still running 10 s after its shutdown began");
     }
 
     /// <summary>A sidebar whose tree publications and filter runs the fact

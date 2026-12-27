@@ -32,10 +32,13 @@ namespace SlateWindows.Tests;
 /// guards that every element a screen reader holds stays alive and shown;
 /// CB-41's step 0 measured that the elements survived even <c>main</c>'s
 /// rebuild, and a peer the test held in process would be kept whatever WPF
-/// did. The client is the test project's first; the facts sit in a collection
-/// of their own that runs alone, so no other test runs in the process while it
-/// is connected, and each connect and dispose logs whether UI Automation
-/// counts a client as listening (Call 5).
+/// did. It is not the test project's first in-process client:
+/// <c>CanvasRendererPeerTests</c>, <c>EditorSemanticTextRangeTests</c> and
+/// <c>LayoutItemsControlTests</c> connect their own, so the process-wide
+/// listening Call 5 logs predates these facts. The facts sit in a collection
+/// of their own that runs alone, so no other test runs in the process while
+/// the client is connected, and each connect and dispose logs whether UI
+/// Automation counts a client as listening (Call 5).
 /// </para>
 /// <para>
 /// The vault (<see cref="OpenVault"/>): <c>a-folder</c> (<c>child.md</c>,
@@ -1266,8 +1269,9 @@ public sealed class FilesPinRowsTests
     }
 }
 
-/// <summary>Plan 47 CB-41: the pin facts' UI Automation client is the test
-/// project's first, and a connected client turns on what the process raises
-/// for listeners, so the facts run alone.</summary>
+/// <summary>Plan 47 CB-41: a connected UI Automation client turns on what the
+/// process raises for listeners, so the pin facts, whose client stays
+/// connected through each fact, run alone. Other classes connect in-process
+/// clients too (<see cref="FilesPinRowsTests"/>' remarks).</summary>
 [CollectionDefinition(nameof(FilesPinRowsCollection), DisableParallelization = true)]
 public sealed class FilesPinRowsCollection;

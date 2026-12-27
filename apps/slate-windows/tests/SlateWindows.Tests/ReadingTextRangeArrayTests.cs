@@ -151,7 +151,7 @@ public sealed class ReadingTextRangeArrayTests
     /// view and keeps a line whose top only touches its bottom edge, zero high on that edge.
     /// Whether a line does depends on the view's height (#2139: a GitHub-hosted runner's
     /// 409-pixel view put the top of a line on its bottom edge), so the premise takes a line
-    /// zero high on an edge, and
+    /// zero high on that edge, and
     /// <see cref="TheSelectAllRectanglesAreWpfsOwnWithALineOnTheViewsBottomEdge"/> puts one there
     /// on any desktop.</summary>
     [Fact]
@@ -240,7 +240,7 @@ public sealed class ReadingTextRangeArrayTests
         List<Rect> after = Quads(wpfsOwn());
         string what = $"for the line {chosen}, a scroll of {pixels} px, the offset {before} to {surface.VerticalOffset}; the view {view}; WPF's rectangles {string.Join("; ", after)}";
         TestContext.Current.TestOutputHelper?.WriteLine($"the bottom edge at scale {scale}: {what}");
-        Rect[] touching = after.Where(line => line.Height == 0 && Math.Abs(line.Top - view.Bottom) <= 0.5).ToArray();
+        Rect[] touching = after.Where(line => line.Height == 0 && Math.Abs(line.Top - view.Bottom) <= Tolerance).ToArray();
         if (touching.Length == 0)
         {
             if (Math.Abs(scale - Math.Round(scale)) > 1e-9)
@@ -256,32 +256,44 @@ public sealed class ReadingTextRangeArrayTests
 
     /// <summary>The select-all facts' premise: WPF clips each visible line to the view, so every
     /// rectangle it answers lies inside the view, its edges included, and either has height or
-    /// lies zero high on the view's top or bottom edge, as a line that only touches an edge does
-    /// where WPF keeps it (the bottom edge, #2139). At least two of them have height.</summary>
+    /// lies zero high on the view's bottom edge, as a line that only touches that edge does
+    /// where WPF keeps it (#2139). At least <see cref="TheFewestLinesMeasured"/> of them, and
+    /// all of those but one with height, so a degenerate view fails the premise rather than
+    /// passing on two lines (#2144's merge judge).</summary>
     private static void AssertWpfsClipOfTheView(double[] wpfs, Rect view)
     {
         List<Rect> lines = Quads(wpfs);
         int tall = lines.Count(line => line.Height > 0);
         string[] stray = Stray(lines, view);
         Assert.True(
-            tall >= 2 && stray.Length == 0,
-            $"premise: WPF answers {lines.Count} rectangles, {tall} of them with height, for the view {view}; outside it or zero high off its edges: {(stray.Length == 0 ? "none" : string.Join("; ", stray))}");
+            lines.Count >= TheFewestLinesMeasured && tall >= TheFewestLinesMeasured - 1 && stray.Length == 0,
+            $"premise: WPF answers {lines.Count} rectangles, {tall} of them with height, for the view {view}; outside it or zero high off its bottom edge: {(stray.Length == 0 ? "none" : string.Join("; ", stray))}");
     }
 
+    /// <summary>The fewest rectangles WPF answers for the select-all over the note's middle in
+    /// any geometry measured on #2139 and #2144, which answered 8 or 9.</summary>
+    private const int TheFewestLinesMeasured = 8;
+
+    /// <summary>How far apart two positions or sizes may lie and still count as one: half a
+    /// screen pixel, or half a DIP for a scroll offset (Codoki on #2144).</summary>
+    private const double Tolerance = 0.5;
+
     /// <summary>The rectangles that are not a line clipped to <paramref name="view"/>: outside
-    /// it, or zero high anywhere but on its top or bottom edge.</summary>
+    /// it, or zero high anywhere but on its bottom edge. WPF gives a line that only touches the
+    /// top edge no rectangle (measured on #2139 and #2144), so one zero high there is
+    /// stray.</summary>
     private static string[] Stray(List<Rect> lines, Rect view) =>
         lines
-            .Where(line => !(Within(line, view) && (line.Height > 0 || OnATopOrBottomEdge(line, view))))
+            .Where(line => !(Within(line, view) && (line.Height > 0 || OnTheBottomEdge(line, view))))
             .Select(line => line.ToString())
             .ToArray();
 
     private static bool Within(Rect line, Rect view) =>
-        line.Left >= view.Left - 0.5 && line.Right <= view.Right + 0.5
-            && line.Top >= view.Top - 0.5 && line.Bottom <= view.Bottom + 0.5;
+        line.Left >= view.Left - Tolerance && line.Right <= view.Right + Tolerance
+            && line.Top >= view.Top - Tolerance && line.Bottom <= view.Bottom + Tolerance;
 
-    private static bool OnATopOrBottomEdge(Rect line, Rect view) =>
-        line.Height == 0 && (Math.Abs(line.Top - view.Top) <= 0.5 || Math.Abs(line.Top - view.Bottom) <= 0.5);
+    private static bool OnTheBottomEdge(Rect line, Rect view) =>
+        line.Height == 0 && Math.Abs(line.Top - view.Bottom) <= Tolerance;
 
     /// <summary>WPF's (x, y, width, height) quads as rectangles.</summary>
     private static List<Rect> Quads(double[] rectangles)
@@ -500,7 +512,7 @@ public sealed class ReadingTextRangeArrayTests
                 double[] rectangles = visible.SelectMany(range => range.GetBoundingRectangles()).ToArray();
                 double[] answered = Meeting(rectangles, view);
                 if (answered.Length != shown.Length
-                    || answered.Zip(shown).Any(pair => Math.Abs(pair.First - pair.Second) > 0.5))
+                    || answered.Zip(shown).Any(pair => Math.Abs(pair.First - pair.Second) > Tolerance))
                 {
                     wrong.Add($"offset {offset}: the visible ranges show {answered.Length / 4} lines, the view {shown.Length / 4}");
                 }
@@ -535,8 +547,8 @@ public sealed class ReadingTextRangeArrayTests
         Rect viewport = ViewOnScreen(surface);
         Rect served = Assert.IsType<Rect>(surface.ViewOnScreen());
         Assert.True(
-            Math.Abs(served.Top - viewport.Top) < 0.5 && Math.Abs(served.Bottom - viewport.Bottom) < 0.5
-                && Math.Abs(served.Left - viewport.Left) < 0.5 && Math.Abs(served.Right - viewport.Right) < 0.5,
+            Math.Abs(served.Top - viewport.Top) < Tolerance && Math.Abs(served.Bottom - viewport.Bottom) < Tolerance
+                && Math.Abs(served.Left - viewport.Left) < Tolerance && Math.Abs(served.Right - viewport.Right) < Tolerance,
             $"the provider hits {served}, the viewport is {viewport}");
     });
 
@@ -592,13 +604,15 @@ public sealed class ReadingTextRangeArrayTests
     /// <summary>A note that begins with a table: WPF answers the document range no rectangle
     /// at all (Codex, round 1, measured), where UI Automation's contract is the visible lines.
     /// The decorator answers the visible lines: rectangles, each a line clipped to the view as
-    /// WPF clips it, so each has height or lies zero high on an edge the line only touches
-    /// (#2139), no rectangle twice, and among them each line WPF answers for the long cell's
-    /// text, which WPF does answer (#2139's Codex review, round 2), at WPF's height. The one
-    /// exception is the line that holds the cell's first character: WPF answers it 44 pixels
-    /// high at scale 2 for a range that starts on that character and 52 for one that starts
-    /// before it (measured on #2139), so that line may be answered taller, never shorter
-    /// (round 3).</summary>
+    /// WPF clips it, so each has height or lies zero high on the view's bottom edge, which the
+    /// line only touches (#2139; WPF gives a line that only touches the top edge no rectangle,
+    /// measured on #2144), no rectangle twice, and among them each line WPF answers for the
+    /// long cell's text, which WPF does answer (#2139's Codex review, round 2), at WPF's
+    /// height. The one exception is the line that holds the cell's first character: WPF
+    /// answers it 44 pixels high at scale 2 for a range that starts on that character and 52
+    /// for one that starts before it (measured on #2139), so that line may be answered taller,
+    /// never shorter (round 3), and never taller than the distance from its top to the next
+    /// line's top (#2144's merge judge).</summary>
     [Fact]
     public void ATableFirstNotesDocumentRangeAnswersItsVisibleLines() => TableFirstDocumentRange(onTheBottomEdge: false);
 
@@ -610,8 +624,10 @@ public sealed class ReadingTextRangeArrayTests
     /// edge, and the document range answers exactly WPF's own rectangles for the long cell's
     /// text, the touching line included. WPF's own answer for the document range is empty, so
     /// the scrolls and the touching line are read from WPF's own answer for the cell's text. A
-    /// view taller than the cell below its first line skips, saying so. At offset 0 the page
-    /// padding keeps any line off the top edge.</summary>
+    /// view taller than the cell below its first line skips, saying so, and so does a scroll
+    /// that stops short of its target at the end of the scroll range; one that stops short
+    /// anywhere else fails (#2144's merge judge). At offset 0 the page padding keeps any line
+    /// off the top edge.</summary>
     [Fact]
     public void ATableFirstNotesDocumentRangeAnswersItsVisibleLinesWithALineOnTheViewsBottomEdge() => TableFirstDocumentRange(onTheBottomEdge: true);
 
@@ -645,15 +661,20 @@ public sealed class ReadingTextRangeArrayTests
             double target = start + (((firstLine.Top - view.Top) + (3 * pitch)) / scale);
             surface.ScrollToVerticalOffset(target);
             host.Settle();
-            if (Math.Abs(surface.VerticalOffset - target) > 0.5)
+            if (Math.Abs(surface.VerticalOffset - target) > Tolerance)
             {
+                // Only the note's extent may stop the scroll: anything else that held
+                // it (a coerced offset, a scroll not applied) fails rather than skips.
+                Assert.True(
+                    surface.VerticalOffset >= surface.ExtentHeight - surface.ViewportHeight - Tolerance,
+                    $"premise: the scroll to {target} DIP stopped at {surface.VerticalOffset}, short of the end of the scroll range (extent {surface.ExtentHeight}, viewport {surface.ViewportHeight})");
                 Assert.Skip($"this view cannot scroll the note to {target} DIP (offset {surface.VerticalOffset}, extent {surface.ExtentHeight}, viewport {surface.ViewportHeight}), so the long cell cannot fill it");
             }
 
             (view, Rect touching) = PutALineOnTheBottomEdge(host, surface, theCell.GetBoundingRectangles);
             edge = touching;
             double firstLineBottom = firstLine.Top + pitch - ((surface.VerticalOffset - start) * scale);
-            if (firstLineBottom > view.Top + 0.5)
+            if (firstLineBottom > view.Top + Tolerance)
             {
                 Assert.Skip($"this view ({view.Height / scale} DIP tall) is taller than the long cell below its first line, whose bottom now lies at {firstLineBottom}, inside the view {view}, so the row's other cells show");
             }
@@ -690,7 +711,10 @@ public sealed class ReadingTextRangeArrayTests
     /// <see cref="SameLine"/>. The line whose top is <paramref name="startsWpfsRange"/>, where
     /// WPF's range starts on the line's first character, may be answered taller than WPF
     /// answers it there, never shorter: WPF answers such a line shorter for a range that starts
-    /// on that character than for one that starts before it.</summary>
+    /// on that character than for one that starts before it. It is never answered taller than
+    /// its pitch, the distance from its top to the next line's top in <paramref name="wpfs"/>
+    /// (#2144's merge judge: without that bound, the line answered down to the view's bottom
+    /// passed).</summary>
     private static void AssertEachLineOnce(double[] wpfs, double[] served, string what, double? startsWpfsRange)
     {
         List<Rect> answered = Quads(served);
@@ -713,14 +737,17 @@ public sealed class ReadingTextRangeArrayTests
         foreach (Rect line in lines)
         {
             Rect[] same = answered.Where(rect => SameLine(rect, line)).ToArray();
-            bool startsTheRange = startsWpfsRange is double top && Math.Abs(line.Top - top) <= 0.5;
+            bool startsTheRange = startsWpfsRange is double top && Math.Abs(line.Top - top) <= Tolerance;
+            double pitch = lines.Where(next => next.Top > line.Top + Tolerance).Select(next => next.Top - line.Top).DefaultIfEmpty(double.PositiveInfinity).Min();
             if (same.Length == 0)
             {
                 wrong.Add($"{line} not answered");
             }
-            else if (startsTheRange ? same[0].Height < line.Height - 0.5 : Math.Abs(same[0].Height - line.Height) > 0.5)
+            else if (startsTheRange
+                ? same[0].Height < line.Height - Tolerance || same[0].Height > pitch + Tolerance
+                : Math.Abs(same[0].Height - line.Height) > Tolerance)
             {
-                wrong.Add($"{line} answered {same[0].Height} high");
+                wrong.Add(startsTheRange ? $"{line} answered {same[0].Height} high, its pitch {pitch}" : $"{line} answered {same[0].Height} high");
             }
         }
 
@@ -732,11 +759,11 @@ public sealed class ReadingTextRangeArrayTests
     /// <summary>Two rectangles of one line: the same left, top and width, and both with height
     /// or both zero high. <see cref="AssertEachLineOnce"/> compares the heights.</summary>
     private static bool SameLine(Rect one, Rect other) =>
-        Math.Abs(one.X - other.X) <= 0.5 && Math.Abs(one.Y - other.Y) <= 0.5
-        && Math.Abs(one.Width - other.Width) <= 0.5 && (one.Height > 0) == (other.Height > 0);
+        Math.Abs(one.X - other.X) <= Tolerance && Math.Abs(one.Y - other.Y) <= Tolerance
+        && Math.Abs(one.Width - other.Width) <= Tolerance && (one.Height > 0) == (other.Height > 0);
 
     private static bool Near(Rect one, Rect other) =>
-        SameLine(one, other) && Math.Abs(one.Height - other.Height) <= 0.5;
+        SameLine(one, other) && Math.Abs(one.Height - other.Height) <= Tolerance;
 
     /// <summary>The height in DIP of the table cell that holds <c>long first column words</c>,
     /// from the top of its first character to the bottom of its last, for a fact's output;
@@ -764,7 +791,7 @@ public sealed class ReadingTextRangeArrayTests
 
         for (int index = 0; index < wpfs.Length; index++)
         {
-            if (Math.Abs(wpfs[index] - served[index]) > 0.5)
+            if (Math.Abs(wpfs[index] - served[index]) > Tolerance)
             {
                 why = $"value {index} is {served[index]:F1}, WPF's is {wpfs[index]:F1}";
                 return false;
@@ -881,7 +908,7 @@ public sealed class ReadingTextRangeArrayTests
         for (int index = 0; index < expected.Length; index++)
         {
             Assert.True(
-                Math.Abs(expected[index] - actual[index]) <= 0.5,
+                Math.Abs(expected[index] - actual[index]) <= Tolerance,
                 $"{what}: value {index} is {actual[index]}, WPF's is {expected[index]}");
         }
     }

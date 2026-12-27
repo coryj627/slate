@@ -275,7 +275,7 @@ public sealed class EditorPopoverAnotherAppTests
         ComeBackToTheShellOrSkip(host.Shell, measured);
         host.Settle();
 
-        UIElement first = Assert.IsAssignableFrom<UIElement>(FirstStopIn(loading.Preview));
+        UIElement first = TheCardsHeader(loading.Preview);
         Assert.True(
             ReferenceEquals(first, Keyboard.FocusedElement),
             $"the keys came back to {Describe(Keyboard.FocusedElement)}, not to the card's first stop, {Describe(first)}");
@@ -330,7 +330,7 @@ public sealed class EditorPopoverAnotherAppTests
             ComeBackToTheShellOrSkip(host.Shell, "where the keys land after a resolve while another window holds them");
             host.Settle();
 
-            UIElement first = Assert.IsAssignableFrom<UIElement>(FirstStopIn(loading.Preview));
+            UIElement first = TheCardsHeader(loading.Preview);
             Assert.True(
                 ReferenceEquals(first, Keyboard.FocusedElement),
                 $"the keys came back to {Describe(Keyboard.FocusedElement)}, not to the card's first stop, {Describe(first)}");

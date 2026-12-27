@@ -426,13 +426,13 @@ public sealed partial class GraphConfigWriterTests : IDisposable
         {
             gate.Set();
         }
-        Task.WaitAll([one, two], TimeSpan.FromSeconds(10));
+        Assert.True(Task.WaitAll([one, two], TimeSpan.FromSeconds(10)), "the first two writes did not finish within 10 s of their release");
         Assert.False(Volatile.Read(ref ranOut), "the parked first write ran out before its release");
         Assert.Null(writer.Newest(_root));
         Assert.Equal(2u, OnDisk().ConnectionsDepth);
         // A failing write is outstanding until attempted, then gone — never served.
         Task three = writer.Enqueue(_root, WithDepth(3), third);
-        three.Wait(TimeSpan.FromSeconds(10));
+        Assert.True(three.Wait(TimeSpan.FromSeconds(10)), "the write whose gate throws was not attempted within 10 s");
         Assert.Null(writer.Newest(_root));
         Assert.Equal(1, writer.FailedForTests);
         Assert.Equal(second, writer.StateForTests(_root).LastWritten);
@@ -474,7 +474,7 @@ public sealed partial class GraphConfigWriterTests : IDisposable
         {
             gate.Set();
         }
-        write.Wait(TimeSpan.FromSeconds(10));
+        Assert.True(write.Wait(TimeSpan.FromSeconds(10)), "the parked write did not finish within 10 s of its release");
         Assert.False(Volatile.Read(ref ranOut), "the parked write was to be held across the reopen, and its 10 s bound ran out before the release");
         Assert.Equal(3u, OnDisk().ConnectionsDepth);
     }
@@ -522,7 +522,7 @@ public sealed partial class GraphConfigWriterTests : IDisposable
         {
             gate.Set();
         }
-        Task.WaitAll([parked, straggler], TimeSpan.FromSeconds(10));
+        Assert.True(Task.WaitAll([parked, straggler], TimeSpan.FromSeconds(10)), "the parked write and its straggler did not finish within 10 s of their release");
         Assert.False(Volatile.Read(ref ranOut), "the parked write was to be held across the reopen, and its 10 s bound ran out before the release");
         Assert.Null(writer.Newest(_root));
         Assert.Equal(3u, OnDisk().ConnectionsDepth);
@@ -584,7 +584,7 @@ public sealed partial class GraphConfigWriterTests : IDisposable
         {
             gate.Set();
         }
-        Task.WaitAll([straggler, reopenedWrite], TimeSpan.FromSeconds(10));
+        Assert.True(Task.WaitAll([straggler, reopenedWrite], TimeSpan.FromSeconds(10)), "the straggler and the reopened workspace's write did not finish within 10 s of their release");
         Assert.False(Volatile.Read(ref ranOut), "the parked straggler was to be held across the reopen, and its 10 s bound ran out before the release");
         // The queue is serial and the generations follow edit order: the
         // reopened workspace's write is the last one on disk.

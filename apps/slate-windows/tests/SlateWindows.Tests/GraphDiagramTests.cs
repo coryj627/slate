@@ -25,6 +25,11 @@ public sealed partial class GraphDiagramTests
 {
     internal sealed class Host : IDisposable
     {
+        /// <summary>#1955 7666540295 (2): windows the host closes first at its
+        /// dispose, for a helper that hands its caller a shown window the
+        /// caller does not close.</summary>
+        private readonly List<Window> _windows = [];
+
         public FixtureVault Vault { get; }
         public VaultSession Session { get; }
         public WorkspaceViewModel Workspace { get; }
@@ -65,8 +70,32 @@ public sealed partial class GraphDiagramTests
         public WorkspaceTabViewModel GraphTab =>
             Workspace.Groups.SelectMany(g => g.Tabs).First(t => t.IsGraph);
 
+        /// <summary>Closes <paramref name="window"/> at this host's dispose,
+        /// unless it is closed by then.</summary>
+        internal void CloseAtDispose(Window window) => _windows.Add(window);
+
         public void Dispose()
         {
+            // A window still shown leaves the fact's thread, its dispatcher
+            // and everything the window holds alive for the rest of the run:
+            // StaThread's end-of-thread step (#2141) lets a thread go only
+            // when it shows no window. The drain runs the closed windows'
+            // Unloaded while the workspace they show is still open.
+            bool closed = false;
+            foreach (Window window in _windows)
+            {
+                if (PresentationSource.FromVisual(window) is not null)
+                {
+                    window.Close();
+                    closed = true;
+                }
+            }
+
+            if (closed)
+            {
+                PumpedDispatcher.Drain();
+            }
+
             Workspace.Dispose();
             Session.Dispose();
             Vault.Dispose();

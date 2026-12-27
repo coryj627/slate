@@ -979,7 +979,7 @@ public sealed class ModalPopoverTests
         Assert.Same(picker, files.Sidebar.MoveToSheet);
         if (card == "no stop")
         {
-            Assert.True(FirstStopIn(loading.Preview) is null, $"premise: the card still offers a stop, {Bench.Describe(FirstStopIn(loading.Preview))}");
+            Assert.False(EditorPopoverPresenceAndSwapTests.TheCardsHeader(loading.Preview).IsEnabled, "premise: the card's header still takes the keys");
         }
 
         loading.PressEscape();
@@ -989,7 +989,7 @@ public sealed class ModalPopoverTests
         loading.Wait(300);
 
         UIElement expected = card == "a stop"
-            ? FirstStopIn(loading.Preview) ?? throw new Xunit.Sdk.XunitException("premise: the card offers no stop")
+            ? EditorPopoverPresenceAndSwapTests.TheCardsHeader(loading.Preview)
             : loading.Preview;
         Assert.True(
             ReferenceEquals(expected, Keyboard.FocusedElement),
@@ -1516,12 +1516,6 @@ public sealed class ModalPopoverTests
             }
         }
     }
-
-    /// <summary>The first element under <paramref name="root"/>, in the order Tab visits
-    /// them, that can take the keys.</summary>
-    private static UIElement? FirstStopIn(DependencyObject root) =>
-        ShownShell.Descendants(root).OfType<UIElement>().FirstOrDefault(element =>
-            element.Focusable && element.IsVisible && element.IsEnabled && KeyboardNavigation.GetIsTabStop(element));
 
     private static IEnumerable<DependencyObject> LogicalDescendants(DependencyObject root)
     {

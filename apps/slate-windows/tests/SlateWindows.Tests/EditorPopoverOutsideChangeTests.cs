@@ -506,7 +506,7 @@ public sealed class EditorPopoverOutsideChangeTests
             else
             {
                 Assert.True(
-                    ReferenceEquals(Keyboard.FocusedElement, FirstStopIn(bench.Card())),
+                    ReferenceEquals(Keyboard.FocusedElement, EditorPopoverPresenceAndSwapTests.TheCardsHeader(bench.Card())),
                     $"the keys are on {bench.Where}, not the card's first stop ({witness})");
             }
         },
@@ -912,7 +912,7 @@ public sealed class EditorPopoverOutsideChangeTests
     public void ARefreshWaitsWhileTheKeysAreOnTheCardsHeader(string change) => Run(bench =>
     {
         bench.OpenThePopover("close");
-        UIElement header = FirstStopIn(bench.Card()) ?? throw new Xunit.Sdk.XunitException("premise: the card has no stop");
+        UIElement header = EditorPopoverPresenceAndSwapTests.TheCardsHeader(bench.Card());
         ARefreshWaitsWhileTheKeysAreOn(bench, header, change, TargetText);
     });
 
@@ -973,7 +973,7 @@ public sealed class EditorPopoverOutsideChangeTests
         bench =>
         {
             bench.OpenThePopover("close");
-            UIElement header = FirstStopIn(TheNestedCard(bench)) ?? throw new Xunit.Sdk.XunitException("premise: the nested card has no stop");
+            UIElement header = EditorPopoverPresenceAndSwapTests.TheHeaderOf(TheNestedCard(bench));
             ARefreshWaitsWhileTheKeysAreOn(bench, header, change, NestingTargetText);
         },
         targetText: NestingTargetText);
@@ -2504,7 +2504,7 @@ public sealed class EditorPopoverOutsideChangeTests
         Assert.True(
             ReferenceEquals(disclosure, header) || ReferenceEquals(disclosure, header.TemplatedParent),
             $"Tab from Open source went to {bench.Where}, not the card's header");
-        Assert.Same(FirstStopIn(card), header);
+        Assert.Same(EditorPopoverPresenceAndSwapTests.TheCardsHeader(card), header);
 
         Assert.True(header.MoveFocus(new TraversalRequest(FocusNavigationDirection.Previous)), "premise: Shift+Tab from the card's header went nowhere");
         bench.Settle();
@@ -2911,7 +2911,7 @@ public sealed class EditorPopoverOutsideChangeTests
 
                 case "body":
                     {
-                        UIElement stop = FirstStopIn(Card()) ?? throw new Xunit.Sdk.XunitException("premise: the card has no stop");
+                        UIElement stop = EditorPopoverPresenceAndSwapTests.TheCardsHeader(Card());
                         Assert.True(stop.Focus(), "premise: the card's first stop refused the keys");
                         break;
                     }
@@ -3273,10 +3273,6 @@ public sealed class EditorPopoverOutsideChangeTests
         node is null
             ? string.Empty
             : string.Join(" ", node.Parts.Select(part => part.Text ?? CardText(part.Nested)));
-
-    private static UIElement? FirstStopIn(DependencyObject root) =>
-        ShownShell.Descendants(root).OfType<UIElement>().FirstOrDefault(element =>
-            element.Focusable && element.IsVisible && element.IsEnabled && KeyboardNavigation.GetIsTabStop(element));
 
     private static bool IsWithin(DependencyObject node, DependencyObject zone)
     {

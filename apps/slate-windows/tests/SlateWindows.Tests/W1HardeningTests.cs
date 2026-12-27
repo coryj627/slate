@@ -221,6 +221,7 @@ public sealed class W1VaultCloseBarrierTests
         using FixtureVault fixture = FixtureVault.Create(2, "session-load-dispose-barrier");
         using var loadStarted = new ManualResetEventSlim();
         using var releaseLoad = new ManualResetEventSlim();
+        bool loadRanOut = false;
         using var disposeEntered = new ManualResetEventSlim();
         var lifecycle = new VaultLifecycleViewModel(
             pickVault: () => Task.FromResult<string?>(fixture.Root),
@@ -230,25 +231,37 @@ public sealed class W1VaultCloseBarrierTests
             sessionLoadWorker: work => Task.Run(() =>
             {
                 loadStarted.Set();
-                releaseLoad.Wait();
+                if (!releaseLoad.Wait(Parks.Bound))
+                {
+                    Volatile.Write(ref loadRanOut, true);
+                }
                 return work();
             }));
 
-        Task open = lifecycle.OpenVaultAsync(fixture.Root);
-        Assert.True(loadStarted.Wait(TimeSpan.FromSeconds(5)));
-        Task dispose = Task.Run(() =>
+        try
         {
-            disposeEntered.Set();
-            lifecycle.Dispose();
-        });
-        Assert.True(disposeEntered.Wait(TimeSpan.FromSeconds(5)));
-        Assert.False(dispose.Wait(TimeSpan.FromMilliseconds(200)));
+            Task open = lifecycle.OpenVaultAsync(fixture.Root);
+            Assert.True(loadStarted.Wait(TimeSpan.FromSeconds(5)));
+            Task dispose = Task.Run(() =>
+            {
+                disposeEntered.Set();
+                lifecycle.Dispose();
+            });
+            Assert.True(disposeEntered.Wait(TimeSpan.FromSeconds(5)));
+            Assert.False(dispose.Wait(TimeSpan.FromMilliseconds(200)));
 
-        releaseLoad.Set();
-        await dispose.WaitAsync(TimeSpan.FromSeconds(5));
-        await open.WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.Null(lifecycle.FileSidebar);
-        Assert.Null(lifecycle.Workspace);
+            releaseLoad.Set();
+            await dispose.WaitAsync(TimeSpan.FromSeconds(5));
+            await open.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Null(lifecycle.FileSidebar);
+            Assert.Null(lifecycle.Workspace);
+        }
+        finally
+        {
+            releaseLoad.Set();
+        }
+
+        Assert.False(Volatile.Read(ref loadRanOut), "the session load's park ran out before the fact released it");
     }
 
     /// <summary>W7-7 PR 7 (#1252; codex PR 7 design pass), WB-25 stage 2:
@@ -382,6 +395,7 @@ public sealed class W1VaultCloseBarrierTests
         using var holdReads = new ManualResetEventSlim();
         using var providerStarted = new ManualResetEventSlim();
         using var releaseProvider = new ManualResetEventSlim();
+        bool providerRanOut = false;
         var lifecycle = new VaultLifecycleViewModel(
             pickVault: () => Task.FromResult<string?>(fixture.Root),
             enqueueUi: action => action(),
@@ -393,24 +407,36 @@ public sealed class W1VaultCloseBarrierTests
                 if (holdReads.IsSet)
                 {
                     providerStarted.Set();
-                    releaseProvider.Wait();
+                    if (!releaseProvider.Wait(Parks.Bound))
+                    {
+                        Volatile.Write(ref providerRanOut, true);
+                    }
                 }
 
                 work();
             }));
-        await lifecycle.OpenVaultAsync(fixture.Root);
-        FilesSidebarViewModel sidebar = Assert.IsType<FilesSidebarViewModel>(lifecycle.FileSidebar);
-        holdReads.Set();
-        sidebar.Refresh();
-        Assert.True(providerStarted.Wait(TimeSpan.FromSeconds(5)));
+        try
+        {
+            await lifecycle.OpenVaultAsync(fixture.Root);
+            FilesSidebarViewModel sidebar = Assert.IsType<FilesSidebarViewModel>(lifecycle.FileSidebar);
+            holdReads.Set();
+            sidebar.Refresh();
+            Assert.True(providerStarted.Wait(TimeSpan.FromSeconds(5)));
 
-        // The provider ends while the close waits for it.
-        using var release = new Timer(_ => releaseProvider.Set(), null, TimeSpan.FromMilliseconds(200), Timeout.InfiniteTimeSpan);
+            // The provider ends while the close waits for it.
+            using var release = new Timer(_ => releaseProvider.Set(), null, TimeSpan.FromMilliseconds(200), Timeout.InfiniteTimeSpan);
 
-        Assert.True(lifecycle.PrepareForApplicationClose(), "the application close was refused while the tree read was in flight");
-        Assert.True(sidebar.TreeRefreshCompletion.IsCompleted, "the close returned before the read ended");
-        Assert.DoesNotContain("tree refresh cancellation requested", lifecycle.StatusText, StringComparison.OrdinalIgnoreCase);
-        lifecycle.Dispose();
+            Assert.True(lifecycle.PrepareForApplicationClose(), "the application close was refused while the tree read was in flight");
+            Assert.True(sidebar.TreeRefreshCompletion.IsCompleted, "the close returned before the read ended");
+            Assert.DoesNotContain("tree refresh cancellation requested", lifecycle.StatusText, StringComparison.OrdinalIgnoreCase);
+            lifecycle.Dispose();
+        }
+        finally
+        {
+            releaseProvider.Set();
+        }
+
+        Assert.False(Volatile.Read(ref providerRanOut), "the tree read's park ran out before the fact released it");
     }
 
     [Fact]
@@ -420,6 +446,7 @@ public sealed class W1VaultCloseBarrierTests
         using var holdReads = new ManualResetEventSlim();
         using var providerStarted = new ManualResetEventSlim();
         using var releaseProvider = new ManualResetEventSlim();
+        bool providerRanOut = false;
         var lifecycle = new VaultLifecycleViewModel(
             pickVault: () => Task.FromResult<string?>(fixture.Root),
             enqueueUi: action => action(),
@@ -431,25 +458,37 @@ public sealed class W1VaultCloseBarrierTests
                 if (holdReads.IsSet)
                 {
                     providerStarted.Set();
-                    releaseProvider.Wait();
+                    if (!releaseProvider.Wait(Parks.Bound))
+                    {
+                        Volatile.Write(ref providerRanOut, true);
+                    }
                 }
 
                 work();
             }));
-        await lifecycle.OpenVaultAsync(fixture.Root);
-        FilesSidebarViewModel sidebar = Assert.IsType<FilesSidebarViewModel>(lifecycle.FileSidebar);
-        holdReads.Set();
-        sidebar.Refresh();
-        Assert.True(providerStarted.Wait(TimeSpan.FromSeconds(5)));
+        try
+        {
+            await lifecycle.OpenVaultAsync(fixture.Root);
+            FilesSidebarViewModel sidebar = Assert.IsType<FilesSidebarViewModel>(lifecycle.FileSidebar);
+            holdReads.Set();
+            sidebar.Refresh();
+            Assert.True(providerStarted.Wait(TimeSpan.FromSeconds(5)));
 
-        Task dispose = Task.Run(lifecycle.Dispose);
-        Assert.True(SpinWait.SpinUntil(
-            () => sidebar.SessionShutdownStarted,
-            TimeSpan.FromSeconds(5)));
-        Assert.False(dispose.IsCompleted);
+            Task dispose = Task.Run(lifecycle.Dispose);
+            Assert.True(SpinWait.SpinUntil(
+                () => sidebar.SessionShutdownStarted,
+                TimeSpan.FromSeconds(5)));
+            Assert.False(dispose.IsCompleted);
 
-        releaseProvider.Set();
-        await dispose.WaitAsync(TimeSpan.FromSeconds(5));
+            releaseProvider.Set();
+            await dispose.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        finally
+        {
+            releaseProvider.Set();
+        }
+
+        Assert.False(Volatile.Read(ref providerRanOut), "the tree read's park ran out before the fact released it");
     }
 
     /// <summary>#1684: the open publishes its workspace only after the Files
@@ -573,6 +612,8 @@ public sealed class W1VaultCloseBarrierTests
     {
         using FixtureVault fixture = FixtureVault.Create(2, "tree-publication-barrier");
         using var providerStarted = new ManualResetEventSlim();
+        using var stopProvider = new CancellationTokenSource();
+        bool providerRanOut = false;
         int workerInvocations = 0;
         var lifecycle = new VaultLifecycleViewModel(
             pickVault: () => Task.FromResult<string?>(fixture.Root),
@@ -589,22 +630,38 @@ public sealed class W1VaultCloseBarrierTests
                 }
 
                 providerStarted.Set();
-                cancellationToken.WaitHandle.WaitOne();
+                // The disposal's cancel ends the wait through the fact's own
+                // source, and so does the fact's finally, so a throw before the
+                // disposal cannot leave the read parked.
+                using CancellationTokenRegistration cancelled = cancellationToken.Register(stopProvider.Cancel);
+                if (!stopProvider.Token.WaitHandle.WaitOne(Parks.Bound))
+                {
+                    Volatile.Write(ref providerRanOut, true);
+                }
                 cancellationToken.ThrowIfCancellationRequested();
                 work();
                 return Task.CompletedTask;
             });
-        await lifecycle.OpenVaultAsync(fixture.Root);
-        FilesSidebarViewModel sidebar = Assert.IsType<FilesSidebarViewModel>(lifecycle.FileSidebar);
-        await sidebar.TreeRefreshCompletion.WaitAsync(TimeSpan.FromSeconds(5));
+        try
+        {
+            await lifecycle.OpenVaultAsync(fixture.Root);
+            FilesSidebarViewModel sidebar = Assert.IsType<FilesSidebarViewModel>(lifecycle.FileSidebar);
+            await sidebar.TreeRefreshCompletion.WaitAsync(TimeSpan.FromSeconds(5));
 
-        Task refreshCall = Task.Run(() => sidebar.Refresh());
-        Assert.True(providerStarted.Wait(TimeSpan.FromSeconds(5)));
-        Task dispose = Task.Run(lifecycle.Dispose);
+            Task refreshCall = Task.Run(() => sidebar.Refresh());
+            Assert.True(providerStarted.Wait(TimeSpan.FromSeconds(5)));
+            Task dispose = Task.Run(lifecycle.Dispose);
 
-        await dispose.WaitAsync(TimeSpan.FromSeconds(5));
-        await refreshCall.WaitAsync(TimeSpan.FromSeconds(5));
-        await sidebar.TreeRefreshCompletion.WaitAsync(TimeSpan.FromSeconds(5));
+            await dispose.WaitAsync(TimeSpan.FromSeconds(5));
+            await refreshCall.WaitAsync(TimeSpan.FromSeconds(5));
+            await sidebar.TreeRefreshCompletion.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        finally
+        {
+            stopProvider.Cancel();
+        }
+
+        Assert.False(Volatile.Read(ref providerRanOut), "the tree read's park ran out before the disposal cancelled it");
     }
 
     [Fact]
@@ -812,6 +869,7 @@ public sealed class W1VaultCloseBarrierTests
         using FixtureVault fixture = FixtureVault.Create(2, "superseded-filter-dispose-barrier");
         using var firstWorkerStarted = new ManualResetEventSlim();
         using var releaseFirstWorker = new ManualResetEventSlim();
+        bool firstWorkerRanOut = false;
         int workerInvocations = 0;
         var lifecycle = new VaultLifecycleViewModel(
             pickVault: () => Task.FromResult<string?>(fixture.Root),
@@ -824,31 +882,43 @@ public sealed class W1VaultCloseBarrierTests
                 if (Interlocked.Increment(ref workerInvocations) == 1)
                 {
                     firstWorkerStarted.Set();
-                    releaseFirstWorker.Wait();
+                    if (!releaseFirstWorker.Wait(Parks.Bound))
+                    {
+                        Volatile.Write(ref firstWorkerRanOut, true);
+                    }
                 }
 
                 work();
             }));
-        await lifecycle.OpenVaultAsync(fixture.Root);
-        FilesSidebarViewModel sidebar = Assert.IsType<FilesSidebarViewModel>(lifecycle.FileSidebar);
-        sidebar.FilterText = "note0";
-        Assert.True(firstWorkerStarted.Wait(TimeSpan.FromSeconds(5)));
-        Task firstFilter = sidebar.FilterCompletion;
+        try
+        {
+            await lifecycle.OpenVaultAsync(fixture.Root);
+            FilesSidebarViewModel sidebar = Assert.IsType<FilesSidebarViewModel>(lifecycle.FileSidebar);
+            sidebar.FilterText = "note0";
+            Assert.True(firstWorkerStarted.Wait(TimeSpan.FromSeconds(5)));
+            Task firstFilter = sidebar.FilterCompletion;
 
-        sidebar.FilterText = replacementQuery;
-        Task transitiveBarrier = sidebar.FilterCompletion;
-        Task dispose = Task.Run(lifecycle.Dispose);
+            sidebar.FilterText = replacementQuery;
+            Task transitiveBarrier = sidebar.FilterCompletion;
+            Task dispose = Task.Run(lifecycle.Dispose);
 
-        Assert.True(SpinWait.SpinUntil(
-            () => sidebar.SessionShutdownStarted,
-            TimeSpan.FromSeconds(5)));
-        Assert.False(dispose.IsCompleted);
-        Assert.False(firstFilter.IsCompleted);
+            Assert.True(SpinWait.SpinUntil(
+                () => sidebar.SessionShutdownStarted,
+                TimeSpan.FromSeconds(5)));
+            Assert.False(dispose.IsCompleted);
+            Assert.False(firstFilter.IsCompleted);
 
-        releaseFirstWorker.Set();
-        await dispose.WaitAsync(TimeSpan.FromSeconds(5));
-        await transitiveBarrier.WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.True(firstFilter.IsCompleted);
+            releaseFirstWorker.Set();
+            await dispose.WaitAsync(TimeSpan.FromSeconds(5));
+            await transitiveBarrier.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.True(firstFilter.IsCompleted);
+        }
+        finally
+        {
+            releaseFirstWorker.Set();
+        }
+
+        Assert.False(Volatile.Read(ref firstWorkerRanOut), "the first filter worker's park ran out before the fact released it");
     }
 
     [Fact]
@@ -860,6 +930,7 @@ public sealed class W1VaultCloseBarrierTests
         File.WriteAllText(Path.Combine(folder, "child.md"), string.Empty);
         using var expansionWorkerStarted = new ManualResetEventSlim();
         using var releaseExpansionWorker = new ManualResetEventSlim();
+        bool expansionWorkerRanOut = false;
         int blockWorker = 0;
         var lifecycle = new VaultLifecycleViewModel(
             pickVault: () => Task.FromResult<string?>(fixture.Root),
@@ -872,27 +943,39 @@ public sealed class W1VaultCloseBarrierTests
                 if (Volatile.Read(ref blockWorker) != 0)
                 {
                     expansionWorkerStarted.Set();
-                    releaseExpansionWorker.Wait();
+                    if (!releaseExpansionWorker.Wait(Parks.Bound))
+                    {
+                        Volatile.Write(ref expansionWorkerRanOut, true);
+                    }
                 }
 
                 work();
             }, cancellationToken));
-        await lifecycle.OpenVaultAsync(fixture.Root);
-        FilesSidebarViewModel sidebar = Assert.IsType<FilesSidebarViewModel>(lifecycle.FileSidebar);
-        await sidebar.TreeRefreshCompletion.WaitAsync(TimeSpan.FromSeconds(5));
-        Volatile.Write(ref blockWorker, 1);
-        sidebar.ExpandLoadedCommand.Execute(null);
-        Assert.True(expansionWorkerStarted.Wait(TimeSpan.FromSeconds(5)));
+        try
+        {
+            await lifecycle.OpenVaultAsync(fixture.Root);
+            FilesSidebarViewModel sidebar = Assert.IsType<FilesSidebarViewModel>(lifecycle.FileSidebar);
+            await sidebar.TreeRefreshCompletion.WaitAsync(TimeSpan.FromSeconds(5));
+            Volatile.Write(ref blockWorker, 1);
+            sidebar.ExpandLoadedCommand.Execute(null);
+            Assert.True(expansionWorkerStarted.Wait(TimeSpan.FromSeconds(5)));
 
-        Task dispose = Task.Run(lifecycle.Dispose);
-        Assert.True(SpinWait.SpinUntil(
-            () => sidebar.SessionShutdownStarted,
-            TimeSpan.FromSeconds(5)));
-        Assert.False(dispose.IsCompleted);
+            Task dispose = Task.Run(lifecycle.Dispose);
+            Assert.True(SpinWait.SpinUntil(
+                () => sidebar.SessionShutdownStarted,
+                TimeSpan.FromSeconds(5)));
+            Assert.False(dispose.IsCompleted);
 
-        releaseExpansionWorker.Set();
-        await dispose.WaitAsync(TimeSpan.FromSeconds(5));
-        await sidebar.ExpandLoadedCompletion.WaitAsync(TimeSpan.FromSeconds(5));
+            releaseExpansionWorker.Set();
+            await dispose.WaitAsync(TimeSpan.FromSeconds(5));
+            await sidebar.ExpandLoadedCompletion.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        finally
+        {
+            releaseExpansionWorker.Set();
+        }
+
+        Assert.False(Volatile.Read(ref expansionWorkerRanOut), "the expansion worker's park ran out before the fact released it");
     }
 
     [Fact]
@@ -905,6 +988,7 @@ public sealed class W1VaultCloseBarrierTests
             await File.WriteAllTextAsync(source, "imported");
             using var importWorkerStarted = new ManualResetEventSlim();
             using var releaseImportWorker = new ManualResetEventSlim();
+            bool importWorkerRanOut = false;
             var lifecycle = new VaultLifecycleViewModel(
                 pickVault: () => Task.FromResult<string?>(fixture.Root),
                 enqueueUi: action => action(),
@@ -914,24 +998,36 @@ public sealed class W1VaultCloseBarrierTests
                 importWorker: (work, _) => Task.Run(() =>
                 {
                     importWorkerStarted.Set();
-                    releaseImportWorker.Wait();
+                    if (!releaseImportWorker.Wait(Parks.Bound))
+                    {
+                        Volatile.Write(ref importWorkerRanOut, true);
+                    }
                     work();
                 }));
-            await lifecycle.OpenVaultAsync(fixture.Root);
-            FilesSidebarViewModel sidebar = Assert.IsType<FilesSidebarViewModel>(lifecycle.FileSidebar);
-            sidebar.ImportCommand.Execute(null);
-            Assert.True(importWorkerStarted.Wait(TimeSpan.FromSeconds(5)));
-            Task import = sidebar.ImportCompletion;
+            try
+            {
+                await lifecycle.OpenVaultAsync(fixture.Root);
+                FilesSidebarViewModel sidebar = Assert.IsType<FilesSidebarViewModel>(lifecycle.FileSidebar);
+                sidebar.ImportCommand.Execute(null);
+                Assert.True(importWorkerStarted.Wait(TimeSpan.FromSeconds(5)));
+                Task import = sidebar.ImportCompletion;
 
-            Task dispose = Task.Run(lifecycle.Dispose);
-            Assert.True(SpinWait.SpinUntil(
-                () => sidebar.SessionShutdownStarted,
-                TimeSpan.FromSeconds(5)));
-            Assert.False(dispose.IsCompleted);
+                Task dispose = Task.Run(lifecycle.Dispose);
+                Assert.True(SpinWait.SpinUntil(
+                    () => sidebar.SessionShutdownStarted,
+                    TimeSpan.FromSeconds(5)));
+                Assert.False(dispose.IsCompleted);
 
-            releaseImportWorker.Set();
-            await dispose.WaitAsync(TimeSpan.FromSeconds(5));
-            await import.WaitAsync(TimeSpan.FromSeconds(5));
+                releaseImportWorker.Set();
+                await dispose.WaitAsync(TimeSpan.FromSeconds(5));
+                await import.WaitAsync(TimeSpan.FromSeconds(5));
+            }
+            finally
+            {
+                releaseImportWorker.Set();
+            }
+
+            Assert.False(Volatile.Read(ref importWorkerRanOut), "the import worker's park ran out before the fact released it");
         }
         finally
         {
@@ -1499,46 +1595,59 @@ public sealed class W1SidebarHardeningTests
         var context = new PumpSynchronizationContext();
         using var providerStarted = new ManualResetEventSlim();
         using var releaseProvider = new ManualResetEventSlim();
+        bool providerRanOut = false;
         int uiThread = Environment.CurrentManagedThreadId;
         int providerThread = 0;
-        var sidebar = CreateSidebar(
-            session,
-            fixture.Root,
-            treeUiContext: context,
-            treeWorker: (work, _) => Task.Run(() =>
-            {
-                providerThread = Environment.CurrentManagedThreadId;
-                providerStarted.Set();
-                releaseProvider.Wait();
-                work();
-            }));
+        try
+        {
+            var sidebar = CreateSidebar(
+                session,
+                fixture.Root,
+                treeUiContext: context,
+                treeWorker: (work, _) => Task.Run(() =>
+                {
+                    providerThread = Environment.CurrentManagedThreadId;
+                    providerStarted.Set();
+                    if (!releaseProvider.Wait(Parks.Bound))
+                    {
+                        Volatile.Write(ref providerRanOut, true);
+                    }
+                    work();
+                }));
 
-        // The name is kept: plan 47's documents cite it. What the fact
-        // proves now is that the tree is built off the UI thread: the
-        // constructor has returned while the worker is still held, the
-        // worker runs on another thread, the tree is empty and the refresh
-        // is marked in flight. What it no longer sees is synchronous work
-        // the constructor does before it hands the build over: no elapsed
-        // time is asserted, as a busy runner lengthens any reading.
-        Assert.True(providerStarted.Wait(TimeSpan.FromSeconds(5)));
-        Assert.NotEqual(uiThread, providerThread);
-        Assert.Empty(sidebar.RootNodes);
-        Assert.True(sidebar.IsRefreshingTree);
+            // The name is kept: plan 47's documents cite it. What the fact
+            // proves now is that the tree is built off the UI thread: the
+            // constructor has returned while the worker is still held, the
+            // worker runs on another thread, the tree is empty and the refresh
+            // is marked in flight. What it no longer sees is synchronous work
+            // the constructor does before it hands the build over: no elapsed
+            // time is asserted, as a busy runner lengthens any reading.
+            Assert.True(providerStarted.Wait(TimeSpan.FromSeconds(5)));
+            Assert.NotEqual(uiThread, providerThread);
+            Assert.Empty(sidebar.RootNodes);
+            Assert.True(sidebar.IsRefreshingTree);
 
-        releaseProvider.Set();
-        Assert.True(SpinWait.SpinUntil(
-            () =>
-            {
-                context.Drain();
-                return sidebar.TreeRefreshCompletion.IsCompleted;
-            },
-            TimeSpan.FromSeconds(10)));
-        await sidebar.TreeRefreshCompletion;
+            releaseProvider.Set();
+            Assert.True(SpinWait.SpinUntil(
+                () =>
+                {
+                    context.Drain();
+                    return sidebar.TreeRefreshCompletion.IsCompleted;
+                },
+                TimeSpan.FromSeconds(10)));
+            await sidebar.TreeRefreshCompletion;
 
-        Assert.Equal(
-            FilesSidebarViewModel.MaxMaterializedDirectoryItems,
-            sidebar.RootNodes.Count(node => !node.IsPlaceholder));
-        Assert.Single(sidebar.RootNodes, node => node.IsPlaceholder);
+            Assert.Equal(
+                FilesSidebarViewModel.MaxMaterializedDirectoryItems,
+                sidebar.RootNodes.Count(node => !node.IsPlaceholder));
+            Assert.Single(sidebar.RootNodes, node => node.IsPlaceholder);
+        }
+        finally
+        {
+            releaseProvider.Set();
+        }
+
+        Assert.False(Volatile.Read(ref providerRanOut), "the tree build's park ran out before the fact released it");
     }
 
     [Fact]
@@ -1549,6 +1658,7 @@ public sealed class W1SidebarHardeningTests
         var context = new PumpSynchronizationContext();
         using var secondProviderStarted = new ManualResetEventSlim();
         using var releaseSecondProvider = new ManualResetEventSlim();
+        bool secondProviderRanOut = false;
         int run = 0;
         var sidebar = CreateSidebar(
             session,
@@ -1559,33 +1669,45 @@ public sealed class W1SidebarHardeningTests
                 if (Interlocked.Increment(ref run) == 2)
                 {
                     secondProviderStarted.Set();
-                    releaseSecondProvider.Wait();
+                    if (!releaseSecondProvider.Wait(Parks.Bound))
+                    {
+                        Volatile.Write(ref secondProviderRanOut, true);
+                    }
                 }
 
                 work();
             }));
-        Task first = sidebar.TreeRefreshCompletion;
-        Assert.True(SpinWait.SpinUntil(
-            () => context.PendingCount > 0,
-            TimeSpan.FromSeconds(5)));
+        try
+        {
+            Task first = sidebar.TreeRefreshCompletion;
+            Assert.True(SpinWait.SpinUntil(
+                () => context.PendingCount > 0,
+                TimeSpan.FromSeconds(5)));
 
-        sidebar.Refresh();
-        Task second = sidebar.TreeRefreshCompletion;
-        Assert.True(secondProviderStarted.Wait(TimeSpan.FromSeconds(5)));
-        context.Drain();
-        Assert.Empty(sidebar.RootNodes);
+            sidebar.Refresh();
+            Task second = sidebar.TreeRefreshCompletion;
+            Assert.True(secondProviderStarted.Wait(TimeSpan.FromSeconds(5)));
+            context.Drain();
+            Assert.Empty(sidebar.RootNodes);
 
-        releaseSecondProvider.Set();
-        Assert.True(SpinWait.SpinUntil(
-            () =>
-            {
-                context.Drain();
-                return second.IsCompleted;
-            },
-            TimeSpan.FromSeconds(5)));
-        await first;
-        await second;
-        Assert.Equal(2, sidebar.RootNodes.Count);
+            releaseSecondProvider.Set();
+            Assert.True(SpinWait.SpinUntil(
+                () =>
+                {
+                    context.Drain();
+                    return second.IsCompleted;
+                },
+                TimeSpan.FromSeconds(5)));
+            await first;
+            await second;
+            Assert.Equal(2, sidebar.RootNodes.Count);
+        }
+        finally
+        {
+            releaseSecondProvider.Set();
+        }
+
+        Assert.False(Volatile.Read(ref secondProviderRanOut), "the second refresh's park ran out before the fact released it");
     }
 
     [Fact]
