@@ -556,7 +556,7 @@ internal sealed class AccessibleDataGrid : UserControl
     private void RecordTheReadersColumn()
     {
         if (_recordTheReadersColumn is { } write
-            && _grid.CurrentCell.Column is { Header: string header } column
+            && _grid.CurrentCell.Column is { Header: GridHeaderText { Text: var header } } column
             && _grid.Columns.IndexOf(column) is int index and >= 0)
         {
             write((header, index));
@@ -583,7 +583,7 @@ internal sealed class AccessibleDataGrid : UserControl
     }
 
     private static bool HasHeader(DataGridColumn column, string header) =>
-        column.Header is string text && string.Equals(text, header, StringComparison.Ordinal);
+        column.Header is GridHeaderText { Text: var text } && string.Equals(text, header, StringComparison.Ordinal);
 
     /// <summary>Plan 47 CB-35b (#2070): the reader's column. It is the column the
     /// host's record names, when one of the grid's columns has its header (fix (C)
@@ -1049,7 +1049,9 @@ internal sealed class AccessibleDataGrid : UserControl
             AccessibleGridColumn column = columns[index];
             var gridColumn = new AccessibleGridTextColumn(column, index, this)
             {
-                Header = column.Header,
+                // #2050: a header object, so the column header's peer keeps
+                // the header's underscores in its name (GridHeaderText).
+                Header = new GridHeaderText(column.Header),
                 CanUserSort = column.Sort is not null
                     || (column.IsExternallySortable && ExternalSortHandler is not null),
                 // The comparator sorts; a KVC-style member path never
