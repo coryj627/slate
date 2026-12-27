@@ -876,6 +876,50 @@ public sealed partial class ReadingDiagramTests
         });
     }
 
+    /// <summary>#2152: core's time-outs are transient as its "busy" refusal is. A
+    /// render its per-diagram budget stopped, and one the note's budget stopped
+    /// or left no time to start, are shown but never landed. The reader's next
+    /// show is a switch to another tab and back: the surface lets the model go
+    /// and takes it again, its rebind fast path, with no refresh asked. That
+    /// show asks core again and draws the diagram. The sentences are core's own,
+    /// read through the bindings; the stage's gate is the harness's, released by
+    /// its Dispose.</summary>
+    [Theory]
+    [InlineData("diagram", 5UL)]
+    [InlineData("note", 20UL)]
+    public void ADiagramThatTimedOutDrawsOnTheNextShow(string budget, ulong seconds)
+    {
+        RunSta(() =>
+        {
+            string timedOut = SlateUniffiMethods.RenderTimeExceededMessage(budget, seconds);
+            bool timingOut = true;
+            using var harness = StageHarness.Open(
+                "reading-diagram-timed-out-" + budget,
+                StageNote,
+                model => model.DiagramBlocksOverrideForTests = blocks => timingOut
+                    ? blocks.Select(block => block with
+                    {
+                        Svg = null,
+                        RenderStatus = new DiagramRenderStatus.RenderFailed(timedOut),
+                    }).ToArray()
+                    : blocks);
+            harness.Land();
+            Assert.Contains(timedOut, harness.PatternText(), StringComparison.Ordinal);
+
+            timingOut = false;
+            ReadingContentViewModel model = harness.Model;
+            int applies = harness.Applies;
+            harness.Surface.Model = null;
+            harness.Surface.Model = model;
+            PumpedDispatcher.Drain();
+            Assert.Equal(applies + 1, harness.Applies);
+            Assert.True(harness.Model.DiagramsPendingForTests);
+            harness.Land();
+            Assert.NotNull(harness.Placeholder().Content);
+            Assert.DoesNotContain(timedOut, harness.PatternText(), StringComparison.Ordinal);
+        });
+    }
+
     private const string PanickedNote =
         "# Diagram\n\n```mermaid\nflowchart LR\ncb27panic --> B\n```\n\n"
         + "Between the diagrams.\n\n```mermaid\nflowchart LR\nC --> D\n```\n\n"
