@@ -880,26 +880,34 @@ public sealed class StaThreadTests : IDisposable
         StaThread.DumpKindForTests = "normal";
         uint bodyThread = 0;
         bool passed = false;
+        var over = new Flag();
         try
         {
             var clock = System.Diagnostics.Stopwatch.StartNew();
-            Xunit.Sdk.XunitException timedOut = Assert.Throws<Xunit.Sdk.XunitException>(() => StaThread.Run(
-                () =>
-                {
-                    Volatile.Write(ref bodyThread, GetCurrentThreadId());
-                    // Alive until the dump is on disk: createdump suspends
-                    // this thread for the whole write, so a length is seen
-                    // only once the write has ended.
-                    var alive = System.Diagnostics.Stopwatch.StartNew();
-                    while (alive.Elapsed < TimeSpan.FromSeconds(60)
-                        && !Directory.EnumerateFiles(folder, "*.dmp").Any(file => new FileInfo(file).Length > 0))
+            Xunit.Sdk.XunitException timedOut;
+            try
+            {
+                timedOut = Assert.Throws<Xunit.Sdk.XunitException>(() => StaThread.Run(
+                    () =>
                     {
-                        Thread.Sleep(20);
-                    }
-                },
-                TimeSpan.FromMilliseconds(200),
-                "the body waited for its dump",
-                unwindGrace: TimeSpan.FromSeconds(90)));
+                        Volatile.Write(ref bodyThread, GetCurrentThreadId());
+                        // Alive until the dump is on disk: createdump suspends
+                        // this thread for the whole write, so a length is seen
+                        // only once the write has ended. #1955 6910851194 (3):
+                        // the fact's flag, never a clock of the body's own,
+                        // ends a body whose dump never comes, so a runner that
+                        // starts late still finds it running.
+                        SleepUntil(() => over.IsRaised
+                            || Directory.EnumerateFiles(folder, "*.dmp").Any(file => new FileInfo(file).Length > 0));
+                    },
+                    TimeSpan.FromMilliseconds(200),
+                    "the body waited for its dump",
+                    unwindGrace: TimeSpan.FromSeconds(90)));
+            }
+            finally
+            {
+                over.Raise();
+            }
 
             // The message first: a write that fails says why (CI on 3d4aa90d
             // failed here with an empty folder and no message to read).
@@ -1769,7 +1777,9 @@ public sealed class StaThreadTests : IDisposable
             {
                 name = Thread.CurrentThread.Name;
                 _ = new Border { Visibility = Visibility.Collapsed };
-                _ = release.Wait(TimeSpan.FromSeconds(60));
+                // #1955 6910851194 (3): released by the fact, never by a
+                // clock of the body's own.
+                SleepUntil(() => release.IsSet);
             },
             TimeSpan.FromMilliseconds(200),
             "the body never returned",
@@ -1804,26 +1814,37 @@ public sealed class StaThreadTests : IDisposable
     public void ABodyThatPollsTimedOutUnwindsWithinTheGraceAndLaterFactsPass()
     {
         bool stoppedOnItsToken = false;
-        Xunit.Sdk.XunitException timedOut = Assert.Throws<Xunit.Sdk.XunitException>(() => StaThread.Run(
-            () =>
-            {
-                var clock = System.Diagnostics.Stopwatch.StartNew();
-                while (clock.Elapsed < TimeSpan.FromSeconds(30))
+        // #1955 6910851194 (3): the fact's flag, never a clock of the body's
+        // own, ends a body whose token is never cancelled, so a runner that
+        // starts late still finds it running.
+        var over = new Flag();
+        Xunit.Sdk.XunitException timedOut;
+        try
+        {
+            timedOut = Assert.Throws<Xunit.Sdk.XunitException>(() => StaThread.Run(
+                () =>
                 {
-                    if (StaThread.TimedOut)
+                    while (!over.IsRaised)
                     {
-                        Volatile.Write(ref stoppedOnItsToken, true);
-                        return;
+                        if (StaThread.TimedOut)
+                        {
+                            Volatile.Write(ref stoppedOnItsToken, true);
+                            return;
+                        }
+                        Thread.Sleep(5);
                     }
-                    Thread.Sleep(5);
-                }
-            },
-            TimeSpan.FromMilliseconds(200),
-            "the body polled its token",
-            unwindGrace: TimeSpan.FromSeconds(10)));
+                },
+                TimeSpan.FromMilliseconds(200),
+                "the body polled its token",
+                unwindGrace: TimeSpan.FromSeconds(10)));
+        }
+        finally
+        {
+            over.Raise();
+        }
 
         Assert.Contains("the body unwound", timedOut.Message, StringComparison.Ordinal);
-        Assert.True(Volatile.Read(ref stoppedOnItsToken), "the body ran out its own 30 s instead of stopping on its token");
+        Assert.True(Volatile.Read(ref stoppedOnItsToken), "the body ended on its fact's flag instead of stopping on its token");
         Assert.Null(StaThread.Wedged());
         MethodInfo next = typeof(StaThreadTests).GetMethod(nameof(ABodyThatTimesOutAndThenUnwindsLeavesNoWindowClassBehind))!;
         new LeakedDispatcherGuardAttribute().Before(next, (Xunit.v3.IXunitTest)TestContext.Current.Test!);
@@ -1843,6 +1864,7 @@ public sealed class StaThreadTests : IDisposable
         // The bound starts once the body has read its token: a thread that
         // first ran late would otherwise read one already cancelled.
         StaThread.AfterStartForTests = () => Assert.True(readIt.Wait(TimeSpan.FromSeconds(30)), "the body never started");
+        var over = new Flag();
         try
         {
             _ = Assert.Throws<Xunit.Sdk.XunitException>(() => StaThread.Run(
@@ -1852,13 +1874,10 @@ public sealed class StaThreadTests : IDisposable
                     cancelledAtTheStart = read.IsCancellationRequested;
                     readIt.Set();
                     // Alive until its token is cancelled, however late the
-                    // caller starts its join; the cap only ends a body
-                    // whose token never is.
-                    var clock = System.Diagnostics.Stopwatch.StartNew();
-                    while (!read.IsCancellationRequested && clock.Elapsed < TimeSpan.FromSeconds(30))
-                    {
-                        Thread.Sleep(10);
-                    }
+                    // caller starts its join. #1955 6910851194 (3): the
+                    // fact's flag, never a clock of the body's own, ends a
+                    // body whose token never is.
+                    SleepUntil(() => read.IsCancellationRequested || over.IsRaised);
                 },
                 TimeSpan.FromMilliseconds(200),
                 "the body only slept",
@@ -1866,6 +1885,7 @@ public sealed class StaThreadTests : IDisposable
         }
         finally
         {
+            over.Raise();
             StaThread.AfterStartForTests = null;
         }
 
@@ -1937,14 +1957,9 @@ public sealed class StaThreadTests : IDisposable
         try
         {
             Xunit.Sdk.XunitException timedOut = Assert.Throws<Xunit.Sdk.XunitException>(() => StaThread.Run(
-                () =>
-                {
-                    var clock = System.Diagnostics.Stopwatch.StartNew();
-                    while (!release.IsSet && clock.Elapsed < TimeSpan.FromSeconds(60))
-                    {
-                        Thread.Sleep(20);
-                    }
-                },
+                // #1955 6910851194 (3): released by the fact, never by a
+                // clock of the body's own.
+                () => SleepUntil(() => release.IsSet),
                 TimeSpan.FromMilliseconds(200),
                 "the body started late",
                 unwindGrace: TimeSpan.FromMilliseconds(200)));
@@ -1987,11 +2002,9 @@ public sealed class StaThreadTests : IDisposable
                     name = Thread.CurrentThread.Name;
                     read = StaThread.Current;
                     started.Set();
-                    var clock = System.Diagnostics.Stopwatch.StartNew();
-                    while (!release.IsSet && clock.Elapsed < TimeSpan.FromSeconds(60))
-                    {
-                        Thread.Sleep(20);
-                    }
+                    // #1955 6910851194 (3): released by the fact, never by a
+                    // clock of the body's own.
+                    SleepUntil(() => release.IsSet);
                 },
                 TimeSpan.FromMilliseconds(200),
                 "the body ignored its token",
