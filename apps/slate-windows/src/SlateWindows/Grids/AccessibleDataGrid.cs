@@ -1808,7 +1808,25 @@ internal sealed class AccessibleDataGrid : UserControl
         };
     }
 
-    private void CommitEdit(string text, GridEditCommitNavigation navigation)
+    /// <summary>Plan 47 CB-46 (#2177): ends an open edit by committing its text, as Enter
+    /// does, for a surface whose tab is switched away from. The keys go back to the edited cell
+    /// while the grid holds them: in WPF's default order a switch shows the next tab's content
+    /// before its header takes the keys, so they are still in the editor here. When they have
+    /// left the grid already, nothing takes them back.</summary>
+    internal void CommitTheEditBeforeAnotherDocument()
+    {
+        if (_editing && _activeEditor is { } editor)
+        {
+            CommitEdit(editor.Text, GridEditCommitNavigation.Leave, refocus: _grid.IsKeyboardFocusWithin);
+        }
+    }
+
+    /// <summary>Plan 47 CB-46 (#2177): whether an ending WPF makes itself, as the keys leave the
+    /// editor, commits the draft. The host answers; with no answer, or false, it cancels, as
+    /// before.</summary>
+    internal Func<bool>? NativeEndingCommits { get; set; }
+
+    private void CommitEdit(string text, GridEditCommitNavigation navigation, bool refocus = true)
     {
         if (!_editing)
         {
@@ -1832,7 +1850,7 @@ internal sealed class AccessibleDataGrid : UserControl
         {
             _committing = false;
         }
-        EndEditCore();
+        EndEditCore(refocus);
         if (item is not null && columnIndex >= 0)
         {
             commit?.Invoke(item, columnIndex, text, navigation);
@@ -1844,7 +1862,7 @@ internal sealed class AccessibleDataGrid : UserControl
     /// row*columnCount+column sequence, clamped at both ends.</summary>
     internal void MoveCurrentCell(GridEditCommitNavigation navigation)
     {
-        if (navigation == GridEditCommitNavigation.Stay
+        if (navigation is GridEditCommitNavigation.Stay or GridEditCommitNavigation.Leave
             || _grid.CurrentCell.Item is not { } item
             || !_items.Contains(item)
             || _grid.Columns.Count == 0)
@@ -1884,12 +1902,27 @@ internal sealed class AccessibleDataGrid : UserControl
         // on ANY cell bypassing the edit policy).
         if (_editing && !_committing)
         {
+            // Plan 47 CB-46 (#2177): WPF's own commit as the keys leave for another tab is a
+            // tab switch, which commits the draft when the host says so. WPF has dropped the
+            // current cell by now, so the row and column come from the ending itself.
+            if (e.EditAction == DataGridEditAction.Commit
+                && _activeEditor is { } editor
+                && _editCommit is { } commit
+                && NativeEndingCommits?.Invoke() == true
+                && _grid.Columns.IndexOf(e.Column) is int columnIndex and >= 0)
+            {
+                string text = editor.Text;
+                EndEditCore(refocus: false);
+                commit(e.Row.Item, columnIndex, text, GridEditCommitNavigation.Leave);
+                return;
+            }
+
             EndEditCore();
             _editCancel?.Invoke();
         }
     }
 
-    private void EndEditCore()
+    private void EndEditCore(bool refocus = true)
     {
         _editing = false;
         _grid.IsReadOnly = true;
@@ -1901,7 +1934,8 @@ internal sealed class AccessibleDataGrid : UserControl
         // Focus returns to the CELL, not the grid (the reader's
         // position is what must survive an edit — the sort-restore
         // precedent).
-        if (_grid.CurrentCell.Item is { } item
+        if (refocus
+            && _grid.CurrentCell.Item is { } item
             && _grid.CurrentCell.Column is { } column)
         {
             _ = FocusCellElement(item, column);
@@ -2140,6 +2174,10 @@ internal enum GridEditCommitNavigation
     Stay,
     Next,
     Previous,
+
+    /// <summary>Plan 47 CB-46 (#2177): the reader left the edit by a tab switch. Nothing
+    /// moves, and a refused draft does not open the edit again.</summary>
+    Leave,
 }
 
 /// <summary>A substrate column: text cells generated from the column's

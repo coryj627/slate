@@ -256,6 +256,7 @@ internal sealed class BaseSurfaceView : UserControl
         };
         _grid.FilterRequested += FocusQuickFilter;
         _grid.EditSessionEnded += OnGridEditSessionEnded;
+        _grid.NativeEndingCommits = TheKeysLeftForAnotherTab;
         // Plan 47 CB-35b (#2070), the lead's fix (C) for R3-1: the reader's column
         // is the shown document's, kept beside its row, so it outlives WPF's drop
         // of the grid's current cell (#2158) and this surface's switch to another
@@ -341,7 +342,56 @@ internal sealed class BaseSurfaceView : UserControl
             nameof(Tab),
             typeof(WorkspaceTabViewModel),
             typeof(BaseSurfaceView),
-            new PropertyMetadata(null, (d, _) => ((BaseSurfaceView)d).RenderFailedGroup()));
+            new PropertyMetadata(null, OnTabChanged));
+
+    /// <summary>Plan 47 CB-46 (#2177; the owner, 2026-12-24): a tab switch commits the open
+    /// cell edit first, as Enter does, into the document it was opened in, whether the next tab
+    /// shows another base, the same base or no base. A close (the tab no longer in its group)
+    /// is no switch: WPF's own ending cancels the edit as the keys leave it, as before.</summary>
+    private static void OnTabChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
+    {
+        var view = (BaseSurfaceView)d;
+        if (e.OldValue is WorkspaceTabViewModel leaving && view.IsOpenHere(leaving))
+        {
+            view._grid.CommitTheEditBeforeAnotherDocument();
+        }
+
+        view.RenderFailedGroup();
+    }
+
+    /// <summary>Whether <paramref name="tab"/> is still a tab of the TabControl that hosts this
+    /// surface.</summary>
+    private bool IsOpenHere(WorkspaceTabViewModel? tab) =>
+        tab is not null && HostingTabControl() is { } host && host.Items.Contains(tab);
+
+    /// <summary>Plan 47 CB-46 (#2177): whether the keys left this surface's open edit for another
+    /// tab while this surface's tab is still open: another tab's header in any group, or another
+    /// group's content. That is a tab switch, so the grid commits the edit WPF ends as the keys
+    /// leave; every other ending of WPF's own cancels, as before.</summary>
+    private bool TheKeysLeftForAnotherTab()
+    {
+        if (!IsOpenHere(Tab) || Keyboard.FocusedElement is not System.Windows.Media.Visual focused)
+        {
+            return false;
+        }
+
+        for (DependencyObject? node = focused; node is not null; node = System.Windows.Media.VisualTreeHelper.GetParent(node))
+        {
+            if (node is TabItem header && ItemsControl.ItemsControlFromItemContainer(header) is TabControl owner)
+            {
+                return owner.ItemContainerGenerator.ItemFromContainer(header) is WorkspaceTabViewModel other
+                    && !ReferenceEquals(other, Tab);
+            }
+
+            if (node is TabControl control)
+            {
+                return !ReferenceEquals(control, HostingTabControl())
+                    && control.Items.OfType<WorkspaceTabViewModel>().Any();
+            }
+        }
+
+        return false;
+    }
 
     public WorkspaceTabViewModel? Tab
     {
@@ -1748,8 +1798,10 @@ internal sealed class BaseSurfaceView : UserControl
             }
             // Re-arm on the FRESH identity: the old row object may no
             // longer be bound after the deferred rebind, and the old
-            // numeric index may name a different property.
-            if (!_grid.BeginEditAt(row, freshColumnIndex, draftOverride: text)
+            // numeric index may name a different property. An edit the
+            // reader left by a tab switch (#2177) is not opened again.
+            if (navigation != GridEditCommitNavigation.Leave
+                && !_grid.BeginEditAt(row, freshColumnIndex, draftOverride: text)
                 && _grid.FindItem(candidate =>
                     candidate is BaseGridRowViewModel fresh
                     && string.Equals(
