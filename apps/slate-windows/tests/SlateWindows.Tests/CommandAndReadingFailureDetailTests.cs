@@ -15,9 +15,11 @@ namespace SlateWindows.Tests;
 /// catch with a real core refusal over a real vault: an embedded base core
 /// cannot execute, which ordinary input reaches (an empty base file, one with
 /// no views, one that does not parse), and a command whose action lets a
-/// vault error escape, run through the palette's own path (the registry,
-/// <c>SlateCommandRegistrar.RegisterAll</c> and <c>InvokeById</c>). Each oracle
-/// is the literal core writes; both texts are fixed and locale-free.
+/// vault error escape, invoked by its id through the command registry
+/// (<c>SlateCommandRegistrar.RegisterAll</c> and <c>InvokeById</c>), the call a
+/// palette row makes; the palette's own list and keys are not driven, and its
+/// sentence is core's rendering of the event. Each oracle is the literal core
+/// writes; both texts are fixed and locale-free.
 /// </summary>
 public sealed class CommandAndReadingFailureDetailTests
 {
@@ -98,9 +100,10 @@ public sealed class CommandAndReadingFailureDetailTests
             "the embedded base fact timed out");
 
     /// <summary>A command whose action lets core's refusal escape (here an
-    /// action creating a folder over an existing note), invoked through the
-    /// palette's path: the action failure carries core's detail, and the
-    /// palette's sentence for it says that detail at High.</summary>
+    /// action creating a folder over an existing note), invoked by its id
+    /// through the command registry, the call a palette row makes: the action
+    /// failure carries core's detail, and core's rendering of the palette's
+    /// sentence for it says that detail at High.</summary>
     [Fact]
     public void AVaultErrorACommandLetsEscapeSaysCoresDetailThroughThePalette()
     {
