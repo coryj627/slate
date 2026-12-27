@@ -132,13 +132,19 @@ public partial class MainWindow
         try
         {
             (string? query, string? file, string? dashboard) = _queriesSelection;
-            bool queryKept = Reselect(QueriesSavedList, query, (SavedQuerySummary summary) => summary.Id);
-            bool fileKept = Reselect(QueriesBaseFilesList, file, (BaseFileSummary summary) => summary.Path);
-            bool dashboardKept = Reselect(QueriesDashboardsList, dashboard, (DashboardSummary summary) => summary.Id);
-            CloseTheMenuOfARowThatWent(QueriesSavedList, queryKept);
-            CloseTheMenuOfARowThatWent(QueriesBaseFilesList, fileKept);
-            CloseTheMenuOfARowThatWent(QueriesDashboardsList, dashboardKept);
-            bool lost = !queryKept || !fileKept || !dashboardKept;
+            bool lost = !Reselect(QueriesSavedList, query, (SavedQuerySummary summary) => summary.Id)
+                | !Reselect(QueriesBaseFilesList, file, (BaseFileSummary summary) => summary.Path)
+                | !Reselect(QueriesDashboardsList, dashboard, (DashboardSummary summary) => summary.Id);
+            // #1955 (comment 7753102934): a list left with no selection has lost its open menu's
+            // row, and the menu shuts rather than offer items that act on nothing, as the row's
+            // buttons go off. Its Closed lands the keys (QueriesListMenu_Closed).
+            foreach (ListBox list in new[] { QueriesSavedList, QueriesBaseFilesList, QueriesDashboardsList })
+            {
+                if (list.SelectedItem is null && list.ContextMenu is { IsOpen: true } menu)
+                {
+                    menu.IsOpen = false;
+                }
+            }
             if (!lost
                 || Keyboard.FocusedElement is not UIElement holder
                 || LeafBodyOf(QueriesSavedList) is not { } body
@@ -190,36 +196,6 @@ public partial class MainWindow
         }
 
         return null;
-    }
-
-    /// <summary>#1955 (comment 7753102934): a list's menu stays open only while its row is
-    /// listed. Its items act on the selection, so once the republish has taken the row away, as
-    /// its buttons go off, the menu closes rather than offer items that act on nothing. Once it
-    /// has closed, keys left outside the list land on its selected or first row, else in the
-    /// leaf, as a button's do.</summary>
-    private void CloseTheMenuOfARowThatWent(ListBox list, bool kept)
-    {
-        if (kept || list.ContextMenu is not { IsOpen: true } menu)
-        {
-            return;
-        }
-
-        void Closed(object sender, RoutedEventArgs e)
-        {
-            menu.Closed -= Closed;
-            if (list.IsKeyboardFocusWithin)
-            {
-                return;
-            }
-
-            if (!(list.HasItems && SelectorFocus.FocusFirstOrSelectedItem(list)) && !LandInLeaf(LeafBodyOf(list)))
-            {
-                // Not even the rail's row took them: WPF's own re-evaluation keeps them in the window.
-            }
-        }
-
-        menu.Closed += Closed;
-        menu.IsOpen = false;
     }
 
     /// <summary>Selects the item with <paramref name="id"/>; true when there
@@ -463,6 +439,29 @@ public partial class MainWindow
 
     private void QueriesDashboardsList_ContextMenuOpening(object sender, ContextMenuEventArgs e) =>
         PanelList_ContextMenuOpening(QueriesDashboardsList, e);
+
+    /// <summary>#1955 (comment 7753102934): once a list's menu has shut, WPF has given the keys
+    /// back to the element they were on when it opened. A republish under the open menu rebuilds
+    /// the list, as another row's rename or delete does, so that element can be a row no longer
+    /// in the window, and the keys are stranded: on nothing, on the window, or on an element that
+    /// is hidden or out of every window, the menu's own items included. Only then does the close
+    /// land them: on the row of the menu's item, which the republish re-seated as the selection,
+    /// else on the list's first row, else in the leaf. Keys live anywhere else are where the
+    /// reader has gone since, and a sheet or a modal loop over the shell holds them, so the close
+    /// takes nothing.</summary>
+    private void QueriesListMenu_Closed(object sender, RoutedEventArgs e)
+    {
+        if (sender is ContextMenu { PlacementTarget: ListBox list }
+            && OpenModalSurface is null
+            && !_modalLoops.IsModalLoopActive
+            && (Keyboard.FocusedElement is null or Window or UIElement { IsVisible: false }
+                || (Keyboard.FocusedElement is UIElement keys && PresentationSource.FromVisual(keys) is null))
+            && !(list.HasItems && SelectorFocus.FocusFirstOrSelectedItem(list))
+            && !LandInLeaf(LeafBodyOf(list)))
+        {
+            // Not even the leaf took them: WPF's own re-evaluation keeps them in the window.
+        }
+    }
 
     private void QueriesPin_Click(object sender, RoutedEventArgs e)
     {
