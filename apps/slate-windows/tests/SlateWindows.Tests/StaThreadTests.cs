@@ -1113,23 +1113,88 @@ public sealed class StaThreadTests : IDisposable
         }
     }
 
+    /// <summary>The dump's file name and the sentences that name it are
+    /// written in the invariant culture, as the rest of the message is. Under
+    /// a culture with the Thai Buddhist calendar and a minus sign that is not
+    /// ASCII, the name carries the Gregorian year and createdump's exit code
+    /// reads -1.</summary>
+    [Fact]
+    public void ADumpsNameAndCreatedumpsExitCodeAreWrittenInTheInvariantCulture()
+    {
+        string folder = Path.Combine(Path.GetTempPath(), $"sta-dump-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(folder);
+        StaThread.DumpDirectory = folder;
+        StaThread.RunDumperForTests = start =>
+        {
+            File.WriteAllBytes(start.ArgumentList[2], "MDMP"u8.ToArray());
+            return (-1, "[createdump] the write was refused");
+        };
+        // th-TH's calendar is the Thai Buddhist one under NLS and ICU alike.
+        // Its minus sign is set here: only ICU's sv-SE carries U+2212.
+        var thai = (CultureInfo)CultureInfo.GetCultureInfo("th-TH").Clone();
+        thai.NumberFormat.NegativeSign = "\u2212";
+        CultureInfo culture = CultureInfo.CurrentCulture;
+        int before = DateTime.UtcNow.Year;
+        Xunit.Sdk.XunitException timedOut;
+        try
+        {
+            CultureInfo.CurrentCulture = thai;
+            Assert.NotEqual(
+                before.ToString(CultureInfo.InvariantCulture),
+                DateTime.UtcNow.ToString("yyyy", CultureInfo.CurrentCulture));
+            timedOut = TimeOutASleepingBody();
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = culture;
+            StaThread.RunDumperForTests = null;
+        }
+        int after = DateTime.UtcNow.Year;
+        try
+        {
+            string dump = Assert.Single(Directory.GetFiles(folder, "*.dmp"));
+            Match stamp = Regex.Match(Path.GetFileName(dump), @"^sta-fact-\d+-(\d{4})\d{4}T\d{6}\.dmp$");
+            Assert.True(stamp.Success, $"the dump's name does not read as its thread and a date: {dump}");
+            Assert.InRange(int.Parse(stamp.Groups[1].Value, CultureInfo.InvariantCulture), before, after);
+            Assert.Contains("; createdump exited -1: [createdump] the write was refused).", timedOut.Message, StringComparison.Ordinal);
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
     /// <summary>Time out a body that has no dispatcher and only sleeps. It
     /// has no deadline of its own (<see cref="SleepUntilTimedOut"/>): a body
     /// that left after 600 ms had left before a runner 400 ms late began its
     /// 200 ms wait, and the witness then had no timeout to read.</summary>
-    private static Xunit.Sdk.XunitException TimeOutASleepingBody()
+    private static Xunit.Sdk.XunitException TimeOutASleepingBody(Action? thenTheRunnerIsLate = null)
     {
         var over = new Flag();
+        // The bound starts once the body runs (and after
+        // thenTheRunnerIsLate, a witness's planted delay): a thread that
+        // first ran late would otherwise have nothing for the timeout to read.
+        using var started = new ManualResetEventSlim(false);
+        StaThread.AfterStartForTests = () =>
+        {
+            Assert.True(started.Wait(TimeSpan.FromSeconds(30)), "the body never started");
+            thenTheRunnerIsLate?.Invoke();
+        };
         try
         {
             return Assert.Throws<Xunit.Sdk.XunitException>(() => StaThread.Run(
-                () => SleepUntilTimedOut(over),
+                () =>
+                {
+                    started.Set();
+                    SleepUntilTimedOut(over);
+                },
                 TimeSpan.FromMilliseconds(200),
                 "the body only slept",
                 unwindGrace: TimeSpan.FromSeconds(10)));
         }
         finally
         {
+            StaThread.AfterStartForTests = null;
             over.Raise();
         }
     }
@@ -1170,6 +1235,20 @@ public sealed class StaThreadTests : IDisposable
 
     [DllImport("kernel32.dll")]
     private static extern uint GetCurrentThreadId();
+
+    /// <summary>The processor time the calling thread has used, kernel and
+    /// user together.</summary>
+    private static TimeSpan ProcessorTimeOfThisThread() =>
+        GetThreadTimes(GetCurrentThread(), out _, out _, out long kernel, out long user)
+            ? TimeSpan.FromTicks(kernel + user)
+            : throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr GetCurrentThread();
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetThreadTimes(IntPtr thread, out long creation, out long exit, out long kernel, out long user);
 
     /// <summary>What a fact reads from a minidump (MINIDUMP_HEADER, then one
     /// MINIDUMP_DIRECTORY per stream): each listed thread's stack size, by
@@ -1280,12 +1359,111 @@ public sealed class StaThreadTests : IDisposable
     /// dispatcher and never pumped it.</summary>
     [Fact]
     public void ATimedOutBodyThatDoesNotPumpSaysWhatItsHeartbeatSaw() =>
-        SaysWhatItsHeartbeatSaw(() => TimeOutABodyThatDoesNotPump(), "the body did not pump its dispatcher within 5 s.");
+        SaysWhatItsHeartbeatSaw(
+            () => TimeOutABodyThatDoesNotPump(),
+            "the body did not pump its dispatcher within 5 s.",
+            // Its body leaves once the runner has asked for its stack, so its
+            // thread can be gone when the runner reads it.
+            $"({TheThreadsSentence}|{AGoneThreadsSentence})");
 
     /// <summary>#1843: the same for a body that never made a dispatcher.</summary>
     [Fact]
     public void ATimedOutBodyWithNoDispatcherSaysWhatItsHeartbeatSaw() =>
-        SaysWhatItsHeartbeatSaw(TimeOutASleepingBody, "the body has no dispatcher to pump.");
+        SaysWhatItsHeartbeatSaw(() => TimeOutASleepingBody(), "the body has no dispatcher to pump.");
+
+    /// <summary>A timeout that takes no stack reads the body's own thread
+    /// by its OS id: the processor time it had used and what it was doing,
+    /// which the heartbeat cannot tell. A body blocked in a wait reads as
+    /// waiting, with the reason the system gives. The runner starts its wait
+    /// only once the body is in its own.</summary>
+    [Fact]
+    public void ATimedOutBodyBlockedInAWaitSaysItsThreadWasWaiting()
+    {
+        Thread? body = null;
+        var over = new ManualResetEvent(false);
+        StaThread.AfterStartForTests = () => Assert.True(
+            SpinWait.SpinUntil(
+                () => Volatile.Read(ref body) is { } started && started.ThreadState.HasFlag(System.Threading.ThreadState.WaitSleepJoin),
+                TimeSpan.FromSeconds(30)),
+            "the body never blocked in its wait");
+        Exception? thrown;
+        try
+        {
+            thrown = Record.Exception(() => StaThread.Run(
+                () =>
+                {
+                    WaitHandle cancelled = StaThread.Current.WaitHandle;
+                    Volatile.Write(ref body, Thread.CurrentThread);
+                    // The runner cancels the token once the reading is taken,
+                    // so the body is blocked when it is read and unwinds
+                    // after. The fact's end wakes it too, for a runner that
+                    // never got to its own wait.
+                    _ = WaitHandle.WaitAny([cancelled, over], Parks.Bound);
+                },
+                TimeSpan.FromMilliseconds(200),
+                "the body was blocked in a wait",
+                unwindGrace: TimeSpan.FromSeconds(10)));
+        }
+        finally
+        {
+            StaThread.AfterStartForTests = null;
+            _ = over.Set();
+        }
+
+        Xunit.Sdk.XunitException timedOut = Assert.IsType<Xunit.Sdk.XunitException>(thrown);
+        Match thread = Regex.Match(timedOut.Message, TheThreadsSentence);
+        Assert.True(thread.Success, $"the timeout's message does not say what the body's thread was doing: {timedOut.Message}");
+        Assert.StartsWith("waiting (", thread.Groups["state"].Value, StringComparison.Ordinal);
+    }
+
+    /// <summary>The same reading for a body that spins through its bound:
+    /// the sentence names a state for its thread and at least the processor
+    /// time it is known to have spent. The runner starts its wait only once
+    /// the body has spun for that long. Which state it names is left open:
+    /// a collection that suspends the thread at the moment of the read
+    /// makes a spinning thread read as waiting.</summary>
+    [Fact]
+    public void ATimedOutBodyThatSpinsSaysHowMuchProcessorTimeItsThreadUsed()
+    {
+        TimeSpan enough = TimeSpan.FromMilliseconds(300);
+        var over = new Flag();
+        using var spun = new ManualResetEventSlim(false);
+        StaThread.AfterStartForTests = () => Assert.True(spun.Wait(TimeSpan.FromSeconds(30)), "the body never spun for 0.3 s of processor time");
+        Exception? thrown;
+        try
+        {
+            thrown = Record.Exception(() => StaThread.Run(
+                () =>
+                {
+                    while (!StaThread.TimedOut && !over.IsRaised)
+                    {
+                        if (!spun.IsSet && ProcessorTimeOfThisThread() >= enough)
+                        {
+                            spun.Set();
+                        }
+                        Thread.SpinWait(1_000);
+                    }
+                },
+                TimeSpan.FromMilliseconds(200),
+                "the body spun",
+                unwindGrace: TimeSpan.FromSeconds(10)));
+        }
+        finally
+        {
+            StaThread.AfterStartForTests = null;
+            over.Raise();
+        }
+
+        Xunit.Sdk.XunitException timedOut = Assert.IsType<Xunit.Sdk.XunitException>(thrown);
+        Match thread = Regex.Match(timedOut.Message, TheThreadsSentence);
+        Assert.True(thread.Success, $"the timeout's message does not say what the body's thread was doing: {timedOut.Message}");
+        Assert.False(
+            string.IsNullOrWhiteSpace(thread.Groups["state"].Value),
+            $"the timeout's message names no state for the body's thread: {timedOut.Message}");
+        Assert.True(
+            double.Parse(thread.Groups["processor"].Value, CultureInfo.InvariantCulture) >= enough.TotalSeconds,
+            $"the body spun for {enough.TotalSeconds:0.0} s of processor time before its runner waited, and its message says less: {timedOut.Message}");
+    }
 
     /// <summary>#1843: createdump suspends every thread of the process while
     /// it writes, the heartbeat's included, and that must never read as a
@@ -1318,10 +1496,11 @@ public sealed class StaThreadTests : IDisposable
             Assert.Equal(new[] { "the heartbeat was read", "createdump ran" }, order);
             int heartbeat = timedOut.Message.IndexOf(" The heartbeat thread ", StringComparison.Ordinal);
             int collector = timedOut.Message.IndexOf(" Garbage collection paused ", StringComparison.Ordinal);
+            int thread = timedOut.Message.IndexOf(" The body's thread had used ", StringComparison.Ordinal);
             int file = timedOut.Message.IndexOf(" A full dump of the test process is at ", StringComparison.Ordinal);
             Assert.True(
-                heartbeat >= 0 && collector > heartbeat && file > collector,
-                $"the heartbeat's sentence, the collector's and the file's stand in that order: {timedOut.Message}");
+                heartbeat >= 0 && collector > heartbeat && thread > collector && file > thread,
+                $"the heartbeat's sentence, the collector's, the thread's and the file's stand in that order: {timedOut.Message}");
         }
         finally
         {
@@ -1447,16 +1626,7 @@ public sealed class StaThreadTests : IDisposable
     public void ALateRunnerStillFindsItsWitnessesBodiesRunning()
     {
         static void Late() => Thread.Sleep(TimeSpan.FromSeconds(1));
-        Exception? withNoDispatcher;
-        StaThread.AfterStartForTests = Late;
-        try
-        {
-            withNoDispatcher = Record.Exception(() => _ = TimeOutASleepingBody());
-        }
-        finally
-        {
-            StaThread.AfterStartForTests = null;
-        }
+        Exception? withNoDispatcher = Record.Exception(() => _ = TimeOutASleepingBody(thenTheRunnerIsLate: Late));
         Exception? withADispatcher = Record.Exception(() => _ = TimeOutABodyThatDoesNotPump(thenTheRunnerIsLate: Late));
 
         Assert.True(
@@ -1616,12 +1786,24 @@ public sealed class StaThreadTests : IDisposable
     private const string TheCollectorsSentence =
         @" Garbage collection paused the process for \d+\.\d s of the body; memory load at the last collection was \d+ %\.";
 
+    /// <summary>The sentence that reads the body's own thread, as a pattern:
+    /// its processor time and what it was doing are the thread's own.</summary>
+    private const string TheThreadsSentence =
+        @" The body's thread had used (?<processor>\d+\.\d) s of processor time since it started, and was (?<state>[^.]+) once its bound had passed\.";
+
+    /// <summary>The sentence for a thread that ended before it was read, as a
+    /// pattern: the process no longer lists it, or reading it failed.</summary>
+    private const string AGoneThreadsSentence =
+        @" The body's thread (was not among the process's threads, so it could not be read|could not be read \(.+\))\.";
+
     /// <summary>Time a body out twice through <paramref name="timeOut"/>,
     /// with the heartbeat's seam answering a gap of 40 s and then of 0.1 s.
     /// Each message ends with the stack's sentence
-    /// (<paramref name="noStack"/>), the heartbeat's and the collector's, in
-    /// that order: no dump folder is named, so nothing follows them.</summary>
-    private static void SaysWhatItsHeartbeatSaw(Func<Xunit.Sdk.XunitException> timeOut, string noStack)
+    /// (<paramref name="noStack"/>), the heartbeat's, the collector's and the
+    /// thread's (<paramref name="thread"/>, a pattern), in that order: no
+    /// dump folder is named, so nothing follows them.</summary>
+    private static void SaysWhatItsHeartbeatSaw(
+        Func<Xunit.Sdk.XunitException> timeOut, string noStack, string thread = TheThreadsSentence)
     {
         // Premise of the collector's sentence: a collection has run, so
         // there is a memory load to report.
@@ -1644,14 +1826,14 @@ public sealed class StaThreadTests : IDisposable
             CultureInfo.CurrentCulture = culture;
         }
 
-        EndsWithItsReading(stalled, noStack + AStalledHeartbeat);
-        EndsWithItsReading(ran, noStack + ARunningHeartbeat);
+        EndsWithItsReading(stalled, noStack + AStalledHeartbeat, thread);
+        EndsWithItsReading(ran, noStack + ARunningHeartbeat, thread);
     }
 
-    private static void EndsWithItsReading(string message, string noStackThenHeartbeat) =>
+    private static void EndsWithItsReading(string message, string noStackThenHeartbeat, string thread) =>
         Assert.True(
-            Regex.IsMatch(message, Regex.Escape(noStackThenHeartbeat) + TheCollectorsSentence + "$"),
-            $"the timeout's message does not end with \"{noStackThenHeartbeat}\" and then the collector's sentence: {message}");
+            Regex.IsMatch(message, Regex.Escape(noStackThenHeartbeat) + TheCollectorsSentence + thread + "$"),
+            $"the timeout's message does not end with \"{noStackThenHeartbeat}\", the collector's sentence and the thread's: {message}");
 
     /// <summary>Time out a body that makes a dispatcher, runs
     /// <paramref name="onItsThread"/>, and then sleeps without pumping.</summary>

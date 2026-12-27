@@ -1187,7 +1187,7 @@ public sealed partial class SearchFieldPublicationTests
         // page lands when the fact lets one listing run.
         files.Model.BeforeMoveToPageForTesting = (parent, _) =>
         {
-            if (parent.Length > 0 && !gate.Wait(TimeSpan.FromSeconds(30)))
+            if (parent.Length > 0 && !gate.Wait(Parks.Bound))
             {
                 throw new TimeoutException("the fact never let this folder listing run");
             }
@@ -1254,7 +1254,7 @@ public sealed partial class SearchFieldPublicationTests
         using var gate = new SemaphoreSlim(0);
         files.Model.BeforeMoveToPageForTesting = (parent, _) =>
         {
-            if (parent.Length > 0 && !gate.Wait(TimeSpan.FromSeconds(30)))
+            if (parent.Length > 0 && !gate.Wait(Parks.Bound))
             {
                 throw new TimeoutException("the fact never let this folder listing run");
             }

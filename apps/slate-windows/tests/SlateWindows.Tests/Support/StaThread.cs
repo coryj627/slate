@@ -87,7 +87,9 @@ namespace SlateWindows.Tests;
 /// during the body, and how long the collector paused the process then
 /// (#1843, <see cref="Heartbeat"/>): the gap is measured from before the
 /// body's thread starts to its deadline, and the pause from there to the
-/// moment the waiting runner runs again. A body that unwinds
+/// moment the waiting runner runs again. It also reads the body's own
+/// thread by its OS id: the processor time it had used, and whether it was
+/// running, ready to run or waiting, and why. A body that unwinds
 /// within <see cref="UnwindGrace"/> still has its classes unregistered; one
 /// that does not is running beside every later fact, so
 /// <see cref="LeakedDispatcherGuardAttribute"/> fails each of them
@@ -757,8 +759,12 @@ internal static class StaThread
         // leaves its thread alone. No fact pins this flag.
         int timedOut = 0;
         long bodyStart = 0;
+        // The body's OS thread id, for a timeout that takes no stack
+        // (ThreadReadingOf); 0 until the thread runs.
+        uint osThread = 0;
         var thread = new Thread(() =>
         {
+            Volatile.Write(ref osThread, PumpedDispatcher.GetCurrentThreadId());
             beforeBody?.Invoke();
             t_timeout = token;
             t_limit = limit;
@@ -840,6 +846,7 @@ internal static class StaThread
                 // while it writes, the heartbeat's included, and that must
                 // never read as a stall of the body.
                 stack += ReadingOf(beats, boundPassed, paused);
+                stack += ThreadReadingOf(Volatile.Read(ref osThread));
                 stack += DumpOnTimeout(name);
             }
             // After the stack, the reading and the dump, so a body that stops
@@ -927,6 +934,58 @@ internal static class StaThread
         catch (Exception exception) when (exception is not OutOfMemoryException)
         {
             return $" The heartbeat and the collector could not be read ({exception.GetType().Name}: {exception.Message}).";
+        }
+    }
+
+    /// <summary>What the body's own thread was doing once its bound had
+    /// passed, read by its OS id (<paramref name="threadId"/>): the processor
+    /// time it had used since it started, and whether it was running, ready
+    /// to run or waiting, with the reason the system gives for a wait. The
+    /// heartbeat runs at the highest priority, so it cannot tell a starved
+    /// fact thread from a blocked or a busy one.</summary>
+    /// <remarks>
+    /// <para>
+    /// The thread starts inside the heartbeat's window, so its processor
+    /// time is the body's. It is read when the waiting runner runs again,
+    /// later than the deadline by however long that took, and the state is
+    /// the one the thread is in at that moment.
+    /// </para>
+    /// <para>
+    /// A failure is a sentence too, as the reading's and the dump's are.
+    /// </para>
+    /// </remarks>
+    private static string ThreadReadingOf(uint threadId)
+    {
+        if (threadId == 0)
+        {
+            return " The body's thread had not run yet, so it could not be read.";
+        }
+        try
+        {
+            using System.Diagnostics.Process self = System.Diagnostics.Process.GetCurrentProcess();
+            foreach (System.Diagnostics.ProcessThread thread in self.Threads)
+            {
+                if (thread.Id != threadId)
+                {
+                    continue;
+                }
+                System.Diagnostics.ThreadState state = thread.ThreadState;
+                string doing = state switch
+                {
+                    System.Diagnostics.ThreadState.Running => "running",
+                    System.Diagnostics.ThreadState.Ready or System.Diagnostics.ThreadState.Standby => "ready to run, waiting for a processor",
+                    System.Diagnostics.ThreadState.Wait => $"waiting ({thread.WaitReason})",
+                    _ => $"in the {state} state",
+                };
+                return string.Create(
+                    CultureInfo.InvariantCulture,
+                    $" The body's thread had used {thread.TotalProcessorTime.TotalSeconds:0.0} s of processor time since it started, and was {doing} once its bound had passed.");
+            }
+            return " The body's thread was not among the process's threads, so it could not be read.";
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            return $" The body's thread could not be read ({exception.GetType().Name}: {exception.Message}).";
         }
     }
 
@@ -1054,7 +1113,7 @@ internal static class StaThread
 
     private static string WriteDump(string folder, string name)
     {
-        string path = Path.Combine(folder, $"{name}-{DateTime.UtcNow:yyyyMMddTHHmmss}.dmp");
+        string path = Path.Combine(folder, string.Create(CultureInfo.InvariantCulture, $"{name}-{DateTime.UtcNow:yyyyMMddTHHmmss}.dmp"));
         // createdump opens the file through an ANSI path and reads % as a
         // specifier (%p, %e, %h, %t): an ASCII path, with % doubled.
         if (!path.All(char.IsAscii))
@@ -1078,24 +1137,32 @@ internal static class StaThread
         {
             privateBytes = self.PrivateMemorySize64;
         }
-        string memory = $"{privateBytes / (1024 * 1024)} MB private";
+        string memory = string.Create(CultureInfo.InvariantCulture, $"{privateBytes / (1024 * 1024)} MB private");
         Directory.CreateDirectory(folder);
         (int? exitCode, string said) = RunDumperForTests is { } fake ? fake(start) : RunDumper(start, path);
         long length = File.Exists(path) ? new FileInfo(path).Length : 0;
         if (exitCode is null)
         {
             return length > 0
-                ? $" createdump ran past its {DumpBound.TotalSeconds:0} s bound and was stopped; what it wrote is at {path} ({length} bytes, {memory})."
-                : $" No dump was written: createdump ran past its {DumpBound.TotalSeconds:0} s bound and was stopped.";
+                ? string.Create(
+                    CultureInfo.InvariantCulture,
+                    $" createdump ran past its {DumpBound.TotalSeconds:0} s bound and was stopped; what it wrote is at {path} ({length} bytes, {memory}).")
+                : string.Create(
+                    CultureInfo.InvariantCulture,
+                    $" No dump was written: createdump ran past its {DumpBound.TotalSeconds:0} s bound and was stopped.");
         }
-        string outcome = said.Length > 0 ? $"createdump exited {exitCode}: {said}" : $"createdump exited {exitCode}";
+        // createdump's exit code is negative when it fails, and a culture's
+        // minus sign need not be the ASCII one.
+        string outcome = said.Length > 0
+            ? string.Create(CultureInfo.InvariantCulture, $"createdump exited {exitCode}: {said}")
+            : string.Create(CultureInfo.InvariantCulture, $"createdump exited {exitCode}");
         if (exitCode != 0)
         {
             // A dump createdump reports as failed is kept when it has
             // content, and named with the exit code and what it said (CI on
             // 3d4aa90d deleted one and said nothing).
             return length > 0
-                ? $" A partial dump of the test process is at {path} ({length} bytes, {memory}; {outcome})."
+                ? string.Create(CultureInfo.InvariantCulture, $" A partial dump of the test process is at {path} ({length} bytes, {memory}; {outcome}).")
                 : $" No dump was written: {outcome}.";
         }
         if (length == 0)

@@ -186,7 +186,7 @@ public sealed partial class GraphConfigWriterTests
             WriteGateForTests = (_, _) =>
             {
                 entered.Set();
-                released = release.Wait(TimeSpan.FromSeconds(10));
+                released = release.Wait(Parks.Bound);
             },
         };
         Junctions.Create(spelling, first.Root);

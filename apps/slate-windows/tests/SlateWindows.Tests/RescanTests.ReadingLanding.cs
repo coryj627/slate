@@ -663,7 +663,7 @@ public sealed partial class RescanTests
     private static Func<Exception?> ParkedFetch(ManualResetEventSlim parked, ManualResetEventSlim release) => () =>
     {
         parked.Set();
-        return release.Wait(TimeSpan.FromSeconds(30))
+        return release.Wait(Parks.Bound)
             ? null
             : new TimeoutException("the parked reading fetch was never released");
     };
