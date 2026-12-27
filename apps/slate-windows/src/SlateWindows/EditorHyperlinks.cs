@@ -33,11 +33,19 @@ internal sealed class EditorHyperlinkTree
     private bool _unavailableEnumeration;
     internal bool WasExposed { get; private set; }
 
+    // #2127: a link peer reaches these only through its tree, and its tree only
+    // through this one weak handle, which every link of the tree shares.
+    private readonly WeakReference<EditorHyperlinkTree> _self;
+    internal SlateTextEditor Editor => _editor;
+    internal EditorSemanticTextProvider TextProvider => _provider;
+    internal TextDocument Document => _session.Document;
+
     internal EditorHyperlinkTree(SlateTextEditor editor, EditorSemanticTextProvider provider,
         AvalonDocumentBufferSession session, SlateTextEditorAutomationPeer root)
     {
         _editor = editor; _provider = provider; _session = session; _root = root;
         _segments = new(session.Document);
+        _self = new(this);
     }
 
     internal static bool IsLink(EditorSemanticSpan span) => span.Kind is
@@ -92,7 +100,7 @@ internal sealed class EditorHyperlinkTree
             }
             if (peer is null)
             {
-                peer = new(this, _editor, _provider, _session.Document, span, ++_nextId);
+                peer = new(_self, span, ++_nextId);
                 _segments.Add(peer.Segment);
                 _members.Add(peer);
             }
@@ -206,10 +214,12 @@ internal sealed class EditorLinkSegment(EditorHyperlinkPeer peer, int start, int
 /// <summary>One native child; text, selection, units and geometry stay with AvalonEdit.</summary>
 internal sealed class EditorHyperlinkPeer : AutomationPeer, IInvokeProvider, IValueProvider
 {
-    private readonly EditorHyperlinkTree _tree;
-    private readonly SlateTextEditor _editor;
-    private readonly EditorSemanticTextProvider _provider;
-    private readonly TextDocument _document;
+    // #2127: the peer holds its tree only weakly, and no session or document of
+    // its own, so a UI Automation client still holding this element after its
+    // note was replaced keeps the replaced session and document alive through
+    // nothing the peer holds. The editor's own peer holds the current tree, and
+    // the peer still reaches that editor's peer through its Parent.
+    private readonly WeakReference<EditorHyperlinkTree> _tree;
     private readonly int _id;
     private EditorSemanticSpan _span;
     internal EditorLinkSegment Segment { get; }
@@ -219,10 +229,9 @@ internal sealed class EditorHyperlinkPeer : AutomationPeer, IInvokeProvider, IVa
     internal long ValidatedRevision { get; private set; }
     internal AutomationPeer Parent { get; private set; } = null!;
 
-    internal EditorHyperlinkPeer(EditorHyperlinkTree tree, SlateTextEditor editor,
-        EditorSemanticTextProvider provider, TextDocument document, EditorSemanticSpan span, int id)
+    internal EditorHyperlinkPeer(WeakReference<EditorHyperlinkTree> tree, EditorSemanticSpan span, int id)
     {
-        _tree = tree; _editor = editor; _provider = provider; _document = document; _span = span; _id = id;
+        _tree = tree; _span = span; _id = id;
         Kind = span.Kind.GetType();
         Segment = new(this, span.StartUtf16, span.LengthUtf16);
         Segment.Initialize();
@@ -233,53 +242,56 @@ internal sealed class EditorHyperlinkPeer : AutomationPeer, IInvokeProvider, IVa
         _span = span; ValidatedRevision = revision; Parent = parent;
     }
 
-    internal void VerifyLive()
-    {
-        if (!_tree.Contains(this)) { throw new ElementNotAvailableException("The editor link is no longer available."); }
-    }
+    /// <summary>The tree this link is a current member of. A link whose tree is
+    /// gone, or whose note was replaced, is not available.</summary>
+    internal EditorHyperlinkTree VerifyLive() =>
+        _tree.TryGetTarget(out EditorHyperlinkTree? tree) && tree.Contains(this)
+            ? tree
+            : throw new ElementNotAvailableException("The editor link is no longer available.");
 
     internal IRawElementProviderSimple Provider
     {
         get
         {
-            VerifyLive();
+            EditorHyperlinkTree tree = VerifyLive();
             if (Parent is EditorHyperlinkPeer link) { _ = link.Provider; }
-            else { _ = _provider.EnclosingElement; }
+            else { _ = tree.TextProvider.EnclosingElement; }
             WpfEditorPeerConnection.Connect(this, Parent);
             return ProviderFromPeer(this);
         }
     }
 
-    private string? Destination => _editor.InteractionSession?.DestinationFor(_span);
+    private string? DestinationIn(EditorHyperlinkTree tree) => tree.Editor.InteractionSession?.DestinationFor(_span);
     public override object? GetPattern(PatternInterface patternInterface)
     {
-        VerifyLive();
+        EditorHyperlinkTree tree = VerifyLive();
         return patternInterface == PatternInterface.Invoke
-            || patternInterface == PatternInterface.Value && Destination is not null ? this : null;
+            || patternInterface == PatternInterface.Value && DestinationIn(tree) is not null ? this : null;
     }
     public bool IsReadOnly { get { VerifyLive(); return true; } }
-    public string Value { get { VerifyLive(); return Destination ?? string.Empty; } }
+    public string Value => DestinationIn(VerifyLive()) ?? string.Empty;
     public void SetValue(string value) { VerifyLive(); throw new InvalidOperationException("Link destinations are read-only."); }
     public void Invoke()
     {
-        VerifyLive();
-        if (!_editor.IsEnabled) { throw new ElementNotEnabledException(); }
-        EditorInteractionCoordinator? interactions = _editor.InteractionSession;
+        EditorHyperlinkTree tree = VerifyLive();
+        SlateTextEditor editor = tree.Editor;
+        if (!editor.IsEnabled) { throw new ElementNotEnabledException(); }
+        EditorInteractionCoordinator? interactions = editor.InteractionSession;
         long revision = ValidatedRevision;
-        _editor.Dispatcher.BeginInvoke(() =>
+        editor.Dispatcher.BeginInvoke(() =>
         {
-            if (!_tree.Contains(this) || ValidatedRevision != revision || !_editor.IsEnabled || interactions is null
-                || !ReferenceEquals(interactions, _editor.InteractionSession) || interactions.IsDisposed) { return; }
+            if (!tree.Contains(this) || ValidatedRevision != revision || !editor.IsEnabled || interactions is null
+                || !ReferenceEquals(interactions, editor.InteractionSession) || interactions.IsDisposed) { return; }
             if (interactions.ActivateSpan(_span)) { RaiseAutomationEvent(AutomationEvents.InvokePatternOnInvoked); }
         });
     }
 
     protected override string GetNameCore()
     {
-        VerifyLive();
+        TextDocument document = VerifyLive().Document;
         int length = Math.Min(End - Start, 512);
-        if (length < End - Start && char.IsHighSurrogate(_document.GetCharAt(Start + length - 1))) { length--; }
-        string text = _document.GetText(Start, length);
+        if (length < End - Start && char.IsHighSurrogate(document.GetCharAt(Start + length - 1))) { length--; }
+        string text = document.GetText(Start, length);
         return length < End - Start ? text + "…" : text;
     }
     protected override AutomationControlType GetAutomationControlTypeCore() { VerifyLive(); return AutomationControlType.Hyperlink; }
@@ -287,12 +299,12 @@ internal sealed class EditorHyperlinkPeer : AutomationPeer, IInvokeProvider, IVa
     protected override string GetAutomationIdCore() { VerifyLive(); return "EditorLink" + _id; }
     protected override Rect GetBoundingRectangleCore()
     {
-        VerifyLive();
+        EditorHyperlinkTree tree = VerifyLive();
         // A background tab or a collapsed pane has no layout: offscreen, as
         // GetVisibleRanges reports, never AvalonEdit's layout exception.
-        if (!_editor.IsVisible || PresentationSource.FromVisual(_editor) is null) { return Rect.Empty; }
+        if (!tree.Editor.IsVisible || PresentationSource.FromVisual(tree.Editor) is null) { return Rect.Empty; }
         double[] rectangles;
-        try { rectangles = _provider.Range(Start, End).GetBoundingRectangles(); }
+        try { rectangles = tree.TextProvider.Range(Start, End).GetBoundingRectangles(); }
         catch (VisualLinesInvalidException) { return Rect.Empty; }
         Rect result = Rect.Empty;
         for (int index = 0; index + 3 < rectangles.Length; index += 4)
@@ -300,7 +312,7 @@ internal sealed class EditorHyperlinkPeer : AutomationPeer, IInvokeProvider, IVa
         return result;
     }
     protected override bool IsOffscreenCore() => GetBoundingRectangleCore().IsEmpty;
-    protected override bool IsEnabledCore() { VerifyLive(); return _editor.IsEnabled; }
+    protected override bool IsEnabledCore() => VerifyLive().Editor.IsEnabled;
     protected override bool IsControlElementCore() { VerifyLive(); return true; }
     protected override bool IsContentElementCore() { VerifyLive(); return true; }
     protected override bool IsKeyboardFocusableCore() { VerifyLive(); return false; }
@@ -310,7 +322,7 @@ internal sealed class EditorHyperlinkPeer : AutomationPeer, IInvokeProvider, IVa
     protected override string GetHelpTextCore() { VerifyLive(); return ""; }
     protected override string GetItemStatusCore() { VerifyLive(); return ""; }
     protected override string GetItemTypeCore() { VerifyLive(); return ""; }
-    protected override List<AutomationPeer> GetChildrenCore() => _tree.Children(this);
+    protected override List<AutomationPeer> GetChildrenCore() => VerifyLive().Children(this);
     protected override Point GetClickablePointCore() { VerifyLive(); return new(double.NaN, double.NaN); }
     protected override AutomationOrientation GetOrientationCore() { VerifyLive(); return AutomationOrientation.None; }
     protected override bool IsPasswordCore() { VerifyLive(); return false; }
@@ -318,10 +330,10 @@ internal sealed class EditorHyperlinkPeer : AutomationPeer, IInvokeProvider, IVa
     protected override AutomationPeer GetLabeledByCore() { VerifyLive(); return null!; }
     protected override void SetFocusCore()
     {
-        VerifyLive();
-        if (!_editor.IsEnabled) { throw new ElementNotEnabledException(); }
-        _editor.CaretOffset = Start;
-        _editor.FocusInputOwner();
+        SlateTextEditor editor = VerifyLive().Editor;
+        if (!editor.IsEnabled) { throw new ElementNotEnabledException(); }
+        editor.CaretOffset = Start;
+        editor.FocusInputOwner();
     }
 }
 
