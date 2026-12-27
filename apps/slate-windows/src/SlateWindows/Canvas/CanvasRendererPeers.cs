@@ -311,6 +311,20 @@ internal abstract class CanvasBoardAutomationPeer :
         return View.ViewToScreen(view);
     }
 
+    /// <summary>The middle of the part of the drawn rectangle (a card, or an edge's chip) that
+    /// lies on the board (CB-46). No point, the platform's NaN pair, while none of it is on the
+    /// board. As WPF's own elements' points, it ignores what is drawn over the item: a
+    /// self-loop's chip over its card, member cards over a group; and a click on a chip acts on
+    /// the card under it.</summary>
+    protected override System.Windows.Point GetClickablePointCore()
+    {
+        System.Windows.Rect visible = GetBoundingRectangleCore();
+        visible.Intersect(View.ViewToScreen(new System.Windows.Rect(View.RenderSize)));
+        return visible.Width > 0 && visible.Height > 0
+            ? new System.Windows.Point(visible.X + (visible.Width / 2), visible.Y + (visible.Height / 2))
+            : new System.Windows.Point(double.NaN, double.NaN);
+    }
+
     void IVirtualizedItemProvider.Realize()
     {
         RequireAvailable(materialized: false);
@@ -341,8 +355,6 @@ internal abstract class CanvasBoardAutomationPeer :
 
     protected override System.Collections.Generic.List<AutomationPeer>? GetChildrenCore() =>
         null;
-
-    protected override System.Windows.Point GetClickablePointCore() => default;
 
     protected override AutomationOrientation GetOrientationCore() =>
         AutomationOrientation.None;
