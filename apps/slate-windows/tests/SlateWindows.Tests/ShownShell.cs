@@ -155,8 +155,18 @@ internal sealed class ShownShell : IDisposable
     /// <summary>A note's file rewritten on disk, as another program would.</summary>
     public void Rewrite(string path, string text) => File.WriteAllText(Path.Combine(_fixture.Root, path), text);
 
-    /// <summary>A note's file as it is on disk.</summary>
-    public string Read(string path) => File.ReadAllText(Path.Combine(_fixture.Root, path));
+    /// <summary>A note's file as it is on disk. It is opened beside a writer, since the vault's
+    /// own save may hold the file while a fact polls it (plan 47 CB-46, #2177).</summary>
+    public string Read(string path)
+    {
+        using var stream = new FileStream(
+            Path.Combine(_fixture.Root, path),
+            FileMode.Open,
+            FileAccess.Read,
+            FileShare.ReadWrite | FileShare.Delete);
+        using var reader = new StreamReader(stream);
+        return reader.ReadToEnd();
+    }
 
     public WorkspaceViewModel Workspace { get; }
 

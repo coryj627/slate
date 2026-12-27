@@ -347,13 +347,21 @@ internal sealed class BaseSurfaceView : UserControl
     /// <summary>Plan 47 CB-46 (#2177; the owner, 2026-12-24): a tab switch commits the open
     /// cell edit first, as Enter does, into the document it was opened in, whether the next tab
     /// shows another base, the same base or no base. A close (the tab no longer in its group)
-    /// is no switch: WPF's own ending cancels the edit as the keys leave it, as before.</summary>
+    /// is no switch: it cancels the edit, as the keys leaving it did, and does so here, before
+    /// WPF takes this surface out of the window's tree with the cell still editing.</summary>
     private static void OnTabChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
     {
         var view = (BaseSurfaceView)d;
-        if (e.OldValue is WorkspaceTabViewModel leaving && view.IsOpenHere(leaving))
+        if (e.OldValue is WorkspaceTabViewModel leaving)
         {
-            view._grid.CommitTheEditBeforeAnotherDocument();
+            if (view.IsOpenHere(leaving))
+            {
+                view._grid.CommitTheEditBeforeAnotherDocument();
+            }
+            else
+            {
+                view._grid.CancelTheEditBeforeItLeaves();
+            }
         }
 
         view.RenderFailedGroup();
@@ -1020,7 +1028,10 @@ internal sealed class BaseSurfaceView : UserControl
             columns.Add(new AccessibleGridColumn
             {
                 Header = column.Label,
-                Cell = row => ((BaseGridRowViewModel)row).DisplayAt(columnIndex),
+                // Plan 47 CB-46 (#2177), the lead's round 2: WPF rebuilds a cell for an item
+                // that is no row (its disconnected item) as the grid leaves the window's tree with
+                // the cell still editing. That cell is never shown, and shows nothing.
+                Cell = row => row is BaseGridRowViewModel bound ? bound.DisplayAt(columnIndex) : string.Empty,
                 IsRowHeader = column.Role == ColumnRole.Primary,
                 IsExternallySortable = true,
                 // The read-only reason as a STATIC hint (contract C7):

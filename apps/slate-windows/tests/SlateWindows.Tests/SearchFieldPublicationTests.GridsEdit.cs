@@ -5,6 +5,7 @@ using System.Windows;
 using System.Windows.Automation.Peers;
 using System.Windows.Automation.Provider;
 using System.Windows.Controls;
+using System.Windows.Data;
 using System.Windows.Input;
 using SlateWindows.Bases;
 using SlateWindows.Grids;
@@ -16,7 +17,8 @@ namespace SlateWindows.Tests;
 /// Plan 47 CB-46 (#2177): a tab switch commits a base's open cell edit first, as Enter does, into
 /// the document it was opened in (the owner, 2026-12-24). On the base, a switch made with the
 /// keys in the cell's editor ended the edit as "Edit canceled" as the keys left it, and nothing
-/// was written. A close still cancels, as before.
+/// was written. A close still cancels, as before, and so does every other way the view that
+/// holds the edit leaves the window's tree; on the base each of those threw.
 /// </summary>
 public sealed partial class SearchFieldPublicationTests
 {
@@ -33,6 +35,12 @@ public sealed partial class SearchFieldPublicationTests
     private const string ToTheSameBase = "by Show Next Tab to a second tab of the same base";
     private const string ToAnotherGroup = "by a click on another group's tab";
 
+    private const string ByTheStripsClose = "by the close of its tab from the strip";
+    private const string ByClosePane = "by Close Pane";
+    private const string BySplitRight = "by Split Right";
+    private const string ByTheSplitCollapsing = "by the other group's last tab closed from the strip";
+    private const string ByTheWelcomeSwap = "by the swap to the welcome view that a vault's close ends with";
+
     /// <summary>Notes.base and Other.base open in two tabs of one group, Notes.base active
     /// again, both shown by the one surface.</summary>
     private sealed record BasesTabs(
@@ -43,9 +51,9 @@ public sealed partial class SearchFieldPublicationTests
         BaseDocumentViewModel Other,
         WorkspaceTabViewModel OtherTab);
 
-    /// <summary>A switch a fact makes: the grid the edit opens in, its document, the switch,
-    /// and the premise after it (null when the switch reached its tab, else what went
-    /// wrong).</summary>
+    /// <summary>A switch, or a way out of the window's tree, that a fact makes: the grid the
+    /// edit opens in, its document, the action, and the premise after it (null when the action
+    /// did what it is named for, else what went wrong).</summary>
     private sealed record EditSwitch(
         AccessibleDataGrid Grid,
         BaseDocumentViewModel Edited,
@@ -133,9 +141,84 @@ public sealed partial class SearchFieldPublicationTests
         Assert.Equal(before, host.Read(CountedNote));
     });
 
+    /// <summary>Codex round 1 on 46-66: a publication that lands while the edit is open is held
+    /// until the edit ends, and the click on another group's tab lets it go as WPF ends the edit
+    /// itself. The draft is still written once, to topic-41 and no other note, and the base says
+    /// the outcome once. With the row read after the held render had replaced the rows, the commit
+    /// was handed an item that is no row, and threw.</summary>
+    [Fact]
+    public void TabSwitch_ToAnotherGroupWithAPublicationHeldWritesTheDraftOnceToItsNote() => Sta(() =>
+    {
+        using var host = new ShownShell(BaseFixture(withStatus: true, withOther: true));
+        WindowActivation.Activate(host.Shell);
+        EditSwitch arranged = ArrangeTheSwitch(host, ToAnotherGroup, rows: 60);
+        TextBox editor = OpenTheCellEdit(host, arranged.Grid, arranged.Edited, EditedNote, "note.status");
+        editor.Text = "doing";
+        HoldAPublication(host, arranged.Grid, arranged.Edited, editor);
+        host.Announced.Clear();
+
+        arranged.Switch();
+        host.Settle();
+        host.Settle();
+
+        string? missed = arranged.Missed();
+        Assert.True(missed is null, missed);
+        Assert.False(arranged.Grid.IsEditSessionOpen, "after the click Notes.base's cell edit is still open");
+        SettleUntil(
+            host,
+            () => host.Read(EditedNote).Contains("status: doing", StringComparison.Ordinal),
+            $"after the click {EditedNote}'s status was never written as doing");
+        DrainTheBase(host, arranged.Edited);
+        SettleUntil(host, () => host.Announced.Any(IsACellOutcome), "after the click the base never said the cell's outcome");
+        var saved = Assert.IsType<A11yEvent.BasesCellSaved>(Assert.Single(host.Announced, IsACellOutcome));
+        Assert.Equal("doing", saved.Value);
+        Assert.DoesNotContain(host.Announced, e => e is A11yEvent.BasesCellEditCanceled);
+        string[] doing =
+        [
+            .. Directory.EnumerateFiles(host.Root, "*.md", SearchOption.TopDirectoryOnly)
+                .Select(file => Path.GetFileName(file))
+                .Where(note => host.Read(note).Contains("status: doing", StringComparison.Ordinal))
+                .Order(StringComparer.Ordinal),
+        ];
+        Assert.Equal(new[] { EditedNote }, doing);
+    });
+
+    /// <summary>A publication held for the open edit, then Escape in the cell's editor: the edit
+    /// ends as a cancel, "Edit canceled" once, topic-41 unchanged, and the held render runs once
+    /// WPF has finished its own ending, so the grid shows the publication's rows. The render ran
+    /// inside WPF's ending before, cleared the grid's columns under the cell WPF was canceling,
+    /// and WPF went on with a cell that had no row.</summary>
+    [Fact]
+    public void CellEdit_EscapeWithAPublicationHeldCancelsAndRendersAfter() => Sta(() =>
+    {
+        using var host = new ShownShell(BaseFixture(withStatus: true));
+        WindowActivation.Activate(host.Shell);
+        (BaseSurfaceView surface, BaseDocumentViewModel notes) = OpenTheBase(host, 60);
+        AccessibleDataGrid grid = surface.GridForTests;
+        string before = host.Read(EditedNote);
+        TextBox editor = OpenTheCellEdit(host, grid, notes, EditedNote, "note.status");
+        editor.Text = "doing";
+        object held = HoldAPublication(host, grid, notes, editor);
+        host.Announced.Clear();
+
+        PressThroughTheWindow(host, Key.Escape, ModifierKeys.None);
+        host.Settle();
+        host.Settle();
+
+        Assert.False(grid.IsEditSessionOpen, "after Escape Notes.base's cell edit is still open");
+        Assert.True(
+            grid.Grid.Items.Count == 60 && !grid.Grid.Items.Cast<object>().Any(row => ReferenceEquals(row, held)),
+            "after Escape the grid still shows the rows from before the held publication");
+        DrainTheBase(host, notes);
+        _ = Assert.Single(host.Announced, e => e is A11yEvent.BasesCellEditCanceled);
+        Assert.DoesNotContain(host.Announced, IsACellOutcome);
+        Assert.Equal(before, host.Read(EditedNote));
+    });
+
     /// <summary>A guard: closing the active base tab with a cell edit open is no switch, so it
     /// commits nothing. The edit ends as on the base, as the keys leave it: "Edit canceled" once,
-    /// no outcome, and topic-41 unchanged.</summary>
+    /// no outcome, and topic-41 unchanged. On the base the close threw as WPF rebuilt the cell
+    /// that was still editing.</summary>
     [Fact]
     public void TabClose_CancelsTheBasesOpenCellEditAsBefore() => Sta(() =>
     {
@@ -162,8 +245,80 @@ public sealed partial class SearchFieldPublicationTests
         Assert.Equal(before, host.Read(EditedNote));
     });
 
+    /// <summary>The lead's round 2 on 46-66: every other way the view that holds the edit leaves
+    /// the window's tree. On the base each threw as WPF rebuilt the cell that was still editing
+    /// for an item that is no row, and nothing in the app catches that. Each now ends the edit as
+    /// the close does (the M3 ruling): "Edit canceled" once, no outcome, and topic-41
+    /// unchanged.</summary>
+    [Theory]
+    [InlineData(ByTheStripsClose)]
+    [InlineData(ByClosePane)]
+    [InlineData(BySplitRight)]
+    [InlineData(ByTheSplitCollapsing)]
+    [InlineData(ByTheWelcomeSwap)]
+    public void LeavingTheTree_CancelsTheBasesOpenCellEditWithNothingThrown(string way) => Sta(() =>
+    {
+        using var host = new ShownShell(BaseFixture(withStatus: true, withOther: true));
+        WindowActivation.Activate(host.Shell);
+        EditSwitch arranged = ArrangeTheWayOut(host, way);
+        string before = host.Read(EditedNote);
+        TextBox editor = OpenTheCellEdit(host, arranged.Grid, arranged.Edited, EditedNote, "note.status");
+        editor.Text = "doing";
+        host.Announced.Clear();
+
+        arranged.Switch();
+        host.Settle();
+        host.Settle();
+
+        _ = PumpedDispatcher.PumpUntil(() => arranged.Missed() is null, TimeSpan.FromSeconds(5));
+        string? missed = arranged.Missed();
+        Assert.True(missed is null, missed);
+        SettleUntil(host, () => !arranged.Grid.IsEditSessionOpen, $"after the way out ({way}) Notes.base's cell edit is still open");
+        DrainTheBase(host, arranged.Edited);
+        _ = Assert.Single(host.Announced, e => e is A11yEvent.BasesCellEditCanceled);
+        Assert.DoesNotContain(host.Announced, IsACellOutcome);
+        Assert.Equal(before, host.Read(EditedNote));
+    });
+
+    /// <summary>The base's own column reader, asked for a cell WPF makes for an item that is
+    /// no row (what it hands a cell it rebuilds as the view leaves the window's tree), answers
+    /// nothing and throws nothing. It cast every item to a row before.</summary>
+    [Fact]
+    public void ACellMadeForAnItemThatIsNoRowShowsNothing() => Sta(() =>
+    {
+        using var host = new ShownShell(BaseFixture(withStatus: true));
+        (BaseSurfaceView surface, _) = OpenTheBase(host, 60);
+        AccessibleGridTextColumn[] columns = [.. surface.GridForTests.Grid.Columns.OfType<AccessibleGridTextColumn>()];
+        Assert.True(columns.Length > 0, "premise: Notes.base shows no text columns");
+        foreach (AccessibleGridTextColumn column in columns)
+        {
+            var text = Assert.IsType<TextBlock>(column.TestGenerateElement(new DataGridCell(), BindingOperations.DisconnectedSource));
+            Assert.Equal(string.Empty, text.Text);
+        }
+    });
+
     private static bool IsACellOutcome(A11yEvent e) =>
         e is A11yEvent.BasesCellSaved or A11yEvent.BasesCellCleared or A11yEvent.BasesCellRowNoLongerMatches;
+
+    /// <summary>A Refresh of <paramref name="model"/> published while the edit in
+    /// <paramref name="grid"/> is open: the surface holds its render until the edit ends, so the
+    /// grid keeps its rows and the keys stay in <paramref name="editor"/>. Answers a row the grid
+    /// showed before the publication.</summary>
+    private static object HoldAPublication(ShownShell host, AccessibleDataGrid grid, BaseDocumentViewModel model, TextBox editor)
+    {
+        object held = grid.Grid.Items[0];
+        int published = 0;
+        model.ResultPublished += (_, _) => published++;
+        model.Refresh();
+        SettleUntil(host, () => published > 0, "premise: the Refresh never published while the edit was open");
+        Assert.True(
+            grid.IsEditSessionOpen && ReferenceEquals(Keyboard.FocusedElement, editor),
+            $"premise: the publication ended the edit, or left the keys on {Describe(Keyboard.FocusedElement)}");
+        Assert.True(
+            grid.Grid.Items.Cast<object>().Any(row => ReferenceEquals(row, held)),
+            "premise: the publication rendered under the open edit");
+        return held;
+    }
 
     /// <summary>Three notes with a whole-number <c>count</c>, Notes.base showing each note's
     /// name and count, and Other.base showing only the name.</summary>
@@ -214,16 +369,15 @@ public sealed partial class SearchFieldPublicationTests
 
             case ToAnotherGroup:
                 {
-                    (BaseSurfaceView surface, BaseDocumentViewModel notes) = OpenTheBase(host, rows);
+                    (_, BaseDocumentViewModel notes) = OpenTheBase(host, rows);
                     WorkspaceGroupViewModel first = host.Workspace.ActiveGroup;
-                    host.Workspace.SplitRightCommand.Execute(null);
-                    host.Settle();
-                    host.Settle();
-                    WorkspaceGroupViewModel other = host.Workspace.ActiveGroup;
-                    Assert.False(ReferenceEquals(other, first), "premise: Split Right made no second group");
-                    WorkspaceTabViewModel otherTab = Assert.Single(other.Tabs);
-                    Assert.True(otherTab.IsBase, $"premise: the second group shows {otherTab.Path}, not the base");
-                    DrainTheBase(host, notes);
+                    WorkspaceTabViewModel notesTab = first.ActiveTab ?? throw new InvalidOperationException("premise: no tab is active");
+                    WorkspaceTabViewModel otherTab = SplitTheBaseRight(host, first);
+                    // The split lays the panes out again: the surface that showed Notes.base
+                    // before it left the window, and a new one shows the first group's tab. The
+                    // keys are in the second group's, so they are brought back first.
+                    BaseSurfaceView surface = TheSurfaceShowing(host, notesTab, notes, rows);
+                    HandTheKeysTo(host, surface);
                     return new EditSwitch(
                         surface.GridForTests,
                         notes,
@@ -254,6 +408,127 @@ public sealed partial class SearchFieldPublicationTests
                             : $"premise: the switch ({route}) left {tabs.Group.ActiveTab?.Path ?? "no tab"} active, not Other.base in the same surface");
                 }
         }
+    }
+
+    /// <summary>The grid the edit opens in for <paramref name="way"/>, its document, the way
+    /// out, and the premise after it: the view that held the edit is out of the window.</summary>
+    private static EditSwitch ArrangeTheWayOut(ShownShell host, string way)
+    {
+        const int rows = 60;
+        switch (way)
+        {
+            case ByTheStripsClose:
+                {
+                    BasesTabs tabs = OpenNotesThenOther(host, rows);
+                    return new EditSwitch(
+                        tabs.Surface.GridForTests,
+                        tabs.Notes,
+                        () => _ = host.Workspace.CloseTabFromTheStrip(tabs.NotesTab),
+                        () => !tabs.Group.Tabs.Contains(tabs.NotesTab) && ReferenceEquals(tabs.Group.ActiveTab, tabs.OtherTab)
+                            ? null
+                            : $"premise: the strip's close left {tabs.Group.ActiveTab?.Path ?? "no tab"} active, not Other.base, with Notes.base's tab gone");
+                }
+
+            case ByClosePane:
+                {
+                    (_, BaseDocumentViewModel notes) = OpenTheBase(host, rows);
+                    WorkspaceGroupViewModel first = host.Workspace.ActiveGroup;
+                    WorkspaceTabViewModel otherTab = SplitTheBaseRight(host, first);
+                    WorkspaceGroupViewModel other = host.Workspace.ActiveGroup;
+                    BaseSurfaceView surface = TheSurfaceShowing(host, otherTab, notes, rows);
+                    HandTheKeysTo(host, surface);
+                    return new EditSwitch(
+                        surface.GridForTests,
+                        notes,
+                        () => host.Workspace.ClosePaneCommand.Execute(null),
+                        () => host.Workspace.Groups.Count == 1 && !host.Workspace.Groups.Contains(other) && !surface.IsLoaded
+                            ? null
+                            : $"premise: Close Pane left {host.Workspace.Groups.Count} groups, or the second group's surface in the window");
+                }
+
+            case BySplitRight:
+                {
+                    (BaseSurfaceView surface, BaseDocumentViewModel notes) = OpenTheBase(host, rows);
+                    return new EditSwitch(
+                        surface.GridForTests,
+                        notes,
+                        () => host.Workspace.SplitRightCommand.Execute(null),
+                        () => host.Workspace.Groups.Count == 2 && !surface.IsLoaded
+                            ? null
+                            : $"premise: Split Right left {host.Workspace.Groups.Count} groups, or the surface that held the edit in the window");
+                }
+
+            case ByTheSplitCollapsing:
+                {
+                    (_, BaseDocumentViewModel notes) = OpenTheBase(host, rows);
+                    WorkspaceGroupViewModel first = host.Workspace.ActiveGroup;
+                    WorkspaceTabViewModel notesTab = first.ActiveTab ?? throw new InvalidOperationException("premise: no tab is active");
+                    WorkspaceTabViewModel otherTab = SplitTheBaseRight(host, first);
+                    BaseSurfaceView surface = TheSurfaceShowing(host, notesTab, notes, rows);
+                    HandTheKeysTo(host, surface);
+                    return new EditSwitch(
+                        surface.GridForTests,
+                        notes,
+                        () => _ = host.Workspace.CloseTabFromTheStrip(otherTab),
+                        () => host.Workspace.Groups.Count == 1 && !surface.IsLoaded
+                            ? null
+                            : $"premise: closing the second group's last tab left {host.Workspace.Groups.Count} groups, or the first group's surface in the window");
+                }
+
+            case ByTheWelcomeSwap:
+                {
+                    (BaseSurfaceView surface, BaseDocumentViewModel notes) = OpenTheBase(host, rows);
+                    return new EditSwitch(
+                        surface.GridForTests,
+                        notes,
+                        host.ShowWelcomeWithoutAWorkspace,
+                        () => host.Lifecycle.Workspace is null && !surface.IsLoaded
+                            ? null
+                            : "premise: the swap left the workspace, or the surface that held the edit, in the window");
+                }
+
+            default:
+                throw new ArgumentOutOfRangeException(nameof(way), way, "no such way out");
+        }
+    }
+
+    /// <summary>Split Right from <paramref name="first"/>, with its base active: the second
+    /// group's one tab, on the same base.</summary>
+    private static WorkspaceTabViewModel SplitTheBaseRight(ShownShell host, WorkspaceGroupViewModel first)
+    {
+        host.Workspace.SplitRightCommand.Execute(null);
+        host.Settle();
+        host.Settle();
+        WorkspaceGroupViewModel other = host.Workspace.ActiveGroup;
+        Assert.False(ReferenceEquals(other, first), "premise: Split Right made no second group");
+        WorkspaceTabViewModel otherTab = Assert.Single(other.Tabs);
+        Assert.True(otherTab.IsBase, $"premise: the second group shows {otherTab.Path}, not the base");
+        return otherTab;
+    }
+
+    /// <summary>The surface in the window that shows <paramref name="tab"/>, once it shows
+    /// <paramref name="model"/>'s <paramref name="rows"/> rows.</summary>
+    private static BaseSurfaceView TheSurfaceShowing(ShownShell host, WorkspaceTabViewModel tab, BaseDocumentViewModel model, int rows)
+    {
+        BaseSurfaceView surface = Assert.Single(Descendants<BaseSurfaceView>(host.Shell), view => ReferenceEquals(view.Tab, tab));
+        SettleUntil(
+            host,
+            () => ReferenceEquals(surface.Model, model) && model.State == BaseLoadState.Ready && surface.GridForTests.Grid.Items.Count == rows,
+            $"premise: the surface of {tab.Path} never showed its {rows} rows");
+        DrainTheBase(host, model);
+        return surface;
+    }
+
+    /// <summary>The keys put in <paramref name="surface"/>'s quick filter, where Tab or the
+    /// filter's chord puts them, so the grid's seat that follows is this surface's reader's: a
+    /// surface the keys are not in writes no selected row (a second group's on the same
+    /// base).</summary>
+    private static void HandTheKeysTo(ShownShell host, BaseSurfaceView surface)
+    {
+        Assert.True(surface.QuickFilterForTests.Focus(), "premise: the surface's quick filter refused the keys");
+        host.Settle();
+        host.Settle();
+        Assert.True(surface.IsKeyboardFocusWithin, $"premise: the keys went on to {Describe(Keyboard.FocusedElement)}, not into the surface");
     }
 
     /// <summary>UI Automation's Select of <paramref name="tab"/>'s item, through its tab
