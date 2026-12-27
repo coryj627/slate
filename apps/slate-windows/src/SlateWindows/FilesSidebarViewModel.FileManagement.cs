@@ -1154,22 +1154,36 @@ internal sealed partial class FilesSidebarViewModel
     /// added or renamed outside Slate leaves or joins the pane without another
     /// pick of the folder. Nothing is relisted when the pane was turned off,
     /// lists another folder, or was listed again since the refresh was asked
-    /// for, or when a rename, a move or an undo since then moved its folder,
-    /// which a later publication follows. A read that fails keeps the rows and
-    /// says nothing; the diagnostic log records it.</summary>
+    /// for, or when a rename, a move or an undo moved its folder, which the
+    /// publication's follow lists at its new path: the refresh then names no
+    /// folder to relist (<see cref="PaneFoldersToList"/>). A rename, a move or
+    /// an undo that leaves the folder where it is, a file's rename in it among
+    /// them, is relisted here, also when the publication holds its seat for an
+    /// open's answer, which has nothing to follow for it. A read that fails
+    /// keeps the rows and says nothing; the diagnostic log records it. A
+    /// listing not relisted stays with the others, for the seat the open's
+    /// answer may run.</summary>
     private void RelistThePane(PaneFolders? pane, Dictionary<string, PaneListing>? listings)
     {
+        // A rename, a move or an undo made after the refresh asked, which its
+        // worker may have read the folder before, never reaches here: each
+        // asks a refresh of its own, which moves the tree's generation
+        // (_treeGeneration) on, and a publication lands only at its own
+        // generation (RefreshTreeAsync; the refresh with no UI context lists
+        // and publishes in one call). So the pane's record (_paneFolderListed),
+        // which a held seat keeps for the open's answer, was noted before this
+        // refresh asked, and PaneFoldersToList already read it.
         if (pane is not { Relist: { } folder }
             || listings is null
-            || !listings.Remove(folder, out PaneListing? listing)
+            || !listings.TryGetValue(folder, out PaneListing? listing)
             || !IsDualPaneEnabled
             || !string.Equals(_paneFolder, folder, StringComparison.Ordinal)
-            || _paneListings != pane.Listing
-            || _paneFolderListed is not null)
+            || _paneListings != pane.Listing)
         {
             return;
         }
 
+        _ = listings.Remove(folder);
         if (listing.Level is { } level)
         {
             ReconcileThePane(folder, level);
