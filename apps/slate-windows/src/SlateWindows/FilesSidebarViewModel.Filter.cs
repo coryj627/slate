@@ -789,6 +789,9 @@ internal sealed partial class FilesSidebarViewModel
     private void ApplyFilterOutcome(string query, string? scopeTag, FilterOutcome outcome, bool automatic)
     {
         PublishFilterResults(outcome.Files, decidesMatching: outcome.Error is null);
+        // Plan 47 CB-46 (#1955): a run that took away or brought back the result
+        // the keys came from asks the File actions' states again.
+        KeysRowsChanged();
 
         if (outcome.Error is not null)
         {

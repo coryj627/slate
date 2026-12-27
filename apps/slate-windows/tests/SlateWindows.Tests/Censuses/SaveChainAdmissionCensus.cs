@@ -351,7 +351,7 @@ public sealed class SaveChainAdmissionCensus
     [
         new(
             "FilesSidebarViewModel.FileManagement.cs",
-            "TryRenameSelected",
+            "TryRenameRow",
             ["RenameFile", "RenameFolderWithNote"],
             LinkRewriteReason,
             "2026-11-16",
@@ -2793,10 +2793,10 @@ public sealed class SaveChainAdmissionCensus
         "partial class FilesSidebarViewModel { void BatchMove(int planted) { Delegate move = _session.BatchMove; _ = move; } }",
         "FilesSidebarViewModel.cs (BatchMove): BatchMove is called at 2 site(s) and the row lists 1")]
     [InlineData(
-        "a second RenameFile in another overload of TryRenameSelected",
+        "a second RenameFile in another overload of TryRenameRow",
         "FilesSidebarViewModel.FileManagement.cs",
-        "partial class FilesSidebarViewModel { void TryRenameSelected(int planted) { Delegate rename = _session.RenameFile; _ = rename; } }",
-        "FilesSidebarViewModel.FileManagement.cs (TryRenameSelected): RenameFile is called at 2 site(s) and the row lists 1")]
+        "partial class FilesSidebarViewModel { void TryRenameRow(int planted) { Delegate rename = _session.RenameFile; _ = rename; } }",
+        "FilesSidebarViewModel.FileManagement.cs (TryRenameRow): RenameFile is called at 2 site(s) and the row lists 1")]
     public void ARowAnswersOnlyTheSitesAndTheCallersItLists(string form, string file, string members, string expected)
     {
         Reading all = Shell.Value.Reading.With(Planted(PlantedPrelude + members + "\n", file: file));

@@ -97,6 +97,30 @@ public partial class MainWindow : Window
             FilterResultsList, () => SelectorFocus.FocusFirstOrSelectedItem(FilterResultsList) || LandOnFilesTree());
         ListBox dualPane = FindWithAutomationId<ListBox>(FilesPaneBorder, "SidebarDualPane")
             ?? throw new InvalidOperationException("SidebarDualPane is not in the shell's XAML.");
+        // Plan 47 CB-46 (#1955; the owner's answer of 2026-12-24, "The one the
+        // keys are on (WB-6's two selections stay, the actions follow the
+        // keys)"): a Files row taking the keys is the row the File actions
+        // take, until the keys enter the editor, the right pane (its rail too)
+        // or the status bar.
+        _filesDualPane = dualPane;
+        // Plan 47 CB-46 (#1955): a press of the left or the right button, or
+        // a touch, on a Files row chooses it, selected already or not; the
+        // keys leaving a Files row ask the File actions' states again, so
+        // they are right when a button takes them.
+        FilesTree.PreviewMouseDown += APressOnAFilesRow;
+        FilterResultsList.PreviewMouseDown += APressOnAFilesRow;
+        dualPane.PreviewMouseDown += APressOnAFilesRow;
+        FilesTree.LostKeyboardFocus += FilesRows_LostKeyboardFocus;
+        // A tree row's close has ended once WPF raises its Collapsed event.
+        FilesTree.AddHandler(TreeViewItem.CollapsedEvent, new RoutedEventHandler(FilesTree_RowCollapsed));
+        FilterResultsList.LostKeyboardFocus += FilesRows_LostKeyboardFocus;
+        dualPane.LostKeyboardFocus += FilesRows_LostKeyboardFocus;
+        FilesTree.GotKeyboardFocus += FilesTree_GotKeyboardFocus;
+        FilterResultsList.GotKeyboardFocus += FilterResultsList_GotKeyboardFocus;
+        dualPane.GotKeyboardFocus += FilesDualPane_GotKeyboardFocus;
+        ContentPaneBorder.GotKeyboardFocus += KeysLeftTheFilesPane;
+        RightPaneBorder.GotKeyboardFocus += KeysLeftTheFilesPane;
+        ShellStatusBar.GotKeyboardFocus += KeysLeftTheFilesPane;
         SelectorFocus.SetOwnLanding(dualPane, () => SelectorFocus.FocusFirstOrSelectedItem(dualPane) || LandOnFilesTree());
         // DS-16: a restore onto the strip or More panels lands where the rail does now:
         // the open panel's row, or More panels when the menu holds it (Codex round 1).
@@ -181,6 +205,10 @@ public partial class MainWindow : Window
         // built by a XAML template with no injection point, so the answer
         // is installed here and CanvasAnnouncerCensus pins that it is.
         Canvas.CanvasSurfaceView.ShellOverlayIsOpen = () => OpenModalSurface is not null;
+        // Plan 47 CB-46 (#1955): the palette
+        // opening with the keys on a Files row chooses it. Ahead of
+        // ObservePalette, whose handler moves the keys into the palette.
+        _viewModel.Palette.PropertyChanged += Palette_ChoosesTheFilesRow;
         ObservePalette();
         // #1275 (codex round 4, the owner's option (a)): every modal loop
         // over the shell — the unsaved-changes prompt on close, a folder or
@@ -645,6 +673,7 @@ public partial class MainWindow : Window
             _observedFileSidebar.MoveToOpenAdmission = null;
             _observedFileSidebar.MoveToOwnsModal = null;
             _observedFileSidebar.KeysRowProbe = null;
+            _observedFileSidebar.TreeShowsRowClosed = null;
             _observedFileSidebar.ResultsMarkProbe = null;
             _observedFileSidebar.ResultsMarkSetter = null;
         }
@@ -671,6 +700,9 @@ public partial class MainWindow : Window
             // Plan 47 CB-40 (#1669, D4 (a)): a publication follows the row the
             // keys are on.
             sidebar.KeysRowProbe = FilesRowHoldingTheKeys;
+            // Plan 47 CB-46 (#1955): whether the tree shows a row closed, which
+            // tells a close WPF started from the reader's pick of a closed row.
+            sidebar.TreeShowsRowClosed = row => TreeRowOf(FilesTree, row) is { IsExpanded: false };
             // A re-run of the filter keeps the result the results list marks.
             sidebar.ResultsMarkProbe = () => FilterResultsList.SelectedItem as FileTreeNodeViewModel;
             // A note listed again after a failed run is the selection: the list marks it.
@@ -691,15 +723,30 @@ public partial class MainWindow : Window
 
     /// <summary>Plan 47 CB-40 (#1669, D4 (a)): the Files row that holds the
     /// keys, by keyboard focus alone: the row of the Files tree's
-    /// <see cref="TreeViewItem"/>, or of the filter results'
-    /// <see cref="ListBoxItem"/>, that is focused or holds the focused
-    /// element; else null.</summary>
+    /// <see cref="TreeViewItem"/>, or of the filter results' or (plan 47
+    /// CB-46, #1955) the dual pane's <see cref="ListBoxItem"/>, that is focused
+    /// or holds the focused element; else null. A dual pane row is never a tree
+    /// row or a filter result, so a publication and a filter run, which look
+    /// for one of those, find none there, as before.</summary>
     private FileTreeNodeViewModel? FilesRowHoldingTheKeys()
     {
         ItemsControl? owner = FilesTree.IsKeyboardFocusWithin ? FilesTree
             : FilterResultsList.IsKeyboardFocusWithin ? FilterResultsList
+            : _filesDualPane is { IsKeyboardFocusWithin: true } dualPane ? dualPane
             : null;
-        for (DependencyObject? element = owner is null ? null : Keyboard.FocusedElement as DependencyObject;
+        return owner is null ? null : FilesRowAt(Keyboard.FocusedElement as DependencyObject, owner);
+    }
+
+    /// <summary>Plan 47 CB-46 (#1955): the Files dual pane, found by its
+    /// automation id when the window is built.</summary>
+    private ListBox? _filesDualPane;
+
+    /// <summary>The Files row of the <see cref="TreeViewItem"/> or
+    /// <see cref="ListBoxItem"/> that is <paramref name="focused"/> or holds it,
+    /// inside <paramref name="owner"/>; else null.</summary>
+    private static FileTreeNodeViewModel? FilesRowAt(DependencyObject? focused, DependencyObject owner)
+    {
+        for (DependencyObject? element = focused;
             element is not null && !ReferenceEquals(element, owner);
             element = (element is Visual ? VisualTreeHelper.GetParent(element) : null) ?? LogicalTreeHelper.GetParent(element))
         {
@@ -712,6 +759,100 @@ public partial class MainWindow : Window
 
         return null;
     }
+
+    private void FilesTree_GotKeyboardFocus(object sender, KeyboardFocusChangedEventArgs e) =>
+        KeysTookFilesRow(sender, e, FilesSidebarViewModel.KeysRowList.Tree);
+
+    private void FilterResultsList_GotKeyboardFocus(object sender, KeyboardFocusChangedEventArgs e) =>
+        KeysTookFilesRow(sender, e, FilesSidebarViewModel.KeysRowList.FilterResults);
+
+    private void FilesDualPane_GotKeyboardFocus(object sender, KeyboardFocusChangedEventArgs e) =>
+        KeysTookFilesRow(sender, e, FilesSidebarViewModel.KeysRowList.DualPane);
+
+    /// <summary>Plan 47 CB-46 (#1955; the owner's answer of 2026-12-24, "The
+    /// one the keys are on (WB-6's two selections stay, the actions follow the
+    /// keys)"): a row of the Files tree, the filter results or the dual pane
+    /// taking the keys is the row they are on and were last on
+    /// (<see cref="FilesSidebarViewModel.KeysTookRow"/>), recorded with its
+    /// <paramref name="list"/>. The File actions take it while the keys are on
+    /// it; an arrival chooses nothing. The tree itself taking the keys records
+    /// nothing. Nothing is said, opened or selected.</summary>
+    private void KeysTookFilesRow(object sender, KeyboardFocusChangedEventArgs e, FilesSidebarViewModel.KeysRowList list)
+    {
+        if (_viewModel.FileSidebar is { } sidebar
+            && FilesRowAt(e.NewFocus as DependencyObject, (DependencyObject)sender) is { } row)
+        {
+            sidebar.KeysTookRow(row, list);
+        }
+    }
+
+    /// <summary>Plan 47 CB-46 (#1955): a press of the left or the right
+    /// button on a row of the Files tree, the filter results or the dual pane,
+    /// its expander among it, chooses that row, selected already or not
+    /// (<see cref="FilesSidebarViewModel.ChooseRow"/>). A touch and a pen
+    /// arrive as the left button. The middle button and the side buttons
+    /// choose nothing. It marks nothing handled and moves no keys.</summary>
+    private void APressOnAFilesRow(object sender, MouseButtonEventArgs e)
+    {
+        if (e.ChangedButton is MouseButton.Left or MouseButton.Right
+            && _viewModel.FileSidebar is { } sidebar
+            && FilesRowAt(e.OriginalSource as DependencyObject, (DependencyObject)sender) is { } row)
+        {
+            sidebar.ChooseRow(row);
+        }
+    }
+
+    /// <summary>Plan 47 CB-46 (#1955): there so
+    /// the File actions' states are right when a button takes the keys. With
+    /// the keys on a row the actions took that row; on the button they take
+    /// the chosen row, and no other route asks again (a date group's header
+    /// would leave Unpin All off for the chosen file). It records nothing and
+    /// only asks the states again.</summary>
+    private void FilesRows_LostKeyboardFocus(object sender, KeyboardFocusChangedEventArgs e) =>
+        _viewModel.FileSidebar?.KeysLeftAFilesRow();
+
+    /// <summary>Plan 47 CB-46 (#1955): a Files tree row closed. WPF raises
+    /// Collapsed after it moved a selection inside the row to the row, so the
+    /// close no longer marks the next selection
+    /// (<see cref="FilesSidebarViewModel.RowClosed"/>).</summary>
+    private void FilesTree_RowCollapsed(object sender, RoutedEventArgs e)
+    {
+        if (e.OriginalSource is TreeViewItem { DataContext: FileTreeNodeViewModel row })
+        {
+            _viewModel.FileSidebar?.RowClosed(row);
+        }
+    }
+
+    /// <summary>The container of <paramref name="row"/> among the rows of
+    /// <paramref name="holder"/> and of its open rows; null when it has
+    /// none.</summary>
+    private static TreeViewItem? TreeRowOf(ItemsControl holder, FileTreeNodeViewModel row)
+    {
+        if (holder.ItemContainerGenerator.ContainerFromItem(row) is TreeViewItem found)
+        {
+            return found;
+        }
+
+        foreach (object item in holder.Items)
+        {
+            if (holder.ItemContainerGenerator.ContainerFromItem(item) is TreeViewItem { IsExpanded: true } open
+                && TreeRowOf(open, row) is { } deeper)
+            {
+                return deeper;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>Plan 47 CB-46 (#1955): the keys entering the editor end the
+    /// chosen row and the row they were last on; the keys entering the right
+    /// pane (its rail too) or the status bar end the row they were last on,
+    /// and a chosen row that is the selection
+    /// (<see cref="FilesSidebarViewModel.KeysLeftTheRows"/>). The menu bar, a
+    /// sheet, the palette and the rest of the Files pane keep the row.</summary>
+    private void KeysLeftTheFilesPane(object sender, KeyboardFocusChangedEventArgs e) =>
+        _viewModel.FileSidebar?.KeysLeftTheRows(intoTheEditor: ReferenceEquals(sender, ContentPaneBorder));
 
     /// <summary>Plan 47 CB-35 (#1837): the Files filter's list, and the tree it swaps with,
     /// laid out in the operation that published them (<see cref="PublishedList"/>). The
@@ -804,7 +945,16 @@ public partial class MainWindow : Window
             && (vanished.Reveal || (vanished.Successor ? FilesTree.IsKeyboardFocusWithin : KeysOnARemovedFilesRow())))
         {
             FilesTree.UpdateLayout();
+            // Plan 47 CB-46 (#1955): when the file the keys were on went, whatever
+            // removed it, the row this landing puts them on holds the Delete key
+            // back (FilesSidebarViewModel.TheDeleteKeyIsHeldBack).
+            string? keysWereOn = _observedFileSidebar?.KeysTookKey;
             _ = LandNearVanishedSelection(vanished.Survivor);
+            if (!vanished.Reveal && !vanished.Successor && FilesRowHoldingTheKeys() is { } landed)
+            {
+                _observedFileSidebar?.KeysLandedAfterARemoval(landed, keysWereOn);
+            }
+
             return;
         }
 
@@ -1814,6 +1964,45 @@ public partial class MainWindow : Window
     private static bool IsEitherAlt(KeyEventArgs e) =>
         (e.Key == Key.System ? e.SystemKey : e.Key) is Key.LeftAlt or Key.RightAlt;
 
+    /// <summary>Plan 47 CB-46 (#1955): six keys choose the Files row the keys
+    /// are on (<see cref="FilesSidebarViewModel.ChooseTheRowTheKeysAreOn"/>)
+    /// whenever they are pressed on it, in the tree, the filter results and
+    /// the dual pane, whether or not they act there: Enter, Space, F2, Delete
+    /// and the Menu key with no modifier, and Shift+F10. Off a Files row (the
+    /// name box, a button, the filter field) they choose nothing. A File
+    /// action run with the keys on a row chooses it too, whatever ran it
+    /// (<see cref="FilesSidebarViewModel.SeatTheKeysRow"/>), so Ctrl+Enter,
+    /// Shift+F2 and Ctrl+F2 choose where they act; a plain arrow chooses
+    /// through the selection it makes, and the palette's chord through the
+    /// palette's opening. Every other key chooses nothing: Tab, F6, Escape,
+    /// Alt, F10, Alt with a letter, letters and other chords. A Delete the
+    /// tree holds back after the keys' file went chooses nothing either
+    /// (<see cref="FilesSidebarViewModel.TheDeleteKeyIsHeldBack"/>).</summary>
+    private void ChooseTheFilesRowForAKey(KeyEventArgs e)
+    {
+        Key key = e.Key == Key.System ? e.SystemKey : e.Key;
+        ModifierKeys modifiers = Keyboard.Modifiers;
+        if (((key is Key.Enter or Key.Space or Key.F2 or Key.Apps) && modifiers == ModifierKeys.None)
+            || (key == Key.Delete && modifiers == ModifierKeys.None && _viewModel.FileSidebar?.TheDeleteKeyIsHeldBack == false)
+            || (key == Key.F10 && modifiers == ModifierKeys.Shift))
+        {
+            _viewModel.FileSidebar?.ChooseTheRowTheKeysAreOn();
+        }
+    }
+
+    /// <summary>Plan 47 CB-46 (#1955): the
+    /// command palette opening with the keys on a Files row chooses that row,
+    /// however it opens (its chord, the menu, UI Automation). Subscribed ahead
+    /// of the window's own palette handler, so it runs while the keys are still
+    /// on the row.</summary>
+    private void Palette_ChoosesTheFilesRow(object? sender, PropertyChangedEventArgs eventArgs)
+    {
+        if (eventArgs.PropertyName == nameof(CommandPaletteViewModel.IsOpen) && _viewModel.Palette.IsOpen)
+        {
+            _viewModel.FileSidebar?.ChooseTheRowTheKeysAreOn();
+        }
+    }
+
     /// <summary>#2093: a pane boundary's queued landing gives way to a sheet or an overlay,
     /// or a modal loop, that opened before it ran: the surface holds the keys. Not to the
     /// editor popover: a pane chord acts behind it, as behind every sheet (contract 30 TR-7,
@@ -1906,6 +2095,11 @@ public partial class MainWindow : Window
         // Plan 47 CB-46 (#2222): an Enter held on one surface goes on into the next, so the
         // window sees every key before either, those its own routes take below included.
         HeldKey.Saw(e);
+
+        // Plan 47 CB-46 (#1955): Enter, Space, F2, Delete, the Menu key and
+        // Shift+F10 pressed on a Files row choose it, ahead of the routes
+        // below.
+        ChooseTheFilesRowForAKey(e);
 
         ModifierKeys modifiers = Keyboard.Modifiers;
 
@@ -2382,26 +2576,55 @@ public partial class MainWindow : Window
         // Finder-parity confirmation staging. Imperative like F2-rename:
         // a KeyBinding would eat Delete inside the editor and every
         // text field.
+        // Plan 47 CB-46 (#1955): Delete and F2 take the row the keys are on.
+        // With the row they came from gone, a press says the palette's sentence
+        // for an unavailable command and acts on nothing.
         if (e.Key == Key.Delete
             && modifiers == ModifierKeys.None
             && FilesTree.IsKeyboardFocusWithin
-            && FilesKeysAreOnTheSelection()
-            && _viewModel.FileSidebar?.DeleteCommand.CanExecute(null) == true)
+            && _viewModel.FileSidebar is { } filesForDelete)
         {
-            _viewModel.FileSidebar.DeleteCommand.Execute(null);
-            e.Handled = true;
-            return;
+            // After the file the keys were on goes, the key does nothing and says
+            // nothing on the row R-9's landing then puts the keys on, and after
+            // Slate's own trash on the trashed row before the update lands, as on
+            // main, where neither is the selection; a held Delete trashes one file.
+            if (filesForDelete.TheDeleteKeyIsHeldBack)
+            {
+                return;
+            }
+
+            if (filesForDelete.RefuseWhileTheKeysRowIsGone())
+            {
+                e.Handled = true;
+                return;
+            }
+
+            if (FilesKeysAreOnTheActionRow() && filesForDelete.DeleteCommand.CanExecute(null))
+            {
+                filesForDelete.DeleteCommand.Execute(null);
+                e.Handled = true;
+                return;
+            }
         }
 
         if (e.Key == Key.F2
             && FilesTree.IsKeyboardFocusWithin
-            && FilesKeysAreOnTheSelection()
-            && _viewModel.FileSidebar?.SelectedNode is
-            { IsPlaceholder: false, IsGroupHeader: false })
+            && _viewModel.FileSidebar is { } filesForF2)
         {
-            ArmSidebarRename();
-            e.Handled = true;
-            return;
+            if (filesForF2.RefuseWhileTheKeysRowIsGone())
+            {
+                e.Handled = true;
+                return;
+            }
+
+            if (FilesKeysAreOnTheActionRow()
+                && filesForF2.ActionRow is { IsPlaceholder: false, IsGroupHeader: false }
+                && filesForF2.SeatTheKeysRow())
+            {
+                ArmSidebarRename();
+                e.Handled = true;
+                return;
+            }
         }
 
         if (modifiers == ModifierKeys.Control && ShortcutNumber(e.Key) is int shortcut)
@@ -2430,8 +2653,12 @@ public partial class MainWindow : Window
             // failed rename keeps the field open with the reason in
             // Status, so the user corrects in place instead of
             // re-arming the whole flow.
-            if (_viewModel.FileSidebar?.RenameCommand.CanExecute(null) == true
-                && _viewModel.FileSidebar.TryRenameSelected())
+            // Plan 47 CB-46 (#1955): the name renames the file
+            // the box names, the row it was filled from, shown or not, and
+            // never the selection. With that file gone it renames nothing, and
+            // with the keys' row gone too it says the palette's sentence for an
+            // unavailable command.
+            if (_viewModel.FileSidebar?.TryRenameTheNamedFile() == true)
             {
                 _ = LandOnFilesTree();
             }
@@ -2440,10 +2667,9 @@ public partial class MainWindow : Window
         }
         else if (e.Key == Key.Escape && Keyboard.Modifiers == ModifierKeys.None)
         {
-            if (_viewModel.FileSidebar?.SelectedNode is FileTreeNodeViewModel selected)
-            {
-                _viewModel.FileSidebar.MutationName = selected.Name;
-            }
+            // Plan 47 CB-46 (#1955; the red team's F8): the box gives back the
+            // name of the file it names.
+            _viewModel.FileSidebar?.GiveTheNameBoxItsNameBack();
 
             _ = LandOnFilesTree();
             e.Handled = true;
@@ -2458,15 +2684,19 @@ public partial class MainWindow : Window
         SidebarMutationNameTextBox.Select(0, extension > 0 ? extension : text.Length);
     }
 
-    /// <summary>W7-7 PR 4 (#1247, the owner's focus-without-select): the
-    /// tree's selection verbs — Delete, F2 — act on the row the reader is
-    /// on. A landing may leave the keys on a first row that is NOT the
-    /// sidebar's selection (the selection hidden under a collapsed folder);
-    /// there the verbs leave the key alone rather than act on a file the
-    /// reader cannot hear.</summary>
-    private bool FilesKeysAreOnTheSelection() =>
-        Keyboard.FocusedElement is not TreeViewItem { DataContext: var node }
-        || ReferenceEquals(node, _viewModel.FileSidebar?.SelectedNode);
+    /// <summary>Plan 47 CB-46 (#1955; the owner's answer of 2026-12-24):
+    /// Delete and F2 act on the row the reader is on, the row the File actions
+    /// take (<see cref="FilesSidebarViewModel.ActionRow"/>). W7-7 PR 4 (#1247)
+    /// left the key alone on a landing's row that was not the selection, a
+    /// file the reader could not hear; that row is now the one they take. The
+    /// populated tree holding the keys itself (a landing that took nothing,
+    /// <see cref="LandingTreeView"/>) is on no row, so they take nothing there
+    /// (the red team's F6); an empty tree leaves them to the selection, as
+    /// before.</summary>
+    private bool FilesKeysAreOnTheActionRow() =>
+        Keyboard.FocusedElement is TreeViewItem { DataContext: var node }
+            ? ReferenceEquals(node, _viewModel.FileSidebar?.ActionRow)
+            : !ReferenceEquals(Keyboard.FocusedElement, FilesTree) || !FilesTree.HasItems;
 
     internal bool TryFocus(IInputElement target)
     {
@@ -2768,9 +2998,18 @@ public partial class MainWindow : Window
     private static void OpenFilesRowOnEnter(
         UIElement rows, KeyEventArgs e, FilesSidebarViewModel sidebar, FileTreeNodeViewModel row, WorkspaceOpenTarget target)
     {
-        if (FilesSidebarViewModel.CanOpen(row))
+        // Plan 47 CB-46 (#1955): the row is seated, then opened. With the row
+        // the keys came from gone, a press says the palette's sentence for an
+        // unavailable command and opens nothing.
+        if (sidebar.TheKeysRowIsGone || FilesSidebarViewModel.CanOpen(row))
         {
-            HeldKey.Press(e, rows, () => _ = sidebar.OpenNode(row, target));
+            HeldKey.Press(e, rows, () =>
+            {
+                if (!sidebar.RefuseWhileTheKeysRowIsGone())
+                {
+                    _ = sidebar.OpenTheRowTheKeysAreOn(row, target);
+                }
+            });
         }
     }
 
@@ -2852,9 +3091,13 @@ public partial class MainWindow : Window
     /// of the window's import cancellation. With no such row the box only
     /// names a new item, and once the rename has ended focus is back in the
     /// tree: either way the import keeps the key.</summary>
+    /// <remarks>Plan 47 CB-46 (#1955; the red team's F8 and N5): the row is
+    /// the file the box names (<see cref="FilesSidebarViewModel.NameBoxNamesAFile"/>),
+    /// the row F2, a selection or the keys filled it from, while a list holds
+    /// its row, shown or not.</remarks>
     private bool RenameBoxOwnsEscape() =>
         SidebarMutationNameTextBox.IsKeyboardFocusWithin
-        && _viewModel.FileSidebar?.SelectedNode is { IsPlaceholder: false, IsGroupHeader: false };
+        && _viewModel.FileSidebar?.NameBoxNamesAFile == true;
 
     /// <summary>#1272 (codex round 2 on the follow-up): an open modal
     /// surface owns an unmodified Escape — the overlays (palette, search,
