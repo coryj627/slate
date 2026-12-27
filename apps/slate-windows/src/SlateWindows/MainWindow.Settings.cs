@@ -97,25 +97,6 @@ public partial class MainWindow
             DispatcherPriority.Input);
     }
 
-    /// <summary>Plan 47 CB-46 (#2092; Codex round 1 on 46-49a): whether a surface's queued
-    /// return gives way to a newer Files intent. It does when the sidebar took an intent
-    /// after the close (<paramref name="closeIntent"/> is its number at the close) and the
-    /// keys are live outside the closing surface: on a shown element connected to this
-    /// window's visual tree, not the window itself, and not inside
-    /// <paramref name="closingRoot"/>. A Reveal that landed on its row is there, and so is
-    /// the reader's own pick of a row. A newer intent whose gesture moved no keys leaves
-    /// them on the closed surface, on the window or on nothing: a late Reveal's seat that
-    /// selects its row silently, a Reveal still waiting for its folder's load, a template
-    /// note's or a surface's create. The return then lands them as before.</summary>
-    private bool ANewerIntentHoldsTheKeys(FilesSidebarViewModel? sidebar, long closeIntent, UIElement closingRoot) =>
-        sidebar is not null
-        && sidebar.NewestIntent != closeIntent
-        && Keyboard.FocusedElement is UIElement { IsVisible: true } keys
-        && !ReferenceEquals(keys, this)
-        && PresentationSource.FromVisual(keys) is not null
-        && IsAncestorOf(keys)
-        && !closingRoot.IsAncestorOf(keys);
-
     /// <summary>Bubbling, not preview: a combo box with its list open takes Esc first, to
     /// close the list.</summary>
     private void SettingsOverlay_KeyDown(object sender, KeyEventArgs e)
