@@ -14,11 +14,14 @@
 # turns that old spelling into a binder error before anything runs.
 #
 # Without -Root the root is a fresh $env:TEMP\slate-field-pass\<stamp>,
-# deleted when the app exits unless -Keep; with -Root an existing root is
-# reused, never deleted, so a pass that relaunches reads the device state it
-# wrote. -Seed writes the vaults into the root's recent-vaults.json, the
-# first the most recent. The app starts with the first vault as its one
-# argument; SLATE_TEST_* seams set in the calling window reach it.
+# deleted when the app exits unless -Keep, or unless its hot-exit store
+# holds anything: closing Slate keeps unsaved notes there without asking, so
+# that root is kept and the launcher prints the command that opens it again.
+# With -Root an existing root is reused, never deleted, so a pass that
+# relaunches reads the device state it wrote. -Seed writes the vaults into
+# the root's recent-vaults.json, the first the most recent. The app starts
+# with the first vault as its one argument; SLATE_TEST_* seams set in the
+# calling window reach it.
 #
 # A fresh root sits in a folder the launcher makes, never directly in TEMP:
 # the app's hot-exit store flushes the root's parent to make the root
@@ -50,6 +53,31 @@ Set-StrictMode -Version Latest
 function Stop-Launch([string] $Reason) {
     [Console]::Error.WriteLine("launch-for-field-pass: $Reason")
     exit 2
+}
+
+function ConvertTo-QuotedLiteral([string] $Text) {
+    "'" + $Text.Replace("'", "''") + "'"
+}
+
+# Whether a root's hot-exit store holds anything, by the app's layout
+# (crates/slate-core/src/hot_exit.rs, STORE_DIR to TEMP_MARK): hot-exit\v1
+# keeps store.lock, holds\<vault>.lock and vaults\<vault>\, and each vault
+# its lock, its epoch, claims\<entry> and entries\<entry>.json. The locks,
+# the epochs and the claims are bookkeeping: a claim names a tab and an
+# epoch, never text. Any other file is an entry, a payload staged beside
+# one, or a file this list does not know, and may be the only copy of an
+# unsaved note. A store this cannot read throws; the caller keeps its root.
+function Test-HotExitStoreHolds([string] $DeviceRoot) {
+    $store = Join-Path $DeviceRoot 'hot-exit'
+    if (-not (Test-Path -LiteralPath $store)) { return $false }
+    if (-not (Test-Path -LiteralPath $store -PathType Container)) { return $true }
+    foreach ($file in Get-ChildItem -LiteralPath $store -Recurse -File -Force -ErrorAction Stop) {
+        if ($file.Name -in 'lock', 'epoch', 'store.lock') { continue }
+        if ($file.Directory.Name -eq 'claims') { continue }
+        if ($file.Directory.Name -eq 'holds' -and $file.Extension -eq '.lock') { continue }
+        return $true
+    }
+    return $false
 }
 
 # ---- the vault list, checked before a root is made or anything starts ----
@@ -177,7 +205,23 @@ try {
 }
 finally {
     if (-not $Keep -and -not $reused) {
-        Remove-Item -LiteralPath $Root -Recurse -Force -ErrorAction SilentlyContinue
+        # Closing Slate keeps unsaved notes in the hot-exit store without
+        # asking, and a fresh root may hold their only copy: a store that
+        # holds anything, or that this check cannot read, keeps its root.
+        $holds = $true
+        try { $holds = Test-HotExitStoreHolds $Root } catch { $holds = $true }
+        if ($holds) {
+            $again = "pwsh -NoProfile -File $(ConvertTo-QuotedLiteral $PSCommandPath)"
+            if ($vaults.Count -gt 0) { $again += " -Vault $(ConvertTo-QuotedLiteral ($vaults -join '|'))" }
+            $again += " -Root $(ConvertTo-QuotedLiteral $Root)"
+            if ($PSBoundParameters.ContainsKey('Exe')) { $again += " -Exe $(ConvertTo-QuotedLiteral $Exe)" }
+            if ($SecondInstance) { $again += ' -SecondInstance' }
+            Write-Output "Kept ${Root}: its hot-exit store may hold unsaved notes. Open them again with:"
+            Write-Output "  $again"
+        }
+        else {
+            Remove-Item -LiteralPath $Root -Recurse -Force -ErrorAction SilentlyContinue
+        }
     }
 }
 exit $code

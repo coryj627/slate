@@ -11,7 +11,10 @@ nothing touches the real %TEMP% or profile. The "app" is this interpreter
 Python runs a folder given as its argument through that file, and the
 recorder writes what it was started with, its device-state root, that
 root's recents, its instance identity and whether its root's parent can be
-flushed to launched.json.
+flushed to launched.json. With FIELD_PASS_TEST_STORE set it then leaves a
+hot-exit store under its root, laid out as the app lays one out: its
+bookkeeping alone ("empty"), that with an unsaved note ("entry"), or a store
+folder no one can list ("unreadable").
 """
 
 import json
@@ -30,7 +33,7 @@ if not RUNNABLE and os.environ.get("SLATE_REQUIRE_DEVICE_STATE_SCRIPT_TESTS") ==
     raise RuntimeError("CI runs these facts on Windows with PowerShell 7; this runner has neither.")
 
 RECORDER = """\
-import ctypes, json, os, sys
+import ctypes, json, os, subprocess, sys
 from ctypes import wintypes
 
 
@@ -55,6 +58,36 @@ def parent_flush(path):
         kernel32.CloseHandle(handle)
 
 
+def leave_store(root, mode):
+    # HotExitStore's layout under a device root (hot_exit.rs:70-81): the
+    # bookkeeping a closed session leaves, then an entry, or a deny on
+    # listing the store folder itself.
+    v1 = os.path.join(root, "hot-exit", "v1")
+    vault = os.path.join(v1, "vaults", "0" * 64)
+    os.makedirs(os.path.join(v1, "holds"))
+    os.makedirs(os.path.join(vault, "claims"))
+    os.makedirs(os.path.join(vault, "entries"))
+    for path, data in (
+            (os.path.join(v1, "store.lock"), b""),
+            (os.path.join(v1, "holds", "0" * 64 + ".lock"), b""),
+            (os.path.join(vault, "lock"), b""),
+            (os.path.join(vault, "epoch"), b"0")):
+        with open(path, "wb") as file:
+            file.write(data)
+    if mode == "entry":
+        with open(os.path.join(vault, "claims", "tab-1"), "w", encoding="utf-8") as file:
+            json.dump({"incarnation": "i1", "epoch": 0}, file)
+        with open(os.path.join(vault, "entries", "tab-1.json"), "w", encoding="utf-8") as file:
+            json.dump({
+                "schema": 1, "entry_id": "tab-1", "incarnation": "i1", "generation": 1,
+                "path": "note.md", "text": "an unsaved line", "baseline_hash": None,
+                "baseline_file_id": None, "written_at": "2026-12-27T00:00:00Z"}, file)
+    elif mode == "unreadable":
+        subprocess.run(
+            ["icacls", os.path.join(root, "hot-exit"), "/deny", "*S-1-1-0:(RD)"],
+            check=True, capture_output=True)
+
+
 root = os.environ.get("SLATE_LOCAL_APP_DATA", "")
 recents_path = os.path.join(root, "recent-vaults.json")
 recents = None
@@ -69,6 +102,8 @@ with open(os.path.join(os.environ["FIELD_PASS_TEST_OUT"], "launched.json"), "w",
         "instance": os.environ.get("SLATE_CENSUS_INSTANCE_ID"),
         "parent_flush": parent_flush(root) if root else None,
     }, out)
+if os.environ.get("FIELD_PASS_TEST_STORE"):
+    leave_store(root, os.environ["FIELD_PASS_TEST_STORE"])
 """
 
 
@@ -88,15 +123,21 @@ class LaunchForFieldPassTests(unittest.TestCase):
         self.v2.mkdir(parents=True)
         (self.v1 / "__main__.py").write_text(RECORDER, encoding="utf-8")
 
-    def launch(self, *tokens: str, caller_instance: str = "") -> subprocess.CompletedProcess:
+    def environment(self, caller_instance: str = "", store: str = "") -> dict:
         env = dict(os.environ, TEMP=str(self.t), TMP=str(self.t), FIELD_PASS_TEST_OUT=str(self.t))
         env.pop("SLATE_LOCAL_APP_DATA", None)
         env.pop("SLATE_CENSUS_INSTANCE_ID", None)
+        env.pop("FIELD_PASS_TEST_STORE", None)
         if caller_instance:
             env["SLATE_CENSUS_INSTANCE_ID"] = caller_instance
+        if store:
+            env["FIELD_PASS_TEST_STORE"] = store
+        return env
+
+    def launch(self, *tokens: str, caller_instance: str = "", store: str = "") -> subprocess.CompletedProcess:
         return subprocess.run(
             [PWSH, "-NoProfile", "-File", str(LAUNCHER), *tokens],
-            capture_output=True, text=True, env=env, timeout=180)
+            capture_output=True, text=True, env=self.environment(caller_instance, store), timeout=180)
 
     def launched(self) -> dict:
         return json.loads((self.t / "launched.json").read_text(encoding="utf-8"))
@@ -109,6 +150,14 @@ class LaunchForFieldPassTests(unittest.TestCase):
         lines = [line for line in run.stdout.splitlines() if line.startswith("Root: ")]
         self.assertEqual(len(lines), 1, run.stdout)
         return lines[0][len("Root: "):]
+
+    def kept(self, run: subprocess.CompletedProcess) -> tuple[str, str]:
+        # The notice that a fresh root was kept, and the line that opens it again.
+        lines = run.stdout.splitlines()
+        at = [index for index, line in enumerate(lines) if line.startswith("Kept ")]
+        self.assertEqual(len(at), 1, run.stdout)
+        self.assertGreater(len(lines), at[0] + 1, run.stdout)
+        return lines[at[0]], lines[at[0] + 1].strip()
 
     def start_fake_slate(self) -> subprocess.Popen:
         # A process named SlateWindows.exe that stays up for the case.
@@ -153,6 +202,48 @@ class LaunchForFieldPassTests(unittest.TestCase):
         self.assertIsNone(launched["instance"])
         self.assertFalse(root.exists(), "a fresh root without -Keep outlived the launch")
         self.assertTrue(root.parent.is_dir(), "the launcher's folder below TEMP went with the root")
+
+    def test_a_store_holding_a_note_keeps_its_fresh_root_and_the_printed_line_opens_it(self) -> None:
+        # Closing Slate keeps unsaved notes in the hot-exit store without
+        # asking, so a fresh root may hold their only copy.
+        run = self.launch("-Vault", str(self.v1), "-Seed", "-Exe", sys.executable, store="entry")
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        root = Path(self.printed_root(run))
+        entry = root / "hot-exit" / "v1" / "vaults" / ("0" * 64) / "entries" / "tab-1.json"
+        self.assertTrue(entry.is_file(), "a root holding an unsaved note went without -Keep")
+        notice, again = self.kept(run)
+        self.assertIn(str(root), notice)
+        self.assertTrue(again.startswith("pwsh -NoProfile -File "), again)
+        (self.t / "launched.json").unlink()
+        reopened = subprocess.run(
+            [PWSH, "-NoProfile", "-Command", again],
+            capture_output=True, text=True, env=self.environment(), timeout=180)
+        self.assertEqual(reopened.returncode, 0, reopened.stdout + reopened.stderr)
+        launched = self.launched()
+        self.assertEqual(launched["root"], str(root))
+        self.assertEqual(launched["argv"], [str(self.v1)])
+        self.assertTrue(entry.is_file(), "the reopened root lost its note")
+
+    def test_a_store_holding_only_bookkeeping_lets_its_fresh_root_go(self) -> None:
+        # Locks, an epoch and empty claims and entries folders hold no note.
+        run = self.launch("-Vault", str(self.v1), "-Seed", "-Exe", sys.executable, store="empty")
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        root = Path(self.printed_root(run))
+        self.assertFalse(root.exists(), "a root whose store holds no note outlived the launch")
+        self.assertNotIn("Kept ", run.stdout)
+        self.assertTrue(root.parent.is_dir(), "the launcher's folder below TEMP went with the root")
+
+    def test_a_store_the_check_cannot_read_keeps_its_fresh_root(self) -> None:
+        run = self.launch("-Vault", str(self.v1), "-Seed", "-Exe", sys.executable, store="unreadable")
+        root = Path(self.printed_root(run))
+        # Cleanups run last-in-first-out: the deny goes before the folder.
+        self.addCleanup(
+            subprocess.run, ["icacls", str(root / "hot-exit"), "/remove:d", "*S-1-1-0"], capture_output=True)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        notice, again = self.kept(run)
+        self.assertIn(str(root), notice)
+        self.assertIn(f"-Root '{root}'", again)
+        self.assertTrue((root / "hot-exit").is_dir(), "a store the check could not read went")
 
     def test_a_bad_vault_list_exits_2_and_starts_nothing(self) -> None:
         nine = []
