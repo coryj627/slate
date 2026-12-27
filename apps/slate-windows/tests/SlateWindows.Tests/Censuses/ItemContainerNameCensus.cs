@@ -405,7 +405,7 @@ public sealed class ItemContainerNameCensus
             ["CanvasOutlineTree"] = Sibling(
                 typeof(CanvasOutlineRowViewModel), nameof(CanvasOutlineRowViewModel.Name), null, "item"),
             ["ConnectionsTree"] = Sibling(
-                typeof(ConnectionsRowViewModel), nameof(ConnectionsRowViewModel.Name), null, "item"),
+                typeof(ConnectionsRowViewModel), nameof(ConnectionsRowViewModel.SpokenName), null, "item"),
             ["AccessibleDataGrid"] = new ContainerNaming.Grid(),
         };
 

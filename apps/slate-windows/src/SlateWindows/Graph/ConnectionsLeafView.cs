@@ -109,6 +109,9 @@ internal sealed class ConnectionsRowViewModel : BindableBase
                 // automation peer and left the row's text as it was until the
                 // next rebind (IPG-13, created by TGC-5's relabel).
                 OnPropertyChanged(nameof(Display));
+                // SpokenName derives from Name too, and the tree's sibling
+                // rule reads it (#1955).
+                OnPropertyChanged(nameof(SpokenName));
             }
         }
     }
@@ -119,30 +122,27 @@ internal sealed class ConnectionsRowViewModel : BindableBase
 
     public string Display => Name;
 
+    /// <summary>#1955: the row's one spoken name, which both its container
+    /// and its item read. It is the Name, unless the Name is silent: at
+    /// terse an empty Markdown destination's row, or a note whose file stem
+    /// is blank, is named by its silent label. A silent connection row
+    /// reads its copy at the standard level instead, the Name the same row
+    /// has there. Its badge is not used: the reader hears the badge already,
+    /// as the row's status. The tree's sibling rule reads this name, so the
+    /// container says the same words, with an ordinal only where two
+    /// siblings read alike.</summary>
+    public string SpokenName =>
+        SpeechKey.IsSilent(Name) && Row is { } core
+            ? GraphAnnouncer.RenderLabel(new GraphA11yEvent.GraphRow(GraphVerbosity.Standard, ConnectionsLeafViewModel.RowCopy(core)))
+            : Name;
+
     /// <summary>#1955: what WPF reads where it reads the item in place of
     /// its container's Name: a row rebuilt under the keys takes them before
     /// its container's Name is applied (its TwoWay IsSelected comes first),
     /// and a row a refresh removed has no container. Both read the item's
-    /// text, which was this type's name. That is the row's Name, unless the
-    /// Name is silent: at terse an empty Markdown destination's row is named
-    /// by its empty label. A silent row reads its badge, and a row with no
-    /// badge its copy at the standard level, words the row already says. Its
-    /// container names it "Item N" (SiblingNames), which takes the row's
-    /// place among its siblings, and a row does not know its place.</summary>
-    public override string ToString()
-    {
-        if (!SpeechKey.IsSilent(Name))
-        {
-            return Name;
-        }
-        if (!SpeechKey.IsSilent(Status))
-        {
-            return Status;
-        }
-        return Row is { } core
-            ? GraphAnnouncer.RenderLabel(new GraphA11yEvent.GraphRow(GraphVerbosity.Standard, ConnectionsLeafViewModel.RowCopy(core)))
-            : Name;
-    }
+    /// text, which was this type's name. It is the row's spoken name, the
+    /// words its container reads once it is named.</summary>
+    public override string ToString() => SpokenName;
 
     public ObservableCollection<ConnectionsRowViewModel> Children { get; } = [];
 
@@ -363,8 +363,9 @@ internal sealed class ConnectionsLeafView : UserControl
         VirtualizingStackPanel.SetVirtualizationMode(_tree, VirtualizationMode.Standard);
         AutomationProperties.SetAutomationId(_tree, "ConnectionsTree");
         // R-4 (#1246; the spec review, round 21): two notes may read
-        // alike; each tree level tells its own rows apart.
-        SiblingNames.SetNamePath(_tree, nameof(ConnectionsRowViewModel.Name));
+        // alike; each tree level tells its own rows apart. It reads each
+        // row's spoken name, the words the row's item reads too (#1955).
+        SiblingNames.SetNamePath(_tree, nameof(ConnectionsRowViewModel.SpokenName));
         SiblingNames.SetNoun(_tree, "item");
         AutomationProperties.SetName(_tree, ConnectionsPhrase.Title);
         _tree.ItemContainerGenerator.StatusChanged += (_, _) =>
