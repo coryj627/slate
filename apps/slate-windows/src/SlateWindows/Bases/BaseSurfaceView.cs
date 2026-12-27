@@ -373,9 +373,11 @@ internal sealed class BaseSurfaceView : UserControl
         tab is not null && HostingTabControl() is { } host && host.Items.Contains(tab);
 
     /// <summary>Plan 47 CB-46 (#2177): whether the keys left this surface's open edit for another
-    /// tab while this surface's tab is still open: another tab's header in any group, or another
+    /// tab while this surface's tab is still open: another tab itself in any group, or another
     /// group's content. That is a tab switch, so the grid commits the edit WPF ends as the keys
-    /// leave; every other ending of WPF's own cancels, as before.</summary>
+    /// leave; every other ending of WPF's own cancels, as before. A control inside a tab, its
+    /// close button on this tab or another (Codex round 2 on 46-66), is no tab switch: the press
+    /// that takes the keys there is the start of a close.</summary>
     private bool TheKeysLeftForAnotherTab()
     {
         if (!IsOpenHere(Tab) || Keyboard.FocusedElement is not System.Windows.Media.Visual focused)
@@ -387,7 +389,8 @@ internal sealed class BaseSurfaceView : UserControl
         {
             if (node is TabItem header && ItemsControl.ItemsControlFromItemContainer(header) is TabControl owner)
             {
-                return owner.ItemContainerGenerator.ItemFromContainer(header) is WorkspaceTabViewModel other
+                return ReferenceEquals(header, focused)
+                    && owner.ItemContainerGenerator.ItemFromContainer(header) is WorkspaceTabViewModel other
                     && !ReferenceEquals(other, Tab);
             }
 

@@ -41,6 +41,10 @@ public sealed partial class SearchFieldPublicationTests
     private const string ByTheSplitCollapsing = "by the other group's last tab closed from the strip";
     private const string ByTheWelcomeSwap = "by the swap to the welcome view that a vault's close ends with";
 
+    private const string ItsOwnTabsClose = "its own tab's close button";
+    private const string ACloseInItsPane = "the close button of another tab in its pane";
+    private const string ACloseInAnotherPane = "the close button of another pane's only tab";
+
     /// <summary>Notes.base and Other.base open in two tabs of one group, Notes.base active
     /// again, both shown by the one surface.</summary>
     private sealed record BasesTabs(
@@ -280,6 +284,41 @@ public sealed partial class SearchFieldPublicationTests
         Assert.Equal(before, host.Read(EditedNote));
     });
 
+    /// <summary>Codex round 2 on 46-66: a tab's close button sits inside the tab, takes the keys on
+    /// the press, and its click closes after that. The keys leave the cell's editor for the button,
+    /// WPF ends the edit itself, and that ending is no tab switch: the edit is canceled as on main,
+    /// "Edit canceled" once, and topic-41 unchanged, whichever tab the button closes. The base's
+    /// tab stays open and active when the closed tab is another one. On the head before this
+    /// change the press on another tab's close button counted as a switch and wrote the
+    /// draft.</summary>
+    [Theory]
+    [InlineData(ItsOwnTabsClose)]
+    [InlineData(ACloseInItsPane)]
+    [InlineData(ACloseInAnotherPane)]
+    public void CloseButton_CancelsTheBasesOpenCellEditAsOnMain(string button) => Sta(() =>
+    {
+        using var host = new ShownShell(BaseFixture(withStatus: true, withOther: true));
+        WindowActivation.Activate(host.Shell);
+        (EditSwitch arranged, WorkspaceTabViewModel closed, BaseDocumentViewModel left) = ArrangeTheCloseButton(host, button);
+        string before = host.Read(EditedNote);
+        TextBox editor = OpenTheCellEdit(host, arranged.Grid, arranged.Edited, EditedNote, "note.status");
+        editor.Text = "doing";
+        Button close = Assert.Single(Descendants<Button>(HeaderOf(host, closed)));
+        host.Announced.Clear();
+
+        PressTheButton(host, close);
+        host.Settle();
+        host.Settle();
+
+        string? missed = arranged.Missed();
+        Assert.True(missed is null, missed);
+        Assert.False(arranged.Grid.IsEditSessionOpen, $"after a press on {button} Notes.base's cell edit is still open");
+        DrainTheBase(host, left);
+        _ = Assert.Single(host.Announced, e => e is A11yEvent.BasesCellEditCanceled);
+        Assert.DoesNotContain(host.Announced, IsACellOutcome);
+        Assert.Equal(before, host.Read(EditedNote));
+    });
+
     /// <summary>The base's own column reader, asked for a cell WPF makes for an item that is
     /// no row (what it hands a cell it rebuilds as the view leaves the window's tree), answers
     /// nothing and throws nothing. It cast every item to a row before.</summary>
@@ -490,6 +529,90 @@ public sealed partial class SearchFieldPublicationTests
             default:
                 throw new ArgumentOutOfRangeException(nameof(way), way, "no such way out");
         }
+    }
+
+    /// <summary>The grid the edit opens in for <paramref name="button"/>, its document, the premise
+    /// after the press (the fact presses the close button itself, so the action is empty), the
+    /// tab whose close button is pressed, and the base still open after the close.</summary>
+    private static (EditSwitch Arranged, WorkspaceTabViewModel Closed, BaseDocumentViewModel Left) ArrangeTheCloseButton(ShownShell host, string button)
+    {
+        const int rows = 60;
+        switch (button)
+        {
+            case ItsOwnTabsClose:
+                {
+                    BasesTabs tabs = OpenNotesThenOther(host, rows);
+                    return (new EditSwitch(
+                        tabs.Surface.GridForTests,
+                        tabs.Notes,
+                        () => { },
+                        () => !tabs.Group.Tabs.Contains(tabs.NotesTab) && ReferenceEquals(tabs.Group.ActiveTab, tabs.OtherTab)
+                            ? null
+                            : $"premise: the press left {tabs.Group.ActiveTab?.Path ?? "no tab"} active, not Other.base, with Notes.base's tab gone"),
+                        tabs.NotesTab,
+                        tabs.Other);
+                }
+
+            case ACloseInItsPane:
+                {
+                    BasesTabs tabs = OpenNotesThenOther(host, rows);
+                    return (new EditSwitch(
+                        tabs.Surface.GridForTests,
+                        tabs.Notes,
+                        () => { },
+                        () => !tabs.Group.Tabs.Contains(tabs.OtherTab)
+                            && ReferenceEquals(tabs.Group.ActiveTab, tabs.NotesTab)
+                            && ReferenceEquals(tabs.Surface.Model, tabs.Notes)
+                                ? null
+                                : $"premise: the press left {tabs.Group.ActiveTab?.Path ?? "no tab"} active, not Notes.base, or Other.base's tab open"),
+                        tabs.OtherTab,
+                        tabs.Notes);
+                }
+
+            case ACloseInAnotherPane:
+                {
+                    (_, BaseDocumentViewModel notes) = OpenTheBase(host, rows);
+                    WorkspaceGroupViewModel first = host.Workspace.ActiveGroup;
+                    WorkspaceTabViewModel notesTab = first.ActiveTab ?? throw new InvalidOperationException("premise: no tab is active");
+                    WorkspaceTabViewModel otherTab = SplitTheBaseRight(host, first);
+                    BaseSurfaceView surface = TheSurfaceShowing(host, notesTab, notes, rows);
+                    HandTheKeysTo(host, surface);
+                    return (new EditSwitch(
+                        surface.GridForTests,
+                        notes,
+                        () => { },
+                        () => host.Workspace.Groups.Count == 1 && host.Workspace.Groups.Single().Tabs.Contains(notesTab)
+                            ? null
+                            : $"premise: the press left {host.Workspace.Groups.Count} groups, or Notes.base's tab closed"),
+                        otherTab,
+                        notes);
+                }
+
+            default:
+                throw new ArgumentOutOfRangeException(nameof(button), button, "no such close button");
+        }
+    }
+
+    /// <summary>A press on <paramref name="button"/> as a pointer makes it: the keys go to the
+    /// button first, as a button's press takes them, then UI Automation's Invoke clicks it. The
+    /// premise: the keys were sent to the button.</summary>
+    private static void PressTheButton(ShownShell host, Button button)
+    {
+        int sent = 0;
+        var saw = new KeyboardFocusChangedEventHandler((_, _) => sent++);
+        button.PreviewGotKeyboardFocus += saw;
+        try
+        {
+            _ = button.Focus();
+            host.Settle();
+        }
+        finally
+        {
+            button.PreviewGotKeyboardFocus -= saw;
+        }
+
+        Assert.True(sent > 0, $"premise: the keys were never sent to {System.Windows.Automation.AutomationProperties.GetName(button)}");
+        Assert.IsAssignableFrom<IInvokeProvider>(UIElementAutomationPeer.CreatePeerForElement(button).GetPattern(PatternInterface.Invoke)).Invoke();
     }
 
     /// <summary>Split Right from <paramref name="first"/>, with its base active: the second
