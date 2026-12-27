@@ -47,7 +47,7 @@ internal sealed class GraphDiagramAutomationPeer : FrameworkElementAutomationPee
     /// <summary>Children only while the diagram is the ACTIVE projection (the
     /// cluster's Visibility, the canvas board's rule).</summary>
     protected override List<AutomationPeer> GetChildrenCore() =>
-        _view.Visibility == Visibility.Visible ? _view.PeersInOrder() : [];
+        IsShown ? _view.PeersInOrder() : [];
 
     bool IValueProvider.IsReadOnly => true;
 
@@ -60,8 +60,36 @@ internal sealed class GraphDiagramAutomationPeer : FrameworkElementAutomationPee
 
     bool ISelectionProvider.IsSelectionRequired => false;
 
+    /// <summary>The selected node's element, connected to the diagram first, as the canvas
+    /// board's seat is (CB-36; #2065). Never an array holding null; a hidden diagram, which has
+    /// no children, has no selection either.</summary>
     IRawElementProviderSimple[] ISelectionProvider.GetSelection() =>
-        _view.SelectedId is { } id && _view.PeerFor(id) is { } peer ? [ProviderFromPeer(peer)] : [];
+        IsShown
+        && _view.SelectedId is { } id
+        && _view.PeerFor(id) is { } peer
+        && ConnectedProvider(peer) is { } provider
+            ? [provider]
+            : [];
+
+    /// <summary>The diagram's rule for its automation surface: only while it is the active
+    /// projection (<see cref="GetChildrenCore"/>).</summary>
+    private bool IsShown => _view.Visibility == Visibility.Visible;
+
+    /// <summary>A node peer's provider for a client, connected to the diagram first, as the
+    /// canvas board's are (CB-36). WPF wraps a peer only once its parent and window handle are
+    /// set, or once it finds the peer in an automation root's child lists. Connecting sets the
+    /// peer's parent and window handle only, as WPF's own items controls do for the peers they
+    /// make. With no client the diagram has no window handle, the connection declines, and the
+    /// answer is null. If a later WPF drops the internal member, the answer is WPF's own
+    /// wrapping, as before.</summary>
+    private IRawElementProviderSimple? ConnectedProvider(GraphNodeAutomationPeer peer)
+    {
+        if (WpfEditorPeerConnection.WpfInternalsResolved)
+        {
+            WpfEditorPeerConnection.Connect(peer, this);
+        }
+        return ProviderFromPeer(peer);
+    }
 }
 
 /// <summary>
