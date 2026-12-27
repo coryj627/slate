@@ -208,7 +208,7 @@ public partial class MainWindow
             }
             else
             {
-                RestoreFocusAfterSheet();
+                RestoreFocusAfterSheet(AddPropertyOverlay);
             }
         }
         else if (eventArgs.PropertyName == nameof(WorkspaceViewModel.BulkRenameSheet))
@@ -227,12 +227,12 @@ public partial class MainWindow
             }
             else
             {
-                RestoreFocusAfterSheet();
+                RestoreFocusAfterSheet(BulkRenameOverlay);
             }
         }
     }
 
-    private void RestoreFocusAfterSheet()
+    private void RestoreFocusAfterSheet(UIElement closingRoot)
     {
         IInputElement? previous = _focusBeforeSheet;
         _focusBeforeSheet = null;
@@ -261,10 +261,12 @@ public partial class MainWindow
                     return;
                 }
 
-                // Plan 47 CB-46 (#2092): a newer intent taken since the close (a
-                // Reveal in File Tree that landed on its row, the reader's own
-                // selection) is where the reader is now, and the return gives way.
-                if (sidebar is not null && sidebar.NewestIntent != closeIntent)
+                // Plan 47 CB-46 (#2092): a newer intent taken since the close that holds
+                // the keys outside the closed surface (a Reveal in File Tree that landed
+                // on its row, the reader's own selection) is where the reader is now, and
+                // the return gives way. One that moved no keys does not (Codex round 1 on
+                // 46-49a).
+                if (ANewerIntentHoldsTheKeys(sidebar, closeIntent, closingRoot))
                 {
                     return;
                 }
