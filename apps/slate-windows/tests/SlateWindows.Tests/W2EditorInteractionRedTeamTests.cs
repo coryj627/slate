@@ -2120,18 +2120,11 @@ public sealed class W2EditorInteractionRedTeamTests
     private static string EmbedText(EditorEmbedPreviewNode node) =>
         string.Concat(node.Parts.Select(part =>
             part.Text ?? (part.Nested is null ? string.Empty : EmbedText(part.Nested))));
-    private static string RepoFile(params string[] parts)
-    {
-        DirectoryInfo? directory = new(AppContext.BaseDirectory);
-        while (directory is not null
-            && !Directory.Exists(Path.Combine(directory.FullName, ".git")))
-        {
-            directory = directory.Parent;
-        }
-
-        Assert.NotNull(directory);
-        return Path.Combine([directory!.FullName, .. parts]);
-    }
+    /// <summary>A file of this tree, by the tests' shared root walk (#2173). A
+    /// worktree's <c>.git</c> is a file, so a walk to the first <c>.git</c>
+    /// folder read the main checkout's copy instead.</summary>
+    private static string RepoFile(params string[] parts) =>
+        Path.Combine([SourceText.RepoRoot(), .. parts]);
 
     private static void RunOnSta(Action action) =>
         StaThread.Run(action, TimeSpan.FromSeconds(20), "STA spelling test timed out.");
