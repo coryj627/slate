@@ -890,6 +890,77 @@ public sealed partial class SearchFieldPublicationTests
     private static object? ModelRow(SearchOverlayViewModel overlay) =>
         overlay.SelectedIndex >= 0 && overlay.SelectedIndex < overlay.Rows.Count ? overlay.Rows[overlay.SelectedIndex] : null;
 
+    /// <summary>Plan 47 CB-46 (#1955, 2077/4): a result a screen reader selects through UI
+    /// Automation is shown as the call ends: selected in the list and the view model, realized
+    /// and inside the list's viewport, with nothing left pending and the keys still in the
+    /// field. The row is one the list realized wholly below its viewport, in the panel's cache,
+    /// as a reader's object navigation reaches it; with no such row, the row the viewport's
+    /// bottom cuts. The call is its SelectionItem pattern's Select, on the UI thread, as UIA's
+    /// provider call runs.</summary>
+    [Fact]
+    public void SearchShowsTheRowAUiAutomationSelectChooses() => Sta(() =>
+    {
+        using var host = new ShownShell(Topics(60));
+        WindowActivation.Activate(host.Shell);
+        using var search = new SearchOverlay(host);
+        search.Open();
+        TextBox field = host.Shell.SearchOverlaySearchTextBox;
+        Assert.True(field.Focus(), "premise: the field refused the keys");
+        search.Show("alpha", 60);
+        ListBox list = host.Shell.SearchOverlayResults;
+
+        // A client's first contact connects WPF's root peer; then the list's items, as a client
+        // walks them. No screen reader needs to be attached.
+        NativeWindow.RequestUiaRoot(new System.Windows.Interop.WindowInteropHelper(host.Shell).Handle);
+        var listPeer = Assert.IsAssignableFrom<System.Windows.Automation.Peers.ListBoxAutomationPeer>(
+            System.Windows.Automation.Peers.UIElementAutomationPeer.CreatePeerForElement(list));
+        ScrollContentPresenter viewport = Descendants<ScrollContentPresenter>(list).First();
+        System.Windows.Automation.Peers.ItemAutomationPeer? hidden = null;
+        System.Windows.Automation.Peers.ItemAutomationPeer? cut = null;
+        foreach (System.Windows.Automation.Peers.ItemAutomationPeer item in (listPeer.GetChildren() ?? []).OfType<System.Windows.Automation.Peers.ItemAutomationPeer>())
+        {
+            if (list.ItemContainerGenerator.ContainerFromItem(item.Item) is not FrameworkElement container)
+            {
+                continue;
+            }
+
+            Rect bounds = container.TransformToAncestor(viewport).TransformBounds(new Rect(container.RenderSize));
+            if (hidden is null && bounds.Top >= viewport.ActualHeight - 0.5)
+            {
+                hidden = item;
+            }
+            else if (cut is null && bounds.Bottom > viewport.ActualHeight + 0.5)
+            {
+                cut = item;
+            }
+        }
+
+        // The off-screen result 2077/4 names is a row wholly below the viewport; with none
+        // realized there, the nearest is the row the viewport's bottom cuts, and the label says so.
+        System.Windows.Automation.Peers.ItemAutomationPeer below = hidden ?? cut
+            ?? throw new Xunit.Sdk.XunitException("premise: the list realized no result past the bottom of its viewport");
+        object row = below.Item;
+        int index = list.Items.IndexOf(row);
+        Assert.True(index > 0, $"premise: the chosen result is at index {index}, not below the first row");
+        Assert.False(ReferenceEquals(list.SelectedItem, row), $"premise: the result at index {index} is already selected");
+        Assert.True(field.IsKeyboardFocused, "premise: the search field does not hold the keys");
+
+        var findings = new Findings();
+        Clean(host);
+        Assert.IsAssignableFrom<System.Windows.Automation.Provider.ISelectionItemProvider>(
+            below.GetPattern(System.Windows.Automation.Peers.PatternInterface.SelectionItem)).Select();
+        string label = hidden is not null
+            ? $"a UI Automation Select of the result at index {index}, wholly below the viewport"
+            : $"a UI Automation Select of the result at index {index}, cut by the viewport's bottom (no realized result lay wholly below it)";
+        findings.Expect(ReferenceEquals(ModelRow(search.Overlay), row), $"premise: {label} did not reach the view model");
+        findings.Shown(label, list, row);
+        findings.NothingPending(label, list);
+        string keys = Keyboard.FocusedElement?.GetType().Name ?? "nothing";
+        findings.Expect(field.IsKeyboardFocused, $"{label}: the keys left the search field for {keys}");
+
+        findings.AssertNone("A result selected through UI Automation was not shown as the call ended");
+    });
+
     /// <summary>Move To's arrows from its filter, through the sheet's key route.</summary>
     [Fact]
     public void MoveToShowsTheRowTheArrowsSelect() => Sta(() =>
