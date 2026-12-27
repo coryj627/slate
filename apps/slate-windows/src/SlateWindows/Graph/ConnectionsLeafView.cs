@@ -119,12 +119,30 @@ internal sealed class ConnectionsRowViewModel : BindableBase
 
     public string Display => Name;
 
-    /// <summary>#1955: the row's Name wherever WPF reads the item in place
-    /// of its container's Name: a row rebuilt under the keys takes them
-    /// before its container's Name is applied (its TwoWay IsSelected comes
-    /// first), and a row a refresh removed has no container. Both read the
-    /// item's text, which was this type's name.</summary>
-    public override string ToString() => Name;
+    /// <summary>#1955: what WPF reads where it reads the item in place of
+    /// its container's Name: a row rebuilt under the keys takes them before
+    /// its container's Name is applied (its TwoWay IsSelected comes first),
+    /// and a row a refresh removed has no container. Both read the item's
+    /// text, which was this type's name. That is the row's Name, unless the
+    /// Name is silent: at terse an empty Markdown destination's row is named
+    /// by its empty label. A silent row reads its badge, and a row with no
+    /// badge its copy at the standard level, words the row already says. Its
+    /// container names it "Item N" (SiblingNames), which takes the row's
+    /// place among its siblings, and a row does not know its place.</summary>
+    public override string ToString()
+    {
+        if (!SpeechKey.IsSilent(Name))
+        {
+            return Name;
+        }
+        if (!SpeechKey.IsSilent(Status))
+        {
+            return Status;
+        }
+        return Row is { } core
+            ? GraphAnnouncer.RenderLabel(new GraphA11yEvent.GraphRow(GraphVerbosity.Standard, ConnectionsLeafViewModel.RowCopy(core)))
+            : Name;
+    }
 
     public ObservableCollection<ConnectionsRowViewModel> Children { get; } = [];
 
