@@ -1246,6 +1246,42 @@ public sealed partial class FilesRegionLandingTests
         AssertNeverSeated(host, "docs/n.md", log);
         Assert.Empty(host.FocusChanges);
     });
+
+    /// <summary>#2220: the reader's keys are on docs' "Loading…" row while its
+    /// load is held, and a Reveal in File Tree of docs/n.md waits for that
+    /// load. When the load lists, the row lets go of the selection silently,
+    /// which takes no intent, so the Reveal is still the newest and seats.
+    /// Its gesture found the keys in the Files tree, so the late Reveal lands
+    /// (CB-39): docs/n.md is selected on both halves with the keys, opened
+    /// once and said once, and docs' folder note never opens. Before, WPF
+    /// selected docs in the row's place, and the window took that for the
+    /// reader's pick, which dropped the Reveal and opened docs' folder
+    /// note.</summary>
+    [Fact]
+    public void AWaitingRevealOutlivesAFolderLoadUnderTheReader() => RunSta(() =>
+    {
+        using var host = new Host();
+        var opened = new List<string>();
+        (FileTreeNodeViewModel docs, _) = ReaderOnALoadingRow(host, opened);
+        host.Sidebar.SelectPathFromSurface("docs/n.md");
+        Assert.False(docs.HasLoadedChildren, "premise: docs listed its rows while its load was held");
+        ResetLog(host, opened);
+
+        host.ReleaseTreeWork();
+        SettleLoads(host);
+
+        FileTreeNodeViewModel revealed = Row(host, "docs/n.md");
+        Assert.True(
+            ReferenceEquals(revealed, host.Sidebar.SelectedNode),
+            $"the selection is {host.Sidebar.SelectedNode?.Path ?? "nothing"}, not the revealed note");
+        Assert.True(revealed.IsSelected, "the revealed note's node does not hold the selection");
+        Assert.Same(revealed, host.Tree.SelectedItem);
+        Assert.False(docs.IsSelected, "docs kept the selection");
+        TreeViewItem container = ContainerOf(host, revealed);
+        Assert.True(container.IsKeyboardFocused, $"the keys are on {Keyboard.FocusedElement}, not on the revealed row");
+        Assert.Equal(["docs/n.md"], opened);
+        Assert.Equal(["Selected: n.md"], SelectionLines(host));
+    });
     // ---- helpers --------------------------------------------------------
 
     /// <summary>What a Reveal opened, with whether the editor took the

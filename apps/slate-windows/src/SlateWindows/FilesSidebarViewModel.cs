@@ -408,6 +408,22 @@ internal sealed class FileTreeNodeViewModel : BindableBase
 
     private void ReplaceChildrenCore(ObservableCollection<FileTreeNodeViewModel> children)
     {
+        // #2220: a level that holds the tree's selected row (its "Loading…",
+        // error or cancel row, or a listed row) hands the swap to the sidebar,
+        // which lets go of the row first and seats the folder silently. Only a
+        // published level can hold one: a level a worker built for a fresh node
+        // holds no selected row, so the worker never reaches the sidebar.
+        if (_owner is { } owner && _children.FirstOrDefault(child => child.IsSelected) is { } selected)
+        {
+            owner.ReplaceLevelUnderItsSelectedRow(this, selected, () => SwapChildren(children));
+            return;
+        }
+
+        SwapChildren(children);
+    }
+
+    private void SwapChildren(ObservableCollection<FileTreeNodeViewModel> children)
+    {
         _children = children;
         OnPropertyChanged(nameof(Children));
     }
@@ -1055,6 +1071,46 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
 
             RaiseCommandStates();
         }
+    }
+
+    /// <summary>#2220 (the owner's answer of 2026-12-24: silently): a folder's
+    /// level that holds the tree's selected row is replaced (the folder's load
+    /// lists it, the load fails or is cancelled, a retry starts it again). WPF
+    /// would select the folder in the row's place, and the window would take
+    /// that for the reader's pick: the folder's line said, its note opened, the
+    /// dual pane listed again, a waiting Reveal dropped. The row lets go first,
+    /// node half then container, so no selected container leaves (WB-6's
+    /// <c>DeselectBeforeRemoval</c>, for a level replaced in one swap).
+    /// Then, when the sidebar's selection was that row, the folder takes it
+    /// silently on both halves: nothing is said, nothing opens, the dual pane
+    /// keeps its listing, and no intent is taken, so a waiting Reveal and a
+    /// mutation's pending row keep their place. When a list's row holds the
+    /// sidebar's selection, the tree is left with nothing selected (CB-40 D2).
+    /// Keys on the row that left land on the folder.</summary>
+    /// <param name="folder">The folder whose level is replaced.</param>
+    /// <param name="selected">The row of that level the tree holds
+    /// selected.</param>
+    /// <param name="swap">The replacement itself.</param>
+    internal void ReplaceLevelUnderItsSelectedRow(
+        FileTreeNodeViewModel folder,
+        FileTreeNodeViewModel selected,
+        Action swap)
+    {
+        if (!folder.IsAttachedToTree(RootNodes))
+        {
+            swap();
+            return;
+        }
+
+        bool sidebarHeldIt = ReferenceEquals(SelectedNode, selected);
+        selected.IsSelected = false;
+        swap();
+        if (sidebarHeldIt)
+        {
+            SelectSilently(folder);
+        }
+
+        RecordSelectionLanding(folder);
     }
 
     public string Status
