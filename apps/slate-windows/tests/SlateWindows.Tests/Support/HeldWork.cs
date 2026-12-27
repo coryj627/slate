@@ -27,6 +27,7 @@ internal sealed class HeldWork : IDisposable
         new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly Action<Action?> _install;
     private readonly TimeSpan _bound;
+    private readonly CancellationToken _fact;
     private readonly TimeSpan _arrival;
     private int _entered;
     private int _inside;
@@ -50,13 +51,17 @@ internal sealed class HeldWork : IDisposable
     {
         _install = install;
         _bound = bound ?? Parks.Bound;
+        // The fact's timeout token, taken where the hold is built: a fact
+        // that times out lets its held worker go.
+        _fact = StaThread.Current;
         _arrival = arrival ?? ArrivalBound;
         Hook = Wait;
         install(Hook);
     }
 
     /// <summary>The seam's hook: waits for <see cref="Release"/>, at most
-    /// the bound, and records a wait that ran out.</summary>
+    /// the bound or until its fact times out, and records a wait that
+    /// ended unreleased.</summary>
     public Action Hook { get; }
 
     /// <summary>Whether a worker has reached the hook.</summary>
@@ -68,7 +73,7 @@ internal sealed class HeldWork : IDisposable
         Volatile.Write(ref _entered, 1);
         try
         {
-            if (!_released.Task.Wait(_bound))
+            if (!Parks.Hold(_released.Task, _fact, _bound))
             {
                 Volatile.Write(ref _timedOut, 1);
             }

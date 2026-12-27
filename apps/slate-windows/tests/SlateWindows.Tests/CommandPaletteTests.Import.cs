@@ -16,6 +16,7 @@ public sealed partial class CommandPaletteTests
     [Fact]
     public void CancelImportFromThePaletteSpeaksTheCancellation() => RunSta(() =>
     {
+        CancellationToken fact = StaThread.Current;
         string root = Path.Combine(Path.GetTempPath(), $"slate-cb16-palette-import-{Guid.NewGuid():N}");
         string source = root + "-source";
         Directory.CreateDirectory(root);
@@ -33,7 +34,7 @@ public sealed partial class CommandPaletteTests
             pickImportSources: () => Task.FromResult<IReadOnlyList<string>>(Directory.GetFiles(source)),
             importWorker: (work, ignoredToken) => Task.Run(() =>
             {
-                _ = gate.Wait(Parks.Bound);
+                _ = Parks.Hold(gate, fact);
                 work();
             }),
             paletteRecentsStore: new CommandPaletteRecentsStore(

@@ -289,6 +289,7 @@ public sealed partial class RescanTests
     [Fact]
     public void AWatcherRequestWhileBlockedRunsWhenTheBlockersSettle() => RunSta(() =>
     {
+        CancellationToken fact = StaThread.Current;
         int scansWhileOpening = -1;
         bool busyWhileOpening = false;
         using (var h = Harness.WhileOpeningBeforeItsScan(
@@ -341,7 +342,7 @@ public sealed partial class RescanTests
             h.Sidebar.TrashWorkerStartingForTesting = token =>
             {
                 parked.Set();
-                _ = release.Wait(Parks.Bound);
+                _ = Parks.Hold(release, fact);
             };
             h.Sidebar.ConfirmRecycle = _ => false;
             int scans = h.ScanCalls;

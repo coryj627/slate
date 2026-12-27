@@ -34,6 +34,7 @@ public sealed partial class RescanTests
     [Fact]
     public void AHeldReadingLandingSettlesWithTheRescansSilentReprojection() => RunSta(() => PumpedDispatcher.Run(() =>
     {
+        CancellationToken fact = StaThread.Current;
         using var w = new BackgroundReadingWorkspace("landing-reprojection");
         using var hosted = new HostedReadingSurface(w.HostTab);
         ReadingContentViewModel reading = hosted.WaitForItsFirstMerge();
@@ -42,7 +43,7 @@ public sealed partial class RescanTests
         reading.FetchFaultForTests = () =>
         {
             parked.Set();
-            _ = release.Wait(Parks.Bound);
+            _ = Parks.Hold(release, fact);
             return null;
         };
         using var cancellation = new CancellationTokenSource();
@@ -80,6 +81,7 @@ public sealed partial class RescanTests
     [Fact]
     public void AFailedRescanReprojectionRefusesTheHeldLandingSilently() => RunSta(() => PumpedDispatcher.Run(() =>
     {
+        CancellationToken fact = StaThread.Current;
         using var w = new BackgroundReadingWorkspace("landing-reprojection-fails");
         using var hosted = new HostedReadingSurface(w.HostTab);
         ReadingContentViewModel reading = hosted.WaitForItsFirstMerge();
@@ -88,7 +90,7 @@ public sealed partial class RescanTests
         reading.FetchFaultForTests = () =>
         {
             parked.Set();
-            _ = release.Wait(Parks.Bound);
+            _ = Parks.Hold(release, fact);
             return new InvalidOperationException("injected reading fetch failure");
         };
         using var cancellation = new CancellationTokenSource();
@@ -126,6 +128,7 @@ public sealed partial class RescanTests
     [Fact]
     public void ACancelledRescanReprojectionStillSettlesTheHeldLanding() => RunSta(() => PumpedDispatcher.Run(() =>
     {
+        CancellationToken fact = StaThread.Current;
         using var w = new BackgroundReadingWorkspace("landing-reprojection-cancelled");
         using var hosted = new HostedReadingSurface(w.HostTab);
         ReadingContentViewModel reading = hosted.WaitForItsFirstMerge();
@@ -134,7 +137,7 @@ public sealed partial class RescanTests
         reading.FetchFaultForTests = () =>
         {
             parked.Set();
-            _ = release.Wait(Parks.Bound);
+            _ = Parks.Hold(release, fact);
             return null;
         };
         using var cancellation = new CancellationTokenSource();
@@ -660,13 +663,17 @@ public sealed partial class RescanTests
     /// <summary>A fetch-fault seam that parks the fetch on its worker until
     /// <paramref name="release"/>, then lets it run; a release that never
     /// comes fails the fetch.</summary>
-    private static Func<Exception?> ParkedFetch(ManualResetEventSlim parked, ManualResetEventSlim release) => () =>
+    private static Func<Exception?> ParkedFetch(ManualResetEventSlim parked, ManualResetEventSlim release)
     {
-        parked.Set();
-        return release.Wait(Parks.Bound)
-            ? null
-            : new TimeoutException("the parked reading fetch was never released");
-    };
+        CancellationToken fact = StaThread.Current;
+        return () =>
+        {
+            parked.Set();
+            return Parks.Hold(release, fact)
+                ? null
+                : new TimeoutException("the parked reading fetch was never released");
+        };
+    }
 
     /// <summary>Changed outside Slate and rescanned: the rescan's documents
     /// re-sync reloads the clean host tab in place, replacing its projection

@@ -96,6 +96,7 @@ public sealed partial class RescanTests
     [Fact]
     public void ARescanNeverReloadsOverAnAdmittedSave() => RunSta(() =>
     {
+        CancellationToken fact = StaThread.Current;
         using var h = new Harness("rescan-over-save", ("x.md", "x0\n"));
         WorkspaceTabViewModel x = h.Open("x.md");
         x.Text = "x0\nsaved\n";
@@ -104,7 +105,7 @@ public sealed partial class RescanTests
         x.SaveWrittenHookForTests = () =>
         {
             written.Set();
-            _ = release.Wait(Parks.Bound);
+            _ = Parks.Hold(release, fact);
         };
         try
         {
@@ -143,6 +144,7 @@ public sealed partial class RescanTests
     [Fact]
     public void ARescansReseatKeepsATabWithAnAdmittedSave() => RunSta(() =>
     {
+        CancellationToken fact = StaThread.Current;
         using var h = new Harness("reseat-over-save", ("x.md", "x0\n"));
         if (!h.VolumeAliasesCase())
         {
@@ -156,7 +158,7 @@ public sealed partial class RescanTests
         x.SaveWriteHookForTests = () =>
         {
             writing.Set();
-            _ = release.Wait(Parks.Bound);
+            _ = Parks.Hold(release, fact);
         };
         try
         {
@@ -221,13 +223,16 @@ public sealed partial class RescanTests
     private static void ParkTheFirstStage(
         Reading.ReadingContentViewModel reading,
         ManualResetEventSlim parked,
-        ManualResetEventSlim release) =>
+        ManualResetEventSlim release)
+    {
+        CancellationToken fact = StaThread.Current;
         reading.FetchStageHookForTests = stage =>
         {
             if (!parked.IsSet)
             {
                 parked.Set();
-                _ = release.Wait(Parks.Bound);
+                _ = Parks.Hold(release, fact);
             }
         };
+    }
 }

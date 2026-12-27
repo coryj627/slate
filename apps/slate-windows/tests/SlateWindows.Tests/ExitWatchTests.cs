@@ -163,13 +163,14 @@ public sealed class ExitWatchTests : IDisposable
     [Fact]
     public void StillAliveInsideAnExitHandlerNamesIt()
     {
+        CancellationToken fact = StaThread.Current;
         using var entered = new ManualResetEventSlim(false);
         using var release = new ManualResetEventSlim(false);
         _exitHandlers += (_, _) => { };
         _exitHandlers += (_, _) =>
         {
             entered.Set();
-            release.Wait(Parks.Bound);
+            _ = Parks.Hold(release, fact);
         };
         ExitWatch watch = Watch(TimeSpan.FromMilliseconds(300));
         watch.Dispose();

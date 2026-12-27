@@ -27,6 +27,7 @@ public sealed partial class GraphTableTests
     /// <summary>The parked fetch (the request-lineage tests' Park).</summary>
     private sealed class ParkedFetch : IDisposable
     {
+        private readonly CancellationToken _fact = StaThread.Current;
         private readonly ManualResetEventSlim _release = new(false);
         private readonly ManualResetEventSlim _reached = new(false);
         private int _fetches;
@@ -38,7 +39,7 @@ public sealed partial class GraphTableTests
                 if (Interlocked.Increment(ref _fetches) == which)
                 {
                     _reached.Set();
-                    _release.Wait(Parks.Bound);
+                    _ = Parks.Hold(_release, _fact);
                 }
             };
         }
@@ -695,6 +696,7 @@ public sealed partial class GraphTableTests
     {
         RunSta(() =>
         {
+            CancellationToken fact = StaThread.Current;
             using var host = new Host(4, "graph-landing-failures");
             GraphDocumentViewModel document = host.Open();
             GraphSurfaceView view = SurfaceFor(host, document);
@@ -707,7 +709,7 @@ public sealed partial class GraphTableTests
             document.FetchGateForTests = () =>
             {
                 reached.Set();
-                release.Wait(Parks.Bound);
+                _ = Parks.Hold(release, fact);
                 throw new InvalidOperationException("injected rows failure");
             };
             try

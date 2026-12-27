@@ -87,6 +87,7 @@ public sealed class LeakedDispatcherGuardTests
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static (List<string>, List<string>, int, List<string>, int, List<string>) OutliveAFact(string name)
     {
+        CancellationToken fact = StaThread.Current;
         FactBaseline baseline = FactBaseline.Capture();
         using var release = new ManualResetEventSlim(false);
         using var ready = new ManualResetEventSlim(false);
@@ -96,7 +97,7 @@ public sealed class LeakedDispatcherGuardTests
             exit = OsThreadExit.OfCurrentThread();
             _ = Dispatcher.CurrentDispatcher;
             ready.Set();
-            _ = release.Wait(Parks.Bound);
+            _ = Parks.Hold(release, fact);
         })
         { IsBackground = true, Name = name };
         abandoning.Start();

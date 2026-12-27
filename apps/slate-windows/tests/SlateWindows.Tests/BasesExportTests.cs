@@ -524,6 +524,7 @@ public sealed class BasesExportTests : IDisposable
     [Fact]
     public void AnExportStillPublishingAtCloseIsDrainedAndSaysNothingAfter() => StaThread.RunPumped(() =>
     {
+        CancellationToken fact = StaThread.Current;
         string target = Path.Combine(_root, "export.md");
         var workspace = new WorkspaceViewModel(
             _session, _root, () => [], _announced.Add, startInteractionBackgroundWork: true);
@@ -538,7 +539,7 @@ public sealed class BasesExportTests : IDisposable
         workspace.BasesExportPublishingForTests = relative =>
         {
             entered.Set();
-            _ = release.Wait(Parks.Bound);
+            _ = Parks.Hold(release, fact);
         };
         try
         {
@@ -791,6 +792,7 @@ public sealed class BasesExportTests : IDisposable
     [Fact]
     public void AnExportComposedAcrossTheWorkspacesCloseSaysNothing() => StaThread.RunPumped(() =>
     {
+        CancellationToken fact = StaThread.Current;
         string target = Path.Combine(_root, "export.md");
         var workspace = new WorkspaceViewModel(
             _session, _root, () => [], _announced.Add, startInteractionBackgroundWork: true);
@@ -805,7 +807,7 @@ public sealed class BasesExportTests : IDisposable
         document.BeforeExportForTests = () =>
         {
             entered.Set();
-            _ = release.Wait(Parks.Bound);
+            _ = Parks.Hold(release, fact);
         };
         try
         {

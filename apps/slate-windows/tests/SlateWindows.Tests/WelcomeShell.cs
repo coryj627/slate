@@ -21,6 +21,8 @@ namespace SlateWindows.Tests;
 /// </summary>
 internal sealed class WelcomeShell : IDisposable
 {
+    private readonly CancellationToken _fact = StaThread.Current;
+
     /// <summary>How long the fact's thread pumps for a step of the open to
     /// arrive or end. A parked phase waits for its release up to
     /// <see cref="Parks.Bound"/>, past every fact's budget.</summary>
@@ -273,9 +275,9 @@ internal sealed class WelcomeShell : IDisposable
         return changes;
     }
 
-    private static void Park(ManualResetEventSlim gate, string what)
+    private void Park(ManualResetEventSlim gate, string what)
     {
-        if (!gate.Wait(Parks.Bound))
+        if (!Parks.Hold(gate, _fact))
         {
             throw new TimeoutException($"{what} was never released");
         }

@@ -1112,6 +1112,7 @@ public sealed class PumpedSaveReentrancyTests
 
     internal sealed class Host : IDisposable
     {
+        private readonly CancellationToken _fact = StaThread.Current;
         private readonly SynchronizationContext? _previousContext;
         private readonly string _stateDir;
         private readonly ManualResetEventSlim _parked = new();
@@ -1259,7 +1260,7 @@ public sealed class PumpedSaveReentrancyTests
                 if (!_treeReadsOpen.IsSet)
                 {
                     TreeReadHeld.Set();
-                    _ = _treeReadsOpen.Wait(Parks.Bound);
+                    _ = Parks.Hold(_treeReadsOpen, _fact);
                 }
                 work();
             },

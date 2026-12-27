@@ -470,6 +470,7 @@ public sealed class FilesPaneKeysFirstTests
     [Fact]
     public void TheTrashsCancelLandsTheKeysWhereTheyCameFromFirst() => RunSta(() =>
     {
+        CancellationToken fact = StaThread.Current;
         using var host = new ShownShell(("a.md", "# A\n"), ("b.md", "# B\n"));
         using var pane = new FilesPane(host);
         using var held = new ManualResetEventSlim();
@@ -478,7 +479,7 @@ public sealed class FilesPaneKeysFirstTests
         {
             if (Interlocked.Increment(ref workers) == 1)
             {
-                _ = held.Wait(Parks.Bound);
+                _ = Parks.Hold(held, fact);
             }
         };
         pane.Select("a.md");
@@ -518,6 +519,7 @@ public sealed class FilesPaneKeysFirstTests
     [Fact]
     public void TheTrashsCancelLandsTheKeysInTheEditorWhenTheyCameFromNothing() => RunSta(() =>
     {
+        CancellationToken fact = StaThread.Current;
         using var host = new ShownShell(("a.md", "# A\n"), ("b.md", "# B\n"));
         using var pane = new FilesPane(host);
         host.Workspace.OpenPath("b.md");
@@ -528,7 +530,7 @@ public sealed class FilesPaneKeysFirstTests
         {
             if (Interlocked.Increment(ref workers) == 1)
             {
-                _ = held.Wait(Parks.Bound);
+                _ = Parks.Hold(held, fact);
             }
         };
         pane.Select("a.md");
@@ -780,6 +782,7 @@ public sealed class FilesPaneKeysFirstTests
     [InlineData("trash")]
     public void AWorkThatEndsUnderTheKeysNeverSaysTheStatusBarWentOff(string work) => RunSta(() =>
     {
+        CancellationToken fact = StaThread.Current;
         using var host = new ShownShell(("a.md", "# A\n"), ("b.md", "# B\n"));
         using var import = new HeldImport { HandOverAtOnce = true, HoldTheWorker = true };
         using var pane = new FilesPane(host, import: import);
@@ -803,7 +806,7 @@ public sealed class FilesPaneKeysFirstTests
                 {
                     if (Interlocked.Increment(ref workers) == 1)
                     {
-                        _ = held.Wait(Parks.Bound);
+                        _ = Parks.Hold(held, fact);
                     }
                 };
                 pane.Select("a.md");
@@ -851,6 +854,7 @@ public sealed class FilesPaneKeysFirstTests
     [Fact]
     public void TheTrashsCancelHiddenForItsConfirmationLandsTheKeysWhereTheyCameFromFirst() => RunSta(() =>
     {
+        CancellationToken fact = StaThread.Current;
         using var host = new ShownShell(("a.md", "# A\n"), ("docs/inner.md", "# Inner\n"));
         using var pane = new FilesPane(host);
         using var held = new ManualResetEventSlim();
@@ -859,7 +863,7 @@ public sealed class FilesPaneKeysFirstTests
         {
             if (Interlocked.Increment(ref workers) == 1)
             {
-                _ = held.Wait(Parks.Bound);
+                _ = Parks.Hold(held, fact);
             }
         };
         IInputElement? atTheQuestion = null;

@@ -136,6 +136,7 @@ public sealed class CanvasSelectionStandsTests : IDisposable
     [Fact]
     public void ADeselectBetweenTheSeatReadAndTheStampStands() => StaThread.RunPumped(() =>
     {
+        CancellationToken fact = StaThread.Current;
         WriteNewestCanvas();
         var reached = new ManualResetEventSlim();
         var release = new ManualResetEventSlim();
@@ -146,7 +147,7 @@ public sealed class CanvasSelectionStandsTests : IDisposable
                 if (point == CanvasLoadPoint.RefreshBuilt)
                 {
                     reached.Set();
-                    _ = release.Wait(Parks.Bound);
+                    _ = Parks.Hold(release, fact);
                 }
             },
         };
@@ -199,6 +200,7 @@ public sealed class CanvasSelectionStandsTests : IDisposable
     [InlineData("new card", "-", "b,-")]
     public void ASelectionChangeWhileAClearOrCreateRefreshRunsStands(string verb, string start, string moves) => StaThread.RunPumped(() =>
     {
+        CancellationToken fact = StaThread.Current;
         string?[] changes = [.. moves.Split(',').Select(static move => move == "-" ? null : move)];
         string? newer = changes[^1];
         WriteNewestCanvas();
@@ -211,7 +213,7 @@ public sealed class CanvasSelectionStandsTests : IDisposable
                 if (point == CanvasLoadPoint.RefreshBuilt)
                 {
                     reached.Set();
-                    _ = release.Wait(Parks.Bound);
+                    _ = Parks.Hold(release, fact);
                 }
             },
         };

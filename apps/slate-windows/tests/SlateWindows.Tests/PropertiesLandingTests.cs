@@ -1641,6 +1641,7 @@ public sealed class PropertiesLandingTests
     [Fact]
     public void ADayPickedWhileItsNoteSavesWritesNothingUntilTheSavePublishes() => RunSta(() =>
     {
+        CancellationToken fact = StaThread.Current;
         const string Edit = "An edit on its way to disk.";
         using var host = new ShownShell(("a.md", DatedNote));
         NotePropertiesViewModel properties = OpenProperties(host, rows: 2);
@@ -1652,7 +1653,7 @@ public sealed class PropertiesLandingTests
         tab.SaveWriteHookForTests = () =>
         {
             parked.Set();
-            _ = release.Wait(Parks.Bound);
+            _ = Parks.Hold(release, fact);
         };
         PropertyRowViewModel due = Row(properties, "due");
         try

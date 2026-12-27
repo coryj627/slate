@@ -157,6 +157,7 @@ public sealed class ReadingShellToggleTests
     [Fact]
     public void ASwitchLeftForAnotherTabBeforeItLandsSaysNoNoticeOnTheReturns() => StaThread.RunPumped(() =>
     {
+        CancellationToken fact = StaThread.Current;
         using FixtureVault fixture = FixtureVault.Create(0, "reading-shell-notice-left");
         var longNote = new System.Text.StringBuilder();
         for (int i = 0; i < ReadingContentViewModel.MaximumRenderedBlocks + 100; i++)
@@ -253,7 +254,7 @@ public sealed class ReadingShellToggleTests
             int cancelled = reading.FetchesCancelledForTests;
             reading.FetchFaultForTests = () =>
             {
-                _ = gate.Wait(Parks.Bound);
+                _ = Parks.Hold(gate, fact);
                 return null;
             };
             longTab.ToggleViewMode();
@@ -320,6 +321,7 @@ public sealed class ReadingShellToggleTests
     [Fact]
     public void AReadingTabBackThroughTheFastPathFollowsEditsToItsNote() => StaThread.RunPumped(() =>
     {
+        CancellationToken fact = StaThread.Current;
         using FixtureVault fixture = FixtureVault.Create(0, "reading-shell-fast-path-edits");
         File.WriteAllText(Path.Combine(fixture.Root, "note.md"), "# Note\n\nFirst paragraph.\n\nSecond paragraph.\n");
         File.WriteAllText(Path.Combine(fixture.Root, "short.md"), "# Short\n\nAn editor tab.\n");
@@ -432,7 +434,7 @@ public sealed class ReadingShellToggleTests
             Assert.False(reading.RefreshInFlight, "the hidden reading tab projected in the background");
             reading.FetchFaultForTests = () =>
             {
-                _ = gate.Wait(Parks.Bound);
+                _ = Parks.Hold(gate, fact);
                 return null;
             };
             group.ActiveTab = noteTab;
@@ -1650,6 +1652,7 @@ public sealed class ReadingShellToggleTests
         System.Threading.ManualResetEventSlim gate,
         bool edit)
     {
+        CancellationToken fact = StaThread.Current;
         tab.ToggleViewMode();
         if (edit)
         {
@@ -1657,7 +1660,7 @@ public sealed class ReadingShellToggleTests
         }
         reading.FetchFaultForTests = () =>
         {
-            _ = gate.Wait(Parks.Bound);
+            _ = Parks.Hold(gate, fact);
             return null;
         };
         tab.ToggleViewMode();

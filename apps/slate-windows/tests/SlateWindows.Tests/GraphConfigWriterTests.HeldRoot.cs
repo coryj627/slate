@@ -168,6 +168,7 @@ public sealed partial class GraphConfigWriterTests
     [Fact]
     public void AQueuedWriteLandsInTheRootItWasEditedIn()
     {
+        CancellationToken fact = StaThread.Current;
         string token = $"wb28q{Guid.NewGuid():N}";
         using FixtureVault first = FixtureVault.Create(0, token + "-a");
         using FixtureVault second = FixtureVault.Create(0, token + "-b");
@@ -186,7 +187,7 @@ public sealed partial class GraphConfigWriterTests
             WriteGateForTests = (_, _) =>
             {
                 entered.Set();
-                released = release.Wait(Parks.Bound);
+                released = Parks.Hold(release, fact);
             },
         };
         Junctions.Create(spelling, first.Root);

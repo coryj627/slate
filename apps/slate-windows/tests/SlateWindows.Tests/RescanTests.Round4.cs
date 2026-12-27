@@ -137,6 +137,7 @@ public sealed partial class RescanTests
     [Fact]
     public void AVaultCloseWaitsForAnAdmittedRankAndTheNextVaultRanksAtOnce() => RunSta(() =>
     {
+        CancellationToken fact = StaThread.Current;
         using var h = new Harness("quickopen-admitted", ("alpha.md", "# Alpha\n"));
         h.QuickOpen.Open();
         h.Context.RunUntil(() => !h.QuickOpen.IsRanking && h.QuickOpen.Results.Count > 0, "the open's rank");
@@ -146,7 +147,7 @@ public sealed partial class RescanTests
         h.QuickOpen.InsideRankForTests = () =>
         {
             parked.Set();
-            _ = release.Wait(Parks.Bound);
+            _ = Parks.Hold(release, fact);
         };
         try
         {
@@ -193,6 +194,7 @@ public sealed partial class RescanTests
     [Fact]
     public void ASidebarCreateDuringTheRescansTreeLeavesTheTagFailureOnTheStatusLine() => RunSta(() =>
     {
+        CancellationToken fact = StaThread.Current;
         using Harness h = Harness.WithAsyncTree("tree-create-status", ("alpha.md", "# Alpha\n\n#topic\n"));
         h.Context.RunUntil(() => !h.Sidebar.IsRefreshingTree, "the open's tree");
         h.Write("late.md", "# Late\n");
@@ -205,7 +207,7 @@ public sealed partial class RescanTests
                 {
                     work();
                     read.Set();
-                    _ = unpark.Wait(Parks.Bound);
+                    _ = Parks.Hold(unpark, fact);
                 },
                 CancellationToken.None)
             : Task.Run(work, token);

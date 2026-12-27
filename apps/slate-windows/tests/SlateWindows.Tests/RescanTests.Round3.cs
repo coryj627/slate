@@ -27,6 +27,7 @@ public sealed partial class RescanTests
     [Fact]
     public void ACaseOnlyReseatResolvesAndReadsOnTheRescanWorker() => RunSta(() =>
     {
+        CancellationToken fact = StaThread.Current;
         using var h = new Harness("reseat-worker", ("ghost.md", "boo\n"));
         if (!h.VolumeAliasesCase())
         {
@@ -42,7 +43,7 @@ public sealed partial class RescanTests
             if (operation == "reseat")
             {
                 parked.Set();
-                _ = release.Wait(Parks.Bound);
+                _ = Parks.Hold(release, fact);
             }
         };
 
@@ -121,6 +122,7 @@ public sealed partial class RescanTests
     [Fact]
     public void ACloseWaitsForEveryRescanCoreCallInFlight() => RunSta(() =>
     {
+        CancellationToken fact = StaThread.Current;
         using var h = new Harness("close-drains", ("alpha.md", "# Alpha\n"), ("ghost.md", "# Ghost\n"));
         using var parked = new ManualResetEventSlim(false);
         using var release = new ManualResetEventSlim(false);
@@ -132,7 +134,7 @@ public sealed partial class RescanTests
             if (path == "ghost.md" && !parked.IsSet)
             {
                 parked.Set();
-                _ = release.Wait(Parks.Bound);
+                _ = Parks.Hold(release, fact);
             }
 
             return null;
@@ -214,13 +216,14 @@ public sealed partial class RescanTests
     [Fact]
     public void TheTeardownDrainsTheReSyncsWorkersBeforeTheSessionGoes() => RunSta(() => PumpedDispatcher.Run(() =>
     {
+        CancellationToken fact = StaThread.Current;
         using var w = new BackgroundReadingWorkspace("drain");
         using var parked = new ManualResetEventSlim(false);
         using var release = new ManualResetEventSlim(false);
         w.Reading.FetchFaultForTests = () =>
         {
             parked.Set();
-            _ = release.Wait(Parks.Bound);
+            _ = Parks.Hold(release, fact);
             return null;
         };
         try
@@ -423,6 +426,7 @@ public sealed partial class RescanTests
     [Fact]
     public void AReplacementTreeRefreshKeepsTheRescansSilence() => RunSta(() =>
     {
+        CancellationToken fact = StaThread.Current;
         using Harness h = Harness.WithAsyncTree("tree-replacement-silent", ("alpha.md", "# Alpha\n\n#topic\n"));
         h.Context.RunUntil(() => !h.Sidebar.IsRefreshingTree, "the open's tree");
         h.Write("late.md", "# Late\n");
@@ -435,7 +439,7 @@ public sealed partial class RescanTests
                 {
                     work();
                     read.Set();
-                    _ = unpark.Wait(Parks.Bound);
+                    _ = Parks.Hold(unpark, fact);
                 },
                 CancellationToken.None)
             : Task.Run(work, token);

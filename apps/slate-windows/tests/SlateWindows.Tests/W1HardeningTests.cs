@@ -218,6 +218,7 @@ public sealed class W1VaultCloseBarrierTests
     [Fact]
     public async Task DirectDisposalJoinsActiveSessionLoadingBeforeRelease()
     {
+        CancellationToken fact = StaThread.Current;
         using FixtureVault fixture = FixtureVault.Create(2, "session-load-dispose-barrier");
         using var loadStarted = new ManualResetEventSlim();
         using var releaseLoad = new ManualResetEventSlim();
@@ -231,7 +232,7 @@ public sealed class W1VaultCloseBarrierTests
             sessionLoadWorker: work => Task.Run(() =>
             {
                 loadStarted.Set();
-                if (!releaseLoad.Wait(Parks.Bound))
+                if (!Parks.Hold(releaseLoad, fact))
                 {
                     Volatile.Write(ref loadRanOut, true);
                 }
@@ -391,6 +392,7 @@ public sealed class W1VaultCloseBarrierTests
     [Fact]
     public async Task APendingTreeRefreshIsAwaitedByApplicationClose()
     {
+        CancellationToken fact = StaThread.Current;
         using FixtureVault fixture = FixtureVault.Create(2, "tree-close-barrier");
         using var holdReads = new ManualResetEventSlim();
         using var providerStarted = new ManualResetEventSlim();
@@ -407,7 +409,7 @@ public sealed class W1VaultCloseBarrierTests
                 if (holdReads.IsSet)
                 {
                     providerStarted.Set();
-                    if (!releaseProvider.Wait(Parks.Bound))
+                    if (!Parks.Hold(releaseProvider, fact))
                     {
                         Volatile.Write(ref providerRanOut, true);
                     }
@@ -442,6 +444,7 @@ public sealed class W1VaultCloseBarrierTests
     [Fact]
     public async Task DirectDisposalJoinsAPendingTreeRefreshBeforeReleasingTheSession()
     {
+        CancellationToken fact = StaThread.Current;
         using FixtureVault fixture = FixtureVault.Create(2, "tree-dispose-barrier");
         using var holdReads = new ManualResetEventSlim();
         using var providerStarted = new ManualResetEventSlim();
@@ -458,7 +461,7 @@ public sealed class W1VaultCloseBarrierTests
                 if (holdReads.IsSet)
                 {
                     providerStarted.Set();
-                    if (!releaseProvider.Wait(Parks.Bound))
+                    if (!Parks.Hold(releaseProvider, fact))
                     {
                         Volatile.Write(ref providerRanOut, true);
                     }
@@ -610,6 +613,7 @@ public sealed class W1VaultCloseBarrierTests
     [Fact]
     public async Task DirectDisposalCancelsTreeRefreshAcrossCompletionPublication()
     {
+        CancellationToken fact = StaThread.Current;
         using FixtureVault fixture = FixtureVault.Create(2, "tree-publication-barrier");
         using var providerStarted = new ManualResetEventSlim();
         using var stopProvider = new CancellationTokenSource();
@@ -634,7 +638,7 @@ public sealed class W1VaultCloseBarrierTests
                 // source, and so does the fact's finally, so a throw before the
                 // disposal cannot leave the read parked.
                 using CancellationTokenRegistration cancelled = cancellationToken.Register(stopProvider.Cancel);
-                if (!stopProvider.Token.WaitHandle.WaitOne(Parks.Bound))
+                if (!Parks.Hold(stopProvider.Token.WaitHandle, fact))
                 {
                     Volatile.Write(ref providerRanOut, true);
                 }
@@ -866,6 +870,7 @@ public sealed class W1VaultCloseBarrierTests
     public async Task DirectDisposalJoinsASupersededSidebarFilter(
         string replacementQuery)
     {
+        CancellationToken fact = StaThread.Current;
         using FixtureVault fixture = FixtureVault.Create(2, "superseded-filter-dispose-barrier");
         using var firstWorkerStarted = new ManualResetEventSlim();
         using var releaseFirstWorker = new ManualResetEventSlim();
@@ -882,7 +887,7 @@ public sealed class W1VaultCloseBarrierTests
                 if (Interlocked.Increment(ref workerInvocations) == 1)
                 {
                     firstWorkerStarted.Set();
-                    if (!releaseFirstWorker.Wait(Parks.Bound))
+                    if (!Parks.Hold(releaseFirstWorker, fact))
                     {
                         Volatile.Write(ref firstWorkerRanOut, true);
                     }
@@ -924,6 +929,7 @@ public sealed class W1VaultCloseBarrierTests
     [Fact]
     public async Task DirectDisposalJoinsBulkExpansionSessionWork()
     {
+        CancellationToken fact = StaThread.Current;
         using FixtureVault fixture = FixtureVault.Create(0, "expand-dispose-barrier");
         string folder = Path.Combine(fixture.Root, "folder");
         Directory.CreateDirectory(folder);
@@ -943,7 +949,7 @@ public sealed class W1VaultCloseBarrierTests
                 if (Volatile.Read(ref blockWorker) != 0)
                 {
                     expansionWorkerStarted.Set();
-                    if (!releaseExpansionWorker.Wait(Parks.Bound))
+                    if (!Parks.Hold(releaseExpansionWorker, fact))
                     {
                         Volatile.Write(ref expansionWorkerRanOut, true);
                     }
@@ -981,6 +987,7 @@ public sealed class W1VaultCloseBarrierTests
     [Fact]
     public async Task DirectDisposalJoinsImportSessionWork()
     {
+        CancellationToken fact = StaThread.Current;
         using FixtureVault fixture = FixtureVault.Create(0, "import-dispose-barrier");
         string source = Path.GetTempFileName();
         try
@@ -998,7 +1005,7 @@ public sealed class W1VaultCloseBarrierTests
                 importWorker: (work, _) => Task.Run(() =>
                 {
                     importWorkerStarted.Set();
-                    if (!releaseImportWorker.Wait(Parks.Bound))
+                    if (!Parks.Hold(releaseImportWorker, fact))
                     {
                         Volatile.Write(ref importWorkerRanOut, true);
                     }
@@ -1585,6 +1592,7 @@ public sealed class W1SidebarHardeningTests
     [Trait("census", "moderate")]
     public async Task FiveThousandItemRefreshReturnsWithinTheUiDispatchBudget()
     {
+        CancellationToken fact = StaThread.Current;
         using FixtureVault fixture = FixtureVault.Create(0, "sidebar-refresh-budget");
         for (int index = 0; index < FilesSidebarViewModel.MaxMaterializedDirectoryItems + 1; index++)
         {
@@ -1608,7 +1616,7 @@ public sealed class W1SidebarHardeningTests
                 {
                     providerThread = Environment.CurrentManagedThreadId;
                     providerStarted.Set();
-                    if (!releaseProvider.Wait(Parks.Bound))
+                    if (!Parks.Hold(releaseProvider, fact))
                     {
                         Volatile.Write(ref providerRanOut, true);
                     }
@@ -1653,6 +1661,7 @@ public sealed class W1SidebarHardeningTests
     [Fact]
     public async Task QueuedStaleTreePublicationCannotReplaceTheLatestGeneration()
     {
+        CancellationToken fact = StaThread.Current;
         using FixtureVault fixture = FixtureVault.Create(2, "sidebar-tree-generation");
         using VaultSession session = OpenScanned(fixture.Root);
         var context = new PumpSynchronizationContext();
@@ -1669,7 +1678,7 @@ public sealed class W1SidebarHardeningTests
                 if (Interlocked.Increment(ref run) == 2)
                 {
                     secondProviderStarted.Set();
-                    if (!releaseSecondProvider.Wait(Parks.Bound))
+                    if (!Parks.Hold(releaseSecondProvider, fact))
                     {
                         Volatile.Write(ref secondProviderRanOut, true);
                     }

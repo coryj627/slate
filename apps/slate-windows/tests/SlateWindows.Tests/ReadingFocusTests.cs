@@ -1503,12 +1503,13 @@ public sealed class ReadingFocusTests
     [Fact]
     public void AnInFlightGraphsProvisionalSeatIsNotTheLanding() => RunSta(() =>
     {
+        CancellationToken fact = StaThread.Current;
         using var host = new Host();
         host.Initialize("graph");
         RingHost ring = host.UseRing();
         GraphDocumentViewModel graph = host.Tab.Graph!;
         using var computing = new ManualResetEventSlim(false);
-        graph.BeforeComputeForTests = () => computing.Wait(Parks.Bound);
+        graph.BeforeComputeForTests = () => Parks.Hold(computing, fact);
         try
         {
             Assert.True(graph.Request(new GraphRequest.Needle()));
@@ -1555,6 +1556,7 @@ public sealed class ReadingFocusTests
     [InlineData("rejection")]
     public void AnUnseatedReleaseAfterAProvisionalSeatIsARefusal(string end) => RunSta(() =>
     {
+        CancellationToken fact = StaThread.Current;
         using var host = new Host();
         host.Initialize("graph");
         GraphDocumentViewModel graph = host.Tab.Graph!;
@@ -1565,7 +1567,7 @@ public sealed class ReadingFocusTests
         graph.FetchGateForTests = () =>
         {
             reached.Set();
-            _ = release.Wait(Parks.Bound);
+            _ = Parks.Hold(release, fact);
             if (end == "rows-only failure")
             {
                 throw new InvalidOperationException("The fixture's rows fail.");
@@ -1882,6 +1884,7 @@ public sealed class ReadingFocusTests
     [InlineData("graph over its rows", true)]
     public void OnlyTheTerminalSeatFollowsTheEntryIntoTheHeldStop(string kind, bool readerMovesOn) => RunSta(() =>
     {
+        CancellationToken fact = StaThread.Current;
         using var host = new Host();
         host.Initialize(kind == "canvas" ? "canvas" : "graph");
         GraphDocumentViewModel? graph = host.Tab.Graph;
@@ -1901,7 +1904,7 @@ public sealed class ReadingFocusTests
         using var computing = new ManualResetEventSlim(false);
         if (graph is not null)
         {
-            graph.BeforeComputeForTests = () => computing.Wait(Parks.Bound);
+            graph.BeforeComputeForTests = () => Parks.Hold(computing, fact);
             Assert.True(graph.Request(new GraphRequest.Needle()));
             Assert.True(graph.IsRequestInFlight);
             Assert.Equal(kind == "graph over its rows", graph.Publication.HoldsSnapshot);
@@ -3891,6 +3894,7 @@ public sealed class ReadingFocusTests
 
     private sealed class Host : IDisposable
     {
+        private readonly CancellationToken _fact = StaThread.Current;
         private readonly FixtureVault _fixture = FixtureVault.Create(0, "reading-focus");
         private readonly Func<bool> _priorOverlayProbe = CanvasSurfaceView.ShellOverlayIsOpen;
         private readonly List<ManualResetEventSlim> _fetchGates = [new(false)];
@@ -4458,7 +4462,7 @@ public sealed class ReadingFocusTests
                         return new InvalidOperationException("The fetch ran after the fixture's session was gone.");
                     }
                     ManualResetEventSlim gate = GateForTheFetch();
-                    _ = gate.Wait(Parks.Bound);
+                    _ = Parks.Hold(gate, _fact);
                     // #1323: this fetch's flow, which carries it on to its one
                     // terminal post — the post the release waits for. A flow
                     // value, not a thread: a transient fault retries after an

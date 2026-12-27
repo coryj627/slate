@@ -277,6 +277,7 @@ public sealed class ImportOutcomeTests
     [Fact]
     public void ASecondImportAfterACancelledOneStartsAtImporting() => RunSta(() =>
     {
+        CancellationToken fact = StaThread.Current;
         using var first = new ManualResetEventSlim();
         using var second = new ManualResetEventSlim();
         int runs = 0;
@@ -284,7 +285,7 @@ public sealed class ImportOutcomeTests
             sourceFiles: 2,
             worker: (work, token) => Task.Run(() =>
             {
-                _ = (Interlocked.Increment(ref runs) == 1 ? first : second).Wait(Parks.Bound);
+                _ = Parks.Hold(Interlocked.Increment(ref runs) == 1 ? first : second, fact);
                 work();
             }));
         try
@@ -386,12 +387,15 @@ public sealed class ImportOutcomeTests
 
         /// <summary>A worker that copies on the pool once <paramref name="gate"/> is set,
         /// whatever its token says meanwhile.</summary>
-        public static Func<Action, CancellationToken, Task> HeldUntil(ManualResetEventSlim gate) =>
-            (work, ignoredToken) => Task.Run(() =>
+        public static Func<Action, CancellationToken, Task> HeldUntil(ManualResetEventSlim gate)
+        {
+            CancellationToken fact = StaThread.Current;
+            return (work, ignoredToken) => Task.Run(() =>
             {
-                _ = gate.Wait(Parks.Bound);
+                _ = Parks.Hold(gate, fact);
                 work();
             });
+        }
 
         public static string NewVault()
         {

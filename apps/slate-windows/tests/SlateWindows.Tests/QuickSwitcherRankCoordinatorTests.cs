@@ -58,6 +58,7 @@ public sealed class QuickSwitcherRankCoordinatorTests
     [Fact]
     public async Task SupersededQueriesSerializeAndPublishOnlyTheNewestResult()
     {
+        CancellationToken fact = StaThread.Current;
         using FixtureVault fixture = FixtureVault.Create(1, "quick-rank-supersede");
         using VaultSession session = VaultSession.OpenFilesystem(fixture.Root);
         using var firstStarted = new ManualResetEventSlim();
@@ -81,7 +82,7 @@ public sealed class QuickSwitcherRankCoordinatorTests
                 if (query.Length == 0)
                 {
                     firstStarted.Set();
-                    if (!releaseFirst.Wait(Parks.Bound))
+                    if (!Parks.Hold(releaseFirst, fact))
                     {
                         Volatile.Write(ref firstRanOut, true);
                     }
@@ -148,6 +149,7 @@ public sealed class QuickSwitcherRankCoordinatorTests
     [Fact]
     public async Task DefaultCoordinatorSerializesAcrossDisposedViewModelLifetimes()
     {
+        CancellationToken fact = StaThread.Current;
         using FixtureVault fixture = FixtureVault.Create(1, "quick-rank-lifetimes");
         using VaultSession session = VaultSession.OpenFilesystem(fixture.Root);
         using var firstStarted = new ManualResetEventSlim();
@@ -167,7 +169,7 @@ public sealed class QuickSwitcherRankCoordinatorTests
             try
             {
                 firstStarted.Set();
-                if (!releaseFirst.Wait(Parks.Bound))
+                if (!Parks.Hold(releaseFirst, fact))
                 {
                     Volatile.Write(ref firstRanOut, true);
                 }
@@ -260,6 +262,7 @@ public sealed class QuickSwitcherRankCoordinatorTests
     [Fact]
     public async Task CancelledQueuedRankNeverEntersNativeWork()
     {
+        CancellationToken fact = StaThread.Current;
         var coordinator = new QuickSwitcherRankCoordinator();
         using var firstStarted = new ManualResetEventSlim();
         using var releaseFirst = new ManualResetEventSlim();
@@ -270,7 +273,7 @@ public sealed class QuickSwitcherRankCoordinatorTests
             () =>
             {
                 firstStarted.Set();
-                if (!releaseFirst.Wait(Parks.Bound))
+                if (!Parks.Hold(releaseFirst, fact))
                 {
                     Volatile.Write(ref firstRanOut, true);
                 }

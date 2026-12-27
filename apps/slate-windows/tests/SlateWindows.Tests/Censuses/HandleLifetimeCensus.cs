@@ -243,6 +243,7 @@ public partial class HandleLifetimeCensus
     [Fact]
     public void DisposeDuringInFlightScan_CallStillTerminatesWithoutNativeFault()
     {
+        CancellationToken fact = StaThread.Current;
         using var vault = FixtureVault.Create(CensusTier.Scale(200, 400));
         var racing = VaultSession.OpenFilesystem(vault.Root);
         using var token = new CancelToken();
@@ -260,7 +261,7 @@ public partial class HandleLifetimeCensus
                 if (e is ScanProgress.FileIndexed && !entered.IsSet)
                 {
                     entered.Set();
-                    gate.Wait(Parks.Bound);
+                    _ = Parks.Hold(gate, fact);
                 }
             },
         };

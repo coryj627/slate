@@ -107,6 +107,7 @@ public sealed partial class RightPaneLeafRegionTests
     [Fact]
     public void ArrowingBackBeforeThePagePublishesRenamesNoChipUnderTheKeys() => RunSta(() =>
     {
+        CancellationToken fact = StaThread.Current;
         using var host = new Host();
         host.Initialize("tasksReview", backgroundWork: true, ("todo.md", "- [ ] first\n- [ ] second\n"));
         TasksReviewViewModel review = host.Workspace.TasksReview;
@@ -138,7 +139,7 @@ public sealed partial class RightPaneLeafRegionTests
         }
 
         using var gate = new ManualResetEventSlim(false);
-        review.InterleaveForTests = () => gate.Wait(Parks.Bound);
+        review.InterleaveForTests = () => Parks.Hold(gate, fact);
         host.ForgetFocusAndSpeech();
         try
         {
@@ -180,6 +181,7 @@ public sealed partial class RightPaneLeafRegionTests
     [Fact]
     public void AFailedWinningPageRenamesNoChip() => RunSta(() =>
     {
+        CancellationToken fact = StaThread.Current;
         using var host = new Host();
         host.Initialize("tasksReview", backgroundWork: true, ("todo.md", "- [ ] first\n- [ ] second\n"));
         TasksReviewViewModel review = host.Workspace.TasksReview;
@@ -203,7 +205,7 @@ public sealed partial class RightPaneLeafRegionTests
         using var gate = new ManualResetEventSlim(false);
         review.InterleaveForTests = () =>
         {
-            gate.Wait(Parks.Bound);
+            _ = Parks.Hold(gate, fact);
             throw new InvalidOperationException("the index could not be read");
         };
         string[] before;
@@ -1178,6 +1180,7 @@ public sealed partial class RightPaneLeafRegionTests
     [Fact]
     public void LoadMoreKeepsTheKeysAndTheLastPageLandsThemOnItsFirstRow() => RunSta(() =>
     {
+        CancellationToken fact = StaThread.Current;
         using var host = new Host();
         string tasks = string.Concat(Enumerable.Range(0, (int)TasksReviewViewModel.PageSize + 5).Select(index => $"- [ ] task {index:D3}\n"));
         host.Initialize("tasksReview", backgroundWork: true, ("todo.md", tasks));
@@ -1191,7 +1194,7 @@ public sealed partial class RightPaneLeafRegionTests
         ListBox list = host.ElementWithId<ListBox>("PanelReviewList");
         Assert.True(loadMore.IsVisible && loadMore.Focus(), "premise: Load more refused the keys.");
         using var gate = new ManualResetEventSlim(false);
-        review.InterleaveForTests = () => gate.Wait(Parks.Bound);
+        review.InterleaveForTests = () => Parks.Hold(gate, fact);
         host.ForgetFocusAndSpeech();
         try
         {
@@ -1351,6 +1354,7 @@ public sealed partial class RightPaneLeafRegionTests
     [Fact]
     public void AReviewToggleLeavesKeysThatLeftTheListWhereTheyAre() => RunSta(() =>
     {
+        CancellationToken fact = StaThread.Current;
         using var host = new Host();
         host.Initialize("tasksReview", backgroundWork: true, ("todo.md", "- [ ] first\n- [ ] second\n- [ ] third\n"));
         (TasksReviewViewModel review, ListBox list) = ShownReview(host, 3);
@@ -1366,7 +1370,7 @@ public sealed partial class RightPaneLeafRegionTests
         review.InterleaveForTests = () =>
         {
             _ = Interlocked.Increment(ref entered);
-            if (!gate.Wait(Parks.Bound))
+            if (!Parks.Hold(gate, fact))
             {
                 released = false;
             }
@@ -1405,6 +1409,7 @@ public sealed partial class RightPaneLeafRegionTests
     [InlineData("filter")]
     public void APageThatSupersedesAReviewTogglesPageSelectsNoRow(string supersede) => RunSta(() =>
     {
+        CancellationToken fact = StaThread.Current;
         using var host = new Host();
         host.Initialize(
             "tasksReview",
@@ -1422,7 +1427,7 @@ public sealed partial class RightPaneLeafRegionTests
         review.InterleaveForTests = () =>
         {
             _ = Interlocked.Increment(ref entered);
-            if (!gate.Wait(Parks.Bound))
+            if (!Parks.Hold(gate, fact))
             {
                 released = false;
             }
@@ -1538,6 +1543,7 @@ public sealed partial class RightPaneLeafRegionTests
     [Fact]
     public void AnUnrepairedFailedToggleKeepsAnotherTogglesRow() => RunSta(() =>
     {
+        CancellationToken fact = StaThread.Current;
         using var host = new Host();
         host.Initialize(
             "tasksReview",
@@ -1563,7 +1569,7 @@ public sealed partial class RightPaneLeafRegionTests
         review.DirectToggleReadBackFaultForTests = () =>
         {
             _ = Interlocked.Increment(ref readBacks);
-            readBackReleased = readBackGate.Wait(Parks.Bound);
+            readBackReleased = Parks.Hold(readBackGate, fact);
         };
         int loads = 0;
         bool loadReleased = false;
@@ -1571,7 +1577,7 @@ public sealed partial class RightPaneLeafRegionTests
         review.InterleaveForTests = () =>
         {
             _ = Interlocked.Increment(ref loads);
-            loadReleased = loadGate.Wait(Parks.Bound);
+            loadReleased = Parks.Hold(loadGate, fact);
         };
         FocusReviewRow(list, review.Rows.IndexOf(a));
         host.ForgetFocusAndSpeech();

@@ -24,6 +24,7 @@ public sealed partial class GraphDocumentTests
     /// clear the token, while the fact reads it (#1323).</summary>
     private sealed class Park : IDisposable
     {
+        private readonly CancellationToken _fact = StaThread.Current;
         private readonly ManualResetEventSlim _release = new(false);
         private readonly ManualResetEventSlim _reached = new(false);
         private readonly HashSet<int> _parked = [];
@@ -46,7 +47,7 @@ public sealed partial class GraphDocumentTests
                     _ = _parked.Add(fetch);
                 }
                 _reached.Set();
-                if (!_release.Wait(Parks.Bound))
+                if (!Parks.Hold(_release, _fact))
                 {
                     Volatile.Write(ref _ranOut, true);
                 }
