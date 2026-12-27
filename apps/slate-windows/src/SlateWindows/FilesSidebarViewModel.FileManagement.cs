@@ -954,7 +954,8 @@ internal sealed partial class FilesSidebarViewModel
     /// <param name="listings">Plan 47 CB-46 (46-50a, #2110): the folders'
     /// files the publication's worker read for the dual pane; null for an
     /// open's answer (<see cref="OpenAnsweredInTheWorkspace"/>), which takes
-    /// the ones the publication that held its seat kept.</param>
+    /// the ones the publication that held its seat kept, unless a refresh was
+    /// asked since.</param>
     /// <param name="followOnly">Plan 47 CB-46 (46-18c): only the pane's
     /// follow runs, for an open's answer after a newer intent dropped the
     /// seat that publication held (<see cref="OpenAnsweredInTheWorkspace"/>).
@@ -962,7 +963,15 @@ internal sealed partial class FilesSidebarViewModel
     /// seats it.</param>
     private void ConsumePendingSelection(Dictionary<string, PaneListing>? listings = null, bool followOnly = false)
     {
-        listings ??= _paneListingsHeld;
+        // A refresh asked since the held seat's publication may follow a
+        // rename the held listings were read before, and its own publication
+        // relists nothing while the pane's folder is still to be followed, so
+        // the answer then reads the folder as it is.
+        if (_paneListingsHeldAt == _treeGeneration)
+        {
+            listings ??= _paneListingsHeld;
+        }
+
         _paneListingsHeld = null;
         // Plan 47 CB-46 (46-18c): the pane's record is taken
         // whatever the selection's intent. A reader's pick between the
@@ -1005,6 +1014,7 @@ internal sealed partial class FilesSidebarViewModel
             _paneRowsNowAt = paneRowsNowAt;
             _paneFollowHeldForAnOpen = paneFolderListed is not null;
             _paneListingsHeld = listings;
+            _paneListingsHeldAt = _treeGeneration;
             return;
         }
 
@@ -1129,6 +1139,13 @@ internal sealed partial class FilesSidebarViewModel
     /// runs the seat or the follow alone
     /// (<see cref="ConsumePendingSelection"/>); else null.</summary>
     private Dictionary<string, PaneListing>? _paneListingsHeld;
+
+    /// <summary>Plan 47 CB-46 (46-50a, #2110): the tree's generation
+    /// (<see cref="_treeGeneration"/>) at the publication that kept
+    /// <see cref="_paneListingsHeld"/>. A refresh asked since moves the
+    /// generation on, and the open's answer then reads the pane's folder
+    /// again instead of showing them.</summary>
+    private int _paneListingsHeldAt;
 
     /// <summary>Plan 47 CB-46 (46-50a, #2110): the folders whose files a
     /// refresh's worker reads for the dual pane: the folder it lists, to
