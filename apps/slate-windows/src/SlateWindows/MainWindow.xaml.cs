@@ -110,6 +110,11 @@ public partial class MainWindow : Window
         // take, until the keys enter the editor, the right pane (its rail too)
         // or the status bar.
         _filesDualPane = dualPane;
+        // Plan 47 CB-46 (46-50a, #2110): a publication's relist keeps the
+        // pane's rows, so the pane holds its realized containers through the
+        // layout after a change, as the filter's results do.
+        ((System.Collections.Specialized.INotifyCollectionChanged)dualPane.Items).CollectionChanged +=
+            (_, e) => RealizedRowHold.HoldThroughTheNextLayout(dualPane, e);
         // Plan 47 CB-46 (#1955): a press of the left or the right button, or
         // a touch, on a Files row chooses it, selected already or not; the
         // keys leaving a Files row ask the File actions' states again, so
@@ -132,8 +137,14 @@ public partial class MainWindow : Window
         // a row of the new listing that is the sidebar's selection (a picked
         // row the follow seated at its file's new path) takes the keys before
         // the first row. It is focused, never selected, so nothing commits.
+        // Plan 47 CB-46 (46-50a, #2110): before both, the row a publication's
+        // relist names when it took away the row the keys were on. That
+        // landing is Slate's own, as R-9's is in the tree, so the row holds
+        // the Delete key back (LandHoldingTheDeleteKey).
         SelectorFocus.SetOwnLanding(dualPane, () =>
-            (_viewModel.FileSidebar is { SelectedNode: { } picked } sidebar
+            (_viewModel.FileSidebar?.TakePaneLanding() is { } survivor
+                && LandHoldingTheDeleteKey(() => SelectorFocus.FocusItem(dualPane, survivor)))
+            || (_viewModel.FileSidebar is { SelectedNode: { } picked } sidebar
                 && sidebar.DualPaneFiles.Contains(picked)
                 && SelectorFocus.FocusItem(dualPane, picked))
             || SelectorFocus.FocusFirstOrSelectedItem(dualPane)
@@ -692,6 +703,7 @@ public partial class MainWindow : Window
             _observedFileSidebar.TreeShowsRowClosed = null;
             _observedFileSidebar.ResultsMarkProbe = null;
             _observedFileSidebar.ResultsMarkSetter = null;
+            _observedFileSidebar.PaneMarkProbe = null;
         }
 
         _observedFileSidebar = sidebar;
@@ -723,6 +735,9 @@ public partial class MainWindow : Window
             sidebar.ResultsMarkProbe = () => FilterResultsList.SelectedItem as FileTreeNodeViewModel;
             // A note listed again after a failed run is the selection: the list marks it.
             sidebar.ResultsMarkSetter = row => FilterResultsList.SelectedItem = row;
+            // Plan 47 CB-46 (46-50a, #2110): a publication's relist keeps the
+            // row the dual pane marks.
+            sidebar.PaneMarkProbe = () => _filesDualPane?.SelectedItem as FileTreeNodeViewModel;
         }
 
         // CB-35: the Move-To sheet observed is the shown sidebar's, or none.
