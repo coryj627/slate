@@ -300,7 +300,8 @@ public sealed class CommandPaletteRealInputTests
     /// anything left down and puts the cursor back itself, so a broken
     /// disposal fails it without leaving this desktop's input stuck. The
     /// touch row skips where the desktop refuses touch injection, and the
-    /// left button's row where it refuses injected mouse input (#1680);
+    /// left button's row where it refuses the foreground or injected mouse
+    /// input (#1680);
     /// neither row depends on the other's input (the merge judge's n2 on
     /// CB-38). A third row throws while a drag's driver still runs (the
     /// merge judge's n3): the source's window has shown, the driver holds
@@ -375,8 +376,14 @@ public sealed class CommandPaletteRealInputTests
                 }
                 else
                 {
-                    // A refusal before anything was injected skips; once the
-                    // cursor has moved, a refusal fails.
+                    // Windows reads no key or button as held (GetAsyncKeyState) while
+                    // the foreground thread belongs to another process, unless the
+                    // desktop allows the hook or the journal record: under another
+                    // program's console the row read nothing held (#1955). So the
+                    // window takes the foreground first, and the row skips where the
+                    // desktop refuses it. A refusal before anything was injected
+                    // skips; once the cursor has moved, a refusal fails.
+                    desk.TakeTheForegroundOrSkip("the desk's clean-up of the left button and Shift");
                     if (!TouchAndDropNative.MoveCursor(inside))
                     {
                         RealInputDesk.SkipWhereThisDesktopRefusesRealInput("injected mouse input (SendInput)", "the desk's clean-up");
