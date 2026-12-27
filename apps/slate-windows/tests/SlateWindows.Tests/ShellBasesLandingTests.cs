@@ -530,6 +530,211 @@ public sealed class ShellBasesLandingTests : IDisposable
         });
     });
 
+    /// <summary>#1955 (comment 7753102934): the Applications key on a row of each Queries list
+    /// opens a menu of that list's actions: the buttons under the list, in their order and with
+    /// their labels. The keys are on one row and the list's selection on another, so the menu is
+    /// for the row the keys are on, which it selects, and its first item opens that row's item
+    /// once. No menu opened before. Shift+F10 is the same request from the popup service's
+    /// key-down arm and needs a real Shift, so the fact drives the Applications key.</summary>
+    [Theory]
+    [InlineData("Saved queries")]
+    [InlineData("Base files")]
+    [InlineData("Dashboards")]
+    public void TheApplicationsKeyOnAQueriesLeafRowOpensItsListsActions(string list) => RunSta(() =>
+    {
+        using ShownShell host = QueriesLeafHost();
+        (ListBox box, object target, Func<WorkspaceTabViewModel, bool> opensTarget) = ShowTheQueriesList(host, list);
+        (_, _, object other, _) = RowsOf(host.Workspace, host.Shell, list);
+        ListBoxItem row = PutTheKeysOn(box, target, other);
+        host.Settle();
+
+        PressApplicationsKey(row);
+        host.Settle();
+
+        ContextMenu? menu = box.ContextMenu;
+        Assert.True(menu is { IsOpen: true }, $"the Applications key on a row of {list} opened no menu");
+        ContextMenu shown = menu!;
+        string[] headers = MenuHeaders(shown);
+        bool forTheRow = ReferenceEquals(target, box.SelectedItem);
+        shown.IsOpen = false;
+        host.Settle();
+        Assert.True(forTheRow, $"the menu on a row of {list} left the selection on {box.SelectedItem}, not on the row the keys are on");
+        Assert.Equal(ActionLabels(box), headers);
+
+        ChooseFrom(host, shown, headers[0]);
+
+        WorkspaceTabViewModel[] opened = OpenTabs(host.Workspace);
+        Assert.True(
+            opened.Count(opensTarget) == 1,
+            $"{headers[0]} from the menu on a row of {list} left {Tabs(opened)} open, not that row's item once");
+    });
+
+    /// <summary>#1955 (comment 7753102934): Delete… from a row's menu asks about the row the keys
+    /// are on, with the list's selection on another row, and deletes nothing when the answer is
+    /// No. The menu's items are the buttons' own handlers, which act on the selection, so the
+    /// request's selecting the row is what makes the question name it.</summary>
+    [Theory]
+    [InlineData("Saved queries")]
+    [InlineData("Dashboards")]
+    public void DeleteFromAQueriesLeafRowsMenuAsksAboutTheRowTheKeysAreOn(string list) => RunSta(() =>
+    {
+        using ShownShell host = QueriesLeafHost();
+        (ListBox box, object target, _) = ShowTheQueriesList(host, list);
+        (_, _, object other, _) = RowsOf(host.Workspace, host.Shell, list);
+        ListBoxItem row = PutTheKeysOn(box, target, other);
+        var asked = new List<string>();
+        host.Shell.BasesDeleteConfirmation = message =>
+        {
+            asked.Add(message);
+            return false;
+        };
+        host.Settle();
+
+        PressApplicationsKey(row);
+        host.Settle();
+        ContextMenu? menu = box.ContextMenu;
+        Assert.True(menu is { IsOpen: true }, $"the Applications key on a row of {list} opened no menu");
+        ChooseFrom(host, menu!, "Delete\u2026");
+
+        string expected = target is SavedQuerySummary query
+            ? $"Delete saved query \u201C{query.Name}\u201D?"
+            : $"Delete dashboard \u201C{Assert.IsType<DashboardSummary>(target).Name}\u201D?";
+        Assert.Equal(expected, Assert.Single(asked));
+        Assert.Equal(2, box.Items.Count);
+    });
+
+    /// <summary>#1955 (comment 7753102934): Escape in a row's menu closes it, and WPF gives the
+    /// keys back to the row the menu was opened on. A desktop that gives the menu no keys
+    /// (#1680) measures nothing here.</summary>
+    [Theory]
+    [InlineData("Saved queries")]
+    [InlineData("Base files")]
+    [InlineData("Dashboards")]
+    public void EscapeInAQueriesLeafRowsMenuGivesTheKeysBackToTheRow(string list) => RunSta(() =>
+    {
+        using ShownShell host = QueriesLeafHost();
+        (ListBox box, object target, _) = ShowTheQueriesList(host, list);
+        (_, _, object other, _) = RowsOf(host.Workspace, host.Shell, list);
+        ListBoxItem row = PutTheKeysOn(box, target, other);
+        host.Settle();
+
+        ContextMenu menu = OpenTheMenuWithTheKeysInIt(host, box, row, list);
+        int closed = 0;
+        menu.Closed += (_, _) => closed++;
+        PressWhereTheKeysAre(Key.Escape);
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => closed > 0, TimeSpan.FromSeconds(5)),
+            $"Escape left the menu on a row of {list} open");
+        host.Settle();
+
+        Assert.True(
+            ReferenceEquals(row, Keyboard.FocusedElement),
+            $"after Escape in the menu on a row of {list} the keys were on {Keyboard.FocusedElement?.GetType().Name ?? "nothing"}, not the row");
+    });
+
+    /// <summary>#1955 (comment 7753102934): Delete… chosen by Enter in a row's menu and answered
+    /// Yes deletes the row the keys are on, and the republish that removes the row lands the keys
+    /// on the list's other row. On main Delete… was reached only from its button, so this route,
+    /// with the keys on the row that goes, is new. A desktop that gives the menu no keys (#1680)
+    /// measures nothing here.</summary>
+    [Theory]
+    [InlineData("Saved queries")]
+    [InlineData("Dashboards")]
+    public void DeleteAnsweredYesFromAQueriesLeafRowsMenuLandsTheKeysOnTheOtherRow(string list) => RunSta(() =>
+    {
+        using ShownShell host = QueriesLeafHost();
+        (ListBox box, object target, _) = ShowTheQueriesList(host, list);
+        (_, _, object other, _) = RowsOf(host.Workspace, host.Shell, list);
+        ListBoxItem row = PutTheKeysOn(box, target, other);
+        host.Shell.BasesDeleteConfirmation = message => true;
+        int republished = 0;
+        host.Workspace.BaseQueriesRepublished += () => republished++;
+        host.Settle();
+
+        ContextMenu menu = OpenTheMenuWithTheKeysInIt(host, box, row, list);
+        MenuItem delete = menu.Items.OfType<MenuItem>().Single(item => Equals(item.Header, "Delete\u2026"));
+        KeysFirstRecorder.TakeTheMenuKeys(delete);
+        PressWhereTheKeysAre(Key.Enter);
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => republished > 0, TimeSpan.FromSeconds(10)),
+            $"Delete… from the menu on a row of {list} never republished the list");
+        host.Settle();
+
+        Assert.False(menu.IsOpen, $"the menu on a row of {list} stayed open after Delete…");
+        Assert.Equal(IdOf(other), IdOf(Assert.Single(box.Items.Cast<object>())));
+        Assert.True(
+            Keyboard.FocusedElement is ListBoxItem { DataContext: { } shownItem } && IdOf(shownItem) == IdOf(other),
+            $"after Delete… from the menu on a row of {list} the keys were on {Keyboard.FocusedElement?.GetType().Name ?? "nothing"}, not the other row");
+    });
+
+    /// <summary>#1955 (comment 7753102934): a refresh that takes a row away while its menu is
+    /// open closes the menu, as the row's buttons go off, so none of its items acts on nothing.
+    /// The keys then land on the list's other row. The saved query is deleted behind the list's
+    /// back, as another Slate session would delete it.</summary>
+    [Fact]
+    public void AMenuWhoseRowARefreshTakesAwayClosesAndTheKeysLandOnTheOtherRow() => RunSta(() =>
+    {
+        using ShownShell host = QueriesLeafHost();
+        (ListBox box, object target, _) = ShowTheQueriesList(host, "Saved queries");
+        (_, _, object other, _) = RowsOf(host.Workspace, host.Shell, "Saved queries");
+        ListBoxItem row = PutTheKeysOn(box, target, other);
+        host.Settle();
+
+        PressApplicationsKey(row);
+        host.Settle();
+        ContextMenu? menu = box.ContextMenu;
+        Assert.True(menu is { IsOpen: true }, "the Applications key on a saved query's row opened no menu");
+        ContextMenu shown = menu!;
+        int closed = 0;
+        shown.Closed += (_, _) => closed++;
+        host.Session.DeleteSavedQuery(Assert.IsType<SavedQuerySummary>(target).Id);
+        host.Workspace.RefreshBaseQueries();
+        host.Settle();
+
+        bool stayedOpen = shown.IsOpen;
+        if (stayedOpen)
+        {
+            shown.IsOpen = false;
+            host.Settle();
+        }
+
+        Assert.False(stayedOpen, "the menu on a saved query's row stayed open after a refresh took its row away");
+        Assert.True(PumpedDispatcher.PumpUntil(() => closed > 0, TimeSpan.FromSeconds(5)), "the menu never raised Closed");
+        host.Settle();
+        Assert.True(
+            Keyboard.FocusedElement is ListBoxItem { DataContext: { } shownItem } && IdOf(shownItem) == IdOf(other),
+            $"after the menu closed the keys were on {Keyboard.FocusedElement?.GetType().Name ?? "nothing"}, not the other saved query's row");
+    });
+
+    /// <summary>#1955 (comment 7753102934): a right-click on a base file's row opens the list's
+    /// menu for that row, with the selection on another row before it, and the menu's Open opens
+    /// the clicked row's base. A right-click moves no selection in WPF, so the request selects
+    /// the row (PanelRowTargeting).</summary>
+    [Fact]
+    public void ARightClickOnABaseFileRowOpensTheMenuForThatRow() => RunSta(() =>
+    {
+        using ShownShell host = QueriesLeafHost();
+        (ListBox box, object target, Func<WorkspaceTabViewModel, bool> opensTarget) = ShowTheQueriesList(host, "Base files");
+        (_, _, object other, _) = RowsOf(host.Workspace, host.Shell, "Base files");
+        box.SelectedItem = other;
+        box.UpdateLayout();
+        var row = Assert.IsType<ListBoxItem>(box.ItemContainerGenerator.ContainerFromItem(target));
+
+        _ = RightClick(row, new Point(4, 4));
+        host.Settle();
+
+        ContextMenu? menu = box.ContextMenu;
+        Assert.True(menu is { IsOpen: true }, "a right-click on a base file's row opened no menu");
+        bool forTheRow = ReferenceEquals(target, box.SelectedItem);
+        ChooseFrom(host, menu!, "Open");
+        Assert.True(forTheRow, $"the right-click's menu left the selection on {box.SelectedItem}, not on the clicked row");
+
+        WorkspaceTabViewModel[] opened = OpenTabs(host.Workspace);
+        Assert.True(
+            opened.Count(opensTarget) == 1,
+            $"Open from the right-click's menu left {Tabs(opened)} open, not the clicked row's base once");
+    });
+
     /// <summary>A table base over the vault's notes, the fixture's second base file.</summary>
     private const string TableBase =
         "filters: 'file.ext == \"md\"'\nviews:\n  - type: table\n    name: Main\n    order:\n      - file.name\n";
@@ -721,6 +926,110 @@ public sealed class ShellBasesLandingTests : IDisposable
                     RoutedEvent = direction,
                 });
         }
+    }
+
+    /// <summary>The Applications key through WPF's own route, as NoteHeaderTests drives it: a
+    /// key-up handed to the input manager, where the popup service raises ContextMenuOpening on
+    /// the focused element with the keyboard's -1, -1 and opens the menu its route found.</summary>
+    private static void PressApplicationsKey(Visual within) =>
+        InputManager.Current.ProcessInput(new KeyEventArgs(
+            Keyboard.PrimaryDevice,
+            PresentationSource.FromVisual(within) ?? throw new InvalidOperationException("the element is not in a window."),
+            0,
+            Key.Apps)
+        {
+            RoutedEvent = Keyboard.KeyUpEvent,
+        });
+
+    /// <summary>WPF's own right-click request, as NoteHeaderTests drives it: the popup service
+    /// raises ContextMenuOpening on <paramref name="element"/> at the pointer's place, then opens
+    /// the menu its route found unless something handled the request.</summary>
+    private static bool RightClick(IInputElement element, Point at)
+    {
+        System.Reflection.PropertyInfo service = typeof(FrameworkElement).GetProperty(
+            "PopupControlService",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)
+            ?? throw new InvalidOperationException("WPF's popup service is not where this fact reaches for it.");
+        object popups = service.GetValue(null)
+            ?? throw new InvalidOperationException("WPF's popup service is not running.");
+        System.Reflection.MethodInfo raise = popups.GetType().GetMethod(
+            "RaiseContextMenuOpeningEvent",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance,
+            [typeof(IInputElement), typeof(double), typeof(double), typeof(bool)])
+            ?? throw new InvalidOperationException("WPF's popup service has no pointer request door to drive.");
+        return (bool)raise.Invoke(popups, [element, at.X, at.Y, true])!;
+    }
+
+    /// <summary>Chooses <paramref name="header"/> from <paramref name="menu"/>, closed first, as
+    /// CanvasContextMenuTests chooses a menu's row.</summary>
+    private static void ChooseFrom(ShownShell host, ContextMenu menu, string header)
+    {
+        MenuItem item = menu.Items.OfType<MenuItem>().Single(row => Equals(row.Header, header));
+        menu.IsOpen = false;
+        host.Settle();
+        item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        host.Settle();
+    }
+
+    /// <summary>The Applications key on <paramref name="row"/>, and the list's menu open with the
+    /// keys in it. A desktop that gives the menu no keys (#1680) ends the fact as measuring
+    /// nothing, once the menu is closed.</summary>
+    private static ContextMenu OpenTheMenuWithTheKeysInIt(ShownShell host, ListBox box, ListBoxItem row, string list)
+    {
+        PressApplicationsKey(row);
+        host.Settle();
+        ContextMenu? menu = box.ContextMenu;
+        Assert.True(menu is { IsOpen: true }, $"the Applications key on a row of {list} opened no menu");
+        ContextMenu shown = menu!;
+        if (!shown.IsKeyboardFocusWithin)
+        {
+            string holder = Keyboard.FocusedElement?.GetType().Name ?? "nothing";
+            shown.IsOpen = false;
+            host.Settle();
+            _ = KeysFirstRecorder.SkipWhereTheDesktopRefusesTheMenu($"the keys stayed on {holder}");
+        }
+
+        return shown;
+    }
+
+    /// <summary>A key through WPF's input pipeline, down and up, to the element holding the
+    /// keys, from that element's own window: a menu's popup is a window of its own.</summary>
+    private static void PressWhereTheKeysAre(Key key)
+    {
+        Visual at = Keyboard.FocusedElement as Visual
+            ?? throw new InvalidOperationException("no visual holds the keys.");
+        PresentationSource source = PresentationSource.FromVisual(at)
+            ?? throw new InvalidOperationException("the element holding the keys is not in a window.");
+        foreach (RoutedEvent direction in new[] { Keyboard.PreviewKeyDownEvent, Keyboard.PreviewKeyUpEvent })
+        {
+            InputManager.Current.ProcessInput(
+                new KeyEventArgs(Keyboard.PrimaryDevice, source, Environment.TickCount, key)
+                {
+                    RoutedEvent = direction,
+                });
+        }
+    }
+
+    /// <summary>A row's identity in the Queries leaf: a saved query's or a dashboard's id, a
+    /// base file's path.</summary>
+    private static string IdOf(object row) => row switch
+    {
+        SavedQuerySummary query => query.Id,
+        DashboardSummary dashboard => dashboard.Id,
+        BaseFileSummary file => file.Path,
+        _ => throw new InvalidOperationException($"not a Queries row: {row}"),
+    };
+
+    private static string[] MenuHeaders(ContextMenu menu) =>
+        [.. menu.Items.OfType<MenuItem>().Select(item => Assert.IsType<string>(item.Header))];
+
+    /// <summary>The labels of the buttons under <paramref name="box"/>: the row of actions
+    /// that follows it in the leaf's column.</summary>
+    private static string[] ActionLabels(ListBox box)
+    {
+        Panel column = Assert.IsAssignableFrom<Panel>(box.Parent);
+        WrapPanel actions = Assert.IsType<WrapPanel>(column.Children[column.Children.IndexOf(box) + 1]);
+        return [.. actions.Children.OfType<Button>().Select(button => Assert.IsType<string>(button.Content))];
     }
 
     private static WorkspaceTabViewModel[] OpenTabs(WorkspaceViewModel workspace) =>
