@@ -9513,7 +9513,7 @@ public sealed class TestWaitCensus
         { "TimeSpan.Zero, a poll (ruling (a))", UnitProject, "void F() { seam.HookForTests = () => { _ = gate.Wait(TimeSpan.Zero); }; }", "clean" },
         { "an int bound of 0, a poll (ruling (a))", UnitProject, "void F() { seam.HookForTests = () => { _ = gate.Wait(0); }; }", "clean" },
         { "a poll on the expiry's path is not another wait (ruling (a))", UnitProject, "void F() { seam.HookForTests = () => { if (!gate.Wait(TimeSpan.FromSeconds(30))) { _ = other.Wait(0); throw new TimeoutException(); } }; }", "clean" },
-        { "a negative int bound, read as infinite (ruling (c))", UnitProject, "void F() { seam.HookForTests = () => { _ = gate.Wait(-5); }; }", "clean" },
+        { "a negative int bound, read as infinite (ruling (c)): untimed (#2168)", UnitProject, "void F() { seam.HookForTests = () => { _ = gate.Wait(-5); }; }", "5a" },
         // Each wait kind, a 30 s park in a double's member. Where the wait
         // has a gate 5c can name, the double's Dispose releases it, so the
         // row is 5a alone. Thread.Join and SpinWait.SpinUntil name no gate,
@@ -9562,9 +9562,26 @@ public sealed class TestWaitCensus
         { "an answer stored and asserted", UnitProject, "void F() { seam.HookForTests = () => { bool ok = gate.Wait(TimeSpan.FromSeconds(30)); Assert.True(ok); }; }", "clean" },
         { "a returned answer whose task is discarded", UnitProject, "void F() { _ = Lane.Run(() => { return gate.Wait(TimeSpan.FromSeconds(30)); }); }", "5a" },
         { "a returned answer whose task's Result is asserted", UnitProject, "void F() { Assert.True(Lane.Run(() => { return gate.Wait(TimeSpan.FromSeconds(30)); }).Result); }", "clean" },
-        { "no bound", UnitProject, "void F() { seam.HookForTests = () => { gate.Wait(); }; }", "clean" },
-        { "Timeout.Infinite", UnitProject, "void F() { seam.HookForTests = () => { _ = gate.Wait(Timeout.Infinite); }; }", "clean" },
-        { "Timeout.InfiniteTimeSpan", UnitProject, "void F() { seam.HookForTests = () => { _ = gate.Wait(Timeout.InfiniteTimeSpan); }; }", "clean" },
+        // #2168: a wait with no time limit never runs out, so wherever the
+        // scope reads a park it is one under 5a, whatever reads its answer.
+        // 5c reads its gate as any park's; 5e leaves it to 5a.
+        { "no bound", UnitProject, "void F() { seam.HookForTests = () => { gate.Wait(); }; }", "5a" },
+        { "Timeout.Infinite", UnitProject, "void F() { seam.HookForTests = () => { _ = gate.Wait(Timeout.Infinite); }; }", "5a" },
+        { "Timeout.InfiniteTimeSpan", UnitProject, "void F() { seam.HookForTests = () => { _ = gate.Wait(Timeout.InfiniteTimeSpan); }; }", "5a" },
+        { "no bound, a token only", UnitProject, "void F() { seam.HookForTests = () => { gate.Wait(CancellationToken.None); }; }", "5a" },
+        { "Timeout.Infinite with its answer asserted", UnitProject, "void F() { seam.HookForTests = () => Assert.True(gate.Wait(Timeout.Infinite)); }", "5a" },
+        { "WaitHandle.WaitOne with no bound", UnitProject, "sealed class W : IDisposable { private readonly ManualResetEvent held = new(false); public void Hook() { _ = held.WaitOne(); } public void Dispose() => held.Set(); }", "5a" },
+        { "Task.WaitAll with no bound", UnitProject, "sealed class W : IDisposable { private readonly TaskCompletionSource held = new(); public void Hook() { Task.WaitAll(held.Task); } public void Dispose() => held.TrySetResult(); }", "5a" },
+        { "Thread.Join with no bound", UnitProject, "sealed class W { private readonly Thread held = new(() => { }); public void Hook() { held.Join(); } }", "5a" },
+        { "SpinWait.SpinUntil with no bound", UnitProject, "sealed class W { private bool done; public void Hook() { SpinWait.SpinUntil(() => done); } }", "5a" },
+        { "Barrier.SignalAndWait with no bound", UnitProject, "sealed class W { private readonly Barrier held = new(2); public void Hook() { held.SignalAndWait(); } }", "5a+5c" },
+        { "no bound, a gate handed in, released in the caller's finally", UnitProject, "sealed class C { private static void Hold(ManualResetEventSlim held) { held.Wait(); } public void Then() { var x = new ManualResetEventSlim(false); try { _ = Task.Run(() => Hold(x)); } finally { x.Set(); } } }", "5a" },
+        { "no bound, a gate handed in, released inline", UnitProject, "sealed class C { private static void Hold(ManualResetEventSlim held) { held.Wait(); } public void Then() { var x = new ManualResetEventSlim(false); _ = Task.Run(() => Hold(x)); x.Set(); } }", "5a+5c" },
+        { "no bound in a plain fact's seam, released in a finally after a product call", UnitProject, "[Fact] public void F() { var held = new ManualResetEventSlim(false); seam.HookForTests = () => { held.Wait(); }; try { Stack.Clear(); } finally { held.Set(); } }", "5a" },
+        { "no bound in a gate seam park", GateProject, "void F() { seam.HookForTests = () => { gate.Wait(); }; }", "5a" },
+        { "no bound in a fact body", UnitProject, "[Fact] public void F() { gate.Wait(); }", "clean" },
+        { "no bound in a lambda handed to StaThread.RunPumped", UnitProject, "[Fact] public void F() => SlateWindows.Tests.StaThread.RunPumped(() => { gate.Wait(); });", "clean" },
+        { "no bound in a Dispose that implements IDisposable", UnitProject, "sealed class Owner : IDisposable { private readonly ManualResetEventSlim held = new(false); public void Dispose() { held.Wait(); } }", "clean" },
         // The answer: round 2's narrowing.
         { "a recorded expiry asserted in the declaring fact", UnitProject, "[Fact] public void F() { bool ranOut = false; seam.HookForTests = () => { if (!gate.Wait(TimeSpan.FromSeconds(30))) { ranOut = true; } }; Assert.False(ranOut); }", "clean" },
         // A recorded limit (Codex round 1, H1, which the lead took out of this
