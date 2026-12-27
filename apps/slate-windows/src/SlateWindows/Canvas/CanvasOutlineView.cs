@@ -139,6 +139,14 @@ internal sealed class CanvasOutlineRowViewModel : BindableBase
     /// feature.</summary>
     public string Display => Name;
 
+    /// <summary>#1955: the row's Name wherever WPF reads the item in place
+    /// of its container's Name. Rows rebuilt under the keys give the seated
+    /// row a new container, which takes the keys while its style is applied
+    /// (its TwoWay IsSelected comes before its Name), and UI Automation reads
+    /// the row then; a row a republish removed is read with no container at
+    /// all. Both read the item's text, which was this type's name.</summary>
+    public override string ToString() => Name;
+
     /// <summary>Indentation follows core's depth; the tree already
     /// nests, so this is presentation only.</summary>
     public ObservableCollection<CanvasOutlineRowViewModel> Children { get; } = [];

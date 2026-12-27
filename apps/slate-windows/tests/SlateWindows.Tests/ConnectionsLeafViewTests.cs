@@ -23,6 +23,8 @@ public sealed class ConnectionsLeafViewTests
 {
     private const string Hub = "hub.md";
     private const string Two = "2.md";
+    private const string EmptyDestination = "empty-destination.md";
+    private const string Quiet = "quiet.md";
 
     private sealed class Host : IDisposable
     {
@@ -1268,6 +1270,266 @@ public sealed class ConnectionsLeafViewTests
                 Assert.Equal(loads, host.Leaf.LoadsIssuedForTests);
                 Assert.Equal(seq, host.Leaf.SeqForTests);
                 Assert.Equal(lines, host.RelayLines.Count);
+            }
+            finally
+            {
+                window.Close();
+            }
+        });
+    }
+
+    /// <summary>#1955: WPF reads a row's item where its container gives no
+    /// name: a row rebuilt under the keys before its container's Name is
+    /// applied, and a row a refresh removed. A connections row reads its own
+    /// Name there, never its type's, and follows a re-label.</summary>
+    [Fact]
+    public void AConnectionsRowReadsItsNameWhereWpfReadsTheItem()
+    {
+        ConnectionsRowViewModel empty = ConnectionsRowViewModel.ForEmpty("in:empty", "No links yet");
+        ConnectionsRowViewModel group = ConnectionsRowViewModel.ForGroup("in", "Incoming", 2);
+
+        Assert.Equal("No links yet", empty.ToString());
+        Assert.Equal(group.Name, group.ToString());
+        group.Name = "Incoming, renamed";
+        Assert.Equal("Incoming, renamed", group.ToString());
+    }
+
+    /// <summary>A note whose one link is a Markdown link with an empty
+    /// destination, <c>[link]()</c>. Core keeps the link, leaves it
+    /// unresolved and labels its ghost with the empty destination, so at
+    /// terse the row's Name is empty.</summary>
+    private static void WriteAnEmptyDestination(Host host)
+    {
+        File.WriteAllText(Path.Combine(host.Root, EmptyDestination), "# Empty destination\n\nA link with no destination: [link]().\n");
+        using var cancel = new CancelToken();
+        host.Session.ScanInitial(cancel);
+    }
+
+    /// <summary>The empty destination's row under Links to.</summary>
+    private static ConnectionsRowViewModel EmptyDestinationRow(ConnectionsLeafView view) =>
+        Assert.Single(view.RootsForTests[1].Children, row => row.Row is { Kind: GraphNodeKind.Ghost, Label: "" });
+
+    /// <summary>Notes written into the vault, which is scanned again.</summary>
+    private static void WriteNotes(Host host, params (string Path, string Text)[] notes)
+    {
+        foreach ((string path, string text) in notes)
+        {
+            File.WriteAllText(Path.Combine(host.Root, path), text);
+        }
+        using var cancel = new CancelToken();
+        host.Session.ScanInitial(cancel);
+    }
+
+    /// <summary>The row under Linked from for the note at
+    /// <paramref name="path"/>.</summary>
+    private static ConnectionsRowViewModel IncomingRow(ConnectionsLeafView view, string path) =>
+        Assert.Single(view.RootsForTests[0].Children, row => row.Row?.Path == path);
+
+    /// <summary>A connection row's copy at the standard level: the Name
+    /// the same row has there.</summary>
+    private static string StandardCopy(ConnectionsRowViewModel row) =>
+        GraphAnnouncer.RenderLabel(new GraphA11yEvent.GraphRow(GraphVerbosity.Standard, ConnectionsLeafViewModel.RowCopy(row.Row!)));
+
+    /// <summary>#1955: the name a row's container reads once its style is
+    /// applied, the sibling rule's name: what a reader hears for the row
+    /// once it settles. Before that, a row rebuilt under the keys, or one a
+    /// refresh removed, reads the item, its <c>ToString()</c>: the early
+    /// name.</summary>
+    private static string SettledName(ConnectionsLeafView view, ConnectionsRowViewModel row)
+    {
+        ConnectionsTreeItem? container = view.RealizeContainer(row);
+        Assert.NotNull(container);
+        view.UpdateLayout();
+        PumpedDispatcher.Drain();
+        return AutomationProperties.GetName(container);
+    }
+
+    /// <summary>#1955 (46-86, Codex rounds 1 and 2): at terse an empty
+    /// Markdown destination's row is named by its label, which is empty.
+    /// The row has one name: what WPF reads early, from the item, is what
+    /// its container reads once it is named. That name is the row's copy at
+    /// the standard level, words the row already says there; never nothing,
+    /// and never "Item N" once the container is named.</summary>
+    [Fact]
+    public void AnEmptyDestinationsRowReadsOneNameEarlyAndSettledAtTerse()
+    {
+        RunSta(() =>
+        {
+            using var host = new Host("empty-destination-terse");
+            WriteAnEmptyDestination(host);
+            host.Workspace.GraphPreferences.SetVerbosityCommand.Execute("terse");
+            PumpedDispatcher.Drain();
+            Assert.Equal(GraphVerbosity.Terse, host.Leaf.Verbosity);
+            host.ActivateLeaf();
+            host.OpenNote(EmptyDestination);
+            host.Settle();
+            (Window window, ConnectionsLeafView view) = Show(host.Leaf);
+            try
+            {
+                ConnectionsRowViewModel row = EmptyDestinationRow(view);
+                Assert.True(SpeechKey.IsSilent(row.Name), $"premise: terse names the row by its empty label; got '{row.Name}'.");
+                Assert.Equal(ConnectionsPhrase.BadgeUnresolved, row.Status);
+                string early = row.ToString();
+                Assert.Equal(StandardCopy(row), early);
+                Assert.Equal(early, SettledName(view, row));
+            }
+            finally
+            {
+                window.Close();
+            }
+        });
+    }
+
+    /// <summary>#1955 (46-86, Codex rounds 1 and 2): a change to terse
+    /// renames the retained rows in place (C-9's re-label), so the empty
+    /// destination's row, the same object, turns silent under the reader.
+    /// Early and settled, the row reads the same words before the change and
+    /// after it: its copy at the standard level.</summary>
+    [Fact]
+    public void AnEmptyDestinationsRowKeepsItsWordsEarlyAndSettledAcrossAChangeToTerse()
+    {
+        RunSta(() =>
+        {
+            using var host = new Host("empty-destination-relabel");
+            WriteAnEmptyDestination(host);
+            host.ActivateLeaf();
+            host.OpenNote(EmptyDestination);
+            host.Settle();
+            (Window window, ConnectionsLeafView view) = Show(host.Leaf);
+            try
+            {
+                ConnectionsRowViewModel before = EmptyDestinationRow(view);
+                Assert.Equal(host.Leaf.RowName(before.Row!), before.Name);
+                Assert.False(SpeechKey.IsSilent(before.Name), $"premise: the standard copy names the row; got '{before.Name}'.");
+                string words = before.Name;
+                Assert.Equal(words, before.ToString());
+                Assert.Equal(words, SettledName(view, before));
+
+                host.Workspace.GraphPreferences.SetVerbosityCommand.Execute("terse");
+                PumpedDispatcher.Drain();
+
+                ConnectionsRowViewModel after = EmptyDestinationRow(view);
+                Assert.Same(before, after);
+                Assert.True(SpeechKey.IsSilent(after.Name), $"premise: the change renamed the row in place by its empty label; got '{after.Name}'.");
+                Assert.Equal(words, after.ToString());
+                Assert.Equal(words, SettledName(view, after));
+            }
+            finally
+            {
+                window.Close();
+            }
+        });
+    }
+
+    /// <summary>#1955 (46-86, Codex round 1): a note's label can be silent
+    /// too (a file named " .md" has the stem " "), and a plain note carries
+    /// no badge. Where WPF reads the item, such a row at terse reads its copy
+    /// at the standard level, the name the same row has there.</summary>
+    [Fact]
+    public void ANoteRowWithASilentLabelReadsItsStandardCopyWhereWpfReadsTheItemAtTerse()
+    {
+        RunSta(() =>
+        {
+            using var host = new Host("silent-note-terse");
+            host.Workspace.GraphPreferences.SetVerbosityCommand.Execute("terse");
+            PumpedDispatcher.Drain();
+            host.ActivateLeaf();
+            host.OpenNote(Hub);
+            host.Settle();
+            GraphConnectionRow note = host.Leaf.Publication.Tree!.Outgoing.First(r => r is { Kind: GraphNodeKind.Note, EmbedOnly: false });
+            GraphConnectionRow silent = note with { Label = " " };
+
+            ConnectionsRowViewModel row = ConnectionsRowViewModel.ForRow(host.Leaf, silent, snippet: null);
+
+            Assert.True(SpeechKey.IsSilent(row.Name), $"premise: terse names the row by its silent label; got '{row.Name}'.");
+            Assert.True(SpeechKey.IsSilent(row.Status), $"premise: a plain note carries no badge; got '{row.Status}'.");
+            string standard = GraphAnnouncer.RenderLabel(new GraphA11yEvent.GraphRow(GraphVerbosity.Standard, ConnectionsLeafViewModel.RowCopy(silent)));
+            Assert.False(SpeechKey.IsSilent(standard), $"premise: the standard copy says something; got '{standard}'.");
+            Assert.Equal(standard, row.ToString());
+        });
+    }
+
+    /// <summary>#1955 (46-86, Codex round 2): a note in a file named
+    /// " .md" has the stem " ", so at terse its row under Linked from is
+    /// named by a silent label, and a plain note carries no badge. Early and
+    /// settled, the row reads one name: its copy at the standard
+    /// level.</summary>
+    [Fact]
+    public void ABlankStemNotesRowReadsOneNameEarlyAndSettledAtTerse()
+    {
+        RunSta(() =>
+        {
+            using var host = new Host("blank-stem-terse");
+            WriteNotes(host, (Quiet, "# Quiet\n"), (" .md", "Links to [[quiet]].\n"));
+            host.Workspace.GraphPreferences.SetVerbosityCommand.Execute("terse");
+            PumpedDispatcher.Drain();
+            host.ActivateLeaf();
+            host.OpenNote(Quiet);
+            host.Settle();
+            (Window window, ConnectionsLeafView view) = Show(host.Leaf);
+            try
+            {
+                ConnectionsRowViewModel row = IncomingRow(view, " .md");
+                Assert.True(SpeechKey.IsSilent(row.Name), $"premise: terse names the row by its blank stem; got '{row.Name}'.");
+                Assert.True(SpeechKey.IsSilent(row.Status), $"premise: a plain note carries no badge; got '{row.Status}'.");
+                string early = row.ToString();
+                Assert.Equal(StandardCopy(row), early);
+                Assert.Equal(early, SettledName(view, row));
+            }
+            finally
+            {
+                window.Close();
+            }
+        });
+    }
+
+    /// <summary>#1955 (46-86, Codex round 2): silent siblings are still told
+    /// apart. Three blank-stem notes link to one note. Two of them read
+    /// alike at the standard level (one link out each), the third reads its
+    /// own words (two links out). Each row's settled name is the words it
+    /// reads early: the third's exactly, and each of the two namesakes' with
+    /// the ordinal the sibling rule gives every pair of namesakes in this
+    /// tree. No two of the three settled names read alike.</summary>
+    [Fact]
+    public void SilentSiblingsReadTheirOwnWordsEarlyAndSettledAndStayApartAtTerse()
+    {
+        RunSta(() =>
+        {
+            using var host = new Host("silent-siblings-terse");
+            WriteNotes(
+                host,
+                (Quiet, "# Quiet\n"),
+                (" .md", "Links to [[quiet]].\n"),
+                ("  .md", "Links to [[quiet]].\n"),
+                ("   .md", "Links to [[quiet]] and [[hub]].\n"));
+            host.Workspace.GraphPreferences.SetVerbosityCommand.Execute("terse");
+            PumpedDispatcher.Drain();
+            host.ActivateLeaf();
+            host.OpenNote(Quiet);
+            host.Settle();
+            (Window window, ConnectionsLeafView view) = Show(host.Leaf);
+            try
+            {
+                ConnectionsRowViewModel one = IncomingRow(view, " .md");
+                ConnectionsRowViewModel two = IncomingRow(view, "  .md");
+                ConnectionsRowViewModel three = IncomingRow(view, "   .md");
+                foreach (ConnectionsRowViewModel row in new[] { one, two, three })
+                {
+                    Assert.True(SpeechKey.IsSilent(row.Name), $"premise: terse names the row by its blank stem; got '{row.Name}'.");
+                    Assert.True(SpeechKey.IsSilent(row.Status), $"premise: a plain note carries no badge; got '{row.Status}'.");
+                }
+                Assert.Equal(SpeechKey.Of(StandardCopy(one)), SpeechKey.Of(StandardCopy(two)));
+                Assert.NotEqual(SpeechKey.Of(StandardCopy(one)), SpeechKey.Of(StandardCopy(three)));
+
+                Assert.Equal(three.ToString(), SettledName(view, three));
+                foreach (ConnectionsRowViewModel namesake in new[] { one, two })
+                {
+                    string early = namesake.ToString();
+                    int place = view.RootsForTests[0].Children.IndexOf(namesake) + 1;
+                    Assert.Equal($"{early}, item {place}", SettledName(view, namesake));
+                }
+                string[] settled = [SettledName(view, one), SettledName(view, two), SettledName(view, three)];
+                Assert.Equal(3, settled.Select(SpeechKey.Of).Distinct().Count());
             }
             finally
             {

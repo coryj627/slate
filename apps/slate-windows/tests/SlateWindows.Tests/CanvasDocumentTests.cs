@@ -2029,6 +2029,98 @@ public sealed class CanvasDocumentTests : IDisposable
         document.Shutdown();
     });
 
+    /// <summary>#1955 (C-61, marksrow): a republish under the keys rebuilds
+    /// every row, and the seated row's new container takes the keys while
+    /// its style is applied, its TwoWay IsSelected before its Name. A screen
+    /// reader reads the row at that moment, and NVDA spoke the row's type
+    /// name in place of its own. The name the row's item peer gives as the
+    /// rebuilt container takes the keys is the row's Name.</summary>
+    [Fact]
+    public void ARowRebuiltUnderTheKeysReadsItsNameAsItTakesThem() => RunSta(() =>
+    {
+        CanvasDocumentViewModel document = NewDocument("board.canvas");
+        document.Load();
+        var view = new CanvasOutlineView { Model = document };
+        using var host = Host(view);
+        document.SeatSelectionSilently("loose");
+        host.UpdateLayout();
+        TreeView tree = view.TreeForTests;
+        CanvasOutlineRowViewModel seated =
+            Assert.Single(view.RootsForTests, row => row.Id == "loose");
+        var container = Assert.IsAssignableFrom<TreeViewItem>(
+            tree.ItemContainerGenerator.ContainerFromItem(seated));
+        Assert.True(container.Focus(), "premise: the seated row took the keys.");
+
+        var heard = new List<string>();
+        tree.AddHandler(
+            System.Windows.Input.Keyboard.GotKeyboardFocusEvent,
+            new System.Windows.Input.KeyboardFocusChangedEventHandler((_, e) =>
+            {
+                if (e.NewFocus is TreeViewItem { DataContext: CanvasOutlineRowViewModel row }
+                    && row.Id == "loose"
+                    && !ReferenceEquals(row, seated))
+                {
+                    heard.Add(ItemPeerName(tree, row));
+                }
+            }),
+            handledEventsToo: true);
+
+        // A reload republishes every row and keeps a seat that survived
+        // (A12): the rebuild a commit makes, without the commit.
+        document.Load();
+        host.UpdateLayout();
+
+        Assert.Equal("loose", document.Selection.Selected);
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => heard.Count > 0),
+            "premise: the rebuilt seat never took the keys.");
+        CanvasOutlineRowViewModel rebuilt =
+            Assert.Single(view.RootsForTests, row => row.Id == "loose");
+        Assert.NotSame(seated, rebuilt);
+        Assert.Equal(rebuilt.Name, heard[0]);
+        document.Shutdown();
+    });
+
+    /// <summary>#1955: WPF reads a row's item where its container gives no
+    /// name: a row rebuilt under the keys before its container's Name is
+    /// applied, and a row a republish removed. Every row, a group, its
+    /// members and the selected card's connection rows, reads its own Name
+    /// there, never its type's.</summary>
+    [Fact]
+    public void EveryOutlineRowReadsItsNameWhereWpfReadsTheItem() => RunSta(() =>
+    {
+        CanvasDocumentViewModel document = NewDocument("board.canvas");
+        document.Load();
+        var view = new CanvasOutlineView { Model = document };
+        document.SelectNode("question");
+
+        var rows = new List<CanvasOutlineRowViewModel>();
+        void Walk(IEnumerable<CanvasOutlineRowViewModel> level)
+        {
+            foreach (CanvasOutlineRowViewModel row in level)
+            {
+                rows.Add(row);
+                Walk(row.Children);
+            }
+        }
+        Walk(view.RootsForTests);
+
+        Assert.Contains(rows, row => row.IsGroup);
+        Assert.Contains(rows, row => row.IsConnection);
+        Assert.All(rows, row => Assert.Equal(row.Name, row.ToString()));
+        document.Shutdown();
+    });
+
+    /// <summary>The name a screen reader reads for a row: its item peer's,
+    /// which is the container's Name when the container has one, and the
+    /// item's text when it has none.</summary>
+    private static string ItemPeerName(TreeView tree, CanvasOutlineRowViewModel row) =>
+        (UIElementAutomationPeer.CreatePeerForElement(tree)?.GetChildren() ?? [])
+            .OfType<ItemAutomationPeer>()
+            .FirstOrDefault(peer => ReferenceEquals(peer.Item, row))
+            ?.GetName()
+        ?? "(the tree's peer lists no item peer for the row)";
+
     /// <summary>§G TG-7 (G1, the journey's finding): a mark toggle is a
     /// marks-only publication — no row changes, no OutlinePublished —
     /// so the outline refreshes the SAME row's ItemStatus in place:
