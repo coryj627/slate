@@ -82,6 +82,50 @@ public sealed class FilesSidebarReadConnectionTests
         Assert.Contains("gone/g0.md", Paths(rig.Sidebar.DualPaneFiles));
     }
 
+    /// <summary>Plan 47 CB-46 (46-50a, #2110): a publication reads the dual
+    /// pane's files on the refresh's worker, never on the thread that
+    /// publishes. f1 picked with the dual pane on; f1/c.md written outside
+    /// Slate and rescanned, so the rescan's publication relists f1 and the
+    /// pane lists f1/c.md; then Slate renames f1 to f2, and the rename's
+    /// publication lists f2's files. Each read of the pane's files after the
+    /// pick runs off the test's thread, where the sidebar's context publishes.
+    /// Before, no publication relisted the pane, and the rename's publication
+    /// read f2's files on the publishing thread.</summary>
+    [Fact]
+    public void ThePublicationsReadTheDualPanesFilesOffThePublishingThread()
+    {
+        using var rig = new Rig();
+        rig.Sidebar.SelectedNode = rig.Top("f1");
+        rig.Sidebar.IsDualPaneEnabled = true;
+        Assert.Equal(["f1/a.md", "f1/b.md"], Paths(rig.Sidebar.DualPaneFiles).Order(StringComparer.Ordinal));
+        int publishing = Environment.CurrentManagedThreadId;
+        var readers = new ConcurrentQueue<int>();
+        rig.Sidebar.DualPaneFilesPageForTests = (path, paging, cancel) =>
+        {
+            readers.Enqueue(Environment.CurrentManagedThreadId);
+            return rig.Session.ListDirFilesPage(path, paging, cancel);
+        };
+
+        rig.Write("f1/c.md", "# C\n");
+        using (var scan = new CancelToken())
+        {
+            _ = rig.Session.Rescan(scan);
+        }
+
+        rig.RescanRefresh();
+        Assert.Equal(["f1/a.md", "f1/b.md", "f1/c.md"], Paths(rig.Sidebar.DualPaneFiles).Order(StringComparer.Ordinal));
+
+        rig.Sidebar.MutationName = "f2";
+        Assert.True(rig.Sidebar.TryRenameSelected(), "premise: f1 was not renamed");
+        Assert.True(
+            rig.DrainUntil(() => rig.Sidebar.TreeRefreshCompletion.IsCompleted, TimeSpan.FromSeconds(20)),
+            "the rename's publication never landed");
+        Assert.Equal(["f2/a.md", "f2/b.md", "f2/c.md"], Paths(rig.Sidebar.DualPaneFiles).Order(StringComparer.Ordinal));
+
+        Assert.NotEmpty(readers);
+        Assert.DoesNotContain(publishing, readers);
+    }
+
     /// <summary>W3 (<c>list_dir_children_page</c>): a folder expanded during a
     /// rescan lists its rows, as they stood before the scan, before the scan
     /// ends.</summary>
