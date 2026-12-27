@@ -1306,6 +1306,13 @@ internal sealed partial class FilesSidebarViewModel
         // A row left at an old path is gone from the pane now, so it leaves
         // the record; the filter's results keep theirs.
         _goneRows.IntersectWith(DualPaneFiles.Concat(FilterResults));
+        // A relist is a listing (ShowThePaneListing), so the record of where
+        // the folder and the rows it replaced went goes with them: a held seat
+        // kept it for a folder that had not moved, and a later move that read
+        // it would take a renamed file's old name for the file there now.
+        _paneFolderListed = null;
+        _paneFolderMovedTo = null;
+        _paneRowsNowAt = null;
         _paneListings++;
         KeysRowsChanged();
     }
