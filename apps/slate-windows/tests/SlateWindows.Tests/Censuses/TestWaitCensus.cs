@@ -5227,8 +5227,6 @@ public sealed class TestWaitCensus
             "fact-thread: the helper's spin and its contender's Join run on the fact's thread"),
         ("CommandPaletteRealInputTests.cs", "WaitOn", 1,
             "fact-thread: WaitOn's spin runs on the fact's thread, in its cleanup"),
-        ("Support/CanvasWorker.cs", "Join", 1,
-            "fact-thread: CanvasWorker.Join runs on the fact's thread and rethrows what the body threw"),
         ("Support/StaThread.cs", "Run", 1,
             "harness: the run's own join; its expiry waits again for the unwind, then throws the timeout's report"),
         ("Support/StaThread.cs", "RunDumper", 2,

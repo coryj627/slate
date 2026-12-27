@@ -157,7 +157,7 @@ public sealed class RightPaneNoticeLandingTests
         host.LandAndPress(Key.Left, () => Assert.Same(line, Keyboard.FocusedElement), "math (editor)");
 
         Assert.True(stolen, "premise: the press never ran the stand-in for another window");
-        Assert.Equal(1, host.SystemFocusLosses);
+        Assert.Equal(1, host.SystemFocusLossesDuringPresses);
         host.AssertTheKeysStayedInTheLeaf(Key.Left, "math (editor)");
     });
 
@@ -176,7 +176,7 @@ public sealed class RightPaneNoticeLandingTests
             () => host.LandAndPress(Key.Left, () => Assert.Same(line, Keyboard.FocusedElement), "math (editor)"));
 
         Assert.Contains("premise: math (editor): the window lost the system's keyboard focus during Left twice", failure.Message, StringComparison.Ordinal);
-        Assert.Equal(2, host.SystemFocusLosses);
+        Assert.Equal(2, host.SystemFocusLossesDuringPresses);
     });
 
     /// <summary>Plan 47 CB-23: the line follows where the reader is, without
@@ -972,6 +972,8 @@ public sealed class RightPaneNoticeLandingTests
     {
         private const int WmKillFocus = 0x0008;
 
+        private bool _pressing;
+
         private readonly FixtureVault _fixture = FixtureVault.Create(0, "leaf-notices");
         private readonly Func<bool> _priorOverlayProbe = CanvasSurfaceView.ShellOverlayIsOpen;
         private readonly List<IInputElement?> _stranded = [];
@@ -1190,13 +1192,21 @@ public sealed class RightPaneNoticeLandingTests
 
         public void Press(Key key)
         {
-            InputManager.Current.ProcessInput(new KeyEventArgs(
-                Keyboard.PrimaryDevice, PresentationSource.FromVisual(_window!)!, Environment.TickCount, key)
+            _pressing = true;
+            try
             {
-                RoutedEvent = Keyboard.PreviewKeyDownEvent,
-            });
-            WhilePressing?.Invoke(_window!);
-            PumpedDispatcher.Drain();
+                InputManager.Current.ProcessInput(new KeyEventArgs(
+                    Keyboard.PrimaryDevice, PresentationSource.FromVisual(_window!)!, Environment.TickCount, key)
+                {
+                    RoutedEvent = Keyboard.PreviewKeyDownEvent,
+                });
+                WhilePressing?.Invoke(_window!);
+                PumpedDispatcher.Drain();
+            }
+            finally
+            {
+                _pressing = false;
+            }
         }
 
         /// <summary>#2095: run inside each press, after the key and before
@@ -1208,6 +1218,11 @@ public sealed class RightPaneNoticeLandingTests
         /// system's keyboard focus (WM_KILLFOCUS). A focus change inside the
         /// window sends none.</summary>
         public int SystemFocusLosses { get; private set; }
+
+        /// <summary>#2095: the losses counted while a press ran. The window's
+        /// return to the system's keyboard focus after a loss can count one
+        /// of its own, outside any press.</summary>
+        public int SystemFocusLossesDuringPresses { get; private set; }
 
         /// <summary>
         /// #2095: the landing into the right pane from <see cref="Beside"/>,
@@ -1254,6 +1269,10 @@ public sealed class RightPaneNoticeLandingTests
             if (message == WmKillFocus)
             {
                 SystemFocusLosses++;
+                if (_pressing)
+                {
+                    SystemFocusLossesDuringPresses++;
+                }
             }
 
             return 0;

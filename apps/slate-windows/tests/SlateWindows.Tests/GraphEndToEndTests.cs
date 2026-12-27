@@ -701,19 +701,38 @@ public sealed class GraphEndToEndTests
         // sixtieth tick — three steps — which the frame reaches exactly
         // because the vault does not converge by then (the census's pin).
         host.Lines.Clear();
-        Assert.True(document.SetMode(GraphSurfaceMode.Diagram));
-        Assert.Equal(1, host.Count(Render(new GraphA11yEvent.GraphMode(GraphSurfaceMode.Diagram))));
-        Assert.True(
-            PumpedDispatcher.PumpUntil(() => document.HasLiveDiagram || document.DiagramError is not null, TimeSpan.FromSeconds(60)),
-            "the build never landed");
-        Assert.Null(document.DiagramError);
-        GraphDiagramModel model = document.DiagramModel!;
-        const uint Sixty = SixtiethIteration;
-        Assert.Equal(60u, Sixty);
         // #1955 7578633837: the frame the driver published at the sixtieth
         // tick, not the latest: in a loaded process a fourth step can land
-        // before the pump looks.
-        using var sixtiethTick = new SixtiethTickWatch(model);
+        // before the pump looks. The watch is attached in the install's own
+        // HasLiveDiagram edge, which the document raises before it starts
+        // the settle, so it sees the driver's first frame.
+        SixtiethTickWatch? watch = null;
+        void AttachAtTheInstall(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+        {
+            if (e.PropertyName == nameof(GraphDocumentViewModel.HasLiveDiagram) && document.HasLiveDiagram && watch is null)
+            {
+                watch = new SixtiethTickWatch(document.DiagramModel!);
+            }
+        }
+        document.PropertyChanged += AttachAtTheInstall;
+        try
+        {
+            Assert.True(document.SetMode(GraphSurfaceMode.Diagram));
+            Assert.Equal(1, host.Count(Render(new GraphA11yEvent.GraphMode(GraphSurfaceMode.Diagram))));
+            Assert.True(
+                PumpedDispatcher.PumpUntil(() => document.HasLiveDiagram || document.DiagramError is not null, TimeSpan.FromSeconds(60)),
+                "the build never landed");
+        }
+        finally
+        {
+            document.PropertyChanged -= AttachAtTheInstall;
+        }
+        Assert.Null(document.DiagramError);
+        GraphDiagramModel model = document.DiagramModel!;
+        using SixtiethTickWatch sixtiethTick = watch
+            ?? throw new Xunit.Sdk.XunitException("the sixtieth tick's watch was not attached at the model's install");
+        const uint Sixty = SixtiethIteration;
+        Assert.Equal(60u, Sixty);
         Assert.True(
             PumpedDispatcher.PumpUntil(() => sixtiethTick.Frame is not null || sixtiethTick.PassedAt is not null, TimeSpan.FromSeconds(60)),
             "the driver never reached the sixtieth tick");
