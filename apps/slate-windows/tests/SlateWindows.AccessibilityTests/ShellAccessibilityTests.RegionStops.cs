@@ -30,12 +30,12 @@ public sealed partial class ShellAccessibilityTests
         string vault = Path.Combine(root, "Vault");
         string logs = Path.Combine(root, "logs");
         Directory.CreateDirectory(vault);
-        // Two open tasks, one due today, so All and Due today differ. The
+        // Open tasks due on two consecutive UTC days and one undated, so All
+        // and Due today differ, and the review's day holds one task even when
+        // the run crosses 00:00 UTC between this write and the filter. The
         // review's windows are UTC days (TasksReviewViewModel.ToTaskFilter).
-        string today = DateTime.UtcNow.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
-        File.WriteAllText(
-            Path.Combine(vault, "tasks.md"),
-            $"# Tasks\n\n- [ ] due today task 📅 {today}\n- [ ] someday task\n");
+        DateTime written = DateTime.UtcNow;
+        File.WriteAllText(Path.Combine(vault, "tasks.md"), RegionStopsTasks(written));
         // The W4-5 journey's citation fixture: a style is required for
         // rows to render at all.
         File.WriteAllText(
@@ -127,7 +127,7 @@ public sealed partial class ShellAccessibilityTests
                 SpinWait.SpinUntil(
                     () => dueToday.Properties.Name.ValueOrDefault == "Due today, 1 task"
                         && ListItemNames(automation, reviewList) is [var only]
-                        && only.Contains("due today task", StringComparison.Ordinal),
+                        && IsTheDueTodayRow(only, written, DateTime.UtcNow),
                     TimeSpan.FromSeconds(10)),
                 $"the review did not re-filter to Due today: the chip reads '{dueToday.Properties.Name.ValueOrDefault}', "
                 + $"the rows are [{string.Join(" | ", ListItemNames(automation, reviewList))}]");
@@ -631,6 +631,27 @@ public sealed partial class ShellAccessibilityTests
             return false;
         }
     }
+
+    /// <summary>The tasks note <see cref="RegionStops_ArrowsStayInRegion"/>
+    /// writes at <paramref name="writtenUtc"/>: an open task due on that UTC
+    /// day, one due on the next, and one undated. Whichever of the two days
+    /// the review takes as today, one task is due on it.</summary>
+    internal static string RegionStopsTasks(DateTime writtenUtc) =>
+        $"# Tasks\n\n- [ ] due today task 📅 {UtcDay(writtenUtc)}\n"
+            + $"- [ ] due tomorrow task 📅 {UtcDay(writtenUtc.AddDays(1))}\n"
+            + "- [ ] someday task\n";
+
+    /// <summary>Whether <paramref name="row"/>, the review's one Due today
+    /// row read at <paramref name="nowUtc"/>, is a task
+    /// <see cref="RegionStopsTasks"/> wrote at <paramref name="writtenUtc"/>
+    /// for a day the review can have taken as today: the write's day, or the
+    /// next once 00:00 UTC has passed since the write. The next day's task
+    /// while the write's day lasts is refused.</summary>
+    internal static bool IsTheDueTodayRow(string row, DateTime writtenUtc, DateTime nowUtc) =>
+        row.Contains("due today task", StringComparison.Ordinal)
+        || (nowUtc.Date > writtenUtc.Date && row.Contains("due tomorrow task", StringComparison.Ordinal));
+
+    private static string UtcDay(DateTime utc) => utc.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
 
     private static string[] ListItemNames(UIA3Automation automation, AutomationElement list)
     {
