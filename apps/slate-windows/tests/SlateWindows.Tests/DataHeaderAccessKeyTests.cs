@@ -341,6 +341,87 @@ public sealed class DataHeaderAccessKeyTests
         Assert.True(misreads.Count == 0, string.Join("\n", misreads));
     });
 
+    /// <summary>#2050, the workspace's own buttons: a tab's Close button keeps an underscore
+    /// in its note's title in the name a screen reader reads, and still draws its glyph.
+    /// With a string content its peer strips the first underscore from the name as an
+    /// access-key marker, so on main it read "Close ab_c".</summary>
+    [Fact]
+    public void ATabsCloseButtonKeepsAnUnderscoreInItsTitle() => StaThread.RunPumped(() =>
+    {
+        using var host = new ShownShell(("a_b_c.md", "# A\n"));
+        host.Workspace.OpenPath("a_b_c.md");
+        host.Settle();
+        WorkspaceTabViewModel tab = host.Workspace.ActiveGroup.ActiveTab!;
+        Assert.True(tab.Title.Contains('_', StringComparison.Ordinal), $"premise: the tab's title {Q(tab.Title)} holds no underscore");
+        string name = $"Close {tab.Title}";
+        Button close = ShownShell.Descendants(host.Shell).OfType<Button>()
+            .First(button => button.IsVisible && AutomationProperties.GetName(button) == name);
+        Assert.Equal(name, PeerOf(close).GetName());
+        Assert.Equal("\uE711", ShownShell.Descendants(close).OfType<TextBlock>().Single().Text);
+    });
+
+    /// <summary>#2050, a guard: a property row's Save, Delete, Remove and Add item labels are
+    /// TextBlocks, so each button's peer keeps an underscore in the property's key in its
+    /// name, and each paints what its button's presenter holds, as the string it replaced
+    /// did: pressed and disabled, and under High Contrast too. Only Remove and Add item can
+    /// go red here: they take Fluent's style, whose state colours are the presenter's.
+    /// Save and Delete take Slate.ButtonBase, whose triggers colour the button itself, so
+    /// their presenter and label hold one colour whatever the binding. Revert and Pick… are
+    /// not read.</summary>
+    [Fact]
+    public void APropertyRowsButtonLabelsPaintWhatTheirPresenterHolds() => StaThread.RunPumped(() =>
+    {
+        using var host = new ShownShell(("Lecture.md", "---\na_b_c:\n  - one\n---\n# Lecture\n"));
+        host.Workspace.OpenPath("Lecture.md");
+        Assert.True(
+            PumpedDispatcher.PumpUntil(
+                () => host.Workspace.ActiveGroup.ActiveTab is WorkspaceTabViewModel { Properties.Rows.Count: > 0 },
+                TimeSpan.FromSeconds(10)),
+            "premise: the note's properties did not load");
+        host.Settle();
+        Panels.PropertyRowViewModel row = Assert.Single(host.Workspace.ActiveGroup.ActiveTab!.Properties.Rows);
+        Assert.True(row.EditorMode == "list", $"premise: a_b_c takes the {Q(row.EditorMode)} editor, not the list's");
+        string[] names = [row.SaveLabel, row.DeleteLabel, row.Items[0].RemoveLabel, row.AddItemLabel];
+        // Read afresh for each theme: a theme's layers may rebuild the rows.
+        Button[] RowButtons() =>
+        [
+            .. names.Select(name => ShownShell.Descendants(host.Shell).OfType<Button>()
+                .Single(button => button.IsVisible && AutomationProperties.GetName(button) == name)),
+        ];
+        System.Reflection.MethodInfo setPressed = typeof(ButtonBase).GetMethod(
+                "SetIsPressed", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)
+            ?? throw new InvalidOperationException("ButtonBase.SetIsPressed is gone");
+
+        var misreads = new List<string>();
+        void ReadEach(string theme)
+        {
+            foreach (Button button in RowButtons())
+            {
+                string what = AutomationProperties.GetName(button) + theme;
+                misreads.AddRange(PaintsItsPresenter(button, what));
+                _ = setPressed.Invoke(button, [true]);
+                host.Settle();
+                misreads.AddRange(PaintsItsPresenter(button, $"{what}, pressed"));
+                _ = setPressed.Invoke(button, [false]);
+                button.IsEnabled = false;
+                host.Settle();
+                misreads.AddRange(PaintsItsPresenter(button, $"{what}, disabled"));
+                button.ClearValue(UIElement.IsEnabledProperty);
+                host.Settle();
+            }
+        }
+
+        ReadEach(string.Empty);
+        foreach (ResourceDictionary layer in ThemeManager.DictionariesFor(SlateTheme.Light, highContrast: true))
+        {
+            host.Shell.Resources.MergedDictionaries.Add(layer);
+        }
+
+        host.Settle();
+        ReadEach(", High Contrast");
+        Assert.True(misreads.Count == 0, string.Join("\n", misreads));
+    });
+
     /// <summary>Where the TextBlock a button's presenter draws does not paint the colour the
     /// presenter holds, whatever its logical parent holds.</summary>
     private static List<string> PaintsItsPresenter(Button owner, string what)

@@ -125,6 +125,41 @@ public sealed class WrappedStopTests
         });
     });
 
+    /// <summary>#2050: a property row's buttons keep an underscore in the property's key
+    /// in the names a screen reader reads: Save, Revert, Delete, the number steppers,
+    /// Pick…, a list item's Remove and Add item. A button whose content is a string has
+    /// its peer strip the first underscore from its name as an access-key marker, an
+    /// explicit name too, so on main Save read "Save changes to todo" for a key to_do.</summary>
+    [Fact]
+    public void APropertyRowsButtonsKeepAnUnderscoreInTheKeyTheyName() => RunSta(() =>
+    {
+        PropertyRowViewModel text = Row(new Property("to_do", "text", "\"Hello\"", "to_do"));
+        text.EditorText = "Changed";
+        PropertyRowViewModel number = Row(new Property("due_date", "number", "3", "due_date"));
+        PropertyRowViewModel link = Row(new Property("my_link", "wikilink", "\"target\"", "my_link"));
+        PropertyRowViewModel list = Row(new Property("a_b_c", "list", "[\"one\"]", "a_b_c"));
+        var rows = new ObservableCollection<PropertyRowViewModel> { text, number, link, list };
+        dynamic properties = new ExpandoObject();
+        properties.Rows = rows;
+        properties.HeaderGroupName = "Properties, 4 properties";
+        dynamic context = new ExpandoObject();
+        context.Properties = properties;
+        Hosted("PropertiesRows", (object)context, items =>
+        {
+            string[] buttons = [.. items.SelectMany(item => item.Stops)
+                .Where(stop => stop is UIElementAutomationPeer { Owner: ButtonBase })
+                .Select(stop => stop.GetName())];
+            string[] named =
+            [
+                text.SaveLabel, text.RevertLabel, text.DeleteLabel,
+                number.StepUpLabel, number.StepDownLabel, number.SaveLabel, number.DeleteLabel,
+                link.PickerLabel, link.SaveLabel, link.DeleteLabel,
+                list.Items[0].RemoveLabel, list.AddItemLabel, list.SaveLabel, list.DeleteLabel,
+            ];
+            Assert.Equal(named.Order(StringComparer.Ordinal), buttons.Order(StringComparer.Ordinal));
+        });
+    });
+
     private static PropertyRowViewModel Row(Property property) =>
         new(property, "note.md", "hash", _ => { }, _ => { }, _ => { });
 
