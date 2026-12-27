@@ -937,6 +937,261 @@ public sealed class RevealInFilesTests
         Assert.True(moveTo.IsKeyboardFocused, $"the keys left the button after the move's return; they are on {shell.KeysAt}");
     });
 
+    /// <summary>Plan 47 CB-46 (#2092), found on the way in 46-49a: Move To opened from the
+    /// editor (FilesSidebarViewModel.OpenMoveTo, which the chord, the File actions button
+    /// and the palette row all run) with the keys then on its filter box.
+    /// The reader's cancel (Escape runs the same command) queues the return to the editor.
+    /// A Reveal of docs/n.md asked before that return runs waits for docs' held load: it
+    /// takes an intent at the gesture but moves no keys, so the return puts the keys back
+    /// in the editor, not on the collapsed sheet or the window. The load's late seat then
+    /// selects docs/n.md and leaves the keys in the editor. A Reveal that lands on its row
+    /// still wins over the return: MoveTosQueuedFocusReturnGivesWayToANewerReveal's
+    /// cancel row. The window's own focus is cleared before the cancel, as an opener that
+    /// went away under the sheet leaves it, so WPF's re-evaluation of the closed filter box
+    /// hands the keys to the window and no further, and only the return can land
+    /// them.</summary>
+    [Fact]
+    public void MoveTosQueuedFocusReturnLandsPastARevealStillWaitingForItsFolder() => StaThread.RunPumped(() =>
+    {
+        using var shell = new RevealShell(heldTreeWork: true);
+        shell.Sidebar.SelectedNode = shell.Row("a.md");
+        shell.OpenAndParkKeysInTheEditor();
+        UIElement editor = shell.Editor;
+        Assert.True(editor.IsKeyboardFocusWithin, $"premise: the keys are on {shell.KeysAt}, not in the editor");
+        Assert.True(shell.Sidebar.SelectedNode is not null, "premise: no row is selected for Move To to move");
+
+        shell.Sidebar.OpenMoveTo();
+        PumpedDispatcher.PumpUntilDrained(shell.Sidebar.MoveToCompletion);
+        shell.Host.Settle();
+        MoveToPickerViewModel picker = Assert.IsType<MoveToPickerViewModel>(shell.Sidebar.MoveToSheet);
+        Assert.True(PumpedDispatcher.PumpUntil(() => picker.IsReady, TimeSpan.FromSeconds(30)), "premise: the picker did not load its folders");
+        TextBox filter = shell.Host.Shell.MoveToFilterTextBox;
+        _ = filter.Focus();
+        Assert.True(filter.IsKeyboardFocused, $"premise: Move To's filter box did not take the keys; they are on {shell.KeysAt}");
+        Assert.DoesNotContain(shell.Row("docs").Children, child => child.Path == "docs/n.md");
+
+        shell.HoldTreeWork();
+        shell.Mark();
+        FocusManager.SetFocusedElement(shell.Host.Shell, null);
+        Assert.True(filter.IsKeyboardFocused, $"premise: clearing the window's focus moved the keys to {shell.KeysAt}");
+        Assert.Null(FocusManager.GetFocusedElement(shell.Host.Shell));
+        picker.CancelCommand.Execute(null);
+        Assert.Null(shell.Sidebar.MoveToSheet);
+        Assert.True(shell.Host.Workspace.RevealConnectionsRowFromSurface("docs/n.md"));
+        Assert.False(shell.Host.Shell.FilesTree.IsKeyboardFocusWithin, $"premise: the waiting Reveal landed the keys on {shell.KeysAt}");
+
+        PumpedDispatcher.Drain();
+        Assert.True(editor.IsKeyboardFocusWithin, $"Move To's return gave way to a Reveal still waiting for its folder; the keys are on {shell.KeysAt}");
+
+        shell.ReleaseTreeWork();
+        shell.SettleLoads();
+        shell.AssertSelectedOnBothHalves("docs/n.md");
+        Assert.True(editor.IsKeyboardFocusWithin, $"the Reveal's late seat took the keys from the editor to {shell.KeysAt}");
+    });
+
+    /// <summary>Plan 47 CB-46 (#2092), Settings' queued focus return: the keys in
+    /// park/here.md's editor, Settings opened and closed. The close queues the return
+    /// to the editor. A click on the note header's folder segment that waited behind
+    /// the close runs first: its Reveal of park lands on park's row, a newer intent,
+    /// and the return gives way, so the keys stay on park's row. With nothing after
+    /// the close, the return puts the keys back in the editor. A newer intent that moves
+    /// no keys does not count (Codex round 1 on 46-49a): a late Reveal's silent seat
+    /// between the close and the return ("late seat"), and a Reveal asked there that
+    /// waits for its folder ("waiting reveal"), leave the return to put the keys back in
+    /// the editor, not on the closed sheet.</summary>
+    [Theory]
+    [InlineData("reveal")]
+    [InlineData("nothing")]
+    [InlineData("late seat")]
+    [InlineData("waiting reveal")]
+    public void SettingsCloseRestoreGivesWayToANewerReveal(string after) => StaThread.RunPumped(() =>
+        AssertACloseRestoreGivesWayToANewerReveal(
+            ModalSurface.Settings,
+            open: static shell => shell.Host.Lifecycle.OpenSettingsCommand.Execute(null),
+            close: static shell => shell.Host.Lifecycle.CloseSettings(),
+            control: static window => window.SettingsCloseButton,
+            after));
+
+    /// <summary>Plan 47 CB-46 (#2092), the property sheets' queued focus return (Add
+    /// Property, Bulk Rename), as Settings'.</summary>
+    [Theory]
+    [InlineData("add property", "reveal")]
+    [InlineData("add property", "nothing")]
+    [InlineData("add property", "late seat")]
+    [InlineData("add property", "waiting reveal")]
+    [InlineData("bulk rename", "reveal")]
+    [InlineData("bulk rename", "nothing")]
+    [InlineData("bulk rename", "late seat")]
+    [InlineData("bulk rename", "waiting reveal")]
+    public void APropertySheetsCloseRestoreGivesWayToANewerReveal(string sheet, string after) => StaThread.RunPumped(() =>
+    {
+        bool add = sheet == "add property";
+        AssertACloseRestoreGivesWayToANewerReveal(
+            add ? ModalSurface.AddProperty : ModalSurface.BulkRename,
+            open: shell => (add ? shell.Host.Workspace.OpenAddPropertySheetCommand : shell.Host.Workspace.OpenBulkRenameSheetCommand).Execute(null),
+            close: shell => (add ? shell.Host.Workspace.CloseAddPropertySheetCommand : shell.Host.Workspace.CloseBulkRenameSheetCommand).Execute(null),
+            control: window => add ? window.AddPropertyKeyTextBox : window.BulkRenameOldKeyTextBox,
+            after);
+    });
+
+    /// <summary>Plan 47 CB-46 (#2092), the Bases overlays' queued focus return (the
+    /// query builder, the dashboard editor), as Settings'.</summary>
+    [Theory]
+    [InlineData("query builder", "reveal")]
+    [InlineData("query builder", "nothing")]
+    [InlineData("query builder", "late seat")]
+    [InlineData("query builder", "waiting reveal")]
+    [InlineData("dashboard editor", "reveal")]
+    [InlineData("dashboard editor", "nothing")]
+    [InlineData("dashboard editor", "late seat")]
+    [InlineData("dashboard editor", "waiting reveal")]
+    public void ABasesOverlaysCloseRestoreGivesWayToANewerReveal(string sheet, string after) => StaThread.RunPumped(() =>
+    {
+        bool builder = sheet == "query builder";
+        AssertACloseRestoreGivesWayToANewerReveal(
+            builder ? ModalSurface.BaseQueryBuilder : ModalSurface.DashboardEditor,
+            open: shell =>
+            {
+                if (builder)
+                {
+                    shell.Host.Workspace.BasesNewQueryCommand.Execute(null);
+                }
+                else
+                {
+                    shell.Host.Workspace.OpenDashboardEditor(null);
+                }
+            },
+            close: shell =>
+            {
+                if (builder)
+                {
+                    shell.Host.Workspace.CloseQueryBuilder();
+                }
+                else
+                {
+                    shell.Host.Workspace.CloseDashboardEditor();
+                }
+            },
+            control: window => builder ? window.BuilderCombinatorBox : (UIElement)window.DashboardEditorNameBox,
+            after);
+    });
+
+    /// <summary>Plan 47 CB-46 (#2092): the keys in park/here.md's editor, then
+    /// <paramref name="surface"/> opened by <paramref name="open"/> and closed by
+    /// <paramref name="close"/>, which queues the return to the editor. Then, by
+    /// <paramref name="after"/>:
+    /// <list type="bullet">
+    /// <item>"reveal": the note header's folder segment's Reveal of park (its click's
+    /// whole body) runs after the close and before the queued return, as a click already
+    /// waiting when the close ran does. It lands on park's row in its own turn, and the
+    /// keys stay there.</item>
+    /// <item>"nothing": the return puts the keys back in the editor.</item>
+    /// <item>"late seat" (Codex round 1 on 46-49a): a Reveal of docs/n.md asked before the
+    /// surface opened waits for docs' held load. The surface closes with the keys on
+    /// <paramref name="control"/>, one of its own controls, and the load publishes at
+    /// Normal priority between the close and the return. Its seat finds the keys on the
+    /// closed surface, selects docs/n.md silently and takes an intent, but moves no keys:
+    /// the return puts them back in the editor.</item>
+    /// <item>"waiting reveal": the surface closes with the keys on
+    /// <paramref name="control"/>, and a Reveal of docs/n.md asked before the return
+    /// waits for docs' held load. It takes an intent but moves no keys: the return puts
+    /// them back in the editor, and the load's late seat then selects docs/n.md without
+    /// taking them.</item>
+    /// </list>
+    /// In every row but "reveal" the window's own focus is cleared once
+    /// <paramref name="control"/> holds the keys, as an opener that went away under the
+    /// surface (a Queries row its builder's save rebuilt) leaves it. WPF's re-evaluation of
+    /// the closed control then hands the keys to the window and no further, so only the
+    /// return can put them back in the editor.</summary>
+    private static void AssertACloseRestoreGivesWayToANewerReveal(
+        ModalSurface surface,
+        Action<RevealShell> open,
+        Action<RevealShell> close,
+        Func<MainWindow, UIElement> control,
+        string after)
+    {
+        bool heldLoad = after is "late seat" or "waiting reveal";
+        using var shell = new RevealShell(heldTreeWork: heldLoad);
+        shell.OpenAndParkKeysInTheEditor();
+        UIElement editor = shell.Editor;
+        Assert.True(editor.IsKeyboardFocusWithin, $"premise: the keys are on {shell.KeysAt}, not in the editor");
+        if (after == "late seat")
+        {
+            shell.HoldTreeWork();
+            Assert.True(shell.Host.Workspace.RevealConnectionsRowFromSurface("docs/n.md"));
+            Assert.True(editor.IsKeyboardFocusWithin, $"premise: the waiting Reveal moved the keys to {shell.KeysAt}");
+        }
+
+        open(shell);
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => shell.Host.Shell.OpenModalSurface == surface, TimeSpan.FromSeconds(15)),
+            $"premise: {surface} never opened (the open surface is {shell.Host.Shell.OpenModalSurface?.ToString() ?? "none"})");
+        shell.Host.Settle();
+        Assert.Equal(surface, shell.Host.Shell.OpenModalSurface);
+        Assert.False(editor.IsKeyboardFocusWithin, $"premise: {surface} left the keys in the editor");
+        if (after != "reveal")
+        {
+            UIElement inside = control(shell.Host.Shell);
+            _ = inside.Focus();
+            Assert.True(inside.IsKeyboardFocusWithin, $"premise: {surface}'s control did not take the keys; they are on {shell.KeysAt}");
+        }
+
+        if (after == "waiting reveal")
+        {
+            shell.HoldTreeWork();
+        }
+
+        shell.Mark();
+        if (after != "reveal")
+        {
+            FocusManager.SetFocusedElement(shell.Host.Shell, null);
+            Assert.True(control(shell.Host.Shell).IsKeyboardFocusWithin, $"premise: clearing the window's focus moved the keys to {shell.KeysAt}");
+            Assert.Null(FocusManager.GetFocusedElement(shell.Host.Shell));
+        }
+
+        close(shell);
+        Assert.Null(shell.Host.Shell.OpenModalSurface);
+        if (after == "reveal")
+        {
+            Assert.True(shell.Host.Workspace.RevealFolderFromHeader("park"));
+            Assert.True(shell.KeysAt == "tree row park", $"premise: the Reveal did not land on park's row in its own turn; the keys are on {shell.KeysAt}");
+        }
+        else if (after == "late seat")
+        {
+            shell.ReleaseTreeWorkUntilItsPublicationIsQueued();
+        }
+        else if (after == "waiting reveal")
+        {
+            Assert.True(shell.Host.Workspace.RevealConnectionsRowFromSurface("docs/n.md"));
+            Assert.False(shell.Host.Shell.FilesTree.IsKeyboardFocusWithin, $"premise: the waiting Reveal landed the keys on {shell.KeysAt}");
+            PumpedDispatcher.Drain();
+            Assert.True(editor.IsKeyboardFocusWithin, $"{surface}'s return gave way to a Reveal still waiting for its folder; the keys are on {shell.KeysAt}");
+            shell.ReleaseTreeWork();
+            shell.SettleLoads();
+            shell.AssertSelectedOnBothHalves("docs/n.md");
+            Assert.True(editor.IsKeyboardFocusWithin, $"the Reveal's late seat took the keys from the editor to {shell.KeysAt}");
+            return;
+        }
+
+        shell.SettleLoads();
+
+        if (after == "reveal")
+        {
+            Assert.Equal("tree row park", shell.KeysAt);
+            shell.AssertSelectedOnBothHalves("park");
+            Assert.DoesNotContain(shell.FocusChanges, focus => focus is ICSharpCode.AvalonEdit.Editing.TextArea);
+            return;
+        }
+
+        if (after == "late seat")
+        {
+            shell.AssertSelectedOnBothHalves("docs/n.md");
+            Assert.DoesNotContain(shell.FocusChanges, focus => focus is TreeViewItem);
+        }
+
+        Assert.True(editor.IsKeyboardFocusWithin, $"{surface}'s return did not put the keys back in the editor; they are on {shell.KeysAt}");
+    }
+
     /// <summary>The red team's item 1: New note arms the rename of the note it
     /// creates and opens it, its publication held. The keys go to the Files
     /// filter field; then the reader opens park/here.md as Quick Open opens a

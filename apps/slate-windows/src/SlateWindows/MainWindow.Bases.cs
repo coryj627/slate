@@ -228,7 +228,7 @@ public partial class MainWindow
                 }
                 else
                 {
-                    RestoreBasesOverlayFocus(_focusBeforeBuilder);
+                    RestoreBasesOverlayFocus(_focusBeforeBuilder, BaseQueryBuilderOverlay);
                     _focusBeforeBuilder = null;
                 }
                 break;
@@ -244,7 +244,7 @@ public partial class MainWindow
                 }
                 else
                 {
-                    RestoreBasesOverlayFocus(_focusBeforeDashboardEditor);
+                    RestoreBasesOverlayFocus(_focusBeforeDashboardEditor, DashboardEditorOverlay);
                     _focusBeforeDashboardEditor = null;
                 }
                 break;
@@ -258,8 +258,12 @@ public partial class MainWindow
     /// DESTROYED, and the citations helper's miss-fallback focuses
     /// the citations list — the wrong panel entirely for Bases (red
     /// team round 2). Miss here falls back to the active tab's pane.</summary>
-    private void RestoreBasesOverlayFocus(IInputElement? token)
+    private void RestoreBasesOverlayFocus(IInputElement? token, UIElement closingRoot)
     {
+        // Plan 47 CB-46 (#2092): the Files sidebar's newest intent at the close, as
+        // Move To's return reads it (CB-39).
+        FilesSidebarViewModel? sidebar = _observedFileSidebar;
+        long closeIntent = sidebar?.NewestIntent ?? 0;
         _ = Dispatcher.InvokeAsync(
             () =>
             {
@@ -273,6 +277,16 @@ public partial class MainWindow
                 // Plan 47 CB-17b PR 2: never beneath the topmost surface still open
                 // (a sheet presented over another and closed).
                 if (RestoreGivesWayToTheTopmost(token))
+                {
+                    return;
+                }
+
+                // Plan 47 CB-46 (#2092): a newer intent taken since the close that holds
+                // the keys outside the closed surface (a Reveal in File Tree that landed
+                // on its row, the reader's own selection) is where the reader is now, and
+                // the return gives way. One that moved no keys does not (Codex round 1 on
+                // 46-49a).
+                if (ANewerIntentHoldsTheKeys(sidebar, closeIntent, closingRoot))
                 {
                     return;
                 }

@@ -66,11 +66,25 @@ public partial class MainWindow
     {
         IInputElement? focusBefore = _focusBeforeSettings;
         _focusBeforeSettings = null;
+        // Plan 47 CB-46 (#2092): the Files sidebar's newest intent at the close, as
+        // Move To's return reads it (CB-39).
+        FilesSidebarViewModel? sidebar = _observedFileSidebar;
+        long closeIntent = sidebar?.NewestIntent ?? 0;
         _ = Dispatcher.InvokeAsync(
             () =>
             {
                 // Invariant 4's backstop, then the supersession stand-down.
                 if (TryFocusSearchIfTopmost() || OpenModalSurface is not null)
+                {
+                    return;
+                }
+
+                // Plan 47 CB-46 (#2092): a newer intent taken since the close that holds
+                // the keys outside the closed surface (a Reveal in File Tree that landed
+                // on its row, the reader's own selection) is where the reader is now, and
+                // the return gives way. One that moved no keys does not (Codex round 1 on
+                // 46-49a).
+                if (ANewerIntentHoldsTheKeys(sidebar, closeIntent, SettingsOverlay))
                 {
                     return;
                 }
