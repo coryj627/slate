@@ -846,7 +846,7 @@ internal sealed class CanvasSurfaceView : UserControl, ICanvasSurfacePresenter
     /// </remarks>
     internal static CanvasFocusDeparture ClassifyFocusLoss()
     {
-        if (ShellOverlayIsOpen())
+        if (AnOverlayIsOverTheCanvas(Keyboard.FocusedElement))
         {
             return CanvasFocusDeparture.ModalOverlay;
         }
@@ -854,6 +854,23 @@ internal sealed class CanvasSurfaceView : UserControl, ICanvasSurfacePresenter
             ? CanvasFocusDeparture.MenuOpen
             : CanvasFocusDeparture.PaneFocus;
     }
+
+    /// <summary>
+    /// Whether the shell's open surface stands over the canvas, for the keys now at
+    /// <paramref name="focused"/> (contract C8).
+    /// </summary>
+    /// <remarks>
+    /// The shell counts the editor popover as a modal surface while the keys are in it (CB-38b).
+    /// That popover opens over a note's editor in the note's own pane, never over a canvas, so
+    /// keys gone into it have left the canvas for another pane, and a mode ends as it does when
+    /// the reader clicks into that pane (#1955, CB-38b's merge judge). The walk is the
+    /// popover's own (<see cref="EditorInteractionPopoverHost.PopoverHolding(DependencyObject?, Window)"/>).
+    /// </remarks>
+    private static bool AnOverlayIsOverTheCanvas(IInputElement? focused) =>
+        ShellOverlayIsOpen()
+        && !(focused is DependencyObject keys
+            && Window.GetWindow(keys) is { } window
+            && EditorInteractionPopoverHost.PopoverHolding(keys, window) is not null);
 
     /// <summary>
     /// Whether the keyboard focus now sits inside an open menu.
@@ -1033,7 +1050,7 @@ internal sealed class CanvasSurfaceView : UserControl, ICanvasSurfacePresenter
         {
             return;
         }
-        if (ShellOverlayIsOpen() || FocusIsInAMenu(e.NewFocus))
+        if (AnOverlayIsOverTheCanvas(e.NewFocus) || FocusIsInAMenu(e.NewFocus))
         {
             return;
         }
