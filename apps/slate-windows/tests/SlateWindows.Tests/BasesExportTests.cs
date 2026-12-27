@@ -11,9 +11,10 @@ namespace SlateWindows.Tests;
 /// WB-12 (#1508, WD5): a Bases export saved inside the open vault is written
 /// through core, as the session's own write. The destination is observed on
 /// disk before the app asks to replace it, and the publication is bound to
-/// that observation: created exclusively when it was absent, saved under the
-/// observed hash when it was present (core re-reads the disk bytes in its
-/// writer lock), never replaced when it could not be observed. Every refusal
+/// that observation: created exclusively when it was absent, never replaced
+/// when it could not be observed, and, when it was present and the reader
+/// said yes, read again and saved under the hash that read found (plan 47
+/// CB-46; core re-reads the disk bytes in its writer lock). Every refusal
 /// leaves the newer bytes on disk. Outside the vault the export writes the
 /// file directly, after the same question.
 /// </summary>
@@ -298,6 +299,9 @@ public sealed class BasesExportTests : IDisposable
         }
     }
 
+    /// <summary>Plan 47 CB-46: the seam runs after the export read the
+    /// destination again, so this is a change after that read, and core's
+    /// compare-and-swap refuses it.</summary>
     [Fact]
     public void AnExportWhoseDestinationChangedAfterTheConfirmationIsRefused()
     {
