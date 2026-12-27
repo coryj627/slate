@@ -16803,7 +16803,7 @@ variants, 73 witnesses, 525 corpus entries (0a's 521 plus PR E13's four
 canvas entries); the mac residue 29 → 28 (`pinnedResidueSites`,
 `A11yResidueCensusTests.swift`); zero host-composed announcement sites
 under `Graph/` (`GraphAnnouncerCensus`).
-
+<!-- graph-trigger-ledger:start -->
 | Key | Role | mac site(s) | Windows site(s) | Windows fact(s) | Observed end to end by | Note |
 |---|---|---|---|---|---|---|
 | `GraphRow` | posted | `AppState+GraphDiagram.swift#graphDiagramSelect`, `ConnectionsPanel.swift#rowLabel`, `GraphAnnouncer.swift#coalescingClass` (+1) | `ConnectionsLeafViewModel.cs#RowName`, `GraphAnnouncer.cs#CoalescingClassOf`, `GraphDiagramView.cs#PeerName` (+2) | `A11yCorpusCensus.cs#Corpus`, `ConnectionsLeafTests.Surface.cs#TheRowsNameIsCoresCopyAndItsHintIsItsActivations`, `GraphAnnouncerTests.cs#AQueuedRowLineIsDroppedByALevelChange` (+16) | TheDiagramReproducesTheGoldensSixtiethTickThenConvergesStepsZoomsAndReadsBack |  |
@@ -16830,7 +16830,7 @@ under `Graph/` (`GraphAnnouncerCensus`).
 | `GraphBlocked/LoadFailed` | posted | `AppState+GraphTable.swift#loadGraphTable`, `AppState+GraphTable.swift#requestGraphTableRows` | `GraphDocumentViewModel.cs#Receive` | `A11yCorpusCensus.cs#Corpus`, `GraphAnnouncerTests.cs#AnImmediateEventPostsAtOnceAndAHighEventDropsThePendingClasses`, `GraphDocumentTests.cs#LoadFailed` | site-only: `GraphDocumentTests.cs#LoadFailed` injects the failure |  |
 | `GraphBlocked/ConnectionsLoadFailed` | posted | `AppState+Connections.swift#loadConnections` | `ConnectionsLeafViewModel.cs#Receive` | `A11yCorpusCensus.cs#Corpus`, `ConnectionsLeafTests.Model.Composed.cs#FailureLine`, `ConnectionsLeafTests.Model.cs#LineFor` (+1) | site-only: `ConnectionsLeafTests.Model.Composed.cs#FailureLine` injects the failure |  |
 | `GraphBlocked/NoteCreateFailed` | posted | `AppState+Connections.swift#createNoteFromGhost` | `WorkspaceViewModel.GraphCreate.cs#GraphNoteCreationCompleted` | `A11yCorpusCensus.cs#Corpus`, `ConnectionsLeafTests.Ghost.cs#AFailedCreateRidesTheRelayAndItsHighFlushDropsAPendingClass`, `ConnectionsLeafTests.Model.cs#Derive` (+2) | TheConnectionsLeafWalksReRootsAndCreatesAgainstTheGolden (the Exists arm) |  |
-
+<!-- graph-trigger-ledger:end -->
 ### Decisions (PR F)
 
 - **FD-1 — The golden is the end-to-end suite's oracle, and where the

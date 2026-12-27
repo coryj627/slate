@@ -123,10 +123,19 @@ public sealed class ReadingEmbeddedElementCensus
         var wrong = new List<string>();
         var met = new HashSet<Row>();
         using (var pending = ReadingDiagramTests.StageHarness.Open("census-embedded-pending", Note, hosted: true, files: Files))
+        using (var held = new HeldWork(hook => HoldTheStage(pending, hook), Parks.Bound))
         {
-            AwaitImages(pending.Surface);
-            Judge("pending", pending.Surface, wrong, met);
+            try
+            {
+                AwaitImages(pending.Surface);
+                Judge("pending", pending.Surface, wrong, met);
+            }
+            finally
+            {
+                held.Release();
+            }
             pending.Land();
+            held.AssertHeldUntilReleased();
             AwaitImages(pending.Surface);
             Judge("landed", pending.Surface, wrong, met);
         }
@@ -195,10 +204,19 @@ public sealed class ReadingEmbeddedElementCensus
         }
 
         using (var harness = ReadingDiagramTests.StageHarness.Open("census-hidden-runs", Note, hosted: true, files: Files))
+        using (var held = new HeldWork(hook => HoldTheStage(harness, hook), Parks.Bound))
         {
-            AwaitImages(harness.Surface);
-            Walk("pending", harness.Surface.Document);
+            try
+            {
+                AwaitImages(harness.Surface);
+                Walk("pending", harness.Surface.Document);
+            }
+            finally
+            {
+                held.Release();
+            }
             harness.Land();
+            held.AssertHeldUntilReleased();
             AwaitImages(harness.Surface);
             Walk("landed", harness.Surface.Document);
         }
@@ -206,6 +224,37 @@ public sealed class ReadingEmbeddedElementCensus
 
         Assert.True(hidden >= 6, $"premise: only {hidden} hidden runs were met");
         Assert.True(wrong.Count == 0, "Runs whose mark and look disagree:\n  " + string.Join("\n  ", wrong));
+    });
+
+    /// <summary>#1955: the census judges the pending surface while the
+    /// diagram stage waits in its fault seam at <see cref="Parks.Bound"/>,
+    /// past the harness's gate. The stage waits on that gate for 10 s
+    /// (<c>ReadingContentViewModel.RunDiagramStage</c>), and the census's
+    /// image wait and judging can take longer on a loaded runner: the stage
+    /// would then go on under the census, which fails at <c>Land</c>. Held,
+    /// the stage stays pending; let go, it lands.</summary>
+    [Fact]
+    public void TheCensusHoldsTheDiagramStagePastItsGate() => Run(() =>
+    {
+        using var harness = ReadingDiagramTests.StageHarness.Open("census-held-stage", Note, hosted: true, files: Files);
+        Assert.True(harness.Model.DiagramsPendingForTests, "premise: the census note's diagram stage is pending");
+        using var held = new HeldWork(hook => HoldTheStage(harness, hook), Parks.Bound);
+        try
+        {
+            Assert.True(
+                PumpedDispatcher.PumpUntil(
+                    () => held.Entered || !harness.Model.DiagramsPendingForTests, UnhurriedSvgDecodes.LandingWait(2)),
+                "the diagram stage neither reached the census's hold nor landed");
+            Assert.True(held.Entered, "the diagram stage never reached the census's hold");
+            Assert.True(harness.Gate.IsSet, "the harness's gate is still shut, so its 10 s wait holds the stage");
+            Assert.True(harness.Model.DiagramsPendingForTests, "the diagram stage landed while the census held it");
+        }
+        finally
+        {
+            held.Release();
+        }
+        harness.Land();
+        held.AssertHeldUntilReleased();
     });
 
     /// <summary>Every place the shell builds an element into a flow document,
@@ -461,6 +510,28 @@ public sealed class ReadingEmbeddedElementCensus
             Array.Empty<CodeBlock>(),
             Array.Empty<MathBlock>(),
             Array.Empty<DiagramBlock>()).Document;
+    }
+
+    /// <summary>#1955: moves the diagram stage's hold from the harness's
+    /// gate, which the stage waits on for 10 s, to its fault seam, where it
+    /// waits in <paramref name="hook"/> for as long as the hook's own bound.
+    /// It installs the hook and then lets the gate go, so the stage passes
+    /// the gate at once; the hook answers no fault. A null hook, given when
+    /// <see cref="HeldWork"/> lets the stage go, takes the hook off the
+    /// seam.</summary>
+    private static void HoldTheStage(ReadingDiagramTests.StageHarness harness, Action? hook)
+    {
+        if (hook is null)
+        {
+            harness.Model.DiagramFaultForTests = null;
+            return;
+        }
+        harness.Model.DiagramFaultForTests = () =>
+        {
+            hook();
+            return null;
+        };
+        harness.Gate.Set();
     }
 
     private static void AwaitImages(ReadingSurface surface) =>

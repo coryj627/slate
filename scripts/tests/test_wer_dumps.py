@@ -194,11 +194,24 @@ class WerDumpsTests(unittest.TestCase):
         path.mkdir()
         return path
 
-    def stamp(self, started: float) -> Path:
-        """The start of the test window, as the arm step records it."""
+    def stamp(self, started: float, before: list = (), ended: bool = True) -> Path:
+        """The start of the test window and what ran before it (None: no record), as the arm step records them,
+        after the step before it ended the build servers (unless ended is False)."""
+        if before is not None:
+            self.record().write_text("".join(line + "\n" for line in before), encoding="utf-8")
+        if ended:
+            self.servers_ended()
         path = Path(str(self.results) + ".wer-armed-at")
         path.write_text(time.strftime("%Y-%m-%dT%H:%M:%S.0000000Z", time.gmtime(started)), encoding="utf-8")
         return path
+
+    def staging(self) -> Path:
+        """Where the arm points WER when it can write the keys, outside the uploaded results."""
+        return Path(str(self.results) + ".wer-staging")
+
+    def record(self) -> Path:
+        """Where the arm step records the test processes running and the dumps there when the window opened."""
+        return Path(str(self.results) + ".wer-armed-before")
 
     def dump(self, folder: Path, name: str, size: int, written: float = None) -> Path:
         path = folder / name
@@ -207,54 +220,90 @@ class WerDumpsTests(unittest.TestCase):
             os.utime(path, (written, written))
         return path
 
-    def run_script(self, action: str, path: str = None) -> list:
+    def run_script(self, action: str, path: str = None, extra: tuple = ()) -> list:
         env = None
         if path is not None:
             env = dict(os.environ)
             env["PATH"] = path
         done = subprocess.run([PWSH, "-NoProfile", "-File", str(SCRIPT), "-Action", action, "-Results", str(self.results),
-                               "-KeyRoot", self.key_root], capture_output=True, text=True, timeout=120, env=env)
+                               "-KeyRoot", self.key_root, *extra], capture_output=True, text=True, timeout=120, env=env)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertEqual(done.stderr, "", done.stderr)
         return done.stdout.splitlines()
 
     def marker(self) -> Path:
-        """Where the step before the arm records that the build servers did not all end."""
+        """Where the step before the arm records why the build servers may not all have ended."""
         return Path(str(self.results) + ".build-servers-left")
 
-    def stub_dotnet(self, exit_code: int) -> str:
-        """A PATH whose first dotnet is a stub that records its arguments, says a line on each stream and exits
-        exit_code, in place of the real one: these facts never end a build server this machine is running."""
+    def ended(self) -> Path:
+        """Where the step before the arm records that every build server ended: the proof the arm and the collect
+        require."""
+        return Path(str(self.results) + ".build-servers-ended")
+
+    def servers_ended(self) -> None:
+        self.ended().write_text("dotnet build-server shutdown exited 0", encoding="utf-8")
+
+    def stub_dotnet(self, exit_code: int, sleep_seconds: int = 0) -> str:
+        """A PATH whose first dotnet is a stub that records its arguments, says a line on each stream, waits
+        sleep_seconds and exits exit_code, in place of the real one: these facts never end a build server this
+        machine is running."""
         folder = self.t / "stub-bin"
         folder.mkdir()
         self.dotnet_args = self.t / "dotnet-args.txt"
+        wait = f"ping -n {sleep_seconds + 1} 127.0.0.1 >nul\r\n" if sleep_seconds else ""
         (folder / "dotnet.cmd").write_text(
             "@echo off\r\n"
             f'echo %*>"{self.dotnet_args}"\r\n'
             "echo the stub's build servers\r\n"
             "1>&2 echo a server refused\r\n"
+            f"{wait}"
             f"exit /b {exit_code}\r\n", encoding="ascii")
         return str(folder) + os.pathsep + os.environ["PATH"]
+
+    def deny_list(self, folder: Path) -> None:
+        self.denied_folders.append(folder)
+        # Listing only; the cleanup resets the folder.
+        done = subprocess.run(["icacls", str(folder), "/deny", "*S-1-1-0:(RD)"], capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
     def warnings(self, lines: list) -> list:
         return [line for line in lines if line.startswith("::warning::")]
 
     # Arm.
     def test_arm_writes_the_three_keys_where_it_can(self) -> None:
+        self.servers_ended()
         before = time.time()
         lines = self.run_script("Arm")
         self.assertEqual(self.warnings(lines), [], lines)
         for exe in EXECUTABLES:
-            self.assertIn(f"WER dumps armed for {exe} into {self.results}", lines)
+            self.assertIn(f"WER dumps armed for {exe} into {self.staging()}", lines)
             self.assertEqual(self.read_key(exe), {
-                "DumpFolder": (str(self.results), winreg.REG_EXPAND_SZ),
+                "DumpFolder": (str(self.staging()), winreg.REG_EXPAND_SZ),
                 "DumpType": (2, winreg.REG_DWORD),
                 "DumpCount": (4, winreg.REG_DWORD)}, exe)
         self.assertTrue(self.results.is_dir())
+        self.assertTrue(self.staging().is_dir())
         stamp = Path(str(self.results) + ".wer-armed-at").read_text(encoding="utf-8")
         self.assertRegex(stamp, r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{7}Z$")
         started = calendar.timegm(time.strptime(stamp[:19], "%Y-%m-%dT%H:%M:%S"))
         self.assertTrue(int(before) - 1 <= started <= time.time() + 1, (stamp, before))
+
+    def test_a_dump_whose_process_ran_before_the_window_stays_out_of_the_results_where_the_arm_writes_the_keys(self) -> None:
+        # Namespace's path (an administrator writes the keys). WER writes where the arm's keys say; a dump there of a
+        # process that was running at the arm must not reach the uploaded results, and one from the window must.
+        self.servers_ended()
+        self.run_script("Arm")
+        with self.record().open("a", encoding="utf-8") as record:
+            record.write("running dotnet.exe.31\n")
+        wer = Path(self.read_key("dotnet.exe")["DumpFolder"][0])
+        early = self.dump(wer, "dotnet.exe.31.dmp", 3)
+        self.dump(wer, "SlateWindows.Tests.exe.4242.dmp", 11)
+        lines = self.run_script("Collect")
+        self.assertEqual(sorted(p.name for p in self.results.iterdir()), ["SlateWindows.Tests.exe.4242.dmp"], lines)
+        self.assertTrue(early.exists())
+        self.assertNotEqual(wer, self.results)
+        self.assertIn(f"left dotnet.exe.31.dmp in {wer}: its process was running when the test window began", lines)
+        self.assertEqual(self.warnings(lines), [], lines)
 
     def test_arm_reads_back_a_full_dump_the_image_armed_and_warns_for_the_rest(self) -> None:
         image = self.folder("slate-dumps")
@@ -262,6 +311,7 @@ class WerDumpsTests(unittest.TestCase):
         self.write_key("testhost.exe", image, dump_type=1)
         # dotnet.exe: no key.
         self.refuse_writes()
+        self.servers_ended()
         lines = self.run_script("Arm")
         armed = [line for line in lines if line.startswith("WER dumps armed")]
         self.assertEqual(len(armed), 1, lines)
@@ -282,6 +332,7 @@ class WerDumpsTests(unittest.TestCase):
             self.write_key(exe, image)
         self.deny_write(image)
         self.refuse_writes()
+        self.servers_ended()
         lines = self.run_script("Arm")
         warned = self.warnings(lines)
         self.assertEqual(len(warned), 3, lines)
@@ -299,6 +350,7 @@ class WerDumpsTests(unittest.TestCase):
         self.write_key("testhost.exe", image, folder_kind=winreg.REG_SZ)
         self.write_key("dotnet.exe", image)
         self.refuse_writes()
+        self.servers_ended()
         lines = self.run_script("Arm")
         armed = [line for line in lines if line.startswith("WER dumps armed")]
         self.assertEqual(len(armed), 1, lines)
@@ -312,6 +364,7 @@ class WerDumpsTests(unittest.TestCase):
         for exe in EXECUTABLES:
             self.write_key(exe, self.t / "no-such-folder")
         self.refuse_writes()
+        self.servers_ended()
         lines = self.run_script("Arm")
         self.assertEqual(len(self.warnings(lines)), 3, lines)
         self.assertFalse(Path(self.t / "no-such-folder").exists())
@@ -324,6 +377,7 @@ class WerDumpsTests(unittest.TestCase):
         self.write_key("testhost.exe", "C:\\" + "x" * 40000)
         self.write_key("dotnet.exe", image)
         self.refuse_writes()
+        self.servers_ended()
         lines = self.run_script("Arm")
         armed = sorted(line.split(" into ")[0] for line in lines if line.startswith("WER dumps armed"))
         self.assertEqual(armed, ["WER dumps armed by the image for SlateWindows.Tests.exe",
@@ -345,6 +399,158 @@ class WerDumpsTests(unittest.TestCase):
                                  "key and collects no dump (#1903)"])
         self.assertTrue(Path(str(self.results) + ".wer-armed-at").is_file())
 
+    def test_arm_writes_no_key_when_the_step_before_recorded_no_end_of_the_build_servers(self) -> None:
+        # The proof is positive: with neither marker (the step never ran, or stopped before it wrote anything) the
+        # arm writes no key (#1955's D1).
+        lines = self.run_script("Arm")
+        for exe in EXECUTABLES:
+            self.assertEqual(self.read_key(exe), {}, exe)
+        self.assertEqual(lines, ["::warning::WER dumps are not armed: the build servers did not all end before the "
+                                 "test window (the step before the arm did not record that they ended), so this job "
+                                 "writes no LocalDumps key and collects no dump (#1903)"])
+
+    def test_arm_writes_no_key_when_a_folder_stands_where_the_marker_goes(self) -> None:
+        # #1955's D1: a folder at the marker's path makes its write fail, and a negative marker then never stands as
+        # a file; the arm must still write no key.
+        self.marker().mkdir()
+        self.run_script("EndBuildServers", path=self.stub_dotnet(1))
+        self.assertFalse(self.ended().exists())
+        self.run_script("Arm")
+        for exe in EXECUTABLES:
+            self.assertEqual(self.read_key(exe), {}, exe)
+
+    def test_arm_records_the_dumps_already_there_and_collect_leaves_them(self) -> None:
+        # #1955's N6: a clock stepped back between a Build process's crash and the arm dates its dump inside the
+        # window; the arm finds it there, so the collect leaves it.
+        image = self.folder("slate-dumps")
+        for exe in EXECUTABLES:
+            self.write_key(exe, image)
+        early = self.dump(image, "dotnet.exe.31.dmp", 3, written=time.time() + 3600)
+        self.refuse_writes()
+        self.servers_ended()
+        self.run_script("Arm")
+        self.dump(image, "SlateWindows.Tests.exe.4242.dmp", 11)
+        lines = self.run_script("Collect")
+        self.assertTrue(early.exists())
+        self.assertIn(f"left dotnet.exe.31.dmp in {image}: it was there when the test window began", lines)
+        self.assertIn(f"moved SlateWindows.Tests.exe.4242.dmp (11 bytes) from {image}", lines)
+        self.assertEqual(self.warnings(lines), [], lines)
+        recorded = self.record().read_text(encoding="utf-8").splitlines()
+        self.assertIn(f"present {early}", recorded)
+        for line in recorded:
+            self.assertRegex(line, r"^(running (SlateWindows\.Tests|testhost|dotnet)\.exe\.\d+|present .+\.dmp)$")
+
+    def test_arm_records_a_folder_it_cannot_list_and_collect_moves_nothing_from_it(self) -> None:
+        # Without the arm's listing a dump there cannot be told from one written before the window.
+        image = self.folder("slate-dumps")
+        for exe in EXECUTABLES:
+            self.write_key(exe, image)
+        self.deny_list(image)
+        # The premise: the deny entry holds for this account, administrator or not (no privilege bypasses it here).
+        with self.assertRaises(PermissionError):
+            os.listdir(image)
+        self.refuse_writes()
+        self.servers_ended()
+        self.run_script("Arm")
+        self.assertIn(f"unlisted {image}", self.record().read_text(encoding="utf-8").splitlines())
+        done = subprocess.run(["icacls", str(image), "/reset"], capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        kept = self.dump(image, "SlateWindows.Tests.exe.4242.dmp", 11)
+        lines = self.run_script("Collect")
+        self.assertTrue(kept.exists())
+        self.assertEqual(self.warnings(lines), [
+            f"::warning::the arm step could not list {image}, so no WER dump moves from it: 1 stays there"], lines)
+
+    def collect_after_arming_over_a_dump_in_staging(self) -> None:
+        """A staging folder an earlier run on this machine left, holding a dump dated after the arm (a clock stepped
+        back): the arm records it, so the collect leaves it there and moves only the dump the window wrote."""
+        staging = self.staging()
+        staging.mkdir()
+        early = self.dump(staging, "dotnet.exe.31.dmp", 3, written=time.time() + 3600)
+        self.servers_ended()
+        self.run_script("Arm")
+        self.assertEqual(self.read_key("dotnet.exe")["DumpFolder"], (str(staging), winreg.REG_EXPAND_SZ))
+        self.dump(staging, "SlateWindows.Tests.exe.4242.dmp", 11)
+        lines = self.run_script("Collect")
+        self.assertEqual(sorted(p.name for p in self.results.iterdir()), ["SlateWindows.Tests.exe.4242.dmp"], lines)
+        self.assertTrue(early.exists())
+        self.assertIn(f"left dotnet.exe.31.dmp in {staging}: it was there when the test window began", lines)
+        self.assertEqual(self.warnings(lines), [], lines)
+        self.assertIn(f"present {early}", self.record().read_text(encoding="utf-8").splitlines())
+
+    def test_collect_leaves_a_dump_already_in_staging_where_the_keys_named_another_folder_at_the_arm(self) -> None:
+        # The keys named the image's folder until the arm pointed them at staging.
+        image = self.folder("slate-dumps")
+        for exe in EXECUTABLES:
+            self.write_key(exe, image)
+        self.collect_after_arming_over_a_dump_in_staging()
+
+    def test_collect_leaves_a_dump_already_in_staging_where_no_key_named_a_folder_at_the_arm(self) -> None:
+        self.write_key_root_empty()
+        self.collect_after_arming_over_a_dump_in_staging()
+
+    def test_arm_records_a_staging_folder_it_cannot_list_and_collect_moves_nothing_from_it(self) -> None:
+        # No key names staging until the arm writes them; the staging folder an earlier run left is listed anyway.
+        staging = self.staging()
+        staging.mkdir()
+        self.deny_list(staging)
+        with self.assertRaises(PermissionError):
+            os.listdir(staging)
+        self.servers_ended()
+        lines = self.run_script("Arm")
+        self.assertIn(f"WER dumps armed for dotnet.exe into {staging}", lines)
+        self.assertIn(f"unlisted {staging}", self.record().read_text(encoding="utf-8").splitlines())
+        done = subprocess.run(["icacls", str(staging), "/reset"], capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        kept = self.dump(staging, "SlateWindows.Tests.exe.4242.dmp", 11)
+        lines = self.run_script("Collect")
+        self.assertTrue(kept.exists())
+        self.assertEqual(self.warnings(lines), [
+            f"::warning::the arm step could not list {staging}, so no WER dump moves from it: 1 stays there"], lines)
+
+    def test_collect_moves_nothing_after_a_re_arm_that_stopped_while_writing_its_record(self) -> None:
+        # A second arm over a finished one stops at its record, made read-only here. The first arm's record lacks the
+        # dump written between the two arms, so the first arm's stamp must not stand over it.
+        self.servers_ended()
+        self.run_script("Arm")
+        stamp = Path(str(self.results) + ".wer-armed-at")
+        self.assertTrue(stamp.is_file())
+        self.assertTrue(self.record().is_file())
+        wer = Path(self.read_key("dotnet.exe")["DumpFolder"][0])
+        between = self.dump(wer, "dotnet.exe.31.dmp", 3)
+        os.chmod(self.record(), 0o444)
+        self.addCleanup(os.chmod, self.record(), 0o666)
+        # The premise: the record refuses a write, administrator or not (the read-only attribute binds every account).
+        with self.assertRaises(PermissionError):
+            open(self.record(), "a").close()
+        lines = self.run_script("Arm")
+        warned = self.warnings(lines)
+        self.assertEqual(len(warned), 1, lines)
+        self.assertTrue(warned[0].startswith("::warning::WER dumps: Arm stopped: "), warned)
+        lines = self.run_script("Collect")
+        self.assertEqual(list(self.results.iterdir()), [], lines)
+        self.assertTrue(between.exists())
+        self.assertFalse(stamp.exists())
+        self.assertEqual(self.warnings(lines), [
+            f"::warning::left dotnet.exe.31.dmp in {wer}: the arm step did not run, so the test window is unknown"], lines)
+
+    def test_arm_stops_and_says_so_when_it_cannot_remove_an_earlier_stamp(self) -> None:
+        # Python opens a file without delete sharing, so the earlier stamp cannot be removed while it is open; the arm
+        # writes nothing after that, and says why.
+        stamp = self.stamp(time.time() - 3600)
+        with open(stamp, "rb"):
+            # The premise: the open handle refuses a delete.
+            with self.assertRaises(PermissionError):
+                os.remove(stamp)
+            lines = self.run_script("Arm")
+        warned = self.warnings(lines)
+        self.assertEqual(len(warned), 1, lines)
+        self.assertTrue(warned[0].startswith(f"::warning::WER dumps: Arm stopped: the earlier stamp {stamp} could not be removed: "), warned)
+        for exe in EXECUTABLES:
+            self.assertEqual(self.read_key(exe), {}, exe)
+        self.assertFalse(self.staging().exists())
+        self.assertTrue(stamp.is_file())
+
     # End the build servers.
     def test_end_build_servers_ends_them_and_clears_an_earlier_marker(self) -> None:
         self.marker().write_text("an earlier run's", encoding="utf-8")
@@ -353,15 +559,32 @@ class WerDumpsTests(unittest.TestCase):
         self.assertEqual(self.dotnet_args.read_text(encoding="ascii").strip(), "build-server shutdown")
         self.assertIn("the build servers ended before the test window", lines)
         self.assertFalse(self.marker().exists())
+        self.assertEqual(self.ended().read_text(encoding="utf-8"), "dotnet build-server shutdown exited 0")
 
     def test_end_build_servers_warns_and_leaves_a_marker_when_a_server_does_not_end(self) -> None:
         # Measured on SDK 10.0.404: a server whose shutdown fails makes `dotnet build-server shutdown` exit 1.
+        self.servers_ended()
         lines = self.run_script("EndBuildServers", path=self.stub_dotnet(1))
         self.assertIn("a server refused", lines)
         self.assertEqual(self.warnings(lines), [
             "::warning::the build servers did not all end before the test window (dotnet build-server shutdown exited "
             "1): this job arms no WER dump and collects none (#1903)"], lines)
         self.assertEqual(self.marker().read_text(encoding="utf-8").strip(), "dotnet build-server shutdown exited 1")
+        # An earlier proof does not outlive a shutdown that did not end them.
+        self.assertFalse(self.ended().exists())
+
+    def test_end_build_servers_ends_a_shutdown_that_outlives_its_bound(self) -> None:
+        # #1955's D2: a hung shutdown would hold the job to its time limit. The stub waits a minute; the step ends it
+        # after two seconds, with the stub's own child, whose output pipe would otherwise hold this run open.
+        started = time.monotonic()
+        lines = self.run_script("EndBuildServers", path=self.stub_dotnet(0, sleep_seconds=60), extra=("-ShutdownSeconds", "2"))
+        self.assertLess(time.monotonic() - started, 30, lines)
+        self.assertIn("the stub's build servers", lines)
+        self.assertEqual(self.warnings(lines), [
+            "::warning::the build servers did not all end before the test window (dotnet build-server shutdown did not "
+            "finish within 2 seconds): this job arms no WER dump and collects none (#1903)"], lines)
+        self.assertEqual(self.marker().read_text(encoding="utf-8"), "dotnet build-server shutdown did not finish within 2 seconds")
+        self.assertFalse(self.ended().exists())
 
     def test_end_build_servers_warns_and_leaves_a_marker_when_dotnet_cannot_run(self) -> None:
         nothing = self.folder("empty-bin")
@@ -432,6 +655,95 @@ class WerDumpsTests(unittest.TestCase):
             "1 stays there (#1903)"], lines)
         self.assertTrue(kept.exists())
         self.assertFalse(self.results.exists() and any(self.results.iterdir()))
+
+    def test_collect_moves_no_dump_when_the_step_before_recorded_no_end_of_the_build_servers(self) -> None:
+        # #1955's D1: the proof is positive, so a window with no proof moves nothing.
+        image = self.folder("slate-dumps")
+        for exe in EXECUTABLES:
+            self.write_key(exe, image)
+        self.stamp(time.time() - 60, ended=False)
+        kept = self.dump(image, "SlateWindows.Tests.exe.4242.dmp", 11)
+        lines = self.run_script("Collect")
+        self.assertEqual(self.warnings(lines), [
+            f"::warning::the build servers did not all end before the test window, so no WER dump moves from {image}: "
+            "1 stays there (#1903)"], lines)
+        self.assertTrue(kept.exists())
+
+    def test_collect_moves_nothing_when_the_arm_left_no_record(self) -> None:
+        # The stamp without the arm's record of what was there: no dump is known to be from the window.
+        image = self.folder("slate-dumps")
+        for exe in EXECUTABLES:
+            self.write_key(exe, image)
+        self.stamp(time.time() - 60, before=None)
+        kept = self.dump(image, "SlateWindows.Tests.exe.4242.dmp", 11)
+        lines = self.run_script("Collect")
+        self.assertIn(f"the arm step did not finish (no {self.record()}): no dump is known to be from the test window", lines)
+        self.assertEqual(self.warnings(lines), [
+            f"::warning::left SlateWindows.Tests.exe.4242.dmp in {image}: the arm step did not run, so the test window is unknown"], lines)
+        self.assertTrue(kept.exists())
+
+    def test_collect_leaves_a_dump_whose_process_was_running_when_the_window_began(self) -> None:
+        # #1955's N6: a build server that lived on past the shutdown (a node it could not reach, or one whose dump
+        # WER finished after the stamp) was running at the arm; WER names its dump by its pid.
+        image = self.folder("slate-dumps")
+        for exe in EXECUTABLES:
+            self.write_key(exe, image)
+        self.stamp(time.time() - 60, before=["running dotnet.exe.31"])
+        early = self.dump(image, "dotnet.exe.31.dmp", 3)
+        self.dump(image, "SlateWindows.Tests.exe.4242.dmp", 11)
+        lines = self.run_script("Collect")
+        self.assertTrue(early.exists())
+        self.assertIn(f"left dotnet.exe.31.dmp in {image}: its process was running when the test window began", lines)
+        self.assertEqual([p.name for p in self.results.iterdir()], ["SlateWindows.Tests.exe.4242.dmp"])
+        self.assertEqual(self.warnings(lines), [], lines)
+
+    def test_collect_warns_for_a_dump_whose_name_the_results_already_hold(self) -> None:
+        # #1955's N4: the move refuses to replace a file, so both stay as they were.
+        image = self.folder("slate-dumps")
+        for exe in EXECUTABLES:
+            self.write_key(exe, image)
+        self.stamp(time.time() - 60)
+        self.results.mkdir()
+        held = self.dump(self.results, "SlateWindows.Tests.exe.4242.dmp", 3)
+        kept = self.dump(image, "SlateWindows.Tests.exe.4242.dmp", 11)
+        lines = self.run_script("Collect")
+        warned = self.warnings(lines)
+        self.assertEqual(len(warned), 1, lines)
+        self.assertTrue(warned[0].startswith(f"::warning::cannot move {kept} into the results: "), warned)
+        self.assertEqual(kept.stat().st_size, 11)
+        self.assertEqual(held.stat().st_size, 3)
+
+    def test_collect_leaves_a_dmpx_file_alone(self) -> None:
+        # #1955's N4: the filter's 8.3 matching can take a .dmpx; the extension test does not.
+        image = self.folder("slate-dumps")
+        for exe in EXECUTABLES:
+            self.write_key(exe, image)
+        self.stamp(time.time() - 60)
+        other = self.dump(image, "SlateWindows.Tests.exe.4242.dmpx", 5)
+        lines = self.run_script("Collect")
+        self.assertEqual(lines, [f"no WER dump in {image}"])
+        self.assertTrue(other.exists())
+        self.assertFalse(self.results.exists())
+
+    def test_collect_compares_the_window_in_utc(self) -> None:
+        # #1955's N4: the window is a UTC time, and so is the dump's last write. A dump a minute inside the window
+        # (west of UTC) or a minute before it (east) lies on the other side of it in local time.
+        started = time.time() - 3600
+        offset = time.localtime(started).tm_gmtoff
+        if offset == 0:
+            self.skipTest("this machine keeps UTC, where a local time and a UTC time agree")
+        image = self.folder("slate-dumps")
+        for exe in EXECUTABLES:
+            self.write_key(exe, image)
+        self.stamp(started)
+        dump = self.dump(image, "SlateWindows.Tests.exe.4242.dmp", 11, written=started + 60 if offset < 0 else started - 60)
+        lines = self.run_script("Collect")
+        if offset < 0:
+            self.assertIn(f"moved SlateWindows.Tests.exe.4242.dmp (11 bytes) from {image}", lines)
+        else:
+            self.assertTrue(dump.exists())
+            self.assertTrue([line for line in lines if line.startswith("left SlateWindows.Tests.exe.4242.dmp in ")
+                             and "before the test window began at" in line], lines)
 
     def test_collect_warns_for_each_dump_it_leaves_when_the_arm_did_not_run(self) -> None:
         image = self.folder("slate-dumps")
