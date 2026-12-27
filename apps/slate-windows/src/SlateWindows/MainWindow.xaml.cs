@@ -782,7 +782,9 @@ public partial class MainWindow : Window
         if (_viewModel.FileSidebar is { } sidebar
             && FilesRowAt(e.NewFocus as DependencyObject, (DependencyObject)sender) is { } row)
         {
-            sidebar.KeysTookRow(row, list);
+            // Plan 47 CB-46 (#1955): the reader's own landing frees the Delete
+            // key on the row it lands on.
+            sidebar.KeysTookRow(row, list, readersOwn: SelectorFocus.IsForTheReader);
         }
     }
 
@@ -948,13 +950,8 @@ public partial class MainWindow : Window
             // Plan 47 CB-46 (#1955): when the file the keys were on went, whatever
             // removed it, the row this landing puts them on holds the Delete key
             // back (FilesSidebarViewModel.TheDeleteKeyIsHeldBack).
-            string? keysWereOn = _observedFileSidebar?.KeysTookKey;
-            _ = LandNearVanishedSelection(vanished.Survivor);
-            if (!vanished.Reveal && !vanished.Successor && FilesRowHoldingTheKeys() is { } landed)
-            {
-                _observedFileSidebar?.KeysLandedAfterARemoval(landed, keysWereOn);
-            }
-
+            FileTreeNodeViewModel? survivor = vanished.Survivor;
+            _ = LandHoldingTheDeleteKey(() => LandNearVanishedSelection(survivor));
             return;
         }
 
@@ -1887,7 +1884,9 @@ public partial class MainWindow : Window
             if (boundary == WorkspaceFocusBoundary.Files)
             {
                 WorkspaceColumns.UpdateLayout();
-                _ = LandOnFilesTree();
+                // Plan 47 CB-46 (#1955): Ctrl+Alt+Left into the Files pane is the
+                // reader's own landing, so a row it lands on takes the Delete key.
+                _ = SelectorFocus.ForTheReader(LandOnFilesTree);
             }
             else if (_viewModel.Workspace is WorkspaceViewModel workspace
                 && workspace.ConnectionsLeafIsActive()
@@ -2726,10 +2725,53 @@ public partial class MainWindow : Window
     /// (<see cref="RegionFocusGuard.LandInScopesOf"/>), so a dead token
     /// lands in its own region, not in the editor. False when neither took
     /// the keys: the caller's last resort then runs.</summary>
+    /// <remarks>Plan 47 CB-46 (#1955): a return of Slate's own, so the Files
+    /// row it lands on holds the Delete key back unless it is the selection or
+    /// the row the keys were on (<see cref="LandHoldingTheDeleteKey"/>).</remarks>
     internal bool LandToken(IInputElement? token) =>
         token is not null
         && !ReferenceEquals(token, this)
-        && (TryFocus(token) || RegionFocusGuard.LandInScopesOf(token));
+        && LandHoldingTheDeleteKey(() => TryFocus(token) || RegionFocusGuard.LandInScopesOf(token));
+
+    /// <summary>Plan 47 CB-46 (#1955): runs <paramref name="land"/>, a landing
+    /// of Slate's own: R-9's landing, a palette's or a sheet's return
+    /// (<see cref="LandToken"/>), the Files pane's guard, the filter results'
+    /// keeper, and every landing through <see cref="LandOnFilesTree"/> (the
+    /// tree's restore, Escape in the name box, Move To's last resort). The
+    /// Files row it puts the keys on holds the Delete key back unless it is
+    /// the selection or the row the keys were on
+    /// (<see cref="FilesSidebarViewModel.SlateLandedTheKeysOn"/>): Slate put
+    /// the keys there, the reader did not. Inside a landing marked for the
+    /// reader (<see cref="SelectorFocus.ForTheReader{T}"/>) or for Slate, it
+    /// only lands: the outermost landing decides. The reader's own landing on
+    /// the row the keys are already on moves no keys, so it frees the Delete
+    /// key here. Nothing is said.</summary>
+    private bool LandHoldingTheDeleteKey(Func<bool> land)
+    {
+        if (SelectorFocus.InAnOwnedLanding)
+        {
+            bool inside = land();
+            if (inside && SelectorFocus.IsForTheReader && FilesRowHoldingTheKeys() is not null)
+            {
+                _observedFileSidebar?.TheReaderLandedOnAFilesRow();
+            }
+
+            return inside;
+        }
+
+        FilesSidebarViewModel? sidebar = _observedFileSidebar;
+        string? keysWereOn = sidebar?.KeysTookKey;
+        bool landed = SelectorFocus.ForSlate(land);
+        if (landed
+            && sidebar is not null
+            && ReferenceEquals(_observedFileSidebar, sidebar)
+            && FilesRowHoldingTheKeys() is { } row)
+        {
+            sidebar.SlateLandedTheKeysOn(row, keysWereOn);
+        }
+
+        return landed;
+    }
 
     /// <summary>The element that held the keys before they came to rest on nothing, by
     /// where WPF keeps it: the focused element of the topmost sheet or overlay on screen,

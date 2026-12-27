@@ -1101,6 +1101,7 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
     private long _choiceIntent;
     private readonly HashSet<FileTreeNodeViewModel> _goneRows = new(ReferenceEqualityComparer.Instance);
     private string? _landedAfterARemoval;
+    private KeysRowList _landedList;
     private FileTreeNodeViewModel? _closing;
     private string? _nameBoxPath;
     private string? _nameBoxName;
@@ -1156,7 +1157,7 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
     /// keeps what the box holds, as a selection's re-seat does
     /// (<see cref="SelectSilently"/>). Nothing is said, opened or
     /// selected.</summary>
-    internal void KeysTookRow(FileTreeNodeViewModel row, KeysRowList list)
+    internal void KeysTookRow(FileTreeNodeViewModel row, KeysRowList list, bool readersOwn)
     {
         _closing = null;
         FileTreeNodeViewModel? before = ChosenRow();
@@ -1164,7 +1165,8 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
         _lastOnKey = KeyOf(row, list);
         // Plan 47 CB-46 (#1955): an arrival on the row the Delete key is held
         // back on keeps it held; any other arrival ends that.
-        _landedAfterARemoval = list == KeysRowList.Tree && _lastOnKey == _landedAfterARemoval ? _lastOnKey : null;
+        // The reader's own landing (readersOwn) ends it on that row too.
+        _landedAfterARemoval = !readersOwn && list == _landedList && _lastOnKey == _landedAfterARemoval ? _lastOnKey : null;
         _lastOnNamesAnEntry = row is { IsPlaceholder: false, IsGroupHeader: false };
         _keysOnList = list;
         _keysOnKey = _lastOnKey;
@@ -1216,18 +1218,26 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
     /// and now take the chosen row.</summary>
     internal void KeysLeftAFilesRow() => RaiseCommandStates();
 
-    /// <summary>Plan 47 CB-46 (#1955): after the file of the row the keys
-    /// were on goes, the Delete key in the tree does nothing, says nothing and
-    /// chooses nothing on the row R-9's landing then puts the keys on, whatever
-    /// removed the file (<see cref="KeysLandedAfterARemoval"/>), until a choice
-    /// or the keys' arrival on another row; and after Slate's own trash, on the
-    /// trashed row while the tree still shows it
+    /// <summary>Plan 47 CB-46 (#1955): the Delete key does nothing, says
+    /// nothing and chooses nothing on a row a landing of Slate's own put the
+    /// keys on, in the tree, the filter results or the dual pane, when that
+    /// row is neither the selection nor the row they were on
+    /// (<see cref="SlateLandedTheKeysOn"/>): R-9's landing, a palette's or a
+    /// sheet's return, the Files pane's guard, the tree's restore, Escape in
+    /// the name box. Slate put the keys there; the reader did not. That holds
+    /// until a choice or the reader's own landing on a row, that one included
+    /// (<see cref="KeysTookRow"/>). After Slate's own trash it holds on the
+    /// trashed row too, while the tree still shows it
     /// (<see cref="SlateDeletedTheKeysFile"/>). Main does the same: neither row
-    /// is its selection. So a Delete held down, or pressed again at once,
+    /// is its selection, and in the results and the dual pane its Delete key
+    /// trashes nothing. So a Delete held down, or pressed again at once,
     /// trashes one file, and a row the reader moved to before the update took
     /// it.</summary>
     internal bool TheDeleteKeyIsHeldBack => SlateDeletedTheKeysFile
-        || (_landedAfterARemoval is { } landed && KeysRowProbe?.Invoke() is { } row && TreeKeyOf(row) == landed);
+        || (_landedAfterARemoval is { } landed
+            && KeysRowProbe?.Invoke() is { } row
+            && ListOf(row) == _landedList
+            && KeyOf(row, _landedList) == landed);
 
     /// <summary>Whether Slate's own delete took the file of the row the keys
     /// took last (<see cref="KeysRowFollows"/>).</summary>
@@ -1237,16 +1247,31 @@ internal sealed partial class FilesSidebarViewModel : BindableBase
     /// rename or move and taken by its delete (<see cref="KeysRowFollows"/>).</summary>
     internal string? KeysTookKey => _keysOnKey;
 
-    /// <summary>Plan 47 CB-46 (#1955): R-9's landing put the keys on
-    /// <paramref name="row"/> after the row they were on, at
-    /// <paramref name="keysWereOn"/>, left the tree. Recorded when the row is
-    /// another file's, which the reader has not reached, and not the
-    /// selection, which main's Delete key takes; whatever removed the file and
-    /// whenever Slate's own delete reached its records. The same file's row,
-    /// moved or rebuilt by the update, is the row the keys were on: the record
-    /// stays as it was, held when that row was the landed row.</summary>
-    internal void KeysLandedAfterARemoval(FileTreeNodeViewModel row, string? keysWereOn) =>
-        _landedAfterARemoval = ReferenceEquals(row, SelectedNode) || TreeKeyOf(row) == keysWereOn ? _landedAfterARemoval : TreeKeyOf(row);
+    /// <summary>Plan 47 CB-46 (#1955): a landing of Slate's own put the keys
+    /// on <paramref name="row"/>, a row of the tree, the filter results or the
+    /// dual pane, from the row they took last, at
+    /// <paramref name="keysWereOn"/>. Recorded with its list when the row is
+    /// neither the selection, which main's Delete key takes, nor the row the
+    /// keys were on. The same file's row, moved or rebuilt by an update, is
+    /// the row the keys were on: the record stays as it was, held when that
+    /// row was the landed row.</summary>
+    internal void SlateLandedTheKeysOn(FileTreeNodeViewModel row, string? keysWereOn)
+    {
+        KeysRowList list = ListOf(row);
+        string key = KeyOf(row, list);
+        if (!ReferenceEquals(row, SelectedNode) && key != keysWereOn)
+        {
+            _landedList = list;
+            _landedAfterARemoval = key;
+        }
+    }
+
+    /// <summary>Plan 47 CB-46 (#1955): the reader's own landing ended on a
+    /// Files row, which ends the hold on the row Slate landed the keys on
+    /// (<see cref="TheDeleteKeyIsHeldBack"/>). A row that takes the keys ends
+    /// it in <see cref="KeysTookRow"/>; this is for the row they were already
+    /// on. A row whose file Slate's own delete took stays held.</summary>
+    internal void TheReaderLandedOnAFilesRow() => _landedAfterARemoval = null;
 
     /// <summary>Plan 47 CB-46 (#1955): the window's tree, when it has one:
     /// whether it shows <paramref name="row"/> closed. Read only while the

@@ -76,7 +76,12 @@ internal class LandingTreeView : TreeView
         _handingOn = true;
         try
         {
-            e.Handled = SelectorFocus.LandOnStop(this);
+            // Plan 47 CB-46 (#1955): keys moving here from a live element (Tab)
+            // are the reader's own landing; keys given back from nothing (the
+            // window's return, a removed row) are not.
+            e.Handled = e.OldFocus is DependencyObject before && PresentationSource.FromDependencyObject(before) is not null
+                ? SelectorFocus.ForTheReader(() => SelectorFocus.LandOnStop(this))
+                : SelectorFocus.LandOnStop(this);
         }
         finally
         {
@@ -138,7 +143,8 @@ internal class LandingTreeViewAutomationPeer(TreeView owner) : TreeViewAutomatio
 {
     protected override void SetFocusCore()
     {
-        if (!SelectorFocus.LandOnStop(Owner))
+        // Plan 47 CB-46 (#1955): UI Automation's SetFocus is the reader's own landing.
+        if (!SelectorFocus.ForTheReader(() => SelectorFocus.LandOnStop(Owner)))
         {
             throw new InvalidOperationException("The tree could not take the keyboard focus.");
         }

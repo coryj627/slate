@@ -127,11 +127,63 @@ internal static class SelectorFocus
             return;
         }
 
-        if (!LandOnStop(container))
+        // Plan 47 CB-46 (#1955): a click is the reader's own landing.
+        if (!ForTheReader(() => LandOnStop(container)))
         {
             // No row could take them (none realized yet): the keys stay
             // where they were — a click owes no stable stop of its own, and
             // the bare list is never one (R-5).
+        }
+    }
+
+    /// <summary>Plan 47 CB-46 (#1955): whom the landing running on this UI
+    /// thread is for, set by its outermost wrapper
+    /// (<see cref="ForTheReader{T}"/>, <see cref="ForSlate{T}"/>).</summary>
+    [ThreadStatic]
+    private static LandingOwner _landingOwner;
+
+    private enum LandingOwner
+    {
+        None,
+        Reader,
+        Slate,
+    }
+
+    /// <summary>Plan 47 CB-46 (#1955): whether the landing running now is the
+    /// reader's own, an arrival they made (F6, Ctrl+Alt+Left, Tab onto a
+    /// tree, a click on a list's or a tree's empty area, UI Automation's
+    /// SetFocus), not one Slate chose.</summary>
+    internal static bool IsForTheReader => _landingOwner == LandingOwner.Reader;
+
+    /// <summary>Plan 47 CB-46 (#1955): whether a landing marked for the reader
+    /// or for Slate is running now.</summary>
+    internal static bool InAnOwnedLanding => _landingOwner != LandingOwner.None;
+
+    /// <summary>Plan 47 CB-46 (#1955): runs <paramref name="land"/> as the
+    /// reader's own landing (<see cref="IsForTheReader"/>), unless it runs
+    /// inside another marked landing, whose mark stands.</summary>
+    internal static T ForTheReader<T>(Func<T> land) => Owned(LandingOwner.Reader, land);
+
+    /// <summary>Plan 47 CB-46 (#1955): runs <paramref name="land"/> as a
+    /// landing of Slate's own, unless it runs inside another marked landing,
+    /// whose mark stands.</summary>
+    internal static T ForSlate<T>(Func<T> land) => Owned(LandingOwner.Slate, land);
+
+    private static T Owned<T>(LandingOwner owner, Func<T> land)
+    {
+        if (_landingOwner != LandingOwner.None)
+        {
+            return land();
+        }
+
+        _landingOwner = owner;
+        try
+        {
+            return land();
+        }
+        finally
+        {
+            _landingOwner = LandingOwner.None;
         }
     }
 
@@ -489,13 +541,20 @@ internal static class SelectorFocus
     /// <param name="reLandPublications">False where the region restores
     /// its own publications (the Citations leaf): only the notices' hand-off
     /// is kept.</param>
+    /// <param name="landThrough">Plan 47 CB-46 (#1955): runs each landing
+    /// the keeper makes, on its rows and through
+    /// <paramref name="landInScope"/>, for a region that marks the landings
+    /// of Slate's own: the Files filter's results hold the Delete key on the
+    /// row such a landing puts the keys on. Null lands them as they
+    /// are.</param>
     internal static void KeepKeysThroughPublications(
         UIElement scope,
         IReadOnlyList<ItemsControl> rows,
         IReadOnlyList<UIElement> notices,
         Func<bool> landInScope,
-        bool reLandPublications = true) =>
-        new PublicationKeeper(scope, rows, notices, landInScope, reLandPublications).Attach();
+        bool reLandPublications = true,
+        Func<Func<bool>, bool>? landThrough = null) =>
+        new PublicationKeeper(scope, rows, notices, landInScope, reLandPublications, landThrough).Attach();
 
     /// <summary>The containers a publication keeper declines hand-overs
     /// for.</summary>
@@ -511,7 +570,8 @@ internal static class SelectorFocus
         IReadOnlyList<ItemsControl> rows,
         IReadOnlyList<UIElement> notices,
         Func<bool> landInScope,
-        bool reLandPublications)
+        bool reLandPublications,
+        Func<Func<bool>, bool>? landThrough)
     {
         /// <summary>The keys are in the scope, or were stranded from it — not
         /// taken since by a claim anywhere else.</summary>
@@ -598,9 +658,9 @@ internal static class SelectorFocus
                 _ = scope.Dispatcher.InvokeAsync(
                     () =>
                     {
-                        if (ReferenceEquals(Keyboard.FocusedElement, notice) && !IsAStop(notice) && !HandOff())
+                        if (ReferenceEquals(Keyboard.FocusedElement, notice) && !IsAStop(notice))
                         {
-                            _ = landInScope();
+                            _ = RunLanding(() => HandOff() || landInScope());
                         }
                     },
                     DispatcherPriority.Normal);
@@ -649,16 +709,15 @@ internal static class SelectorFocus
                     // loaded, AR-6) when a publication brings rows only to
                     // the sibling: no row departs, so no hand-over is
                     // declined, and only this lands them.
-                    _ = landInScope();
+                    _ = RunLanding(landInScope);
                     return;
                 }
 
                 // A populated list: its row. An empty one: its notice once
                 // that is a stop; stranded keys come back to it even so.
-                if ((list.HasItems || stranded || notices.Any(IsAStop))
-                    && !FocusFirstOrSelectedItem(list, [.. notices]))
+                if (list.HasItems || stranded || notices.Any(IsAStop))
                 {
-                    _ = landInScope();
+                    _ = RunLanding(() => FocusFirstOrSelectedItem(list, [.. notices]) || landInScope());
                 }
 
                 return;
@@ -671,19 +730,20 @@ internal static class SelectorFocus
                 // land the guard's way first: the element's own landing, its
                 // scopes' (RegionFocusGuard, which WPF's later re-evaluation
                 // would otherwise reach only after this).
-                if (!(focused is UIElement off && RegionFocusGuard.LandStranded(off)))
-                {
-                    _ = landInScope();
-                }
+                _ = RunLanding(() => (focused is UIElement off && RegionFocusGuard.LandStranded(off)) || landInScope());
 
                 return;
             }
 
             if (bare!.HasItems)
             {
-                _ = landInScope();
+                _ = RunLanding(landInScope);
             }
         }
+
+        /// <summary>Plan 47 CB-46 (#1955): one landing of the keeper's own,
+        /// through the region's <c>landThrough</c> when it has one.</summary>
+        private bool RunLanding(Func<bool> land) => landThrough is null ? land() : landThrough(land);
 
         /// <summary>Another visible list of the scope with rows, if
         /// any.</summary>
