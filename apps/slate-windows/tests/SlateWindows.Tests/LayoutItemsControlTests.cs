@@ -261,7 +261,10 @@ public sealed class LayoutItemsControlTests
     /// its peer (in the refill and the swap, WPF hands the peer of an equal item to the new
     /// record). Clear, a refill, a swapped source and an Add reset through ContainersGenerated
     /// already; they stay as guards. The host is in no window, so no client can connect
-    /// it.</summary>
+    /// it. #2132: an item peer holds an item that is not a UIElement weakly, so the fact
+    /// keeps the records it started with until its last assertion, and runs a full
+    /// collection between the change and the reset: a record the collector took while the
+    /// reset was queued left WPF no equal item to hand its peer to.</summary>
     [Theory]
     [InlineData("remove")]
     [InlineData("replace")]
@@ -278,6 +281,7 @@ public sealed class LayoutItemsControlTests
         LayoutItemsControl host = LaidOutAlone(rows);
         AutomationPeer hostPeer = UIElementAutomationPeer.CreatePeerForElement(host);
         Dictionary<string, AutomationPeer> before = ReadLikeAClient(hostPeer);
+        Row[] held = [.. rows];
 
         switch (change)
         {
@@ -313,6 +317,7 @@ public sealed class LayoutItemsControlTests
             default:
                 throw new ArgumentOutOfRangeException(nameof(change), change, "no such change");
         }
+        CollectEverything();
         Drain();
 
         Row[] items = [.. host.Items.Cast<Row>()];
@@ -327,7 +332,17 @@ public sealed class LayoutItemsControlTests
                 Assert.Same(kept, peer);
             }
         }
+        GC.KeepAlive(held);
     });
+
+    /// <summary>#2132: a full, blocking collection with finalizers run, as a loaded
+    /// test host can run one at any point.</summary>
+    private static void CollectEverything()
+    {
+        GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true);
+        GC.WaitForPendingFinalizers();
+        GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true);
+    }
 
     /// <summary>#1860, the issue's schedule: the host's peer is read in process while no
     /// UI Automation client has connected the window, a row is removed, and a client then

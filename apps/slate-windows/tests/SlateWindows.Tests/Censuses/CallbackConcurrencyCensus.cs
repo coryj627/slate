@@ -44,7 +44,10 @@ public class CallbackConcurrencyCensus
         using var scanToken = new CancelToken();
         var scanTask = StartDedicated(() =>
         {
-            startBarrier.SignalAndWait();
+            if (!startBarrier.SignalAndWait(Parks.Bound))
+            {
+                throw new TimeoutException("the scan thread's start barrier ran out before the other storm threads reached it");
+            }
             Volatile.Write(ref scanThreadId, Environment.CurrentManagedThreadId);
             try
             {
@@ -58,7 +61,10 @@ public class CallbackConcurrencyCensus
         int saveThreadId = 0;
         var saveTask = StartDedicated(() =>
         {
-            startBarrier.SignalAndWait();
+            if (!startBarrier.SignalAndWait(Parks.Bound))
+            {
+                throw new TimeoutException("the save thread's start barrier ran out before the other storm threads reached it");
+            }
             Volatile.Write(ref saveThreadId, Environment.CurrentManagedThreadId);
             try
             {
@@ -78,7 +84,10 @@ public class CallbackConcurrencyCensus
         });
         var invokeTask = StartDedicated(() =>
         {
-            startBarrier.SignalAndWait();
+            if (!startBarrier.SignalAndWait(Parks.Bound))
+            {
+                throw new TimeoutException("the invoke thread's start barrier ran out before the other storm threads reached it");
+            }
             try
             {
                 int n = 0;

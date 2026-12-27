@@ -654,7 +654,7 @@ public sealed class EditorPopoverPresenceAndSwapTests
         WindowActivation.ComeBack(host.Shell);
         host.Settle();
 
-        UIElement first = Assert.IsAssignableFrom<UIElement>(FirstStopIn(loading.Preview));
+        UIElement first = TheCardsHeader(loading.Preview);
         Assert.True(
             ReferenceEquals(first, Keyboard.FocusedElement),
             $"the keys came back to {Describe(Keyboard.FocusedElement)}, not to the card's first stop, {Describe(first)}");
@@ -688,7 +688,7 @@ public sealed class EditorPopoverPresenceAndSwapTests
         Assert.True(PumpedDispatcher.PumpUntil(() => !palette.IsOpen, TimeSpan.FromSeconds(10)), "premise: the palette did not close");
         host.Settle();
 
-        UIElement first = Assert.IsAssignableFrom<UIElement>(FirstStopIn(loading.Preview));
+        UIElement first = TheCardsHeader(loading.Preview);
         Assert.True(
             ReferenceEquals(first, Keyboard.FocusedElement),
             $"the palette's dismissal left the keys on {Describe(Keyboard.FocusedElement)}, not on the card's first stop, {Describe(first)}");
@@ -757,7 +757,7 @@ public sealed class EditorPopoverPresenceAndSwapTests
         Assert.True(PumpedDispatcher.PumpUntil(() => !IsOpen(), TimeSpan.FromSeconds(10)), $"premise: Escape did not close {overlay}");
         Settle();
 
-        UIElement first = Assert.IsAssignableFrom<UIElement>(FirstStopIn(loading.Preview));
+        UIElement first = TheCardsHeader(loading.Preview);
         Assert.True(
             ReferenceEquals(first, Keyboard.FocusedElement),
             $"{overlay}'s Escape left the keys on {Describe(Keyboard.FocusedElement)}, not on the card's first stop, {Describe(first)}");
@@ -781,7 +781,7 @@ public sealed class EditorPopoverPresenceAndSwapTests
 
         Assert.True(loading.Interactions.HasPopoverEmbed, "premise: the preview did not resolve to a card");
         Assert.False(body.IsVisible, "premise: the loading body is still drawn");
-        UIElement first = Assert.IsAssignableFrom<UIElement>(FirstStopIn(loading.Preview));
+        UIElement first = TheCardsHeader(loading.Preview);
         Assert.True(
             ReferenceEquals(first, Keyboard.FocusedElement),
             $"the keys are on {Describe(Keyboard.FocusedElement)}, not on the card's first stop, {Describe(first)}");
@@ -836,7 +836,7 @@ public sealed class EditorPopoverPresenceAndSwapTests
         }
 
         Assert.True(preview.Content is UIElement { IsEnabled: false }, "premise: the card's content was not turned off");
-        Assert.True(FirstStopIn(preview) is null, $"premise: the card still offers a stop, {Describe(FirstStopIn(preview))}");
+        Assert.False(TheCardsHeader(preview).IsEnabled, "premise: the card's header still takes the keys");
         Assert.True(
             ReferenceEquals(preview, Keyboard.FocusedElement),
             $"the keys are on {Describe(Keyboard.FocusedElement)}, not on the preview");
@@ -1090,11 +1090,28 @@ public sealed class EditorPopoverPresenceAndSwapTests
         }
     }
 
-    /// <summary>The first element under <paramref name="root"/>, in the order
-    /// Tab visits them, that can take the keys.</summary>
-    internal static UIElement? FirstStopIn(DependencyObject root) =>
-        ShownShell.Descendants(root).OfType<UIElement>().FirstOrDefault(element =>
-            element.Focusable && element.IsVisible && element.IsEnabled && KeyboardNavigation.GetIsTabStop(element));
+    /// <summary>The title of the card <see cref="SourceText"/>'s embed resolves
+    /// to, as its header names it.</summary>
+    internal const string TheCardsTitle = "Embedded section: Destination from target.md";
+
+    /// <summary>Where the keys land on a resolved card, fixed rather than worked
+    /// out by the rule the popover's host lands them by (the first verdict's nit
+    /// 5 on CB-38b): the toggle of the card's own expander, its header, named
+    /// for the card's title. PR #2104's NVDA pass recorded "Embedded section:
+    /// Destination from slow.md, grouping, expanded" there.</summary>
+    internal static System.Windows.Controls.Primitives.ToggleButton TheCardsHeader(DependencyObject view)
+    {
+        Expander card = Assert.IsType<Expander>(Assert.IsAssignableFrom<ContentControl>(view).Content);
+        Assert.Equal(TheCardsTitle, AutomationProperties.GetName(card));
+        return TheHeaderOf(card);
+    }
+
+    /// <summary>The toggle of <paramref name="expander"/>'s own template, the
+    /// header a reader tabs to.</summary>
+    internal static System.Windows.Controls.Primitives.ToggleButton TheHeaderOf(Expander expander) =>
+        Assert.Single(
+            ShownShell.Descendants(expander).OfType<System.Windows.Controls.Primitives.ToggleButton>(),
+            toggle => ReferenceEquals(toggle.TemplatedParent, expander));
 
     /// <summary>The embed preview's resolve, parked in the workers' fault seam
     /// for every tab the workspace builds from now on, until

@@ -5253,7 +5253,10 @@ public sealed class CanvasDocumentTests : IDisposable
 
     /// <summary>A shown, laid-out window: containers exist, focus is
     /// real, and a raised key event has a live PresentationSource.</summary>
-    private static HostedWindow Host(UIElement content, bool active = true)
+    /// <param name="outOfThePointersReach">#2088: the window sits off every
+    /// screen, so the real pointer, wherever it rests, never moves over the
+    /// board or leaves it.</param>
+    private static HostedWindow Host(UIElement content, bool active = true, bool outOfThePointersReach = false)
     {
         var window = new Window
         {
@@ -5264,6 +5267,13 @@ public sealed class CanvasDocumentTests : IDisposable
             WindowStyle = WindowStyle.None,
             ShowActivated = false,
         };
+        if (outOfThePointersReach)
+        {
+            window.WindowStartupLocation = WindowStartupLocation.Manual;
+            window.Left = -20_000;
+            window.Top = -20_000;
+        }
+
         window.Show();
         if (active)
         {
@@ -5274,9 +5284,30 @@ public sealed class CanvasDocumentTests : IDisposable
         return new HostedWindow(window);
     }
 
+    /// <summary>
+    /// #2088: a board for a fact on its pointer tooltip, which the fact
+    /// drives through the board's pointer seams alone. The real pointer took
+    /// part twice in whole runs: the window sat where the desktop put it, so
+    /// a resting pointer could move over the board (its hover answers a real
+    /// move) or stand where the tooltip opened (the tooltip's chrome holds
+    /// the tooltip open on a real enter), and a tooltip the fact expected
+    /// closed stayed open. The window sits off every screen, and the
+    /// tooltip's chrome takes no pointer, since a popup is kept on a screen
+    /// even when its board is not.
+    /// </summary>
+    private static HostedWindow TooltipBoardHost(CanvasSurfaceView surface)
+    {
+        HostedWindow host = Host(surface, outOfThePointersReach: true);
+        surface.VisualForTests.TooltipChromeForTests.IsHitTestVisible = false;
+        return host;
+    }
+
     private sealed class HostedWindow(Window window) : IDisposable
     {
         internal void UpdateLayout() => window.UpdateLayout();
+
+        /// <summary>The window's place and size on the desktop, in device-independent units.</summary>
+        internal Rect Bounds => new(window.Left, window.Top, window.ActualWidth, window.ActualHeight);
 
         internal void Activate() => WindowActivation.Activate(window);
 
@@ -5581,7 +5612,7 @@ public sealed class CanvasDocumentTests : IDisposable
         CanvasDocumentViewModel document = NewDocument(name);
         document.Load();
         var surface = new CanvasSurfaceView { Model = document };
-        HostedWindow host = Host(surface);
+        HostedWindow host = TooltipBoardHost(surface);
         document.ShowSurface(CanvasSurfaceKind.Visual);
         host.UpdateLayout();
         PumpUntil(() => surface.VisualForTests.Engine.Current is { Source.Loaded: not null } state && state.Viewport.ViewWidth > 0);
@@ -5593,6 +5624,26 @@ public sealed class CanvasDocumentTests : IDisposable
             && state.Viewport.SameGeometry(surface.VisualForTests.Engine.CommittedViewport));
         return (document, surface, host);
     }
+
+    /// <summary>#2088: the chip facts' board is out of the real pointer's reach: its window lies
+    /// off every screen of the desktop, and its tooltip's chrome takes no pointer.</summary>
+    [Fact]
+    public void TheChipFactsBoardIsOutOfTheRealPointersReach() => RunSta(() =>
+    {
+        WriteChipCanvas("chipreach.canvas", [ChipCard("a", "A", 0, 0), ChipCard("b", "B", 600, 0)], [ChipEdge("e1", "a", "b", LongLabel)]);
+        (CanvasDocumentViewModel document, CanvasSurfaceView surface, HostedWindow host) = OpenChipBoard("chipreach.canvas");
+        using (host)
+        {
+            var desktop = new Rect(
+                SystemParameters.VirtualScreenLeft,
+                SystemParameters.VirtualScreenTop,
+                SystemParameters.VirtualScreenWidth,
+                SystemParameters.VirtualScreenHeight);
+            Assert.False(host.Bounds.IntersectsWith(desktop), $"the chip board's window at {host.Bounds} lies on the desktop at {desktop}.");
+            Assert.False(surface.VisualForTests.TooltipChromeForTests.IsHitTestVisible, "the chip board's tooltip takes the real pointer.");
+        }
+        document.Shutdown();
+    });
 
     /// <summary>Plan 47 CB-36 (#1721, the owner's answer 3): the pointer on a cut-off chip shows the
     /// connection's full label in the board's tooltip, flush below the chip, and Esc's surface
@@ -6085,7 +6136,7 @@ public sealed class CanvasDocumentTests : IDisposable
         CanvasDocumentViewModel document = NewDocument("longtitle.canvas");
         document.Load();
         var surface = new CanvasSurfaceView { Model = document };
-        using HostedWindow host = Host(surface);
+        using HostedWindow host = TooltipBoardHost(surface);
         document.ShowSurface(CanvasSurfaceKind.Visual);
         host.UpdateLayout();
         PumpUntil(() => surface.VisualForTests.Engine.Current is not null);

@@ -3546,7 +3546,7 @@ identities `A11yEventIdentity` renders stay the RENDERING corpus
 (`A11yCorpusCensus`). A site is `file#member`; a fact is a Windows test
 that constructs the key; a note names the owner-recorded designation
 where a platform never fires the key.
-
+<!-- canvas-trigger-ledger:start -->
 | Key | mac site(s) | Windows site(s) | Windows fact(s) | Note |
 |---|---|---|---|---|
 | `CanvasMovedTo` | `AppState+CanvasNavigation.swift#canvasSelect`, `CanvasAnnouncer.swift#coalescingClass`, `CanvasOutlineView.swift#announceMove` (+1) | `CanvasAnnouncer.cs#CoalescingClassOf`, `CanvasDocumentViewModel.cs#SelectNode` | `A11yCorpusCensus.cs#Corpus`, `CanvasAnnouncerTests.cs#MovedTo`, `CanvasAnnouncerTests.cs#TheCardReferenceMatchesCoresOwnComposition` (+4) |  |
@@ -3664,7 +3664,7 @@ where a platform never fires the key.
 | `CanvasLoadedReadOnly` | `CanvasDocument.swift#loadAnnouncement` | `CanvasDocumentViewModel.cs#PublishReady`, `CanvasDocumentViewModel.cs#ReadOnlyBannerText` | `A11yCorpusCensus.cs#Corpus`, `RecoveredCanvasTests.cs#TwoPanesShareOneRecoveryNoticeAndItsAccessibleBannerText` |  |
 | `CanvasEmptyOnboarding` | `CanvasContainerView.swift#emptyOnboarding` | `CanvasDocumentViewModel.cs#EmptyOnboardingText` | `A11yCorpusCensus.cs#Corpus`, `CanvasAnnouncerTests.cs#LabelRenderingPostsNothingAndReturnsCoresText`, `CanvasDocumentTests.cs#AnEmptyCanvasCarriesTheOnboardingCopyFromCore` |  |
 | `CanvasWhereAmI` | `AppState+Canvas.swift#canvasWhereAmI`, `SlateCommands.swift#registerStructural` | `CanvasNavigator.cs#WhereAmI` | `A11yCorpusCensus.cs#Corpus` |  |
-
+<!-- canvas-trigger-ledger:end -->
 ### THE FREEZE — read this first
 
 **This section is CLOSED to further prose revision.** It is the ratified

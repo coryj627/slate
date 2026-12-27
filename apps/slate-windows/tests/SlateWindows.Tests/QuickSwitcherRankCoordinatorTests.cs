@@ -62,6 +62,7 @@ public sealed class QuickSwitcherRankCoordinatorTests
         using VaultSession session = VaultSession.OpenFilesystem(fixture.Root);
         using var firstStarted = new ManualResetEventSlim();
         using var releaseFirst = new ManualResetEventSlim();
+        bool firstRanOut = false;
         using var secondStarted = new ManualResetEventSlim();
         var context = new PumpSynchronizationContext();
         var coordinator = new QuickSwitcherRankCoordinator();
@@ -80,7 +81,10 @@ public sealed class QuickSwitcherRankCoordinatorTests
                 if (query.Length == 0)
                 {
                     firstStarted.Set();
-                    releaseFirst.Wait();
+                    if (!releaseFirst.Wait(Parks.Bound))
+                    {
+                        Volatile.Write(ref firstRanOut, true);
+                    }
                     throw new InvalidOperationException("sensitive stale rank failure");
                 }
 
@@ -137,6 +141,8 @@ public sealed class QuickSwitcherRankCoordinatorTests
         {
             releaseFirst.Set();
         }
+
+        Assert.False(Volatile.Read(ref firstRanOut), "the first rank's park ran out before the fact released it");
     }
 
     [Fact]
@@ -146,6 +152,7 @@ public sealed class QuickSwitcherRankCoordinatorTests
         using VaultSession session = VaultSession.OpenFilesystem(fixture.Root);
         using var firstStarted = new ManualResetEventSlim();
         using var releaseFirst = new ManualResetEventSlim();
+        bool firstRanOut = false;
         using var secondStarted = new ManualResetEventSlim();
         var context = new PumpSynchronizationContext();
         var firstAnnouncements = new List<A11yEvent>();
@@ -160,7 +167,10 @@ public sealed class QuickSwitcherRankCoordinatorTests
             try
             {
                 firstStarted.Set();
-                releaseFirst.Wait();
+                if (!releaseFirst.Wait(Parks.Bound))
+                {
+                    Volatile.Write(ref firstRanOut, true);
+                }
                 return Page("first.md");
             }
             finally
@@ -243,6 +253,8 @@ public sealed class QuickSwitcherRankCoordinatorTests
             releaseFirst.Set();
             first.Dispose();
         }
+
+        Assert.False(Volatile.Read(ref firstRanOut), "the first rank's park ran out before the fact released it");
     }
 
     [Fact]
@@ -251,13 +263,17 @@ public sealed class QuickSwitcherRankCoordinatorTests
         var coordinator = new QuickSwitcherRankCoordinator();
         using var firstStarted = new ManualResetEventSlim();
         using var releaseFirst = new ManualResetEventSlim();
+        bool firstRanOut = false;
         int queuedEntries = 0;
 
         Task<SwitcherRankPage> first = coordinator.RankAsync(
             () =>
             {
                 firstStarted.Set();
-                releaseFirst.Wait();
+                if (!releaseFirst.Wait(Parks.Bound))
+                {
+                    Volatile.Write(ref firstRanOut, true);
+                }
                 return Page("first.md");
             },
             CancellationToken.None);
@@ -286,6 +302,8 @@ public sealed class QuickSwitcherRankCoordinatorTests
         }
 
         Assert.Equal(0, Volatile.Read(ref queuedEntries));
+
+        Assert.False(Volatile.Read(ref firstRanOut), "the first rank's park ran out before the fact released it");
     }
 
     [Fact]

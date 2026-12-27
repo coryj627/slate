@@ -40,7 +40,7 @@ public sealed class CanvasPresentationEngineTests
             }
         });
         worker.Start();
-        worker.Join(TimeSpan.FromSeconds(10));
+        Assert.True(worker.Join(TimeSpan.FromSeconds(10)), "the worker's commit did not finish within 10 s");
         Assert.True(
             caught is InvalidOperationException,
             "a worker-thread commit did not throw: the thread rule is the "
@@ -71,7 +71,7 @@ public sealed class CanvasPresentationEngineTests
             }
         });
         worker.Start();
-        worker.Join(TimeSpan.FromSeconds(10));
+        Assert.True(worker.Join(TimeSpan.FromSeconds(10)), "the worker's transient commit did not finish within 10 s");
         Assert.Null(caught);
     }
 
@@ -85,7 +85,7 @@ public sealed class CanvasPresentationEngineTests
         CanvasPublication pub = CanvasPublication.Seed().WithNeedleIntent("n");
         var worker = new CanvasWorker(() => engine.OnPublicationApplied(pub));
         worker.Start();
-        worker.Join(TimeSpan.FromSeconds(10));
+        Assert.True(worker.Join(TimeSpan.FromSeconds(10)), "the worker's apply did not finish within 10 s");
         Assert.True(
             engine.Current is null,
             "premise: the worker's intake must not have committed inline — "

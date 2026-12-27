@@ -533,10 +533,12 @@ public sealed class CanvasFailureDetailTests : IDisposable
         AssertTheCardTextIsUnreadable(workspace, document);
     }
 
-    /// <summary>Find 4 through the palette: Canvas: Edit Card Text… on the
-    /// selected card core no longer holds, invoked through the palette's own
-    /// path. The command runs and fails no action: no editor opens, and the
-    /// canvas says the card's text cannot be read.</summary>
+    /// <summary>Find 4 as a palette row runs it: Canvas: Edit Card Text… on
+    /// the selected card core no longer holds, invoked by its id through the
+    /// command registry, the call the palette's row makes
+    /// (<c>PaletteCommandSource.Invoke</c>); the palette's own list and keys
+    /// are not driven. The command runs and fails no action: no editor opens,
+    /// and the canvas says the card's text cannot be read.</summary>
     [Fact]
     public void ThePalettesEditCardTextOnACardCoreNoLongerHoldsSaysItsTextIsUnreadable()
     {
@@ -553,8 +555,8 @@ public sealed class CanvasFailureDetailTests : IDisposable
         AssertTheCardTextIsUnreadable(workspace, document);
     }
 
-    /// <summary>The palette's command host over one workspace; the shell's
-    /// own commands do nothing here.</summary>
+    /// <summary>The command host the registrar registers the commands over,
+    /// for one workspace; the shell's own commands do nothing here.</summary>
     private sealed class WorkspaceCommandHost(WorkspaceViewModel workspace) : ISlateCommandHost
     {
         private static readonly ICommand Inert = new RelayCommand(_ => { }, _ => true);
