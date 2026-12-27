@@ -3784,12 +3784,13 @@ public sealed class FilesKeysRowTests
     /// x.md picked, then the palette opened by its chord; x.md deleted on disk by another program
     /// and the rescan's update published under it; the palette's close lands the keys on y.md,
     /// unselected, and holds the Delete key back there. Then, with the keys still on y.md, the
-    /// reader's landing of the Files tree by UI Automation's SetFocus on the tree. The keys stay
-    /// on y.md, so no row takes them anew. The Delete key there stages y.md, and z.md stays on
-    /// disk. (Ctrl+Alt+Left inside the Files pane is no landing: the pane is the leftmost, so
-    /// the window says no pane is there and moves nothing.)</summary>
-    [Fact]
-    public void AReadersLandingOnTheHeldRowTheKeysAreOnLetsDeleteTakeIt() => RunSta(() =>
+    /// reader's landing of the Files tree by <paramref name="route"/>: Ctrl+Alt+Left, or UI
+    /// Automation's SetFocus on the tree. The keys stay on y.md, so no row takes them anew. The
+    /// Delete key there stages y.md, and z.md stays on disk.</summary>
+    [Theory]
+    [InlineData("Ctrl+Alt+Left")]
+    [InlineData("SetFocus")]
+    public void AReadersLandingOnTheHeldRowTheKeysAreOnLetsDeleteTakeIt(string route) => RunSta(() =>
     {
         using var host = new ShownShell(("x.md", "# X\n"), ("y.md", "# Y\n"), ("z.md", "# Z\n"));
         using var pane = new KeysPane(host, deviceStateOutsideTheVault: true);
@@ -3803,7 +3804,15 @@ public sealed class FilesKeysRowTests
         TreeViewItem y = AssertTheKeysAreOnTheTreeRow("y.md");
         Assert.True(pane.Sidebar.TheDeleteKeyIsHeldBack, "premise: the palette's close left the Delete key free on y.md");
 
-        UIElementAutomationPeer.CreatePeerForElement(host.Shell.FilesTree).SetFocus();
+        if (route == "SetFocus")
+        {
+            UIElementAutomationPeer.CreatePeerForElement(host.Shell.FilesTree).SetFocus();
+        }
+        else
+        {
+            pane.Send(Key.Left, ModifierKeys.Control | ModifierKeys.Alt);
+        }
+
         host.Settle();
         Assert.Same(y, AssertTheKeysAreOnTheTreeRow("y.md"));
         Assert.NotEqual("y.md", pane.Sidebar.SelectedNode?.Path);

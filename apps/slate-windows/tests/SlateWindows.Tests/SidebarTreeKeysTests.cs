@@ -1247,6 +1247,378 @@ public sealed class SidebarTreeKeysTests : IDisposable
         Assert.Equal(0, import.WorkerRuns);
     });
 
+    /// <summary>
+    /// Plan 47 CB-46 (#2178): under a sheet, or while the palette's seal
+    /// holds, F2 on an unselected Files row seats nothing. The row keeps the
+    /// keys, the selection stays where it was, and no name field opens: a
+    /// sheet owns the moment (ArmSidebarRename), and the seal takes every key
+    /// but Escape (#1275). Under the sheet the press chooses the row, as F2
+    /// pressed on a Files row does whether or not it acts (46-65), so the
+    /// name box names it; under the seal nothing reaches the choosers, and
+    /// the box keeps what it names. The keys sit on the row here, which the
+    /// shell's sheets do not allow, so this guards the arm's own fence:
+    /// without it F2 seated the row behind the sheet, and the sheet's own arm
+    /// then opened nothing.
+    /// </summary>
+    [Theory]
+    [InlineData("Move To")]
+    [InlineData("the seal")]
+    public void F2UnderASheetOrTheSealTakesNoRow(string fence) => RunSta(() =>
+    {
+        using var host = new TreeHost(NewVault("f2-fenced"));
+        host.Initialize();
+        host.RouteKeysThroughTheShell();
+        FileTreeNodeViewModel alpha = Node(host.Sidebar, "alpha.md");
+        FileTreeNodeViewModel beta = Node(host.Sidebar, "beta.md");
+        _ = host.FocusRow(alpha);
+        CommandPaletteViewModel palette = host.Lifecycle.Palette;
+        SlateWindows.FileManagement.MoveToPickerViewModel? sheet = null;
+        try
+        {
+            if (fence == "Move To")
+            {
+                host.Sidebar.MoveToCommand.Execute(null);
+                PumpedDispatcher.PumpUntilDrained(host.Sidebar.MoveToCompletion);
+                sheet = Assert.IsType<SlateWindows.FileManagement.MoveToPickerViewModel>(host.Sidebar.MoveToSheet);
+            }
+            else
+            {
+                palette.SetModalLoop(true);
+                Assert.True(palette.IsSealed, "premise: the palette is not sealed.");
+            }
+
+            TreeViewItem row = host.FocusRowUnselected(beta);
+            int before = host.AnnouncementCount;
+            string named = sheet is not null ? beta.Name : host.Sidebar.MutationName;
+
+            bool handled = host.PressThrough(row, Key.F2);
+
+            Assert.Same(row, Keyboard.FocusedElement);
+            Assert.Same(alpha, host.Sidebar.SelectedNode);
+            Assert.False(beta.IsSelected, "F2 selected the row under the fence.");
+            Assert.Equal(named, host.Sidebar.MutationName);
+            AssertNoSelectionSaid(host, before);
+            if (sheet is not null)
+            {
+                Assert.Same(sheet, host.Sidebar.MoveToSheet);
+            }
+            else
+            {
+                Assert.True(handled, "the seal left F2 unhandled.");
+            }
+        }
+        finally
+        {
+            palette.SetModalLoop(false);
+            sheet?.CancelCommand.Execute(null);
+        }
+    });
+
+    /// <summary>
+    /// Plan 47 CB-46 (#2178; the red team's M1 on 46-18c): F2 on an
+    /// unselected folder makes it the selection, and the dual pane follows
+    /// the selection: it lists that folder's files, as a reader's pick of the
+    /// folder does, while the name field is open and after Escape closes it.
+    /// Nothing opens (the folder has no folder note) and no selection line is
+    /// said. Every File action's seat of a folder lists it so (46-65's
+    /// SeatTheKeysRow); this holds it for
+    /// F2, whose folder stays the selection the reader renames.
+    /// </summary>
+    [Fact]
+    public void F2OnAnUnselectedFolderListsItsFilesInTheDualPane() => RunSta(() =>
+    {
+        using var host = new TreeHost(NewVault("f2-dual-pane"));
+        host.Initialize();
+        host.RouteKeysThroughTheShell();
+        FileTreeNodeViewModel alpha = Node(host.Sidebar, "alpha.md");
+        FileTreeNodeViewModel docs = Node(host.Sidebar, "Docs");
+        _ = host.FocusRow(alpha);
+        host.Sidebar.IsDualPaneEnabled = true;
+        PumpedDispatcher.Drain();
+        Assert.Contains(host.Sidebar.DualPaneFiles, file => file.Name == "alpha.md");
+        TreeViewItem row = host.FocusRowUnselected(docs);
+        host.Requests.Clear();
+        int before = host.AnnouncementCount;
+
+        _ = host.PressThrough(row, Key.F2);
+
+        Assert.Same(host.RenameField, Keyboard.FocusedElement);
+        Assert.Same(docs, host.Sidebar.SelectedNode);
+        Assert.True(host.PressThrough(host.RenameField, Key.Escape), "Escape in the name field went unhandled.");
+
+        FileTreeNodeViewModel listed = Assert.Single(host.Sidebar.DualPaneFiles);
+        Assert.Equal("readme.md", listed.Name);
+        Assert.Same(docs, host.Sidebar.SelectedNode);
+        Assert.Empty(host.Requests);
+        AssertNoSelectionSaid(host, before);
+    });
+
+    /// <summary>
+    /// Plan 47 CB-46 (#2178): what F2 then Escape leaves on an unselected
+    /// file. F2 made the row the selection; Escape closes the name field and
+    /// leaves the keys and the selection on that row. Nothing opened and
+    /// nothing was said, so the editor still shows the note it showed. A
+    /// change to that outcome has to be deliberate.
+    /// </summary>
+    [Fact]
+    public void EscapeAfterF2LeavesTheKeysAndTheSelectionOnTheUnselectedRow() => RunSta(() =>
+    {
+        using var host = new TreeHost(NewVault("f2-escape"));
+        host.Initialize();
+        host.RouteKeysThroughTheShell();
+        FileTreeNodeViewModel alpha = Node(host.Sidebar, "alpha.md");
+        FileTreeNodeViewModel beta = Node(host.Sidebar, "beta.md");
+        _ = host.FocusRow(alpha);
+        TreeViewItem row = host.FocusRowUnselected(beta);
+        host.Requests.Clear();
+        int before = host.AnnouncementCount;
+
+        _ = host.PressThrough(row, Key.F2);
+
+        Assert.Same(host.RenameField, Keyboard.FocusedElement);
+        Assert.True(host.PressThrough(host.RenameField, Key.Escape), "Escape in the name field went unhandled.");
+
+        TreeViewItem keys = Assert.IsAssignableFrom<TreeViewItem>(Keyboard.FocusedElement);
+        Assert.Same(beta, keys.DataContext);
+        Assert.Same(beta, host.Sidebar.SelectedNode);
+        Assert.True(beta.IsSelected, "the row F2 renamed is not the tree's selected row.");
+        Assert.False(alpha.IsSelected, "the earlier selection is still a selected row.");
+        Assert.Equal("beta.md", host.Sidebar.MutationName);
+        Assert.Empty(host.Requests);
+        Assert.Equal(before, host.AnnouncementCount);
+    });
+
+    /// <summary>
+    /// Plan 47 CB-46 (#2178): only a plain F2 takes an unselected row.
+    /// Shift+F2 and Ctrl+F2 on it open no name field and move no selection,
+    /// as on main, where no unselected row took F2 at all. They choose only
+    /// where they act (46-65), so the name box keeps what it names.
+    /// </summary>
+    [Theory]
+    [InlineData(ModifierKeys.Shift)]
+    [InlineData(ModifierKeys.Control)]
+    public void AModifiedF2OnAnUnselectedRowMovesNothing(ModifierKeys modifiers) => RunSta(() =>
+    {
+        using var host = new TreeHost(NewVault("f2-modified-unselected"));
+        host.Initialize();
+        host.RouteKeysThroughTheShell();
+        FileTreeNodeViewModel alpha = Node(host.Sidebar, "alpha.md");
+        FileTreeNodeViewModel beta = Node(host.Sidebar, "beta.md");
+        _ = host.FocusRow(alpha);
+        TreeViewItem row = host.FocusRowUnselected(beta);
+        int before = host.AnnouncementCount;
+        string named = host.Sidebar.MutationName;
+
+        _ = host.PressThroughHolding(modifiers, row, Key.F2);
+
+        Assert.Same(row, Keyboard.FocusedElement);
+        Assert.Same(alpha, host.Sidebar.SelectedNode);
+        Assert.False(beta.IsSelected, $"{modifiers}+F2 selected the unselected row.");
+        Assert.Equal(named, host.Sidebar.MutationName);
+        AssertNoSelectionSaid(host, before);
+    });
+
+    /// <summary>
+    /// Plan 47 CB-46 (#2178): on the selected row,
+    /// Shift+F2 and Ctrl+F2 still open the name field, as on main. Taking
+    /// them away is the owner's decision, not this change's.
+    /// </summary>
+    [Theory]
+    [InlineData(ModifierKeys.Shift)]
+    [InlineData(ModifierKeys.Control)]
+    public void AModifiedF2OnTheSelectedRowStillOpensTheNameField(ModifierKeys modifiers) => RunSta(() =>
+    {
+        using var host = new TreeHost(NewVault("f2-modified-selected"));
+        host.Initialize();
+        host.RouteKeysThroughTheShell();
+        FileTreeNodeViewModel alpha = Node(host.Sidebar, "alpha.md");
+        TreeViewItem row = host.FocusRow(alpha);
+
+        bool handled = host.PressThroughHolding(modifiers, row, Key.F2);
+
+        Assert.True(handled, $"{modifiers}+F2 on the selected row went unhandled.");
+        Assert.Same(host.RenameField, Keyboard.FocusedElement);
+        Assert.Equal("alpha", host.RenameField.SelectedText);
+        Assert.Same(alpha, host.Sidebar.SelectedNode);
+    });
+
+    /// <summary>
+    /// Plan 47 CB-46 (#2178): a held F2 opens the name field once. Its first
+    /// press arms the rename, on the selected row and on an unselected one;
+    /// with the keys back on alpha's row while F2 is still held, its repeats
+    /// open nothing and move no selection (HeldKey, the keyboard's own
+    /// account). Each repeat is still F2 pressed on that row, which chooses
+    /// the row whether or not it acts (46-65), so the name box names alpha.
+    /// The keys come from the keyboard's own messages (HeldKeys), so the
+    /// repeats carry the previous-key-state bit.
+    /// </summary>
+    [Theory]
+    [InlineData("the selection")]
+    [InlineData("an unselected row")]
+    public void AHeldF2ArmsOnceAndItsRepeatsArmNothing(string shape) => RunSta(() =>
+    {
+        using var host = new TreeHost(NewVault("f2-held"));
+        host.Initialize();
+        host.RouteKeysThroughTheShell();
+        FileTreeNodeViewModel alpha = Node(host.Sidebar, "alpha.md");
+        FileTreeNodeViewModel beta = Node(host.Sidebar, "beta.md");
+        _ = host.FocusRow(alpha);
+        FileTreeNodeViewModel renamed = alpha;
+        if (shape == "an unselected row")
+        {
+            _ = host.FocusRowUnselected(beta);
+            renamed = beta;
+        }
+
+        try
+        {
+            host.KeyDown(Key.F2, held: false);
+
+            Assert.Same(host.RenameField, Keyboard.FocusedElement);
+            Assert.Same(renamed, host.Sidebar.SelectedNode);
+            TreeViewItem back = shape == "an unselected row" ? host.FocusRowUnselected(alpha) : host.FocusRow(alpha);
+            int before = host.AnnouncementCount;
+
+            host.KeyDown(Key.F2, held: true);
+            host.KeyDown(Key.F2, held: true);
+
+            Assert.Same(back, Keyboard.FocusedElement);
+            Assert.Same(renamed, host.Sidebar.SelectedNode);
+            Assert.Equal(alpha.Name, host.Sidebar.MutationName);
+            AssertNoSelectionSaid(host, before);
+        }
+        finally
+        {
+            host.KeyUp(Key.F2);
+        }
+    });
+
+    /// <summary>F2's speech is the name field's own: no selection line.</summary>
+    private static void AssertNoSelectionSaid(TreeHost host, int before) =>
+        Assert.DoesNotContain(
+            host.Announcements.Skip(before),
+            announcement => announcement is A11yEvent.RowSelected or A11yEvent.TreeFolderSelected);
+
+    /// <summary>
+    /// Plan 47 CB-46 (#2178; #1955 comment 6936382810 item 3; the owner's
+    /// call of 2026-12-15): F2 renames the Files row that holds the keys,
+    /// selected or not. A landing with nothing selected leaves the keys on
+    /// the tree's first row unselected (the owner's focus-without-select),
+    /// and F2 there returned without acting or saying anything, so NVDA said
+    /// only "f2". Through the shipped window route, F2 on that row opens the
+    /// name field for it: the field holds the row's name with its stem
+    /// selected, and the row is the selection. Nothing opens and no
+    /// selection line is said, as for a selected row's F2. Enter then
+    /// renames that file.
+    /// </summary>
+    [Fact]
+    public void F2OnTheUnselectedFirstRowRenamesThatRow() => RunSta(() =>
+    {
+        string root = NewVault("f2-first-row");
+        using var host = new TreeHost(root);
+        host.Initialize();
+        host.RouteKeysThroughTheShell();
+        Assert.Null(host.Sidebar.SelectedNode);
+        Assert.True(host.FilterField.Focus(), "premise: the filter field refused the keys.");
+        Assert.True(host.Shell.LandOnFilesTree(), "premise: the Files landing took no row.");
+        PumpedDispatcher.Drain();
+        FileTreeNodeViewModel first = host.Sidebar.RootNodes[0];
+        Assert.False(first.IsDirectory, "premise: the vault's first row is a note.");
+        TreeViewItem row = Assert.IsAssignableFrom<TreeViewItem>(Keyboard.FocusedElement);
+        Assert.Same(first, row.DataContext);
+        Assert.Null(host.Sidebar.SelectedNode);
+        string name = first.Name;
+        host.Requests.Clear();
+        int before = host.AnnouncementCount;
+
+        bool handled = host.PressThrough(row, Key.F2);
+
+        Assert.Same(host.RenameField, Keyboard.FocusedElement);
+        Assert.Equal(name, host.Sidebar.MutationName);
+        Assert.Equal(Path.GetFileNameWithoutExtension(name), host.RenameField.SelectedText);
+        Assert.Same(first, host.Sidebar.SelectedNode);
+        Assert.True(first.IsSelected, "the renamed row is not the tree's selected row.");
+        Assert.True(handled, "F2 on the unselected first row went unhandled.");
+        Assert.Empty(host.Requests);
+        AssertNoSelectionSaid(host, before);
+
+        host.RenameField.Text = "renamed.md";
+        Assert.True(host.PressThrough(host.RenameField, Key.Enter), "Enter in the name field went unhandled.");
+
+        Assert.True(File.Exists(Path.Combine(root, "renamed.md")), "the unselected first row was not renamed.");
+        Assert.False(File.Exists(Path.Combine(root, name)));
+    });
+
+    /// <summary>
+    /// Plan 47 CB-46 (#2178): a row with nothing to rename takes nothing. With
+    /// a note selected and the keys on a folder's "Loading…" row, its listing
+    /// held, F2 opens no name field, leaves the keys on the row and the
+    /// selection on the note.
+    /// </summary>
+    [Fact]
+    public void F2OnALoadingRowRenamesNothing() => RunSta(() =>
+    {
+        using var host = new TreeHost(NewVault("f2-loading-row"));
+        host.Initialize();
+        host.RouteKeysThroughTheShell();
+        FileTreeNodeViewModel alpha = Node(host.Sidebar, "alpha.md");
+        _ = host.FocusRow(alpha);
+        FileTreeNodeViewModel docs = Node(host.Sidebar, "Docs");
+        host.HoldTreeWork();
+        try
+        {
+            docs.IsExpanded = true;
+            FileTreeNodeViewModel loading = Assert.Single(docs.Children);
+            Assert.True(loading.IsPlaceholder, "premise: the folder listed before the hold.");
+            TreeViewItem row = host.FocusRowUnselected(docs, loading);
+            int before = host.AnnouncementCount;
+
+            _ = host.PressThrough(row, Key.F2);
+
+            Assert.Same(row, Keyboard.FocusedElement);
+            Assert.Same(alpha, host.Sidebar.SelectedNode);
+            Assert.False(loading.IsSelected, "F2 selected the Loading row.");
+            Assert.Equal("alpha.md", host.Sidebar.MutationName);
+            AssertNoSelectionSaid(host, before);
+        }
+        finally
+        {
+            host.ReleaseTreeWork();
+        }
+    });
+
+    /// <summary>
+    /// Plan 47 CB-46 (#2178; the red team's item 1 on 46-18c v5): a date
+    /// group's header holds no file to rename. With a note selected, Group by
+    /// date on, and the keys on a header, F2 opens no name field, leaves the
+    /// keys on the header, the selection on the note and the name box as it
+    /// was. Were F2's arm to take a header, the field would open on the last
+    /// file the box named, and Enter would rename that file.
+    /// </summary>
+    [Fact]
+    public void F2OnADateGroupsHeaderRenamesNothing() => RunSta(() =>
+    {
+        using var host = new TreeHost(NewVault("f2-group-header"));
+        host.Initialize();
+        host.RouteKeysThroughTheShell();
+        _ = host.FocusRow(Node(host.Sidebar, "alpha.md"));
+        host.Sidebar.GroupByDate = true;
+        PumpedDispatcher.PumpUntilDrained(host.Sidebar.TreeRefreshCompletion);
+        PumpedDispatcher.Drain();
+        FileTreeNodeViewModel header = host.Sidebar.RootNodes.First(node => node.IsGroupHeader);
+        TreeViewItem row = host.FocusRowUnselected(header);
+        string named = host.Sidebar.MutationName;
+        int before = host.AnnouncementCount;
+
+        _ = host.PressThrough(row, Key.F2);
+
+        Assert.Same(row, Keyboard.FocusedElement);
+        Assert.Equal("alpha.md", host.Sidebar.SelectedNode?.Path);
+        Assert.False(header.IsSelected, "F2 selected the date group's header.");
+        Assert.Equal(named, host.Sidebar.MutationName);
+        AssertNoSelectionSaid(host, before);
+    });
+
     private static string NavigationHelpText() => Commands.NavigationHelp.FilesTree;
 
     // ---- Helpers --------------------------------------------------------
@@ -1394,6 +1766,7 @@ public sealed class SidebarTreeKeysTests : IDisposable
                 vaultRoot: root,
                 pickImportSources: pickImportSources,
                 localAppDataRoot: Path.Combine(root, "device-state"),
+                treeWorker: RunTreeWork,
                 importWorker: importWorker);
             PumpedDispatcher.PumpUntilDrained(Sidebar.TreeRefreshCompletion);
             Sidebar.OpenTargetRequested += (_, request) => Requests.Add(request);
@@ -1469,6 +1842,46 @@ public sealed class SidebarTreeKeysTests : IDisposable
             return row;
         }
 
+        /// <summary>Plan 47 CB-46: land the keys on the row at the end of
+        /// <paramref name="path"/> (its items, root first) without selecting
+        /// it, as a landing does, once the tree shows it.</summary>
+        public TreeViewItem FocusRowUnselected(params FileTreeNodeViewModel[] path)
+        {
+            Assert.True(
+                PumpedDispatcher.PumpUntil(() =>
+                {
+                    Tree.UpdateLayout();
+                    return SelectorFocus.FocusRowUnselected(Tree, path);
+                }),
+                "premise: the row never took the keys unselected.");
+            PumpedDispatcher.Drain();
+            TreeViewItem row = Assert.IsAssignableFrom<TreeViewItem>(Keyboard.FocusedElement);
+            Assert.Same(path[^1], row.DataContext);
+            return row;
+        }
+
+        /// <summary>Plan 47 CB-46: the sidebar's tree work (every refresh and
+        /// folder load) waits from here until <see cref="ReleaseTreeWork"/>,
+        /// so a folder's "Loading…" row stays (FilesRegionLandingTests' hold).</summary>
+        public void HoldTreeWork() =>
+            Volatile.Write(ref _treeGate, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+
+        /// <summary>Plan 47 CB-46: the held tree work runs.</summary>
+        public void ReleaseTreeWork() => Interlocked.Exchange(ref _treeGate, null)?.TrySetResult();
+
+        private TaskCompletionSource? _treeGate;
+
+        private Task RunTreeWork(Action work, CancellationToken token)
+        {
+            return Volatile.Read(ref _treeGate) is { } gate ? RunAfter(gate.Task, work, token) : Task.Run(work, token);
+
+            static async Task RunAfter(Task gate, Action work, CancellationToken token)
+            {
+                await gate.WaitAsync(token).ConfigureAwait(false);
+                await Task.Run(work, token).ConfigureAwait(false);
+            }
+        }
+
         /// <summary>Focus a list's row for <paramref name="path"/> once the
         /// list shows it — the dual pane loads on its toggle, the filter
         /// results after the filter's debounce.</summary>
@@ -1533,6 +1946,38 @@ public sealed class SidebarTreeKeysTests : IDisposable
         public bool PressThrough(UIElement target, Key key)
         {
             AwaitNoHeldModifier();
+            bool handled = RaiseThrough(target, key);
+            PumpedDispatcher.Drain();
+            return handled;
+        }
+
+        /// <summary>Plan 47 CB-46: <see cref="PressThrough"/> with exactly
+        /// <paramref name="modifiers"/> held in the thread's key state, what
+        /// <c>Keyboard.Modifiers</c> reads, for the press alone
+        /// (<c>CommandPaletteTests.ThreadModifiers</c>).</summary>
+        public bool PressThroughHolding(ModifierKeys modifiers, UIElement target, Key key)
+        {
+            AwaitNoHeldModifier();
+            bool handled = false;
+            CommandPaletteTests.ThreadModifiers.Hold(modifiers, () => handled = RaiseThrough(target, key));
+            PumpedDispatcher.Drain();
+            return handled;
+        }
+
+        /// <summary>Plan 47 CB-46: one key-down as the keyboard sends it,
+        /// posted to this host's window and dispatched (<see cref="HeldKeys"/>):
+        /// a new press, or the key held down repeating.</summary>
+        public void KeyDown(Key key, bool held)
+        {
+            AwaitNoHeldModifier();
+            HeldKeys.Down(_window!, key, held);
+        }
+
+        /// <summary>Plan 47 CB-46: the key let go, as the keyboard sends it.</summary>
+        public void KeyUp(Key key) => HeldKeys.Up(_window!, key);
+
+        private static bool RaiseThrough(UIElement target, Key key)
+        {
             PresentationSource source = PresentationSource.FromVisual(target)!;
             var preview = new KeyEventArgs(Keyboard.PrimaryDevice, source, Environment.TickCount, key)
             {
@@ -1550,7 +1995,6 @@ public sealed class SidebarTreeKeysTests : IDisposable
                 handled = down.Handled;
             }
 
-            PumpedDispatcher.Drain();
             return handled;
         }
 
@@ -1577,6 +2021,7 @@ public sealed class SidebarTreeKeysTests : IDisposable
                 catch (Exception exception) { failures.Add(exception); }
             }
 
+            ReleaseTreeWork();
             if (Lifecycle is not null)
             {
                 CleanUp(() => SetPrivateProperty(Lifecycle, nameof(VaultLifecycleViewModel.FileSidebar), null));

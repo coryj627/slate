@@ -2610,14 +2610,33 @@ public partial class MainWindow : Window
             && FilesTree.IsKeyboardFocusWithin
             && _viewModel.FileSidebar is { } filesForF2)
         {
+            // Plan 47 CB-46 (#2178): a held F2 arms once. Its repeats, by the
+            // keyboard's own account, arm nothing and say nothing, on any row,
+            // a gone one included; each still chooses the row it is pressed on,
+            // ahead of this route (ChooseTheFilesRowForAKey).
+            if (HeldKey.IsRepeating(e))
+            {
+                e.Handled = true;
+                return;
+            }
+
             if (filesForF2.RefuseWhileTheKeysRowIsGone())
             {
                 e.Handled = true;
                 return;
             }
 
+            // Plan 47 CB-46 (#2178; the owner's call of 2026-12-15): F2 renames
+            // the row the keys are on. A row that is not the selection takes it
+            // only for a plain F2 with no sheet or overlay open. A modified F2
+            // does what it does on main: nothing on a row that is not the
+            // selection, and the arm on the selected row.
+            // The seat lists a folder's files in the dual pane, as every File
+            // action's seat does (SeatTheKeysRow).
             if (FilesKeysAreOnTheActionRow()
-                && filesForF2.ActionRow is { IsPlaceholder: false, IsGroupHeader: false }
+                && filesForF2.ActionRow is { IsPlaceholder: false, IsGroupHeader: false } f2Row
+                && (ReferenceEquals(f2Row, filesForF2.SelectedNode)
+                    || (modifiers == ModifierKeys.None && OpenModalSurface is null))
                 && filesForF2.SeatTheKeysRow())
             {
                 ArmSidebarRename();
