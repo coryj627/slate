@@ -173,18 +173,36 @@ internal sealed class CanvasRendererAutomationPeer :
         // The descriptor index answers a NAME search without a peer
         // existing yet; realization mints the placeholder (D3's
         // first-touch cell). Only the Name property participates —
-        // the platform sends 0 for "next item".
+        // the platform sends 0 for "next item". Any other property is refused as the
+        // platform's invalid argument, the UI Automation answer for a property a container does
+        // not search. WPF's own door also searches AutomationId and ControlType; this one
+        // searches names only, on purpose (CB-46).
+        if (propertyId != 0
+            && propertyId != AutomationElementIdentifiers.NameProperty.Id)
+        {
+            throw new ArgumentException(
+                "the board's item search supports only the Name property and the next item (D3).",
+                nameof(propertyId));
+        }
         // A hidden board answers nothing and realizes nothing (CB-36): it has no children, and
-        // a search would realize and pan the board while it is hidden.
-        if (!IsShown
-            || (propertyId != 0
-                && propertyId != AutomationElementIdentifiers.NameProperty.Id))
+        // a search would realize and pan the board while it is hidden. A Name that is not text
+        // names no item (CB-46).
+        if (!IsShown || (propertyId != 0 && value is not string))
         {
             return null;
         }
-        CanvasPeerKey? key = _view.FindByName(
-            startAfter is null ? null : PeerFromProvider(startAfter),
-            propertyId == 0 ? null : value as string);
+        // A start that is not one of this board's items, for the canvas it shows, is in no walk
+        // of this board's: nothing is found and nothing realized, as WPF's door answers (CB-46).
+        AutomationPeer? after = null;
+        if (startAfter is not null)
+        {
+            after = PeerFromProvider(startAfter);
+            if (after is not CanvasBoardAutomationPeer held || !held.IsOn(_view))
+            {
+                return null;
+            }
+        }
+        CanvasPeerKey? key = _view.FindByName(after, propertyId == 0 ? null : (string)value!);
         // The search realizes what it finds (D3), so a client walking the board item by item
         // pans it to each item in turn; the element it gets back is the one the install
         // promotes.
@@ -218,6 +236,12 @@ internal abstract class CanvasBoardAutomationPeer :
     }
 
     internal CanvasPeerKey Key { get; }
+
+    /// <summary>Whether this peer is one of <paramref name="view"/>'s items for the canvas it
+    /// shows: a peer of another board, or one minted for a canvas this board has left, is not
+    /// (CB-46).</summary>
+    internal bool IsOn(CanvasRendererView view) =>
+        ReferenceEquals(View, view) && ReferenceEquals(Document, view.Model);
 
     private protected CanvasRendererView View { get; }
 
