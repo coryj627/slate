@@ -347,6 +347,57 @@ public sealed partial class FilesRegionLandingTests
 
     // ---- the dual pane's helpers --------------------------------------------
 
+    /// <summary>The dual pane lists d, and Slate renames d to m while an open
+    /// from elsewhere is asked, so the publication holds the pane's follow, and
+    /// its listing of m, for the open's answer. Then, with the tree's work held
+    /// again, Slate renames m/a.md to m/n.md in the tree, and the open is
+    /// answered before that rename's publication lands. The pane lists m's
+    /// files as they are, at the answer and after the publication: m/n.md, and
+    /// never m/a.md. Before the answer read the folder again when a refresh was
+    /// asked since the listing was kept, the pane listed m/a.md, and the
+    /// rename's publication left it there.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AFileRenamedInAFolderWhoseFollowAnOpenHoldsNeverShowsItsOldNameInTheDualPane(bool openSucceeds) => RunSta(() =>
+    {
+        using var host = new Host();
+        SeedPaneVault(host);
+        host.Initialize();
+        List<string> opened = TrackOpens(host);
+        FileTreeNodeViewModel d = ShowThePaneOf(host, "d");
+        d.IsExpanded = true;
+        Settle(host);
+        host.HoldTreeWork();
+        host.Sidebar.MutationName = "m";
+        Assert.True(host.Sidebar.TryRenameRow(d), "premise: d was not renamed");
+        host.Sidebar.OpenAskedInTheWorkspace("q.md");
+        PumpedDispatcher.Drain();
+        host.ReleaseTreeWork();
+        Settle(host);
+        Assert.Equal(["d/a.md", "d/b.md", "d/c.md"], PanePathsNow(host));
+        FileTreeNodeViewModel m = host.Sidebar.RootNodes.Single(node => node.Path == "m");
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => m.Children.Any(child => child.Path == "m/a.md")),
+            "premise: the tree does not show m/a.md");
+
+        host.HoldTreeWork();
+        host.Sidebar.MutationName = "n.md";
+        Assert.True(
+            host.Sidebar.TryRenameRow(m.Children.Single(child => child.Path == "m/a.md")),
+            "premise: m/a.md was not renamed");
+        ResetLog(host, opened);
+        host.Sidebar.OpenAnsweredInTheWorkspace("q.md", opened: openSucceeds);
+        PumpedDispatcher.Drain();
+        Assert.Equal(["m/b.md", "m/c.md", "m/n.md"], PanePathsNow(host));
+
+        host.ReleaseTreeWork();
+        Settle(host);
+
+        Assert.Equal(["m/b.md", "m/c.md", "m/n.md"], PanePathsNow(host));
+        AssertNothingOpenedOrSaid(host, opened, "the open's answer and the rename's publication");
+    });
+
     /// <summary>Folder d with a.md, b.md and c.md; folder e with no note;
     /// folder g with w.md; r.md and s.md at the top. d and e each keep a
     /// <c>.keep</c> file, so either stays a folder with no note in it.</summary>
