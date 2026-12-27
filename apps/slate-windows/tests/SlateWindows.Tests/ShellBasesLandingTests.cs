@@ -706,6 +706,97 @@ public sealed class ShellBasesLandingTests : IDisposable
             $"after the menu closed the keys were on {Keyboard.FocusedElement?.GetType().Name ?? "nothing"}, not the other saved query's row");
     });
 
+    /// <summary>#1955 (comment 7753102934): a refresh under an open menu rebuilds its list even
+    /// when the menu's row stays, as another saved query's rename does, so the row the keys came
+    /// from is no longer in the window and WPF's return on Escape has nowhere to go. The keys land
+    /// on the same saved query's new row. A desktop that gives the menu no keys (#1680) measures
+    /// nothing here.</summary>
+    [Fact]
+    public void EscapeInAMenuWhoseListARefreshRebuiltGivesTheKeysToItsRow() => RunSta(() =>
+    {
+        using ShownShell host = QueriesLeafHost();
+        (ListBox box, object target, _) = ShowTheQueriesList(host, "Saved queries");
+        (_, _, object other, _) = RowsOf(host.Workspace, host.Shell, "Saved queries");
+        ListBoxItem row = PutTheKeysOn(box, target, other);
+        host.Settle();
+
+        ContextMenu menu = OpenTheMenuWithTheKeysInIt(host, box, row, "Saved queries");
+        int closed = 0;
+        menu.Closed += (_, _) => closed++;
+        host.Session.RenameSavedQuery(IdOf(other), "Renamed");
+        host.Workspace.RefreshBaseQueries();
+        host.Settle();
+        bool held = menu.IsOpen && menu.IsKeyboardFocusWithin;
+        bool rebuilt = PresentationSource.FromVisual(row) is null;
+        if (!held || !rebuilt)
+        {
+            menu.IsOpen = false;
+            host.Settle();
+        }
+
+        Assert.True(held, "premise: the menu shut or lost the keys when a refresh renamed another saved query");
+        Assert.True(rebuilt, "premise: the refresh kept the row the menu was opened on");
+
+        PressWhereTheKeysAre(Key.Escape);
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => closed > 0, TimeSpan.FromSeconds(5)),
+            "Escape left the menu open after the refresh");
+        host.Settle();
+
+        Assert.True(
+            Keyboard.FocusedElement is ListBoxItem { DataContext: { } shownItem } landed
+                && ReferenceEquals(box, ItemsControl.ItemsControlFromItemContainer(landed))
+                && IdOf(shownItem) == IdOf(target),
+            $"after Escape in a menu whose list a refresh rebuilt the keys were on {Keyboard.FocusedElement?.GetType().Name ?? "nothing"}, not the menu's saved query's row");
+    });
+
+    /// <summary>#1955 (comment 7753102934): a refresh that takes a row away shuts its menu, and WPF
+    /// raises the menu's Closed only later. The keys can go somewhere else in between, here to
+    /// the editor, and the late Closed leaves them there: the reader has gone on.</summary>
+    [Fact]
+    public void AMenusLateClosedLeavesTheKeysTheEditorTook() => RunSta(() =>
+    {
+        using ShownShell host = QueriesLeafHost();
+        (ListBox box, object target, _) = ShowTheQueriesList(host, "Saved queries");
+        (_, _, object other, _) = RowsOf(host.Workspace, host.Shell, "Saved queries");
+        host.Workspace.OpenPath("note0.md");
+        host.Settle();
+        Assert.True(host.Land(ShellRegionKind.Editor), "premise: the editor did not take the keys");
+        UIElement editor = Assert.IsAssignableFrom<UIElement>(Keyboard.FocusedElement);
+        ListBoxItem row = PutTheKeysOn(box, target, other);
+        host.Settle();
+
+        PressApplicationsKey(row);
+        host.Settle();
+        ContextMenu? menu = box.ContextMenu;
+        Assert.True(menu is { IsOpen: true }, "the Applications key on a saved query's row opened no menu");
+        ContextMenu shown = menu!;
+        int closed = 0;
+        shown.Closed += (_, _) => closed++;
+        int closedAtTheLanding = -1;
+        bool editorTook = false;
+        host.Workspace.BaseQueriesRepublished += () =>
+        {
+            if (closedAtTheLanding < 0)
+            {
+                closedAtTheLanding = closed;
+                editorTook = !shown.IsOpen && editor.Focus();
+            }
+        };
+        host.Session.DeleteSavedQuery(Assert.IsType<SavedQuerySummary>(target).Id);
+        host.Workspace.RefreshBaseQueries();
+        host.Settle();
+        Assert.True(PumpedDispatcher.PumpUntil(() => closed > 0, TimeSpan.FromSeconds(5)), "the menu never raised Closed");
+        host.Settle();
+
+        Assert.True(
+            editorTook && closedAtTheLanding == 0,
+            $"premise: the editor did not take the keys between the menu's shutting and its Closed (took {editorTook}, Closed {closedAtTheLanding} times before)");
+        Assert.True(
+            ReferenceEquals(editor, Keyboard.FocusedElement),
+            $"the menu's late Closed moved the keys from the editor to {Keyboard.FocusedElement?.GetType().Name ?? "nothing"}");
+    });
+
     /// <summary>#1955 (comment 7753102934): a right-click on a base file's row opens the list's
     /// menu for that row, with the selection on another row before it, and the menu's Open opens
     /// the clicked row's base. A right-click moves no selection in WPF, so the request selects
