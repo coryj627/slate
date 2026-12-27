@@ -130,8 +130,9 @@ fn render_diagram_within(raw: &RawDiagramBlock, budgets: DiagramBudgets) -> Diag
 }
 
 /// One render's block, and whether its outcome is transient: a render
-/// refused while earlier renders run on says nothing about the note, so the
-/// session does not cache it (#1580).
+/// refused while earlier renders run on (#1580), or stopped or refused by a
+/// time budget (#2152), says nothing final about the note, so the session
+/// does not cache it.
 struct DiagramAttempt {
     block: DiagramBlock,
     transient: bool,
@@ -472,7 +473,8 @@ pub fn render_diagram_blocks(raws: &[RawDiagramBlock]) -> Vec<DiagramBlock> {
 }
 
 /// A note's rendered blocks, and whether any outcome among them is
-/// transient (a render refused while earlier renders ran on, #1580).
+/// transient (a render refused while earlier renders ran on, #1580, or
+/// stopped or refused by a time budget, #2152).
 pub(crate) struct RenderedDiagrams {
     pub(crate) blocks: Vec<DiagramBlock>,
     pub(crate) transient: bool,
@@ -915,8 +917,9 @@ fn classify_mermaid_kind(first_line_lower: &str) -> MermaidKind {
 enum RenderError {
     Unsupported(String),
     Failed(String),
-    /// Refused while earlier renders ran on past their budget: transient.
-    Busy(String),
+    /// Stopped or refused by a time budget (#2152), or refused while earlier
+    /// renders ran on past theirs (#1580): transient.
+    Transient(String),
 }
 
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
@@ -981,7 +984,7 @@ fn render_mermaid_with_validation(
         Err(RenderError::Failed(message)) => {
             (None, DiagramRenderStatus::RenderFailed { message }, false)
         }
-        Err(RenderError::Busy(message)) => {
+        Err(RenderError::Transient(message)) => {
             (None, DiagramRenderStatus::RenderFailed { message }, true)
         }
     }
@@ -1069,7 +1072,7 @@ fn try_render_mermaid(
         // Our own outcome (a budget, the cap, the thread): its message is
         // final, never classified as the renderer's.
         Ok(Err(RendererError::Bounded(message))) => Err(RenderError::Failed(message)),
-        Ok(Err(RendererError::Busy(message))) => Err(RenderError::Busy(message)),
+        Ok(Err(RendererError::Transient(message))) => Err(RenderError::Transient(message)),
         Ok(Err(RendererError::Upstream(error))) => Err(classify_upstream_error(error)),
         // The payload is dropped: the panic hook has already been given the
         // panic's own message and place, and the default one prints them.
@@ -1171,11 +1174,14 @@ impl UpstreamError {
 enum RendererError {
     /// The renderer's own error: `try_render_mermaid` classifies it.
     Upstream(UpstreamError),
-    /// Ours: a budget stopped the render, or its thread could not run.
+    /// Ours: the render's thread could not run, or ended without a result.
     /// The message is final.
     Bounded(String),
-    /// Ours: refused at the abandoned-render cap. Final, and transient.
-    Busy(String),
+    /// Ours: a time budget stopped the render or left no time to start it
+    /// (#2152), or the abandoned-render cap or the warm-up refused it. The
+    /// message is final, and the outcome transient: the next view renders
+    /// again.
+    Transient(String),
 }
 
 /// A render for the facts to stand in for mermaid-rs-renderer: it runs on
@@ -1313,7 +1319,9 @@ type RenderThreadOutcome = std::thread::Result<Result<String, UpstreamError>>;
 /// returns the sentence of the budget that ran out and the thread is
 /// abandoned: it runs on, holding a slot in `ABANDONED_RENDERS` until it
 /// ends. A render due past the note's deadline, or asked for while
-/// `max_abandoned_renders` are still running, is not started.
+/// `max_abandoned_renders` are still running, is not started. Each of these
+/// outcomes is transient (#2152): a slow machine can stop a trivial diagram,
+/// so nothing caches it and the next view renders it again.
 fn mermaid_renderer_render(
     source: &str,
     budgets: DiagramBudgets,
@@ -1323,7 +1331,7 @@ fn mermaid_renderer_render(
     // warm-up still running past its own budget refuses the render, and
     // the refusal is transient: the next view renders once it has ended.
     if !budgets.warm_up.ensure(budgets.max_warm_up_time) {
-        return Err(RendererError::Busy(render_time_exceeded_message(
+        return Err(RendererError::Transient(render_time_exceeded_message(
             "starting",
             budget_seconds(budgets.max_warm_up_time),
         )));
@@ -1333,7 +1341,7 @@ fn mermaid_renderer_render(
         || render_time_exceeded_message("note", budget_seconds(budgets.max_render_time_per_note));
     let (wait, timed_out) =
         match note_deadline.map(|deadline| deadline.saturating_duration_since(Instant::now())) {
-            Some(left) if left.is_zero() => return Err(RendererError::Bounded(note_sentence())),
+            Some(left) if left.is_zero() => return Err(RendererError::Transient(note_sentence())),
             Some(left) if left < per_diagram => (left, note_sentence()),
             _ => (
                 per_diagram,
@@ -1341,7 +1349,7 @@ fn mermaid_renderer_render(
             ),
         };
     if ABANDONED_RENDERS.load(Ordering::SeqCst) >= budgets.max_abandoned_renders {
-        return Err(RendererError::Busy(render_time_exceeded_message(
+        return Err(RendererError::Transient(render_time_exceeded_message(
             "busy",
             budget_seconds(per_diagram),
         )));
@@ -1399,7 +1407,7 @@ fn mermaid_renderer_render(
                 )
                 .is_ok()
             {
-                return Err(RendererError::Bounded(timed_out));
+                return Err(RendererError::Transient(timed_out));
             }
             // It finished as the budget ran out: its outcome is already sent.
             ABANDONED_RENDERS.fetch_sub(1, Ordering::SeqCst);
