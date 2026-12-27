@@ -424,7 +424,9 @@ internal sealed class CanvasCardAutomationPeer :
     bool ISelectionItemProvider.IsSelected =>
         Exists && string.Equals(View.Engine.Current?.Selection, Key.Id, StringComparison.Ordinal);
 
-    IRawElementProviderSimple? ISelectionItemProvider.SelectionContainer => null;
+    /// <summary>The board, as the graph's node answers its diagram (CB-46).</summary>
+    IRawElementProviderSimple? ISelectionItemProvider.SelectionContainer =>
+        UIElementAutomationPeer.FromElement(View) is { } board ? ProviderFromPeer(board) : null;
 
     void ISelectionItemProvider.Select()
     {
