@@ -308,26 +308,22 @@ public sealed partial class FilesRegionLandingTests
         AssertNothingOpenedOrSaid(host, opened, arm);
     });
 
-    /// <summary>Plan 47 CB-46 (#1955, 7287169201.1): the reader selects a
-    /// folder's "Loading…" row while the folder loads, the keys leave the
-    /// tree, and the tree scrolls (a mouse wheel over it) until its recycling
-    /// panel lets go of the folder's row. The folder's own load then replaces
-    /// the "Loading…" row while no container shows the folder. WPF moves
-    /// the selection off a folder's replaced row only from the folder's own
+    /// <summary>Plan 47 CB-46 (#1955, 7287169201.1), as #2220 answers it: the
+    /// reader selects a folder's "Loading…" row while the folder loads, the
+    /// keys leave the tree, and the tree scrolls (a mouse wheel over it) until
+    /// its recycling panel lets go of the folder's row. The folder's own load
+    /// then replaces the "Loading…" row while no container shows the folder.
+    /// The row lets go of the selection before it leaves, and the folder takes
+    /// it silently, as it does with its row shown (#2220, the owner's answer
+    /// of 2026-12-24): nothing opens and nothing is said, at the load or at the
+    /// next publication. Shown again, the folder's row is selected, and the
+    /// keys stay where the reader left them. Before #2220, WPF moved the
+    /// selection off a folder's replaced row only from the folder's own
     /// container (<c>TreeViewItem.OnItemsChanged</c>), so the tree and the
-    /// sidebar both keep the replaced row, which no list and no tree holds.
-    /// The next publication, in which no root row leaves, lets the sidebar's
-    /// selection go, silently: no row the tree shows is selected, nothing
-    /// opens and nothing is said. WPF's own selection
-    /// (<c>TreeView.SelectedItem</c>) still names the replaced row, held by a
-    /// container no tree level shows; the publication does not reach it.
-    /// Before, the publication took the row for a list's row, whose file it
-    /// looks up, and a placeholder has no file, so no publication ever let go
-    /// of it. With the folder's row shown, the load itself moves the
-    /// selection to the folder (46-16a's precheck), so this is the route that
-    /// keeps the row.</summary>
+    /// sidebar both kept the replaced row, which no list and no tree held,
+    /// until the next publication let it go.</summary>
     [Fact]
-    public void APlaceholderTheFoldersLoadReplacedLetsGoOfTheSelection() => RunSta(() =>
+    public void APlaceholderTheFoldersLoadReplacedWithItsRowScrolledOffSeatsTheFolderSilently() => RunSta(() =>
     {
         using var host = new Host();
         (string, DateTime)[] notes = [("docs/a.md", DateTime.Now), ("docs/b.md", DateTime.Now), .. Enumerable.Range(0, 150).Select(index => ($"r{index:D3}.md", DateTime.Now))];
@@ -351,7 +347,8 @@ public sealed partial class FilesRegionLandingTests
         // The keys leave the tree (a row with the keys is never recycled), and
         // the tree scrolls to its end, far past docs.
         Assert.True(host.Beside.Focus(), "premise: the keys did not leave the tree");
-        ShownShell.Descendants(host.Tree).OfType<ScrollViewer>().First().ScrollToBottom();
+        ScrollViewer scroll = ShownShell.Descendants(host.Tree).OfType<ScrollViewer>().First();
+        scroll.ScrollToBottom();
         Assert.True(PumpedDispatcher.PumpUntil(DocsRowRecycled), "premise: the scroll left docs' row its container");
         ResetLog(host, opened);
 
@@ -359,30 +356,44 @@ public sealed partial class FilesRegionLandingTests
         Assert.True(PumpedDispatcher.PumpUntil(() => docs.HasLoadedChildren), "premise: docs never listed its rows");
         PumpedDispatcher.PumpUntilDrained(host.Sidebar.ChildExpansionCompletion);
         Assert.DoesNotContain(loading, EveryRow(host.Sidebar.RootNodes));
-        Assert.True(ReferenceEquals(loading, host.Sidebar.SelectedNode), $"premise: the folder's load moved the selection to {host.Sidebar.SelectedNode?.Path ?? "nothing"}");
-        Assert.True(ReferenceEquals(loading, host.Tree.SelectedItem), $"premise: the folder's load moved the tree's selection to {(host.Tree.SelectedItem as FileTreeNodeViewModel)?.Path ?? "nothing"}");
+        AssertDocsHoldsTheSelection("the folder's load");
         AssertNothingOpenedOrSaid(host, opened, "the folder's load");
 
         host.Sidebar.Refresh();
         Settle(host);
 
-        Assert.False(
-            ReferenceEquals(loading, host.Sidebar.SelectedNode),
-            "the selection is still the Loading… row docs' own load replaced, which no list and no tree holds");
-        Assert.True(host.Sidebar.SelectedNode is null, $"the publication moved the selection to {host.Sidebar.SelectedNode?.Path}");
-        Assert.DoesNotContain(EveryRow(host.Sidebar.RootNodes), node => node.IsSelected);
+        AssertDocsHoldsTheSelection("the publication");
         AssertNothingOpenedOrSaid(host, opened, "the publication");
 
-        // WPF's own half: no root row left, so nothing in the publication
-        // reaches the tree's selection, which still names the replaced row.
-        Assert.True(
-            ReferenceEquals(loading, host.Tree.SelectedItem),
-            $"the tree's own selection moved off the replaced row, to {(host.Tree.SelectedItem as FileTreeNodeViewModel)?.Path ?? "nothing"}");
+        // The tree scrolls back: docs' row, realized again, is selected through
+        // its node, and the window's echo meets the selection it already has.
+        scroll.ScrollToTop();
+        Assert.True(PumpedDispatcher.PumpUntil(DocsRowShown), "the scroll back never showed docs' row");
+        PumpedDispatcher.Drain();
+        Assert.True(ContainerOf(host, docs).IsSelected, "docs' row, shown again, is not selected");
+        Assert.Same(docs, host.Tree.SelectedItem);
+        AssertDocsHoldsTheSelection("the scroll back");
+        Assert.Same(host.Beside, Keyboard.FocusedElement);
+        AssertNothingOpenedOrSaid(host, opened, "the scroll back");
+
+        void AssertDocsHoldsTheSelection(string step)
+        {
+            Assert.True(
+                ReferenceEquals(docs, host.Sidebar.SelectedNode),
+                $"{step}: the selection is {host.Sidebar.SelectedNode?.Path ?? "nothing"}, not docs");
+            Assert.Same(docs, Assert.Single(EveryRow(host.Sidebar.RootNodes), node => node.IsSelected));
+        }
 
         bool DocsRowRecycled()
         {
             host.Pane.UpdateLayout();
             return host.Tree.ItemContainerGenerator.ContainerFromItem(docs) is null;
+        }
+
+        bool DocsRowShown()
+        {
+            host.Pane.UpdateLayout();
+            return host.Tree.ItemContainerGenerator.ContainerFromItem(docs) is TreeViewItem;
         }
     });
 

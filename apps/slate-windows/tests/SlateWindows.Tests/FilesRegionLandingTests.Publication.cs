@@ -1017,7 +1017,282 @@ public sealed partial class FilesRegionLandingTests
         AssertTheSameContainers(host, heldContainers, ["a.md", "c.md"]);
     });
 
+    // ---- #2220: a folder's load under the reader ----------------------
+
+    /// <summary>#2220 (the owner's answer of 2026-12-24: silently): the
+    /// reader's keys are on a folder's "Loading…" row when the folder's load
+    /// lists its rows. The row lets go of the selection before it leaves, and
+    /// the folder takes it, on both halves and with the keys, silently:
+    /// nothing opens (not its folder note), no selection line is said, and no
+    /// intent is taken. Before, WPF selected the folder in the row's place and
+    /// the window took that for the reader's pick: the folder's line was said,
+    /// its note opened and an intent was taken.</summary>
+    [Fact]
+    public void AFolderLoadUnderTheReaderSelectsTheFolderSilently() => RunSta(() =>
+    {
+        using var host = new Host();
+        var opened = new List<string>();
+        (FileTreeNodeViewModel docs, FileTreeNodeViewModel loading) = ReaderOnALoadingRow(host, opened);
+        long intent = host.Sidebar.NewestIntent;
+
+        host.ReleaseTreeWork();
+        SettleLoads(host);
+
+        Assert.True(docs.HasLoadedChildren, "premise: docs never listed its rows");
+        Assert.DoesNotContain(loading, EveryRow(host.Sidebar.RootNodes));
+        AssertTheFolderSeatedSilently(host, docs, "the folder's load");
+        Assert.True(ContainerOf(host, docs).IsKeyboardFocused, $"the keys are on {Keyboard.FocusedElement}, not on docs' row");
+        AssertNothingOpenedOrSaid(host, opened, "the folder's load");
+        Assert.Equal(intent, host.Sidebar.NewestIntent);
+    });
+
+    /// <summary>#2220: as above with the dual pane on, and the keys outside
+    /// Files when the load lists (the reader moved on while the folder
+    /// loaded). The folder takes the selection silently, the keys stay where
+    /// the reader put them, and the dual pane is not listed again. Before, the
+    /// folder's line was said, its note opened and the dual pane listed the
+    /// folder again.</summary>
+    [Fact]
+    public void AFolderLoadUnderTheSelectionWithTheKeysOutsideFilesMovesNoKeys() => RunSta(() =>
+    {
+        using var host = new Host();
+        var opened = new List<string>();
+        (FileTreeNodeViewModel docs, _) = ReaderOnALoadingRow(host, opened, dualPane: true);
+        Assert.True(host.Above.Focus(), "premise: the keys did not leave the tree");
+        PumpedDispatcher.Drain();
+        ResetLog(host, opened);
+        int listings = 0;
+        host.Sidebar.DualPaneFiles.CollectionChanged += (_, _) => listings++;
+        long intent = host.Sidebar.NewestIntent;
+
+        host.ReleaseTreeWork();
+        SettleLoads(host);
+
+        Assert.True(docs.HasLoadedChildren, "premise: docs never listed its rows");
+        AssertTheFolderSeatedSilently(host, docs, "the folder's load");
+        Assert.Same(host.Above, Keyboard.FocusedElement);
+        Assert.True(host.FocusChanges.Count == 0, $"the keys moved: {string.Join(" -> ", host.FocusChanges)}");
+        AssertNothingOpenedOrSaid(host, opened, "the folder's load");
+        Assert.True(listings == 0, $"the dual pane was listed again ({listings} changes)");
+        Assert.Equal(intent, host.Sidebar.NewestIntent);
+    });
+
+    /// <summary>#2220: the reader's "Loading…" row is the tree's own selected
+    /// row, and a dual-pane row holds the sidebar's selection and the keys
+    /// (WB-6 S1 leaves the tree's row selected). When the load lists, the
+    /// tree's row lets go and the tree selects nothing: a list's selection
+    /// never moves onto the tree (CB-40 D2). The list's row keeps the
+    /// selection and the keys, and nothing opens or is said. Before, WPF
+    /// selected the folder and the window made it the sidebar's selection over
+    /// the list's row, and opened its note.</summary>
+    [Fact]
+    public void AFolderLoadUnderTheTreesOwnRowLeavesAListsSelection() => RunSta(() =>
+    {
+        using var host = new Host();
+        var opened = new List<string>();
+        (FileTreeNodeViewModel docs, FileTreeNodeViewModel loading) = ReaderOnALoadingRow(host, opened, dualPane: true);
+        FileTreeNodeViewModel listRow = PickInList(host, "SidebarDualPane", host.Sidebar.DualPaneFiles, "docs/n.md");
+        ListBox list = host.ElementWithId<ListBox>("SidebarDualPane");
+        ListBoxItem listContainer = Assert.IsAssignableFrom<ListBoxItem>(list.ItemContainerGenerator.ContainerFromItem(listRow));
+        Assert.True(listContainer.Focus(), "premise: the list's row did not take the keys");
+        PumpedDispatcher.Drain();
+        Assert.True(loading.IsSelected, "premise: the tree's own row let go of its selection when the list's row took it");
+        Assert.Same(listRow, host.Sidebar.SelectedNode);
+        ResetLog(host, opened);
+
+        host.ReleaseTreeWork();
+        SettleLoads(host);
+
+        Assert.True(docs.HasLoadedChildren, "premise: docs never listed its rows");
+        Assert.True(
+            ReferenceEquals(listRow, host.Sidebar.SelectedNode),
+            $"the selection is {host.Sidebar.SelectedNode?.Path ?? "nothing"}, not the list's row");
+        Assert.Same(listRow, list.SelectedItem);
+        Assert.Null(host.Tree.SelectedItem);
+        Assert.DoesNotContain(EveryRow(host.Sidebar.RootNodes), node => node.IsSelected);
+        Assert.Same(listContainer, Keyboard.FocusedElement);
+        AssertNothingOpenedOrSaid(host, opened, "the folder's load");
+    });
+
+    /// <summary>#2220: the folder's load is cancelled (a refused close cancels
+    /// every folder load), and the cancel row replaces the reader's
+    /// "Loading…" row. The same replacement, so the same answer: the folder
+    /// takes the selection and the keys silently. Before, the cancel row's
+    /// replacement opened the folder as its load did.</summary>
+    [Fact]
+    public void ACancelledFolderLoadUnderTheReaderSelectsTheFolderSilently() => RunSta(() =>
+    {
+        using var host = new Host();
+        var opened = new List<string>();
+        (FileTreeNodeViewModel docs, FileTreeNodeViewModel loading) = ReaderOnALoadingRow(host, opened);
+        long intent = host.Sidebar.NewestIntent;
+
+        host.Sidebar.CancelChildExpansions();
+        host.Pane.UpdateLayout();
+        PumpedDispatcher.Drain();
+        Assert.True(
+            docs.Children is [{ IsPlaceholder: true } cancelRow] && !ReferenceEquals(cancelRow, loading),
+            "premise: no cancel row replaced docs' Loading… row");
+        host.ReleaseTreeWork();
+        SettleLoads(host);
+
+        AssertTheFolderSeatedSilently(host, docs, "the cancel");
+        Assert.True(ContainerOf(host, docs).IsKeyboardFocused, $"the keys are on {Keyboard.FocusedElement}, not on docs' row");
+        AssertNothingOpenedOrSaid(host, opened, "the cancel");
+        Assert.Equal(intent, host.Sidebar.NewestIntent);
+    });
+
+    /// <summary>#2220, the tree's own half: docs is far down a long root, the
+    /// reader's keys took its "Loading…" row and left the tree, and the tree
+    /// scrolled back to its top, so its recycling panel let go of docs' row
+    /// and shows the first row. docs' load replaces the row with no container
+    /// showing docs, and then a root note is deleted outside Slate (a Remove at
+    /// the root). The folder holds the selection, the first row is not
+    /// selected, and nothing opens or is said. Before, the tree's selected
+    /// container had left with docs' row, so WPF selected the tree's first row
+    /// at the Remove, and the window opened it and said it.</summary>
+    [Fact]
+    public void AFolderLoadWithItsRowScrolledOffOpensNoRowWhenATopRowLeaves() => RunSta(() =>
+    {
+        using var host = new Host();
+        (string, DateTime)[] notes = [.. Enumerable.Range(0, 150).Select(index => ($"a{index:D3}.md", DateTime.Now)), ("docs/docs.md", DateTime.Now), ("docs/n.md", DateTime.Now)];
+        SeedNotes(host, notes);
+        host.Initialize();
+        List<string> opened = TrackOpens(host);
+        FileTreeNodeViewModel first = host.Sidebar.RootNodes[0];
+        FileTreeNodeViewModel docs = host.Sidebar.RootNodes.Single(node => node.Path == "docs");
+        Assert.True(host.Sidebar.RootNodes.IndexOf(docs) >= 150, "premise: docs is not far down the root");
+        ScrollViewer scroll = ShownShell.Descendants(host.Tree).OfType<ScrollViewer>().First();
+        host.HoldTreeWork();
+        docs.IsExpanded = true;
+        scroll.ScrollToBottom();
+        Assert.True(PumpedDispatcher.PumpUntil(DocsRowShown), "premise: the scroll never showed docs' row");
+        FileTreeNodeViewModel loading = Assert.Single(docs.Children);
+        Assert.True(loading is { IsPlaceholder: true, Name: "Loading…" }, $"premise: docs shows {loading.Name}, not its Loading… row");
+
+        // The reader's arrow or click: the row takes the keys and selects itself.
+        Assert.True(ContainerOf(host, loading).Focus(), "premise: the Loading… row did not take the keys");
+        PumpedDispatcher.Drain();
+        Assert.True(ReferenceEquals(loading, host.Sidebar.SelectedNode), "premise: the Loading… row's focus did not select it in the sidebar");
+
+        // The keys leave the tree (a row with the keys is never recycled), and
+        // the tree scrolls back to its top, far above docs.
+        Assert.True(host.Beside.Focus(), "premise: the keys did not leave the tree");
+        scroll.ScrollToTop();
+        Assert.True(PumpedDispatcher.PumpUntil(DocsRowRecycledAndTheFirstShown), "premise: the scroll left docs' row its container, or showed no first row");
+        ResetLog(host, opened);
+
+        host.ReleaseTreeWork();
+        Assert.True(PumpedDispatcher.PumpUntil(() => docs.HasLoadedChildren), "premise: docs never listed its rows");
+        PumpedDispatcher.PumpUntilDrained(host.Sidebar.ChildExpansionCompletion);
+        File.Delete(Path.Combine(host.Root, "a075.md"));
+        RescanAndRefresh(host);
+
+        Assert.DoesNotContain(host.Sidebar.RootNodes, node => node.Path == "a075.md");
+        Assert.True(
+            ReferenceEquals(docs, host.Sidebar.SelectedNode),
+            $"the selection is {host.Sidebar.SelectedNode?.Path ?? "nothing"}, not docs");
+        Assert.Same(docs, Assert.Single(EveryRow(host.Sidebar.RootNodes), node => node.IsSelected));
+        Assert.False(ReferenceEquals(first, host.Tree.SelectedItem), "the tree selected its first row");
+        Assert.False(ContainerOf(host, first).IsSelected, "the tree's first row's container is selected");
+        AssertNothingOpenedOrSaid(host, opened, "the folder's load and the removal");
+        Assert.Same(host.Beside, Keyboard.FocusedElement);
+
+        bool DocsRowShown()
+        {
+            host.Pane.UpdateLayout();
+            return host.Tree.ItemContainerGenerator.ContainerFromItem(docs) is TreeViewItem row
+                && row.ItemContainerGenerator.ContainerFromIndex(0) is TreeViewItem;
+        }
+
+        bool DocsRowRecycledAndTheFirstShown()
+        {
+            host.Pane.UpdateLayout();
+            return host.Tree.ItemContainerGenerator.ContainerFromItem(docs) is null
+                && host.Tree.ItemContainerGenerator.ContainerFromIndex(0) is TreeViewItem;
+        }
+    });
+
+    /// <summary>#2220, the guard: from the folder the load selected silently,
+    /// the reader's own Down still acts: the folder's first row is selected,
+    /// opened once and said once.</summary>
+    [Fact]
+    public void AnArrowFromTheSilentlySelectedFolderStillOpensItsNote() => RunSta(() =>
+    {
+        using var host = new Host();
+        var opened = new List<string>();
+        (FileTreeNodeViewModel docs, _) = ReaderOnALoadingRow(host, opened);
+        host.ReleaseTreeWork();
+        SettleLoads(host);
+        Assert.True(host.Shell.LandOnFilesTree());
+        PumpedDispatcher.Drain();
+        Assert.Same(docs, FocusedNode());
+        Assert.Same(docs, host.Sidebar.SelectedNode);
+        ResetLog(host, opened);
+        FileTreeNodeViewModel child = docs.Children[0];
+
+        host.Press(Key.Down);
+
+        Assert.Same(child, host.Sidebar.SelectedNode);
+        Assert.True(child.IsSelected, $"{child.Path}'s node does not hold the selection");
+        Assert.Same(child, FocusedNode());
+        Assert.Equal([child.Path], opened);
+        Assert.Equal([$"Selected: {Path.GetFileName(child.Path)}"], SelectionLines(host));
+    });
+
     // ---- helpers --------------------------------------------------------
+
+    /// <summary>#2220: a.md, b.md and the folder docs, holding its folder note
+    /// docs/docs.md and docs/n.md (with the dual pane on when
+    /// <paramref name="dualPane"/>). The reader lands on docs, Right opens it
+    /// while its load is held, and Down puts the keys on its "Loading…" row,
+    /// which selects itself as a row does when it takes the keys. The opens
+    /// from here go to <paramref name="opened"/>; the focus log and the
+    /// announcements are forgotten.</summary>
+    private static (FileTreeNodeViewModel Docs, FileTreeNodeViewModel Loading) ReaderOnALoadingRow(Host host, List<string> opened, bool dualPane = false)
+    {
+        SeedNotes(host, ("a.md", DateTime.Now), ("b.md", DateTime.Now), ("docs/docs.md", DateTime.Now), ("docs/n.md", DateTime.Now));
+        host.Initialize();
+        if (dualPane)
+        {
+            host.Sidebar.IsDualPaneEnabled = true;
+            Settle(host);
+        }
+
+        FileTreeNodeViewModel docs = host.Sidebar.RootNodes.Single(node => node.Path == "docs");
+        Assert.True(docs.HasFolderNote, "premise: docs/docs.md is not docs' folder note");
+        _ = LandOnRow(host, docs, opened);
+        host.HoldTreeWork();
+        host.Press(Key.Right);
+        Assert.True(docs.IsExpanded, "premise: Right did not open docs");
+        host.Pane.UpdateLayout();
+        PumpedDispatcher.Drain();
+        FileTreeNodeViewModel loading = Assert.Single(docs.Children);
+        Assert.True(loading is { IsPlaceholder: true, Name: "Loading…" }, $"premise: docs shows {loading.Name}, not its Loading… row");
+
+        host.Press(Key.Down);
+
+        Assert.True(
+            ReferenceEquals(loading, host.Sidebar.SelectedNode),
+            $"premise: the selection is {host.Sidebar.SelectedNode?.Path ?? "nothing"}, not docs' Loading… row");
+        Assert.True(ReferenceEquals(loading, host.Tree.SelectedItem), "premise: the tree's selection is not docs' Loading… row");
+        Assert.Same(loading, FocusedNode());
+        ResetLog(host, opened);
+        return (docs, loading);
+    }
+
+    /// <summary><paramref name="folder"/> holds the selection on both halves:
+    /// the sidebar's, the only selected node, the tree's selected item and its
+    /// container.</summary>
+    private static void AssertTheFolderSeatedSilently(Host host, FileTreeNodeViewModel folder, string step)
+    {
+        Assert.True(
+            ReferenceEquals(folder, host.Sidebar.SelectedNode),
+            $"{step}: the selection is {host.Sidebar.SelectedNode?.Path ?? "nothing"}, not {folder.Path}");
+        Assert.Same(folder, Assert.Single(EveryRow(host.Sidebar.RootNodes), node => node.IsSelected));
+        Assert.Same(folder, host.Tree.SelectedItem);
+        Assert.True(ContainerOf(host, folder).IsSelected, $"{step}: {folder.Path}'s container is not selected");
+    }
 
     /// <summary>Replaces the fixture's notes with <paramref name="notes"/>,
     /// each modified at its time (a note's date group reads it).</summary>

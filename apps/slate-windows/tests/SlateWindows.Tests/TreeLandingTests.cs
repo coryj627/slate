@@ -1,10 +1,13 @@
 // Copyright (C) 2026 Cory Joseph
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+using System.Collections.ObjectModel;
 using System.Windows;
 using System.Windows.Automation.Peers;
 using System.Windows.Controls;
 using System.Windows.Input;
+using SlateWindows.Canvas;
+using SlateWindows.Graph;
 
 namespace SlateWindows.Tests;
 
@@ -247,7 +250,84 @@ public sealed class TreeLandingTests
         host.AssertNeverFocused(tree);
     });
 
+    /// <summary>#2220: a landing tree's selected row leaves (its item is
+    /// removed while its container is selected). WPF's TreeView selects the
+    /// first row in its place (<c>TreeView.OnItemsChanged</c>,
+    /// <c>SelectFirstItem</c>), and a selection in the shell's trees acts: a
+    /// Files row opens its note, a tag filters. A landing tree selects no row
+    /// of its own: no selection change names a row, and the first row is not
+    /// selected. Every landing tree class: the Files and Tags trees are bare
+    /// landing trees, and the canvas outline and Connections trees subclass
+    /// one.</summary>
+    [Theory]
+    [InlineData("landing")]
+    [InlineData("outline")]
+    [InlineData("connections")]
+    public void ALandingTreeSelectsNoRowOfItsOwnWhenItsSelectedRowLeaves(string kind) => RunSta(() =>
+    {
+        (TreeView tree, ObservableCollection<Node> rows) = BoundLandingTree(kind);
+        using Hosted host = Host(tree);
+        Node first = rows[0];
+        Node leaving = rows[2];
+        RowOf(tree, leaving).IsSelected = true;
+        Assert.Same(leaving, tree.SelectedItem);
+        var picks = new List<object?>();
+        tree.SelectedItemChanged += (_, e) => picks.Add(e.NewValue);
+
+        Assert.True(rows.Remove(leaving));
+        tree.UpdateLayout();
+        PumpedDispatcher.Drain();
+
+        Assert.True(picks.All(pick => pick is null), $"the tree picked a row of its own: {string.Join(", ", picks)}");
+        Assert.False(RowOf(tree, first).IsSelected, "the first row's container is selected");
+        Assert.NotSame(first, tree.SelectedItem);
+    });
+
+    /// <summary>#2220, the guard: a row removed beside the selected row
+    /// leaves the selection where it is, as WPF's own handling does: no
+    /// selection change, and the selected row's container still
+    /// selected.</summary>
+    [Theory]
+    [InlineData("landing")]
+    [InlineData("outline")]
+    [InlineData("connections")]
+    public void ARowRemovedBesideTheSelectedRowLeavesTheSelection(string kind) => RunSta(() =>
+    {
+        (TreeView tree, ObservableCollection<Node> rows) = BoundLandingTree(kind);
+        using Hosted host = Host(tree);
+        Node selected = rows[2];
+        RowOf(tree, selected).IsSelected = true;
+        var picks = new List<object?>();
+        tree.SelectedItemChanged += (_, e) => picks.Add(e.NewValue);
+
+        Assert.True(rows.Remove(rows[0]));
+        tree.UpdateLayout();
+        PumpedDispatcher.Drain();
+
+        Assert.Empty(picks);
+        Assert.Same(selected, tree.SelectedItem);
+        Assert.True(RowOf(tree, selected).IsSelected, "the selected row's container let go of its selection");
+    });
+
     private sealed record Node(string Name);
+
+    /// <summary>A landing tree of <paramref name="kind"/> over three rows, A,
+    /// B and C, bound to a collection the fact changes.</summary>
+    private static (TreeView Tree, ObservableCollection<Node> Rows) BoundLandingTree(string kind)
+    {
+        var rows = new ObservableCollection<Node> { new("A"), new("B"), new("C") };
+        TreeView tree = kind switch
+        {
+            "landing" => new LandingTreeView(),
+            "outline" => new CanvasOutlineTree(),
+            _ => new ConnectionsTree(),
+        };
+        tree.ItemsSource = rows;
+        return (tree, rows);
+    }
+
+    private static TreeViewItem RowOf(TreeView tree, Node item) =>
+        Assert.IsAssignableFrom<TreeViewItem>(tree.ItemContainerGenerator.ContainerFromItem(item));
 
     private static (TreeView Tree, TreeViewItem First, TreeViewItem Second) Tree()
     {
