@@ -1379,9 +1379,9 @@ internal static class ReadingDocumentBuilder
     /// projection-wide pool (<paramref name="remainingDiagramRenderBytes"/>,
     /// charged on entry — a failed decode spent the work too), the visual
     /// frozen so it can cross from the diagram stage's worker to the
-    /// dispatcher. Core's "busy" and "starting" renders and the host's
-    /// "image-busy" decode are transient: shown, never remembered, retried by
-    /// the next refresh.
+    /// dispatcher. Core's "busy" and "starting" refusals, its time-outs
+    /// ("diagram" and "note", #2152), and the host's "image-busy" decode are
+    /// transient: shown, never remembered, retried by the next refresh.
     /// </summary>
     internal static DiagramOutcome ResolveDiagramOutcome(
         DiagramBlock? matched, ref int remainingDiagramRenderBytes)
@@ -1415,7 +1415,11 @@ internal static class ReadingDocumentBuilder
                     Transient: string.Equals(
                             failed.Message, CoreDiagramBusyMessage, StringComparison.Ordinal)
                         || string.Equals(
-                            failed.Message, CoreDiagramStartingMessage, StringComparison.Ordinal));
+                            failed.Message, CoreDiagramStartingMessage, StringComparison.Ordinal)
+                        || string.Equals(
+                            failed.Message, CoreDiagramTimedOutMessage, StringComparison.Ordinal)
+                        || string.Equals(
+                            failed.Message, CoreNoteTimedOutMessage, StringComparison.Ordinal));
         }
         if (matched.Svg is not { Length: > 0 } svg)
         {
@@ -1462,7 +1466,7 @@ internal static class ReadingDocumentBuilder
 
     /// <summary>Core's per-diagram render budget in seconds
     /// (<c>MAX_RENDER_TIME_PER_DIAGRAM</c>, diagram.rs), which names it in
-    /// the "busy" sentence.</summary>
+    /// the "busy" and "diagram" sentences.</summary>
     internal const ulong CoreDiagramRenderBudgetSeconds = 5;
 
     private static string? s_coreDiagramBusyMessage;
@@ -1487,6 +1491,29 @@ internal static class ReadingDocumentBuilder
     internal static string CoreDiagramStartingMessage =>
         s_coreDiagramStartingMessage ??= SlateUniffiMethods.RenderTimeExceededMessage(
             "starting", CoreRendererWarmUpBudgetSeconds);
+
+    private static string? s_coreDiagramTimedOutMessage;
+
+    /// <summary>Core's sentence for a render its per-diagram budget stopped
+    /// (#2152): a slow machine can stop a trivial diagram, so it is never
+    /// remembered, and the next refresh renders it again. Read once.</summary>
+    internal static string CoreDiagramTimedOutMessage =>
+        s_coreDiagramTimedOutMessage ??= SlateUniffiMethods.RenderTimeExceededMessage(
+            "diagram", CoreDiagramRenderBudgetSeconds);
+
+    /// <summary>Core's per-note render budget in seconds
+    /// (<c>MAX_RENDER_TIME_PER_NOTE</c>, diagram.rs), which names it in the
+    /// "note" sentence.</summary>
+    internal const ulong CoreNoteRenderBudgetSeconds = 20;
+
+    private static string? s_coreNoteTimedOutMessage;
+
+    /// <summary>Core's sentence for a render the note's budget stopped or left
+    /// no time to start (#2152): transient as the per-diagram time-out is.
+    /// Read once.</summary>
+    internal static string CoreNoteTimedOutMessage =>
+        s_coreNoteTimedOutMessage ??= SlateUniffiMethods.RenderTimeExceededMessage(
+            "note", CoreNoteRenderBudgetSeconds);
 
     /// <summary>Main's rendered shape around <paramref name="element"/>
     /// (WB-20, #1317), for a fresh build and for the in-place completion:
