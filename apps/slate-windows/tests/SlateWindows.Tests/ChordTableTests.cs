@@ -721,7 +721,7 @@ public sealed class ChordTableTests
                 + "and the other overlays, every sheet), menu mode, the Files filter field "
                 + "(focus in it with a filter active) or the inline rename box (focus in it "
                 + "with a row being renamed) (#1272). Escape also has a window KeyBinding "
-                + "(MainWindow.xaml:55) for the editor popover — a different claimant in "
+                + "(MainWindow.xaml) for the editor popover — a different claimant in "
                 + "the PR-2 chain, so the no-KeyBinding staleness check is waived here.",
                 SharesTheChordWithAnotherClaimant: true),
             ["windows.view.showCommandPalette"] = new(
