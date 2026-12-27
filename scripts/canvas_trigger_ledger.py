@@ -14,13 +14,26 @@ construct the same key.
 
     python scripts/canvas_trigger_ledger.py            # the markdown table
     python scripts/canvas_trigger_ledger.py --report   # coverage summary
+    python scripts/canvas_trigger_ledger.py --write    # the table, into the contract
+    python scripts/canvas_trigger_ledger.py --check    # exit 1 if the contract's table differs
 
-The table is pasted into docs/plans/34_canvas_contracts.md (§H, "The
+The table stands in docs/plans/34_canvas_contracts.md (§H, "The
 trigger ledger") and `CanvasTriggerParityCensus` validates it against
-the sources; the two are kept in step by regenerating here.
+the sources; the two are kept in step by regenerating here. --write
+replaces the lines between the `<!-- canvas-trigger-ledger:start -->`
+and `<!-- canvas-trigger-ledger:end -->` lines, and leaves every other
+line of the document as it was, its line ending included. No heading
+is read, so no other section's table is taken. A missing, repeated or
+reversed marker stops --write and --check with a sentence, and nothing
+is written. --check prints each row of the table that differs from the
+generator's, with the generator's row under it, as a unified diff with
+no context lines, then exits 1. Both need the generated C# binding, as
+the table itself does.
 """
 from __future__ import annotations
 
+import argparse
+import difflib
 import re
 import sys
 from pathlib import Path
@@ -30,6 +43,10 @@ BINDING = REPO / "apps/slate-windows/src/SlateUniffi/generated/slate_uniffi.cs"
 WIN_SRC = REPO / "apps/slate-windows/src/SlateWindows"
 WIN_TESTS = REPO / "apps/slate-windows/tests"
 MAC_SRC = REPO / "apps/slate-mac/Sources"
+DOCUMENT = REPO / "docs/plans/34_canvas_contracts.md"
+# The table stands between these two lines, each alone on its line.
+BEGIN = "<!-- canvas-trigger-ledger:start -->"
+END = "<!-- canvas-trigger-ledger:end -->"
 
 FAMILIES = {
     "CanvasStatus": ("CanvasStatusNote", "note", "record"),
@@ -273,7 +290,72 @@ def report() -> int:
     return 1 if (missing_win or missing_fact or missing_mac) else 0
 
 
-if __name__ == "__main__":
-    if "--report" in sys.argv:
+def splice(text: str, generated: str) -> tuple[list[str], list[str]]:
+    """The document's lines, split at each line feed, and the same lines
+    with every line between the BEGIN and END markers replaced by
+    `generated`. A line keeps its own carriage return, and a generated row
+    takes the BEGIN line's."""
+    lines = text.split("\n")
+    bare = [line.rstrip("\r") for line in lines]
+    found = {}
+    for marker in (BEGIN, END):
+        # Every line that holds the marker counts, a quoted copy included, so
+        # a stray copy stops the run instead of moving the table's edge.
+        at = [i for i, line in enumerate(bare) if marker in line]
+        if len(at) != 1 or bare[at[0]] != marker:
+            raise SystemExit(f"{DOCUMENT.name} must hold '{marker}' once, alone on its line, at an edge of the "
+                             f"trigger ledger table; lines holding it: {len(at)}. Nothing was written.")
+        found[marker] = at[0]
+    start, end = found[BEGIN], found[END]
+    if end < start:
+        raise SystemExit(f"In {DOCUMENT.name}, '{END}' stands before '{BEGIN}'; the trigger ledger table goes "
+                         "between them, begin first. Nothing was written.")
+    ending = "\r" if lines[start].endswith("\r") else ""
+    return lines, lines[:start + 1] + [row + ending for row in generated.split("\n")] + lines[end:]
+
+
+def check_or_write(write: bool) -> None:
+    # Nearly every row holds an em dash. The lane runs scripts as `python -I`,
+    # which ignores PYTHONUTF8, and a Windows pipe defaults to the ANSI code
+    # page: a row printed in it would not paste back into the document.
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+    generated = table()
+    lines, updated = splice(DOCUMENT.read_bytes().decode("utf-8"), generated)
+    if write:
+        DOCUMENT.write_bytes("\n".join(updated).encode("utf-8"))
+        return
+    committed = [line.rstrip("\r") for line in lines]
+    regenerated = [line.rstrip("\r") for line in updated]
+    if committed != regenerated:
+        # The diff is of the whole document with no context lines, so each
+        # `@@` header gives a row's line number in it.
+        for line in difflib.unified_diff(committed, regenerated, fromfile=f"{DOCUMENT.name} (committed)",
+                                         tofile=f"{DOCUMENT.name} (generator)", n=0, lineterm=""):
+            print(line)
+        # The sentence goes to stderr; the rows it points at go out first.
+        sys.stdout.flush()
+        raise SystemExit(
+            f"Canvas trigger ledger is stale. In {DOCUMENT.name}, replace each '-' row printed above with the '+' "
+            "rows under it (the '@@' header gives the line; a '+' row with no '-' row over it is new, and a '-' row "
+            "with no '+' row under it goes), or regenerate with --write where the C# binding is generated.")
+    print(f"Canvas trigger ledger current: {len(generated.split(chr(10))) - 2} keys.")
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--report", action="store_true")
+    mode.add_argument("--write", action="store_true")
+    mode.add_argument("--check", action="store_true")
+    args = parser.parse_args(argv)
+    if args.report:
         sys.exit(report())
+    if args.write or args.check:
+        check_or_write(args.write)
+        return
     print(table())
+
+
+if __name__ == "__main__":
+    main()
