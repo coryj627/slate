@@ -795,6 +795,10 @@ internal sealed partial class WorkspaceViewModel
     /// vault-relative destination, before anything is written.</summary>
     internal Action<string>? BasesExportPublishingForTests { get; set; }
 
+    /// <summary>Plan 47 CB-46 test seam: runs on the worker while the export
+    /// observes the destination, with its vault-relative path.</summary>
+    internal Action<string>? BasesExportObservingForTests { get; set; }
+
     /// <summary>What the destination held when the export observed it, before
     /// the reader was asked: nothing (<see cref="Hash"/> null), or the
     /// whole file's hash on disk under its stored spelling.</summary>
@@ -936,6 +940,7 @@ internal sealed partial class WorkspaceViewModel
     {
         try
         {
+            BasesExportObservingForTests?.Invoke(relative);
             return _session.CanonicalPath(relative) is not { } stored
                 ? (new ExportDestination(relative, null), null)
                 : (new ExportDestination(stored, _session.ReadNoteParts(stored).ContentHash), null);
