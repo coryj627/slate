@@ -5165,7 +5165,9 @@ public sealed class TestWaitCensus
     // one as a wait (by the method's symbol: ManualResetEventSlim,
     // SemaphoreSlim and CountdownEvent's Wait, Task.Wait and Task.WaitAll,
     // WaitHandle.WaitOne and WaitAll, Barrier.SignalAndWait, Thread.Join,
-    // SpinWait.SpinUntil) with a bound argument whose answer is not used, or
+    // SpinWait.SpinUntil, and Parks.Hold as a wait on its first argument)
+    // with a bound argument whose answer is not used (a hold that names
+    // none waits Parks.Bound), or
     // with no time limit (below), and whose innermost function is
     // none of: a fact's own body (an attribute deriving from xUnit's
     // FactAttribute); a lambda handed as the body to StaThread.Run or
@@ -6021,6 +6023,10 @@ public sealed class TestWaitCensus
         private Dictionary<string, List<InvocationExpressionSyntax>>? _callsByName;
         private HashSet<(ISymbol Method, int Parameter)>? _staWrappers;
 
+        /// <summary>Parks.Bound, folded once for the holds that name no
+        /// bound.</summary>
+        private TimeSpan? _holdBound;
+
         /// <summary>One park: the wait, its method, its bound argument (none
         /// for an overload with no timeout), its bound folded (null where it
         /// does not fold), and whether it has no time limit (#2168).</summary>
@@ -6064,11 +6070,17 @@ public sealed class TestWaitCensus
             "SignalAndWait" => IsMemberOf(method, "Barrier", "System.Threading"),
             "Join" => IsMemberOf(method, "Thread", "System.Threading"),
             "SpinUntil" => IsMemberOf(method, "SpinWait", "System.Threading"),
+            "Hold" => IsAHold(method),
             _ => false,
         };
 
+        /// <summary>A hold (<c>Parks.Hold</c>): a wait on its first
+        /// argument, which its fact's timeout token also ends.</summary>
+        public static bool IsAHold(IMethodSymbol method) =>
+            method.Name == "Hold" && IsMemberOf(method, "Parks", "SlateWindows.Tests");
+
         public bool IsAWaitCall(InvocationExpressionSyntax call) =>
-            ClockSyntax.NameCalled(call.Expression) is "Wait" or "WaitAll" or "WaitOne" or "SignalAndWait" or "Join" or "SpinUntil"
+            ClockSyntax.NameCalled(call.Expression) is "Wait" or "WaitAll" or "WaitOne" or "SignalAndWait" or "Join" or "SpinUntil" or "Hold"
             && ModelOf(call).GetSymbolInfo(call).Symbol is IMethodSymbol method
             && IsAWait(method);
 
@@ -6170,7 +6182,7 @@ public sealed class TestWaitCensus
                 SemanticModel model = ModelOf(tree.GetRoot());
                 foreach (InvocationExpressionSyntax call in tree.GetRoot().DescendantNodes().OfType<InvocationExpressionSyntax>())
                 {
-                    if (ClockSyntax.NameCalled(call.Expression) is not ("Wait" or "WaitAll" or "WaitOne" or "SignalAndWait" or "Join" or "SpinUntil")
+                    if (ClockSyntax.NameCalled(call.Expression) is not ("Wait" or "WaitAll" or "WaitOne" or "SignalAndWait" or "Join" or "SpinUntil" or "Hold")
                         || model.GetSymbolInfo(call).Symbol is not IMethodSymbol method
                         || !IsAWait(method))
                     {
@@ -6185,12 +6197,17 @@ public sealed class TestWaitCensus
                         }
                         continue;
                     }
-                    if (method.ReturnType.SpecialType != SpecialType.System_Boolean
-                        || BoundOf(call, method, model) is not { } bound)
+                    if (method.ReturnType.SpecialType != SpecialType.System_Boolean)
                     {
                         continue;
                     }
-                    TimeSpan? folded = FoldBound(bound, method, model);
+                    // A hold that names no bound waits Parks.Bound.
+                    ExpressionSyntax? bound = BoundOf(call, method, model);
+                    if (bound is null && !IsAHold(method))
+                    {
+                        continue;
+                    }
+                    TimeSpan? folded = bound is null ? (_holdBound ??= ParkBoundIn(compilation)) : FoldBound(bound, method, model);
                     if (folded == TimeSpan.Zero)
                     {
                         // A poll, which answers at once and never parks.
@@ -7616,24 +7633,34 @@ public sealed class TestWaitCensus
             _ => null,
         };
 
-        /// <summary>The gate a park waits on: the wait's receiver, or none
-        /// for a spin, a join, a static wait or a task that is not a
-        /// <c>TaskCompletionSource</c>'s.</summary>
+        /// <summary>The gate a park waits on: the wait's receiver, a hold's
+        /// first argument, or none for a spin, a join, a static wait or a
+        /// task that is not a <c>TaskCompletionSource</c>'s.</summary>
         public ExpressionSyntax? GateOf(Park park)
         {
+            if (IsAHold(park.Method))
+            {
+                IArgumentOperation? held = ModelOf(park.Call).GetOperation(park.Call) is IInvocationOperation operation
+                    ? operation.Arguments.FirstOrDefault(argument => argument.Parameter?.Ordinal == 0)
+                    : null;
+                return held is { Syntax: ArgumentSyntax { Expression: { } gate } }
+                    ? (held.Parameter?.Type.Name == "Task" ? TaskGate(gate) : gate)
+                    : null;
+            }
             if (park.Method.IsStatic || park.Method.Name is "Join" or "SpinUntil" || ReceiverOf(park.Call.Expression) is not { } receiver)
             {
                 return null;
             }
-            if (IsMemberOf(park.Method, "Task", "System.Threading.Tasks"))
-            {
-                return ClockSyntax.Bare(receiver) is MemberAccessExpressionSyntax { Name.Identifier.ValueText: "Task" } task
-                    && ModelOf(task).GetTypeInfo(task.Expression).Type?.Name == "TaskCompletionSource"
-                    ? receiver
-                    : null;
-            }
-            return receiver;
+            return IsMemberOf(park.Method, "Task", "System.Threading.Tasks") ? TaskGate(receiver) : receiver;
         }
+
+        /// <summary>A task's gate: the <c>Task</c> of a
+        /// <c>TaskCompletionSource</c>, or none.</summary>
+        private ExpressionSyntax? TaskGate(ExpressionSyntax task) =>
+            ClockSyntax.Bare(task) is MemberAccessExpressionSyntax { Name.Identifier.ValueText: "Task" } access
+            && ModelOf(access).GetTypeInfo(access.Expression).Type?.Name == "TaskCompletionSource"
+                ? task
+                : null;
 
         /// <summary>What must be released for a gate: one set of names per
         /// requirement, any of which a counted release must open. Both arms
@@ -9633,6 +9660,10 @@ public sealed class TestWaitCensus
         { "a finally that releases only what Interlocked.Exchange took", UnitProject, "sealed class C { private ManualResetEventSlim f = new(false); public void Hook() { _ = f.Wait(SlateWindows.Tests.Parks.Bound); } private void Let() { var previous = Interlocked.Exchange(ref f, new ManualResetEventSlim(false)); previous.Set(); } public void Then() { try { } finally { Let(); } } }", "5c" },
         { "tcs.Task.Wait with TrySetResult in a finally", UnitProject, "sealed class C { private readonly TaskCompletionSource tcs = new(); public void Hook() { _ = tcs.Task.Wait(SlateWindows.Tests.Parks.Bound); } public void Then() { try { } finally { tcs.TrySetResult(); } } }", "clean" },
         { "tcs.Task.Wait completed inline", UnitProject, "sealed class C { private readonly TaskCompletionSource tcs = new(); public void Hook() { _ = tcs.Task.Wait(SlateWindows.Tests.Parks.Bound); } public void Then() { tcs.TrySetResult(); } }", "5c" },
+        { "a hold on a gate released in a finally", UnitProject, "sealed class C { private readonly ManualResetEventSlim held = new(false); public void Hook() { _ = SlateWindows.Tests.Parks.Hold(held, CancellationToken.None); } public void Then() { try { } finally { held.Set(); } } }", "clean" },
+        { "a hold on a gate released only inline", UnitProject, "sealed class C { private readonly ManualResetEventSlim held = new(false); public void Hook() { _ = SlateWindows.Tests.Parks.Hold(held, CancellationToken.None); } public void Then() { Assert.True(true); held.Set(); } }", "5c" },
+        { "a hold on tcs.Task with TrySetResult in a finally", UnitProject, "sealed class C { private readonly TaskCompletionSource tcs = new(); public void Hook() { _ = SlateWindows.Tests.Parks.Hold(tcs.Task, CancellationToken.None); } public void Then() { try { } finally { tcs.TrySetResult(); } } }", "clean" },
+        { "a hold on tcs.Task completed inline", UnitProject, "sealed class C { private readonly TaskCompletionSource tcs = new(); public void Hook() { _ = SlateWindows.Tests.Parks.Hold(tcs.Task, CancellationToken.None); } public void Then() { tcs.TrySetResult(); } }", "5c" },
         { "token.WaitHandle with the source cancelled in the owner's Dispose", UnitProject, "sealed class C : IDisposable { private readonly CancellationTokenSource source = new(); private static void Hook(CancellationToken token) { _ = token.WaitHandle.WaitOne(SlateWindows.Tests.Parks.Bound); } public void Then() { _ = Task.Run(() => Hook(source.Token)); } public void Dispose() => source.Cancel(); }", "clean" },
         { "(c ? a : b) with a in a finally and b inline", UnitProject, "sealed class C { private readonly ManualResetEventSlim a = new(false); private readonly ManualResetEventSlim b = new(false); private bool c = true; public void Hook() { _ = (c ? a : b).Wait(SlateWindows.Tests.Parks.Bound); } public void Then() { try { } finally { a.Set(); } b.Set(); } }", "5c" },
         { "other.Gate released in its type's Dispose", UnitProject, "sealed class Owner : IDisposable { public ManualResetEventSlim Gate { get; } = new(false); public void Dispose() => Gate.Set(); } sealed class C { private readonly Owner other = new(); public void Hook() { _ = other.Gate.Wait(SlateWindows.Tests.Parks.Bound); } }", "clean" },
@@ -9785,6 +9816,8 @@ public sealed class TestWaitCensus
         { "a seam park at 30 s", UnitProject, "void F() { seam.HookForTests = () => { _ = gate.Wait(TimeSpan.FromSeconds(30)); }; }", "5a" },
         { "a seam park at Parks.Bound", UnitProject, "void F() { seam.HookForTests = () => { _ = gate.Wait(SlateWindows.Tests.Parks.Bound); }; }", "clean" },
         { "Parks.Bound less a second", UnitProject, "void F() { seam.HookForTests = () => { _ = gate.Wait(SlateWindows.Tests.Parks.Bound - TimeSpan.FromSeconds(1)); }; }", "5a" },
+        { "a seam hold that names no bound", UnitProject, "void F() { seam.HookForTests = () => { _ = SlateWindows.Tests.Parks.Hold(gate, CancellationToken.None); }; }", "clean" },
+        { "a seam hold with a 30 s bound", UnitProject, "void F() { seam.HookForTests = () => { _ = SlateWindows.Tests.Parks.Hold(gate, CancellationToken.None, TimeSpan.FromSeconds(30)); }; }", "5a" },
         { "a literal 7 min (exactness)", UnitProject, "void F() { seam.HookForTests = () => { _ = gate.Wait(TimeSpan.FromMinutes(7)); }; }", "5a" },
         { "a literal 6 min", UnitProject, "void F() { seam.HookForTests = () => { _ = gate.Wait(TimeSpan.FromMinutes(6)); }; }", "clean" },
         { "a static readonly field of 6 min", UnitProject, "void F() { seam.HookForTests = () => { _ = gate.Wait(SixMinutes); }; }", "clean" },
