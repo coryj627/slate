@@ -245,7 +245,9 @@ internal sealed class AccessibleDataGrid : UserControl
     {
         if (_rowHeaderColumn is { } primary)
         {
-            e.Row.Header = primary.Cell(e.Row.Item);
+            // #2050: a header object, so the row header's peer keeps the
+            // value's underscores in its name (GridHeaderText).
+            e.Row.Header = new GridHeaderText(primary.Cell(e.Row.Item));
         }
         // W6-2 PR A (contract A-6): the UIA row Name and ItemStatus are
         // the consuming surface's delegates, applied per REALIZED row —
@@ -554,7 +556,7 @@ internal sealed class AccessibleDataGrid : UserControl
     private void RecordTheReadersColumn()
     {
         if (_recordTheReadersColumn is { } write
-            && _grid.CurrentCell.Column is { Header: string header } column
+            && _grid.CurrentCell.Column is { Header: GridHeaderText { Text: var header } } column
             && _grid.Columns.IndexOf(column) is int index and >= 0)
         {
             write((header, index));
@@ -581,7 +583,7 @@ internal sealed class AccessibleDataGrid : UserControl
     }
 
     private static bool HasHeader(DataGridColumn column, string header) =>
-        column.Header is string text && string.Equals(text, header, StringComparison.Ordinal);
+        column.Header is GridHeaderText { Text: var text } && string.Equals(text, header, StringComparison.Ordinal);
 
     /// <summary>Plan 47 CB-35b (#2070): the reader's column. It is the column the
     /// host's record names, when one of the grid's columns has its header (fix (C)
@@ -1047,7 +1049,9 @@ internal sealed class AccessibleDataGrid : UserControl
             AccessibleGridColumn column = columns[index];
             var gridColumn = new AccessibleGridTextColumn(column, index, this)
             {
-                Header = column.Header,
+                // #2050: a header object, so the column header's peer keeps
+                // the header's underscores in its name (GridHeaderText).
+                Header = new GridHeaderText(column.Header),
                 CanUserSort = column.Sort is not null
                     || (column.IsExternallySortable && ExternalSortHandler is not null),
                 // The comparator sorts; a KVC-style member path never
@@ -2231,4 +2235,23 @@ internal sealed class AccessibleGridRowAction
     public Func<object, bool> IsEnabled { get; init; } = _ => true;
 
     public string? DisabledReason { get; init; }
+}
+
+/// <summary>#2050: a grid header's text as a header object, not a string. WPF's header
+/// peers (DataGridColumnHeader's and DataGridRowHeader's, both ButtonBaseAutomationPeer)
+/// read a string Content as text with an access-key marker: they drop its first single
+/// underscore from the name a screen reader is given ("my_notes.md" was named
+/// "mynotes.md") and make a doubled one single, whatever the template draws and even over
+/// an explicit name. A Content that is not a string keeps the name whole: the peer takes
+/// it from <see cref="ToString"/>. A header's ContentPresenter draws it with its default
+/// template: a TextBlock whose text is set once from <see cref="ToString"/>, and no
+/// presenter reads an underscore in it as an access key. That TextBlock inherits the
+/// header's colour, weight and size as a string's text does, but it has no templated
+/// parent, so an unkeyed TextBlock style in a scope above a grid reaches it, where it never
+/// reached a string's text. No such style exists.</summary>
+internal sealed class GridHeaderText(string text)
+{
+    public string Text { get; } = text ?? string.Empty;
+
+    public override string ToString() => Text;
 }

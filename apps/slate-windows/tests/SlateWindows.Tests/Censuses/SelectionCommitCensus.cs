@@ -55,6 +55,7 @@ public sealed class SelectionCommitCensus
         ["SlateWindows.Graph.GraphInspectorView.ring"] = "a combo box, its own stop",
         ["SlateWindows.Graph.GraphInspectorView.colour"] = "a combo box, its own stop",
         ["SlateWindows.Grids.AccessibleDataGrid._grid"] = "the grid's own currency, which its owners subscribe to",
+        ["SlateWindows.MainWindow.SearchOverlayResults"] = "the current result of a modal overlay's search, shown as it is selected; Enter commits",
     };
 
     /// <summary>The code's selection-committing containers: the field that

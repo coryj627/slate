@@ -121,7 +121,7 @@ public sealed partial class GraphTableTests
             var view = new GraphTableView { Model = document };
             AccessibleDataGrid grid = view.GridForTests;
 
-            string[] headers = grid.Grid.Columns.Select(c => (string)c.Header).ToArray();
+            string[] headers = grid.Grid.Columns.Select(c => c.Header?.ToString() ?? string.Empty).ToArray();
             Assert.Equal(document.ColumnSpecs.Select(s => s.Header), headers);
             Assert.Equal(SlateUniffiMethods.GraphTableColumns().Select(s => s.Header), headers);
             Assert.Equal(DataGridHeadersVisibility.All, grid.Grid.HeadersVisibility);

@@ -294,7 +294,9 @@ public sealed partial class GraphDiagramTests
         {
             using var host = new Host(3, "diagram-container");
             GraphDocumentViewModel document = host.Open();
-            (GraphSurfaceView surface, _, GraphDiagramView diagram, _) = LiveDiagram(host, document);
+            (GraphSurfaceView surface, HostedWindow window, GraphDiagramView diagram, _) = LiveDiagram(host, document);
+            // A client's first contact, so the selected node's provider can be made (#2065).
+            NativeWindow.RequestUiaRoot(new System.Windows.Interop.WindowInteropHelper(window.Window).Handle);
             GraphDiagramAutomationPeer container = ContainerPeer(diagram);
             Assert.Equal(AutomationControlType.Group, container.GetAutomationControlType());
             Assert.Equal(GraphPhrase.DiagramName, container.GetName());
@@ -316,7 +318,7 @@ public sealed partial class GraphDiagramTests
             Assert.Equal(100u, diagram.Viewport.ZoomPercent);
             ulong id = diagram.VisibleIds[0];
             Assert.True(diagram.SelectNode(id, announce: false));
-            Assert.Single(selection.GetSelection());
+            Assert.NotNull(Assert.Single(selection.GetSelection()));
             Assert.Equal(id, diagram.SelectedId);
             Assert.Equal(diagram.PeersInOrder().Count, container.GetChildren().Count);
             // The collapsed board exposes no children — the canvas board's
@@ -325,6 +327,79 @@ public sealed partial class GraphDiagramTests
             Assert.Empty(container.GetChildren() ?? []);
             diagram.Visibility = Visibility.Visible;
             Assert.NotEmpty(container.GetChildren());
+        });
+    }
+
+    /// <summary>#2065, the canvas board's CB-36 shape: while the diagram is hidden its
+    /// container's Selection answers nothing, as its children already do, though a node is
+    /// selected; shown again, the Selection is that node's element. The state is set by hand:
+    /// the surface hides the diagram only with no live model (Table mode, a build, a failed
+    /// build), where the Selection is empty anyway, so this pins the peer's rule, not a route a
+    /// reader takes. The provider is read in process, after this fact's own first contact with
+    /// the window, so no screen reader is needed. Before, the hidden container still answered
+    /// the node.</summary>
+    [Fact]
+    public void AHiddenDiagramHandsBackNoSelection()
+    {
+        RunSta(() =>
+        {
+            using var host = new Host(3, "diagram-selection-hidden");
+            GraphDocumentViewModel document = host.Open();
+            (_, HostedWindow window, GraphDiagramView diagram, _) = LiveDiagram(host, document);
+            NativeWindow.RequestUiaRoot(new System.Windows.Interop.WindowInteropHelper(window.Window).Handle);
+            var selection = (ISelectionProvider)ContainerPeer(diagram);
+            ulong id = diagram.VisibleIds[0];
+            Assert.True(diagram.SelectNode(id, announce: false));
+            IRawElementProviderSimple shown = Assert.Single(selection.GetSelection());
+            Assert.Equal(
+                "GraphNode:" + diagram.Entries[id].StableKey,
+                shown.GetPropertyValue(System.Windows.Automation.AutomationElementIdentifiers.AutomationIdProperty.Id));
+
+            diagram.Visibility = Visibility.Collapsed;
+            window.UpdateLayout();
+
+            Assert.Equal(id, diagram.SelectedId);
+            Assert.Empty(selection.GetSelection());
+            diagram.Visibility = Visibility.Visible;
+            window.UpdateLayout();
+            Assert.NotNull(Assert.Single(selection.GetSelection()));
+        });
+    }
+
+    /// <summary>#2065: the container of a diagram in no window, which no UI Automation client
+    /// can reach, never answers a Selection holding null for its selected node: the node's
+    /// provider cannot be made (the diagram has no window handle, so the connection declines),
+    /// and the array is empty. Before, it held null, as the canvas board's did before CB-36.
+    /// Read in process; with no presentation source at all, no client on the desktop can
+    /// connect this diagram first.</summary>
+    [Fact]
+    public void ADiagramNoClientCanReachNeverHandsBackASelectionHoldingNull()
+    {
+        RunSta(() =>
+        {
+            using var host = new Host(3, "diagram-selection-unreachable");
+            GraphDocumentViewModel document = host.Open();
+            Assert.True(document.SetMode(GraphSurfaceMode.Diagram));
+            GraphDiagramModel model = SettledModel(host, document);
+            var diagram = new GraphDiagramView { Model = document };
+            try
+            {
+                Assert.True(PumpedDispatcher.PumpUntil(() => diagram.Entries.Count == model.NodeIds.Length, TimeSpan.FromSeconds(10)), "the first epoch never landed on the renderer");
+                Assert.Null(PresentationSource.FromVisual(diagram));
+                Assert.Equal(Visibility.Visible, diagram.Visibility);
+                ulong id = diagram.VisibleIds[0];
+                Assert.True(diagram.SelectNode(id, announce: false));
+                Assert.Equal(id, diagram.SelectedId);
+                Assert.NotNull(diagram.PeerFor(id));
+
+                IRawElementProviderSimple[] selected = ((ISelectionProvider)ContainerPeer(diagram)).GetSelection();
+
+                Assert.DoesNotContain(selected, provider => provider is null);
+            }
+            finally
+            {
+                diagram.Shutdown();
+            }
         });
     }
 

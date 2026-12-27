@@ -521,6 +521,70 @@ public sealed class ChordTableTests
         Assert.False(ChordTable.Find("windows.propertyRow.editorVerbs")!.IsRegistered);
     }
 
+    /// <summary>Plan 47 CB-46 (#1955): the sort family's reason names no
+    /// control the window does not have. The Files toolbar's Sort and group
+    /// menu, built in code, delivers the six orders and Group by date
+    /// (#1856); MainWindow.xaml binds no combo box to SortMode and no
+    /// check box to GroupByDate. A reason that names a combo box or a check
+    /// box, in either spelling, needs one in MainWindow.xaml bound to the
+    /// property it delivers.</summary>
+    [Fact]
+    public void TheSortFamilysReasonNamesNoControlTheWindowDoesNotHave()
+    {
+        XDocument window = XDocument.Load(Path.Combine(SourceRoot(), "MainWindow.xaml"));
+        bool Bound(string control, string property) => window.Descendants()
+            .Where(element => element.Name.LocalName == control)
+            .Any(element => element.Attributes().Any(attribute => Regex.IsMatch(
+                attribute.Value, @"\{Binding\s+(Path=)?([\w.]+\.)?" + property + @"\b")));
+        bool Names(string reason, string control) =>
+            Regex.IsMatch(reason, control, RegexOptions.IgnoreCase);
+
+        string[] family =
+        [
+            "slate.sidebar.sortNameAsc", "slate.sidebar.sortNameDesc",
+            "slate.sidebar.sortCreatedDesc", "slate.sidebar.sortCreatedAsc",
+            "slate.sidebar.sortModifiedDesc", "slate.sidebar.sortModifiedAsc",
+            "slate.sidebar.toggleDateGrouping",
+        ];
+        foreach (string id in family)
+        {
+            ChordTableEntry row = RequireRow(id);
+            Assert.False(row.IsRegistered, $"{id} is registered, so it records no reason to check.");
+            string reason = row.Reason!;
+            if (Names(reason, @"combo\s*box"))
+            {
+                Assert.True(
+                    Bound("ComboBox", "SortMode"),
+                    $"{id}'s reason names a sort combo box, and MainWindow.xaml binds no ComboBox "
+                    + "to SortMode: the Files toolbar's Sort and group menu holds the sort (#1856).");
+            }
+
+            if (Names(reason, @"check\s*box"))
+            {
+                Assert.True(
+                    Bound("CheckBox", "GroupByDate"),
+                    $"{id}'s reason names a Group by date check box, and MainWindow.xaml binds no "
+                    + "CheckBox to GroupByDate: the Files toolbar's Sort and group menu holds it (#1856).");
+            }
+        }
+    }
+
+    /// <summary>Plan 47 CB-46 (#1955): no reason in the table cites a source
+    /// line. A line moves whenever its file changes, so a reason names the
+    /// file, the method or the element instead.</summary>
+    [Fact]
+    public void NoReasonCitesASourceLine()
+    {
+        string[] citing = ChordTable.Entries
+            .Where(row => row.Reason is not null
+                && Regex.IsMatch(row.Reason, @"\.(cs|xaml|swift|rs|json|md):\d"))
+            .Select(row => row.Id)
+            .ToArray();
+        Assert.True(
+            citing.Length == 0,
+            "these rows' reasons cite a source line: " + string.Join(", ", citing));
+    }
+
     [Fact]
     public void EveryReadingNavigatorChordIsRecorded_IncludingTheTwoAliases()
     {
@@ -657,7 +721,7 @@ public sealed class ChordTableTests
                 + "and the other overlays, every sheet), menu mode, the Files filter field "
                 + "(focus in it with a filter active) or the inline rename box (focus in it "
                 + "with a row being renamed) (#1272). Escape also has a window KeyBinding "
-                + "(MainWindow.xaml:55) for the editor popover — a different claimant in "
+                + "(MainWindow.xaml) for the editor popover — a different claimant in "
                 + "the PR-2 chain, so the no-KeyBinding staleness check is waived here.",
                 SharesTheChordWithAnotherClaimant: true),
             ["windows.view.showCommandPalette"] = new(

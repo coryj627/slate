@@ -2365,7 +2365,7 @@
       "windowsSpoken": null,
       "scope": "None",
       "registered": false,
-      "reason": "Windows delivers this through the sidebar's sort ComboBox / Group by date checkbox, not a command object. Adding a command is new capability, beyond W5-1's registration bridge."
+      "reason": "Windows delivers this through the sidebar, not a command object. Adding a command is new capability, beyond W5-1's registration bridge."
     },
     {
       "id": "slate.sidebar.sortNameDesc",
@@ -2378,7 +2378,7 @@
       "windowsSpoken": null,
       "scope": "None",
       "registered": false,
-      "reason": "Windows delivers this through the sidebar's sort ComboBox / Group by date checkbox, not a command object. Adding a command is new capability, beyond W5-1's registration bridge."
+      "reason": "Windows delivers this through the sidebar, not a command object. Adding a command is new capability, beyond W5-1's registration bridge."
     },
     {
       "id": "slate.sidebar.sortCreatedDesc",
@@ -2391,7 +2391,7 @@
       "windowsSpoken": null,
       "scope": "None",
       "registered": false,
-      "reason": "Windows delivers this through the sidebar's sort ComboBox / Group by date checkbox, not a command object. Adding a command is new capability, beyond W5-1's registration bridge."
+      "reason": "Windows delivers this through the sidebar, not a command object. Adding a command is new capability, beyond W5-1's registration bridge."
     },
     {
       "id": "slate.sidebar.sortCreatedAsc",
@@ -2404,7 +2404,7 @@
       "windowsSpoken": null,
       "scope": "None",
       "registered": false,
-      "reason": "Windows delivers this through the sidebar's sort ComboBox / Group by date checkbox, not a command object. Adding a command is new capability, beyond W5-1's registration bridge."
+      "reason": "Windows delivers this through the sidebar, not a command object. Adding a command is new capability, beyond W5-1's registration bridge."
     },
     {
       "id": "slate.sidebar.sortModifiedDesc",
@@ -2417,7 +2417,7 @@
       "windowsSpoken": null,
       "scope": "None",
       "registered": false,
-      "reason": "Windows delivers this through the sidebar's sort ComboBox / Group by date checkbox, not a command object. Adding a command is new capability, beyond W5-1's registration bridge."
+      "reason": "Windows delivers this through the sidebar, not a command object. Adding a command is new capability, beyond W5-1's registration bridge."
     },
     {
       "id": "slate.sidebar.sortModifiedAsc",
@@ -2430,7 +2430,7 @@
       "windowsSpoken": null,
       "scope": "None",
       "registered": false,
-      "reason": "Windows delivers this through the sidebar's sort ComboBox / Group by date checkbox, not a command object. Adding a command is new capability, beyond W5-1's registration bridge."
+      "reason": "Windows delivers this through the sidebar, not a command object. Adding a command is new capability, beyond W5-1's registration bridge."
     },
     {
       "id": "slate.sidebar.toggleDateGrouping",
@@ -2443,7 +2443,7 @@
       "windowsSpoken": null,
       "scope": "None",
       "registered": false,
-      "reason": "Windows delivers this through the sidebar's sort ComboBox / Group by date checkbox, not a command object. Adding a command is new capability, beyond W5-1's registration bridge."
+      "reason": "Windows delivers this through the sidebar, not a command object. Adding a command is new capability, beyond W5-1's registration bridge."
     },
     {
       "id": "slate.sidebar.openFolderNote",
@@ -3989,7 +3989,7 @@
       "windowsSpoken": "Enter",
       "scope": "QuickOpen",
       "registered": false,
-      "reason": "PR-4: overlay-scoped interaction of an already-open surface (the arrow-keys-in-a-list rule), not an app command. Delivered by the Quick Open overlay's key handler (MainWindow.xaml.cs:543-555)."
+      "reason": "PR-4: overlay-scoped interaction of an already-open surface (the arrow-keys-in-a-list rule), not an app command. Delivered by the Quick Open overlay's key handler (MainWindow.HandleQuickSwitcherKey)."
     },
     {
       "id": "windows.quickOpen.openNewTab",
@@ -4002,7 +4002,7 @@
       "windowsSpoken": "Control Enter",
       "scope": "QuickOpen",
       "registered": false,
-      "reason": "PR-4: overlay-scoped interaction of an already-open surface (the arrow-keys-in-a-list rule), not an app command. Delivered by the Quick Open overlay's key handler (MainWindow.xaml.cs:543-555)."
+      "reason": "PR-4: overlay-scoped interaction of an already-open surface (the arrow-keys-in-a-list rule), not an app command. Delivered by the Quick Open overlay's key handler (MainWindow.HandleQuickSwitcherKey)."
     },
     {
       "id": "windows.quickOpen.openSplitRight",
@@ -4015,7 +4015,7 @@
       "windowsSpoken": "Control Alt Enter",
       "scope": "QuickOpen",
       "registered": false,
-      "reason": "PR-4: overlay-scoped interaction of an already-open surface (the arrow-keys-in-a-list rule), not an app command. Delivered by the Quick Open overlay's key handler (MainWindow.xaml.cs:543-555)."
+      "reason": "PR-4: overlay-scoped interaction of an already-open surface (the arrow-keys-in-a-list rule), not an app command. Delivered by the Quick Open overlay's key handler (MainWindow.HandleQuickSwitcherKey)."
     },
     {
       "id": "windows.quickOpen.openSplitDown",
@@ -4028,7 +4028,7 @@
       "windowsSpoken": "Control Alt Shift Enter",
       "scope": "QuickOpen",
       "registered": false,
-      "reason": "PR-4: overlay-scoped interaction of an already-open surface (the arrow-keys-in-a-list rule), not an app command. Delivered by the Quick Open overlay's key handler (MainWindow.xaml.cs:543-555)."
+      "reason": "PR-4: overlay-scoped interaction of an already-open surface (the arrow-keys-in-a-list rule), not an app command. Delivered by the Quick Open overlay's key handler (MainWindow.HandleQuickSwitcherKey)."
     },
     {
       "id": "windows.quickOpen.moveNext",
@@ -4041,7 +4041,7 @@
       "windowsSpoken": "Down Arrow",
       "scope": "QuickOpen",
       "registered": false,
-      "reason": "PR-4: overlay-scoped interaction of an already-open surface (the arrow-keys-in-a-list rule), not an app command. Delivered by the Quick Open overlay's key handler (MainWindow.xaml.cs:543-555)."
+      "reason": "PR-4: overlay-scoped interaction of an already-open surface (the arrow-keys-in-a-list rule), not an app command. Delivered by the Quick Open overlay's key handler (MainWindow.HandleQuickSwitcherKey)."
     },
     {
       "id": "windows.quickOpen.movePrevious",
@@ -4054,7 +4054,7 @@
       "windowsSpoken": "Up Arrow",
       "scope": "QuickOpen",
       "registered": false,
-      "reason": "PR-4: overlay-scoped interaction of an already-open surface (the arrow-keys-in-a-list rule), not an app command. Delivered by the Quick Open overlay's key handler (MainWindow.xaml.cs:543-555)."
+      "reason": "PR-4: overlay-scoped interaction of an already-open surface (the arrow-keys-in-a-list rule), not an app command. Delivered by the Quick Open overlay's key handler (MainWindow.HandleQuickSwitcherKey)."
     },
     {
       "id": "windows.quickOpen.dismiss",
@@ -4067,7 +4067,7 @@
       "windowsSpoken": "Escape",
       "scope": "QuickOpen",
       "registered": false,
-      "reason": "PR-4: overlay-scoped interaction of an already-open surface (the arrow-keys-in-a-list rule), not an app command. Delivered by the Quick Open overlay's key handler (MainWindow.xaml.cs:543-555). PR-2 records its place in the Escape chain."
+      "reason": "PR-4: overlay-scoped interaction of an already-open surface (the arrow-keys-in-a-list rule), not an app command. Delivered by the Quick Open overlay's key handler (MainWindow.HandleQuickSwitcherKey). PR-2 records its place in the Escape chain."
     },
     {
       "id": "windows.filesTree.openSelected",
@@ -4525,7 +4525,7 @@
       "windowsSpoken": "Escape",
       "scope": "Editor",
       "registered": false,
-      "reason": "PR-4: overlay-scoped interaction of an already-open surface (the arrow-keys-in-a-list rule), not an app command. Bound at window level (MainWindow.xaml:55) but gated on an open popover, so it is popover-scoped in effect. PR-2 records its place in the Escape chain."
+      "reason": "PR-4: overlay-scoped interaction of an already-open surface (the arrow-keys-in-a-list rule), not an app command. Bound at window level (MainWindow.xaml) but gated on an open popover, so it is popover-scoped in effect. PR-2 records its place in the Escape chain."
     },
     {
       "id": "windows.propertyRow.commit",
@@ -4538,7 +4538,7 @@
       "windowsSpoken": "Enter",
       "scope": "PropertyRow",
       "registered": false,
-      "reason": "PR-3: delivered by the property-row TextBox templates (WorkspaceTemplates.xaml:77,112,149,183)."
+      "reason": "PR-3: delivered by the property-row TextBox templates (WorkspaceTemplates.xaml)."
     },
     {
       "id": "windows.propertyRow.revert",
@@ -4577,7 +4577,7 @@
       "windowsSpoken": "Control Alt S",
       "scope": "Grid",
       "registered": false,
-      "reason": "PR-3: AccessibleDataGrid.ToggleSortCommand's KeyGesture (Grids/AccessibleDataGrid.cs:82)."
+      "reason": "PR-3: AccessibleDataGrid.ToggleSortCommand's KeyGesture (Grids/AccessibleDataGrid.cs)."
     },
     {
       "id": "windows.grid.filter",
@@ -4590,7 +4590,7 @@
       "windowsSpoken": "Control F",
       "scope": "Grid",
       "registered": false,
-      "reason": "PR-3: AccessibleDataGrid.FilterCommand's KeyGesture (Grids/AccessibleDataGrid.cs:90)."
+      "reason": "PR-3: AccessibleDataGrid.FilterCommand's KeyGesture (Grids/AccessibleDataGrid.cs)."
     }
   ]
 }

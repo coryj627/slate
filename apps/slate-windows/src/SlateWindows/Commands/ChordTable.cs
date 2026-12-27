@@ -1591,14 +1591,15 @@ internal static class ChordTable
                 "Move every batch-checked item to the Recycle Bin."),
         ]);
 
-        // Mac's sort family. Windows ships the capability, but through a
-        // bound ComboBox and CheckBox (FilesSidebarViewModel.SortMode /
-        // GroupByDate, MainWindow.xaml:510,524) rather than command objects,
-        // so there is nothing to register and no chord to record. Declared
-        // here so the ids are accounted for rather than silently missing.
+        // Mac's sort family. Windows ships the capability through the Files
+        // toolbar's Sort and group menu (MainWindow.FilesToolbar.cs), whose
+        // rows set FilesSidebarViewModel.SortMode and GroupByDate rather than
+        // run command objects, so there is nothing to register and no chord
+        // to record. Declared here so the ids are accounted for rather than
+        // silently missing.
         const string boundControlReason =
-            "Windows delivers this through the sidebar's sort ComboBox / Group by date "
-            + "checkbox, not a command object. Adding a command is new capability, "
+            "Windows delivers this through the sidebar, "
+            + "not a command object. Adding a command is new capability, "
             + "beyond W5-1's registration bridge.";
         rows.AddRange(
         [
@@ -1640,7 +1641,7 @@ internal static class ChordTable
             + "navigation); no command object.";
         const string quickOpenReason =
             OverlayReason + " Delivered by the Quick Open overlay's key handler "
-            + "(MainWindow.xaml.cs:543-555).";
+            + "(MainWindow.HandleQuickSwitcherKey).";
         const string filesTreeReason =
             "W7-7 (R-2, OD-2): a row interaction of the Files tree, the filter "
             + "results and the dual pane, delivered by their own tunnelling handler "
@@ -1949,14 +1950,14 @@ internal static class ChordTable
 
             Chord("windows.editor.closePopover", "Editor: close the interaction popover",
                 "Escape", ChordScope.Editor,
-                OverlayReason + " Bound at window level (MainWindow.xaml:55) but gated on "
+                OverlayReason + " Bound at window level (MainWindow.xaml) but gated on "
                 + "an open popover, so it is popover-scoped in effect. PR-2 records its "
                 + "place in the Escape chain."),
 
             Chord("windows.propertyRow.commit", "Property row: commit the draft",
                 "Enter", ChordScope.PropertyRow,
                 "PR-3: delivered by the property-row TextBox templates "
-                + "(WorkspaceTemplates.xaml:77,112,149,183)."),
+                + "(WorkspaceTemplates.xaml)."),
             Chord("windows.propertyRow.revert", "Property row: revert the draft",
                 "Escape", ChordScope.PropertyRow,
                 "PR-3: delivered by the property-row TextBox templates. PR-2 records its "
@@ -1975,11 +1976,11 @@ internal static class ChordTable
             Chord("windows.grid.toggleSort", "Grid: toggle the column sort",
                 "Ctrl+Alt+S", ChordScope.Grid,
                 "PR-3: AccessibleDataGrid.ToggleSortCommand's KeyGesture "
-                + "(Grids/AccessibleDataGrid.cs:82)."),
+                + "(Grids/AccessibleDataGrid.cs)."),
             Chord("windows.grid.filter", "Grid: focus the filter",
                 "Ctrl+F", ChordScope.Grid,
                 "PR-3: AccessibleDataGrid.FilterCommand's KeyGesture "
-                + "(Grids/AccessibleDataGrid.cs:90)."),
+                + "(Grids/AccessibleDataGrid.cs)."),
         ]);
 
         return rows;

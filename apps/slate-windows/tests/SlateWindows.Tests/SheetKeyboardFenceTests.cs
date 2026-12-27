@@ -248,14 +248,14 @@ public sealed class SheetKeyboardFenceTests
         harness.Press(Key.Tab);
         Assert.Equal(Note, harness.Editor.Text);
         Assert.Equal([(charlie, 0, "Dana", GridEditCommitNavigation.Next)], commits);
-        Assert.Equal("Role", Assert.IsType<DataGridCell>(Keyboard.FocusedElement).Column.Header);
+        Assert.Equal("Role", Assert.IsType<DataGridCell>(Keyboard.FocusedElement).Column.Header?.ToString());
         Assert.Equal(1, grid.CurrentColumnIndexForTests());
 
         harness.EditCell(charlie, 1).Text = "Lead";
         harness.Press(Key.Tab, ModifierKeys.Shift);
         Assert.Equal(Note, harness.Editor.Text);
         Assert.Equal((charlie, 1, "Lead", GridEditCommitNavigation.Previous), commits[^1]);
-        Assert.Equal("Name", Assert.IsType<DataGridCell>(Keyboard.FocusedElement).Column.Header);
+        Assert.Equal("Name", Assert.IsType<DataGridCell>(Keyboard.FocusedElement).Column.Header?.ToString());
         Assert.Equal(0, cancels);
         Assert.False(grid.IsEditSessionOpen);
     });
@@ -276,7 +276,7 @@ public sealed class SheetKeyboardFenceTests
         harness.Press(Key.Tab);
 
         DataGridCell focused = Assert.IsType<DataGridCell>(Keyboard.FocusedElement);
-        Assert.Equal("Role", focused.Column.Header);
+        Assert.Equal("Role", focused.Column.Header?.ToString());
         DataGridCellInfo selected = Assert.Single(grid.Grid.SelectedCells);
         Assert.Same(focused.Column, selected.Column);
         Assert.Same(focused.DataContext, selected.Item);

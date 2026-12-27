@@ -34,6 +34,7 @@ public partial class MainWindow
         search.PropertyChanged += ModalSource_PropertyChanged;
         search.Dismissed += Search_Dismissed;
         search.RowsPublished += Search_RowsPublished;
+        SearchOverlayResults.SelectionChanged += SearchOverlayResults_SelectionChanged;
         // W5-2 SD-4: reading-view tag activation opens the overlay from
         // the view-model side, and must respect the same modal decision
         // the Ctrl+Shift+F chord does — never open beneath a sheet.
@@ -223,6 +224,23 @@ public partial class MainWindow
         search.SelectedIndex >= 0 && search.SelectedIndex < search.Rows.Count
             ? search.Rows[search.SelectedIndex]
             : null;
+
+    /// <summary>Plan 47 CB-46 (#1955, 2077/4): a result selected while the list shows is shown,
+    /// and laid out, in the operation that selected it, as the arrows' row is. A screen reader's
+    /// UI Automation Select moves the list's selection and, through the binding, the view
+    /// model's, which announces RowSelected; it scrolls nothing, so a result it chose off screen
+    /// stayed there. CB-35 removed the scroll this handler once held: it ran on a
+    /// list that had never generated a row, and WPF defers such a scroll to the Loaded pass. A
+    /// publication selects its first result while the Searching state still collapses the
+    /// list, and its own end shows the row (<see cref="Search_RowsPublished"/>), so a collapsed
+    /// list asks nothing here; nor does a selection that only clears.</summary>
+    private void SearchOverlayResults_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (e.AddedItems.Count > 0 && SearchOverlayResults.IsVisible)
+        {
+            PublishedList.Show(SearchOverlayResults, SelectedResult(_viewModel.Search));
+        }
+    }
 
     private void RestoreFocusAfterSearch()
     {

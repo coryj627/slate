@@ -146,7 +146,7 @@ public sealed class CanvasTableTests : IDisposable
 
         Assert.Equal(
             new[] { "Type", "Title", "Group", "Target", "Connections", "Color" },
-            grid.Grid.Columns.Select(column => (string)column.Header).ToArray());
+            grid.Grid.Columns.Select(column => column.Header?.ToString() ?? string.Empty).ToArray());
 
         // Same rows, same order, same objects: the projection selects
         // nothing, drops nothing and re-derives nothing (R-D).
@@ -251,7 +251,7 @@ public sealed class CanvasTableTests : IDisposable
 
         foreach ((int column, string[] ascending) in expectations)
         {
-            string header = (string)grid.Grid.Columns[column].Header;
+            string header = grid.Grid.Columns[column].Header?.ToString() ?? string.Empty;
             Assert.Equal(
                 ascending.Select(value => $"{header}: {value}").ToArray(),
                 SortedCells(grid, column, ascending: true));
