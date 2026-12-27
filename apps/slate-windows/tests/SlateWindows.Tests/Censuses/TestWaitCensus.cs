@@ -101,19 +101,20 @@ public sealed class TestWaitCensus
         Assert.Equal(FilesAtLeast.Length, projects.Count);
     }
 
-    /// <summary>Fails on a hit no entry explains, on an entry with no reason
-    /// or date, and on an entry that matches no hit.</summary>
+    /// <summary>Fails on a hit no entry explains, on an entry with no reason,
+    /// date or end, and on an entry that matches no hit.</summary>
     private static void AssertOnlyTheListed(
         IReadOnlyList<Violation> found,
-        (string File, string Type, string Reason, string Dated)[] allowed,
+        (string File, string Type, string Reason, string Dated, string Ends)[] allowed,
         string remedy)
     {
         string[] unexplained = [.. allowed
-            .Where(entry => string.IsNullOrWhiteSpace(entry.Reason) || string.IsNullOrWhiteSpace(entry.Dated))
+            .Where(entry => string.IsNullOrWhiteSpace(entry.Reason) || string.IsNullOrWhiteSpace(entry.Dated)
+                || string.IsNullOrWhiteSpace(entry.Ends))
             .Select(entry => $"{entry.File} ({entry.Type})")];
         Assert.True(
             unexplained.Length == 0,
-            "Allow-list entries with no reason or no date: " + string.Join(", ", unexplained));
+            "Allow-list entries with no reason, no date or no end: " + string.Join(", ", unexplained));
 
         string[] offenders = [.. found
             .Where(violation => !allowed.Any(entry => entry.File == violation.File && entry.Type == violation.Type))
@@ -152,28 +153,34 @@ public sealed class TestWaitCensus
     /// it lets the session go, so the fixture names no drain of its own; in
     /// one the release the rule sees after the drain lets nothing go. Rule
     /// 3a has no such list: there is no right way to dispose a gate a worker
-    /// may still reach.</summary>
-    private static readonly (string File, string Type, string Reason, string Dated)[] RightAsTheyStand =
+    /// may still reach. Each row stands: the owner accepted all three on
+    /// 2026-12-21 (plan 47 CB-46).</summary>
+    private static readonly (string File, string Type, string Reason, string Dated, string Ends)[] RightAsTheyStand =
     [
         (
             "SlateWindows.Tests/ConnectionsLeafTests.Model.cs",
             "ModelCaseResources",
             "its park's Dispose stands after Host.Settle's drain and only sets a gate every path has set already: "
             + "DisposeModelWorkspace, or the line that sets the gate, releases the fetch before the drain",
-            "2026-11-16"),
+            "2026-11-16",
+            StandingByTheOwner),
         (
             "SlateWindows.Tests/RescanTests.cs",
             "Harness",
             "its gates park the open's session load and a rescan's core call; Lifecycle.Dispose drains every admitted "
             + "rescan core call and waits for the session load before it disposes the session",
-            "2026-11-16"),
+            "2026-11-16",
+            StandingByTheOwner),
         (
             "SlateWindows.Tests/PumpedSaveReentrancyTests.cs",
             "Host",
             "its gates park a save's write and the sidebar's tree reads; Lifecycle.Dispose joins the sidebar's work and "
             + "the workspace's save workers before it disposes the session",
-            "2026-11-16"),
+            "2026-11-16",
+            StandingByTheOwner),
     ];
+
+    private const string StandingByTheOwner = "standing: accepted by the owner, 2026-12-21 (plan 47 CB-46)";
 
     private static readonly HashSet<string> GateTypes = new(StringComparer.Ordinal)
     {
@@ -266,6 +273,19 @@ public sealed class TestWaitCensus
             + "released work can run after the session is gone. Wait for it first: "
             + "TeardownWitness.DrainBeforeTheSessionGoes over the product's own drain (WhenRefreshWorkDrained, "
             + "WhenAllWorkDrained, WhenIdle), then the session:");
+    }
+
+    /// <summary>An allow-list entry with no end fails, as one with no reason or no
+    /// date does.</summary>
+    [Fact]
+    public void AnAllowListEntryWithNoEndFails()
+    {
+        Xunit.Sdk.XunitException failure = Assert.ThrowsAny<Xunit.Sdk.XunitException>(() => AssertOnlyTheListed(
+            [],
+            [("SlateWindows.Tests/Planted.cs", "Planted", "a reason", "2026-12-21", " ")],
+            "remedy"));
+        Assert.Contains("no end", failure.Message, StringComparison.Ordinal);
+        Assert.Contains("SlateWindows.Tests/Planted.cs (Planted)", failure.Message, StringComparison.Ordinal);
     }
 
     /// <summary>Rule 3a on planted sources and rule 3b on planted sources:

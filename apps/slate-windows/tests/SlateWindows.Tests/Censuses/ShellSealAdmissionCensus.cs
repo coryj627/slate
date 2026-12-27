@@ -877,7 +877,12 @@ public sealed class ShellSealAdmissionCensus
     /// included, moves the keys, runs a command or speaks. It reads where the keys are,
     /// which no transition rule refuses. The hosts' PresenceChanged has one subscriber
     /// too, the window's handler (<see cref="PresenceSubscription"/>), judged the same way
-    /// (the delta red team's D5).
+    /// (the delta red team's D5). The walk follows a raise of a static event to its
+    /// handlers (the canvas overlay's popup gates), reads each callee from its shortest
+    /// route, and reports what its depth stops and a handler it cannot trace (#1955).
+    /// It does not see a raise of an instance event, a raise through a local copy of
+    /// the delegate, or a call through an interface or a virtual to an override it
+    /// does not resolve.
     /// </summary>
     [Fact]
     public void OnlyTheWindowsPresentationHearsTheKeysMoveAndItMovesNothing()
@@ -896,8 +901,16 @@ public sealed class ShellSealAdmissionCensus
     /// reads (TheKeysAreAway's WindowOf), a focus move in a setter the presentation
     /// writes, the same in a setter a tuple deconstruction writes (a position the
     /// accessor classifier cannot prove a plain read, so it follows both accessors:
-    /// the last delta red team's G1), and a second subscriber to the hosts'
-    /// PresenceChanged.</summary>
+    /// the last delta red team's G1), the same in a setter a compound assignment, an
+    /// increment or a ??= writes and in an expression-bodied getter the walk reads
+    /// (#1955 comment 7260624608, G3), a second subscriber to the hosts'
+    /// PresenceChanged, and a focus move in a handler of the canvas overlay's static
+    /// event, which the presentation raises, subscribed directly or handed to a popup
+    /// gate (#1955 comment 7258782228, nit 1), and a handler of that event a factory
+    /// returns, which the walk refuses rather than read the factory as the handler. The
+    /// away rule's plant is read from both
+    /// subscribers, which pins the depth: the presence handler reads WindowOf at 9
+    /// (G3).</summary>
     [Theory]
     [InlineData("a second subscriber")]
     [InlineData("a callee outside the list")]
@@ -906,11 +919,36 @@ public sealed class ShellSealAdmissionCensus
     [InlineData("a focus move in the walk's away rule")]
     [InlineData("a focus move in a setter the presentation writes")]
     [InlineData("a focus move in a setter a tuple deconstruction writes")]
+    [InlineData("a focus move in a setter a compound assignment writes")]
+    [InlineData("a focus move in a setter an increment writes")]
+    [InlineData("a focus move in a setter a ??= writes")]
+    [InlineData("a focus move in an expression-bodied getter")]
     [InlineData("a second presence subscriber")]
+    [InlineData("a focus move in a handler of the canvas overlay event")]
+    [InlineData("a focus move in a handler a popup gate subscribes")]
+    [InlineData("a handler of the canvas overlay event a factory returns")]
     public void TheKeysMovedCensusCatchesItsBypass(string bypass)
     {
+        const string compound = "internal static class PlantedCompound { internal static int Count { get => 0; set => Keyboard.ClearFocus(); } "
+            + "internal static string? Text { get => null; set => Keyboard.ClearFocus(); } internal static IInputElement Focused => Keyboard.Focus(null!); }";
+        const string away = "        if (TheKeysAreAway(keys, window))\n";
         CSharpCompilation planted = bypass switch
         {
+            "a focus move in a setter a compound assignment writes" => WithPlanted(
+                compound, PlantInto("EditorInteractionPopoverHost.cs", away, "        PlantedCompound.Count += 1;\n" + away)),
+            "a focus move in a setter an increment writes" => WithPlanted(
+                compound, PlantInto("EditorInteractionPopoverHost.cs", away, "        PlantedCompound.Count++;\n" + away)),
+            "a focus move in a setter a ??= writes" => WithPlanted(
+                compound, PlantInto("EditorInteractionPopoverHost.cs", away, "        PlantedCompound.Text ??= \"\";\n" + away)),
+            "a focus move in an expression-bodied getter" => WithPlanted(
+                compound, PlantInto("EditorInteractionPopoverHost.cs", away, "        _ = PlantedCompound.Focused;\n" + away)),
+            "a focus move in a handler of the canvas overlay event" => WithPlanted(
+                "internal sealed class PlantedOverlay { internal void Listen() => Canvas.CanvasSurfaceView.ShellOverlayChanged += Moves; private void Moves() => Keyboard.ClearFocus(); }"),
+            "a focus move in a handler a popup gate subscribes" => WithPlanted(
+                "internal sealed class PlantedGate { internal PlantedGate(FrameworkElement owner) => _ = new ShellPopupGate(owner, Moved); private static void Moved() => Keyboard.ClearFocus(); }"),
+            "a handler of the canvas overlay event a factory returns" => WithPlanted(
+                "internal sealed class PlantedFactory { internal void Listen() => Canvas.CanvasSurfaceView.ShellOverlayChanged += Build(); "
+                + "private static System.Action Build() => Moves; private static void Moves() => Keyboard.ClearFocus(); }"),
             "a second subscriber" => WithPlanted(
                 "internal sealed class PlantedListener { internal void Listen(EditorLandingSlot slot) => slot.KeysMoved += Heard; private void Heard() { } }"),
             "a focus move in the host's walk" => PlantInto(
@@ -942,26 +980,136 @@ public sealed class ShellSealAdmissionCensus
                 "    private bool KeysAreInAnOpenEditorPopover() =>\n        EditorInteractionPopoverHost.KeysAreInAnOpenPopover(Keyboard.FocusedElement as DependencyObject, this);\n",
                 "    private bool KeysAreInAnOpenEditorPopover()\n    {\n        Keyboard.ClearFocus();\n        return EditorInteractionPopoverHost.KeysAreInAnOpenPopover(Keyboard.FocusedElement as DependencyObject, this);\n    }\n"),
         };
-        Assert.True(KeysMovedOffenders(planted).Count > 0, $"the census admitted {bypass} behind KeysMoved");
+        List<string> offenders = KeysMovedOffenders(planted);
+        Assert.True(offenders.Count > 0, $"the census admitted {bypass} behind KeysMoved");
+        (string From, string Reached)[] expected = bypass switch
+        {
+            "a focus move in the walk's away rule" =>
+            [
+                ("RecomputeModalPresentation → ", "→ WindowOf reaches Keyboard.ClearFocus"),
+                ("EditorPopoverPresence_Changed → ", "→ WindowOf reaches Keyboard.ClearFocus"),
+            ],
+            "a focus move in a setter a compound assignment writes" or "a focus move in a setter an increment writes" => [("", "→ Count reaches Keyboard.ClearFocus")],
+            "a focus move in a setter a ??= writes" => [("", "→ Text reaches Keyboard.ClearFocus")],
+            "a focus move in an expression-bodied getter" => [("", "→ Focused reaches Keyboard.Focus")],
+            "a focus move in a handler of the canvas overlay event" => [("", "→ ShellOverlayChanged → Moves reaches Keyboard.ClearFocus")],
+            "a focus move in a handler a popup gate subscribes" => [("", "→ ShellOverlayChanged → Moved reaches Keyboard.ClearFocus")],
+            "a handler of the canvas overlay event a factory returns" => [("", "raises ShellOverlayChanged to Build() (Planted.cs:")],
+            _ => [],
+        };
+        foreach ((string from, string reached) in expected)
+        {
+            Assert.True(
+                offenders.Any(offender => offender.StartsWith(from, StringComparison.Ordinal) && offender.Contains(reached, StringComparison.Ordinal)),
+                $"the census did not read {bypass} where it was planted ({from}{reached}):\n  " + string.Join("\n  ", offenders));
+        }
     }
 
     /// <summary>A use of a property runs its getter for a read and its setter for a
     /// write, and the walk follows only what the use runs: a read on the presentation's
     /// path of a property whose setter moves the keys is admitted, as the window title's
-    /// read of a group's ActiveTab is, whose setter activates the tab and speaks.</summary>
+    /// read of a group's ActiveTab is, whose setter activates the tab and speaks. The
+    /// planted read binds, and a read beside it of a property whose getter moves the
+    /// keys is reported, so the row cannot pass on a read the walk never reaches
+    /// (#1955 comment 7260624608, G3).</summary>
     [Fact]
     public void TheKeysMovedCensusAdmitsAReadOfAPropertyWhoseSetterMovesTheKeys()
     {
+        const string reads = "        _ = PlantedRead.PlantedSetterMovesTheKeys;\n        _ = PlantedRead.PlantedGetterMovesTheKeys;\n";
         CSharpCompilation planted = WithPlanted(
-            "internal static class PlantedRead { internal static bool PlantedSetterMovesTheKeys { get => false; set => Keyboard.ClearFocus(); } }",
+            "internal static class PlantedRead { internal static bool PlantedSetterMovesTheKeys { get => false; set => Keyboard.ClearFocus(); } "
+            + "internal static bool PlantedGetterMovesTheKeys { get { Keyboard.ClearFocus(); return false; } set { } } }",
             PlantInto(
                 "EditorInteractionPopoverHost.cs",
                 "        if (TheKeysAreAway(keys, window))\n",
-                "        _ = PlantedRead.PlantedSetterMovesTheKeys;\n        if (TheKeysAreAway(keys, window))\n"));
+                reads + "        if (TheKeysAreAway(keys, window))\n"));
+        AssertThePlantBinds(planted, "EditorInteractionPopoverHost.cs", reads);
         List<string> offenders = KeysMovedOffenders(planted);
+        Assert.True(
+            offenders.Any(offender => offender.Contains("→ PlantedGetterMovesTheKeys reaches Keyboard.ClearFocus", StringComparison.Ordinal)),
+            "the census never reached the planted reads:\n  " + string.Join("\n  ", offenders));
         Assert.False(
             offenders.Any(offender => offender.Contains("PlantedSetterMovesTheKeys", StringComparison.Ordinal)),
             "the census reads a property's setter where the presentation only reads the property:\n  " + string.Join("\n  ", offenders));
+    }
+
+    /// <summary>#1955 comment 7260624608, G4: a name inside a nameof runs nothing, so the
+    /// walk does not read the getter it names. A read beside it of a getter that moves
+    /// the keys is reported, so the row cannot pass on a line the walk never
+    /// reaches.</summary>
+    [Fact]
+    public void TheKeysMovedCensusReadsNoGetterANameofOnlyNames()
+    {
+        const string names = "        _ = nameof(PlantedName.NamedOnly);\n        _ = PlantedName.ReadToo;\n";
+        CSharpCompilation planted = WithPlanted(
+            "internal static class PlantedName { internal static IInputElement NamedOnly => Keyboard.Focus(null!); "
+            + "internal static IInputElement ReadToo => Keyboard.Focus(null!); }",
+            PlantInto("EditorInteractionPopoverHost.cs", "        if (TheKeysAreAway(keys, window))\n", names + "        if (TheKeysAreAway(keys, window))\n"));
+        AssertThePlantBinds(planted, "EditorInteractionPopoverHost.cs", names);
+        List<string> offenders = KeysMovedOffenders(planted);
+        Assert.True(
+            offenders.Any(offender => offender.Contains("→ ReadToo reaches Keyboard.Focus", StringComparison.Ordinal)),
+            "the census never reached the planted line:\n  " + string.Join("\n  ", offenders));
+        Assert.False(
+            offenders.Any(offender => offender.Contains("NamedOnly", StringComparison.Ordinal)),
+            "the census reads a getter a nameof only names:\n  " + string.Join("\n  ", offenders));
+    }
+
+    /// <summary>#1955 comment 7260624608, G2: a callee first reached by a long route and
+    /// then by a short one is read again from the short one. Planted in the host's
+    /// KeysAreInAnOpenPopover: Shared is reached through Deep and Deeper first, then
+    /// directly, and the focus move is two calls past Shared. The report names the short
+    /// route only when Shared is read again from it.</summary>
+    [Fact]
+    public void TheKeysMovedCensusReadsACalleeAgainWhenAShorterRouteReachesIt()
+    {
+        const string plant = "        PlantedDepth.Deep() && PlantedDepth.Shared() && PopoverHolding(keys, window) is\n";
+        CSharpCompilation planted = WithPlanted(
+            "internal static class PlantedDepth { internal static bool Deep() => Deeper(); private static bool Deeper() => Shared(); "
+            + "internal static bool Shared() => Next(); private static bool Next() => Last(); private static bool Last() { Keyboard.ClearFocus(); return true; } }",
+            PlantInto("EditorInteractionPopoverHost.cs", "        PopoverHolding(keys, window) is\n", plant));
+        AssertThePlantBinds(planted, "EditorInteractionPopoverHost.cs", plant);
+        List<string> offenders = KeysMovedOffenders(planted);
+        Assert.True(
+            offenders.Any(offender => offender.Contains("→ KeysAreInAnOpenPopover → Shared → Next → Last reaches Keyboard.ClearFocus", StringComparison.Ordinal)),
+            "the census did not read Shared again from the shorter route:\n  " + string.Join("\n  ", offenders));
+    }
+
+    /// <summary>#1955 comment 7260624608, G2: a method with a body that only a route past
+    /// <see cref="PresentationWalkDepth"/> reaches is reported, not skipped in
+    /// silence. Planted in the host's KeysAreInAnOpenPopover: a chain of calls one longer
+    /// than <see cref="PresentationWalkDepth"/>, generated from it, so a link is past the
+    /// depth whatever the depth is.</summary>
+    [Fact]
+    public void TheKeysMovedCensusReportsACalleePastItsDepth()
+    {
+        const string plant = "        PlantedCut.C1() && PopoverHolding(keys, window) is\n";
+        int links = PresentationWalkDepth + 1;
+        string chain = string.Concat(Enumerable.Range(1, links).Select(link =>
+            $"internal static bool C{link}() => {(link < links ? $"C{link + 1}()" : "true")}; "));
+        CSharpCompilation planted = WithPlanted(
+            "internal static class PlantedCut { " + chain + "}",
+            PlantInto("EditorInteractionPopoverHost.cs", "        PopoverHolding(keys, window) is\n", plant));
+        AssertThePlantBinds(planted, "EditorInteractionPopoverHost.cs", plant);
+        List<string> offenders = KeysMovedOffenders(planted);
+        Assert.True(
+            offenders.Any(offender => offender.StartsWith("RecomputeModalPresentation → ", StringComparison.Ordinal)
+                && offender.Contains("→ KeysAreInAnOpenPopover → C1 → ", StringComparison.Ordinal)
+                && offender.Contains($" is past PresentationWalkDepth ({PresentationWalkDepth})", StringComparison.Ordinal)),
+            "the census stopped at its depth without saying so:\n  " + string.Join("\n  ", offenders));
+    }
+
+    /// <summary>A planted line binds: no error in its span of the planted file, so a row
+    /// never passes on a line the compiler drops.</summary>
+    private static void AssertThePlantBinds(CSharpCompilation compilation, string file, string plant)
+    {
+        SyntaxTree tree = compilation.SyntaxTrees.Single(candidate => Path.GetFileName(candidate.FilePath) == file);
+        int start = tree.GetText().ToString().IndexOf(plant, StringComparison.Ordinal);
+        Assert.True(start >= 0, $"the plant is not in {file}");
+        Diagnostic[] errors = [.. compilation.GetSemanticModel(tree)
+            .GetDiagnostics(new Microsoft.CodeAnalysis.Text.TextSpan(start, plant.Length))
+            .Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error)];
+        Assert.True(errors.Length == 0, $"the planted line in {file} does not bind:\n  " + string.Join("\n  ", errors.Select(error => error.ToString())));
     }
 
     /// <summary>WB-15 (#1313): a raw HWND hook sees every window message
@@ -1722,12 +1870,24 @@ public sealed class ShellSealAdmissionCensus
     /// <summary>What the presence handler names directly: the recompute alone.</summary>
     private static readonly string[] PresenceCallees = ["RecomputeModalPresentation"];
 
-    /// <summary>How deep the presentation's walk reads, from each subscriber at 0: from
-    /// the KeysMoved subscriber, the state's focus read is 3, the host's
-    /// KeysAreInAnOpenPopover 4, the host's walk, PopoverHolding, 5 and 6 (its two
-    /// overloads), and the away rule it reads, TheKeysAreAway 7 and its WindowOf 8;
-    /// the presence handler reaches each one call later.</summary>
-    private const int PresentationWalkDepth = 9;
+    /// <summary>How deep the presentation's walk reads, from each subscriber at 0, by
+    /// the shortest route. It is 10, the longest route the shell has today: the presence
+    /// handler's route through the canvas overlay's raise to the graph surface's tooltip.
+    /// EditorPopoverPresence_Changed calls RecomputeModalPresentation (1), which calls
+    /// ApplyModalPresentation (2), which calls CanvasSurfaceView.RaiseShellOverlayChanged
+    /// (3), whose raise runs GraphDiagramView.UpdateTooltip (4); then NodeViewRect (5),
+    /// ScaledDiameter (6), Display (7), GraphDocumentViewModel.DiagramDisplay (8) and
+    /// CurrentConfig (9), and GraphPreferencesViewModel.CurrentConfig (10). The KeysMoved
+    /// subscriber reaches each one call sooner. A method or an accessor with a body that
+    /// only a deeper route reaches is reported as a cut-off (<see cref="WalkFromRoot"/>),
+    /// so a deeper route fails the census until the depth is raised.</summary>
+    private const int PresentationWalkDepth = 10;
+
+    /// <summary>How many steps a static event's handler is traced back through a field,
+    /// a property, a local or a parameter to the method or lambda it holds: a popup
+    /// gate's field, set from its constructor's parameter, set from the method group
+    /// each surface hands it, is two.</summary>
+    private const int HandlerResolutionBudget = 3;
 
     /// <summary>Plan 47 CB-38b (F5, D5): one subscription each to the slot's KeysMoved and
     /// to the hosts' PresenceChanged, both in <see cref="KeysMovedSubscriberFile"/>; each
@@ -1737,6 +1897,7 @@ public sealed class ShellSealAdmissionCensus
     private static List<string> KeysMovedOffenders(CSharpCompilation compilation)
     {
         var offenders = new List<string>();
+        var walk = new PresentationWalk(compilation, offenders);
         (MethodDeclarationSyntax Body, SemanticModel Model)? keysMoved = SubscriberOf(
             compilation, "KeysMoved", "EditorLandingSlot", KeysMovedSubscription, parameters: 0, offenders);
         (MethodDeclarationSyntax Body, SemanticModel Model)? presence = SubscriberOf(
@@ -1754,7 +1915,7 @@ public sealed class ShellSealAdmissionCensus
                 }
             }
 
-            WalkPresentation(compilation, subscriber.Body, subscriber.Model, 0, subscriber.Body.Identifier.ValueText, [], offenders);
+            WalkFromRoot(walk, subscriber.Body, subscriber.Model);
         }
 
         if (presence is { } handler)
@@ -1765,7 +1926,7 @@ public sealed class ShellSealAdmissionCensus
                     + $"({string.Join(", ", PresenceCallees)})");
             }
 
-            WalkPresentation(compilation, handler.Body, handler.Model, 0, handler.Body.Identifier.ValueText, [], offenders);
+            WalkFromRoot(walk, handler.Body, handler.Model);
         }
 
         return offenders;
@@ -1843,25 +2004,80 @@ public sealed class ShellSealAdmissionCensus
             .Where(name => body is not MethodDeclarationSyntax declaration || name != declaration.Identifier.ValueText)
             .Distinct(StringComparer.Ordinal);
 
-    /// <summary>Everything the presentation reaches, <see cref="PresentationWalkDepth"/>
-    /// calls deep through the methods and the property accessors declared in source:
-    /// none moves the keys, runs a command or speaks. A use of a property reaches only
-    /// the accessors it runs (<see cref="AccessorsTheUseRuns"/>), and each method or
-    /// accessor is read once.</summary>
-    private static void WalkPresentation(
-        CSharpCompilation compilation, SyntaxNode body, SemanticModel model, int depth, string path, HashSet<(SyntaxTree Tree, Microsoft.CodeAnalysis.Text.TextSpan Span)> visited, List<string> offenders)
+    /// <summary>One presentation walk's state: the compilation, the offenders, and, for
+    /// the root being walked, the shallowest depth each method, accessor or handler was
+    /// read at and the route that first reached each one past the limit. The static
+    /// events' subscriptions are indexed once, on the first raise the walk meets.</summary>
+    private sealed class PresentationWalk(CSharpCompilation compilation, List<string> offenders)
     {
-        foreach (SyntaxNode node in body.DescendantNodes())
+        private Dictionary<ISymbol, List<(ExpressionSyntax Handler, SemanticModel Model)>>? _subscriptions;
+
+        internal CSharpCompilation Compilation { get; } = compilation;
+
+        internal List<string> Offenders { get; } = offenders;
+
+        internal Dictionary<(SyntaxTree Tree, Microsoft.CodeAnalysis.Text.TextSpan Span), int> Visited { get; } = [];
+
+        internal Dictionary<(SyntaxTree Tree, Microsoft.CodeAnalysis.Text.TextSpan Span), string> CutOff { get; } = [];
+
+        internal Dictionary<ISymbol, List<(ExpressionSyntax Handler, SemanticModel Model)>> Subscriptions =>
+            _subscriptions ??= StaticEventSubscriptions(Compilation);
+    }
+
+    /// <summary>The walk from one subscriber, and then each method or accessor with a
+    /// body that only a route longer than <see cref="PresentationWalkDepth"/> reached:
+    /// an offender, so a callee the limit stops is never silent (#1955 comment
+    /// 7260624608, G2).</summary>
+    private static void WalkFromRoot(PresentationWalk walk, MethodDeclarationSyntax root, SemanticModel model)
+    {
+        walk.Visited.Clear();
+        walk.CutOff.Clear();
+        walk.Visited[(root.SyntaxTree, root.Span)] = 0;
+        WalkPresentation(walk, root, model, 0, root.Identifier.ValueText);
+        foreach (string path in walk.CutOff.Where(cut => !walk.Visited.ContainsKey(cut.Key)).Select(cut => cut.Value))
+        {
+            walk.Offenders.Add($"{path} is past PresentationWalkDepth ({PresentationWalkDepth}) and unread: raise the depth until the walk reads it");
+        }
+    }
+
+    /// <summary>Everything the presentation reaches, <see cref="PresentationWalkDepth"/>
+    /// calls deep through the methods and the property accessors declared in source,
+    /// and through the handlers of each static event it raises
+    /// (<see cref="RaisedStaticEvent"/>): none moves the keys, runs a command or speaks.
+    /// A use of a property reaches only the accessors it runs
+    /// (<see cref="AccessorsTheUseRuns"/>); a name inside a nameof runs nothing (G4);
+    /// and each method, accessor or handler is read again whenever a shorter route
+    /// reaches it (G2).</summary>
+    private static void WalkPresentation(PresentationWalk walk, SyntaxNode body, SemanticModel model, int depth, string path)
+    {
+        foreach (SyntaxNode node in body.DescendantNodes(child => !IsNameOf(child, model)))
         {
             if (PresentationEffect(node, model) is { } effect)
             {
-                offenders.Add($"{path} reaches {effect}: the modal presentation moves no keys, runs no command and speaks nothing");
+                walk.Offenders.Add($"{path} reaches {effect}: the modal presentation moves no keys, runs no command and speaks nothing");
+            }
+
+            if (node is InvocationExpressionSyntax raise && RaisedStaticEvent(walk.Compilation, raise, model) is { } raised)
+            {
+                foreach ((SyntaxNode? handler, string name) in HandlersOf(walk, raised, new HashSet<ISymbol>(SymbolEqualityComparer.Default)))
+                {
+                    if (handler is null)
+                    {
+                        walk.Offenders.Add($"{path} raises {raised.Name} to {name}, which the walk cannot trace to a method or a lambda: "
+                            + "the modal presentation raises only to handlers the census reads");
+                    }
+                    else
+                    {
+                        Follow(walk, handler, depth + 1, $"{path} → {raised.Name} → {name}");
+                    }
+                }
+
+                continue;
             }
 
             // A call, or a property read or written; a method group handed on (a
             // subscription a lazy getter wires) runs nothing here.
-            if (depth >= PresentationWalkDepth
-                || model.GetSymbolInfo(node).Symbol is not { } symbol
+            if (model.GetSymbolInfo(node).Symbol is not { } symbol
                 || !(node is InvocationExpressionSyntax && symbol is IMethodSymbol || node is SimpleNameSyntax && symbol is IPropertySymbol))
             {
                 continue;
@@ -1876,15 +2092,300 @@ public sealed class ShellSealAdmissionCensus
                     PropertyDeclarationSyntax property => AccessorsTheUseRuns(property, node),
                     _ => [],
                 };
-                foreach (SyntaxNode run in runs.Where(run => visited.Add((run.SyntaxTree, run.Span))))
+                foreach (SyntaxNode run in runs)
                 {
-                    WalkPresentation(
-                        compilation, run, compilation.GetSemanticModel(reference.SyntaxTree),
-                        depth + 1, $"{path} → {symbol.Name}", visited, offenders);
+                    Follow(walk, run, depth + 1, $"{path} → {symbol.Name}");
                 }
             }
         }
     }
+
+    /// <summary>Reads <paramref name="run"/> at <paramref name="depth"/> unless it was
+    /// read at that depth or a shallower one; past the limit, notes the first route to
+    /// a run with a body instead.</summary>
+    private static void Follow(PresentationWalk walk, SyntaxNode run, int depth, string path)
+    {
+        (SyntaxTree, Microsoft.CodeAnalysis.Text.TextSpan) key = (run.SyntaxTree, run.Span);
+        if (depth > PresentationWalkDepth)
+        {
+            if (HasBody(run))
+            {
+                walk.CutOff.TryAdd(key, path);
+            }
+
+            return;
+        }
+
+        if (walk.Visited.TryGetValue(key, out int seen) && seen <= depth)
+        {
+            return;
+        }
+
+        walk.Visited[key] = depth;
+        WalkPresentation(walk, run, walk.Compilation.GetSemanticModel(run.SyntaxTree), depth, path);
+    }
+
+    private static bool HasBody(SyntaxNode run) => run switch
+    {
+        BaseMethodDeclarationSyntax method => method.Body is not null || method.ExpressionBody is not null,
+        LocalFunctionStatementSyntax local => local.Body is not null || local.ExpressionBody is not null,
+        AccessorDeclarationSyntax accessor => accessor.Body is not null || accessor.ExpressionBody is not null,
+        _ => true,
+    };
+
+    private static bool IsNameOf(SyntaxNode node, SemanticModel model) =>
+        node is InvocationExpressionSyntax { Expression: IdentifierNameSyntax { Identifier.ValueText: "nameof" } } call
+        && model.GetOperation(call) is INameOfOperation;
+
+    /// <summary>The static event a delegate invocation raises: the event itself, or the
+    /// static field a custom event's add accessor adds to (the canvas overlay's
+    /// <c>t_shellOverlayChanged?.Invoke()</c>). #1955 comment 7258782228 (1): the
+    /// overlay's popup gates run inside the presentation. An instance event is
+    /// not followed: its handlers are per object, and the census cannot tell which
+    /// object's raise this is.</summary>
+    private static IEventSymbol? RaisedStaticEvent(CSharpCompilation compilation, InvocationExpressionSyntax raise, SemanticModel model)
+    {
+        if (model.GetSymbolInfo(raise).Symbol is not IMethodSymbol { MethodKind: MethodKind.DelegateInvoke })
+        {
+            return null;
+        }
+
+        ExpressionSyntax receiver = raise.Expression switch
+        {
+            MemberAccessExpressionSyntax { Name.Identifier.ValueText: "Invoke" } access => access.Expression,
+            MemberBindingExpressionSyntax when raise.Parent is ConditionalAccessExpressionSyntax chain => chain.Expression,
+            _ => raise.Expression,
+        };
+        return model.GetSymbolInfo(receiver).Symbol switch
+        {
+            IEventSymbol { IsStatic: true } raised => raised.OriginalDefinition,
+            IFieldSymbol { IsStatic: true } field => field.ContainingType.GetMembers().OfType<IEventSymbol>().FirstOrDefault(candidate =>
+                candidate.IsStatic
+                && candidate.AddMethod?.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is { } add
+                && add.DescendantNodesAndSelf().OfType<AssignmentExpressionSyntax>().Any(assignment =>
+                    assignment.IsKind(SyntaxKind.AddAssignmentExpression)
+                    && SymbolEqualityComparer.Default.Equals(
+                        compilation.GetSemanticModel(add.SyntaxTree).GetSymbolInfo(assignment.Left).Symbol?.OriginalDefinition, field.OriginalDefinition)))
+                ?.OriginalDefinition,
+            _ => null,
+        };
+    }
+
+    /// <summary>Every <c>E += handler</c> in the shell whose E is a static event, by
+    /// event.</summary>
+    private static Dictionary<ISymbol, List<(ExpressionSyntax Handler, SemanticModel Model)>> StaticEventSubscriptions(CSharpCompilation compilation)
+    {
+        var subscriptions = new Dictionary<ISymbol, List<(ExpressionSyntax Handler, SemanticModel Model)>>(SymbolEqualityComparer.Default);
+        foreach (SyntaxTree tree in compilation.SyntaxTrees.Where(tree => !tree.FilePath.EndsWith(".g.cs", StringComparison.Ordinal)))
+        {
+            SemanticModel model = compilation.GetSemanticModel(tree);
+            foreach (AssignmentExpressionSyntax add in tree.GetRoot().DescendantNodes().OfType<AssignmentExpressionSyntax>()
+                .Where(assignment => assignment.IsKind(SyntaxKind.AddAssignmentExpression)))
+            {
+                if (model.GetSymbolInfo(add.Left).Symbol is IEventSymbol { IsStatic: true } subscribed)
+                {
+                    if (!subscriptions.TryGetValue(subscribed.OriginalDefinition, out List<(ExpressionSyntax Handler, SemanticModel Model)>? handlers))
+                    {
+                        subscriptions[subscribed.OriginalDefinition] = handlers = [];
+                    }
+
+                    handlers.Add((add.Right, model));
+                }
+            }
+        }
+
+        return subscriptions;
+    }
+
+    /// <summary>What a raise of <paramref name="raised"/> runs: each subscription's
+    /// handler traced to the method or the lambda it holds, or null with the written
+    /// handler where the trace ends anywhere else. A subscription inside another
+    /// static event's add accessor forwards that event's subscriptions.</summary>
+    private static IEnumerable<(SyntaxNode? Run, string Name)> HandlersOf(PresentationWalk walk, IEventSymbol raised, HashSet<ISymbol> forwarded)
+    {
+        if (!forwarded.Add(raised) || !walk.Subscriptions.TryGetValue(raised, out List<(ExpressionSyntax Handler, SemanticModel Model)>? subscriptions))
+        {
+            yield break;
+        }
+
+        foreach ((ExpressionSyntax handler, SemanticModel model) in subscriptions)
+        {
+            if (model.GetSymbolInfo(handler).Symbol is IParameterSymbol { ContainingSymbol: IMethodSymbol { MethodKind: MethodKind.EventAdd, AssociatedSymbol: IEventSymbol outer } })
+            {
+                foreach ((SyntaxNode? Run, string Name) inner in HandlersOf(walk, outer.OriginalDefinition, forwarded))
+                {
+                    yield return inner;
+                }
+
+                continue;
+            }
+
+            foreach (SyntaxNode? run in HandlerRuns(walk.Compilation, handler, model, HandlerResolutionBudget))
+            {
+                yield return (run, run switch
+                {
+                    MethodDeclarationSyntax method => method.Identifier.ValueText,
+                    LocalFunctionStatementSyntax local => local.Identifier.ValueText,
+                    null => $"{CSharpSource.Normalize(handler)} ({Path.GetFileName(handler.SyntaxTree.FilePath)}:{Line(handler)})",
+                    _ => $"the lambda at {Path.GetFileName(run.SyntaxTree.FilePath)}:{Line(run)}",
+                });
+            }
+        }
+    }
+
+    /// <summary>The methods and lambdas <paramref name="value"/> can hold, traced at most
+    /// <paramref name="budget"/> steps back through a field, a property, a local or a
+    /// parameter (its initializer, its simple assignments, and for a parameter the
+    /// arguments its calls pass); null where the trace ends anywhere else. A method is
+    /// taken only from a method group: a call (<c>E += BuildHandler()</c>) runs a factory
+    /// whose result the walk does not read, so it is null, a handler the walk refuses,
+    /// never the factory's own body (#1955).</summary>
+    private static IEnumerable<SyntaxNode?> HandlerRuns(CSharpCompilation compilation, ExpressionSyntax value, SemanticModel model, int budget)
+    {
+        while (value is ParenthesizedExpressionSyntax parenthesized)
+        {
+            value = parenthesized.Expression;
+        }
+
+        if (value is AnonymousFunctionExpressionSyntax)
+        {
+            yield return value;
+            yield break;
+        }
+
+        if (value is BaseObjectCreationExpressionSyntax { ArgumentList.Arguments: [var wrapped] }
+            && model.GetTypeInfo(value).Type is INamedTypeSymbol { TypeKind: TypeKind.Delegate })
+        {
+            foreach (SyntaxNode? run in HandlerRuns(compilation, wrapped.Expression, model, budget))
+            {
+                yield return run;
+            }
+
+            yield break;
+        }
+
+        SymbolInfo bound = model.GetSymbolInfo(value);
+        ISymbol? symbol = bound.Symbol ?? bound.CandidateSymbols.FirstOrDefault();
+        if (symbol is IMethodSymbol && value is not (SimpleNameSyntax or MemberAccessExpressionSyntax))
+        {
+            yield return null;
+            yield break;
+        }
+
+        if (symbol is IMethodSymbol method)
+        {
+            SyntaxNode[] declarations = [.. method.OriginalDefinition.DeclaringSyntaxReferences.Select(reference => reference.GetSyntax())
+                .Where(declaration => declaration is MethodDeclarationSyntax or LocalFunctionStatementSyntax)];
+            if (declarations.Length == 0)
+            {
+                yield return null;
+            }
+
+            foreach (SyntaxNode declaration in declarations)
+            {
+                yield return declaration;
+            }
+
+            yield break;
+        }
+
+        (ExpressionSyntax Value, SemanticModel Model)[] values = budget > 0 && symbol is IFieldSymbol or IPropertySymbol or ILocalSymbol or IParameterSymbol
+            ? [.. ValuesOf(compilation, symbol)]
+            : [];
+        if (values.Length == 0)
+        {
+            yield return null;
+        }
+
+        foreach ((ExpressionSyntax assigned, SemanticModel at) in values)
+        {
+            foreach (SyntaxNode? run in HandlerRuns(compilation, assigned, at, budget - 1))
+            {
+                yield return run;
+            }
+        }
+    }
+
+    /// <summary>What <paramref name="symbol"/> is given: its initializer, every simple
+    /// assignment to it (in its own file for a local or a parameter), and for a
+    /// parameter every argument a call or a constructor initializer passes it.</summary>
+    private static IEnumerable<(ExpressionSyntax Value, SemanticModel Model)> ValuesOf(CSharpCompilation compilation, ISymbol symbol)
+    {
+        ISymbol original = symbol.OriginalDefinition;
+        foreach (SyntaxNode declared in original.DeclaringSyntaxReferences.Select(reference => reference.GetSyntax()))
+        {
+            ExpressionSyntax? initial = declared switch
+            {
+                VariableDeclaratorSyntax variable => variable.Initializer?.Value,
+                PropertyDeclarationSyntax property => property.Initializer?.Value,
+                _ => null,
+            };
+            if (initial is not null)
+            {
+                yield return (initial, compilation.GetSemanticModel(declared.SyntaxTree));
+            }
+        }
+
+        IEnumerable<SyntaxTree> trees = symbol is ILocalSymbol or IParameterSymbol
+            ? original.DeclaringSyntaxReferences.Select(reference => reference.SyntaxTree).Distinct()
+            : compilation.SyntaxTrees.Where(tree => !tree.FilePath.EndsWith(".g.cs", StringComparison.Ordinal));
+        foreach (SyntaxTree tree in trees)
+        {
+            SemanticModel model = compilation.GetSemanticModel(tree);
+            foreach (AssignmentExpressionSyntax assignment in tree.GetRoot().DescendantNodes().OfType<AssignmentExpressionSyntax>()
+                .Where(assignment => assignment.IsKind(SyntaxKind.SimpleAssignmentExpression) && RightmostName(assignment.Left) == symbol.Name))
+            {
+                if (SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(assignment.Left).Symbol?.OriginalDefinition, original))
+                {
+                    yield return (assignment.Right, model);
+                }
+            }
+        }
+
+        if (symbol is not IParameterSymbol { ContainingSymbol: IMethodSymbol callee } parameter)
+        {
+            yield break;
+        }
+
+        foreach (SyntaxTree tree in compilation.SyntaxTrees.Where(tree => !tree.FilePath.EndsWith(".g.cs", StringComparison.Ordinal)))
+        {
+            SemanticModel model = compilation.GetSemanticModel(tree);
+            foreach (SyntaxNode call in tree.GetRoot().DescendantNodes().Where(node => node switch
+            {
+                InvocationExpressionSyntax invocation => callee.MethodKind == MethodKind.Ordinary && RightmostName(invocation.Expression) == callee.Name,
+                ObjectCreationExpressionSyntax created => callee.MethodKind == MethodKind.Constructor && RightmostName(created.Type) == callee.ContainingType.Name,
+                ImplicitObjectCreationExpressionSyntax or ConstructorInitializerSyntax => callee.MethodKind == MethodKind.Constructor,
+                _ => false,
+            }))
+            {
+                IEnumerable<IArgumentOperation> arguments = model.GetOperation(call) switch
+                {
+                    IInvocationOperation invocation when SymbolEqualityComparer.Default.Equals(invocation.TargetMethod.OriginalDefinition, callee.OriginalDefinition)
+                        => invocation.Arguments,
+                    IObjectCreationOperation creation when SymbolEqualityComparer.Default.Equals(creation.Constructor?.OriginalDefinition, callee.OriginalDefinition)
+                        => creation.Arguments,
+                    _ => [],
+                };
+                foreach (IArgumentOperation argument in arguments.Where(argument => argument.Parameter?.Ordinal == parameter.Ordinal))
+                {
+                    if (argument.Syntax is ArgumentSyntax written)
+                    {
+                        yield return (written.Expression, model);
+                    }
+                }
+            }
+        }
+    }
+
+    private static string? RightmostName(SyntaxNode expression) => expression switch
+    {
+        SimpleNameSyntax name => name.Identifier.ValueText,
+        MemberAccessExpressionSyntax access => access.Name.Identifier.ValueText,
+        MemberBindingExpressionSyntax binding => binding.Name.Identifier.ValueText,
+        QualifiedNameSyntax qualified => qualified.Right.Identifier.ValueText,
+        AliasQualifiedNameSyntax aliased => aliased.Name.Identifier.ValueText,
+        _ => null,
+    };
 
     /// <summary>What a use of a property runs, and so all the walk follows. Fail-safe:
     /// the getter alone only where the use is provably a plain read
@@ -1914,7 +2415,10 @@ public sealed class ShellSealAdmissionCensus
     /// parentheses), it stands where only a value is read: the receiver of a member
     /// access, an element access, an invocation or a ?. chain; the right side of an
     /// assignment; a by-value argument of a call or an indexer; a variable's or a
-    /// parameter's initializer; a return, an arrow body, a throw, an await, an
+    /// parameter's initializer; a property pattern's member (a pattern only reads,
+    /// and the host's KeysAreInAnOpenPopover reads the session's IsPopoverOpen so,
+    /// whose setter the walk would otherwise follow to the limit); a return, an arrow
+    /// body, a throw, an await, an
     /// interpolation, a cast, an is-pattern, a binary or conditional operand, a switch's
     /// subject, an if's or a while's condition; or a unary operand other than ++ or --.
     /// Anything else (an assignment's left side, a tuple element, an initializer's
@@ -1948,6 +2452,7 @@ public sealed class ShellSealAdmissionCensus
             PrefixUnaryExpressionSyntax unary => !unary.IsKind(SyntaxKind.PreIncrementExpression)
                 && !unary.IsKind(SyntaxKind.PreDecrementExpression),
             EqualsValueClauseSyntax { Parent: VariableDeclaratorSyntax or ParameterSyntax } => true,
+            BaseExpressionColonSyntax { Parent: SubpatternSyntax } => true,
             SwitchExpressionSyntax switching => switching.GoverningExpression == target,
             SwitchStatementSyntax switching => switching.Expression == target,
             IfStatementSyntax branch => branch.Condition == target,

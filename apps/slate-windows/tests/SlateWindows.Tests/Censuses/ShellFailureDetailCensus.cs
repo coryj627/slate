@@ -19,7 +19,10 @@
 //   a value that carries one, is made text directly: an interpolation hole, a
 //   string concatenation, ToString(), or an argument to the framework's text
 //   builders (string.Format, Concat and Join, StringBuilder, a TextWriter,
-//   Convert.ToString and the like).
+//   Convert.ToString and the like). The same sinks name an exception cast or
+//   as'd to a type that carries none ((object)thrown), and an exception's
+//   StackTrace or TargetSite outside a UIA diagnostic log line (#1955 comment
+//   7062804535).
 // FailureDetail.Of is exempt from rule 1 only: its own body is held to the
 // sinks like any other. The census BINDS the shell (ShellCompilation) and
 // fails closed on binding.
@@ -59,9 +62,19 @@
 // - Code under an inactive #if: the shell is parsed with no preprocessor
 //   symbols (CSharpSource).
 // - A XAML binding path ({Binding Exception.Message}): XAML is not bound here.
-// - An exception erased to object, or handed to a generic helper, an
-//   interface or a delegate, and made text there: rule 2 in full names these
-//   on the Bases sources only.
+// - An exception erased to object and made text anywhere but the sink the
+//   cast or as stands in (held in a variable or a field first, or handed to
+//   string.Format's params array already erased), or handed to a generic
+//   helper, an interface or a delegate and made text there, or set into a WPF
+//   Content or ToolTip slot: rule 2 in full names these on the Bases sources
+//   only. A cast or as to a type that carries no exception, standing directly
+//   in a sink, is that sink (#1955 comment 7062804535).
+// - An exception's frames made text in a UIA diagnostic log line
+//   (HostLog.WriteUiAutomationDiagnostic's detail, named by its symbol), which
+//   reaches no reader: the reading view's terminal refresh failure writes one.
+//   Anywhere else an exception's StackTrace or TargetSite in a sink is named
+//   (#1955 comment 7062804535). Frames copied into a variable first, or
+//   reached through an inner exception's own read in a helper, are not.
 // - A holder made text: a record or class that stores an exception (such as
 //   the task toggle's outcome) and is itself interpolated or ToString'd says
 //   the exception's ToString, which holds the dump. No rule names it; rule
@@ -157,9 +170,10 @@ public sealed class ShellFailureDetailCensus
 
     /// <summary>The text sinks, planted beside the shell and run through
     /// TextSinks alone: each way of making an exception text directly is
-    /// named; storing it, passing it on, throwing it, testing it, a typed
-    /// field, its type's name, and the helper's detail inside a sentence are
-    /// not.</summary>
+    /// named, its frames and its erasure to object among them (#1955 comment
+    /// 7062804535); storing it, passing it on, throwing it, testing it, a
+    /// typed field, its type's name, the helper's detail inside a sentence,
+    /// and its frames in a UIA diagnostic log line are not.</summary>
     [Theory]
     [InlineData("detail = $\"Failed: {thrown}\";", "{thrown}")]
     [InlineData("detail = $\"Failed: {thrown,10:G}\";", "{thrown")]
@@ -185,6 +199,14 @@ public sealed class ShellFailureDetailCensus
     [InlineData("var kept = thrown; _last = kept; Keep(thrown);", "")]
     [InlineData("if (thrown is VaultException) { throw thrown; }", "")]
     [InlineData("detail = thrown == _last ? \"same\" : \"\";", "")]
+    [InlineData("detail = $\"Failed: {thrown.StackTrace}\";", "thrown.StackTrace")]
+    [InlineData("detail = $\"{thrown?.TargetSite}\";", "thrown?.TargetSite")]
+    [InlineData("detail = \"at \" + thrown.StackTrace;", "thrown.StackTrace")]
+    [InlineData("HostLog.WriteUiAutomationDiagnostic(HostDiagnosticEvent.ReadingRefreshTerminalFailure, $\"{thrown.GetType().Name}: {thrown.StackTrace}\");", "")]
+    [InlineData("detail = $\"{(object)thrown}\";", "(object)thrown")]
+    [InlineData("detail = string.Format(\"{0}\", thrown as object);", "thrown as object")]
+    [InlineData("detail = \"Failed: \" + (object)thrown;", "(object)thrown")]
+    [InlineData("detail = ((object)thrown).ToString() ?? \"\";", "((object)thrown)")]
     public void TheSinksNameEveryWayAnExceptionBecomesTextDirectly(string body, string named)
     {
         (SemanticModel model, SemanticModel? _) = Planted(PlantedMember(body));

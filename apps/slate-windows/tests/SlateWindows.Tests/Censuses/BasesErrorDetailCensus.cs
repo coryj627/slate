@@ -779,11 +779,17 @@ public sealed class BasesErrorDetailCensus
     /// on it, or an argument to the framework's text builders
     /// (<see cref="TextBuilders"/>). The other uses rule 2 names on the Bases
     /// sources (a field, an object slot, a generic helper, a delegate) are not
-    /// sinks here. A stored exception whose Message is later read still meets
-    /// rule 1; but a holder of one that is itself made text (a record's
-    /// generated ToString), an erasure to object that is later made text, and
-    /// a serializer are beyond this list (ShellFailureDetailCensus's header
-    /// names them).</summary>
+    /// sinks here. Two more values are sinks' values here (#1955 comment
+    /// 7062804535): an exception erased to a type that carries none, by a
+    /// cast or <c>as</c> standing directly in the sink
+    /// (<see cref="IsErasedException"/>), and an exception's frames, its
+    /// StackTrace or TargetSite (<see cref="IsFrames"/>), except as the
+    /// detail of a UIA diagnostic log line (<see cref="IsDiagnosticDetail"/>),
+    /// which reaches no reader. A stored exception whose Message is later read
+    /// still meets rule 1; but a holder of one that is itself made text (a
+    /// record's generated ToString), an erasure to object held in a variable
+    /// and made text later, and a serializer are beyond this list
+    /// (ShellFailureDetailCensus's header names them).</summary>
     internal static IEnumerable<string> TextSinks(SemanticModel model, string file, Func<SyntaxNode, bool> isHelper)
     {
         INamedTypeSymbol exception = model.Compilation.GetTypeByMetadataName("System.Exception")
@@ -795,14 +801,74 @@ public sealed class BasesErrorDetailCensus
             if (node is ExpressionSyntax expression
                 && IsTextSinkShape(expression)
                 && !isHelper(node)
-                && IsExceptionValue(model, expression, exception)
-                && !CarriedOn(model, expression, exception)
+                && ((IsExceptionValue(model, expression, exception) && !CarriedOn(model, expression, exception))
+                    || IsErasedException(model, expression, exception)
+                    || (IsFrames(model, expression, exception) && !IsDiagnosticDetail(model, expression)))
                 && IsTextSink(model, expression))
             {
                 yield return $"{file} line {Line(node)}: {expression} becomes text through `{Snippet(expression)}`; "
                     + "use FailureDetail.Of.";
             }
         }
+    }
+
+    /// <summary>A cast or <c>as</c> (in parentheses or not) to a type that
+    /// carries no exception, of an operand that does: <c>(object)thrown</c>,
+    /// <c>thrown as object</c>.</summary>
+    private static bool IsErasedException(SemanticModel model, ExpressionSyntax expression, INamedTypeSymbol exception)
+    {
+        ExpressionSyntax erased = expression;
+        while (erased is ParenthesizedExpressionSyntax parenthesized)
+        {
+            erased = parenthesized.Expression;
+        }
+        ExpressionSyntax? operand = erased switch
+        {
+            CastExpressionSyntax cast => cast.Expression,
+            BinaryExpressionSyntax { RawKind: (int)SyntaxKind.AsExpression } narrowed => narrowed.Left,
+            _ => null,
+        };
+        return operand is not null
+            && !IsExceptionValue(model, erased, exception)
+            && IsExceptionValue(model, operand, exception);
+    }
+
+    /// <summary>An exception's StackTrace or TargetSite, read by a member
+    /// access or a conditional access (in parentheses or not).</summary>
+    private static bool IsFrames(SemanticModel model, ExpressionSyntax expression, INamedTypeSymbol exception)
+    {
+        ExpressionSyntax read = expression;
+        while (read is ParenthesizedExpressionSyntax parenthesized)
+        {
+            read = parenthesized.Expression;
+        }
+        SimpleNameSyntax? name = read switch
+        {
+            MemberAccessExpressionSyntax access => access.Name,
+            ConditionalAccessExpressionSyntax { WhenNotNull: MemberBindingExpressionSyntax binding } => binding.Name,
+            _ => null,
+        };
+        return name is { Identifier.ValueText: "StackTrace" or "TargetSite" }
+            && model.GetSymbolInfo(name).Symbol is IPropertySymbol property
+            && DerivesFrom(property.ContainingType, exception);
+    }
+
+    /// <summary>Whether <paramref name="expression"/> is, through
+    /// interpolations, parentheses and string concatenations, the argument
+    /// of <c>SlateWindows.HostLog.WriteUiAutomationDiagnostic</c>: a line in
+    /// the diagnostic log that <c>SLATE_UIA_DIAGNOSTICS=1</c> turns on, which
+    /// reaches no reader. By its symbol.</summary>
+    private static bool IsDiagnosticDetail(SemanticModel model, ExpressionSyntax expression)
+    {
+        SyntaxNode at = expression;
+        while (at.Parent is InterpolationSyntax or InterpolatedStringExpressionSyntax or ParenthesizedExpressionSyntax
+            or BinaryExpressionSyntax { RawKind: (int)SyntaxKind.AddExpression })
+        {
+            at = at.Parent;
+        }
+        return at.Parent is ArgumentSyntax { Parent.Parent: InvocationExpressionSyntax call }
+            && model.GetSymbolInfo(call).Symbol is IMethodSymbol { Name: "WriteUiAutomationDiagnostic" } method
+            && method.ContainingType.ToDisplayString() == "SlateWindows.HostLog";
     }
 
     /// <summary>The framework types whose methods make their arguments text:

@@ -499,7 +499,55 @@ public sealed class AtNavigationMapCensus
     {
         string map = File.ReadAllText(Path.Combine(PlanRoot, "at_navigation_map.md"));
         foreach (string required in new[] { "W8-6", "#756", "chords.json", "drift test", "docs/help/" }) { Assert.Contains(required, map); }
-        string[] reading = Rows().SelectMany(row => Tokens(row.Chords)).Where(id => id.StartsWith("windows.reading.", StringComparison.Ordinal)).ToArray();
-        Assert.Equal(ChordTable.Entries.Where(row => row.Id.StartsWith("windows.reading.", StringComparison.Ordinal)).Select(row => row.Id).Order(), reading.Order());
+        string[] failures = ReadingChordFailures(Rows());
+        Assert.True(failures.Length == 0, string.Join("\n", failures));
+    }
+
+    // Every reading chord of the table is listed. One chord may serve more
+    // than one content row: the source chord speaks a math or a diagram
+    // source, whichever the caret is on. A chord listed on a native row as
+    // well is a double claim (#1955 comment 7213133052).
+    private static string[] ReadingChordFailures(Row[] rows)
+    {
+        static bool IsReading(string id) => id.StartsWith("windows.reading.", StringComparison.Ordinal);
+        (string Id, Row Row)[] listed = rows.SelectMany(row => Tokens(row.Chords).Where(IsReading).Select(id => (id, row))).ToArray();
+        string[] table = ChordTable.Entries.Select(entry => entry.Id).Where(IsReading).ToArray();
+        return table.Except(listed.Select(item => item.Id)).Select(id => "Missing reading chord " + id)
+            .Concat(listed.Select(item => item.Id).Except(table).Select(id => "Stale reading chord " + id))
+            .Concat(listed.GroupBy(item => item.Id)
+                .Where(group => group.Count() != 1 && group.Any(item => item.Row.Group != "content"))
+                .Select(group => "Reading chord " + group.Key + " shared outside the content rows: "
+                    + string.Join(", ", group.Select(item => item.Row.Affordance))))
+            .ToArray();
+    }
+
+    // A row whose mechanism names a chord lists it in its chord cell, so
+    // the claim checks above reach it.
+    private static string[] NamedChordFailures(Row row) => Tokens(row.Mechanism)
+        .Where(token => ChordTable.Find(token) is not null && !Tokens(row.Chords).Contains(token))
+        .Select(token => row.Affordance + ": names chord " + token + " but does not list it").ToArray();
+
+    [Fact]
+    public void EveryChordARowsMechanismNamesIsInItsChordCell()
+    {
+        string[] failures = Rows().SelectMany(NamedChordFailures).ToArray();
+        Assert.True(failures.Length == 0, string.Join("\n", failures));
+    }
+
+    [Fact]
+    public void AnUnlistedNamedChordAMissingReadingChordAndANativeShareFail()
+    {
+        Row[] rows = Rows();
+        Row math = rows.Single(row => row.Affordance == "Math Source");
+        Row diagram = rows.Single(row => row.Affordance == "Mermaid Source");
+        Row native = rows.First(row => row.Group == "native");
+        Row listed = diagram with { Chords = math.Chords };
+        Row[] shared = rows.Select(row => row == diagram ? listed : row).ToArray();
+        Assert.Empty(NamedChordFailures(listed));
+        Assert.Empty(ReadingChordFailures(shared));
+        Assert.NotEmpty(NamedChordFailures(listed with { Chords = "-" }));
+        Assert.NotEmpty(ReadingChordFailures(shared.Select(row => row.Group == "content" ? row with { Chords = "-" } : row).ToArray()));
+        Assert.NotEmpty(ReadingChordFailures([.. shared, native with { Chords = math.Chords }]));
+        Assert.NotEmpty(ReadingChordFailures([.. shared, math with { Chords = "`windows.reading.notInTheTable`" }]));
     }
 }

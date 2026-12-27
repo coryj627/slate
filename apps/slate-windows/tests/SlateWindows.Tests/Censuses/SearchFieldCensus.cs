@@ -171,7 +171,7 @@ public sealed class SearchFieldCensus
         new("FindInNoteQuery", Exempt: "searches the open note's text; its matches are ranges in the editor, not a list"),
         new("FindInNoteReplaceText", Exempt: "the replacement text; it filters nothing"),
         new("MainWindow.xaml#SidebarBatchActions/TextBox#0", Exempt: "a tag name for the checked files; it filters nothing"),
-        new("SidebarMutationName", Exempt: "names a new or renamed item; the Files tree publishing under it is the recorded residual (#1955), not its list"),
+        new("SidebarMutationName", Exempt: "names a new or renamed item; the Files tree publishing under it is the recorded residual (#1955 comment 7916351920, 2077/1), not its list"),
         new("QueriesRenameBox", Exempt: "a saved query's new name; it filters nothing"),
         new("AddPropertyKey", Exempt: "a new property's key; it filters nothing"),
         new("AddPropertyValue", Exempt: "a new property's initial value; it filters nothing"),

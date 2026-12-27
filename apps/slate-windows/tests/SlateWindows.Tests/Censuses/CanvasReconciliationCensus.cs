@@ -141,6 +141,83 @@ public sealed class CanvasReconciliationCensus
         Assert.Matches(@"(?i)fifteen inputs, ten issue records", section);
     }
 
+    /// <summary>#2075: the divergence and risk tables' "line N" is where each
+    /// CD and CR record stands in the document, re-derived here as the
+    /// script's <c>register_index</c> derives it, so an edit that moves the
+    /// records fails here as it fails the generator's check in CI.</summary>
+    [Fact]
+    public void TheRegisterTablesCiteEachRecordsLine()
+    {
+        string[] failures = RegisterLineFailures(Doc());
+        Assert.True(failures.Length == 0, "register rows whose line is not where the record stands:\n" + string.Join("\n", failures));
+    }
+
+    /// <summary>The check above on a document with one line added above every
+    /// record, and on one with a row's line edited: each fails.</summary>
+    [Fact]
+    public void AMovedRecordOrAnEditedLineFailsTheRegisterCheck()
+    {
+        string doc = Doc();
+        Assert.NotEmpty(RegisterLineFailures("<!-- a line above every record -->\n" + doc));
+        Match cited = Regex.Match(doc, @"\| Recorded divergences, line (\d+)");
+        Assert.True(cited.Success, "the divergence table cites no line");
+        int line = int.Parse(cited.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
+        string edited = doc[..cited.Groups[1].Index] + (line + 1).ToString(System.Globalization.CultureInfo.InvariantCulture)
+            + doc[(cited.Groups[1].Index + cited.Groups[1].Length)..];
+        Assert.NotEmpty(RegisterLineFailures(edited));
+    }
+
+    /// <summary>The script's <c>register_index</c> for both registers, against
+    /// the generated block's rows: each record's line, counted from the
+    /// document's start, and every row's line where its record stands.</summary>
+    private static string[] RegisterLineFailures(string doc)
+    {
+        var derived = new List<(string Id, string Where, int Line)>();
+        foreach ((string prefix, string ident, string where) in new[]
+        {
+            ("## Recorded divergences", "CD", "Recorded divergences"),
+            ("## Accepted risks", "CR", "Accepted risks"),
+        })
+        {
+            (string text, int start) = SectionAt(doc, prefix);
+            foreach (Match record in Regex.Matches(text, @"^\*\*(" + ident + @"-\d+) \u2014 ", RegexOptions.Multiline))
+            {
+                derived.Add((record.Groups[1].Value, where, doc.AsSpan(0, start + record.Index).Count('\n') + 1));
+            }
+        }
+
+        int open = doc.IndexOf("<!-- reconciliation:generated:start -->", StringComparison.Ordinal);
+        int close = doc.IndexOf("<!-- reconciliation:generated:end -->", StringComparison.Ordinal);
+        Assert.True(open >= 0 && close > open, "the generated block's markers are missing");
+        var cited = Regex.Matches(doc[open..close], @"^\| ((?:CD|CR)-\d+) \| .*\| (Recorded divergences|Accepted risks), line (\d+)", RegexOptions.Multiline)
+            .Select(row => (Id: row.Groups[1].Value, Where: row.Groups[2].Value, Line: int.Parse(row.Groups[3].Value, System.Globalization.CultureInfo.InvariantCulture)))
+            .ToList();
+        return
+        [
+            .. derived.Except(cited).Select(record => $"{record.Id} stands in {record.Where} at line {record.Line}; "
+                + $"its row says {string.Join(", ", cited.Where(row => row.Id == record.Id).Select(row => $"{row.Where}, line {row.Line}"))}"),
+            .. cited.Except(derived).Where(row => derived.All(record => record.Id != row.Id))
+                .Select(row => $"{row.Id}'s row cites {row.Where}, line {row.Line}, and no such record stands"),
+        ];
+    }
+
+    /// <summary>The script's <c>section_text</c>: the first <c>## </c> section
+    /// whose title starts with <paramref name="prefix"/>, and where it
+    /// starts.</summary>
+    private static (string Text, int Start) SectionAt(string doc, string prefix)
+    {
+        var heads = Regex.Matches(doc, @"^## .+$", RegexOptions.Multiline).ToList();
+        for (int i = 0; i < heads.Count; i++)
+        {
+            if (heads[i].Value.StartsWith(prefix, StringComparison.Ordinal))
+            {
+                int end = i + 1 < heads.Count ? heads[i + 1].Index : doc.Length;
+                return (doc[heads[i].Index..end], heads[i].Index);
+            }
+        }
+        throw new Xunit.Sdk.XunitException($"section not found: {prefix}");
+    }
+
     // --- the script's grammar, mirrored -------------------------------------
 
     private static readonly (string Label, string Prefix)[] PrSections =
