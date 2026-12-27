@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Cory Joseph
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+using System.Collections.Specialized;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -234,6 +235,116 @@ public sealed partial class FilesRegionLandingTests
         Assert.Equal(["g/w.md"], PanePathsNow(host));
     });
 
+    /// <summary>The dual pane lists d (a.md, b.md, c.md) with the keys on the
+    /// tree's d row. With the tree's work held, Slate renames d/a.md to d/n.md,
+    /// which leaves d where it is, and an open from elsewhere is asked before
+    /// the publication lands, so the publication holds its seat for the open's
+    /// answer. Then the open is answered: refused, which runs the held seat, or
+    /// opened, which drops it. Either way the pane lists d/b.md, d/c.md and
+    /// d/n.md, not d/a.md, and nothing opens and no selection is said. Before
+    /// the publication relisted a folder that a held seat's record left where
+    /// it was, the pane kept d/a.md and left d/n.md out until another
+    /// publication or a pick of the folder.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TheDualPaneRelistsAFileRenamedInItsFolderWhileAnOpenHoldsTheSeat(bool openSucceeds) => RunSta(() =>
+    {
+        using var host = new Host();
+        SeedPaneVault(host);
+        host.Initialize();
+        List<string> opened = TrackOpens(host);
+        _ = ShowThePaneOf(host, "d");
+        host.HoldTreeWork();
+        host.Sidebar.MutationName = "n.md";
+        Assert.True(host.Sidebar.TryRenameRow(PaneRowAt(host, "d/a.md")), "premise: d/a.md was not renamed");
+        host.Sidebar.OpenAskedInTheWorkspace("q.md");
+        PumpedDispatcher.Drain();
+
+        host.ReleaseTreeWork();
+        Settle(host);
+        ResetLog(host, opened);
+
+        host.Sidebar.OpenAnsweredInTheWorkspace("q.md", opened: openSucceeds);
+        Settle(host);
+
+        Assert.Equal(["d/b.md", "d/c.md", "d/n.md"], PanePathsNow(host));
+        AssertNothingOpenedOrSaid(host, opened, "the open's answer");
+    });
+
+    /// <summary>A listing read before Slate renames a file in the dual pane's
+    /// folder never puts the file's old name back. The pane lists d (a.md,
+    /// b.md, c.md); a refresh's worker reads d, and then Slate renames d/a.md
+    /// to d/n.md before <paramref name="before"/> lands: "publication", that
+    /// refresh's own publication; "answer", the answer of an open that the
+    /// publication after Slate renamed d/b.md to d/e.md held its seat for. No
+    /// d/a.md row joins the pane from the rename on, and once the rename's own
+    /// publication lands the pane lists d's files as they are. Green before
+    /// the publication relisted a folder that a held seat's record left where
+    /// it was; it fails a publication or an answer that shows a listing read
+    /// before the rename.</summary>
+    [Theory]
+    [InlineData("publication")]
+    [InlineData("answer")]
+    public void AListingReadBeforeAFileRenameNeverPutsTheOldNameBackInTheDualPane(string before) => RunSta(() =>
+    {
+        using var host = new Host();
+        SeedPaneVault(host);
+        host.Initialize();
+        _ = ShowThePaneOf(host, "d");
+        var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        try
+        {
+            string[] expected;
+            if (before == "publication")
+            {
+                var read = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                host.RunNextTreeWorkThrough(async (work, _) =>
+                {
+                    await Task.Run(work, CancellationToken.None).ConfigureAwait(false);
+                    read.TrySetResult();
+                    await held.Task.ConfigureAwait(false);
+                });
+                host.Sidebar.Refresh();
+                Assert.True(PumpedDispatcher.PumpUntil(() => read.Task.IsCompleted), "premise: the refresh's worker never read d");
+                expected = ["d/b.md", "d/c.md", "d/n.md"];
+            }
+            else
+            {
+                host.HoldTreeWork();
+                host.Sidebar.MutationName = "e.md";
+                Assert.True(host.Sidebar.TryRenameRow(PaneRowAt(host, "d/b.md")), "premise: d/b.md was not renamed");
+                host.Sidebar.OpenAskedInTheWorkspace("q.md");
+                PumpedDispatcher.Drain();
+                host.ReleaseTreeWork();
+                Settle(host);
+                host.HoldTreeWork();
+                expected = ["d/c.md", "d/e.md", "d/n.md"];
+            }
+
+            List<string> added = TrackPaneAdds(host);
+            host.Sidebar.MutationName = "n.md";
+            Assert.True(host.Sidebar.TryRenameRow(PaneRowAt(host, "d/a.md")), "premise: d/a.md was not renamed");
+            if (before == "answer")
+            {
+                host.Sidebar.OpenAnsweredInTheWorkspace("q.md", opened: false);
+                PumpedDispatcher.Drain();
+                Assert.DoesNotContain("d/a.md", added);
+                host.ReleaseTreeWork();
+            }
+
+            held.TrySetResult();
+            Settle(host);
+
+            Assert.DoesNotContain("d/a.md", added);
+            Assert.Equal(expected, PanePathsNow(host));
+        }
+        finally
+        {
+            held.TrySetResult();
+        }
+    });
+
     // ---- the dual pane's helpers --------------------------------------------
 
     /// <summary>Folder d with a.md, b.md and c.md; folder e with no note;
@@ -287,4 +398,20 @@ public sealed partial class FilesRegionLandingTests
     /// <summary>The paths of the dual pane's rows, in ordinal order.</summary>
     private static IEnumerable<string> PanePathsNow(Host host) =>
         host.Sidebar.DualPaneFiles.Select(row => row.Path).Order(StringComparer.Ordinal).ToArray();
+
+    /// <summary>The paths of the rows added to the dual pane from here on, in
+    /// the order they joined it.</summary>
+    private static List<string> TrackPaneAdds(Host host)
+    {
+        var added = new List<string>();
+        host.Sidebar.DualPaneFiles.CollectionChanged += (_, change) =>
+        {
+            if (change.Action is NotifyCollectionChangedAction.Add or NotifyCollectionChangedAction.Replace
+                && change.NewItems is { } rows)
+            {
+                added.AddRange(rows.OfType<FileTreeNodeViewModel>().Select(row => row.Path));
+            }
+        };
+        return added;
+    }
 }
