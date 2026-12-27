@@ -55,19 +55,17 @@ public sealed class RightPaneNoticeLandingTests
 
         foreach (Key key in new[] { Key.Left, Key.Right, Key.Up, Key.Down })
         {
-            Assert.True(host.Beside.Focus());
-            host.Shell.LandInRightPane();
+            host.LandAndPress(
+                key,
+                () =>
+                {
+                    Assert.Same(notice, Keyboard.FocusedElement);
+                    Assert.Equal(expected, notice.Text);
+                    Assert.Equal(expected, UIElementAutomationPeer.CreatePeerForElement(notice).GetName());
+                },
+                $"{leaf} ({state})");
 
-            Assert.Same(notice, Keyboard.FocusedElement);
-            Assert.Equal(expected, notice.Text);
-            Assert.Equal(expected, UIElementAutomationPeer.CreatePeerForElement(notice).GetName());
-
-            host.Press(key);
-
-            FrameworkElement body = host.VisibleLeafBody();
-            Assert.True(
-                body.IsKeyboardFocusWithin,
-                $"{leaf} ({state}): {key} took the keys out of the leaf, to {Keyboard.FocusedElement}");
+            host.AssertTheKeysStayedInTheLeaf(key, $"{leaf} ({state})");
         }
     });
 
@@ -128,18 +126,57 @@ public sealed class RightPaneNoticeLandingTests
 
         foreach (Key key in new[] { Key.Left, Key.Right, Key.Up, Key.Down })
         {
-            Assert.True(host.Beside.Focus());
-            host.Shell.LandInRightPane();
+            host.LandAndPress(key, () => Assert.Same(line, Keyboard.FocusedElement), $"{leaf} ({state})");
 
-            Assert.Same(line, Keyboard.FocusedElement);
-
-            host.Press(key);
-
-            FrameworkElement body = host.VisibleLeafBody();
-            Assert.True(
-                body.IsKeyboardFocusWithin,
-                $"{leaf} ({state}): {key} took the keys out of the leaf, to {Keyboard.FocusedElement}");
+            host.AssertTheKeysStayedInTheLeaf(key, $"{leaf} ({state})");
         }
+    });
+
+    /// <summary>#2095: a press during which the window itself lost the
+    /// system's keyboard focus, as when another window on the desktop takes
+    /// it, left the keys on nothing and failed the arrow facts as if the
+    /// leaf had let them out. The landing and the press run again, once,
+    /// and the leaf is judged on the press that kept the window's
+    /// focus.</summary>
+    [Fact]
+    public void AnArrowWhoseWindowLostTheSystemFocusIsPressedAgain() => RunSta(() =>
+    {
+        using var host = new Host();
+        host.Initialize("math", "empty");
+        TextBlock line = host.PanelWithoutBodyLine();
+        bool stolen = false;
+        host.WhilePressing = window =>
+        {
+            if (!stolen)
+            {
+                stolen = true;
+                WindowActivation.GoAway(window);
+            }
+        };
+
+        host.LandAndPress(Key.Left, () => Assert.Same(line, Keyboard.FocusedElement), "math (editor)");
+
+        Assert.True(stolen, "premise: the press never ran the stand-in for another window");
+        Assert.Equal(1, host.SystemFocusLosses);
+        host.AssertTheKeysStayedInTheLeaf(Key.Left, "math (editor)");
+    });
+
+    /// <summary>#2095: a window that loses the system's keyboard focus on
+    /// every press fails the fact as a premise that names the loss, not as
+    /// a leaf that let the keys out.</summary>
+    [Fact]
+    public void AnArrowWhoseWindowLosesTheSystemFocusTwiceFailsAsAPremise() => RunSta(() =>
+    {
+        using var host = new Host();
+        host.Initialize("math", "empty");
+        TextBlock line = host.PanelWithoutBodyLine();
+        host.WhilePressing = WindowActivation.GoAway;
+
+        Xunit.Sdk.XunitException failure = Assert.ThrowsAny<Xunit.Sdk.XunitException>(
+            () => host.LandAndPress(Key.Left, () => Assert.Same(line, Keyboard.FocusedElement), "math (editor)"));
+
+        Assert.Contains("premise: math (editor): the window lost the system's keyboard focus during Left twice", failure.Message, StringComparison.Ordinal);
+        Assert.Equal(2, host.SystemFocusLosses);
     });
 
     /// <summary>Plan 47 CB-23: the line follows where the reader is, without
@@ -933,6 +970,8 @@ public sealed class RightPaneNoticeLandingTests
 
     private sealed class Host : IDisposable
     {
+        private const int WmKillFocus = 0x0008;
+
         private readonly FixtureVault _fixture = FixtureVault.Create(0, "leaf-notices");
         private readonly Func<bool> _priorOverlayProbe = CanvasSurfaceView.ShellOverlayIsOpen;
         private readonly List<IInputElement?> _stranded = [];
@@ -1095,6 +1134,7 @@ public sealed class RightPaneNoticeLandingTests
                 ShowActivated = false,
             };
             _window.Show();
+            ((System.Windows.Interop.HwndSource)PresentationSource.FromVisual(_window)!).AddHook(CountSystemFocusLosses);
             _window.UpdateLayout();
             PumpedDispatcher.Drain();
             Keyboard.AddGotKeyboardFocusHandler(_window, (_, e) =>
@@ -1155,7 +1195,68 @@ public sealed class RightPaneNoticeLandingTests
             {
                 RoutedEvent = Keyboard.PreviewKeyDownEvent,
             });
+            WhilePressing?.Invoke(_window!);
             PumpedDispatcher.Drain();
+        }
+
+        /// <summary>#2095: run inside each press, after the key and before
+        /// the drain: a fact's stand-in for another window taking the
+        /// system's keyboard focus.</summary>
+        public Action<Window>? WhilePressing { get; set; }
+
+        /// <summary>#2095: how many times the window itself lost the
+        /// system's keyboard focus (WM_KILLFOCUS). A focus change inside the
+        /// window sends none.</summary>
+        public int SystemFocusLosses { get; private set; }
+
+        /// <summary>
+        /// #2095: the landing into the right pane from <see cref="Beside"/>,
+        /// <paramref name="atTheStop"/>'s checks of where it put the keys,
+        /// and one press of <paramref name="key"/>. A press during which the
+        /// window itself lost the system's keyboard focus left the keys on
+        /// nothing whatever the leaf did, so it did not test the leaf: the
+        /// window gets the keys back, as when the reader returns to it, and
+        /// the landing and the press run once more. A second loss fails as a
+        /// premise that names it.
+        /// </summary>
+        public void LandAndPress(Key key, Action atTheStop, string what)
+        {
+            for (int attempt = 1; ; attempt++)
+            {
+                Assert.True(Beside.Focus());
+                Shell.LandInRightPane();
+                atTheStop();
+                int lossesBefore = SystemFocusLosses;
+                Press(key);
+                if (SystemFocusLosses == lossesBefore)
+                {
+                    return;
+                }
+
+                Assert.True(
+                    attempt < 2,
+                    $"premise: {what}: the window lost the system's keyboard focus during {key} twice, so neither press tested the leaf");
+                WindowActivation.ComeBack(_window!);
+                PumpedDispatcher.Drain();
+            }
+        }
+
+        /// <summary>The arrow facts' judgement: the keys are still in the
+        /// visible leaf after <paramref name="key"/>.</summary>
+        public void AssertTheKeysStayedInTheLeaf(Key key, string what) =>
+            Assert.True(
+                VisibleLeafBody().IsKeyboardFocusWithin,
+                $"{what}: {key} took the keys out of the leaf, to {Keyboard.FocusedElement}; "
+                + $"the window lost the system's keyboard focus {SystemFocusLosses} time(s)");
+
+        private nint CountSystemFocusLosses(nint window, int message, nint wParam, nint lParam, ref bool handled)
+        {
+            if (message == WmKillFocus)
+            {
+                SystemFocusLosses++;
+            }
+
+            return 0;
         }
 
         /// <summary>The window's leaf handlers reach the leaves' models
