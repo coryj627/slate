@@ -128,6 +128,98 @@ public sealed partial class RescanTests
         }
     });
 
+    /// <summary>Plan 47 CB-46 PR 46-21b, part 2 (#2164, contract 32 I6): the
+    /// event path's twin of the facts above. A Slate-owned Created or Renamed
+    /// event re-seats each missing tab whose file is back
+    /// (<c>ReseatMissingTabs</c>). A Slate-owned delete takes the board's
+    /// file to the trash and its Deleted event marks the tab missing; then a
+    /// Slate-owned create brings the file back with a third card, under the
+    /// same spelling or, on a volume that aliases spellings, as Board.canvas.
+    /// The tab then has a board at the stored spelling, the surface shows it,
+    /// it holds the file as it came back (the third card), and the reader's
+    /// card and the keys are kept, the keys moved once and never through the
+    /// window, as in the rescan's re-seat. With the same spelling the board
+    /// is the one the workspace still held, which reads the file again; with
+    /// another it is a new board, seeded with the old board's
+    /// selection.</summary>
+    [Theory]
+    [InlineData("the same spelling")]
+    [InlineData("another spelling")]
+    public void AMissingBoardWhoseFileComesBackThroughSlateGetsItsBoard(string spelling) => RunSta(() =>
+    {
+        bool respelled = spelling == "another spelling";
+        using var h = new Harness("reseat-event-canvas", ("board.canvas", TwoNodeCanvas));
+        if (respelled && !h.VolumeAliasesCase())
+        {
+            return;
+        }
+
+        WorkspaceTabViewModel tab = h.Open("board.canvas");
+        h.PumpUntil(() => tab.Canvas?.RowFor("added") is not null, "the board's first load");
+        CanvasDocumentViewModel before = Assert.IsType<CanvasDocumentViewModel>(tab.Canvas);
+        var surface = new CanvasSurfaceView { DataContext = tab };
+        _ = surface.SetBinding(CanvasSurfaceView.ModelProperty, new Binding(nameof(WorkspaceTabViewModel.Canvas)));
+        Window window = ShowHosted(surface);
+        List<IInputElement> changes = RecordFocusChanges(window);
+        try
+        {
+            Assert.True(surface.FocusRow("added"));
+            PumpedDispatcher.Drain();
+            Assert.Equal("added", FocusedOutlineNode());
+            string stored = respelled ? "Board.canvas" : "board.canvas";
+
+            h.DeleteInCore("board.canvas");
+            h.Context.Drain();
+            Assert.True(
+                tab.IsMissingFromDisk && !File.Exists(Path.Combine(h.Root, "board.canvas")),
+                $"premise: {spelling}, the Slate-owned delete did not leave the board's tab missing with its file gone: missing {tab.IsMissingFromDisk}");
+            changes.Clear();
+
+            h.CreateThroughSlate(stored, ThreeNodeCanvas);
+            Assert.True(
+                tab.Path == stored && !tab.IsMissingFromDisk,
+                $"premise: {spelling}, the Created event did not re-seat the tab: it is at {tab.Path}, missing {tab.IsMissingFromDisk}");
+            DateTime deadline = DateTime.UtcNow.AddSeconds(10);
+            while (tab.Canvas?.RowFor("returned") is null && DateTime.UtcNow < deadline)
+            {
+                h.Context.Drain();
+                PumpedDispatcher.Drain();
+                Thread.Sleep(5);
+            }
+
+            Settle(window);
+
+            Assert.True(tab.Canvas is not null, $"{spelling}: the re-seated tab has no board (Canvas is null)");
+            CanvasDocumentViewModel board = tab.Canvas!;
+            Assert.Equal(stored, board.Path);
+            Assert.Same(board, surface.Model);
+            Assert.True(board.RowFor("returned") is not null, $"{spelling}: the board does not hold the file as it came back (no third card)");
+            if (respelled)
+            {
+                Assert.NotSame(before, board);
+            }
+            else
+            {
+                Assert.Same(before, board);
+            }
+
+            Assert.Equal("added", board.Selection.Selected);
+            AssertKeysInside(surface);
+            Assert.Equal("added", FocusedOutlineNode());
+            AssertOneFocusChangeNeverTheWindow(changes);
+        }
+        finally
+        {
+            window.Close();
+        }
+    });
+
+    /// <summary>Plan 47 CB-46 PR 46-21b, part 2 (#2164): the two cards of
+    /// <see cref="TwoNodeCanvas"/> and a third, so a board that holds the
+    /// third holds the file as it came back.</summary>
+    private const string ThreeNodeCanvas =
+        """{"nodes":[{"id":"first","type":"text","text":"First","x":0,"y":0,"width":200,"height":60},{"id":"added","type":"text","text":"Added outside Slate","x":0,"y":100,"width":200,"height":60},{"id":"returned","type":"text","text":"Back through Slate","x":0,"y":200,"width":200,"height":60}],"edges":[]}""";
+
     /// <summary>The keys on a base's MIDDLE row: the re-seated base's first
     /// publication binds its grid through the grid's key restore, which reads
     /// the reader's row key off the retired document's rows, so the keys stay

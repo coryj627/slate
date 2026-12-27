@@ -1578,8 +1578,9 @@ internal sealed partial class WorkspaceViewModel
     /// <c>AddTab</c>, <c>DuplicateActiveTab</c>, <c>RestoreNode</c>,
     /// <c>ReloadOpenTabFromDisk</c> (the unadmitted history reload) and
     /// <c>ReloadOpenTabFromDiskAdmitted</c> (the admitted restore's, WB-2) and
-    /// <c>ReseatMissingTabs</c> (a missing tab's base found again under its stored spelling,
-    /// seeded with the retired document's row and column; plan 47 CB-35b).
+    /// <c>ReseatMissingTabs</c> (a missing tab's base or board found again under its stored
+    /// spelling: a base seeded with the retired document's row and column, plan 47 CB-35b, and a
+    /// board with the retired board's selection, marks and projection, plan 47 CB-46 46-21b).
     /// </summary>
     /// <remarks>
     /// The W4-6 lesson was that two sweeps missed sites — the duplicate

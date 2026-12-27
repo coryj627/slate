@@ -4332,6 +4332,10 @@ internal sealed partial class WorkspaceViewModel : BindableBase, IDisposable
     /// identity per comparison.</summary>
     public void ReseatMissingTabs()
     {
+        // Plan 47 CB-46 PR 46-21b, part 2 (#2164): the paths of the boards this
+        // pass has attached, so a board two re-seated tabs share reads its file
+        // once.
+        var seatedBoards = new HashSet<string>(StringComparer.Ordinal);
         foreach (WorkspaceTabViewModel tab in Groups
             .SelectMany(group => group.Tabs)
             .Where(candidate => candidate.IsMissingFromDisk
@@ -4361,17 +4365,19 @@ internal sealed partial class WorkspaceViewModel : BindableBase, IDisposable
             // in-place re-seat, at the stored spelling and seeded with the
             // reader's row, through the attach funnel the rescan's replace
             // uses (ReplaceTabItem), and the base sweep retires a document
-            // left at the old spelling. Only the base sweep runs: the
-            // replace's canvas sweep could retire a board that an earlier
-            // canvas re-seat left at its old spelling, and that board's
-            // shutdown can speak a mode's restoration. A canvas tab gets no
-            // board here, because its load and mode-restoration sentences
-            // need a screen-reader pass (#2164).
+            // left at the old spelling. Plan 47 CB-46 PR 46-21b, part 2
+            // (#2164): a canvas tab gets its board again the same way, seeded
+            // with the reader's selection, marks and projection (the CD-32
+            // retarget's seed), and the canvas sweep retires a board left at
+            // the old spelling. The board's load and the retired board's mode
+            // restoration can speak here, so this route takes the
+            // screen-reader pass.
             BasesRow? baseSeat = tab.IsBase ? tab.Base?.SelectedRow : null;
             // The reader's column rides with the row (fix (C), as the lead's ruling
             // (i) carries it at the other seeds), seeded with it (the lead's ruling
             // on R4-1).
             (string Header, int Index)? baseColumn = tab.IsBase ? tab.Base?.ReadersColumn : null;
+            SlateWindows.Canvas.CanvasSelection? canvasSeat = tab.IsCanvas ? tab.Canvas?.Selection : null;
             if (!string.Equals(stored, tab.Path, StringComparison.Ordinal))
             {
                 tab.RetargetPath(stored);
@@ -4381,6 +4387,22 @@ internal sealed partial class WorkspaceViewModel : BindableBase, IDisposable
             {
                 AttachTabDocumentsIfNeeded(tab, baseSeed: baseSeat, baseColumnSeed: baseColumn);
                 ReleaseUnreferencedBaseDocuments();
+            }
+            else if (tab.IsCanvas)
+            {
+                // A board the registry still holds at the stored spelling was
+                // read before the file went missing, so it reads the file again
+                // (contract I6's reload; the rescan's re-seat reloads it too),
+                // once a pass. It starts before the attach, so the tab takes it
+                // loading, as it takes a board the attach constructs, which
+                // reads the file in its own load.
+                if (seatedBoards.Add(tab.Path) && _canvasDocuments.ContainsKey(CanvasKey(tab.Path)))
+                {
+                    ReloadCanvasDocumentAt(tab.Path);
+                }
+
+                AttachTabDocumentsIfNeeded(tab, canvasSeed: canvasSeat);
+                ReleaseUnreferencedCanvasDocuments();
             }
         }
     }
