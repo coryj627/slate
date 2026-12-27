@@ -937,6 +937,52 @@ public sealed class RevealInFilesTests
         Assert.True(moveTo.IsKeyboardFocused, $"the keys left the button after the move's return; they are on {shell.KeysAt}");
     });
 
+    /// <summary>Plan 47 CB-46 (#2092), found on the way in 46-49a: Move To opened from the
+    /// editor (FilesSidebarViewModel.OpenMoveTo, which the chord, the File actions button
+    /// and the palette row all run) with the keys then on its filter box.
+    /// The reader's cancel (Escape runs the same command) queues the return to the editor.
+    /// A Reveal of docs/n.md asked before that return runs waits for docs' held load: it
+    /// takes an intent at the gesture but moves no keys, so the return puts the keys back
+    /// in the editor, not on the collapsed sheet or the window. The load's late seat then
+    /// selects docs/n.md and leaves the keys in the editor. A Reveal that lands on its row
+    /// still wins over the return: MoveTosQueuedFocusReturnGivesWayToANewerReveal's
+    /// cancel row.</summary>
+    [Fact]
+    public void MoveTosQueuedFocusReturnLandsPastARevealStillWaitingForItsFolder() => StaThread.RunPumped(() =>
+    {
+        using var shell = new RevealShell(heldTreeWork: true);
+        shell.Sidebar.SelectedNode = shell.Row("a.md");
+        shell.OpenAndParkKeysInTheEditor();
+        UIElement editor = shell.Editor;
+        Assert.True(editor.IsKeyboardFocusWithin, $"premise: the keys are on {shell.KeysAt}, not in the editor");
+        Assert.True(shell.Sidebar.SelectedNode is not null, "premise: no row is selected for Move To to move");
+
+        shell.Sidebar.OpenMoveTo();
+        PumpedDispatcher.PumpUntilDrained(shell.Sidebar.MoveToCompletion);
+        shell.Host.Settle();
+        MoveToPickerViewModel picker = Assert.IsType<MoveToPickerViewModel>(shell.Sidebar.MoveToSheet);
+        Assert.True(PumpedDispatcher.PumpUntil(() => picker.IsReady, TimeSpan.FromSeconds(30)), "premise: the picker did not load its folders");
+        TextBox filter = shell.Host.Shell.MoveToFilterTextBox;
+        _ = filter.Focus();
+        Assert.True(filter.IsKeyboardFocused, $"premise: Move To's filter box did not take the keys; they are on {shell.KeysAt}");
+        Assert.DoesNotContain(shell.Row("docs").Children, child => child.Path == "docs/n.md");
+
+        shell.HoldTreeWork();
+        shell.Mark();
+        picker.CancelCommand.Execute(null);
+        Assert.Null(shell.Sidebar.MoveToSheet);
+        Assert.True(shell.Host.Workspace.RevealConnectionsRowFromSurface("docs/n.md"));
+        Assert.False(shell.Host.Shell.FilesTree.IsKeyboardFocusWithin, $"premise: the waiting Reveal landed the keys on {shell.KeysAt}");
+
+        PumpedDispatcher.Drain();
+        Assert.True(editor.IsKeyboardFocusWithin, $"Move To's return gave way to a Reveal still waiting for its folder; the keys are on {shell.KeysAt}");
+
+        shell.ReleaseTreeWork();
+        shell.SettleLoads();
+        shell.AssertSelectedOnBothHalves("docs/n.md");
+        Assert.True(editor.IsKeyboardFocusWithin, $"the Reveal's late seat took the keys from the editor to {shell.KeysAt}");
+    });
+
     /// <summary>Plan 47 CB-46 (#2092), Settings' queued focus return: the keys in
     /// park/here.md's editor, Settings opened and closed. The close queues the return
     /// to the editor. A click on the note header's folder segment that waited behind
