@@ -22,11 +22,13 @@ namespace SlateWindows.Tests;
 public sealed partial class GraphDiagramTests
 {
     /// <summary>The surface in Diagram mode with a live, settled model whose
-    /// first epoch landed; the renderer laid out.</summary>
+    /// first epoch landed; the renderer laid out. The host closes the window
+    /// at its dispose, where the caller has not.</summary>
     private static (GraphSurfaceView Surface, HostedWindow Window, GraphDiagramView Diagram, GraphDiagramModel Model) LiveDiagram(Host host, GraphDocumentViewModel document, bool active = true)
     {
         GraphSurfaceView surface = SurfaceFor(host, document);
         HostedWindow window = HostInWindow(surface, active);
+        host.CloseAtDispose(window.Window);
         Assert.True(document.SetMode(GraphSurfaceMode.Diagram));
         GraphDiagramModel model = SettledModel(host, document);
         window.UpdateLayout();
@@ -34,6 +36,29 @@ public sealed partial class GraphDiagramTests
         Assert.True(PumpedDispatcher.PumpUntil(() => diagram.Entries.Count == model.NodeIds.Length, TimeSpan.FromSeconds(10)), "the first epoch never landed on the renderer");
         window.UpdateLayout();
         return (surface, window, diagram, model);
+    }
+
+    /// <summary>#1955 7666540295 (2): a fact on a live diagram that leaves its
+    /// window to the helper still lets its thread go: the host closes the
+    /// window, so StaThread's end-of-thread step (#2141) finds no window
+    /// shown and shuts the thread's dispatcher down.</summary>
+    [Fact]
+    public void ALiveDiagramsFactLetsItsThreadGo()
+    {
+        System.Windows.Threading.Dispatcher? dispatcher = null;
+        RunSta(() =>
+        {
+            using var host = new Host(3, "diagram-thread-goes");
+            GraphDocumentViewModel document = host.Open();
+            (_, _, GraphDiagramView diagram, _) = LiveDiagram(host, document);
+            Assert.True(diagram.IsLoaded, "premise: the live diagram never loaded");
+            dispatcher = System.Windows.Threading.Dispatcher.CurrentDispatcher;
+        });
+
+        Assert.NotNull(dispatcher);
+        Assert.True(
+            dispatcher.HasShutdownFinished,
+            "the fact's thread still runs its dispatcher: a live diagram's window was left shown");
     }
 
     private static List<GraphNodeAutomationPeer> NodePeers(GraphDiagramView diagram) =>
