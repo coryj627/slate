@@ -189,12 +189,17 @@ internal sealed class CanvasLoadPipeline
     /// INSIDE the publish (plan 47 CB-37): <paramref name="resolveSeat"/>
     /// takes the population and the snapshot the publish replaces, whose
     /// selected intent and its revision it reads.</summary>
+    /// <param name="presents">The commit a recovery presents (#2099), whose
+    /// own refresh did not. Rows that hold the effect's required target clear
+    /// the committed-unpresented state in the same publication; rows that
+    /// lack it publish nothing, as the refresh's own did not.</param>
     internal CanvasRefreshOutcome RefreshAfterMutation(
         CanvasHandleLease lease,
         string basis,
         Func<CanvasPopulation, bool> isRequiredTargetMissing,
         Func<CanvasPopulation, CanvasPublication, string?> resolveSeat,
-        Func<CanvasPublication, System.Collections.Immutable.ImmutableHashSet<string>>? resolveMarks = null)
+        Func<CanvasPublication, System.Collections.Immutable.ImmutableHashSet<string>>? resolveMarks = null,
+        CanvasOperationId? presents = null)
     {
         ArgumentNullException.ThrowIfNull(lease);
         ArgumentNullException.ThrowIfNull(basis);
@@ -246,7 +251,8 @@ internal sealed class CanvasLoadPipeline
             lease,
             population,
             snapshot => resolveSeat(population, snapshot),
-            resolveMarks);
+            resolveMarks,
+            presents);
         if (!outcome.Installed)
         {
             return CanvasRefreshOutcome.Refused;

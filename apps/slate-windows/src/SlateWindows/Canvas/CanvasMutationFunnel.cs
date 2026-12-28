@@ -363,7 +363,15 @@ internal sealed class CanvasMutationFunnel(
                 // checkout-shaped. A post-commit read that throws is a
                 // refused refresh, and the write landed unpresented.
                 MarkUnpresented(operation);
-                return;
+                refreshed = CanvasRefreshOutcome.Refused;
+            }
+            if (refreshed != CanvasRefreshOutcome.Installed
+                && PresentFromDisk(operation, snapshot.Entry.Inverse) == CanvasRefreshOutcome.Installed)
+            {
+                // #2099: the verb path's recovery, checkout-shaped. Rows the
+                // entry's own effect presented are its presentation, so the
+                // history sentence speaks as after a refresh that installed.
+                refreshed = CanvasRefreshOutcome.Installed;
             }
             if (refreshed == CanvasRefreshOutcome.Installed)
             {
@@ -412,6 +420,7 @@ internal sealed class CanvasMutationFunnel(
             case CanvasMutationAdmission.RecoveryPending:
                 announce(new CanvasA11yEvent.CanvasMutationRefused(
                     CanvasMutationRefusal.RefreshPending));
+                RequestOwedReload();
                 break;
             case CanvasMutationAdmission.ConflictPending:
                 announce(new CanvasA11yEvent.CanvasSaveConflict());
@@ -576,15 +585,46 @@ internal sealed class CanvasMutationFunnel(
                     _ = Interlocked.CompareExchange(ref _publishingReceipt, null, operation.Receipt);
                 }
             }
-            outcome = refreshed == CanvasRefreshOutcome.Installed
-                ? CanvasOperationOutcome.Installed
-                : CanvasOperationOutcome.RefreshRefused;
             if (refreshed == CanvasRefreshOutcome.Refused)
             {
                 // §G TG-3 (IG-47): RefreshRefused retains the recovery
                 // receipt exactly as Unindexed does — the write LANDED.
                 MarkUnpresented(operation);
             }
+            if (refreshed != CanvasRefreshOutcome.Installed)
+            {
+                // #2099: the commit is presented from disk once, refresh
+                // only. A refresh that failed before its target check (the
+                // Refused arm) never tried the change's own presentation, so
+                // the recovery's rows carry the receipt as the refresh's
+                // would have: the outline returns the keys after them, a
+                // Delete's under an open palette too. A missed target
+                // carries none.
+                bool carries = refreshed == CanvasRefreshOutcome.Refused;
+                if (carries)
+                {
+                    Volatile.Write(ref _publishingReceipt, operation.Receipt);
+                }
+                CanvasRefreshOutcome presented = CanvasRefreshOutcome.Refused;
+                try
+                {
+                    presented = PresentFromDisk(operation, action);
+                }
+                finally
+                {
+                    if (carries && presented != CanvasRefreshOutcome.Installed)
+                    {
+                        _ = Interlocked.CompareExchange(ref _publishingReceipt, null, operation.Receipt);
+                    }
+                }
+                if (presented == CanvasRefreshOutcome.Installed)
+                {
+                    refreshed = CanvasRefreshOutcome.Installed;
+                }
+            }
+            outcome = refreshed == CanvasRefreshOutcome.Installed
+                ? CanvasOperationOutcome.Installed
+                : CanvasOperationOutcome.RefreshRefused;
             if (outcome == CanvasOperationOutcome.Installed
                 && confirm is not null)
             {
@@ -633,7 +673,15 @@ internal sealed class CanvasMutationFunnel(
             ? held
             : null;
 
-    private CanvasRefreshOutcome RefreshAndPublish(CanvasMutationOperation operation)
+    /// <param name="presents">The commit the recovery presents (#2099), or
+    /// null for the commit's own refresh.</param>
+    /// <param name="applied">The recovery's action (#2099): rows in which a
+    /// node it removed still resolves do not show the change, and count as
+    /// rows that lack the effect's required target.</param>
+    private CanvasRefreshOutcome RefreshAndPublish(
+        CanvasMutationOperation operation,
+        CanvasOperationId? presents = null,
+        CanvasAction? applied = null)
     {
         // Through the WALLED machinery (the model census's catch): the
         // pipeline mints the population and the transfer republishes,
@@ -652,7 +700,7 @@ internal sealed class CanvasMutationFunnel(
         CanvasRefreshOutcome outcome = pipeline.RefreshAfterMutation(
             operation.Basis.Lease,
             history.AttachedBasis ?? string.Empty,
-            population => CanvasEffectPlan.ResolveSelection(
+            population => HoldsADeletedCard(applied, population) || CanvasEffectPlan.ResolveSelection(
                 operation.Effect,
                 population,
                 null,
@@ -675,7 +723,8 @@ internal sealed class CanvasMutationFunnel(
                     operation.MarkEffect,
                     operation.CapturedMarks,
                     snapshot.MarkedIntent,
-                    snapshot.MarkEpochs));
+                    snapshot.MarkEpochs),
+            presents);
         if (outcome == CanvasRefreshOutcome.Installed
             && operation.MarkEffect != CanvasMarkEffect.Keep)
         {
@@ -687,6 +736,92 @@ internal sealed class CanvasMutationFunnel(
         }
         return outcome;
     }
+
+    /// <summary>#2099: the refresh-only recovery (IE-10). A commit whose
+    /// refresh missed (the read failed, or its rows lacked the effect's
+    /// required target) is presented from disk once, under the gate the
+    /// transaction holds. The canvas is read again. Rows that show the change
+    /// (they hold the effect's required target, and no node the action
+    /// removed still resolves in them) are its own presentation: they are
+    /// published with the effect's seat, CB-37's revision rule included, the
+    /// mark effect applied once and the committed-unpresented state cleared
+    /// in the same publication, and the answer is Installed, so the verb
+    /// confirms as after a refresh that installed and later writes are
+    /// admitted again. Rows that do not show it publish nothing and keep the
+    /// state (RequiredTargetMissing): the next write speaks the RefreshPending
+    /// refusal and requests one reload for this commit. A read that fails
+    /// again also keeps the state (Refused).</summary>
+    private CanvasRefreshOutcome PresentFromDisk(
+        CanvasMutationOperation operation, CanvasAction applied)
+    {
+        if (!ReferenceEquals(slot.Current.CommittedUnpresented, operation.Id))
+        {
+            return CanvasRefreshOutcome.Refused;
+        }
+        CanvasRefreshOutcome presented;
+        try
+        {
+            presented = RefreshAndPublish(operation, operation.Id, applied);
+        }
+        catch (VaultException)
+        {
+            // The read failed again: the fail-safe stands.
+            return CanvasRefreshOutcome.Refused;
+        }
+        if (presented == CanvasRefreshOutcome.Installed
+            && ReferenceEquals(_unpresented, operation))
+        {
+            _unpresented = null;
+        }
+        if (presented == CanvasRefreshOutcome.RequiredTargetMissing)
+        {
+            Volatile.Write(ref _reloadOwed, operation.Id);
+        }
+        return presented;
+    }
+
+    /// <summary>#2099: the commit whose recovery read rows that did not show
+    /// it, owed one reload. When the mark clears by another route (an
+    /// accepted rescan reload), the id left here is stale: the identity check
+    /// in <see cref="RequestOwedReload"/> discards it, and the next miss
+    /// overwrites it.</summary>
+    private CanvasOperationId? _reloadOwed;
+
+    /// <summary>#2099: the reload a recovery owes, requested by the first
+    /// RefreshPending refusal while its commit is still unpresented, and
+    /// taken once. The take is a defence: a reload that fails leaves the
+    /// publication not Ready, so admission answers NotReady before this arm
+    /// and no second request arises. An accepted reload reads the file afresh
+    /// and its acceptance clears the state; one that fails or is superseded
+    /// clears nothing. The request is published here, as a load's is, and
+    /// delivered on the run seam. Unlike Load(), it projects no Loading
+    /// state: the surface stays as it was until the posted apply, which
+    /// projects the result as any reload's does and speaks only what any
+    /// reload's apply speaks.</summary>
+    private void RequestOwedReload()
+    {
+        CanvasOperationId? owed = Interlocked.Exchange(ref _reloadOwed, null);
+        if (owed is null || !ReferenceEquals(slot.Current.CommittedUnpresented, owed)
+            || pipeline.Request() is not { } request)
+        {
+            return;
+        }
+        run(() => _ = pipeline.Deliver(request));
+    }
+
+    /// <summary>#2099, the recovery only: whether a node the action removed
+    /// still resolves in the rows read, so they do not show the change (an
+    /// outside edit put it back before the read). Core removes a deleted
+    /// card and an ungrouped group by the same arm, so both count. The rows
+    /// hold nodes only, so a removed connection is not checked.</summary>
+    private static bool HoldsADeletedCard(CanvasAction? applied, CanvasPopulation population) =>
+        applied is not null
+        && applied.Ops.Any(op => op switch
+        {
+            CanvasOp.DeleteNode deleted => population.Resolve(deleted.Id) is not null,
+            CanvasOp.Ungroup ungrouped => population.Resolve(ungrouped.Id) is not null,
+            _ => false,
+        });
 }
 
 /// <summary>The mutation refresh's typed answer (§E TE-5a).</summary>
