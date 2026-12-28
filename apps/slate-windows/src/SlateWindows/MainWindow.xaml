@@ -1567,22 +1567,15 @@
                             AutomationProperties.Name="Editor workspace"
                             Background="{DynamicResource Slate.WindowBackgroundBrush}"
                             DataContext="{Binding Workspace}">
-                        <!-- DS-19: with no tabs, a layout host, not a stop, so Tab from the empty
-                             pane reaches its first action. With tabs, its stop is as it was. -->
+                        <!-- DS-19: a layout host, not a stop, so Tab from the empty pane reaches
+                             its first action. Plan 47 CB-46 (46-22): with tabs too, and never where
+                             the keys are handed up to. UI Automation reads it as the bare window,
+                             so Tab from a Files row rested on it with nothing said. -->
                         <ContentControl Content="{Binding Root}"
                                         ContentTemplate="{StaticResource WorkspaceNodeTemplate}"
                                         GotKeyboardFocus="WorkspaceContent_GotKeyboardFocus"
-                                        AutomationProperties.Name="Workspace editor panes">
-                            <ContentControl.Style>
-                                <Style TargetType="ContentControl">
-                                    <Style.Triggers>
-                                        <DataTrigger Binding="{Binding ActiveGroup.Tabs.Count}" Value="0">
-                                            <Setter Property="KeyboardNavigation.IsTabStop" Value="False" />
-                                        </DataTrigger>
-                                    </Style.Triggers>
-                                </Style>
-                            </ContentControl.Style>
-                        </ContentControl>
+                                        Focusable="False"
+                                        AutomationProperties.Name="Workspace editor panes" />
                     </local:AutomationLandmarkBorder>
                     <GridSplitter Grid.Column="3"
                                   Visibility="{Binding Workspace.IsRightPaneVisible, Converter={StaticResource BooleanToVisibilityConverter}, FallbackValue=Collapsed}"

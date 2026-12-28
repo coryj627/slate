@@ -3440,10 +3440,11 @@ internal sealed partial class WorkspaceViewModel : BindableBase, IDisposable
                 OnPropertyChanged(nameof(MorePanelsName));
                 NotifyEmptyPanelLine();
                 bool byArrow = IsChoosingLeafByArrow?.Invoke() == true;
-                // Silent on the rail's arrow route (G21, AR-59), and on a pick from
+                // Silent on the rail's arrow route (G21, AR-59), on a pick from
                 // More panels (DS-16), whose button takes the keys back and names
-                // the panel: either way, the line would say it twice.
-                if (!byArrow && !_choosingFromMorePanels)
+                // the panel, and under Show History Panel, which says its own
+                // "History panel." (46-22): each way, the line would say it twice.
+                if (!byArrow && !_choosingFromMorePanels && !_showingHistoryPanel)
                 {
                     _announce(new A11yEvent.LeafPanelShown(value.Title));
                 }

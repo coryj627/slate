@@ -560,6 +560,89 @@ public sealed class FilesPaneKeysFirstTests
         pane.AssertTheKeysAreOn(host.Body("ContentPaneBorder"), "the editor");
     });
 
+    /// <summary>Plan 47 CB-46 (46-22, #1955): the trash's Cancel, when the keys came to it
+    /// from nothing and the editor's landing is held (the note in the reading view, its
+    /// projection in flight). The press leaves that landing held with the keys waiting on the
+    /// note's tab, the keys never land in the status bar, and they end in the note once the
+    /// projection lands.</summary>
+    [Fact]
+    public void TheTrashsCancelLeavesAHeldNoteLandingToSeatTheKeys() => RunSta(() =>
+    {
+        using var host = new ShownShell(("a.md", "# A\n"), ("b.md", "# B\n\nBody.\n"));
+        using var pane = new FilesPane(host);
+        host.Workspace.OpenPath("b.md");
+        host.Settle();
+        WorkspaceTabViewModel tab = host.Workspace.ActiveGroup.ActiveTab!;
+        host.Workspace.ToggleReadingModeCommand.Execute(null);
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => tab.IsReadingMode && tab.Reading is { RefreshInFlight: false }, TimeSpan.FromSeconds(20)),
+            "premise: the reading view never projected b.md");
+        host.Settle();
+        using var parked = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        using var held = new ManualResetEventSlim();
+        try
+        {
+            tab.Reading!.FetchFaultForTests = () =>
+            {
+                parked.Set();
+                _ = release.Wait(Parks.Bound);
+                return null;
+            };
+            tab.Reading.Refresh();
+            Assert.True(PumpedDispatcher.PumpUntil(() => parked.IsSet, TimeSpan.FromSeconds(20)), "premise: the reading view's refresh never parked");
+            host.Settle();
+            int workers = 0;
+            pane.Sidebar.TrashWorkerStartingForTesting = token =>
+            {
+                if (Interlocked.Increment(ref workers) == 1)
+                {
+                    _ = held.Wait(Parks.Bound);
+                }
+            };
+            pane.Select("a.md");
+            pane.Sidebar.DeleteCommand.Execute(null);
+            Assert.True(PumpedDispatcher.PumpUntil(() => Volatile.Read(ref workers) == 1 && pane.Sidebar.ShowTrashProgress, TimeSpan.FromSeconds(10)), "premise: the trash never started");
+            host.Settle();
+            Button cancel = Assert.IsAssignableFrom<Button>(host.Body("CancelTrash"));
+            Keyboard.ClearFocus();
+            Assert.True(Keyboard.FocusedElement is null, $"premise: the keys are still on {Describe(Keyboard.FocusedElement)}");
+            pane.TakeTheKeys(cancel);
+            List<IInputElement> landings = host.RecordFocusChanges();
+
+            Press(cancel);
+            host.Settle();
+            Assert.True(
+                host.Shell.EditorLandings.Held is not null,
+                $"Cancel's press withdrew the note's held landing; the keys are on {Describe(Keyboard.FocusedElement)}");
+            Assert.True(
+                Keyboard.FocusedElement is TabItem { DataContext: WorkspaceTabViewModel waitingOn } && ReferenceEquals(waitingOn, tab),
+                $"while the landing holds, the keys are on {Describe(Keyboard.FocusedElement)}, not b.md's tab");
+
+            held.Set();
+            PumpedDispatcher.PumpUntilDrained(pane.Sidebar.TrashCompletion, TimeSpan.FromSeconds(30));
+            host.Settle();
+            release.Set();
+            Assert.True(PumpedDispatcher.PumpUntil(() => tab.Reading is { RefreshInFlight: false }, TimeSpan.FromSeconds(20)), "the parked projection never landed");
+            host.Settle();
+
+            Assert.True(File.Exists(Path.Combine(host.Root, "a.md")), "the cancelled trash moved a.md");
+            pane.AssertTheKeysAreOn(host.Body("ContentPaneBorder"), "the note");
+            Assert.DoesNotContain(
+                landings,
+                landing => landing is DependencyObject element && EditorLandingSlot.IsWithin(element, host.Shell.ShellStatusBar));
+        }
+        finally
+        {
+            held.Set();
+            release.Set();
+            if (tab.Reading is { } reading)
+            {
+                reading.FetchFaultForTests = null;
+            }
+        }
+    });
+
     /// <summary>Plan 47 CB-16 (#1830): an import shows on the status bar while it copies, not
     /// while its pick is up, with the Files pane hidden too: core's line, and a Cancel named
     /// for what it cancels whose description is that line. It goes when the import ends.

@@ -177,6 +177,8 @@ it — the W4-3 OpenTasksReview precedent), move focus to the right-pane
 boundary. The leaf reveal hook refreshes idempotently (never a
 whole-vault query).
 
+*H11 addendum (2026-12-27, plan 47 CB-46, 46-22):* H11's switch-only rule stands. On Windows the leaf's own `LeafPanelShown` is silent when the command shows History, so a switch says "History panel." once (measured twice, 7 ms apart).
+
 **H12 — `.canvas`/`.base` coverage (#797).** No special-casing: both
 route through the same save seam core-side, so listing, verified
 content, diff, and restore behave identically; canvas transitions fold

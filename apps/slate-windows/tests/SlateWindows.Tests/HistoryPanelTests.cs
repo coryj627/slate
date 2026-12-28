@@ -1014,19 +1014,31 @@ public sealed class HistoryPanelTests : IDisposable
             StringComparison.Ordinal);
     }
 
+    /// <summary>Plan 47 CB-46 (46-22, #1955): Show History Panel says "History panel."
+    /// once on an actual switch, and nothing with History already shown (contract H11).
+    /// The leaf setter's own line renders the same sentence, so it stays silent under the
+    /// command.</summary>
     [Fact]
-    public void ShowHistoryPanelAnnouncesOnlyOnAnActualSwitch()
+    public void ShowHistoryPanelSaysHistoryPanelOnceOnAnActualSwitch()
     {
         using WorkspaceViewModel workspace = NewWorkspace();
         _announced.Clear();
 
         workspace.ShowHistoryPanel();
-        workspace.ShowHistoryPanel();
 
-        Assert.Single(_announced, e => e is A11yEvent.HistoryPanelShown);
+        Assert.Equal([new A11yEvent.HistoryPanelShown()], PanelLines());
         Assert.True(workspace.IsRightPaneVisible);
         Assert.Equal("history", workspace.ActiveLeaf.Id);
+
+        _announced.Clear();
+        workspace.ShowHistoryPanel();
+
+        Assert.Empty(PanelLines());
     }
+
+    /// <summary>The panel lines announced: the command's own and the leaf setter's.</summary>
+    private List<A11yEvent> PanelLines() =>
+        [.. _announced.Where(line => line is A11yEvent.HistoryPanelShown or A11yEvent.LeafPanelShown)];
 
     [Fact]
     public void RevealRefreshesAStaleListIdempotently()

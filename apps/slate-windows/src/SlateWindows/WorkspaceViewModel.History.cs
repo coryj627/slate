@@ -64,11 +64,16 @@ internal sealed partial class WorkspaceViewModel
         History.RecoverAsFromSurface = CommitRestoreAsDeleted;
     }
 
+    /// <summary>Plan 47 CB-46 (46-22): set while <see cref="ShowHistoryPanel"/>
+    /// sets the leaf, so the leaf setter's line stays silent.</summary>
+    private bool _showingHistoryPanel;
+
     /// <summary>slate.history.showPanel (contract H11): un-hide the
     /// pane, activate the leaf, announce the canonical event ONLY on
-    /// an actual switch (the mac rule; the setter's generic
-    /// LeafPanelShown pairs with it — the W4-3 precedent), and move
-    /// focus to the right-pane boundary.</summary>
+    /// an actual switch (the mac rule), and move focus to the
+    /// right-pane boundary. Plan 47 CB-46 (46-22): the setter's generic
+    /// LeafPanelShown renders the same "History panel.", so it stays
+    /// silent here; a switch said the line twice.</summary>
     public void ShowHistoryPanel()
     {
         WorkspaceLeafOption leaf = Leaves.First(
@@ -79,7 +84,15 @@ internal sealed partial class WorkspaceViewModel
         {
             IsRightPaneVisible = true;
         }
-        ActiveLeaf = leaf;
+        _showingHistoryPanel = true;
+        try
+        {
+            ActiveLeaf = leaf;
+        }
+        finally
+        {
+            _showingHistoryPanel = false;
+        }
         if (switching)
         {
             _announce(new A11yEvent.HistoryPanelShown());
