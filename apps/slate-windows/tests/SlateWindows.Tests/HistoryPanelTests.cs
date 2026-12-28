@@ -368,6 +368,267 @@ public sealed class HistoryPanelTests : IDisposable
         history.Shutdown();
     }
 
+    /// <summary>Plan 47 CB-46 (#1989): a re-seat moves the active note to
+    /// its stored spelling in place, and history follows it. Core binds a
+    /// file's version ledger by its exact path, and nothing on the host
+    /// proves that the ledger at the new spelling is the one the reader's
+    /// state was taken from, so the follow drops what is keyed to the old
+    /// ledger (the compare picks, the since-open section, a restore-as row)
+    /// and keeps the rows until the reload replaces them. It marks nothing
+    /// opened, and the sync after it is the same-path no-op: a re-seat is
+    /// not an activation (H8). Core renames move the file out and back, so
+    /// the list loads under the new spelling. Volume-probed: the two
+    /// spellings are one file only where the volume folds case.</summary>
+    [Fact]
+    public void AReseatDropsTheLedgerStateKeepsTheRowsAndMarksNothingOpened()
+    {
+        File.WriteAllText(Path.Combine(_root, "Probe-Case.tmp"), "p");
+        bool aliasing = File.Exists(Path.Combine(_root, "probe-case.tmp"));
+        File.Delete(Path.Combine(_root, "Probe-Case.tmp"));
+        if (!aliasing)
+        {
+            return;
+        }
+
+        _ = SaveVersion("note0.md", "# Note 0\n\nFirst.\n");
+        using WorkspaceViewModel workspace = NewWorkspace();
+        HistoryViewModel history = workspace.History;
+        history.ShowChangesSinceOpen = true;
+        workspace.OpenPath("note0.md");
+        WorkspaceTabViewModel tab = workspace.ActiveGroup.ActiveTab!;
+        _ = SaveVersion("note0.md", "# Note 0\n\nSecond, changed.\n");
+        history.NoteChanged(null);
+        history.NoteChanged("note0.md");
+        Assert.Equal(HistorySinceOpenKind.Diff, history.SinceOpen.Kind);
+        HistoryVersionRow[] rows = [.. history.DayGroups.SelectMany(group => group.Rows)];
+        history.ToggleCompareSelection(rows[0].PositionFromTail);
+        history.ToggleCompareSelection(rows[1].PositionFromTail);
+        Assert.True(history.CanCompareSelected);
+        history.OpenRestoreAsStaging(rows[1], "restored.md");
+        Assert.NotNull(history.DestinationStaging);
+        int marks = 0;
+        history.MarkInterleaveForTests = () => marks++;
+        int rowsWhileLoading = -1;
+        history.LoadInterleaveForTests = () => rowsWhileLoading = history.DayGroups.Sum(group => group.Rows.Count);
+        _ = _session.RenameFile("note0.md", "parked.md");
+        workspace.InvalidatePath("note0.md");
+        _ = _session.RenameFile("parked.md", "Note0.md");
+
+        workspace.ReseatMissingTabs();
+        workspace.SyncPanels();
+
+        Assert.Equal(rows.Length, rowsWhileLoading);
+        Assert.Equal(0, marks);
+        Assert.Equal("Note0.md", tab.Path);
+        Assert.Equal("Note0.md", history.Path);
+        Assert.Null(history.LoadError);
+        Assert.NotEmpty(history.DayGroups.SelectMany(group => group.Rows));
+        Assert.Empty(history.CompareSelectionForTests);
+        Assert.False(history.CanCompareSelected);
+        Assert.Null(history.DestinationStaging);
+        Assert.Equal(HistorySinceOpenKind.None, history.SinceOpen.Kind);
+    }
+
+    /// <summary>Plan 47 CB-46 (#1989): a note that leaves the disk keeps
+    /// its version list until a re-seat follows it, with a save's reload
+    /// still out. The reload is held before its query; the note is deleted
+    /// and its tab marked missing; then the reload goes on and meets no
+    /// note, and nothing of it is published: the rows stay, the reader's
+    /// row is the same row, and the list is not left loading.</summary>
+    [Fact]
+    public void AHistoryLoadOutWhenTheNoteLeavesTheDiskKeepsTheRows()
+    {
+        _ = SaveVersion("note0.md", "# Note 0\n\nFirst.\n");
+        _ = SaveVersion("note0.md", "# Note 0\n\nSecond.\n");
+        StaThread.RunPumped(() =>
+        {
+            using var workspace = new WorkspaceViewModel(
+                _session, _root, () => [], _announced.Add,
+                startInteractionBackgroundWork: true);
+            HistoryViewModel history = workspace.History;
+            workspace.OpenPath("note0.md");
+            WorkspaceTabViewModel tab = workspace.ActiveGroup.ActiveTab!;
+            Assert.True(
+                PumpedDispatcher.PumpUntil(() => !history.IsLoading && history.DayGroups.Count > 0),
+                "premise: the note's history never loaded");
+            int rows = history.DayGroups.Sum(group => group.Rows.Count);
+            HistoryVersionRow reader = history.DayGroups.SelectMany(group => group.Rows).First();
+            using var held = new HeldWork(
+                hook =>
+                {
+                    if (hook is null)
+                    {
+                        history.LoadFaultForTests = null;
+                        return;
+                    }
+                    Action hold = hook;
+                    history.LoadFaultForTests = () =>
+                    {
+                        hold();
+                        return null;
+                    };
+                },
+                Parks.Bound);
+            try
+            {
+                tab.Text += "\nMore.\n";
+                workspace.SaveActiveCommand.Execute(null);
+                Assert.True(
+                    PumpedDispatcher.PumpUntil(() => held.Entered),
+                    "the save's history reload never reached its hold");
+                Assert.True(history.IsLoading);
+                _session.DeleteFile("note0.md");
+                workspace.InvalidatePath("note0.md");
+                Assert.True(tab.IsMissingFromDisk);
+            }
+            finally
+            {
+                held.Release();
+            }
+            PumpedDispatcher.PumpUntilDrained(history.WhenPublishedAsync());
+            held.AssertHeldUntilReleased();
+
+            Assert.Equal(rows, history.DayGroups.Sum(group => group.Rows.Count));
+            Assert.Same(reader, history.DayGroups.SelectMany(group => group.Rows).First());
+            Assert.False(history.IsLoading);
+            Assert.False(history.ShowLoading);
+            Assert.Null(history.LoadError);
+        }, TimeSpan.FromSeconds(60), "The history reload fixture timed out.");
+    }
+
+    /// <summary>Plan 47 CB-46 (#1989): a note that leaves the disk keeps
+    /// its version list with a Show older read still out. That read sets
+    /// no loading flag. It is held before its query; the note is deleted
+    /// and its tab marked missing, and Show older can no longer ask for
+    /// it; then the read goes on, and nothing of it is published: the
+    /// groups, the rows and the total stay as they were.</summary>
+    [Fact]
+    public void AnOlderPageReadOutWhenTheNoteLeavesTheDiskKeepsTheRows()
+    {
+        for (int i = 1; i <= 56; i++)
+        {
+            _ = SaveVersion("pager.md", $"# Pager\n\nBody {i}.\n");
+        }
+        StaThread.RunPumped(() =>
+        {
+            using var workspace = new WorkspaceViewModel(
+                _session, _root, () => [], _announced.Add,
+                startInteractionBackgroundWork: true);
+            HistoryViewModel history = workspace.History;
+            workspace.OpenPath("pager.md");
+            WorkspaceTabViewModel tab = workspace.ActiveGroup.ActiveTab!;
+            Assert.True(
+                PumpedDispatcher.PumpUntil(() => !history.IsLoading && history.CanLoadOlder),
+                "premise: the note's first page never loaded");
+            IReadOnlyList<HistoryDayGroup> groups = history.DayGroups;
+            string header = history.HeaderText;
+            int published = 0;
+            history.Published += (_, _) => published++;
+            using var held = new HeldWork(hook => history.OlderPageReadHookForTests = hook, Parks.Bound);
+            try
+            {
+                history.LoadOlder();
+                Assert.True(
+                    PumpedDispatcher.PumpUntil(() => held.Entered),
+                    "the older page's read never reached its hold");
+                Assert.False(history.IsLoading);
+                _session.DeleteFile("pager.md");
+                workspace.InvalidatePath("pager.md");
+                Assert.True(tab.IsMissingFromDisk);
+                Assert.False(history.CanLoadOlder);
+            }
+            finally
+            {
+                held.Release();
+            }
+            PumpedDispatcher.PumpUntilDrained(history.WhenPublishedAsync());
+            held.AssertHeldUntilReleased();
+
+            Assert.Equal(0, published);
+            Assert.Same(groups, history.DayGroups);
+            Assert.Equal(header, history.HeaderText);
+            Assert.Null(history.LoadError);
+            Assert.False(history.IsLoading);
+            Assert.False(history.CanLoadOlder);
+        }, TimeSpan.FromSeconds(60), "The older page fixture timed out.");
+    }
+
+    /// <summary>Plan 47 CB-46 (#1989): Show older goes when no read can
+    /// follow it. The list shows a first page and the Show older button,
+    /// with the keys on the button; the note leaves the disk, which drops
+    /// the paging cursor and publishes nothing; the button goes, the rows
+    /// stay, and the keys land on the This note segment, where a rebuild
+    /// puts them when the stop they were on is gone.</summary>
+    [Fact]
+    public void ShowOlderGoesWhenTheNoteLeavesTheDisk() => StaThread.RunPumped(() =>
+    {
+        using ShownHistory host = HistoryWithAnOlderPage();
+        int rows = RestoreAsStops(host);
+        Assert.True(rows > 0, "premise: no version row was shown.");
+        host.TakeTheKeysTo(host.ElementWithId<Button>("HistoryLoadOlder"));
+
+        _session.DeleteFile("pager.md");
+        host.History.NoteLeftDisk("pager.md");
+        PumpedDispatcher.Drain();
+
+        Assert.False(host.History.CanLoadOlder);
+        Assert.DoesNotContain(
+            ShownShell.Descendants(host.View).OfType<Button>(),
+            button => AutomationProperties.GetAutomationId(button) == "HistoryLoadOlder");
+        Assert.Equal(rows, RestoreAsStops(host));
+        IInputElement focused = Keyboard.FocusedElement;
+        Assert.True(
+            focused is RadioButton { } segment && AutomationProperties.GetAutomationId(segment) == "HistorySegmentThisNote",
+            $"the button went, but {Describe(focused)} holds the keys, not the This note segment");
+    });
+
+    /// <summary>Plan 47 CB-46 (#1989): the rebuild that takes Show older
+    /// away when the note leaves the disk leaves the keys on the reader's
+    /// row.</summary>
+    [Fact]
+    public void ShowOlderGoingLeavesTheKeysOnTheReadersRow() => StaThread.RunPumped(() =>
+    {
+        using ShownHistory host = HistoryWithAnOlderPage();
+        Button reader = host.FirstRestoreAsButton();
+        string id = AutomationProperties.GetAutomationId(reader);
+        host.TakeTheKeysTo(reader);
+
+        _session.DeleteFile("pager.md");
+        host.History.NoteLeftDisk("pager.md");
+        PumpedDispatcher.Drain();
+
+        IInputElement focused = Keyboard.FocusedElement;
+        Assert.True(
+            focused is Button { } kept && AutomationProperties.GetAutomationId(kept) == id,
+            $"the keys left the reader's row for {Describe(focused)}");
+    });
+
+    /// <summary>pager.md with more versions than one page, its first page
+    /// shown with the Show older button.</summary>
+    private ShownHistory HistoryWithAnOlderPage()
+    {
+        for (int i = 1; i <= 56; i++)
+        {
+            _ = SaveVersion("pager.md", $"# Pager\n\nBody {i}.\n");
+        }
+        HistoryViewModel history = NewHistory();
+        history.NoteChanged("pager.md");
+        var host = new ShownHistory(history);
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => !history.IsLoading && history.CanLoadOlder),
+            "premise: pager.md's first page never loaded.");
+        PumpedDispatcher.Drain();
+        Assert.Contains(
+            ShownShell.Descendants(host.View).OfType<Button>(),
+            button => AutomationProperties.GetAutomationId(button) == "HistoryLoadOlder");
+        return host;
+    }
+
+    private static int RestoreAsStops(ShownHistory host) =>
+        ShownShell.Descendants(host.View).OfType<Button>()
+            .Count(button => AutomationProperties.GetAutomationId(button)
+                .StartsWith("HistoryRowRestoreAs", StringComparison.Ordinal));
+
     [Fact]
     public void RestoreRoundTripsThroughCoreAndReloadsTheTab()
     {
@@ -753,19 +1014,31 @@ public sealed class HistoryPanelTests : IDisposable
             StringComparison.Ordinal);
     }
 
+    /// <summary>Plan 47 CB-46 (46-22, #1955): Show History Panel says "History panel."
+    /// once on an actual switch, and nothing with History already shown (contract H11).
+    /// The leaf setter's own line renders the same sentence, so it stays silent under the
+    /// command.</summary>
     [Fact]
-    public void ShowHistoryPanelAnnouncesOnlyOnAnActualSwitch()
+    public void ShowHistoryPanelSaysHistoryPanelOnceOnAnActualSwitch()
     {
         using WorkspaceViewModel workspace = NewWorkspace();
         _announced.Clear();
 
         workspace.ShowHistoryPanel();
-        workspace.ShowHistoryPanel();
 
-        Assert.Single(_announced, e => e is A11yEvent.HistoryPanelShown);
+        Assert.Equal([new A11yEvent.HistoryPanelShown()], PanelLines());
         Assert.True(workspace.IsRightPaneVisible);
         Assert.Equal("history", workspace.ActiveLeaf.Id);
+
+        _announced.Clear();
+        workspace.ShowHistoryPanel();
+
+        Assert.Empty(PanelLines());
     }
+
+    /// <summary>The panel lines announced: the command's own and the leaf setter's.</summary>
+    private List<A11yEvent> PanelLines() =>
+        [.. _announced.Where(line => line is A11yEvent.HistoryPanelShown or A11yEvent.LeafPanelShown)];
 
     [Fact]
     public void RevealRefreshesAStaleListIdempotently()
@@ -786,6 +1059,104 @@ public sealed class HistoryPanelTests : IDisposable
         int after = workspace.History.DayGroups
             .SelectMany(group => group.Rows).Count();
         Assert.Equal(before + 1, after);
+    }
+
+    /// <summary>Plan 47 CB-46 (#1989): a note that leaves the disk keeps
+    /// its version list when the History leaf is shown again. The note is
+    /// deleted and its tab marked missing; another leaf is shown, then
+    /// History, and Show history runs on the shown leaf. Core keeps no
+    /// version list for a path that left the index, so a reveal's reload
+    /// would publish the list empty: the rows and the reader's row stay
+    /// and no load runs. Once the note is saved back and its tab
+    /// re-seated, the next reveal loads the list.</summary>
+    [Fact]
+    public void RevealingTheLeafKeepsTheRowsOfANoteGoneFromDisk()
+    {
+        using WorkspaceViewModel workspace = NewWorkspace();
+        HistoryViewModel history = workspace.History;
+        _ = SaveVersion("note0.md", "# Note 0\n\nFirst.\n");
+        _ = SaveVersion("note0.md", "# Note 0\n\nSecond.\n");
+        workspace.OpenPath("note0.md");
+        WorkspaceTabViewModel tab = workspace.ActiveGroup.ActiveTab!;
+        workspace.ShowHistoryPanel();
+        int rows = history.DayGroups.Sum(group => group.Rows.Count);
+        Assert.True(rows > 0, "premise: the note's history never loaded");
+        HistoryVersionRow reader = history.DayGroups.SelectMany(group => group.Rows).First();
+        int loads = 0;
+        history.LoadInterleaveForTests = () => Interlocked.Increment(ref loads);
+
+        DeleteOnSta(_session, "note0.md");
+        workspace.InvalidatePath("note0.md");
+        Assert.True(tab.IsMissingFromDisk);
+        workspace.ActiveLeaf = WorkspaceViewModel.Leaves.First(leaf => leaf.Id == "outline");
+        workspace.ActiveLeaf = WorkspaceViewModel.Leaves.First(leaf => leaf.Id == "history");
+        workspace.ShowHistoryPanel();
+
+        Assert.Equal(rows, history.DayGroups.Sum(group => group.Rows.Count));
+        Assert.Same(reader, history.DayGroups.SelectMany(group => group.Rows).First());
+        Assert.Equal(0, Volatile.Read(ref loads));
+        Assert.False(history.IsLoading);
+        Assert.Null(history.LoadError);
+
+        _ = SaveVersion("note0.md", "# Note 0\n\nBack.\n");
+        workspace.ReseatMissingTabs();
+        Assert.False(tab.IsMissingFromDisk);
+        _ = Interlocked.Exchange(ref loads, 0);
+        workspace.ActiveLeaf = WorkspaceViewModel.Leaves.First(leaf => leaf.Id == "outline");
+        workspace.ActiveLeaf = WorkspaceViewModel.Leaves.First(leaf => leaf.Id == "history");
+
+        Assert.True(Volatile.Read(ref loads) > 0, "the list was not reloaded once the note was back");
+        Assert.Null(history.LoadError);
+        Assert.NotEmpty(history.DayGroups);
+    }
+
+    /// <summary>Plan 47 CB-46 (#1989): the reveal holds only a list that
+    /// shows rows. The list's first load fails, or
+    /// (<paramref name="loadedBefore"/>) it loads and a later load fails, so
+    /// it shows an error in place of the note's versions; the note is deleted
+    /// and its tab marked missing while another leaf is shown. Revealing
+    /// History loads the list: core
+    /// gives an empty page for a path that left the index, and the panel
+    /// shows its own empty state, with no error and nothing
+    /// loading.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RevealingTheLeafLoadsANoteGoneFromDiskWhoseListShowsAnError(bool loadedBefore)
+    {
+        using WorkspaceViewModel workspace = NewWorkspace();
+        HistoryViewModel history = workspace.History;
+        _ = SaveVersion("note0.md", "# Note 0\n\nFirst.\n");
+        workspace.ActiveLeaf = WorkspaceViewModel.Leaves.First(leaf => leaf.Id == "outline");
+        static VaultException Fault() => new VaultException.Io("injected history failure");
+        history.LoadFaultForTests = loadedBefore ? null : Fault;
+        workspace.OpenPath("note0.md");
+        if (loadedBefore)
+        {
+            Assert.Null(history.LoadError);
+            history.LoadFaultForTests = Fault;
+            history.NoteSaved("note0.md");
+        }
+
+        history.LoadFaultForTests = null;
+        WorkspaceTabViewModel tab = workspace.ActiveGroup.ActiveTab!;
+        Assert.NotNull(history.LoadError);
+        Assert.Equal(loadedBefore, history.DayGroups.Count > 0);
+        int loads = 0;
+        history.LoadInterleaveForTests = () => Interlocked.Increment(ref loads);
+
+        DeleteOnSta(_session, "note0.md");
+        workspace.InvalidatePath("note0.md");
+        Assert.True(tab.IsMissingFromDisk);
+        workspace.ShowHistoryPanel();
+
+        Assert.True(Volatile.Read(ref loads) > 0, "the reveal did not load a list that shows an error");
+        Assert.Equal("note0.md", history.Path);
+        Assert.Null(history.LoadError);
+        Assert.False(history.IsLoading);
+        Assert.Empty(history.DayGroups);
+        Assert.True(history.ShowEmptyState);
+        Assert.Equal("Version history, 0 versions", history.HeaderText);
     }
 
     [Fact]

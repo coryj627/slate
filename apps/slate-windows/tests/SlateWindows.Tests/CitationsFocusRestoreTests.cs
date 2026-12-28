@@ -157,6 +157,65 @@ public sealed class CitationsFocusRestoreTests
         Assert.Same(before, Keyboard.FocusedElement);
     });
 
+    /// <summary>Plan 47 CB-46 (#1989): a re-seat that respells the note the
+    /// citations leaf shows republishes the leaf under the new spelling, and
+    /// the keys on the reader's row survive it. The leaf keeps its rows until
+    /// the new ones land, so the window samples the row at that publish and
+    /// restores it: one focus change, from the row to its rebuilt container,
+    /// never the window. Core renames move the file out and back, so the
+    /// index holds the note under the new spelling. Volume-probed: the two
+    /// spellings are one file only where the volume folds case.</summary>
+    [Fact]
+    public void AReseatKeepsTheKeysOnTheReadersCitationRow() => RunSta(() =>
+    {
+        using var host = new ShownShell(
+            ("library.bib", "@article{knuth1984,\n title={Literate Programming},\n"
+                + " author={Knuth, Donald E.},\n year={1984}\n}\n"),
+            ("cited.md", "# Cited\n\nA ghost [@ghostkey] and a citation [@knuth1984].\n"),
+            ("ieee.csl", File.ReadAllText(Path.Combine(SourceText.RepoRoot(), "demo-vault", "csl", "ieee.csl"))),
+            ("slate.json", "{\"citations\":{\"bibliography\":\"library.bib\",\"cite_style\":\"ieee\"}}"));
+        File.WriteAllText(Path.Combine(host.Root, "Probe-Case.tmp"), "p");
+        bool aliasing = File.Exists(Path.Combine(host.Root, "probe-case.tmp"));
+        File.Delete(Path.Combine(host.Root, "Probe-Case.tmp"));
+        if (!aliasing)
+        {
+            return;
+        }
+
+        WorkspaceViewModel workspace = host.Workspace;
+        PumpedDispatcher.PumpUntilDrained(workspace.SeedWorkForTests);
+        workspace.OpenPath("cited.md");
+        WorkspaceTabViewModel tab = workspace.ActiveGroup.ActiveTab!;
+        workspace.ActiveLeaf = WorkspaceViewModel.Leaves.Single(leaf => leaf.Id == "citations");
+        workspace.IsRightPaneVisible = true;
+        SettleCitations(host);
+        ListBox list = Assert.IsType<ListBox>(host.Shell.FindName("PanelCitationsList"));
+        list.SelectedItem = Knuth(workspace);
+        host.Settle();
+        ListBoxItem before = Assert.IsType<ListBoxItem>(list.ItemContainerGenerator.ContainerFromItem(Knuth(workspace)));
+        Assert.True(before.Focus(), "premise: the Knuth row refused focus.");
+        host.Settle();
+        Assert.Same(before, Keyboard.FocusedElement);
+        _ = host.Session.RenameFile("cited.md", "parked.md");
+        workspace.InvalidatePath("cited.md");
+        _ = host.Session.RenameFile("parked.md", "Cited.md");
+        host.Settle();
+        Assert.Same(before, Keyboard.FocusedElement);
+        List<IInputElement> changes = host.RecordFocusChanges();
+
+        workspace.ReseatMissingTabs();
+        SettleCitations(host);
+
+        Assert.Equal("Cited.md", tab.Path);
+        Assert.Equal("Cited.md", workspace.Citations.Path);
+        CitationRowViewModel row = Knuth(workspace);
+        ListBoxItem after = Assert.IsType<ListBoxItem>(list.ItemContainerGenerator.ContainerFromItem(row));
+        Assert.Same(row, list.SelectedItem);
+        Assert.Same(after, Keyboard.FocusedElement);
+        Assert.DoesNotContain(changes, change => ReferenceEquals(change, host.Shell));
+        Assert.Same(after, Assert.Single(changes));
+    });
+
     [Fact]
     public void PublishRaisesPublishingBeforeTheRebuildAndPublishedAfter()
     {

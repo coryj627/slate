@@ -34,25 +34,21 @@ pub enum NodeKey {
 }
 
 /// Normalize an authored link target into a ghost key: trim, strip a
-/// leading `./` or `/`, then `str::to_lowercase()` — the resolver's
-/// comparison convention (`link_resolver::find_exact` /
-/// `collect_basename_matches`: full Unicode lowercase, no NFC, no
-/// simple case-fold), so a ghost and the note that later materializes
-/// it collide on intent. `target_raw` is already anchor-stripped by
-/// `links::extract_links`.
-///
-/// One difference since #1705 (plan 47 CB-32): the resolver now folds the
-/// final sigma to sigma ([`crate::name_fold::fold_case`]) and this key does
-/// not, so `[[ΑΓΝΩΣΤΟΣ]]` and `[[αγνωστοσ]]` draw two ghosts. Frozen graph
-/// contract 0b-3 pins this key as `to_lowercase`; only the owner's call can
-/// change it (a #1955 line, put to the owner in CB-32's PR).
+/// leading `./` or `/`, then [`crate::name_fold::fold_case`] (full
+/// Unicode lowercase, then the final sigma folded to sigma): the
+/// resolver's comparison convention (`link_resolver::find_exact` /
+/// `collect_basename_matches`: no NFC, no simple case-fold), so a ghost
+/// and the note that later materializes it collide on intent, and
+/// `[[ΑΓΝΩΣΤΟΣ]]` and `[[αγνωστοσ]]` are one ghost (contract 0b-3 as the
+/// owner amended it on 2026-12-24). `target_raw` is already
+/// anchor-stripped by `links::extract_links`.
 pub fn ghost_key(target_raw: &str) -> String {
     let trimmed = target_raw.trim();
     let stripped = trimmed
         .strip_prefix("./")
         .or_else(|| trimmed.strip_prefix('/'))
         .unwrap_or(trimmed);
-    stripped.to_lowercase()
+    crate::name_fold::fold_case(stripped)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -1180,6 +1176,10 @@ mod tests {
         let nfd = "Cafe\u{0301}";
         let nfc = "Caf\u{00e9}";
         assert_ne!(ghost_key(nfd), ghost_key(nfc));
+        // The final sigma folds to sigma (#1705's fold; contract 0b-3 as
+        // the owner amended it on 2026-12-24): one key for both spellings.
+        assert_eq!(ghost_key("ΑΓΝΩΣΤΟΣ"), "αγνωστοσ");
+        assert_eq!(ghost_key("ΑΓΝΩΣΤΟΣ"), ghost_key("αγνωστοσ"));
     }
 
     #[test]

@@ -946,6 +946,189 @@ public sealed class RightPanePanelsTests : IDisposable
         Assert.Equal("renamed.md", workspace.Panels.NotePath);
     }
 
+    /// <summary>Plan 47 CB-46 (#1989): a re-seat respells the active note in
+    /// place. The note leaves under its spelling and comes back as Host.md;
+    /// the re-seat moves the tab and the leaves, which keep their rows until
+    /// the new spelling's land, so keys on a row are never left on an
+    /// emptied list. The outline count the open said is not said again: not
+    /// by the re-seat, not by the sync after it, and not when the reader
+    /// comes back to the note through no note. Core renames move the file
+    /// out and back, so the index holds the note under the new spelling.
+    /// Volume-probed: the two spellings are one file only where the volume
+    /// folds case.</summary>
+    [Fact]
+    public void AReseatKeepsTheOutlineRowsAndDoesNotSayItsCountAgain()
+    {
+        File.WriteAllText(Path.Combine(_fixture.Root, "Probe-Case.tmp"), "p");
+        bool aliasing = File.Exists(Path.Combine(_fixture.Root, "probe-case.tmp"));
+        File.Delete(Path.Combine(_fixture.Root, "Probe-Case.tmp"));
+        if (!aliasing)
+        {
+            return;
+        }
+
+        var announced = new List<A11yEvent>();
+        using var workspace = new WorkspaceViewModel(
+            _session,
+            _fixture.Root,
+            () => [],
+            announced.Add,
+            startInteractionBackgroundWork: false);
+        workspace.OpenPath("host.md");
+        WorkspaceTabViewModel tab = workspace.ActiveGroup.ActiveTab!;
+        Assert.Single(announced.OfType<A11yEvent.OutlineCount>());
+        _ = _session.RenameFile("host.md", "parked.md");
+        workspace.InvalidatePath("host.md");
+        _ = _session.RenameFile("parked.md", "Host.md");
+        int outlineWhileLoading = -1;
+        workspace.Panels.OutlineReadHookForTests = () => outlineWhileLoading = workspace.Panels.Outline.Count;
+
+        workspace.ReseatMissingTabs();
+        workspace.SyncPanels();
+
+        Assert.Single(announced.OfType<A11yEvent.OutlineCount>());
+        Assert.Equal(2, outlineWhileLoading);
+        Assert.Equal("Host.md", tab.Path);
+        Assert.Equal("Host.md", workspace.Panels.NotePath);
+        Assert.Equal(2, workspace.Panels.Outline.Count);
+        workspace.Panels.NoteChanged(null);
+        workspace.Panels.NoteChanged("Host.md");
+        Assert.Single(announced.OfType<A11yEvent.OutlineCount>());
+    }
+
+    /// <summary>Plan 47 CB-46 (#1989): a note that leaves the disk keeps
+    /// its outline until a re-seat follows it, with a save's outline read
+    /// still out. The read is held before its query; the note is deleted
+    /// and its tab marked missing; then the read goes on and meets no
+    /// note, and nothing of it is published: the rows stay, the reader's
+    /// row is the same row, and the leaf is not left loading.</summary>
+    [Fact]
+    public void AnOutlineReadOutWhenTheNoteLeavesTheDiskKeepsTheRows()
+    {
+        StaThread.RunPumped(() =>
+        {
+            var announced = new List<A11yEvent>();
+            using var workspace = new WorkspaceViewModel(
+                _session,
+                _fixture.Root,
+                () => [],
+                announced.Add,
+                startInteractionBackgroundWork: true);
+            workspace.OpenPath("host.md");
+            WorkspaceTabViewModel tab = workspace.ActiveGroup.ActiveTab!;
+            Assert.True(
+                PumpedDispatcher.PumpUntil(
+                    () => workspace.Panels.Outline.Count == 2 && !workspace.Panels.IsLoadingOutline),
+                "premise: the note's outline never loaded");
+            OutlineRowViewModel reader = workspace.Panels.Outline[1];
+            using var held = new HeldWork(hook => workspace.Panels.OutlineReadHookForTests = hook, Parks.Bound);
+            try
+            {
+                tab.Text += "\nMore.\n";
+                workspace.SaveActiveCommand.Execute(null);
+                Assert.True(
+                    PumpedDispatcher.PumpUntil(() => held.Entered),
+                    "the save's outline read never reached its hold");
+                Assert.True(workspace.Panels.IsLoadingOutline);
+                _session.DeleteFile("host.md");
+                workspace.InvalidatePath("host.md");
+                Assert.True(tab.IsMissingFromDisk);
+            }
+            finally
+            {
+                held.Release();
+            }
+            PumpedDispatcher.PumpUntilDrained(workspace.Panels.WhenPublishedAsync());
+            held.AssertHeldUntilReleased();
+
+            Assert.Equal(2, workspace.Panels.Outline.Count);
+            Assert.Same(reader, workspace.Panels.Outline[1]);
+            Assert.False(workspace.Panels.IsLoadingOutline);
+            Assert.Null(workspace.Panels.OutlineEmptyMessage);
+            Assert.Single(announced.OfType<A11yEvent.OutlineCount>());
+        }, TimeSpan.FromSeconds(60), "The outline read fixture timed out.");
+    }
+
+    /// <summary>Plan 47 CB-46 (#1989): a note that leaves the disk keeps
+    /// its links and its embeds with a re-seat's links read still out. The
+    /// note leaves under its spelling and comes back as Host.md; the
+    /// re-seat follows it and reads its links again, and that read is held
+    /// before its query. The note is deleted and its tab marked missing;
+    /// then the read goes on and meets no note, and nothing of it is
+    /// published: the backlinks, the links and the embeds keep their rows,
+    /// the reader's row and card are the same objects, and neither list is
+    /// left loading. Volume-probed: the two spellings are one file only
+    /// where the volume folds case.</summary>
+    [Fact]
+    public void AReseatLinksReadOutWhenTheNoteLeavesTheDiskKeepsTheLinksAndEmbeds()
+    {
+        File.WriteAllText(Path.Combine(_fixture.Root, "Probe-Case.tmp"), "p");
+        bool aliasing = File.Exists(Path.Combine(_fixture.Root, "probe-case.tmp"));
+        File.Delete(Path.Combine(_fixture.Root, "Probe-Case.tmp"));
+        if (!aliasing)
+        {
+            return;
+        }
+
+        StaThread.RunPumped(() =>
+        {
+            var announced = new List<A11yEvent>();
+            using var workspace = new WorkspaceViewModel(
+                _session,
+                _fixture.Root,
+                () => [],
+                announced.Add,
+                startInteractionBackgroundWork: true);
+            workspace.OpenPath("host.md");
+            WorkspaceTabViewModel tab = workspace.ActiveGroup.ActiveTab!;
+            RightPanePanelsViewModel panels = workspace.Panels;
+            Assert.True(
+                PumpedDispatcher.PumpUntil(
+                    () => panels.OutgoingLinks.Count > 0
+                        && panels.Embeds.Count > 0
+                        && !panels.IsLoadingLinks
+                        && !panels.IsResolvingEmbeds),
+                "premise: the note's links and embeds never loaded");
+            int backlinks = panels.Backlinks.Count;
+            int outgoing = panels.OutgoingLinks.Count;
+            int embeds = panels.Embeds.Count;
+            OutgoingLinkRowViewModel reader = panels.OutgoingLinks[0];
+            EmbedRowViewModel card = panels.Embeds[0];
+            _ = _session.RenameFile("host.md", "parked.md");
+            workspace.InvalidatePath("host.md");
+            _ = _session.RenameFile("parked.md", "Host.md");
+            using var held = new HeldWork(hook => panels.LinksReadHookForTests = hook, Parks.Bound);
+            try
+            {
+                workspace.ReseatMissingTabs();
+                Assert.True(
+                    PumpedDispatcher.PumpUntil(() => held.Entered),
+                    "the re-seat's links read never reached its hold");
+                Assert.Equal("Host.md", panels.NotePath);
+                Assert.True(panels.IsLoadingLinks);
+                _session.DeleteFile("Host.md");
+                workspace.InvalidatePath("Host.md");
+                Assert.True(tab.IsMissingFromDisk);
+            }
+            finally
+            {
+                held.Release();
+            }
+            PumpedDispatcher.PumpUntilDrained(panels.WhenPublishedAsync());
+            held.AssertHeldUntilReleased();
+
+            Assert.Equal(outgoing, panels.OutgoingLinks.Count);
+            Assert.Same(reader, panels.OutgoingLinks[0]);
+            Assert.Equal(embeds, panels.Embeds.Count);
+            Assert.Same(card, panels.Embeds[0]);
+            Assert.Equal(backlinks, panels.Backlinks.Count);
+            Assert.False(panels.IsLoadingLinks);
+            Assert.False(panels.IsResolvingEmbeds);
+            Assert.Null(panels.LinksLoadError);
+            Assert.Null(panels.EmbedsLoadError);
+        }, TimeSpan.FromSeconds(60), "The links read fixture timed out.");
+    }
+
     [Fact]
     public void SamePaneTabSwitchRebindsThePanels()
     {

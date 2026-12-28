@@ -512,9 +512,10 @@ internal sealed partial class WorkspaceViewModel
     /// When the press's tab closes and the leaf stays on the note (a split
     /// pane's close), the tab the leaf then follows takes the press over
     /// (<see cref="DropParkedSummaryIfNoteChanged"/>).
-    /// The leaf's path is compared, not the tab's: a re-seat can respell the
-    /// tab without syncing the panels, and the press was parked under the
-    /// leaf's spelling. A destination that is not a note moves nothing
+    /// The leaf's path is compared, not the tab's: the press was parked under
+    /// the leaf's spelling, and a re-seat respells the tab before the leaf
+    /// follows it (<see cref="RetargetForReseat"/>). A destination that is
+    /// not a note moves nothing
     /// either: the index has no note row there, so a load at that path
     /// would answer the press with no citations. And the file the rename
     /// moved must be the version the tab holds, or the press stays behind
@@ -561,6 +562,20 @@ internal sealed partial class WorkspaceViewModel
         }
     }
 
+    /// <summary>Plan 47 CB-46 46-63c (#1989): a re-seat is about to respell
+    /// <paramref name="tab"/> onto <paramref name="stored"/>, its file's
+    /// stored spelling. It is the same note under a new spelling, so the
+    /// press goes with its tab and needs no proof of the file's version, and
+    /// the citations leaf, which follows the re-seat next, answers it from
+    /// its load under the new spelling.</summary>
+    private void FollowParkedSummaryThroughReseat(WorkspaceTabViewModel tab, string stored)
+    {
+        if (ParkedSummaryCanFollow(tab, stored))
+        {
+            _parkedSummaryPath = stored;
+        }
+    }
+
     /// <summary>Plan 47 CB-11 (#1714): the file a rename this window made
     /// moved to <paramref name="path"/> is the version <paramref name="tab"/>
     /// holds: the index, which the rename has already moved, has the tab's
@@ -571,7 +586,9 @@ internal sealed partial class WorkspaceViewModel
     /// baseline, or an index that cannot be read, proves nothing, and the
     /// press falls back to main's drop. The read runs on the dispatcher,
     /// once per rename, only while a press is parked and its own tab
-    /// moves.</summary>
+    /// moves. Plan 47 CB-46 (#1989): it runs too once per re-seat of a
+    /// clean Markdown tab by a file event, after the tab took the file's bytes
+    /// (<see cref="ReseatMissingTabs"/>).</summary>
     private bool IndexHoldsTheTabsVersion(WorkspaceTabViewModel tab, string path)
     {
         if (tab.SavedContentHash is not string baseline)
@@ -699,11 +716,59 @@ internal sealed partial class WorkspaceViewModel
     /// </summary>
     private void NotePersisted(string path)
     {
+        // Plan 47 CB-46 (#1989): a save reloads the outline, the tasks, the
+        // citations and the history list. When the shown tab is owed the
+        // side leaves' follow for the note (_leafFollowsOwed), the follow
+        // runs in their place, so the links and the embeds read it too.
+        WorkspaceTabViewModel? owed = null;
+        foreach ((WorkspaceTabViewModel tab, string stored) in _leafFollowsOwed.ToArray())
+        {
+            if (string.Equals(stored, path, StringComparison.Ordinal)
+                && _leafFollowsOwed.Remove(tab)
+                && ReferenceEquals(tab, ActiveGroup.ActiveTab)
+                && string.Equals(tab.Path, path, StringComparison.Ordinal))
+            {
+                owed = tab;
+            }
+        }
+        if (owed is not null)
+        {
+            FollowReseatInTheLeaves(owed, path, path);
+            return;
+        }
         Panels.NoteSaved(path);
         Citations.NoteSaved(path);
         // W4-7: a save appended a version row (HR-2: the list refreshes
         // on saves, not on op-log appends).
         History.NoteSaved(path);
+    }
+
+    /// <summary>Plan 47 CB-46 (#1989): the note at <paramref name="path"/>
+    /// left the disk. The note-scoped surfaces keep what they show until a
+    /// follow, a note change or a save loads the note again, so each one
+    /// that shows rows retires the reads it already has out for the note:
+    /// a read that met the missing note would publish its list empty. A
+    /// Ctrl+Shift+J parked on the citations leaf's retired read is answered
+    /// from the rows the leaf keeps, as a press on a leaf that is not
+    /// loading is, on every route that finds the note gone: the
+    /// invalidation, a rescan's silent reconciliation and a reopen. Inside
+    /// a workspace action the action's end answers it
+    /// (<see cref="DropParkedSummaryIfNoteChanged"/>), so nothing stays
+    /// armed for a later sync to open. The Connections leaf is left
+    /// to its delete route: a save never reloads it, and its loads follow
+    /// the vault's change events.</summary>
+    private void NoteLeftDisk(string path)
+    {
+        Panels.NoteLeftDisk(path);
+        Citations.NoteLeftDisk(path);
+        History.NoteLeftDisk(path);
+        if (_summaryParked
+            && _persistenceBatchDepth == 0
+            && !Citations.IsLoading
+            && string.Equals(Citations.Path, path, StringComparison.Ordinal))
+        {
+            AnswerParkedSummary(published: null);
+        }
     }
 
     /// <summary>Bibliography row action: which notes cite this key.</summary>

@@ -2064,6 +2064,126 @@ public sealed partial class RescanTests
         Assert.Equal([RescanReason.Foreground], forwarded);
     }
 
+    /// <summary>Plan 47 CB-46 (#1989): a note that leaves the disk keeps
+    /// its side lists through a whole rescan. Another session deletes the
+    /// note on screen; an explicit Refresh finds it gone, marks its tab
+    /// missing and runs its dependents, whose record names the note. Core
+    /// keeps no version list for a path that left the index, so a history
+    /// reload there would publish the list empty: the version rows, the
+    /// reader's row, the outline row and the open task row stay, no
+    /// history load runs, and the list is not left loading. When the note
+    /// is back, the next Refresh re-seats its tab and reloads the
+    /// list.</summary>
+    [Fact]
+    public void ARescanThatFindsTheNoteGoneKeepsItsHistoryRowsUntilTheNoteIsBack() => RunSta(() =>
+    {
+        string root = Harness.NewRoot("history-left-disk");
+        using (VaultSession before = VaultSession.OpenFilesystem(root))
+        {
+            _ = before.CreateExclusive("gone.md", "# Gone\n\n- [ ] Keep me\n\nFirst.\n");
+            _ = before.SaveText("gone.md", "# Gone\n\n- [ ] Keep me\n\nSecond.\n", null);
+        }
+
+        using var h = Harness.OpenExisting(root);
+        WorkspaceTabViewModel tab = h.Open("gone.md");
+        var history = h.Workspace.History;
+        var panels = h.Workspace.Panels;
+        history.NoteChanged("gone.md");
+        h.PumpUntil(
+            () => !history.IsLoading && history.DayGroups.Count > 0 && panels.Outline.Count > 0 && panels.OpenTasks.Count > 0,
+            "the note's version list, outline and tasks");
+        int rows = history.DayGroups.Sum(group => group.Rows.Count);
+        var reader = history.DayGroups.SelectMany(group => group.Rows).First();
+        var heading = panels.Outline[0];
+        var task = panels.OpenTasks[0];
+        int loads = 0;
+        history.LoadInterleaveForTests = () => Interlocked.Increment(ref loads);
+
+        using (VaultSession other = VaultSession.OpenFilesystem(h.Root))
+        {
+            other.DeleteFile("gone.md");
+        }
+
+        h.Context.Await(h.Lifecycle.RescanAsync(RescanReason.Explicit));
+        h.Settle();
+
+        Assert.True(tab.IsMissingFromDisk);
+        Assert.Equal(rows, history.DayGroups.Sum(group => group.Rows.Count));
+        Assert.Same(reader, history.DayGroups.SelectMany(group => group.Rows).First());
+        Assert.Equal(0, Volatile.Read(ref loads));
+        Assert.False(history.IsLoading);
+        Assert.Null(history.LoadError);
+        Assert.Same(heading, Assert.Single(panels.Outline));
+        Assert.Same(task, Assert.Single(panels.OpenTasks));
+
+        using (VaultSession other = VaultSession.OpenFilesystem(h.Root))
+        {
+            _ = other.CreateExclusive("gone.md", "# Gone\n\nBack.\n");
+        }
+
+        h.Now += TimeSpan.FromMinutes(1);
+        h.Context.Await(h.Lifecycle.RescanAsync(RescanReason.Explicit));
+        h.Settle();
+
+        Assert.False(tab.IsMissingFromDisk);
+        Assert.True(Volatile.Read(ref loads) > 0, "the list was not reloaded once the note was back");
+    });
+
+    /// <summary>Plan 47 CB-46 (#1989): a rescan holds only a history list
+    /// that shows rows. The list's first load fails, or
+    /// (<paramref name="loadedBefore"/>) it loads and a later load fails, so
+    /// it shows an error in place of the note's versions; then another session
+    /// deletes the note. An explicit Refresh finds it gone, marks its tab
+    /// missing and still re-checks the list: core gives an empty page for a
+    /// path that left the index, so the error goes and the panel shows its own
+    /// empty state.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ARescanThatFindsTheNoteGoneStillReChecksAHistoryListThatShowsAnError(bool loadedBefore) => RunSta(() =>
+    {
+        string root = Harness.NewRoot("history-shows-an-error");
+        using (VaultSession before = VaultSession.OpenFilesystem(root))
+        {
+            _ = before.CreateExclusive("gone.md", "# Gone\n\nFirst.\n");
+            _ = before.SaveText("gone.md", "# Gone\n\nSecond.\n", null);
+        }
+
+        using var h = Harness.OpenExisting(root);
+        var history = h.Workspace.History;
+        static VaultException Fault() => new VaultException.Io("injected history failure");
+        history.LoadFaultForTests = loadedBefore ? null : Fault;
+        WorkspaceTabViewModel tab = h.Open("gone.md");
+        history.NoteChanged("gone.md");
+        if (loadedBefore)
+        {
+            h.PumpUntil(() => !history.IsLoading && history.DayGroups.Count > 0, "the note's version list");
+            history.LoadFaultForTests = Fault;
+            history.NoteSaved("gone.md");
+        }
+
+        h.PumpUntil(() => !history.IsLoading && history.LoadError is not null, "the history panel's failure");
+        history.LoadFaultForTests = null;
+        Assert.Equal(loadedBefore, history.DayGroups.Count > 0);
+        int loads = 0;
+        history.LoadInterleaveForTests = () => Interlocked.Increment(ref loads);
+
+        using (VaultSession other = VaultSession.OpenFilesystem(h.Root))
+        {
+            other.DeleteFile("gone.md");
+        }
+
+        h.Context.Await(h.Lifecycle.RescanAsync(RescanReason.Explicit));
+        h.Settle();
+
+        Assert.True(tab.IsMissingFromDisk);
+        Assert.True(Volatile.Read(ref loads) > 0, "the Refresh did not re-check a list that shows an error");
+        Assert.Null(history.LoadError);
+        Assert.False(history.IsLoading);
+        Assert.Empty(history.DayGroups);
+        Assert.True(history.ShowEmptyState);
+    });
+
     // ---------------------------------------------------------------------
     // The harness
     // ---------------------------------------------------------------------

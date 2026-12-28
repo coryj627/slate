@@ -64,11 +64,16 @@ internal sealed partial class WorkspaceViewModel
         History.RecoverAsFromSurface = CommitRestoreAsDeleted;
     }
 
+    /// <summary>Plan 47 CB-46 (46-22): set while <see cref="ShowHistoryPanel"/>
+    /// sets the leaf, so the leaf setter's line stays silent.</summary>
+    private bool _showingHistoryPanel;
+
     /// <summary>slate.history.showPanel (contract H11): un-hide the
     /// pane, activate the leaf, announce the canonical event ONLY on
-    /// an actual switch (the mac rule; the setter's generic
-    /// LeafPanelShown pairs with it — the W4-3 precedent), and move
-    /// focus to the right-pane boundary.</summary>
+    /// an actual switch (the mac rule), and move focus to the
+    /// right-pane boundary. Plan 47 CB-46 (46-22): the setter's generic
+    /// LeafPanelShown renders the same "History panel.", so it stays
+    /// silent here; a switch said the line twice.</summary>
     public void ShowHistoryPanel()
     {
         WorkspaceLeafOption leaf = Leaves.First(
@@ -79,7 +84,15 @@ internal sealed partial class WorkspaceViewModel
         {
             IsRightPaneVisible = true;
         }
-        ActiveLeaf = leaf;
+        _showingHistoryPanel = true;
+        try
+        {
+            ActiveLeaf = leaf;
+        }
+        finally
+        {
+            _showingHistoryPanel = false;
+        }
         if (switching)
         {
             _announce(new A11yEvent.HistoryPanelShown());
@@ -89,12 +102,33 @@ internal sealed partial class WorkspaceViewModel
             // The reveal refresh is idempotent (H11): a switch rode
             // the ActiveLeaf setter's history hook; a re-invoke on the
             // already-active leaf refreshes here.
-            History.Reload();
+            RefreshRevealedHistory();
         }
         FocusBoundaryRequested?.Invoke(this, WorkspaceFocusBoundary.RightPane);
         // W6-2 PR B (rule C, Term 3(a)): the reveal route's end — the leaf
         // active NOW is History, so no Connections load.
         ConsumePendingMount();
+    }
+
+    /// <summary>Plan 47 CB-46 (#1989): the reveal refresh (H11) of the
+    /// history list, from the leaf's reveal, the arrows' settle and Show
+    /// history on the shown leaf. It holds while the list shows rows and
+    /// its note is missing (<see cref="HistoryHoldsAMissingNotesRows"/>): core keeps
+    /// no version list for a path that left the index, so the reload would
+    /// publish the list empty. A list with no rows, or one that shows an
+    /// error in their place, loads, so the leaf is never left blank or
+    /// behind an old error, and once a tab holds the note on disk the next
+    /// reveal reloads. The reload a restore runs after its conflict alert
+    /// is not a reveal and does not come here.</summary>
+    private void RefreshRevealedHistory()
+    {
+        if (History.Path is string path
+            && HistoryHoldsAMissingNotesRows(NormalizeWorkspacePath(path)))
+        {
+            return;
+        }
+
+        History.Reload();
     }
 
     private System.Windows.Input.ICommand? _showHistoryPanelCommand;

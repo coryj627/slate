@@ -198,29 +198,37 @@ public sealed class EmptyPaneLauncherTests
         Assert.True(host.Shell.SettingsOverlay.IsKeyboardFocusWithin, $"the keys are on {Keyboard.FocusedElement}, outside Settings.");
     });
 
-    /// <summary>The workspace host leaves the Tab order only while the pane is empty: with
-    /// a note open, Tab from the pane and Shift+Tab back pass through it as they did.</summary>
+    /// <summary>Plan 47 CB-46 (46-22, #1955): the workspace host is no stop with a note open
+    /// either. UI Automation reads it as the bare window, so Tab from a Files row that rested
+    /// on it said nothing. Tab from the row goes on to the workspace tabs, and Shift+Tab from
+    /// them comes back to the Files tree.</summary>
     [Fact]
-    public void WithANoteOpenTheEditorsTabOrderIsUnchanged() => RunSta(() =>
+    public void TabFromAFilesRowGoesOnToTheWorkspaceTabs() => RunSta(() =>
     {
         using var host = new ShownShell(("note.md", "# Note\n"));
+        using var sidebar = new ShownShellSidebar(host);
+        host.Workspace.OpenPath("note.md");
         host.Settle();
         ContentControl panes = ShownShell.Descendants(host.Shell.ContentPaneBorder).OfType<ContentControl>()
             .First(control => AutomationProperties.GetName(control) == "Workspace editor panes");
-        Assert.False(KeyboardNavigation.GetIsTabStop(panes), "premise: the empty pane's host is a stop");
+        TabControl tabs = Assert.Single(
+            ShownShell.Descendants(host.Shell.ContentPaneBorder).OfType<TabControl>(),
+            candidate => AutomationProperties.GetAutomationId(candidate) == "WorkspaceTabs");
+        var node = Assert.Single(sidebar.Sidebar.RootNodes, candidate => candidate.Path == "note.md");
+        var row = Assert.IsAssignableFrom<TreeViewItem>(host.Shell.FilesTree.ItemContainerGenerator.ContainerFromItem(node));
+        Assert.True(
+            row.Focus() && ReferenceEquals(row, Keyboard.FocusedElement),
+            $"premise: the Files row could not take the keys (they are on {Keyboard.FocusedElement})");
 
-        host.Workspace.OpenPath("note.md");
+        Assert.True(row.MoveFocus(new TraversalRequest(FocusNavigationDirection.Next)), "Tab from the Files row moved the keys nowhere");
         host.Settle();
-        Assert.True(KeyboardNavigation.GetIsTabStop(panes), "with a note open the host left the Tab order");
-        Assert.True(host.Shell.ContentPaneBorder.Focus(), "premise: the pane refused the keys");
+        var after = Assert.IsAssignableFrom<UIElement>(Keyboard.FocusedElement);
+        Assert.False(ReferenceEquals(panes, after), "Tab from the Files row rested on the workspace host, which UI Automation reads as the bare window");
+        Assert.True(tabs.IsKeyboardFocusWithin, $"Tab from the Files row went to {after}, not the workspace tabs");
 
-        Assert.True(host.Shell.ContentPaneBorder.MoveFocus(new TraversalRequest(FocusNavigationDirection.Next)));
-        Assert.Same(panes, Keyboard.FocusedElement);
-        Assert.True(panes.MoveFocus(new TraversalRequest(FocusNavigationDirection.Next)));
-        var after = (UIElement)Keyboard.FocusedElement;
-        Assert.NotSame(panes, after);
-        Assert.True(after.MoveFocus(new TraversalRequest(FocusNavigationDirection.Previous)));
-        Assert.Same(panes, Keyboard.FocusedElement);
+        Assert.True(after.MoveFocus(new TraversalRequest(FocusNavigationDirection.Previous)), "Shift+Tab from the workspace tabs moved the keys nowhere");
+        host.Settle();
+        Assert.True(host.Shell.FilesTree.IsKeyboardFocusWithin, $"Shift+Tab from the workspace tabs went to {Keyboard.FocusedElement}, not the Files tree");
     });
 
     /// <summary>Opening a note from an action takes the launcher away and leaves the keys

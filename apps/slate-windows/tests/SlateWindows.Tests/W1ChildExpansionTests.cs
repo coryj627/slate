@@ -294,6 +294,103 @@ public sealed class W1ChildExpansionTests
         Assert.False(Volatile.Read(ref firstRanOut), "the first expansion's park ran out before the fact released it");
     }
 
+    /// <summary>Plan 47 CB-46 (#1955): a semaphore can still hand the lane to
+    /// a waiter whose wait was just canceled. The canceled load gives the lane
+    /// back and never reaches the worker. Each round cancels a queued folder and
+    /// frees the lane at once, with a pair of folders of its own, since one
+    /// round alone could cancel before the folder waits.</summary>
+    [Fact]
+    public async Task AQueuedExpansionCanceledAsTheLaneFreesNeverReachesTheWorker()
+    {
+        const int Rounds = 10;
+        using FixtureVault fixture = FixtureVault.Create(0, "child-expansion-lane-handoff");
+        for (int round = 0; round < Rounds; round++)
+        {
+            Directory.CreateDirectory(Path.Combine(fixture.Root, $"held{round}"));
+            File.WriteAllText(Path.Combine(fixture.Root, $"held{round}", "one.md"), string.Empty);
+            Directory.CreateDirectory(Path.Combine(fixture.Root, $"queued{round}"));
+            File.WriteAllText(Path.Combine(fixture.Root, $"queued{round}", "two.md"), string.Empty);
+        }
+
+        using VaultSession session = OpenScanned(fixture.Root);
+        var context = new PumpSynchronizationContext();
+        using var laneTaken = new ManualResetEventSlim();
+        using var poolTurned = new ManualResetEventSlim();
+        TaskCompletionSource? hold = null;
+        int canceledStarts = 0;
+        var sidebar = CreateSidebar(
+            session,
+            fixture.Root,
+            context,
+            (work, token) =>
+            {
+                if (token.IsCancellationRequested)
+                {
+                    _ = Interlocked.Increment(ref canceledStarts);
+                }
+
+                TaskCompletionSource? held = Interlocked.Exchange(ref hold, null);
+                if (held is null)
+                {
+                    return Task.Run(work);
+                }
+
+                // The held folder's rows are read, and the lane stays taken
+                // until the fact completes this task.
+                work();
+                laneTaken.Set();
+                return held.Task;
+            });
+        await DrainUntilComplete(sidebar.TreeRefreshCompletion, context);
+        for (int round = 0; round < Rounds; round++)
+        {
+            FileTreeNodeViewModel first = Assert.Single(
+                sidebar.RootNodes,
+                node => node.Path == $"held{round}");
+            FileTreeNodeViewModel queued = Assert.Single(
+                sidebar.RootNodes,
+                node => node.Path == $"queued{round}");
+            var release = new TaskCompletionSource();
+            try
+            {
+                laneTaken.Reset();
+                poolTurned.Reset();
+                Volatile.Write(ref hold, release);
+                first.IsExpanded = true;
+                Assert.True(laneTaken.Wait(TimeSpan.FromSeconds(5)));
+                queued.IsExpanded = true;
+                _ = Task.Run(poolTurned.Set);
+                Assert.True(poolTurned.Wait(TimeSpan.FromSeconds(5)));
+                Task completion = sidebar.ChildExpansionCompletion;
+
+                // With no context the lane frees inside SetResult, on this
+                // thread, before the canceled wait has let go of its place.
+                SynchronizationContext? own = SynchronizationContext.Current;
+                SynchronizationContext.SetSynchronizationContext(null);
+                try
+                {
+                    queued.IsExpanded = false;
+                    release.SetResult();
+                }
+                finally
+                {
+                    SynchronizationContext.SetSynchronizationContext(own);
+                }
+
+                await DrainUntilComplete(completion, context);
+            }
+            finally
+            {
+                _ = release.TrySetResult();
+            }
+
+            Assert.Single(first.Children, node => node.Path == $"held{round}/one.md");
+            Assert.Equal(FileTreeChildLoadState.Unloaded, queued.ChildLoadState);
+        }
+
+        Assert.Equal(0, Volatile.Read(ref canceledStarts));
+    }
+
     /// <summary>A refresh that lets go of an expanded folder's row — the
     /// folder renamed meanwhile, so the published tree no longer has it —
     /// cancels the expansion still in flight on that row, which shows the

@@ -604,13 +604,18 @@ public sealed partial class ConnectionsLeafTests
                     // The reveal-then-switch commands: MOUNT is evaluated at the
                     // route's end with the review or History active — no
                     // Connections load; the shell's pane line when collapsed, the
-                    // setter's leaf line, that command's own line.
+                    // setter's leaf line for the review (Show History Panel holds
+                    // the setter's line back and says "History panel." once,
+                    // 46-22), that command's own line.
                     var timeline = new List<string>();
                     if (!mounted)
                     {
                         timeline.Add("RightPaneShown");
                     }
-                    timeline.Add("LeafPanelShown");
+                    if (cell.Route == Route.TasksReview)
+                    {
+                        timeline.Add("LeafPanelShown");
+                    }
                     timeline.Add(cell.Route == Route.TasksReview ? "TasksReviewShown" : "HistoryPanelShown");
                     return new([.. timeline], 0, rootBefore, hasRoot ? stale : null);
                 }

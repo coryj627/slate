@@ -1941,13 +1941,12 @@ public sealed class CitationAsyncInterleavingTests : IDisposable
         }, TimeSpan.FromSeconds(60), "The deferred citation summary fixture timed out.");
     }
 
-    /// <summary>CB-11 (#1714): a re-seat can respell the leaf's tab without
-    /// syncing the panels (a missing Ghost.md whose file is back as
-    /// ghost.md), so the leaf still names the old spelling when the press is
-    /// parked. The press is parked under the leaf's spelling, and a rename of
-    /// the tab still takes it along. Volume-probed, as the re-seat's own
-    /// facts are: the two spellings are one file only where the volume
-    /// folds case.</summary>
+    /// <summary>CB-11 (#1714): a press parked on a re-seated note (a missing
+    /// Ghost.md whose file is back as ghost.md) still follows a rename of its
+    /// tab. Plan 47 CB-46 (#1989): the re-seat moves the leaf with the tab,
+    /// so the press is parked under the new spelling. Volume-probed, as the
+    /// re-seat's own facts are: the two spellings are one file only where
+    /// the volume folds case.</summary>
     [Fact]
     public void ADeferredSummaryOnAReseatedNoteStillFollowsARename()
     {
@@ -1979,13 +1978,13 @@ public sealed class CitationAsyncInterleavingTests : IDisposable
                 Assert.True(workspace.Citations.IsLoading);
 
                 // The note comes back under another spelling, and the re-seat
-                // moves the tab to it. The leaf keeps the old spelling.
+                // moves the tab and the leaf to it.
                 _ = session.CreateExclusive(
                     "ghost.md", "# Ghost\n\nA citation [@knuth1984] and a ghost [@ghostkey].\n");
                 workspace.ReseatMissingTabs();
                 Assert.Equal("ghost.md", tab.Path);
                 Assert.False(tab.IsMissingFromDisk);
-                Assert.Equal("Ghost.md", workspace.Citations.Path);
+                Assert.Equal("ghost.md", workspace.Citations.Path);
 
                 workspace.OpenCitationSummary();
                 Assert.Null(workspace.CitationSummary);
@@ -2009,6 +2008,562 @@ public sealed class CitationAsyncInterleavingTests : IDisposable
             Assert.Equal(1, workspace.OpenSummaryWhenPublishedInvokedForTests);
             _ = Assert.Single(announced, item => item is A11yEvent.CitationSummaryShown);
         }, TimeSpan.FromSeconds(60), "The deferred citation summary fixture timed out.");
+    }
+
+    /// <summary>Plan 47 CB-46 (#1989): whether the fixture's volume folds
+    /// case, so Ghost.md and ghost.md are one file. The re-seat's facts run
+    /// only there.</summary>
+    private bool VolumeFoldsCase()
+    {
+        File.WriteAllText(Path.Combine(_fixture.Root, "Probe.md"), "p");
+        bool aliasing = File.Exists(Path.Combine(_fixture.Root, "probe.md"));
+        File.Delete(Path.Combine(_fixture.Root, "Probe.md"));
+        return aliasing;
+    }
+
+    /// <summary>Plan 47 CB-46 (#1989): a re-seat that respells the active
+    /// tab moves the side leaves with it: the right pane's, the citations
+    /// leaf, the Connections leaf's root and the history list. It says
+    /// nothing, and the sync after it is the same-path no-op, which says
+    /// nothing either. The note's counts were never said under the old
+    /// spelling, which the index never held, so the next load that
+    /// announces one says each: the citations leaf's next refresh, the
+    /// outline's next note change onto the note. Volume-probed, as the
+    /// re-seat's own facts are.</summary>
+    [Fact]
+    public void AReseatThatRespellsTheActiveTabMovesThePanels()
+    {
+        if (!VolumeFoldsCase())
+        {
+            return;
+        }
+
+        StaThread.RunPumped(() =>
+        {
+            var announced = new List<A11yEvent>();
+            using VaultSession session = OpenScanned();
+            using var workspace = MakeAsyncWorkspace(session, announced);
+            workspace.OpenPath("Ghost.md");
+            WorkspaceTabViewModel tab = workspace.ActiveGroup.ActiveTab!;
+            workspace.InvalidatePath("Ghost.md");
+            Assert.True(tab.IsMissingFromDisk);
+            PumpedDispatcher.PumpUntilDrained(QuiesceAsync(workspace));
+            _ = session.CreateExclusive(
+                "ghost.md", "# Ghost\n\nA citation [@knuth1984] and a ghost [@ghostkey].\n");
+            announced.Clear();
+
+            workspace.ReseatMissingTabs();
+            PumpedDispatcher.PumpUntilDrained(QuiesceAsync(workspace));
+            PumpedDispatcher.PumpUntilDrained(workspace.Panels.DrainForTests());
+
+            Assert.Equal("ghost.md", tab.Path);
+            Assert.Equal("ghost.md", workspace.Panels.NotePath);
+            Assert.Equal("ghost.md", workspace.Citations.Path);
+            Assert.Equal("ghost.md", workspace.Connections.Root);
+            Assert.Equal("ghost.md", workspace.History.Path);
+            Assert.Equal(2, workspace.Citations.Rows.Count);
+            Assert.Empty(announced.OfType<A11yEvent.CitationsCount>());
+            Assert.Empty(announced.OfType<A11yEvent.OutlineCount>());
+
+            workspace.SyncPanels();
+            PumpedDispatcher.PumpUntilDrained(QuiesceAsync(workspace));
+            PumpedDispatcher.PumpUntilDrained(workspace.Panels.DrainForTests());
+            Assert.Empty(announced.OfType<A11yEvent.CitationsCount>());
+            Assert.Empty(announced.OfType<A11yEvent.OutlineCount>());
+
+            workspace.Citations.Refresh();
+            PumpedDispatcher.PumpUntilDrained(QuiesceAsync(workspace));
+            Assert.Equal(2u, Assert.Single(announced.OfType<A11yEvent.CitationsCount>()).Count);
+
+            // The outline count was never said either: it is said when the
+            // reader comes back to the note through no note.
+            workspace.Panels.NoteChanged(null);
+            workspace.Panels.NoteChanged("ghost.md");
+            PumpedDispatcher.PumpUntilDrained(workspace.Panels.DrainForTests());
+            PumpedDispatcher.PumpUntilDrained(QuiesceAsync(workspace));
+            Assert.Single(announced.OfType<A11yEvent.OutlineCount>());
+        }, TimeSpan.FromSeconds(60), "The re-seat panels fixture timed out.");
+    }
+
+    /// <summary>Plan 47 CB-46 (#1989): reborn.md as it is first written: two
+    /// headings, an open task, a link and a citation.</summary>
+    private const string FirstLife =
+        "# First life\n\n## Old part\n\n- [ ] Old task\n\nSee [[other]] and [@knuth1984].\n";
+
+    /// <summary>Plan 47 CB-46 (#1989): reborn.md as it comes back with other
+    /// content: one heading, two open tasks, another link and another
+    /// citation.</summary>
+    private const string SecondLife =
+        "# Second life\n\n- [ ] Fresh task\n- [ ] Second fresh task\n\nSee [[cited]] and [@filler7].\n";
+
+    /// <summary>Plan 47 CB-46 (#1989): reborn.md, written as
+    /// <see cref="FirstLife"/>, is opened, its side lists load, and
+    /// <paramref name="beforeTheDelete"/> runs; then it is deleted, its tab is
+    /// marked missing, and it is created again under the same spelling as
+    /// <paramref name="text"/>. Returns the tab, missing with its file
+    /// back.</summary>
+    private static WorkspaceTabViewModel OpenThenCreateAgain(
+        VaultSession session, WorkspaceViewModel workspace, string text, Action? beforeTheDelete = null)
+    {
+        _ = session.CreateExclusive("reborn.md", FirstLife);
+        workspace.OpenPath("reborn.md");
+        WorkspaceTabViewModel tab = workspace.ActiveGroup.ActiveTab!;
+        PumpedDispatcher.PumpUntilDrained(QuiesceAsync(workspace));
+        Assert.True(
+            PumpedDispatcher.PumpUntil(
+                () => workspace.Panels.Outline.Count == 2
+                    && workspace.Panels.OpenTasks.Count == 1
+                    && workspace.Panels.OutgoingLinks.Count == 1
+                    && workspace.Citations.Rows.Count == 1
+                    && !workspace.Panels.IsLoadingOutline
+                    && !workspace.Panels.IsLoadingLinks
+                    && !workspace.Citations.IsLoading
+                    && !workspace.History.IsLoading),
+            "premise: the note's side lists never loaded");
+        beforeTheDelete?.Invoke();
+        session.DeleteFile("reborn.md");
+        workspace.InvalidatePath("reborn.md");
+        Assert.True(tab.IsMissingFromDisk);
+        _ = session.CreateExclusive("reborn.md", text);
+        return tab;
+    }
+
+    /// <summary>Plan 47 CB-46 (#1989): a note deleted and created again under
+    /// its own spelling with other content. The re-seat finds the file back
+    /// and the side leaves read the note again in place. The citations read
+    /// is held before its query, and while it is held the leaf keeps the old
+    /// row; once the reads land, the outline, the tasks, the citations and
+    /// the links show the note as it came back, the history list loads once,
+    /// and no count is said.</summary>
+    [Fact]
+    public void AReseatThatFindsANoteBackWithOtherContentReadsItsSideLeavesAgain()
+    {
+        StaThread.RunPumped(() =>
+        {
+            var announced = new List<A11yEvent>();
+            using VaultSession session = OpenScanned();
+            using var workspace = MakeAsyncWorkspace(session, announced);
+            WorkspaceTabViewModel tab = OpenThenCreateAgain(session, workspace, SecondLife);
+            RightPanePanelsViewModel panels = workspace.Panels;
+            int loads = 0;
+            workspace.History.LoadInterleaveForTests = () => Interlocked.Increment(ref loads);
+            announced.Clear();
+            using var held = new HeldWork(hook => workspace.Citations.ReadHookForTests = hook, Parks.Bound);
+            try
+            {
+                workspace.ReseatMissingTabs();
+                Assert.True(
+                    PumpedDispatcher.PumpUntil(() => held.Entered),
+                    "the re-seat's citations read never reached its hold");
+                Assert.False(tab.IsMissingFromDisk);
+                Assert.True(workspace.Citations.IsLoading);
+                Assert.Single(workspace.Citations.Rows, row => row.Reference.Citations.Any(citation => citation.Key == "knuth1984"));
+            }
+            finally
+            {
+                held.Release();
+            }
+            PumpedDispatcher.PumpUntilDrained(QuiesceAsync(workspace));
+            PumpedDispatcher.PumpUntilDrained(panels.WhenPublishedAsync());
+            PumpedDispatcher.PumpUntilDrained(workspace.History.WhenPublishedAsync());
+            held.AssertHeldUntilReleased();
+
+            Assert.Equal("Second life", Assert.Single(panels.Outline).Text);
+            Assert.Equal(2, panels.OpenTasks.Count);
+            Assert.StartsWith("Fresh task", panels.OpenTasks[0].Task.Text, StringComparison.Ordinal);
+            Assert.Equal("cited", Assert.Single(panels.OutgoingLinks).Link.TargetRaw);
+            Assert.Single(workspace.Citations.Rows, row => row.Reference.Citations.Any(citation => citation.Key == "filler7"));
+            Assert.Single(workspace.Citations.Rows);
+            Assert.Equal(1, Volatile.Read(ref loads));
+            Assert.Empty(announced.OfType<A11yEvent.OutlineCount>());
+            Assert.Empty(announced.OfType<A11yEvent.CitationsCount>());
+        }, TimeSpan.FromSeconds(60), "The same-spelling re-seat fixture timed out.");
+    }
+
+    /// <summary>Plan 47 CB-46 (#1989): a note deleted and created again under
+    /// its own spelling with the same content, with one of its versions
+    /// picked for a compare before the delete. The re-seat's follow reads the
+    /// note again over the rows the leaves show. The outline read is held
+    /// before its query, and while it is held the outline keeps its rows;
+    /// once the reads land, the reader's outline row and citation row are the
+    /// same rows, so keys on them stay, the version stays picked, every list
+    /// holds what it held, and nothing is said.</summary>
+    [Fact]
+    public void AReseatThatFindsANoteBackUnchangedKeepsTheReadersRowAndSaysNothing()
+    {
+        StaThread.RunPumped(() =>
+        {
+            var announced = new List<A11yEvent>();
+            using VaultSession session = OpenScanned();
+            using var workspace = MakeAsyncWorkspace(session, announced);
+            HistoryViewModel history = workspace.History;
+            uint picked = uint.MaxValue;
+            WorkspaceTabViewModel tab = OpenThenCreateAgain(session, workspace, FirstLife, () =>
+            {
+                picked = history.DayGroups.SelectMany(group => group.Rows).First().PositionFromTail;
+                history.ToggleCompareSelection(picked);
+            });
+            RightPanePanelsViewModel panels = workspace.Panels;
+            OutlineRowViewModel reader = panels.Outline[1];
+            CitationRowViewModel citationRow = Assert.Single(workspace.Citations.Rows);
+            Assert.Equal(picked, Assert.Single(history.CompareSelectionForTests));
+            announced.Clear();
+            using var held = new HeldWork(hook => panels.OutlineReadHookForTests = hook, Parks.Bound);
+            try
+            {
+                workspace.ReseatMissingTabs();
+                Assert.True(
+                    PumpedDispatcher.PumpUntil(() => held.Entered),
+                    "the re-seat's outline read never reached its hold");
+                Assert.False(tab.IsMissingFromDisk);
+                Assert.True(panels.IsLoadingOutline);
+                Assert.Same(reader, panels.Outline[1]);
+            }
+            finally
+            {
+                held.Release();
+            }
+            PumpedDispatcher.PumpUntilDrained(QuiesceAsync(workspace));
+            PumpedDispatcher.PumpUntilDrained(panels.WhenPublishedAsync());
+            PumpedDispatcher.PumpUntilDrained(history.WhenPublishedAsync());
+            held.AssertHeldUntilReleased();
+
+            Assert.False(panels.IsLoadingOutline);
+            Assert.Equal(2, panels.Outline.Count);
+            Assert.Same(reader, panels.Outline[1]);
+            Assert.Single(panels.OpenTasks);
+            Assert.Single(panels.OutgoingLinks);
+            Assert.Same(citationRow, Assert.Single(workspace.Citations.Rows));
+            Assert.Equal(picked, Assert.Single(history.CompareSelectionForTests));
+            Assert.Empty(announced);
+        }, TimeSpan.FromSeconds(60), "The unchanged re-seat fixture timed out.");
+    }
+
+    /// <summary>Plan 47 CB-46 (#1989), the press half: a Ctrl+Shift+J
+    /// parked while the leaf loads a missing note goes with its tab
+    /// through the re-seat that respells it, the sync after the re-seat
+    /// keeps it, and the leaf's load under the new spelling answers it
+    /// once, with the note's counts in the sheet's sentence.
+    /// Volume-probed.</summary>
+    [Fact]
+    public void ADeferredSummaryParkedBeforeAReseatIsAnsweredUnderTheNewSpelling()
+    {
+        if (!VolumeFoldsCase())
+        {
+            return;
+        }
+
+        StaThread.RunPumped(() =>
+        {
+            Assert.True(PanelWorkScheduler.CurrentContextIsUiDispatcher(),
+                "The deferred summary fixture must own a serialized dispatcher context.");
+            var announced = new List<A11yEvent>();
+            using VaultSession session = OpenScanned();
+            using var workspace = MakeAsyncWorkspace(session, announced);
+            using var held = new HeldWork(hook => workspace.Citations.InterleaveForTests = hook, Parks.Bound);
+
+            try
+            {
+                // A tab on a note that is gone, its citations still loading,
+                // and the press parked under the leaf's spelling.
+                workspace.OpenPath("Ghost.md");
+                WorkspaceTabViewModel tab = workspace.ActiveGroup.ActiveTab!;
+                workspace.InvalidatePath("Ghost.md");
+                held.WaitUntilEntered();
+                Assert.True(workspace.Citations.IsLoading);
+                workspace.OpenCitationSummary();
+                Assert.Null(workspace.CitationSummary);
+                int parked = workspace.Citations.RowsPublishedSubscriberCountForTests;
+
+                // The note comes back under another spelling; the re-seat
+                // moves the tab, and a sync follows it.
+                _ = session.CreateExclusive(
+                    "ghost.md", "# Ghost\n\nA citation [@knuth1984] and a ghost [@ghostkey].\n");
+                workspace.ReseatMissingTabs();
+                workspace.SyncPanels();
+                Assert.Equal("ghost.md", tab.Path);
+                Assert.Equal("ghost.md", workspace.Citations.Path);
+                Assert.Equal(parked, workspace.Citations.RowsPublishedSubscriberCountForTests);
+                Assert.Null(workspace.CitationSummary);
+            }
+            finally
+            {
+                held.Release();
+            }
+            PumpedDispatcher.PumpUntilDrained(QuiesceAsync(workspace));
+            held.AssertHeldUntilReleased();
+
+            Assert.NotNull(workspace.CitationSummary);
+            Assert.Equal(2, workspace.CitationSummary!.Total);
+            Assert.Equal(1, workspace.OpenSummaryWhenPublishedInvokedForTests);
+            _ = Assert.Single(announced, item => item is A11yEvent.CitationSummaryShown);
+        }, TimeSpan.FromSeconds(60), "The deferred citation summary fixture timed out.");
+    }
+
+    /// <summary>Plan 47 CB-46 (#1989): the citation count is said once per
+    /// note, and a re-seat does not make it twice. The note leaves under its
+    /// spelling and comes back as Cited.md; the re-seat moves the tab and
+    /// the leaf, which keeps its rows until the new spelling's publish
+    /// replaces them, and neither the sync after it nor a refresh says the
+    /// count the open said. Core renames move the file out and back, so the
+    /// index holds the note under the new spelling. Volume-probed.</summary>
+    [Fact]
+    public void AReseatDoesNotSayTheCitationCountAgain()
+    {
+        if (!VolumeFoldsCase())
+        {
+            return;
+        }
+
+        StaThread.RunPumped(() =>
+        {
+            var announced = new List<A11yEvent>();
+            using VaultSession session = OpenScanned();
+            using var workspace = MakeAsyncWorkspace(session, announced);
+            PumpedDispatcher.PumpUntilDrained(QuiesceAsync(workspace));
+            workspace.OpenPath("cited.md");
+            WorkspaceTabViewModel tab = workspace.ActiveGroup.ActiveTab!;
+            PumpedDispatcher.PumpUntilDrained(QuiesceAsync(workspace));
+            Assert.Single(announced.OfType<A11yEvent.CitationsCount>());
+            _ = session.RenameFile("cited.md", "parked.md");
+            workspace.InvalidatePath("cited.md");
+            _ = session.RenameFile("parked.md", "Cited.md");
+            var rowsAtPublishing = new List<int>();
+            workspace.Citations.RowsPublishing += (_, _) => rowsAtPublishing.Add(workspace.Citations.Rows.Count);
+
+            workspace.ReseatMissingTabs();
+            PumpedDispatcher.PumpUntilDrained(QuiesceAsync(workspace));
+            workspace.SyncPanels();
+            workspace.Citations.Refresh();
+            PumpedDispatcher.PumpUntilDrained(QuiesceAsync(workspace));
+
+            Assert.Single(announced.OfType<A11yEvent.CitationsCount>());
+            Assert.Equal(2, rowsAtPublishing[0]);
+            Assert.Equal("Cited.md", tab.Path);
+            Assert.Equal("Cited.md", workspace.Citations.Path);
+            Assert.Equal(2, workspace.Citations.Rows.Count);
+        }, TimeSpan.FromSeconds(60), "The re-seat count fixture timed out.");
+    }
+
+    /// <summary>Plan 47 CB-46 (#1989): a note that leaves the disk keeps
+    /// its citation rows until a re-seat follows it, with a save's read
+    /// still out. The read is held before its query; the note is deleted
+    /// and its tab marked missing; then the read goes on and meets no
+    /// note, and nothing of it is published: the rows stay, the reader's
+    /// row is the same row, the leaf is not left loading, and the count
+    /// the open said is not said again.</summary>
+    [Fact]
+    public void ACitationsReadOutWhenTheNoteLeavesTheDiskKeepsTheRows()
+    {
+        StaThread.RunPumped(() =>
+        {
+            var announced = new List<A11yEvent>();
+            using VaultSession session = OpenScanned();
+            using var workspace = MakeAsyncWorkspace(session, announced);
+            workspace.OpenPath("cited.md");
+            WorkspaceTabViewModel tab = workspace.ActiveGroup.ActiveTab!;
+            PumpedDispatcher.PumpUntilDrained(QuiesceAsync(workspace));
+            Assert.Equal(2, workspace.Citations.Rows.Count);
+            CitationRowViewModel reader = workspace.Citations.Rows[1];
+            using var held = new HeldWork(hook => workspace.Citations.ReadHookForTests = hook, Parks.Bound);
+            try
+            {
+                tab.Text += "\nMore.\n";
+                workspace.SaveActiveCommand.Execute(null);
+                Assert.True(
+                    PumpedDispatcher.PumpUntil(() => held.Entered),
+                    "the save's citations read never reached its hold");
+                Assert.True(workspace.Citations.IsLoading);
+                session.DeleteFile("cited.md");
+                workspace.InvalidatePath("cited.md");
+                Assert.True(tab.IsMissingFromDisk);
+            }
+            finally
+            {
+                held.Release();
+            }
+            PumpedDispatcher.PumpUntilDrained(QuiesceAsync(workspace));
+            held.AssertHeldUntilReleased();
+
+            Assert.Equal(2, workspace.Citations.Rows.Count);
+            Assert.Same(reader, workspace.Citations.Rows[1]);
+            Assert.False(workspace.Citations.IsLoading);
+            Assert.Null(workspace.Citations.LoadError);
+            Assert.Single(announced.OfType<A11yEvent.CitationsCount>());
+        }, TimeSpan.FromSeconds(60), "The citations read fixture timed out.");
+    }
+
+    /// <summary>Plan 47 CB-46 (#1989), the press half: a Ctrl+Shift+J
+    /// parked on a save's citations read, held before its query, while
+    /// the note leaves the disk. The read is retired, so the press is
+    /// answered from the rows the leaf keeps, once, after the missing
+    /// line, and the read that goes on afterwards answers nothing.</summary>
+    [Fact]
+    public void ASummaryPressParkedOnAReadOutWhenTheNoteLeavesTheDiskIsAnsweredFromTheKeptRows()
+    {
+        StaThread.RunPumped(() =>
+        {
+            var announced = new List<A11yEvent>();
+            using VaultSession session = OpenScanned();
+            using var workspace = MakeAsyncWorkspace(session, announced);
+            workspace.OpenPath("cited.md");
+            WorkspaceTabViewModel tab = workspace.ActiveGroup.ActiveTab!;
+            PumpedDispatcher.PumpUntilDrained(QuiesceAsync(workspace));
+            Assert.Equal(2, workspace.Citations.Rows.Count);
+            using var held = new HeldWork(hook => workspace.Citations.ReadHookForTests = hook, Parks.Bound);
+            try
+            {
+                tab.Text += "\nMore.\n";
+                workspace.SaveActiveCommand.Execute(null);
+                Assert.True(
+                    PumpedDispatcher.PumpUntil(() => held.Entered),
+                    "the save's citations read never reached its hold");
+                workspace.OpenCitationSummary();
+                Assert.Null(workspace.CitationSummary);
+                announced.Clear();
+
+                session.DeleteFile("cited.md");
+                workspace.InvalidatePath("cited.md");
+                Assert.True(tab.IsMissingFromDisk);
+                Assert.NotNull(workspace.CitationSummary);
+                Assert.Equal(2, workspace.CitationSummary!.Total);
+                int missing = announced.FindIndex(item => item is A11yEvent.HostComposed);
+                int sheet = announced.FindIndex(item => item is A11yEvent.CitationSummaryShown);
+                Assert.True(missing >= 0 && sheet > missing, string.Join("\n", announced));
+            }
+            finally
+            {
+                held.Release();
+            }
+            PumpedDispatcher.PumpUntilDrained(QuiesceAsync(workspace));
+            held.AssertHeldUntilReleased();
+
+            Assert.Equal(2, workspace.CitationSummary!.Total);
+            Assert.Equal(1, workspace.OpenSummaryWhenPublishedInvokedForTests);
+            Assert.Equal(0, workspace.Citations.RowsPublishedSubscriberCountForTests);
+            _ = Assert.Single(announced, item => item is A11yEvent.CitationSummaryShown);
+        }, TimeSpan.FromSeconds(60), "The parked press fixture timed out.");
+    }
+
+    /// <summary>Plan 47 CB-46 (#1989), the rescan's route: a Ctrl+Shift+J
+    /// parked on a save's citations read, held before its query, while
+    /// the note is deleted outside Slate and a rescan finds it gone. The
+    /// rescan's invalidation retires the read and answers the press from
+    /// the rows the leaf keeps, once, so nothing is left armed: a sync on
+    /// the same note after the sheet is closed opens nothing.</summary>
+    [Fact]
+    public void ASummaryPressParkedOnAReadOutWhenARescanFindsTheNoteGoneIsAnsweredOnce()
+    {
+        StaThread.RunPumped(() =>
+        {
+            var announced = new List<A11yEvent>();
+            using VaultSession session = OpenScanned();
+            using var workspace = MakeAsyncWorkspace(session, announced);
+            workspace.OpenPath("cited.md");
+            WorkspaceTabViewModel tab = workspace.ActiveGroup.ActiveTab!;
+            PumpedDispatcher.PumpUntilDrained(QuiesceAsync(workspace));
+            Assert.Equal(2, workspace.Citations.Rows.Count);
+            using var held = new HeldWork(hook => workspace.Citations.ReadHookForTests = hook, Parks.Bound);
+            Task<WorkspaceViewModel.RescanDocumentsOutcome> resync;
+            try
+            {
+                tab.Text += "\nMore.\n";
+                workspace.SaveActiveCommand.Execute(null);
+                Assert.True(
+                    PumpedDispatcher.PumpUntil(() => held.Entered),
+                    "the save's citations read never reached its hold");
+                workspace.OpenCitationSummary();
+                Assert.Null(workspace.CitationSummary);
+                announced.Clear();
+
+                // Deleted outside Slate: the rescan's index has no row for
+                // the note and the disk no file.
+                File.Delete(Path.Combine(_fixture.Root, "cited.md"));
+                resync = workspace.ReSyncOpenDocumentsAsync(
+                    new Dictionary<string, WorkspaceViewModel.IndexedPath>(StringComparer.Ordinal)
+                    {
+                        ["cited.md"] = new(null, OnDisk: false),
+                    },
+                    _ => Task.FromResult<WorkspaceViewModel.RescanRead?>(null),
+                    _ => Task.FromResult<IReadOnlyDictionary<string, WorkspaceViewModel.ReseatProbe>>(
+                        new Dictionary<string, WorkspaceViewModel.ReseatProbe>(StringComparer.Ordinal)),
+                    CancellationToken.None);
+                Assert.True(tab.IsMissingFromDisk);
+                Assert.Equal(1, workspace.OpenSummaryWhenPublishedInvokedForTests);
+                Assert.NotNull(workspace.CitationSummary);
+                Assert.Equal(2, workspace.CitationSummary!.Total);
+            }
+            finally
+            {
+                held.Release();
+            }
+            PumpedDispatcher.PumpUntilDrained(resync);
+            PumpedDispatcher.PumpUntilDrained(QuiesceAsync(workspace));
+            held.AssertHeldUntilReleased();
+
+            workspace.CloseCitationSummaryCommand.Execute(null);
+            workspace.SyncPanels();
+            PumpedDispatcher.PumpUntilDrained(QuiesceAsync(workspace));
+
+            Assert.Null(workspace.CitationSummary);
+            Assert.Equal(1, workspace.OpenSummaryWhenPublishedInvokedForTests);
+            Assert.Equal(0, workspace.Citations.RowsPublishedSubscriberCountForTests);
+            Assert.Equal(2, workspace.Citations.Rows.Count);
+            _ = Assert.Single(announced, item => item is A11yEvent.CitationSummaryShown);
+        }, TimeSpan.FromSeconds(60), "The rescan press fixture timed out.");
+    }
+
+    /// <summary>Plan 47 CB-46 (#1989), the reopen's route: a note open in
+    /// one tab, its second tab closed, and a save's citations read held
+    /// before its query while the note is deleted. Reopening the closed
+    /// tab finds the note gone and marks both tabs missing; the read is
+    /// retired, so when it goes on nothing of it is published: the rows
+    /// stay, the reader's row is the same row, and the leaf is not left
+    /// loading.</summary>
+    [Fact]
+    public void ACitationsReadOutWhenAReopenFindsTheNoteGoneKeepsTheRows()
+    {
+        StaThread.RunPumped(() =>
+        {
+            var announced = new List<A11yEvent>();
+            using VaultSession session = OpenScanned();
+            using var workspace = MakeAsyncWorkspace(session, announced);
+            workspace.OpenPath("cited.md");
+            WorkspaceTabViewModel tab = workspace.ActiveGroup.ActiveTab!;
+            workspace.DuplicateTabCommand.Execute(null);
+            WorkspaceTabViewModel second = workspace.ActiveGroup.ActiveTab!;
+            Assert.NotSame(tab, second);
+            workspace.CloseTabCommand.Execute(second);
+            Assert.Same(tab, workspace.ActiveGroup.ActiveTab);
+            PumpedDispatcher.PumpUntilDrained(QuiesceAsync(workspace));
+            Assert.Equal(2, workspace.Citations.Rows.Count);
+            CitationRowViewModel reader = workspace.Citations.Rows[1];
+            using var held = new HeldWork(hook => workspace.Citations.ReadHookForTests = hook, Parks.Bound);
+            try
+            {
+                tab.Text += "\nMore.\n";
+                workspace.SaveActiveCommand.Execute(null);
+                Assert.True(
+                    PumpedDispatcher.PumpUntil(() => held.Entered),
+                    "the save's citations read never reached its hold");
+                Assert.True(workspace.Citations.IsLoading);
+                session.DeleteFile("cited.md");
+                workspace.ReopenClosedTabCommand.Execute(null);
+                Assert.True(tab.IsMissingFromDisk);
+                Assert.Equal("cited.md", workspace.Citations.Path);
+            }
+            finally
+            {
+                held.Release();
+            }
+            PumpedDispatcher.PumpUntilDrained(QuiesceAsync(workspace));
+            held.AssertHeldUntilReleased();
+
+            Assert.Equal(2, workspace.Citations.Rows.Count);
+            Assert.Same(reader, workspace.Citations.Rows[1]);
+            Assert.False(workspace.Citations.IsLoading);
+            Assert.Null(workspace.Citations.LoadError);
+        }, TimeSpan.FromSeconds(60), "The reopen fixture timed out.");
     }
 
     /// <summary>CB-11 (#1714), the route the reader takes: a vault opened

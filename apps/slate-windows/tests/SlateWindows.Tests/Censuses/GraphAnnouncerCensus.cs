@@ -460,13 +460,18 @@ public sealed class GraphAnnouncerCensus
             "Graph/ConnectionsLeafViewModel.cs:WriteSharedKey",
         ];
         // The leaf's writer is reached by exactly the pin, the pop, the
-        // key-moving retarget and the same-root repair (Term 15) — bound
+        // key-moving retarget, the same-root repair (Term 15) and a
+        // re-seat's key-moving follow (plan 47 CB-46, #1989): bound
         // invocations and method-group references alike, asserted as a set
         // (codex post-implementation pass 3, IPC-16: an allowlist over the
         // assignment owners alone let a fifth caller of the helper in, and
         // a deleted document writer out).
         string[] leafCallers =
         [
+            // A re-seat respells the pinned note in place: the follow moves
+            // the key to the new spelling only while it is still the pin's,
+            // as the rename hook's retarget does, through the one writer.
+            "Graph/ConnectionsLeafViewModel.cs:FollowReseat",
             "Graph/ConnectionsLeafViewModel.cs:PinTo",
             "Graph/ConnectionsLeafViewModel.cs:PopTo",
             "Graph/ConnectionsLeafViewModel.cs:RepairSharedKey",

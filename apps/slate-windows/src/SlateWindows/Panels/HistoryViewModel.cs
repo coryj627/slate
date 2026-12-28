@@ -202,6 +202,14 @@ internal sealed class HistoryViewModel : PanelWorkScheduler
     private Task? _pendingMarkOpened;
     private bool _sinceOpenFunnelPending;
 
+    /// <summary>Plan 47 CB-46 (#1989): the head and the length of the version
+    /// list a follow under the note's own spelling found. The next page one
+    /// that loads compares them and drops them: the follow's own, or a later
+    /// reload that retired it (a rescan's dependents step can reload the list
+    /// after the follow). A page one that fails, and the note's leaving, drop
+    /// them and leave the reader's state as it is.</summary>
+    private (string? Head, ulong Total)? _ledgerBeforeFollow;
+
     public HistoryViewModel(
         VaultSession session,
         bool synchronousForTests = false)
@@ -233,6 +241,11 @@ internal sealed class HistoryViewModel : PanelWorkScheduler
     /// sets <see cref="LoadError"/> — the failure state an explicit
     /// Refresh's recovery set re-checks.</summary>
     internal Func<VaultException?>? LoadFaultForTests { get; set; }
+
+    /// <summary>Plan 47 CB-46 (#1989) test seam: runs on the worker before
+    /// a Show older page's read, where a fact holds the read while the
+    /// note leaves the disk.</summary>
+    internal Action? OlderPageReadHookForTests { get; set; }
 
     internal Action? DiffInterleaveForTests { get; set; }
 
@@ -443,6 +456,67 @@ internal sealed class HistoryViewModel : PanelWorkScheduler
         LoadFirstPage(runSinceOpenFunnel: false);
     }
 
+    /// <summary>Plan 47 CB-46 (#1989): the note on screen left the disk.
+    /// Rows the list shows stay until a follow, a note change or a save
+    /// loads page one again: every read the list has out is retired by
+    /// the generation, a Show older page as well as page one, whether or
+    /// not it set <see cref="IsLoading"/>, so one that met the missing
+    /// note cannot publish the list empty or rebuild its rows, and the
+    /// list stops loading. The paging cursor is dropped, so
+    /// <see cref="CanLoadOlder"/> stays false until the next load lands
+    /// and Show older cannot ask for a note that is gone. A list with no
+    /// rows lets its load land. An activation's verdict still pending
+    /// rides the next load, and nothing is marked opened.</summary>
+    public void NoteLeftDisk(string path)
+    {
+        if (IsShutDown
+            || !string.Equals(_path, path, StringComparison.Ordinal)
+            || _dayGroups.Count == 0)
+        {
+            return;
+        }
+        _ = Interlocked.Increment(ref _generation);
+        _ledgerBeforeFollow = null;
+        _nextCursor = null;
+        OnPropertyChanged(nameof(CanLoadOlder));
+        IsLoading = false;
+    }
+
+    /// <summary>Plan 47 CB-46 (#1989): a re-seat found the note on screen
+    /// back on disk, in place, under a new spelling (<c>Ghost.md</c> is back
+    /// as <c>ghost.md</c>) or under its own. The list takes the note's
+    /// spelling and reloads page one as a save does, its rows kept until the
+    /// reload replaces them. Core binds a file's version ledger by its exact
+    /// path, and nothing here proves that the ledger at a new spelling is the
+    /// one the reader's state was taken from, so the state keyed to it goes
+    /// (<see cref="ResetLedgerState"/>). Under the note's own spelling the
+    /// note may have been deleted and created again, with a ledger of its
+    /// own: the state goes when the reload finds another head or another
+    /// length of version list, and otherwise the reload prunes it as a
+    /// save's does.
+    /// Nothing is said, and the follow runs no since-open verdict of its
+    /// own and marks nothing opened: a re-seat is not an activation (H8).
+    /// An activation's verdict still pending rides the reload, as it rides
+    /// a save's. A follow from a spelling the panel is not on does
+    /// nothing.</summary>
+    public void FollowReseat(string from, string to)
+    {
+        if (IsShutDown || !string.Equals(_path, from, StringComparison.Ordinal))
+        {
+            return;
+        }
+        _path = to;
+        OnPropertyChanged(nameof(Path));
+        _ledgerBeforeFollow = string.Equals(from, to, StringComparison.Ordinal) ? (HeadContentHash, _totalFiltered) : null;
+        if (_ledgerBeforeFollow is null)
+        {
+            ResetLedgerState();
+        }
+        SyncCompareCheckboxes();
+        OnPropertyChanged(nameof(CanCompareSelected));
+        LoadFirstPage(runSinceOpenFunnel: false);
+    }
+
     /// <summary>W7-7 PR 7 (#1252, round 29): <see cref="NoteSaved"/> for a
     /// rescan, awaitable — completes when the reloaded list (or its load
     /// error) has published; a note the panel does not show completes at
@@ -477,9 +551,25 @@ internal sealed class HistoryViewModel : PanelWorkScheduler
         _nextCursor = null;
         _totalFiltered = 0;
         LoadError = null;
+        _sinceOpenFunnelPending = false;
+        ResetLedgerState();
+        // The previous note's rows must never render actionable under
+        // the new path: clear the published groups
+        // NOW, not when the new load lands: a page-one load is
+        // log-length-proportional (HR-1) and a load FAILURE never
+        // replaces them at all.
+        DayGroups = [];
+    }
+
+    /// <summary>Plan 47 CB-46 (#1989): the state keyed to the note's
+    /// version ledger, by its versions' positions and hashes: the compare
+    /// picks, the collapsed groups, the open diff, the since-open section
+    /// and a note-scoped restore-as row.</summary>
+    private void ResetLedgerState()
+    {
+        _ledgerBeforeFollow = null;
         _collapsedGroupIds.Clear();
         _compareSelection.Clear();
-        _sinceOpenFunnelPending = false;
         // A switch invalidates any in-flight diff (HINV-5): without
         // the bump, a worker whose (generation, path) still match
         // republishes a pre-switch diff into the fresh activation
@@ -493,12 +583,6 @@ internal sealed class HistoryViewModel : PanelWorkScheduler
         {
             DestinationStaging = null;
         }
-        // The previous note's rows must never render actionable under
-        // the new path (red team round 1): clear the published groups
-        // NOW, not when the new load lands — a page-one load is
-        // log-length-proportional (HR-1) and a load FAILURE never
-        // replaces them at all.
-        DayGroups = [];
     }
 
     private void LoadFirstPage(bool runSinceOpenFunnel)
@@ -586,6 +670,7 @@ internal sealed class HistoryViewModel : PanelWorkScheduler
             if (failure is not null)
             {
                 LoadError = failure;
+                _ledgerBeforeFollow = null;
                 Published?.Invoke(this, EventArgs.Empty);
                 return;
             }
@@ -600,6 +685,16 @@ internal sealed class HistoryViewModel : PanelWorkScheduler
             _loaded.AddRange(page.Items);
             _nextCursor = page.NextCursor;
             _totalFiltered = page.TotalFiltered;
+            // Plan 47 CB-46 (#1989): the state keyed to the ledger a follow
+            // under the note's own spelling found goes when this one has
+            // another head or another length.
+            if (_ledgerBeforeFollow is { } before
+                && (!string.Equals(before.Head, HeadContentHash, StringComparison.Ordinal)
+                    || before.Total != _totalFiltered))
+            {
+                ResetLedgerState();
+            }
+            _ledgerBeforeFollow = null;
             // A reload replaced the rows the selection pointed at —
             // re-derive by position identity (HINV-2); vanished
             // positions drop.
@@ -677,6 +772,7 @@ internal sealed class HistoryViewModel : PanelWorkScheduler
         int generation = Interlocked.Increment(ref _generation);
         StartWork(() =>
         {
+            OlderPageReadHookForTests?.Invoke();
             VersionSummaryPage page;
             bool restart = false;
             string? failure = null;

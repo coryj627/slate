@@ -69,6 +69,15 @@ public partial class MainWindow
         if (!LandCancelsTarget(keys.CameFrom))
         {
             FocusActiveEditorPane();
+            // Plan 47 CB-46 (46-22, #1955): an editor landing the window now holds (a note in
+            // the reading view whose projection is in flight) leaves the keys on Cancel. They
+            // wait where the editor region parks keys for a held landing, the note's tab, which
+            // withdraws nothing, and the landing seats them in the note. Handed up to the
+            // status bar, they read as the reader leaving, which withdrew it.
+            if (!RegionFocusGuard.HolderLanded && _editorLandings.Held is not null)
+            {
+                _ = EditorRegionLanding();
+            }
         }
 
         return true;

@@ -1052,6 +1052,11 @@ internal sealed partial class WorkspaceViewModel
         if (missing)
         {
             tab.InvalidatePath();
+            // Plan 47 CB-46 (#1989): every tab on the note is marked
+            // missing with this one, so the side lists keep their rows and
+            // retire the reads they have out for the note, as the
+            // invalidation does.
+            NoteLeftDisk(tab.Path);
         }
         // The reopened tab as its group's strip names it (codex PR 3 round
         // 8, OD-9): the file that failed or went missing is that tab's.

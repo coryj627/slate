@@ -61,6 +61,11 @@ internal sealed class HistorySurfaceView : UserControl
     private bool _suppressSegmentFallbackOnce;
     private string? _renderedRefusal;
 
+    /// <summary>Plan 47 CB-46 (#1989): the newest render built the Show
+    /// older button.</summary>
+    private bool _loadOlderShown;
+    private bool _loadOlderCheckQueued;
+
     public HistorySurfaceView()
     {
         AutomationProperties.SetAutomationId(this, "HistorySurface");
@@ -188,6 +193,35 @@ internal sealed class HistorySurfaceView : UserControl
         {
             RenderAll();
         }
+        if (e.PropertyName is nameof(HistoryViewModel.CanLoadOlder))
+        {
+            QueueLoadOlderCheck();
+        }
+    }
+
+    /// <summary>Plan 47 CB-46 (#1989): Show older goes when no read can
+    /// follow it. A note that leaves the disk drops the paging cursor and
+    /// publishes nothing, so the button would stay with nothing behind it.
+    /// The check runs after the change's own work: a load or a page that
+    /// moves the cursor renders the surface itself, and the check then
+    /// finds the button as the model has it and renders nothing more. A
+    /// rebuild that drops the button while the keys are on it lands them
+    /// on the segment, as any rebuild does for a stop that is gone.</summary>
+    private void QueueLoadOlderCheck()
+    {
+        if (_loadOlderCheckQueued || !_loadOlderShown)
+        {
+            return;
+        }
+        _loadOlderCheckQueued = true;
+        _ = Dispatcher.InvokeAsync(() =>
+        {
+            _loadOlderCheckQueued = false;
+            if (_loadOlderShown && Model is { CanLoadOlder: false })
+            {
+                RenderAll();
+            }
+        });
     }
 
     private void SwitchSegment(bool deleted)
@@ -228,6 +262,7 @@ internal sealed class HistorySurfaceView : UserControl
     private void RenderThisNote()
     {
         _thisNotePanel.Children.Clear();
+        _loadOlderShown = false;
         if (Model is not { } model)
         {
             return;
@@ -289,6 +324,7 @@ internal sealed class HistorySurfaceView : UserControl
             AutomationProperties.SetAutomationId(older, "HistoryLoadOlder");
             older.Click += (_, _) => Model?.LoadOlder();
             _thisNotePanel.Children.Add(older);
+            _loadOlderShown = true;
         }
     }
 

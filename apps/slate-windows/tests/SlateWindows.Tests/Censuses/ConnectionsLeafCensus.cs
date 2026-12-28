@@ -109,6 +109,9 @@ public sealed class ConnectionsLeafCensus
             // feed's — another Slate session's rename (a `Renamed` record).
             ("Retarget", ["WorkspaceViewModel.cs:RetargetPath", "WorkspaceViewModel.Rescan.cs:RetargetPathsForFeedRenames"]),
             ("Prune", ["WorkspaceViewModel.cs:InvalidatePath"]),
+            // Plan 47 CB-46 46-63c (#1989): a re-seat's follow, from the one
+            // helper every re-seat site respells through.
+            ("FollowReseat", ["WorkspaceViewModel.cs:FollowReseatInTheLeaves"]),
             ("Probe", ["WorkspaceViewModel.Connections.cs:ProbeConnections"]),
             ("Deeper", ["WorkspaceViewModel.Connections.cs:ConnectionsDeeperCommand"]),
             ("Shallower", ["WorkspaceViewModel.Connections.cs:ConnectionsShallowerCommand"]),

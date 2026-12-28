@@ -242,6 +242,106 @@ public sealed partial class ConnectionsLeafTests
         });
     }
 
+    /// <summary>Plan 47 CB-46 (#1989): the leaf's follow through the
+    /// workspace. The note in view leaves under its spelling and comes back
+    /// as Hub.md; the re-seat moves the tab and the leaf's root with it, and
+    /// it is not a root change: the reader's selection and view state are
+    /// kept, the reload says nothing, and the sync after it is the same-path
+    /// no-op. Core renames move the file out and back, so the graph holds
+    /// the note under the new spelling. Volume-probed: the two spellings are
+    /// one file only where the volume folds case.</summary>
+    [Fact]
+    public void AReseatOfTheNoteInViewKeepsTheConnectionsSelection()
+    {
+        using GraphVault vault = GraphVault.Copy("reseat-workspace");
+        File.WriteAllText(Path.Combine(vault.Root, "Probe-Case.tmp"), "p");
+        bool aliasing = File.Exists(Path.Combine(vault.Root, "probe-case.tmp"));
+        File.Delete(Path.Combine(vault.Root, "Probe-Case.tmp"));
+        if (!aliasing)
+        {
+            return;
+        }
+
+        PumpedDispatcher.Run(() =>
+        {
+            using var host = new Host(vault.Root);
+            host.ActivateLeaf();
+            host.OpenNote(Hub);
+            host.Settle();
+            WorkspaceTabViewModel tab = host.Workspace.ActiveGroup.ActiveTab!;
+            string row = FirstRow(host.Leaf);
+            host.Leaf.SelectedOccurrence = row;
+            int viewState = host.Leaf.ViewStateEpoch;
+            _ = host.Session.RenameFile(Hub, "parked.md");
+            host.Workspace.InvalidatePath(Hub);
+            _ = host.Session.RenameFile("parked.md", "Hub.md");
+            host.Clear();
+
+            host.Workspace.ReseatMissingTabs();
+            host.Workspace.SyncPanels();
+            host.Settle();
+
+            Assert.Equal("Hub.md", tab.Path);
+            Assert.Equal("Hub.md", host.Leaf.Root);
+            Assert.Equal(row, host.Leaf.SelectedOccurrence);
+            Assert.Equal(viewState, host.Leaf.ViewStateEpoch);
+            Assert.Empty(host.RelayLines);
+        });
+    }
+
+    /// <summary>Plan 47 CB-46 (#1989): a re-seat of the note a PINNED leaf
+    /// is pinned to, through the workspace. The note in view, pinned as
+    /// itself, leaves under its spelling and comes back as Hub.md; the
+    /// re-seat moves the pin, the root, the note in view and the pin's
+    /// shared key to the new spelling, silently: the reader's selection and
+    /// view state kept and the reload saying nothing. The invalidation has
+    /// already pruned the back stack's entry for the note (Term 16's delete
+    /// hook). Core renames move the file out and back, so the graph holds
+    /// the note under the new spelling. Volume-probed.</summary>
+    [Fact]
+    public void AReseatOfThePinnedNoteMovesThePinAndItsKeySilently()
+    {
+        using GraphVault vault = GraphVault.Copy("reseat-pinned");
+        File.WriteAllText(Path.Combine(vault.Root, "Probe-Case.tmp"), "p");
+        bool aliasing = File.Exists(Path.Combine(vault.Root, "probe-case.tmp"));
+        File.Delete(Path.Combine(vault.Root, "Probe-Case.tmp"));
+        if (!aliasing)
+        {
+            return;
+        }
+
+        PumpedDispatcher.Run(() =>
+        {
+            using var host = new Host(vault.Root);
+            host.ActivateLeaf();
+            host.OpenNote(Hub);
+            host.Settle();
+            Assert.True(host.Workspace.ReRootConnectionsOn(Hub));
+            host.Settle();
+            Assert.Equal(Hub, host.Leaf.Pin);
+            string row = FirstRow(host.Leaf);
+            host.Leaf.SelectedOccurrence = row;
+            int viewState = host.Leaf.ViewStateEpoch;
+            _ = host.Session.RenameFile(Hub, "parked.md");
+            host.Workspace.InvalidatePath(Hub);
+            _ = host.Session.RenameFile("parked.md", "Hub.md");
+            host.Clear();
+
+            host.Workspace.ReseatMissingTabs();
+            host.Workspace.SyncPanels();
+            host.Settle();
+
+            Assert.Equal("Hub.md", host.Leaf.Pin);
+            Assert.Equal("Hub.md", host.Leaf.Root);
+            Assert.Equal("Hub.md", host.Leaf.NoteInView);
+            Assert.Empty(host.Leaf.BackStack);
+            Assert.Equal(StableKey("Hub.md"), host.Workspace.GraphViewStateForTests.SelectedKey);
+            Assert.Equal(row, host.Leaf.SelectedOccurrence);
+            Assert.Equal(viewState, host.Leaf.ViewStateEpoch);
+            Assert.Empty(host.RelayLines);
+        });
+    }
+
     /// <summary>Term 16's delete hook: the entries under the deleted path
     /// are pruned; the pin and the note in view are kept.</summary>
     [Fact]

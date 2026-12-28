@@ -3292,6 +3292,16 @@ internal sealed partial class WorkspaceViewModel : BindableBase, IDisposable
     /// VM, so over-calling is safe and refetch-free.</summary>
     internal void SyncPanels()
     {
+        // Plan 47 CB-46 (#1989): a follow owed to a tab goes with the tab's
+        // close and with a move of its path. The close of a tab behind the
+        // shown one does not sync, so its entry goes at the next sync.
+        foreach ((WorkspaceTabViewModel owedTab, string stored) in _leafFollowsOwed.ToArray())
+        {
+            if (GroupOf(owedTab) is null || !string.Equals(owedTab.Path, stored, StringComparison.Ordinal))
+            {
+                _ = _leafFollowsOwed.Remove(owedTab);
+            }
+        }
         FollowActiveTitle();
         // W4-6: the dock follows the active note (contract C12).
         BasesDockFollowActiveNote();
@@ -3412,7 +3422,7 @@ internal sealed partial class WorkspaceViewModel : BindableBase, IDisposable
 
         if (string.Equals(leaf.Id, "history", StringComparison.Ordinal))
         {
-            History.Reload();
+            RefreshRevealedHistory();
         }
 
         Persist();
@@ -3430,10 +3440,11 @@ internal sealed partial class WorkspaceViewModel : BindableBase, IDisposable
                 OnPropertyChanged(nameof(MorePanelsName));
                 NotifyEmptyPanelLine();
                 bool byArrow = IsChoosingLeafByArrow?.Invoke() == true;
-                // Silent on the rail's arrow route (G21, AR-59), and on a pick from
+                // Silent on the rail's arrow route (G21, AR-59), on a pick from
                 // More panels (DS-16), whose button takes the keys back and names
-                // the panel: either way, the line would say it twice.
-                if (!byArrow && !_choosingFromMorePanels)
+                // the panel, and under Show History Panel, which says its own
+                // "History panel." (46-22): each way, the line would say it twice.
+                if (!byArrow && !_choosingFromMorePanels && !_showingHistoryPanel)
                 {
                     _announce(new A11yEvent.LeafPanelShown(value.Title));
                 }
@@ -3464,7 +3475,7 @@ internal sealed partial class WorkspaceViewModel : BindableBase, IDisposable
                 // re-invoke.
                 if (!byArrow && string.Equals(value.Id, "history", StringComparison.Ordinal))
                 {
-                    History.Reload();
+                    RefreshRevealedHistory();
                 }
                 // W6-2 PR B (rule C, Term 3(b)): the leaf-shown transition,
                 // after the shell's line — a switch loads only when stale.
@@ -4378,11 +4389,34 @@ internal sealed partial class WorkspaceViewModel : BindableBase, IDisposable
             // on R4-1).
             (string Header, int Index)? baseColumn = tab.IsBase ? tab.Base?.ReadersColumn : null;
             SlateWindows.Canvas.CanvasSelection? canvasSeat = tab.IsCanvas ? tab.Canvas?.Selection : null;
-            if (!string.Equals(stored, tab.Path, StringComparison.Ordinal))
+            bool respelled = !string.Equals(stored, tab.Path, StringComparison.Ordinal);
+            if (respelled)
             {
-                tab.RetargetPath(stored);
+                RetargetForReseat(tab, stored);
             }
             tab.ReseatInPlace();
+            // Plan 47 CB-46 (#1989): under the note's own spelling the side
+            // leaves follow once the tab took the file's bytes, and only bytes
+            // the index holds, since the outline, the tasks, the links and the
+            // citations read the index (IndexHoldsTheTabsVersion: the index's
+            // hash of the spelling is the hash of those bytes, the comparison
+            // a rescan's re-seat makes before it takes its worker's read). A
+            // note written outside Slate and found by a Slate-owned event
+            // before a rescan indexes it is not held, and a follow then would
+            // publish every list empty: the leaves keep their rows, and the
+            // tab, shown or not, is owed the follow (_leafFollowsOwed). Under
+            // a new spelling the leaves have moved already and read an index
+            // without the note, so the tab is owed the follow too. A board's or a
+            // base's tab follows at once: of the leaves, only the history
+            // list, which reads the file's ledger, shows it.
+            if (tab.IsMarkdown && !IndexHoldsTheTabsVersion(tab, stored))
+            {
+                _leafFollowsOwed[tab] = stored;
+            }
+            else if (!respelled)
+            {
+                FollowReseatInTheLeaves(tab, stored, stored);
+            }
             if (tab.IsBase)
             {
                 AttachTabDocumentsIfNeeded(tab, baseSeed: baseSeat, baseColumnSeed: baseColumn);
@@ -4442,7 +4476,7 @@ internal sealed partial class WorkspaceViewModel : BindableBase, IDisposable
         {
             if (respelled)
             {
-                tab.RetargetPath(stored);
+                RetargetForReseat(tab, stored);
             }
             else
             {
@@ -4456,7 +4490,7 @@ internal sealed partial class WorkspaceViewModel : BindableBase, IDisposable
         {
             if (respelled)
             {
-                tab.RetargetPath(stored);
+                RetargetForReseat(tab, stored);
             }
 
             return true;
@@ -4464,6 +4498,73 @@ internal sealed partial class WorkspaceViewModel : BindableBase, IDisposable
 
         return false;
     }
+
+    /// <summary>Plan 47 CB-46 46-63c (#1989): every re-seat respells a tab
+    /// through here, onto <paramref name="stored"/>, the spelling the
+    /// filesystem stores for its file. It is the same note under a new
+    /// spelling. A Ctrl+Shift+J the citations leaf parked on this tab goes
+    /// with it first, while the leaf still names the spelling the press was
+    /// parked under; then the tab moves; then the side leaves that show the
+    /// note follow it, silently, before any sync of the panels can reach
+    /// them as a note change (<see cref="FollowReseatInTheLeaves"/>).</summary>
+    private void RetargetForReseat(WorkspaceTabViewModel tab, string stored)
+    {
+        string from = tab.Path;
+        FollowParkedSummaryThroughReseat(tab, stored);
+        tab.RetargetPath(stored);
+        FollowReseatInTheLeaves(tab, from, stored);
+    }
+
+    /// <summary>Plan 47 CB-46 46-63c (#1989): the side leaves follow a
+    /// re-seat of the note they show, in place and with nothing said, under a
+    /// new spelling (<see cref="RetargetForReseat"/>) or under its own. A note
+    /// deleted and created again under its own spelling can come back with
+    /// other content, and the re-seat takes it as the tab's baseline, so
+    /// neither a sync nor a rescan's hash comparison reads the note again: the
+    /// follow does. A re-seat that keeps the tab's buffer
+    /// (<see cref="KeepsBufferOnReseat"/>) follows a new spelling only: an
+    /// admitted save runs its own refresh when it lands, and a dirty tab under
+    /// its own spelling stays missing. The Connections leaf's follow moves
+    /// names, so it does nothing under the same spelling; the leaf reloads on
+    /// the graph probe the Created event and a rescan run. The other leaves
+    /// show the active tab's note, so only its re-seat moves them: a
+    /// background tab on the same spelling can be re-seated while the active
+    /// one stays missing (the rescan's twins, one edited since its probe),
+    /// and a leaf moved by it would be moved back, aloud, by the next sync.
+    /// A Connections leaf pinned to the note follows any tab's re-seat of
+    /// it. Each follow keys on the spelling the leaf holds, so a leaf on
+    /// another note moves nothing. A follow of a tab drops a follow it was
+    /// owed (<see cref="_leafFollowsOwed"/>): the leaves read its note here,
+    /// or, for a tab not shown, when it is shown.</summary>
+    private void FollowReseatInTheLeaves(WorkspaceTabViewModel tab, string from, string to)
+    {
+        _ = _leafFollowsOwed.Remove(tab);
+        bool shown = ReferenceEquals(tab, ActiveGroup.ActiveTab);
+        if (shown)
+        {
+            Panels.FollowReseat(from, to);
+            Citations.FollowReseat(from, to);
+            History.FollowReseat(from, to);
+        }
+
+        if (shown || string.Equals(Connections.Pin, from, StringComparison.Ordinal))
+        {
+            Connections.FollowReseat(from, to, ConnectionsActiveAndMounted());
+        }
+    }
+
+    /// <summary>Plan 47 CB-46 (#1989): each tab a Created or Renamed event
+    /// re-seated before the index held the bytes the tab took
+    /// (<see cref="ReseatMissingTabs"/>), with its spelling. The side leaves
+    /// kept their rows, or, under a new spelling and for a tab shown since,
+    /// read the note from an index without those bytes. The rescan that
+    /// indexes them finds the tab current: it runs the follow when the tab is
+    /// shown, and a tab shown after it reads the note from the index
+    /// (<see cref="ReSyncOpenDocumentsAsync"/>). A save of the note runs the
+    /// follow in place of its own reload (<see cref="NotePersisted"/>). A
+    /// follow of the tab, its close and a move of its path drop its
+    /// entry.</summary>
+    private readonly Dictionary<WorkspaceTabViewModel, string> _leafFollowsOwed = new(ReferenceEqualityComparer.Instance);
 
     public void InvalidatePath(string path)
     {
@@ -4484,13 +4585,13 @@ internal sealed partial class WorkspaceViewModel : BindableBase, IDisposable
     /// the batch, once per page.</summary>
     private void InvalidatePath(string invalidated, bool persist)
     {
-        int affected = 0;
+        var gone = new List<string>();
         foreach (WorkspaceTabViewModel tab in Groups.SelectMany(group => group.Tabs))
         {
             if (IsPathBacked(tab.Item) && IsSameOrDescendantPath(tab.Path, invalidated))
             {
                 tab.InvalidatePath();
-                affected++;
+                gone.Add(tab.Path);
             }
         }
 
@@ -4512,12 +4613,21 @@ internal sealed partial class WorkspaceViewModel : BindableBase, IDisposable
 
         // W7-7 PR 7 (R-9): silent under a rescan's reconciliation, which
         // speaks only its one core-rendered completion sentence.
-        if (affected > 0 && !IsReconcilingSilently)
+        if (gone.Count > 0 && !IsReconcilingSilently)
         {
             // W0.5-3 residue: Windows missing-editor availability copy.
             _announce(new A11yEvent.HostComposed(
                 $"{System.IO.Path.GetFileName(invalidated)} is missing from disk. Open editor content was preserved.",
                 A11yPriority.High));
+        }
+
+        // Plan 47 CB-46 (#1989): the side lists keep what they show for a
+        // note that left, so the reads they already have out for it are
+        // retired. After the missing line: a summary press parked on a
+        // retired read is answered there.
+        foreach (string path in gone.Distinct(StringComparer.Ordinal))
+        {
+            NoteLeftDisk(path);
         }
     }
 
@@ -4875,7 +4985,14 @@ internal sealed partial class WorkspaceViewModel : BindableBase, IDisposable
                     {
                         if (repaired)
                         {
-                            NotePersisted(path);
+                            // Plan 47 CB-46 (#1989): a note gone from disk keeps
+                            // its side lists, as its tab keeps its text. Core
+                            // found no file and wrote nothing, and a reload
+                            // would empty the lists.
+                            if (diskMoved || !IsMissingFromDiskAt(path))
+                            {
+                                NotePersisted(path);
+                            }
                             TasksReview.NoteRefreshed(path);
                         }
                     },
@@ -4923,6 +5040,14 @@ internal sealed partial class WorkspaceViewModel : BindableBase, IDisposable
             ReconcileTabsAfterDirectTaskWrite(path, report.NewContentHash);
         };
     }
+
+    /// <summary>Plan 47 CB-46 (#1989): whether an open Markdown tab holds
+    /// <paramref name="path"/> as a note gone from disk.</summary>
+    private bool IsMissingFromDiskAt(string path) =>
+        Groups.SelectMany(group => group.Tabs).Any(tab =>
+            tab.IsMarkdown
+            && tab.IsMissingFromDisk
+            && string.Equals(tab.Path, path, StringComparison.Ordinal));
 
     /// <summary>A task toggle changed <paramref name="path"/> on disk
     /// WITHOUT publishing through an open tab (adversarial round 3):
@@ -5128,7 +5253,20 @@ internal sealed partial class WorkspaceViewModel : BindableBase, IDisposable
         // saves).
         if (syncEvent is null && !source.IsDirty)
         {
-            NotePersisted(source.Path);
+            // Plan 47 CB-46 (#1989): a note that left the disk has no new
+            // bytes to read. Its invalidation raises this event for its
+            // peers, and the re-read at the spelling that had just gone
+            // published the outline, the tasks, the citations and the
+            // history list empty, so a re-seat that brought the note back
+            // under another spelling found no rows to keep. The lists keep
+            // their rows until a follow, a note change or a save reloads
+            // them; a read fault keeps the outline the same way. The reads
+            // already out are retired where the note is marked missing
+            // (NoteLeftDisk).
+            if (!source.IsMissingFromDisk)
+            {
+                NotePersisted(source.Path);
+            }
             TasksReview.NoteRefreshed(source.Path);
         }
     }

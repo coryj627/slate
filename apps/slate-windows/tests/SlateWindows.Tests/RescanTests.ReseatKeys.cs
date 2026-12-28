@@ -220,6 +220,378 @@ public sealed partial class RescanTests
     private const string ThreeNodeCanvas =
         """{"nodes":[{"id":"first","type":"text","text":"First","x":0,"y":0,"width":200,"height":60},{"id":"added","type":"text","text":"Added outside Slate","x":0,"y":100,"width":200,"height":60},{"id":"returned","type":"text","text":"Back through Slate","x":0,"y":200,"width":200,"height":60}],"edges":[]}""";
 
+    /// <summary>Plan 47 CB-46 (#1989): the rescan's twin of the re-seat's
+    /// panels fact. A case-only rename outside Slate re-seats the tab on the
+    /// spelling the filesystem stores, and the side leaves follow it: the
+    /// right pane's, the citations leaf, the Connections leaf's root and the
+    /// history list. The run's sentence stays the only line: the follow says
+    /// no outline count for a note whose count its open said.</summary>
+    [Fact]
+    public void ACaseOnlyRenameMovesTheSidePanelsWithItsTab() => RunSta(() =>
+    {
+        using var h = new Harness("case-panels", ("ghost.md", "# Ghost\n\n## Two\n\nboo\n"));
+        if (!h.VolumeAliasesCase())
+        {
+            return;
+        }
+
+        WorkspaceTabViewModel tab = h.Open("ghost.md");
+        h.Context.Await(h.Workspace.Panels.DrainForTests());
+        h.Settle();
+        Assert.Equal("ghost.md", h.Workspace.Panels.NotePath);
+        h.Events.Clear();
+
+        File.Move(Path.Combine(h.Root, "ghost.md"), Path.Combine(h.Root, "Ghost.md"));
+        h.Context.Await(h.Lifecycle.RescanAsync(RescanReason.Explicit));
+        h.Context.Await(h.Workspace.Panels.DrainForTests());
+        h.Settle();
+
+        Assert.Equal("Ghost.md", tab.Path);
+        Assert.Equal("Ghost.md", h.Workspace.Panels.NotePath);
+        Assert.Equal("Ghost.md", h.Workspace.Citations.Path);
+        Assert.Equal("Ghost.md", h.Workspace.Connections.Root);
+        Assert.Equal("Ghost.md", h.Workspace.History.Path);
+        Assert.Equal(["Files refreshed. 1 new or changed, 1 removed."], h.Spoken);
+    });
+
+    /// <summary>Plan 47 CB-46 (#1989): the rescan's re-seat of a note deleted
+    /// and created again under its own spelling with other content. Another
+    /// program deletes the note on screen, and a Refresh marks its tab
+    /// missing and keeps its side lists. The note comes back with other
+    /// headings, tasks, citations and links, and the next Refresh re-seats
+    /// the tab on the bytes the index vouches for. The tab's baseline is the
+    /// index's hash, so the run reads the note no further, and the side
+    /// leaves follow the re-seat. The harness runs the leaves' work inline,
+    /// so the outline read's hook records what the leaf shows as its read
+    /// starts: the leaf is loading, with the reader's row. Once the run is
+    /// over, the outline, the tasks, the citations and the links show the
+    /// note as it came back, and no count is said.</summary>
+    [Fact]
+    public void ARescanThatFindsANoteBackWithOtherContentReadsItsSideLeavesAgain() => RunSta(() =>
+    {
+        using var h = new Harness(
+            "reseat-same-spelling",
+            ("reborn.md", "# First life\n\n## Old part\n\n- [ ] Old task\n\nSee [[old-link]] and [@oldkey].\n"),
+            ("old-link.md", "# Old link\n"),
+            ("fresh-link.md", "# Fresh link\n"));
+        WorkspaceTabViewModel tab = h.Open("reborn.md");
+        var panels = h.Workspace.Panels;
+        var citations = h.Workspace.Citations;
+        h.PumpUntil(
+            () => panels.Outline.Count == 2
+                && panels.OpenTasks.Count == 1
+                && panels.OutgoingLinks.Count == 1
+                && citations.Rows.Count == 1
+                && !panels.IsLoadingOutline
+                && !panels.IsLoadingLinks
+                && !citations.IsLoading,
+            "the note's outline, tasks, links and citations");
+        var reader = panels.Outline[1];
+
+        h.Delete("reborn.md");
+        h.Context.Await(h.Lifecycle.RescanAsync(RescanReason.Explicit));
+        h.Settle();
+        Assert.True(tab.IsMissingFromDisk);
+        Assert.Same(reader, panels.Outline[1]);
+
+        h.Write("reborn.md", "# Second life\n\n- [ ] Fresh task\n- [ ] Second fresh task\n\nSee [[fresh-link]] and [@freshkey].\n");
+        h.Now += TimeSpan.FromMinutes(1);
+        h.Events.Clear();
+        int outlineReads = 0;
+        bool loadingAtTheRead = false;
+        bool readerAtTheRead = false;
+        panels.OutlineReadHookForTests = () =>
+        {
+            if (outlineReads++ == 0)
+            {
+                loadingAtTheRead = panels.IsLoadingOutline;
+                readerAtTheRead = panels.Outline.Count == 2 && ReferenceEquals(reader, panels.Outline[1]);
+            }
+        };
+
+        h.Context.Await(h.Lifecycle.RescanAsync(RescanReason.Explicit));
+        h.Context.Await(panels.DrainForTests(), "the right pane's loads");
+        h.Context.Await(citations.DrainForTests(), "the citations load");
+        h.Settle();
+
+        Assert.True(outlineReads > 0, "the re-seat started no outline read");
+        Assert.True(loadingAtTheRead);
+        Assert.True(readerAtTheRead);
+        Assert.False(tab.IsMissingFromDisk);
+        Assert.Equal("Second life", Assert.Single(panels.Outline).Text);
+        Assert.Equal(2, panels.OpenTasks.Count);
+        Assert.StartsWith("Fresh task", panels.OpenTasks[0].Task.Text, StringComparison.Ordinal);
+        Assert.Equal("fresh-link", Assert.Single(panels.OutgoingLinks).Link.TargetRaw);
+        Assert.Single(citations.Rows, row => row.Reference.Citations.Any(citation => citation.Key == "freshkey"));
+        Assert.Single(citations.Rows);
+        Assert.Empty(h.Events.OfType<A11yEvent.OutlineCount>());
+        Assert.Empty(h.Events.OfType<A11yEvent.CitationsCount>());
+    });
+
+    /// <summary>Plan 47 CB-46 (#1989): a note deleted outside Slate and
+    /// written again there with other content, then re-seated by a
+    /// Slate-owned Created event before a Refresh indexes it. The tab takes
+    /// the bytes on disk, which the index does not hold, and the outline,
+    /// the tasks, the links and the citations read the index, so the side
+    /// leaves keep their rows and the reader's outline row: no list is
+    /// published empty. The next Refresh indexes the note at the tab's
+    /// baseline and runs the follow the leaves were owed: the outline, the
+    /// tasks, the citations and the links show the note as it came back, and
+    /// no count is said.</summary>
+    [Fact]
+    public void AReseatBeforeTheIndexHoldsTheNoteKeepsTheSideListsUntilARefreshIndexesIt() => RunSta(() =>
+    {
+        using var h = new Harness(
+            "reseat-before-index",
+            ("reborn.md", "# First life\n\n## Old part\n\n- [ ] Old task\n\nSee [[old-link]] and [@oldkey].\n"),
+            ("old-link.md", "# Old link\n"),
+            ("fresh-link.md", "# Fresh link\n"));
+        WorkspaceTabViewModel tab = h.Open("reborn.md");
+        var panels = h.Workspace.Panels;
+        var citations = h.Workspace.Citations;
+        h.PumpUntil(
+            () => panels.Outline.Count == 2
+                && panels.OpenTasks.Count == 1
+                && panels.OutgoingLinks.Count == 1
+                && citations.Rows.Count == 1
+                && !panels.IsLoadingOutline
+                && !panels.IsLoadingLinks
+                && !citations.IsLoading,
+            "the note's outline, tasks, links and citations");
+        var reader = panels.Outline[1];
+        h.Delete("reborn.md");
+        h.Context.Await(h.Lifecycle.RescanAsync(RescanReason.Explicit));
+        h.Settle();
+        Assert.True(tab.IsMissingFromDisk);
+
+        h.Write("reborn.md", "# Second life\n\n- [ ] Fresh task\n- [ ] Second fresh task\n\nSee [[fresh-link]] and [@freshkey].\n");
+        h.Events.Clear();
+        h.CreateThroughSlate("other.md", "# Other\n");
+        h.Settle();
+
+        Assert.False(tab.IsMissingFromDisk);
+        Assert.Equal(2, panels.Outline.Count);
+        Assert.Same(reader, panels.Outline[1]);
+        Assert.Single(panels.OpenTasks);
+        Assert.Equal("old-link", Assert.Single(panels.OutgoingLinks).Link.TargetRaw);
+        Assert.Single(citations.Rows, row => row.Reference.Citations.Any(citation => citation.Key == "oldkey"));
+
+        h.Now += TimeSpan.FromMinutes(1);
+        h.Context.Await(h.Lifecycle.RescanAsync(RescanReason.Explicit));
+        h.Context.Await(panels.DrainForTests(), "the right pane's loads");
+        h.Context.Await(citations.DrainForTests(), "the citations load");
+        h.Settle();
+
+        Assert.Equal("Second life", Assert.Single(panels.Outline).Text);
+        Assert.Equal(2, panels.OpenTasks.Count);
+        Assert.StartsWith("Fresh task", panels.OpenTasks[0].Task.Text, StringComparison.Ordinal);
+        Assert.Equal("fresh-link", Assert.Single(panels.OutgoingLinks).Link.TargetRaw);
+        Assert.Single(citations.Rows, row => row.Reference.Citations.Any(citation => citation.Key == "freshkey"));
+        Assert.Single(citations.Rows);
+        Assert.Empty(h.Events.OfType<A11yEvent.OutlineCount>());
+        Assert.Empty(h.Events.OfType<A11yEvent.CitationsCount>());
+    });
+
+    /// <summary>Plan 47 CB-46 (#1989): the note on screen is deleted and
+    /// written again outside Slate with other content, and a Slate-owned
+    /// Created event re-seats its tab before a Refresh indexes it. The reader
+    /// goes to another tab and back before that Refresh, so the side leaves
+    /// read the note from an index with no row for it. The Refresh indexes
+    /// the note at the tab's baseline and runs the follow the tab is owed:
+    /// the outline, the tasks, the citations and the links show the note as
+    /// it came back, and no count is said.</summary>
+    [Fact]
+    public void AReseatBeforeTheIndexHoldsTheNoteReadsItsSideLeavesAfterTheReaderGoesAwayAndBack() => RunSta(() =>
+    {
+        using var h = new Harness(
+            "reseat-away-and-back",
+            ("reborn.md", "# First life\n\n## Old part\n\n- [ ] Old task\n\nSee [[old-link]] and [@oldkey].\n"),
+            ("old-link.md", "# Old link\n"),
+            ("fresh-link.md", "# Fresh link\n"));
+        WorkspaceTabViewModel tab = h.Open("reborn.md");
+        var panels = h.Workspace.Panels;
+        var citations = h.Workspace.Citations;
+        h.PumpUntil(() => panels.Outline.Count == 2 && !panels.IsLoadingOutline, "the note's outline");
+        h.Delete("reborn.md");
+        h.Context.Await(h.Lifecycle.RescanAsync(RescanReason.Explicit));
+        h.Settle();
+        Assert.True(tab.IsMissingFromDisk);
+
+        h.Write("reborn.md", "# Second life\n\n- [ ] Fresh task\n- [ ] Second fresh task\n\nSee [[fresh-link]] and [@freshkey].\n");
+        h.CreateThroughSlate("other.md", "# Other\n");
+        h.Settle();
+        Assert.False(tab.IsMissingFromDisk);
+        WorkspaceTabViewModel away = h.Open("old-link.md");
+        Assert.Same(away, h.Workspace.ActiveGroup.ActiveTab);
+        Assert.Same(tab, h.Open("reborn.md"));
+        Assert.Same(tab, h.Workspace.ActiveGroup.ActiveTab);
+        h.Settle();
+
+        h.Now += TimeSpan.FromMinutes(1);
+        h.Events.Clear();
+        h.Context.Await(h.Lifecycle.RescanAsync(RescanReason.Explicit));
+        h.Context.Await(panels.DrainForTests(), "the right pane's loads");
+        h.Context.Await(citations.DrainForTests(), "the citations load");
+        h.Settle();
+
+        Assert.Equal("Second life", Assert.Single(panels.Outline).Text);
+        Assert.Equal(2, panels.OpenTasks.Count);
+        Assert.Equal("fresh-link", Assert.Single(panels.OutgoingLinks).Link.TargetRaw);
+        Assert.Single(citations.Rows, row => row.Reference.Citations.Any(citation => citation.Key == "freshkey"));
+        Assert.Single(citations.Rows);
+        Assert.Empty(h.Events.OfType<A11yEvent.OutlineCount>());
+        Assert.Empty(h.Events.OfType<A11yEvent.CitationsCount>());
+    });
+
+    /// <summary>Plan 47 CB-46 (#1989): a note deleted outside Slate and
+    /// written again there under another case, then re-seated by a Slate-owned
+    /// Created event before a Refresh indexes it. The side leaves take the new
+    /// spelling at once and read an index with no row for it. The Refresh
+    /// indexes the note at the tab's baseline and runs the follow the tab is
+    /// owed: the outline, the tasks, the citations and the links show the note
+    /// as it came back, and no count is said.</summary>
+    [Fact]
+    public void AReseatUnderAnotherCaseBeforeTheIndexHoldsTheNoteReadsItsSideLeavesAtTheRefresh() => RunSta(() =>
+    {
+        using var h = new Harness(
+            "reseat-other-case",
+            ("reborn.md", "# First life\n\n## Old part\n\n- [ ] Old task\n\nSee [[old-link]] and [@oldkey].\n"),
+            ("old-link.md", "# Old link\n"),
+            ("fresh-link.md", "# Fresh link\n"));
+        if (!h.VolumeAliasesCase())
+        {
+            return;
+        }
+
+        WorkspaceTabViewModel tab = h.Open("reborn.md");
+        var panels = h.Workspace.Panels;
+        var citations = h.Workspace.Citations;
+        h.PumpUntil(() => panels.Outline.Count == 2 && !panels.IsLoadingOutline, "the note's outline");
+        h.Delete("reborn.md");
+        h.Context.Await(h.Lifecycle.RescanAsync(RescanReason.Explicit));
+        h.Settle();
+        Assert.True(tab.IsMissingFromDisk);
+
+        h.Write("Reborn.md", "# Second life\n\n- [ ] Fresh task\n- [ ] Second fresh task\n\nSee [[fresh-link]] and [@freshkey].\n");
+        h.CreateThroughSlate("other.md", "# Other\n");
+        h.Settle();
+        Assert.False(tab.IsMissingFromDisk);
+        Assert.Equal("Reborn.md", tab.Path);
+
+        h.Now += TimeSpan.FromMinutes(1);
+        h.Events.Clear();
+        h.Context.Await(h.Lifecycle.RescanAsync(RescanReason.Explicit));
+        h.Context.Await(panels.DrainForTests(), "the right pane's loads");
+        h.Context.Await(citations.DrainForTests(), "the citations load");
+        h.Settle();
+
+        Assert.Equal("Second life", Assert.Single(panels.Outline).Text);
+        Assert.Equal(2, panels.OpenTasks.Count);
+        Assert.Equal("fresh-link", Assert.Single(panels.OutgoingLinks).Link.TargetRaw);
+        Assert.Single(citations.Rows, row => row.Reference.Citations.Any(citation => citation.Key == "freshkey"));
+        Assert.Single(citations.Rows);
+        Assert.Empty(h.Events.OfType<A11yEvent.OutlineCount>());
+        Assert.Empty(h.Events.OfType<A11yEvent.CitationsCount>());
+    });
+
+    /// <summary>Plan 47 CB-46 (#1989): a note open in a tab behind another is
+    /// deleted outside Slate, and a Refresh marks its tab missing. The note
+    /// is written again there with other content, and a Slate-owned Created
+    /// event re-seats the tab behind before a Refresh indexes it. The reader
+    /// shows the tab before that Refresh, so the side leaves read the note
+    /// from an index with no row for it. The Refresh indexes the note at the
+    /// tab's baseline and runs the follow the tab is owed: the outline, the
+    /// tasks, the citations and the links show the note as it came back, and
+    /// no count is said.</summary>
+    [Fact]
+    public void ABackgroundTabReseatedBeforeTheIndexHoldsItsNoteReadsItsSideLeavesAtTheRefreshOnceShown() => RunSta(() =>
+    {
+        using var h = new Harness(
+            "reseat-background",
+            ("reborn.md", "# First life\n\n## Old part\n\n- [ ] Old task\n\nSee [[old-link]] and [@oldkey].\n"),
+            ("old-link.md", "# Old link\n"),
+            ("fresh-link.md", "# Fresh link\n"));
+        WorkspaceTabViewModel tab = h.Open("reborn.md");
+        WorkspaceTabViewModel front = h.Open("old-link.md");
+        Assert.Same(front, h.Workspace.ActiveGroup.ActiveTab);
+        var panels = h.Workspace.Panels;
+        var citations = h.Workspace.Citations;
+        h.Delete("reborn.md");
+        h.Context.Await(h.Lifecycle.RescanAsync(RescanReason.Explicit));
+        h.Settle();
+        Assert.True(tab.IsMissingFromDisk);
+
+        h.Write("reborn.md", "# Second life\n\n- [ ] Fresh task\n- [ ] Second fresh task\n\nSee [[fresh-link]] and [@freshkey].\n");
+        h.CreateThroughSlate("other.md", "# Other\n");
+        h.Settle();
+        Assert.False(tab.IsMissingFromDisk);
+        Assert.Same(front, h.Workspace.ActiveGroup.ActiveTab);
+        Assert.Same(tab, h.Open("reborn.md"));
+        Assert.Same(tab, h.Workspace.ActiveGroup.ActiveTab);
+        h.Settle();
+
+        h.Now += TimeSpan.FromMinutes(1);
+        h.Events.Clear();
+        h.Context.Await(h.Lifecycle.RescanAsync(RescanReason.Explicit));
+        h.Context.Await(panels.DrainForTests(), "the right pane's loads");
+        h.Context.Await(citations.DrainForTests(), "the citations load");
+        h.Settle();
+
+        Assert.Equal("Second life", Assert.Single(panels.Outline).Text);
+        Assert.Equal(2, panels.OpenTasks.Count);
+        Assert.Equal("fresh-link", Assert.Single(panels.OutgoingLinks).Link.TargetRaw);
+        Assert.Single(citations.Rows, row => row.Reference.Citations.Any(citation => citation.Key == "freshkey"));
+        Assert.Single(citations.Rows);
+        Assert.Empty(h.Events.OfType<A11yEvent.OutlineCount>());
+        Assert.Empty(h.Events.OfType<A11yEvent.CitationsCount>());
+    });
+
+    /// <summary>Plan 47 CB-46 (#1989): the note on screen is deleted and
+    /// written again outside Slate with other content, and a Slate-owned
+    /// Created event re-seats its tab before a Refresh indexes it. The note
+    /// is written there once more, with another heading and another link,
+    /// before the next Refresh, which reloads the tab and runs the note's
+    /// save funnel. A save reloads neither the links nor the embeds, so the
+    /// funnel runs the follow the tab is owed: the outline and the links show
+    /// the note as it is on disk, and no outline count is said.</summary>
+    [Fact]
+    public void AReseatBeforeTheIndexHoldsTheNoteReadsItsLinksWhenARefreshReloadsOtherContent() => RunSta(() =>
+    {
+        using var h = new Harness(
+            "reseat-then-reload",
+            ("reborn.md", "# First life\n\n## Old part\n\n- [ ] Old task\n\nSee [[old-link]] and [@oldkey].\n"),
+            ("old-link.md", "# Old link\n"),
+            ("fresh-link.md", "# Fresh link\n"),
+            ("third-link.md", "# Third link\n"));
+        WorkspaceTabViewModel tab = h.Open("reborn.md");
+        var panels = h.Workspace.Panels;
+        h.PumpUntil(
+            () => panels.OutgoingLinks.Count == 1 && !panels.IsLoadingLinks && !panels.IsLoadingOutline,
+            "the note's links and outline");
+        h.Delete("reborn.md");
+        h.Context.Await(h.Lifecycle.RescanAsync(RescanReason.Explicit));
+        h.Settle();
+        Assert.True(tab.IsMissingFromDisk);
+
+        h.Write("reborn.md", "# Second life\n\n- [ ] Fresh task\n- [ ] Second fresh task\n\nSee [[fresh-link]] and [@freshkey].\n");
+        h.CreateThroughSlate("other.md", "# Other\n");
+        h.Settle();
+        Assert.False(tab.IsMissingFromDisk);
+        Assert.Equal("old-link", Assert.Single(panels.OutgoingLinks).Link.TargetRaw);
+
+        h.Write("reborn.md", "# Third life\n\nSee [[third-link]].\n");
+        h.Now += TimeSpan.FromMinutes(1);
+        h.Events.Clear();
+        h.Context.Await(h.Lifecycle.RescanAsync(RescanReason.Explicit));
+        h.Context.Await(panels.DrainForTests(), "the right pane's loads");
+        h.Settle();
+
+        Assert.False(tab.IsMissingFromDisk);
+        Assert.Equal("Third life", Assert.Single(panels.Outline).Text);
+        Assert.Equal("third-link", Assert.Single(panels.OutgoingLinks).Link.TargetRaw);
+        Assert.Empty(h.Events.OfType<A11yEvent.OutlineCount>());
+    });
+
     /// <summary>The keys on a base's MIDDLE row: the re-seated base's first
     /// publication binds its grid through the grid's key restore, which reads
     /// the reader's row key off the retired document's rows, so the keys stay

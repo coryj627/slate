@@ -524,6 +524,41 @@ fn ghost_label_is_smallest_current_variant() {
 }
 
 #[test]
+fn two_sigma_spellings_of_a_missing_note_draw_one_ghost() {
+    // #1955 (7064491046.1), contract 0b-3 as the owner amended it on
+    // 2026-12-24: the ghost key folds as every other name match in core
+    // does (#1705: lowercase, then the final sigma to sigma), so two
+    // spellings the resolver takes as one name are one ghost.
+    let (_tmp, session) = make_vault(|p| {
+        p.write_file("a.md", "[[ΑΓΝΩΣΤΟΣ]]".as_bytes()).unwrap();
+        p.write_file("c.md", "[[αγνωστοσ]]".as_bytes()).unwrap();
+    });
+    session.scan_initial(&CancelToken::new()).unwrap();
+    let ghosts = |session: &VaultSession| -> Vec<(NodeKey, String)> {
+        built_nodes(session)
+            .into_iter()
+            .filter(|(_, kind, _)| *kind == NodeKind::Ghost)
+            .map(|(key, _, label)| (key, label))
+            .collect()
+    };
+
+    assert_eq!(
+        ghosts(&session),
+        vec![(ghost("αγνωστοσ"), "ΑΓΝΩΣΤΟΣ".to_string())],
+        "one ghost, labeled by the smaller spelling (U+0391 sorts before U+03B1)"
+    );
+
+    // The incremental index keeps the one ghost when a spelling goes.
+    session.save_text("a.md", "no more link", None).unwrap();
+    assert_matches_rebuild(&session, "one of two sigma spellings removed");
+    assert_eq!(
+        ghosts(&session),
+        vec![(ghost("αγνωστοσ"), "αγνωστοσ".to_string())],
+        "the other spelling keeps the ghost"
+    );
+}
+
+#[test]
 fn permutation_of_insertion_order_yields_identical_graph() {
     // Same file set, two creation orders (=> different file ids), one
     // graph. Ghost labels included: the lexicographic-min rule is
