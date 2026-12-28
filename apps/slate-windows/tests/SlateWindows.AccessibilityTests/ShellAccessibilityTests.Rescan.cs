@@ -54,7 +54,7 @@ public sealed partial class ShellAccessibilityTests
         // #1326: the evidence records what happened, never a capture that did not.
         string registered = NotRegistered;
         ListenerOutcome outcome = ListenerOutcome.Aborted;
-        try
+        GateJourney.Run(nameof(ExternalFiles_AppearAfterRefresh), logDirectory, () =>
         {
             var startInfo = new ProcessStartInfo(SlateWindowsExe()) { UseShellExecute = false };
             ShellLaunch.ApplyDeviceState(startInfo);
@@ -144,8 +144,7 @@ public sealed partial class ShellAccessibilityTests
             // Once — the announcement counts the removal.
             AwaitHeardSince(heard, process.Id, leg3, [Refreshed(0, 1)], TimeSpan.FromSeconds(15), logFile);
             outcome = ListenerOutcome.Completed;
-        }
-        finally
+        }, () =>
         {
             int slateId = process?.Id ?? -1;
             WriteAnnouncementEvidence(
@@ -174,7 +173,7 @@ public sealed partial class ShellAccessibilityTests
             catch (UnauthorizedAccessException)
             {
             }
-        }
+        });
     }
 
     /// <summary>
@@ -211,7 +210,7 @@ public sealed partial class ShellAccessibilityTests
         Process? process = null;
         string registered = NotRegistered;
         ListenerOutcome outcome = ListenerOutcome.Aborted;
-        try
+        GateJourney.Run(nameof(AnotherSession_ChangesCountedOnRefresh), logDirectory, () =>
         {
             var startInfo = new ProcessStartInfo(SlateWindowsExe()) { UseShellExecute = false };
             ShellLaunch.ApplyDeviceState(startInfo);
@@ -273,8 +272,7 @@ public sealed partial class ShellAccessibilityTests
             InvokeRefreshButton(window);
             AwaitHeardSince(heard, process.Id, again, [Refreshed(0, 0)], TimeSpan.FromSeconds(15), logFile);
             outcome = ListenerOutcome.Completed;
-        }
-        finally
+        }, () =>
         {
             int slateId = process?.Id ?? -1;
             WriteAnnouncementEvidence(
@@ -303,7 +301,7 @@ public sealed partial class ShellAccessibilityTests
             catch (UnauthorizedAccessException)
             {
             }
-        }
+        });
     }
 
     /// <summary>WB-10: <paramref name="work"/> as another Slate session on
@@ -376,7 +374,7 @@ public sealed partial class ShellAccessibilityTests
         // #1326: the evidence records what happened, never a capture that did not.
         string registered = NotRegistered;
         ListenerOutcome outcome = ListenerOutcome.Aborted;
-        try
+        GateJourney.Run(nameof(ExternalFiles_AppearWithoutRefresh), logDirectory, () =>
         {
             var startInfo = new ProcessStartInfo(SlateWindowsExe()) { UseShellExecute = false };
             ShellLaunch.ApplyDeviceState(startInfo);
@@ -451,8 +449,7 @@ public sealed partial class ShellAccessibilityTests
                 "the open note's change must arrive through a second Watcher run; the log names: "
                 + string.Join(" | ", runs));
             outcome = ListenerOutcome.Completed;
-        }
-        finally
+        }, () =>
         {
             int slateId = process?.Id ?? -1;
             WriteAnnouncementEvidence(
@@ -481,7 +478,7 @@ public sealed partial class ShellAccessibilityTests
             catch (UnauthorizedAccessException)
             {
             }
-        }
+        });
     }
 
     /// <summary>
@@ -695,7 +692,7 @@ public sealed partial class ShellAccessibilityTests
         string logFile = Path.Combine(logDirectory, "slate-windows.log");
 
         Process? process = null;
-        try
+        GateJourney.Run(nameof(ExternalFiles_TheReadersRowRemovedUnderThemLandsTheKeysBeside), logDirectory, () =>
         {
             var startInfo = new ProcessStartInfo(SlateWindowsExe()) { UseShellExecute = false };
             ShellLaunch.ApplyDeviceState(startInfo);
@@ -871,13 +868,7 @@ public sealed partial class ShellAccessibilityTests
             Assert.Empty(tree.Patterns.Selection.Pattern.Selection.Value);
             AssertTheTreeShowsTheHeldRow(tree, automation, alphaRow, alphaId, "alpha.md");
             AssertAxeClean(process, "rescan-watcher-removed-landing");
-        }
-        catch (Exception)
-        {
-            PreserveEvidence(nameof(ExternalFiles_TheReadersRowRemovedUnderThemLandsTheKeysBeside), logDirectory);
-            throw;
-        }
-        finally
+        }, () =>
         {
             if (process is not null && !process.HasExited)
             {
@@ -898,7 +889,7 @@ public sealed partial class ShellAccessibilityTests
             catch (UnauthorizedAccessException)
             {
             }
-        }
+        });
     }
 
     /// <summary>The active tab's name, or null with none selected.</summary>
@@ -949,7 +940,7 @@ public sealed partial class ShellAccessibilityTests
         string logFile = Path.Combine(logDirectory, "slate-windows.log");
 
         Process? process = null;
-        try
+        GateJourney.Run(journey, logDirectory, () =>
         {
             var startInfo = new ProcessStartInfo(SlateWindowsExe()) { UseShellExecute = false };
             ShellLaunch.ApplyDeviceState(startInfo);
@@ -1072,8 +1063,7 @@ public sealed partial class ShellAccessibilityTests
 
             // Right after the reconcile, the item-name census included.
             AssertAxeClean(process, surface);
-        }
-        finally
+        }, () =>
         {
             if (process is not null && !process.HasExited)
             {
@@ -1094,7 +1084,7 @@ public sealed partial class ShellAccessibilityTests
             catch (UnauthorizedAccessException)
             {
             }
-        }
+        });
     }
 
     /// <summary>#1515: <paramref name="row"/>, held since before a watcher

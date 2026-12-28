@@ -52,7 +52,7 @@ public sealed partial class ShellAccessibilityTests
             "{\"citations\":{\"bibliography\":\"library.bib\",\"cite_style\":\"ieee\"}}");
 
         Process? process = null;
-        try
+        GateJourney.Run(nameof(RegionStops_ArrowsStayInRegion), logs, () =>
         {
             process = StartRegionStopsApp(vault, logs, "region-stops");
             if (!HasInteractiveDesktop(process, "region-stops")) { return; }
@@ -238,17 +238,11 @@ public sealed partial class ShellAccessibilityTests
             AssertEventuallyFocused(empty, "Shift+F6 into an empty Citations leaf did not land on its notice.");
 
             AssertAxeClean(process, "region-stops");
-        }
-        catch (Exception)
-        {
-            PreserveEvidence(nameof(RegionStops_ArrowsStayInRegion), logs);
-            throw;
-        }
-        finally
+        }, () =>
         {
             try { process?.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
             try { Directory.Delete(root, recursive: true); } catch (IOException) { }
-        }
+        });
     }
 
     /// <summary>R-5 in a view (codex round 1 on W7-7 PR 4): Escape from a
@@ -276,7 +270,7 @@ public sealed partial class ShellAccessibilityTests
                 + "      - note.status\n");
 
         Process? process = null;
-        try
+        GateJourney.Run(nameof(RegionStops_BasesListEscapeLandsOnARow), logs, () =>
         {
             process = StartRegionStopsApp(vault, logs, "region-bases");
             if (!HasInteractiveDesktop(process, "region-bases")) { return; }
@@ -317,12 +311,11 @@ public sealed partial class ShellAccessibilityTests
             Assert.Contains("alpha", landed, StringComparison.OrdinalIgnoreCase);
             PressKey(VirtualKeyShort.ENTER);
             _ = WaitForEditor(window, automation, "alpha.md editor", TimeSpan.FromSeconds(10));
-        }
-        finally
+        }, () =>
         {
             try { process?.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
             try { Directory.Delete(root, recursive: true); } catch (IOException) { }
-        }
+        });
     }
 
     /// <summary>A genuine click on <paramref name="choice"/>, a radio of a
@@ -413,7 +406,7 @@ public sealed partial class ShellAccessibilityTests
         File.WriteAllText(Path.Combine(vault, "tasks.md"), "# Tasks\n\n- [ ] one open task\n");
 
         Process? process = null;
-        try
+        GateJourney.Run(nameof(RegionStops_CanvasSwitcherArrowChecksAndShowsTheProjection), logs, () =>
         {
             process = StartRegionStopsApp(vault, logs, "region-canvas");
             if (!HasInteractiveDesktop(process, "region-canvas")) { return; }
@@ -450,17 +443,11 @@ public sealed partial class ShellAccessibilityTests
             AssertEventuallyFocused(
                 WaitForElement(window, "PanelReviewFilterAll", TimeSpan.FromSeconds(10)),
                 "F6 from the canvas switcher did not land on the right pane's first stop.");
-        }
-        catch (Exception)
-        {
-            PreserveEvidence(nameof(RegionStops_CanvasSwitcherArrowChecksAndShowsTheProjection), logs);
-            throw;
-        }
-        finally
+        }, () =>
         {
             try { process?.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
             try { Directory.Delete(root, recursive: true); } catch (IOException) { }
-        }
+        });
     }
 
     /// <summary>R-5's radio half on the graph: Right on the checked Table
@@ -481,7 +468,7 @@ public sealed partial class ShellAccessibilityTests
         File.WriteAllText(Path.Combine(vault, "tasks.md"), "# Tasks\n\n- [ ] one open task\n");
 
         Process? process = null;
-        try
+        GateJourney.Run(nameof(RegionStops_GraphSwitcherArrowChecksAndShowsTheView), logs, () =>
         {
             process = StartRegionStopsApp(vault, logs, "region-graph");
             if (!HasInteractiveDesktop(process, "region-graph")) { return; }
@@ -521,12 +508,11 @@ public sealed partial class ShellAccessibilityTests
             AssertEventuallyFocused(
                 WaitForElement(window, "PanelReviewFilterAll", TimeSpan.FromSeconds(10)),
                 "F6 from the graph view did not land on the right pane's first stop.");
-        }
-        finally
+        }, () =>
         {
             try { process?.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
             try { Directory.Delete(root, recursive: true); } catch (IOException) { }
-        }
+        });
     }
 
     /// <summary>Launches the app for a region-stops journey. These journeys

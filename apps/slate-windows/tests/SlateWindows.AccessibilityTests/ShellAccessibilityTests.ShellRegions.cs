@@ -29,7 +29,7 @@ public sealed partial class ShellAccessibilityTests
         File.WriteAllText(Path.Combine(vault, "alpha.md"), "# Alpha\n\nBody.\n");
 
         Process? process = null;
-        try
+        GateJourney.Run(nameof(ShellRegions_F6CyclesForwardAndShiftF6Back), logs, () =>
         {
             var start = new ProcessStartInfo(SlateWindowsExe()) { UseShellExecute = false };
             ShellLaunch.ApplyDeviceState(start);
@@ -122,12 +122,11 @@ public sealed partial class ShellAccessibilityTests
             AssertEventuallyFocused(WaitForElement(window, "StatusBar", TimeSpan.FromSeconds(10)), "With the right pane hidden, F6 from the editor did not skip to the status bar.");
 
             AssertAxeClean(process, "shell-regions");
-        }
-        finally
+        }, () =>
         {
             try { process?.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
             try { Directory.Delete(root, recursive: true); } catch (IOException) { }
-        }
+        });
     }
 
     /// <summary>DS-7 (#1808): the status bar's toggles through UIA's Toggle, the path that
@@ -144,7 +143,7 @@ public sealed partial class ShellAccessibilityTests
         File.WriteAllText(Path.Combine(vault, "alpha.md"), "# Alpha\n\nBody.\n");
 
         Process? process = null;
-        try
+        GateJourney.Run(nameof(PaneToggles_HideThePanesFromTheRingAndARouteBringsThemBack), logs, () =>
         {
             var start = new ProcessStartInfo(SlateWindowsExe()) { UseShellExecute = false };
             ShellLaunch.ApplyDeviceState(start);
@@ -189,12 +188,11 @@ public sealed partial class ShellAccessibilityTests
             AssertElementDisappears(window, automation, "RightPaneLeaves");
             Assert.Equal(ToggleState.Off, right.Patterns.Toggle.Pattern.ToggleState.Value);
             AssertAxeClean(process, "pane-toggles");
-        }
-        finally
+        }, () =>
         {
             try { process?.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
             try { Directory.Delete(root, recursive: true); } catch (IOException) { }
-        }
+        });
     }
 
     /// <summary>DS-8 (#1809): the tab strip's real keys. Delete closes the focused tab and
@@ -213,7 +211,7 @@ public sealed partial class ShellAccessibilityTests
         }
 
         Process? process = null;
-        try
+        GateJourney.Run(nameof(TabStrip_DeleteAndCtrlF4CloseAndTheStripIsClean), logs, () =>
         {
             var start = new ProcessStartInfo(SlateWindowsExe()) { UseShellExecute = false };
             ShellLaunch.ApplyDeviceState(start);
@@ -263,12 +261,11 @@ public sealed partial class ShellAccessibilityTests
             ReassertForegroundForAChord(window);
             PressChord(VirtualKeyShort.CONTROL, VirtualKeyShort.F4);
             AwaitTabs(1, "Ctrl+F4");
-        }
-        finally
+        }, () =>
         {
             try { process?.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
             try { Directory.Delete(root, recursive: true); } catch (IOException) { }
-        }
+        });
     }
 
     /// <summary>WB-5 (#1281; W7-6 §4): F6 and Shift+F6 from inside the
@@ -289,7 +286,7 @@ public sealed partial class ShellAccessibilityTests
         File.WriteAllText(Path.Combine(vault, "source.md"), "# Source\n\n![[target]]\n\nAfter the embed.\n");
 
         Process? process = null;
-        try
+        GateJourney.Run(nameof(EditorPopover_F6AndShiftF6StayInsideIt), logs, () =>
         {
             var start = new ProcessStartInfo(SlateWindowsExe()) { UseShellExecute = false };
             ShellLaunch.ApplyDeviceState(start);
@@ -343,17 +340,11 @@ public sealed partial class ShellAccessibilityTests
             Assert.True(
                 SpinWait.SpinUntil(() => automation.FocusedElement() is { } focused && IsDescendantOf(focused, tabs), TimeSpan.FromSeconds(10)),
                 $"F6 with focus outside the open popover did not move to the tab bar. {FocusDiagnosis()}");
-        }
-        catch (Exception)
-        {
-            PreserveEvidence(nameof(EditorPopover_F6AndShiftF6StayInsideIt), logs);
-            throw;
-        }
-        finally
+        }, () =>
         {
             try { process?.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
             try { Directory.Delete(root, recursive: true); } catch (IOException) { }
-        }
+        });
     }
 
     /// <summary>A press that must move nothing. Focus is read on

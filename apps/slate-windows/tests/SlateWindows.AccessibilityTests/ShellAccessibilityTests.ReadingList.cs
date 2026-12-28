@@ -38,7 +38,7 @@ public sealed partial class ShellAccessibilityTests
         File.WriteAllText(Path.Combine(vault, "small-list.md"), ListNote("Small list", SmallListItems));
 
         Process? process = null;
-        try
+        GateJourney.Run(nameof(ReadingList_ArrowingThroughTheBlockCapIsBounded), logs, () =>
         {
             var start = new ProcessStartInfo(SlateWindowsExe()) { UseShellExecute = false };
             ShellLaunch.ApplyDeviceState(start);
@@ -113,12 +113,11 @@ public sealed partial class ShellAccessibilityTests
             {
                 automation.UnregisterFocusChangedEvent(focus);
             }
-        }
-        finally
+        }, () =>
         {
             try { process?.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
             try { Directory.Delete(root, recursive: true); } catch (IOException) { }
-        }
+        });
     }
 
     /// <summary>WB-11 (#1330): Ctrl+A in the reading view raises
@@ -138,7 +137,7 @@ public sealed partial class ShellAccessibilityTests
         File.WriteAllText(Path.Combine(vault, "trailing.md"), "body\n\n#\n");
 
         Process? process = null;
-        try
+        GateJourney.Run(nameof(ReadingSelectAll_RaisesTextSelectionChangedAndReturnsTheNote), logs, () =>
         {
             var start = new ProcessStartInfo(SlateWindowsExe()) { UseShellExecute = false };
             ShellLaunch.ApplyDeviceState(start);
@@ -186,12 +185,11 @@ public sealed partial class ShellAccessibilityTests
             Assert.Contains("body", selected, StringComparison.Ordinal);
             // R-4 (#1246): the runtime item-name census, the selection up.
             AssertItemNamesAreSpeakable(process, "reading-select-all");
-        }
-        finally
+        }, () =>
         {
             try { process?.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
             try { Directory.Delete(root, recursive: true); } catch (IOException) { }
-        }
+        });
     }
 
     private enum ReadingMoveKind { Entry, Line, ListLine }

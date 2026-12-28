@@ -63,7 +63,7 @@ public sealed partial class ShellAccessibilityTests
         // #1326: the evidence records what happened, never a capture that did not.
         string registered = NotRegistered;
         ListenerOutcome outcome = ListenerOutcome.Aborted;
-        try
+        GateJourney.Run(nameof(Palette_TypingAnnouncesOnlyTheFinalCountAndSelection), logDirectory, () =>
         {
             var startInfo = new ProcessStartInfo(SlateWindowsExe()) { UseShellExecute = false };
             ShellLaunch.ApplyDeviceState(startInfo);
@@ -183,13 +183,7 @@ public sealed partial class ShellAccessibilityTests
             Assert.Equal("Settings", sheet.Name);
             WaitForPaletteClosed(window, automation);
             outcome = ListenerOutcome.Completed;
-        }
-        catch (Exception)
-        {
-            PreserveEvidence(nameof(Palette_TypingAnnouncesOnlyTheFinalCountAndSelection), logDirectory);
-            throw;
-        }
-        finally
+        }, () =>
         {
             int slateId = process?.Id ?? -1;
             WriteAnnouncementEvidence(
@@ -221,7 +215,7 @@ public sealed partial class ShellAccessibilityTests
             catch (UnauthorizedAccessException)
             {
             }
-        }
+        });
     }
 
     /// <summary>#1834: waits until the list's one selected row is

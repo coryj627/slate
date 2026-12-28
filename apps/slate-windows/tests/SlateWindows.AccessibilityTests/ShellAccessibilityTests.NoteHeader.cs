@@ -53,7 +53,7 @@ public sealed partial class ShellAccessibilityTests
         Directory.CreateDirectory(device);
         File.WriteAllText(Path.Combine(vault, "learning", "maths", "Lecture.md"), "# Lecture\n\nA line.\n");
         Process? process = null;
-        try
+        GateJourney.Run(nameof(NoteHeader_NamesKeysAndAxe_AreClean), logs, () =>
         {
             using var automation = new UIA3Automation();
             var start = new ProcessStartInfo(SlateWindowsExe()) { UseShellExecute = false };
@@ -138,13 +138,12 @@ public sealed partial class ShellAccessibilityTests
             Retry.WhileFalse(() => source.Patterns.SelectionItem.Pattern.IsSelected.Value, TimeSpan.FromSeconds(5));
             Assert.True(source.Patterns.SelectionItem.Pattern.IsSelected.Value, "Ctrl+Shift+E didn't go back to Source.");
             AssertEventuallyFocused(WaitForElement(window, "MarkdownEditor", TimeSpan.FromSeconds(5)), "Ctrl+Shift+E didn't land in the note.");
-        }
-        finally
+        }, () =>
         {
             try { process?.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
             process?.WaitForExit(10_000);
             try { Directory.Delete(root, recursive: true); } catch (IOException) { }
-        }
+        });
     }
 
     /// <summary>How long the keys must stay on a menu's landing row with the pointer resting
@@ -295,7 +294,7 @@ public sealed partial class ShellAccessibilityTests
         File.WriteAllText(Path.Combine(vault, "Alpha.md"), "# Alpha\n\nA line.\n");
         File.WriteAllText(Path.Combine(vault, "Beta.md"), "# Beta\n\nA line.\n");
         Process? process = null;
-        try
+        GateJourney.Run(name, logs, () =>
         {
             using var automation = new UIA3Automation();
             var start = new ProcessStartInfo(SlateWindowsExe()) { UseShellExecute = false };
@@ -321,20 +320,14 @@ public sealed partial class ShellAccessibilityTests
                 + $"at {scale * 100:F0}% on a desktop at {automation.GetDesktop().BoundingRectangle}.";
             TestContext.Current.TestOutputHelper?.WriteLine($"{name}: {said}");
             journey(process, window, automation, said);
-        }
-        catch (Exception exception) when (exception is not Xunit.Sdk.SkipException)
-        {
-            PreserveEvidence(name, logs);
-            throw;
-        }
-        finally
+        }, () =>
         {
             // A pointer left over the window is how the job VMs met #1939.
             Mouse.Position = new Point(0, 0);
             try { process?.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
             process?.WaitForExit(10_000);
             try { Directory.Delete(root, recursive: true); } catch (IOException) { }
-        }
+        });
     }
 
     /// <summary>Opens a menu with the pointer away from it, reads where its rows settle, and

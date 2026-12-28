@@ -26,7 +26,7 @@ public sealed partial class ShellAccessibilityTests
         File.WriteAllText(Path.Combine(vault, "source.md"), "# Source\n\n![[target]]\n\nAfter the embed.\n");
 
         Process? process = null;
-        try
+        GateJourney.Run(nameof(EditorPopover_IsModalWhileItHoldsTheKeys), logs, () =>
         {
             var start = new ProcessStartInfo(SlateWindowsExe()) { UseShellExecute = false };
             ShellLaunch.ApplyDeviceState(start);
@@ -80,16 +80,10 @@ public sealed partial class ShellAccessibilityTests
             Assert.True(
                 SpinWait.SpinUntil(() => appMenu.IsEnabled, TimeSpan.FromSeconds(10)),
                 "The menu bar's items read not enabled with the popover closed.");
-        }
-        catch (Exception)
-        {
-            PreserveEvidence(nameof(EditorPopover_IsModalWhileItHoldsTheKeys), logs);
-            throw;
-        }
-        finally
+        }, () =>
         {
             try { process?.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
             try { Directory.Delete(root, recursive: true); } catch (IOException) { }
-        }
+        });
     }
 }

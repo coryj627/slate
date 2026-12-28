@@ -43,7 +43,7 @@ public sealed partial class ShellAccessibilityTests
         string onDisk = GateFile.ReadText(notePath);
         var heard = new ConcurrentQueue<ReceivedNotification>();
         Process? process = null;
-        try
+        GateJourney.Run([(nameof(HotExit_ClosingAndReopeningKeepsAnUnsavedNote), logDirectory), (Path.Combine(nameof(HotExit_ClosingAndReopeningKeepsAnUnsavedNote), "relaunch"), relaunchLogDirectory)], () =>
         {
             process = StartShellProcess(vaultRoot, logDirectory);
             if (!HasInteractiveDesktop(process, "hot-exit-close"))
@@ -94,17 +94,10 @@ public sealed partial class ShellAccessibilityTests
                 $"\"{restored.Text}\" was not heard after \"{opened.Text}\": " + string.Join(" | ", lines));
             AssertRaisedAsRendered(restored, HeardFrom(heard, slateId).First(line => line.DisplayString == restored.Text));
             Assert.Equal(onDisk, GateFile.ReadText(notePath));
-        }
-        catch (Exception)
-        {
-            PreserveEvidence(nameof(HotExit_ClosingAndReopeningKeepsAnUnsavedNote), logDirectory);
-            PreserveEvidence(Path.Combine(nameof(HotExit_ClosingAndReopeningKeepsAnUnsavedNote), "relaunch"), relaunchLogDirectory);
-            throw;
-        }
-        finally
+        }, () =>
         {
             EndHotExitJourney(process, testRoot);
-        }
+        });
     }
 
     /// <summary>
@@ -124,7 +117,7 @@ public sealed partial class ShellAccessibilityTests
         string notePath = Path.Combine(vaultRoot, "note.md");
         string onDisk = GateFile.ReadText(notePath);
         Process? process = null;
-        try
+        GateJourney.Run([(nameof(HotExit_AKilledProcessKeepsAnUnsavedNote), logDirectory), (Path.Combine(nameof(HotExit_AKilledProcessKeepsAnUnsavedNote), "relaunch"), relaunchLogDirectory)], () =>
         {
             process = StartShellProcess(vaultRoot, logDirectory);
             if (!HasInteractiveDesktop(process, "hot-exit-kill"))
@@ -152,17 +145,10 @@ public sealed partial class ShellAccessibilityTests
             // R-4's runtime witness at the restored, unsaved tab.
             AssertItemNamesAreSpeakable(process, "hot-exit-kill-restored");
             Assert.Equal(onDisk, GateFile.ReadText(notePath));
-        }
-        catch (Exception)
-        {
-            PreserveEvidence(nameof(HotExit_AKilledProcessKeepsAnUnsavedNote), logDirectory);
-            PreserveEvidence(Path.Combine(nameof(HotExit_AKilledProcessKeepsAnUnsavedNote), "relaunch"), relaunchLogDirectory);
-            throw;
-        }
-        finally
+        }, () =>
         {
             EndHotExitJourney(process, testRoot);
-        }
+        });
     }
 
     /// <summary>The hot-exit store's published entries under this run's

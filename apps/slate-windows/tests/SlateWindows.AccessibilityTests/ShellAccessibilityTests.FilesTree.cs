@@ -56,7 +56,7 @@ public sealed partial class ShellAccessibilityTests
         string[] folderFiles = ["child.md", "sibling.md"];
 
         Process? process = null;
-        try
+        GateJourney.Run(nameof(FilesTree_ArrowsKeepFocusEnterOpens), logs, () =>
         {
             var start = new ProcessStartInfo(SlateWindowsExe()) { UseShellExecute = false };
             ShellLaunch.ApplyDeviceState(start);
@@ -293,12 +293,11 @@ public sealed partial class ShellAccessibilityTests
             _ = WaitForEditor(window, automation, "child.md editor", TimeSpan.FromSeconds(10));
             AssertFocusStaysOnListRow(automation, dualPane, "child.md", "The arrow onto the dual pane's child.md did not keep focus on it.");
             AssertTabCount(window, automation, 5, "The arrow in the dual pane opened another tab.");
-        }
-        finally
+        }, () =>
         {
             try { process?.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
             try { Directory.Delete(root, recursive: true); } catch (IOException) { }
-        }
+        });
     }
 
     /// <summary>Plan 47 CB-39 (#1670): a note header's folder segment reveals a
@@ -321,7 +320,7 @@ public sealed partial class ShellAccessibilityTests
         File.WriteAllText(Path.Combine(vault, "learning", "maths", "Lecture.md"), "# Lecture\n\nA line.\n");
         File.WriteAllText(Path.Combine(vault, "a.md"), "# A\n");
         Process? process = null;
-        try
+        GateJourney.Run(nameof(FilesTree_AFolderSegmentRevealsAnUnlistedFolderOnItsRow), logs, () =>
         {
             using var automation = new UIA3Automation();
             var start = new ProcessStartInfo(SlateWindowsExe()) { UseShellExecute = false };
@@ -391,13 +390,12 @@ public sealed partial class ShellAccessibilityTests
                 ExpandCollapseState.Expanded,
                 WaitForTreeItemStartingWith(tree, automation, "learning").Patterns.ExpandCollapse.Pattern.ExpandCollapseState.Value);
             AssertAxeClean(process, "files-reveal");
-        }
-        finally
+        }, () =>
         {
             try { process?.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
             process?.WaitForExit(10_000);
             try { Directory.Delete(root, recursive: true); } catch (IOException) { }
-        }
+        });
     }
 
     /// <summary>Plan 47 CB-18 (#1671): the issue's vault, grouped by date
@@ -425,7 +423,7 @@ public sealed partial class ShellAccessibilityTests
         File.WriteAllText(Path.Combine(vault, "p.md"), "# P\n");
         File.SetLastWriteTimeUtc(Path.Combine(vault, "p.md"), DateTime.UtcNow.AddDays(-60));
         Process? process = null;
-        try
+        GateJourney.Run(nameof(FilesTree_DeletingAGroupsLastNoteLandsOnceAndNeverReadsUnavailable), logs, () =>
         {
             var start = new ProcessStartInfo(SlateWindowsExe()) { UseShellExecute = false };
             ShellLaunch.ApplyDeviceState(start);
@@ -526,13 +524,12 @@ public sealed partial class ShellAccessibilityTests
             Assert.False(landed.Patterns.SelectionItem.Pattern.IsSelected.Value, "the landing selected the Today header.");
             Assert.Empty(tree.Patterns.Selection.Pattern.Selection.Value);
             AssertItemNamesAreSpeakable(process, "files-last-of-group");
-        }
-        finally
+        }, () =>
         {
             try { process?.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
             process?.WaitForExit(10_000);
             try { Directory.Delete(root, recursive: true); } catch (IOException) { }
-        }
+        });
     }
 
     /// <summary>An element's enabled state read live, the way NVDA reads a

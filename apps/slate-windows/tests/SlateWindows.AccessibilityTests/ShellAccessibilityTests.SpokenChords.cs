@@ -36,7 +36,7 @@ public sealed partial class ShellAccessibilityTests
             .Attribute("AutomationProperties.HelpText")!.Value;
 
         Process? process = null;
-        try
+        GateJourney.Run(nameof(SpokenChords_MenusPaletteAndOverlays_MatchTheTable), logs, () =>
         {
             var start = new ProcessStartInfo(SlateWindowsExe()) { UseShellExecute = false };
             ShellLaunch.ApplyDeviceState(start);
@@ -175,13 +175,7 @@ public sealed partial class ShellAccessibilityTests
                 Assert.Contains(Speech("windows.reading." + id), reading.Properties.HelpText.Value);
             }
             AssertAxeClean(process, "spoken-chords-reading");
-        }
-        catch (Exception)
-        {
-            PreserveEvidence(nameof(SpokenChords_MenusPaletteAndOverlays_MatchTheTable), logs);
-            throw;
-        }
-        finally
+        }, () =>
         {
             if (process is not null)
             {
@@ -193,7 +187,7 @@ public sealed partial class ShellAccessibilityTests
                 process.Dispose();
             }
             try { Directory.Delete(root, recursive: true); } catch (IOException) { }
-        }
+        });
     }
 
     /// <summary>The command id a declared <c>{cmd:ChordText id}</c> gesture names.</summary>

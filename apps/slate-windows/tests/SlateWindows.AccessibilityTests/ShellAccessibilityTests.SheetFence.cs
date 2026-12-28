@@ -43,7 +43,7 @@ public sealed partial class ShellAccessibilityTests
             + "Topic: {{prompt:Topic}}\nAttendees: {{prompt:Attendees}}\n");
 
         Process? process = null;
-        try
+        GateJourney.Run(nameof(Templates_PromptTabTraversalStaysInTheSheet), logs, () =>
         {
             var start = new ProcessStartInfo(SlateWindowsExe()) { UseShellExecute = false };
             ShellLaunch.ApplyDeviceState(start);
@@ -152,17 +152,11 @@ public sealed partial class ShellAccessibilityTests
             AssertTheNoteIsUntouched(editor, tab, Note, "after the Bulk rename sheet");
 
             Assert.Equal(Note, GateFile.ReadText(Path.Combine(vault, "agenda.md")));
-        }
-        catch (Exception)
-        {
-            PreserveEvidence(nameof(Templates_PromptTabTraversalStaysInTheSheet), logs);
-            throw;
-        }
-        finally
+        }, () =>
         {
             try { process?.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
             try { Directory.Delete(root, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
-        }
+        });
     }
 
     /// <summary>
@@ -187,7 +181,7 @@ public sealed partial class ShellAccessibilityTests
             + "Topic: {{prompt:Topic}}\nAttendees: {{prompt:Attendees}}\n");
 
         Process? process = null;
-        try
+        GateJourney.Run(nameof(Templates_PromptUndoLeavesTheNoteAlone), logs, () =>
         {
             var start = new ProcessStartInfo(SlateWindowsExe()) { UseShellExecute = false };
             ShellLaunch.ApplyDeviceState(start);
@@ -250,17 +244,11 @@ public sealed partial class ShellAccessibilityTests
                 EditorText(editor) == typed,
                 $"The note behind the sheet changed: '{EditorText(editor)}'.");
             Assert.Equal(Note, GateFile.ReadText(Path.Combine(vault, "agenda.md")));
-        }
-        catch (Exception)
-        {
-            PreserveEvidence(nameof(Templates_PromptUndoLeavesTheNoteAlone), logs);
-            throw;
-        }
-        finally
+        }, () =>
         {
             try { process?.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
             try { Directory.Delete(root, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
-        }
+        });
     }
 
     private static string EditorText(AutomationElement editor) =>

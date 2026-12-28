@@ -68,12 +68,16 @@ public sealed partial class ShellAccessibilityTests
     [Fact]
     public void FluentShell_UiaPatternsKeyboardFocusAndAxe_AreClean()
     {
+        string testRoot = Path.Combine(
+            Path.GetTempPath(),
+            $"slate-shell-accessibility-{Guid.NewGuid():N}");
+        string logDirectory = Path.Combine(testRoot, "logs");
         Exception? failure = null;
         var thread = new Thread(() =>
         {
             try
             {
-                RunShellAccessibilityGate();
+                RunShellAccessibilityGate(testRoot, logDirectory);
             }
             catch (Exception exception)
             {
@@ -83,7 +87,13 @@ public sealed partial class ShellAccessibilityTests
         thread.SetApartmentState(ApartmentState.STA);
         thread.Start();
 
-        Assert.True(thread.Join(TimeSpan.FromSeconds(120)), "Shell accessibility gate timed out.");
+        if (!thread.Join(TimeSpan.FromSeconds(120)))
+        {
+            // The journey is still running, so its teardown has not deleted
+            // the log yet: keep it before the timeout is reported.
+            PreserveEvidence(nameof(FluentShell_UiaPatternsKeyboardFocusAndAxe_AreClean), logDirectory);
+            Assert.Fail("Shell accessibility gate timed out.");
+        }
         if (failure is not null)
         {
             ExceptionDispatchInfo.Capture(failure).Throw();
@@ -138,17 +148,13 @@ public sealed partial class ShellAccessibilityTests
             ?? throw new Xunit.Sdk.XunitException("SlateWindows.exe did not start.");
     }
 
-    private static void RunShellAccessibilityGate()
+    private static void RunShellAccessibilityGate(string testRoot, string logDirectory)
     {
-        string testRoot = Path.Combine(
-            Path.GetTempPath(),
-            $"slate-shell-accessibility-{Guid.NewGuid():N}");
         string vaultRoot = Path.Combine(testRoot, "Accessible Vault");
-        string logDirectory = Path.Combine(testRoot, "logs");
         WriteShellFixtureVault(vaultRoot);
 
         Process? process = null;
-        try
+        GateJourney.Run(nameof(FluentShell_UiaPatternsKeyboardFocusAndAxe_AreClean), logDirectory, () =>
         {
             process = StartShellProcess(vaultRoot, logDirectory);
 
@@ -952,8 +958,7 @@ public sealed partial class ShellAccessibilityTests
 
             AssertTrashProgressAbsent(window, automation);
             AssertAxeClean(process, "welcome");
-        }
-        finally
+        }, () =>
         {
             if (process is not null && !process.HasExited)
             {
@@ -973,7 +978,7 @@ public sealed partial class ShellAccessibilityTests
             catch (IOException)
             {
             }
-        }
+        });
     }
 
     /// <summary>The focused element's identity for a failure message —
@@ -1488,7 +1493,7 @@ public sealed partial class ShellAccessibilityTests
                 + "```mermaid\nflowchart LR\nA --> B\n```\n");
 
         Process? process = null;
-        try
+        GateJourney.Run(nameof(ReadingIdentityContract_ExeWindowAndSurfaceIds_AreStable), logDirectory, () =>
         {
             var startInfo = new ProcessStartInfo(SlateWindowsExe())
             {
@@ -1603,8 +1608,7 @@ public sealed partial class ShellAccessibilityTests
                     },
                     TimeSpan.FromSeconds(300)),
                 $"no diagram named by its description appeared (last: {diagram?.Name ?? "<none>"})");
-        }
-        finally
+        }, () =>
         {
             if (process is not null && !process.HasExited)
             {
@@ -1627,7 +1631,7 @@ public sealed partial class ShellAccessibilityTests
             catch (UnauthorizedAccessException)
             {
             }
-        }
+        });
     }
 
     /// <summary>W7-1: usable semantic ranges and ordered events through real UIA.</summary>
@@ -1641,7 +1645,7 @@ public sealed partial class ShellAccessibilityTests
         string fixture = GateFile.ReadFixture("fixtures", "editor_semantics.md");
         File.WriteAllText(Path.Combine(vaultRoot, "note.md"), fixture);
         Process? process = null;
-        try
+        GateJourney.Run(nameof(EditorTextPattern_SemanticAttributesUnitsAndEvents_AreClean), logDirectory, () =>
         {
             var startInfo = new ProcessStartInfo(SlateWindowsExe())
             {
@@ -1763,13 +1767,7 @@ public sealed partial class ShellAccessibilityTests
                     child = reverse ? walker.GetPreviousSibling(child) : walker.GetNextSibling(child);
                 }
             }
-        }
-        catch (Exception)
-        {
-            PreserveEvidence(nameof(EditorTextPattern_SemanticAttributesUnitsAndEvents_AreClean), logDirectory);
-            throw;
-        }
-        finally
+        }, () =>
         {
             if (process is not null && !process.HasExited)
             {
@@ -1782,7 +1780,7 @@ public sealed partial class ShellAccessibilityTests
             {
                 try { Directory.Delete(testRoot, recursive: true); } catch (IOException) { }
             }
-        }
+        });
     }
 
     /// <summary>
@@ -1836,7 +1834,7 @@ public sealed partial class ShellAccessibilityTests
                 + "![[target]]\n");
 
         Process? process = null;
-        try
+        GateJourney.Run(nameof(ReadingTextPattern_RangeFromChildResolvesEveryCustomPeer), logDirectory, () =>
         {
             var startInfo = new ProcessStartInfo(SlateWindowsExe())
             {
@@ -2061,8 +2059,7 @@ public sealed partial class ShellAccessibilityTests
             Assert.True(
                 failures.Count == 0,
                 "RangeFromChild hardened probe failed:\n" + string.Join("\n", failures));
-        }
-        finally
+        }, () =>
         {
             if (process is not null && !process.HasExited)
             {
@@ -2083,7 +2080,7 @@ public sealed partial class ShellAccessibilityTests
             catch (UnauthorizedAccessException)
             {
             }
-        }
+        });
     }
 
     /// <summary>
@@ -2661,11 +2658,16 @@ public sealed partial class ShellAccessibilityTests
     }
 
     /// <summary>
-    /// On a failure, copies the app's log directory into
+    /// Copies the app's log directory into
     /// <c>SLATE_ACCESSIBILITY_EVIDENCE_DIR\&lt;testName&gt;</c> (the
-    /// directory the CI job uploads) before the test's <c>finally</c>
-    /// deletes it. A no-op when the variable is unset; best effort, so a
-    /// copy error never replaces the failure being reported. On the lane the
+    /// directory the CI job uploads) at once, for a journey that keeps a log
+    /// before its own end: an attempt it relaunches past, or a wait whose
+    /// miss it reports. A journey's failure keeps its log through
+    /// <see cref="GateJourney"/>, which runs every journey (#1955); this copy
+    /// is <see cref="GateJourney.Keep"/>, under the same root, so with the
+    /// variable unset it keeps under <c>%TEMP%\slate-accessibility-evidence</c>.
+    /// Best effort, so a copy error never replaces the failure being
+    /// reported. On the lane the
     /// folder is uploaded, failed run or not, in the artifact
     /// <c>slate-windows-accessibility-&lt;sha&gt;-&lt;attempt&gt;</c>, which is
     /// kept 30 days: the log is <c>&lt;testName&gt;\slate-windows.log</c> there.
@@ -2683,32 +2685,9 @@ public sealed partial class ShellAccessibilityTests
     /// </remarks>
     private static void PreserveEvidence(string testName, string logDirectory)
     {
-        string? evidenceDirectory = Environment.GetEnvironmentVariable(
-            "SLATE_ACCESSIBILITY_EVIDENCE_DIR");
-        if (string.IsNullOrWhiteSpace(evidenceDirectory))
-        {
-            return;
-        }
-
         try
         {
-            string destination = Path.Combine(evidenceDirectory, testName);
-            Directory.CreateDirectory(destination);
-            foreach (string file in Directory.EnumerateFiles(logDirectory))
-            {
-                try
-                {
-                    if (GateFile.TryReadBytes(file) is { } kept)
-                    {
-                        File.WriteAllBytes(Path.Combine(destination, Path.GetFileName(file)), kept);
-                    }
-                }
-                catch (Exception exception) when (
-                    exception is IOException or UnauthorizedAccessException)
-                {
-                    // Best effort: keep copying the rest.
-                }
-            }
+            _ = GateJourney.Keep(GateJourney.EvidenceRoot(), testName, logDirectory);
         }
         catch (Exception exception) when (
             exception is IOException or UnauthorizedAccessException)
@@ -2841,7 +2820,7 @@ public sealed partial class ShellAccessibilityTests
             "# Target\n\nBody. Links back to [[host]].\n");
 
         Process? process = null;
-        try
+        GateJourney.Run(nameof(RightPanePanels_LeafBodiesCarryRowsAndBacklinkNavigates), logDirectory, () =>
         {
             var startInfo = new ProcessStartInfo(SlateWindowsExe())
             {
@@ -2973,8 +2952,7 @@ public sealed partial class ShellAccessibilityTests
                 window, automation, "target.md editor", TimeSpan.FromSeconds(10));
 
             AssertAxeClean(process, "right-pane-panels");
-        }
-        finally
+        }, () =>
         {
             if (process is not null && !process.HasExited)
             {
@@ -2995,7 +2973,7 @@ public sealed partial class ShellAccessibilityTests
             catch (UnauthorizedAccessException)
             {
             }
-        }
+        });
     }
 
     /// <summary>W4-3 (#735): the two task leaves — note-scoped rows
@@ -3019,7 +2997,7 @@ public sealed partial class ShellAccessibilityTests
             Path.Combine(vaultRoot, "other.md"), "- [ ] from other\n");
 
         Process? process = null;
-        try
+        GateJourney.Run(nameof(TaskPanels_RowsToggleAndReviewCarriesTheMacShapes), logDirectory, () =>
         {
             var startInfo = new ProcessStartInfo(SlateWindowsExe())
             {
@@ -3175,13 +3153,7 @@ public sealed partial class ShellAccessibilityTests
                 "selecting the Overdue chip never took the UIA selection");
 
             AssertAxeClean(process, "task-panels");
-        }
-        catch (Exception)
-        {
-            PreserveEvidence(nameof(TaskPanels_RowsToggleAndReviewCarriesTheMacShapes), logDirectory);
-            throw;
-        }
-        finally
+        }, () =>
         {
             if (process is not null && !process.HasExited)
             {
@@ -3202,7 +3174,7 @@ public sealed partial class ShellAccessibilityTests
             catch (UnauthorizedAccessException)
             {
             }
-        }
+        });
     }
 
     [Fact]
@@ -3219,7 +3191,7 @@ public sealed partial class ShellAccessibilityTests
             notePath, "---\ntitle: Hello\ncount: 42\n1: integer\n\"1\": string\n---\nBody.\n");
 
         Process? process = null;
-        try
+        GateJourney.Run(nameof(PropertiesHeader_RowsEditSheetsAndRenameCarryTheMacShapes), logDirectory, () =>
         {
             var startInfo = new ProcessStartInfo(SlateWindowsExe())
             {
@@ -3411,13 +3383,7 @@ public sealed partial class ShellAccessibilityTests
                 .Patterns.Invoke.Pattern.Invoke();
 
             AssertAxeClean(process, "properties-header");
-        }
-        catch (Exception)
-        {
-            PreserveEvidence(nameof(PropertiesHeader_RowsEditSheetsAndRenameCarryTheMacShapes), logDirectory);
-            throw;
-        }
-        finally
+        }, () =>
         {
             if (process is not null && !process.HasExited)
             {
@@ -3438,7 +3404,7 @@ public sealed partial class ShellAccessibilityTests
             catch (UnauthorizedAccessException)
             {
             }
-        }
+        });
     }
 
     /// <summary>
@@ -3489,7 +3455,7 @@ public sealed partial class ShellAccessibilityTests
         // #1326: the evidence records what happened, never a capture that did not.
         string sheetsRegistered = NotRegistered;
         ListenerOutcome sheetsOutcome = ListenerOutcome.Aborted;
-        try
+        GateJourney.Run(nameof(CitationSurfaces_GridsSheetsAndChords_AreClean), logDirectory, () =>
         {
             var startInfo = new ProcessStartInfo(SlateWindowsExe())
             {
@@ -4033,13 +3999,7 @@ public sealed partial class ShellAccessibilityTests
                     + "bibliography row that opened it; focus was on "
                     + $"\"{automation.FocusedElement().Properties.Name.ValueOrDefault}\"");
             sheetsOutcome = ListenerOutcome.Completed;
-        }
-        catch (Exception)
-        {
-            PreserveEvidence(nameof(CitationSurfaces_GridsSheetsAndChords_AreClean), logDirectory);
-            throw;
-        }
-        finally
+        }, () =>
         {
             int slateId = process?.Id ?? -1;
             WriteAnnouncementEvidence(
@@ -4068,7 +4028,7 @@ public sealed partial class ShellAccessibilityTests
             catch (UnauthorizedAccessException)
             {
             }
-        }
+        });
     }
 
     /// <summary>
@@ -4125,7 +4085,7 @@ public sealed partial class ShellAccessibilityTests
             "{\"citations\":{\"bibliography\":\"nowhere.bib\",\"cite_style\":\"ieee\"}}");
 
         Process? process = null;
-        try
+        GateJourney.Run(nameof(CitationSurfaces_ADegradedVaultSurfacesTheReasonReachably), logDirectory, () =>
         {
             var startInfo = new ProcessStartInfo(SlateWindowsExe())
             {
@@ -4202,8 +4162,7 @@ public sealed partial class ShellAccessibilityTests
                     "No bibliography sources configured", StringComparison.OrdinalIgnoreCase));
 
             AssertAxeClean(process, "bibliography-degraded");
-        }
-        finally
+        }, () =>
         {
             if (process is not null && !process.HasExited)
             {
@@ -4224,7 +4183,7 @@ public sealed partial class ShellAccessibilityTests
             catch (UnauthorizedAccessException)
             {
             }
-        }
+        });
     }
 
     /// <summary>
@@ -4273,7 +4232,7 @@ public sealed partial class ShellAccessibilityTests
             "      - file.name\n");
 
         Process? process = null;
-        try
+        GateJourney.Run(nameof(BasesSurfaces_GridBuilderAndLeaves_AreClean), logDirectory, () =>
         {
             var startInfo = new ProcessStartInfo(SlateWindowsExe())
             {
@@ -4719,13 +4678,7 @@ public sealed partial class ShellAccessibilityTests
             _ = WaitForElement(window, "DashboardSurface", TimeSpan.FromSeconds(15));
             _ = WaitForElement(window, "DashboardSection0Grid", TimeSpan.FromSeconds(15));
             AssertAxeClean(process, "bases-dashboard-tab");
-        }
-        catch (Exception)
-        {
-            PreserveEvidence(nameof(BasesSurfaces_GridBuilderAndLeaves_AreClean), logDirectory);
-            throw;
-        }
-        finally
+        }, () =>
         {
             if (process is not null && !process.HasExited)
             {
@@ -4745,7 +4698,7 @@ public sealed partial class ShellAccessibilityTests
             catch (UnauthorizedAccessException)
             {
             }
-        }
+        });
     }
 
     /// <summary>
@@ -4772,7 +4725,7 @@ public sealed partial class ShellAccessibilityTests
             "# Alpha\n\nOriginal body.\n");
 
         Process? process = null;
-        try
+        GateJourney.Run(nameof(HistorySurfaces_LeafDiffAndRestore_AreClean), logDirectory, () =>
         {
             var startInfo = new ProcessStartInfo(SlateWindowsExe())
             {
@@ -5058,13 +5011,7 @@ public sealed partial class ShellAccessibilityTests
                     },
                     TimeSpan.FromSeconds(15)),
                 "focus never landed on the new head row after the restore");
-        }
-        catch (Exception)
-        {
-            PreserveEvidence(nameof(HistorySurfaces_LeafDiffAndRestore_AreClean), logDirectory);
-            throw;
-        }
-        finally
+        }, () =>
         {
             if (process is not null && !process.HasExited)
             {
@@ -5084,7 +5031,7 @@ public sealed partial class ShellAccessibilityTests
             catch (UnauthorizedAccessException)
             {
             }
-        }
+        });
     }
 
     /// <summary>
@@ -5141,7 +5088,7 @@ public sealed partial class ShellAccessibilityTests
         Directory.CreateDirectory(Path.Combine(vaultRoot, ".stfolder"));
 
         Process? process = null;
-        try
+        GateJourney.Run(nameof(SyncDiagnostics_LeafReportAndRefresh_AreClean), logDirectory, () =>
         {
             var startInfo = new ProcessStartInfo(SlateWindowsExe())
             {
@@ -5333,8 +5280,7 @@ public sealed partial class ShellAccessibilityTests
                     TimeSpan.FromSeconds(30)),
                 "the marker watcher never republished after a fourth marker "
                 + $"landed mid-session; last header name: '{HeaderName()}'");
-        }
-        finally
+        }, () =>
         {
             if (process is not null && !process.HasExited)
             {
@@ -5354,7 +5300,7 @@ public sealed partial class ShellAccessibilityTests
             catch (UnauthorizedAccessException)
             {
             }
-        }
+        });
     }
 
 
@@ -5391,7 +5337,7 @@ public sealed partial class ShellAccessibilityTests
             "# Alpha\n\nOriginal body.\n");
 
         Process? process = null;
-        try
+        GateJourney.Run(nameof(CommandPalette_OpensFiltersInvokesAndRestoresFocus_IsClean), logDirectory, () =>
         {
             var startInfo = new ProcessStartInfo(SlateWindowsExe())
             {
@@ -5774,8 +5720,7 @@ public sealed partial class ShellAccessibilityTests
                     },
                     TimeSpan.FromSeconds(10)),
                 "closing the palette left focus on the window root");
-        }
-        finally
+        }, () =>
         {
             if (process is not null && !process.HasExited)
             {
@@ -5795,7 +5740,7 @@ public sealed partial class ShellAccessibilityTests
             catch (UnauthorizedAccessException)
             {
             }
-        }
+        });
     }
 
     /// <summary>
@@ -5851,7 +5796,7 @@ public sealed partial class ShellAccessibilityTests
             "# Quiet\n\nNothing to find here.\n");
 
         Process? process = null;
-        try
+        GateJourney.Run(nameof(SearchOverlay_OpensSearchesActivatesAndRestoresFocus_IsClean), logDirectory, () =>
         {
             var startInfo = new ProcessStartInfo(SlateWindowsExe())
             {
@@ -6330,8 +6275,7 @@ public sealed partial class ShellAccessibilityTests
                         TimeSpan.FromSeconds(5)),
                     $"{id} stayed in the UIA control view after the overlay closed");
             }
-        }
-        finally
+        }, () =>
         {
             if (process is not null && !process.HasExited)
             {
@@ -6351,7 +6295,7 @@ public sealed partial class ShellAccessibilityTests
             catch (UnauthorizedAccessException)
             {
             }
-        }
+        });
     }
 
     /// <summary>
@@ -6382,7 +6326,7 @@ public sealed partial class ShellAccessibilityTests
             "# Existing\n\nAlready here.\n");
 
         Process? process = null;
-        try
+        GateJourney.Run(nameof(Templates_PickerPromptsCreateAndCancel_AreClean), logDirectory, () =>
         {
             var startInfo = new ProcessStartInfo(SlateWindowsExe())
             {
@@ -6715,13 +6659,7 @@ public sealed partial class ShellAccessibilityTests
                 "---\ndescription: Journey fixture\n---\n# Journey Note\n\n"
                 + "Topic: Quarterly sync\nNotes: \n\nCafé MARKend\n",
                 saved);
-        }
-        catch (Exception)
-        {
-            PreserveEvidence(nameof(Templates_PickerPromptsCreateAndCancel_AreClean), logDirectory);
-            throw;
-        }
-        finally
+        }, () =>
         {
             if (process is not null && !process.HasExited)
             {
@@ -6741,7 +6679,7 @@ public sealed partial class ShellAccessibilityTests
             catch (UnauthorizedAccessException)
             {
             }
-        }
+        });
     }
 
     /// <summary>
@@ -6768,7 +6706,7 @@ public sealed partial class ShellAccessibilityTests
             "# Existing\n\nAlready here.\n");
 
         Process? process = null;
-        try
+        GateJourney.Run(nameof(FileManagement_CreateRenameDuplicateMoveDelete_IsClean), logDirectory, () =>
         {
             var startInfo = new ProcessStartInfo(SlateWindowsExe())
             {
@@ -7011,13 +6949,7 @@ public sealed partial class ShellAccessibilityTests
             Assert.True(File.Exists(Path.Combine(vaultRoot, "existing.md")));
             Assert.True(
                 File.Exists(Path.Combine(vaultRoot, "arch", "journey copy.md")));
-        }
-        catch (Exception)
-        {
-            PreserveEvidence(nameof(FileManagement_CreateRenameDuplicateMoveDelete_IsClean), logDirectory);
-            throw;
-        }
-        finally
+        }, () =>
         {
             if (process is not null && !process.HasExited)
             {
@@ -7037,7 +6969,7 @@ public sealed partial class ShellAccessibilityTests
             catch (UnauthorizedAccessException)
             {
             }
-        }
+        });
     }
 
     [Theory]
@@ -7058,7 +6990,7 @@ public sealed partial class ShellAccessibilityTests
             CopyCanvasFixture("sample.canvas", Path.Combine(vaultRoot, "sample.canvas"));
         }
         Process? process = null;
-        try
+        GateJourney.Run(nameof(TrashCancellation_WhileStructuralLockIsHeld_IsReachableAndPreservesFocus), logDirectory, () =>
         {
             var startInfo = new ProcessStartInfo(SlateWindowsExe()) { UseShellExecute = false };
             ShellLaunch.ApplyDeviceState(startInfo);
@@ -7138,13 +7070,7 @@ public sealed partial class ShellAccessibilityTests
             AssertTrashProgressAbsent(window, automation);
             Assert.Equal("# Keep\n", GateFile.ReadText(Path.Combine(vaultRoot, "keep.md")));
             blocker.Unlock(0, long.MaxValue);
-        }
-        catch (Exception)
-        {
-            PreserveEvidence(nameof(TrashCancellation_WhileStructuralLockIsHeld_IsReachableAndPreservesFocus), logDirectory);
-            throw;
-        }
-        finally
+        }, () =>
         {
             if (process is not null && !process.HasExited)
             {
@@ -7159,7 +7085,7 @@ public sealed partial class ShellAccessibilityTests
                 catch (IOException) { }
                 catch (UnauthorizedAccessException) { }
             }
-        }
+        });
     }
 
     private static void AssertTrashProgressAbsent(Window window, UIA3Automation automation)
@@ -7405,7 +7331,7 @@ public sealed partial class ShellAccessibilityTests
             Path.Combine(vaultRoot, "note.md"), "# Note\n\nBody.\n");
 
         Process? process = null;
-        try
+        GateJourney.Run(nameof(CanvasAuthoring_NewCanvasCardEditorAndUndo_AreReachable), logDirectory, () =>
         {
             var startInfo = new ProcessStartInfo(SlateWindowsExe())
             {
@@ -7623,13 +7549,7 @@ public sealed partial class ShellAccessibilityTests
                     },
                     TimeSpan.FromSeconds(15)),
                 "Ctrl+Z did not undo the committed edit");
-        }
-        catch (Exception)
-        {
-            PreserveEvidence(nameof(CanvasAuthoring_NewCanvasCardEditorAndUndo_AreReachable), logDirectory);
-            throw;
-        }
-        finally
+        }, () =>
         {
             if (process is not null && !process.HasExited)
             {
@@ -7649,7 +7569,7 @@ public sealed partial class ShellAccessibilityTests
             catch (UnauthorizedAccessException)
             {
             }
-        }
+        });
     }
 
 
@@ -7672,7 +7592,7 @@ public sealed partial class ShellAccessibilityTests
             Path.Combine(vaultRoot, "note.md"), "# Note\n\nBody.\n");
 
         Process? process = null;
-        try
+        GateJourney.Run(nameof(CanvasMarks_ToggleListJumpDeleteAndUndo_AreReachable), logDirectory, () =>
         {
             var startInfo = new ProcessStartInfo(SlateWindowsExe())
             {
@@ -7938,8 +7858,7 @@ public sealed partial class ShellAccessibilityTests
             Assert.True(
                 SpinWait.SpinUntil(() => Rows().Length == 3, TimeSpan.FromSeconds(10)),
                 "Ctrl+Z from the landed row never restored the deleted card");
-        }
-        finally
+        }, () =>
         {
             try
             {
@@ -7957,7 +7876,7 @@ public sealed partial class ShellAccessibilityTests
             catch (UnauthorizedAccessException)
             {
             }
-        }
+        });
     }
 
     /// <summary>§G2 TG2-9 (G2-13): the VERB RESIDUE journey — one launch,
@@ -7988,7 +7907,7 @@ public sealed partial class ShellAccessibilityTests
             Path.Combine(vaultRoot, "note.md"), "# Note\n\nBody.\n");
 
         Process? process = null;
-        try
+        GateJourney.Run(nameof(CanvasVerbs_GroupConnectDuplicateLinkConvertAndUndo_AreReachable), logDirectory, () =>
         {
             var startInfo = new ProcessStartInfo(SlateWindowsExe())
             {
@@ -8531,8 +8450,7 @@ public sealed partial class ShellAccessibilityTests
                 "canvas undo took the note with it (G2D-3 says it stays); files: "
                 + string.Join(" | ", FilesTreeNames()) + "; before the chain: "
                 + string.Join(" | ", filesWithNote));
-        }
-        finally
+        }, () =>
         {
             try
             {
@@ -8550,7 +8468,7 @@ public sealed partial class ShellAccessibilityTests
             catch (UnauthorizedAccessException)
             {
             }
-        }
+        });
     }
 
     /// <summary>
@@ -8589,7 +8507,7 @@ public sealed partial class ShellAccessibilityTests
             Path.Combine(vaultRoot, "note.md"), "# Note\n\nBody.\n");
 
         Process? process = null;
-        try
+        GateJourney.Run(nameof(CanvasModes_MoveResizeAndConnectPicker_AreReachable), logDirectory, () =>
         {
             var startInfo = new ProcessStartInfo(SlateWindowsExe())
             {
@@ -8723,8 +8641,7 @@ public sealed partial class ShellAccessibilityTests
                             "CanvasCardPickerSheet")) is null,
                     TimeSpan.FromSeconds(10)),
                 "Escape never closed the picker sheet");
-        }
-        finally
+        }, () =>
         {
             try
             {
@@ -8742,7 +8659,7 @@ public sealed partial class ShellAccessibilityTests
             catch (UnauthorizedAccessException)
             {
             }
-        }
+        });
     }
 
     [Fact]
@@ -8768,7 +8685,7 @@ public sealed partial class ShellAccessibilityTests
             Path.Combine(vaultRoot, "note.md"), "# Note\n\nBody.\n");
 
         Process? process = null;
-        try
+        GateJourney.Run(nameof(CanvasSurfaces_OutlineTreeSelectionAndActivation_AreClean), logDirectory, () =>
         {
             var startInfo = new ProcessStartInfo(SlateWindowsExe())
             {
@@ -8965,13 +8882,7 @@ public sealed partial class ShellAccessibilityTests
                     automation.ConditionFactory.ByControlType(ControlType.ListItem)));
 
             AssertAxeClean(process, "canvas-degraded");
-        }
-        catch (Exception)
-        {
-            PreserveEvidence(nameof(CanvasSurfaces_OutlineTreeSelectionAndActivation_AreClean), logDirectory);
-            throw;
-        }
-        finally
+        }, () =>
         {
             if (process is not null && !process.HasExited)
             {
@@ -8991,7 +8902,7 @@ public sealed partial class ShellAccessibilityTests
             catch (UnauthorizedAccessException)
             {
             }
-        }
+        });
     }
 
     /// <summary>
@@ -9025,7 +8936,7 @@ public sealed partial class ShellAccessibilityTests
         CopyCanvasFixture("sample.canvas", Path.Combine(vaultRoot, "sample.canvas"));
 
         Process? process = null;
-        try
+        GateJourney.Run(nameof(CanvasSurfaces_TableGridSortSelectionAndActivation_AreClean), logDirectory, () =>
         {
             var startInfo = new ProcessStartInfo(SlateWindowsExe())
             {
@@ -9198,13 +9109,7 @@ public sealed partial class ShellAccessibilityTests
                             tableDraft.Patterns.Value.Pattern.Value.Value),
                     TimeSpan.FromSeconds(10)),
                 "activating a table row never opened the editor's text");
-        }
-        catch (Exception)
-        {
-            PreserveEvidence(nameof(CanvasSurfaces_TableGridSortSelectionAndActivation_AreClean), logDirectory);
-            throw;
-        }
-        finally
+        }, () =>
         {
             if (process is not null && !process.HasExited)
             {
@@ -9224,7 +9129,7 @@ public sealed partial class ShellAccessibilityTests
             catch (UnauthorizedAccessException)
             {
             }
-        }
+        });
     }
 
     /// <summary>
@@ -9296,7 +9201,7 @@ public sealed partial class ShellAccessibilityTests
         CopyCanvasFixture("sample.canvas", Path.Combine(vaultRoot, "sample.canvas"));
 
         Process? process = null;
-        try
+        GateJourney.Run(nameof(CanvasSurfaces_NavigatorFilterAndWhereAmI_AreClean), logDirectory, () =>
         {
             var startInfo = new ProcessStartInfo(SlateWindowsExe())
             {
@@ -9424,13 +9329,7 @@ public sealed partial class ShellAccessibilityTests
                             "CanvasWhereAmIPanel")) is null,
                     TimeSpan.FromSeconds(10)),
                 "Escape did not consume the surface rung and close the panel");
-        }
-        catch (Exception)
-        {
-            PreserveEvidence(nameof(CanvasSurfaces_NavigatorFilterAndWhereAmI_AreClean), logDirectory);
-            throw;
-        }
-        finally
+        }, () =>
         {
             if (process is not null && !process.HasExited)
             {
@@ -9450,7 +9349,7 @@ public sealed partial class ShellAccessibilityTests
             catch (UnauthorizedAccessException)
             {
             }
-        }
+        });
     }
 
     /// <summary>§D TD-7: the visual board's journey — the container
@@ -9474,7 +9373,7 @@ public sealed partial class ShellAccessibilityTests
         CopyCanvasFixture("sample.canvas", Path.Combine(vaultRoot, "sample.canvas"));
 
         Process? process = null;
-        try
+        GateJourney.Run(nameof(CanvasSurfaces_VisualBoardPeersAndZoom_AreClean), logDirectory, () =>
         {
             var startInfo = new ProcessStartInfo(SlateWindowsExe())
             {
@@ -9681,13 +9580,7 @@ public sealed partial class ShellAccessibilityTests
             AssertTheSeatIsOnTheBoard(board, "Evidence so far", "DOWN onto a dimmed card");
             PressKey(VirtualKeyShort.UP);
             AssertTheSeatIsOnTheBoard(board, "Core question", "UP from a dimmed card");
-        }
-        catch (Exception)
-        {
-            PreserveEvidence(nameof(CanvasSurfaces_VisualBoardPeersAndZoom_AreClean), logDirectory);
-            throw;
-        }
-        finally
+        }, () =>
         {
             process?.Kill(entireProcessTree: true);
             process?.Dispose();
@@ -9698,7 +9591,7 @@ public sealed partial class ShellAccessibilityTests
             catch (IOException)
             {
             }
-        }
+        });
     }
 
     /// <summary>
@@ -9857,7 +9750,7 @@ public sealed partial class ShellAccessibilityTests
         CopyCanvasFixture("sample.canvas", Path.Combine(vaultRoot, "sample.canvas"));
 
         Process? process = null;
-        try
+        GateJourney.Run(nameof(Canvas_ContextMenus_OpenTheCardMenuByKeyboard), logDirectory, () =>
         {
             var startInfo = new ProcessStartInfo(SlateWindowsExe())
             {
@@ -9967,13 +9860,7 @@ public sealed partial class ShellAccessibilityTests
                     "Text card \"Unfiled thought\"",
                 ],
                 "Toggle Mark from the rows' and the seated cards' menus");
-        }
-        catch (Exception)
-        {
-            PreserveEvidence(nameof(Canvas_ContextMenus_OpenTheCardMenuByKeyboard), logDirectory);
-            throw;
-        }
-        finally
+        }, () =>
         {
             process?.Kill(entireProcessTree: true);
             process?.Dispose();
@@ -9984,7 +9871,7 @@ public sealed partial class ShellAccessibilityTests
             catch (IOException)
             {
             }
-        }
+        });
     }
 
     /// <summary>R-12: exactly these outline rows carry the mark — the cards
@@ -10160,7 +10047,7 @@ public sealed partial class ShellAccessibilityTests
         File.WriteAllText(Path.Combine(vaultRoot, "Gamma.md"), "# Gamma\n\nLinks to [[Alpha]] and [[Missing Note]].\n");
 
         Process? process = null;
-        try
+        GateJourney.Run(nameof(GraphSurfaces_TableSortSelectionAndActivation_AreClean), logDirectory, () =>
         {
             var startInfo = new ProcessStartInfo(SlateWindowsExe())
             {
@@ -10302,8 +10189,7 @@ public sealed partial class ShellAccessibilityTests
                             .Any(tab => tab.Name.StartsWith("Alpha", StringComparison.Ordinal)),
                     TimeSpan.FromSeconds(10)),
                 "the Alpha note never opened");
-        }
-        finally
+        }, () =>
         {
             if (process is { HasExited: false })
             {
@@ -10321,7 +10207,7 @@ public sealed partial class ShellAccessibilityTests
             catch (UnauthorizedAccessException)
             {
             }
-        }
+        });
     }
 
     /// <summary>
@@ -10432,7 +10318,7 @@ public sealed partial class ShellAccessibilityTests
         }
 
         Process? process = null;
-        try
+        GateJourney.Run(nameof(GraphSurfaces_NavigatorFilterAndWhereAmI_AreClean), logDirectory, () =>
         {
             var startInfo = new ProcessStartInfo(SlateWindowsExe())
             {
@@ -10642,8 +10528,7 @@ public sealed partial class ShellAccessibilityTests
             Assert.NotEqual(standardFirstName, terseFirstName);
 
             AssertAxeClean(process, "graph-navigator");
-        }
-        finally
+        }, () =>
         {
             if (process is { HasExited: false })
             {
@@ -10661,7 +10546,7 @@ public sealed partial class ShellAccessibilityTests
             catch (UnauthorizedAccessException)
             {
             }
-        }
+        });
     }
 
     /// <summary>
@@ -10756,7 +10641,7 @@ public sealed partial class ShellAccessibilityTests
         }
 
         Process? process = null;
-        try
+        GateJourney.Run(nameof(GraphInspector_FiltersGroupsAndForces_AreClean), logDirectory, () =>
         {
             var startInfo = new ProcessStartInfo(SlateWindowsExe())
             {
@@ -11014,13 +10899,7 @@ public sealed partial class ShellAccessibilityTests
                 SpinWait.SpinUntil(() => FocusIsInside(automation, "GraphInspector"), TimeSpan.FromSeconds(10)),
                 $"the show did not move the keys into the pane; focus is {DescribeFocusedElement(automation)}");
             AssertAxeClean(process, "graph-inspector");
-        }
-        catch (Exception)
-        {
-            PreserveEvidence(nameof(GraphInspector_FiltersGroupsAndForces_AreClean), logDirectory);
-            throw;
-        }
-        finally
+        }, () =>
         {
             if (process is { HasExited: false })
             {
@@ -11038,7 +10917,7 @@ public sealed partial class ShellAccessibilityTests
             catch (UnauthorizedAccessException)
             {
             }
-        }
+        });
     }
 
     /// <summary>
@@ -11122,7 +11001,7 @@ public sealed partial class ShellAccessibilityTests
         }
 
         Process? process = null;
-        try
+        GateJourney.Run(nameof(GraphSurfaces_DiagramPeersTiersAndZoom_AreClean), logDirectory, () =>
         {
             var startInfo = new ProcessStartInfo(SlateWindowsExe())
             {
@@ -11373,8 +11252,7 @@ public sealed partial class ShellAccessibilityTests
             Assert.StartsWith(first.Label, currentRow.Properties.Name.Value, StringComparison.Ordinal);
 
             AssertAxeClean(process, "graph-diagram");
-        }
-        finally
+        }, () =>
         {
             if (process is { HasExited: false })
             {
@@ -11392,7 +11270,7 @@ public sealed partial class ShellAccessibilityTests
             catch (UnauthorizedAccessException)
             {
             }
-        }
+        });
     }
 
     /// <summary>The diagram's row copy over a topology entry —
@@ -11548,7 +11426,7 @@ public sealed partial class ShellAccessibilityTests
         }
 
         Process? process = null;
-        try
+        GateJourney.Run(nameof(GraphConnections_LeafWalkDepthAndReRoot_AreClean), logDirectory, () =>
         {
             var startInfo = new ProcessStartInfo(SlateWindowsExe())
             {
@@ -11935,13 +11813,7 @@ public sealed partial class ShellAccessibilityTests
                 $"the leaf re-rooted from the table did not take focus; focus is {DescribeFocusedElement(automation)}");
 
             AssertAxeClean(process, "graph-connections");
-        }
-        catch (Exception)
-        {
-            PreserveEvidence(nameof(GraphConnections_LeafWalkDepthAndReRoot_AreClean), logDirectory);
-            throw;
-        }
-        finally
+        }, () =>
         {
             if (process is { HasExited: false })
             {
@@ -11959,7 +11831,7 @@ public sealed partial class ShellAccessibilityTests
             catch (UnauthorizedAccessException)
             {
             }
-        }
+        });
     }
 
     private static string RenderGraph(uniffi.slate_uniffi.GraphA11yEvent @event) =>

@@ -87,7 +87,7 @@ public sealed partial class ShellAccessibilityTests
         // #1326: the evidence records what happened, never a capture that did not.
         string registered = NotRegistered;
         ListenerOutcome outcome = ListenerOutcome.Aborted;
-        try
+        GateJourney.Run(() => (nameof(Announcements_ReachADesktopScopedListenerFromLaunch), Path.GetDirectoryName(logFile) ?? string.Empty), () =>
         {
             using var automation = new UIA3Automation();
             // BEFORE the launch, on the root: the window does not exist yet,
@@ -187,8 +187,7 @@ public sealed partial class ShellAccessibilityTests
                     $"slate-accessibility-announcement.{index + 1}")),
                 fromSlate.Select(notification => (notification.Kind, notification.Processing, notification.ActivityId)));
             outcome = ListenerOutcome.Completed;
-        }
-        finally
+        }, () =>
         {
             int slateId = process?.Id ?? -1;
             WriteAnnouncementEvidence(
@@ -208,7 +207,7 @@ public sealed partial class ShellAccessibilityTests
             }
 
             try { Directory.Delete(testRoot, recursive: true); } catch (IOException) { }
-        }
+        });
     }
 
     /// <summary>How long the launch switch holds the status provider absent
