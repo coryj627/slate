@@ -5222,8 +5222,8 @@ public sealed class TestWaitCensus
     // with such an arm is an untimed park, as such a wait is: 5a names it
     // by its member and its operand's tokens (AwaitKeyOf) until it waits
     // with the park bound, and 5c reads the Task or the semaphore an arm waits on. Only
-    // UntimedAwaitPins holds one, at most UntimedAwaitsOnMain, each until
-    // 46-29c part 2 fixes it. A timed Task.WaitAsync throws when it runs
+    // UntimedAwaitPins could hold one; it is empty and takes no new entry.
+    // A timed Task.WaitAsync throws when it runs
     // out, so its answer is used; it parks only where a catch in its own
     // function swallows the expiry (no filter; every exception, Exception
     // or TimeoutException; no throw in its block), and then 5a holds its
@@ -5349,40 +5349,25 @@ public sealed class TestWaitCensus
     /// none, as main has none.</summary>
     private const int UntimedParksOnMain = 0;
 
-    /// <summary>#2168: the unit project's untimed awaits, each named until
-    /// 46-29c part 2 fixes it, with the reason it waits (its Ends). An entry
-    /// names a member, an await in it (its operand, as
-    /// <see cref="AwaitKeyOf"/> reads it) and the gate 5c follows (empty
-    /// where 5c reads none); its count is that await's parks in the member.
-    /// An entry holds untimed awaits only, under 5a (counted by member and
-    /// await) and 5c (a filter by member, await and gate). Other open work
-    /// holds their files. Its ceiling is <see cref="UntimedAwaitsOnMain"/>,
-    /// so a new untimed await fails 5a by name.</summary>
-    private static readonly (string File, string Member, string Wait, string Gate, int Count, string Ends)[] UntimedAwaitPins =
-    [
-        ("FilesStatusLineTests.cs", "AHeldReadFailureStaysTheTreesOwn", "release.Task.WaitAsync(token).ConfigureAwait(false)", "release.Task", 1,
-            UntimedAwaitFix + "a token only, and the release stands inline after an assert"),
-        ("FilesStatusLineTests.cs", "ACancelledRefreshPutsBackTheLine", "Task.Delay(Timeout.InfiniteTimeSpan,token).ConfigureAwait(false)", "", 1,
-            UntimedAwaitFix + "an endless delay that only the refresh's cancel ends"),
-        ("FilesStatusLineTests.cs", "ALineWrittenWhileTheRefreshRanWins", "release.Task.WaitAsync(token).ConfigureAwait(false)", "release.Task", 1,
-            UntimedAwaitFix + "a token only, and the release stands inline after an assert"),
-        ("FilesStatusLineTests.cs", "AFieldOfSpacesUnderARefreshLeavesTheLineEmptySilently", "release.Task.WaitAsync(token).ConfigureAwait(false)", "release.Task", 1,
-            UntimedAwaitFix + "a token only, and the cancelled arm never sets the release"),
-        ("RescanTests.cs", "AParkedCanvasReloadHoldsTheSentence", "parked.Task", "parked.Task", 1,
-            UntimedAwaitFix + "no limit, and the release stands inline after two asserts"),
-        ("RescanTests.cs", "AParkedDependentPublicationHoldsTheSentence", "parked.Task", "parked.Task", 1,
-            UntimedAwaitFix + "no limit, and the release stands inline after two asserts"),
-        ("RevealInFilesTests.cs", "RunAfter", "gate.WaitAsync(token).ConfigureAwait(false)", "", 1,
-            UntimedAwaitFix + "a token only; the host's Dispose releases the gate"),
-    ];
+    /// <summary>#2168: the unit project's untimed awaits, named as
+    /// <see cref="UntimedParkPins"/> names its parks. An entry names a
+    /// member, an await in it (its operand, as <see cref="AwaitKeyOf"/>
+    /// reads it) and the gate 5c follows (empty where 5c reads none); its
+    /// count is that await's parks in the member. An entry holds untimed
+    /// awaits only, under 5a (counted by member and await) and 5c (a filter
+    /// by member, await and gate). The list is empty, since every await on
+    /// main that the census reads waits with the park bound, and it stays as the
+    /// ceiling: it takes no entry (<see cref="UntimedAwaitsOnMain"/>), so a
+    /// new untimed await fails 5a by name.</summary>
+    private static readonly (string File, string Member, string Wait, string Gate, int Count, string Ends)[] UntimedAwaitPins = [];
 
     /// <summary>What an untimed await's Ends starts with: the part that
     /// fixes it, before the reason it waits.</summary>
     private const string UntimedAwaitFix = "fixed in 46-29c part 2: ";
 
     /// <summary>The untimed awaits <see cref="UntimedAwaitPins"/> may hold:
-    /// the seven in files other open work holds.</summary>
-    private const int UntimedAwaitsOnMain = 7;
+    /// none, as main has none.</summary>
+    private const int UntimedAwaitsOnMain = 0;
 
     /// <summary>The gate's bounded <c>Thread.Join</c> calls on main, read by
     /// name: a new one is read and added here.</summary>
@@ -5639,8 +5624,8 @@ public sealed class TestWaitCensus
     /// <summary>#2168: an untimed await's entry names its await as the
     /// census reads it, a gate that is empty, the await itself or its
     /// receiver, and why it waits for 46-29c part 2, once per member, await
-    /// and gate, and the list holds no more than the seven awaits main
-    /// has.</summary>
+    /// and gate, and the list holds no more untimed awaits than main has,
+    /// which is none.</summary>
     [Fact]
     public void TheUntimedAwaitsAreNamedUntilTheirFix()
     {
@@ -5703,19 +5688,17 @@ public sealed class TestWaitCensus
         Assert.StartsWith("stale: Planted.cs (Unnamed: Task.Delay(Timeout.InfiniteTimeSpan,token)) has 1 and the list holds 2", stale, StringComparison.Ordinal);
     }
 
-    /// <summary>#2168: an untimed await added back outside the named list is
-    /// new under 5a against the unit project's lists, and keeps its shut
-    /// gate under 5c. On a planted source every real entry is stale, as the
-    /// awaits they name stand in other files.</summary>
+    /// <summary>#2168: the named lists are empty and take no entry, so an
+    /// untimed await added back anywhere in the unit project is new under
+    /// 5a and keeps its shut gate under 5c.</summary>
     [Fact]
     public void AnUntimedAwaitAddedBackFailsTheList()
     {
+        Assert.Empty(UntimedAwaitPins);
         (IReadOnlyList<ClockSite> untimed, IReadOnlyList<ClockSite> shut) =
             PlantUntimed("void Added() { var held = new TaskCompletionSource(); seam.HookForTests = async () => { await held.Task; }; }");
-        IReadOnlyList<string> faults = UntimedListFaults(untimed, UntimedNamedOf(UnitProject));
-        string added = Assert.Single(faults, fault => fault.StartsWith("new: ", StringComparison.Ordinal));
+        string added = Assert.Single(UntimedListFaults(untimed, UntimedNamedOf(UnitProject)));
         Assert.StartsWith("new: Planted.cs (Added: held.Task) has 1 and the list holds 0", added, StringComparison.Ordinal);
-        Assert.Equal(UntimedNamedOf(UnitProject).Length, faults.Count(fault => fault.StartsWith("stale: ", StringComparison.Ordinal)));
         ClockSite stillShut = Assert.Single(UntimedShutUnnamed(shut, UntimedNamedOf(UnitProject)));
         Assert.Equal("Added: held.Task on held.Task", stillShut.Member);
     }
@@ -10038,6 +10021,8 @@ public sealed class TestWaitCensus
         { "a hold on a gate released only inline", UnitProject, "sealed class C { private readonly ManualResetEventSlim held = new(false); public void Hook() { _ = SlateWindows.Tests.Parks.Hold(held, CancellationToken.None); } public void Then() { Assert.True(true); held.Set(); } }", "5c" },
         { "a hold on tcs.Task with TrySetResult in a finally", UnitProject, "sealed class C { private readonly TaskCompletionSource tcs = new(); public void Hook() { _ = SlateWindows.Tests.Parks.Hold(tcs.Task, CancellationToken.None); } public void Then() { try { } finally { tcs.TrySetResult(); } } }", "clean" },
         { "a hold on tcs.Task completed inline", UnitProject, "sealed class C { private readonly TaskCompletionSource tcs = new(); public void Hook() { _ = SlateWindows.Tests.Parks.Hold(tcs.Task, CancellationToken.None); } public void Then() { tcs.TrySetResult(); } }", "5c" },
+        { "SemaphoreSlim.Wait with the park bound and the fact's token, released in a finally", UnitProject, "sealed class C { private readonly SemaphoreSlim held = new(0); public void Hook() { _ = held.Wait(SlateWindows.Tests.Parks.Bound, SlateWindows.Tests.StaThread.Current); } public void Then() { try { } finally { held.Release(); } } }", "clean" },
+        { "the same released only inline", UnitProject, "sealed class C { private readonly SemaphoreSlim held = new(0); public void Hook() { _ = held.Wait(SlateWindows.Tests.Parks.Bound, SlateWindows.Tests.StaThread.Current); } public void Then() { Assert.True(true); held.Release(); } }", "5c" },
         { "token.WaitHandle with the source cancelled in the owner's Dispose", UnitProject, "sealed class C : IDisposable { private readonly CancellationTokenSource source = new(); private static void Hook(CancellationToken token) { _ = token.WaitHandle.WaitOne(SlateWindows.Tests.Parks.Bound); } public void Then() { _ = Task.Run(() => Hook(source.Token)); } public void Dispose() => source.Cancel(); }", "clean" },
         { "(c ? a : b) with a in a finally and b inline", UnitProject, "sealed class C { private readonly ManualResetEventSlim a = new(false); private readonly ManualResetEventSlim b = new(false); private bool c = true; public void Hook() { _ = (c ? a : b).Wait(SlateWindows.Tests.Parks.Bound); } public void Then() { try { } finally { a.Set(); } b.Set(); } }", "5c" },
         { "other.Gate released in its type's Dispose", UnitProject, "sealed class Owner : IDisposable { public ManualResetEventSlim Gate { get; } = new(false); public void Dispose() => Gate.Set(); } sealed class C { private readonly Owner other = new(); public void Hook() { _ = other.Gate.Wait(SlateWindows.Tests.Parks.Bound); } }", "clean" },
@@ -10238,6 +10223,7 @@ public sealed class TestWaitCensus
         // so 5c does not read them; a Barrier is a gate with no release 5c
         // counts (ReleaseNames has no Barrier member), so its row is 5a+5c.
         { "SemaphoreSlim.Wait", UnitProject, "sealed class W : IDisposable { private readonly SemaphoreSlim held = new(0); public void Hook() { _ = held.Wait(TimeSpan.FromSeconds(30)); } public void Dispose() => held.Release(); }", "5a" },
+        { "SemaphoreSlim.Wait with a token", UnitProject, "sealed class W : IDisposable { private readonly SemaphoreSlim held = new(0); public void Hook() { _ = held.Wait(TimeSpan.FromSeconds(30), CancellationToken.None); } public void Dispose() => held.Release(); }", "5a" },
         { "CountdownEvent.Wait (ruling (c))", UnitProject, "sealed class W : IDisposable { private readonly CountdownEvent held = new(1); public void Hook() { _ = held.Wait(TimeSpan.FromSeconds(30)); } public void Dispose() => held.Signal(); }", "5a" },
         { "Task.Wait", UnitProject, "sealed class W : IDisposable { private readonly TaskCompletionSource held = new(); public void Hook() { _ = held.Task.Wait(TimeSpan.FromSeconds(30)); } public void Dispose() => held.TrySetResult(); }", "5a" },
         { "Task.WaitAll", UnitProject, "sealed class W : IDisposable { private readonly TaskCompletionSource held = new(); public void Hook() { _ = Task.WaitAll([held.Task], TimeSpan.FromSeconds(30)); } public void Dispose() => held.TrySetResult(); }", "5a" },
