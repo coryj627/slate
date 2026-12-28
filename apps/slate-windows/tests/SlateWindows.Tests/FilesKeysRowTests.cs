@@ -249,6 +249,46 @@ public sealed class FilesKeysRowTests
         Assert.Equal("f/y.md", Assert.IsAssignableFrom<FileTreeNodeViewModel>(afterCommand.DataContext).Path);
     });
 
+    /// <summary>The dual pane's own landing after an ordinary pick. tab: the keys on the list's
+    /// first row, where Tab lands them, with the folder selected in the tree. arrow: Down moved
+    /// them to the next row and selected it. The palette's close gives the keys back through the
+    /// pane's own landing, and they come back to the same row. Green before and after the
+    /// landing tries the sidebar's selected row: a tree folder is no row of the pane, and an
+    /// arrow's row is the list's own selection too.</summary>
+    [Theory]
+    [InlineData("tab")]
+    [InlineData("arrow")]
+    public void TheDualPanesLandingAfterATabOrArrowPickStaysOnItsRow(string pick) => RunSta(() =>
+    {
+        using var host = new ShownShell(("f/x.md", "# X\n"), ("f/y.md", "# Y\n"), ("f/z.md", "# Z\n"), ("b.md", "# B\n"));
+        using var pane = new KeysPane(host);
+        pane.Sidebar.IsDualPaneEnabled = true;
+        host.Settle();
+        pane.Select("f");
+        ListBoxItem first = pane.KeysOnListRow(pane.DualPane, "f/x.md");
+        string expected = "f/x.md";
+        if (pick == "arrow")
+        {
+            CommandPaletteTests.ThreadModifiers.Hold(
+                ModifierKeys.None,
+                () => Assert.True(Press(first, Key.Down), "Down on the dual pane's first row went unhandled"));
+            host.Settle();
+            expected = "f/y.md";
+        }
+
+        Assert.Equal(pick == "arrow" ? "f/y.md" : "f", pane.Sidebar.SelectedNode?.Path);
+
+        host.Lifecycle.Palette.Open();
+        host.Settle();
+        Assert.True(((UIElement)host.Shell.FindName("CommandPaletteOverlay")).IsKeyboardFocusWithin, "premise: the palette took no keys");
+        host.Lifecycle.Palette.Dismiss();
+        host.Settle();
+
+        ListBoxItem keys = Assert.IsAssignableFrom<ListBoxItem>(Keyboard.FocusedElement);
+        Assert.Same(pane.DualPane, ItemsControl.ItemsControlFromItemContainer(keys));
+        Assert.Equal(expected, Assert.IsAssignableFrom<FileTreeNodeViewModel>(keys.DataContext).Path);
+    });
+
     /// <summary>The keys leaving the Files pane for the editor give the actions back to the
     /// selection, and the name box back to its name; neither move says a line. Green on main
     /// too: it guards the leaving.</summary>
@@ -473,7 +513,7 @@ public sealed class FilesKeysRowTests
         Assert.All(pane.TagEdits, edit => Assert.Equal(new[] { "c.md" }, edit.Paths));
     });
 
-    /// <summary>The red team's F1 (a): a key pressed on a.md, which chooses it, then Duplicate by
+    /// <summary>A key pressed on a.md, which chooses it, then Duplicate by
     /// its button, then Delete by its button. The copy is the selection, its seat chooses it, and
     /// the name box names it, so the trash takes the copy. The change
     /// before this fix trashed the original, the row the keys had come from; main duplicated the
@@ -497,7 +537,7 @@ public sealed class FilesKeysRowTests
         pane.AssertOnDisk("a.md", "a copy.md", "b.md");
     });
 
-    /// <summary>The red team's F1 (a), the name box: a key pressed on a.md, which chooses it,
+    /// <summary>The name box: a key pressed on a.md, which chooses it,
     /// then Duplicate by its button, then a new name
     /// typed over the copy's name in the name box, and Enter. The copy is renamed and the
     /// original keeps its name. The change before this fix renamed the original.</summary>
@@ -522,7 +562,7 @@ public sealed class FilesKeysRowTests
         pane.AssertOnDisk("a.md", "b.md");
     });
 
-    /// <summary>The red team's F1 (b): Move To of a checked row, then Rename by its button. The
+    /// <summary>Move To of a checked row, then Rename by its button. The
     /// moved row is the selection and the name box names it, so Rename takes it. The change
     /// before this fix renamed the row the keys had come from. Green on main, a guard.</summary>
     [Fact]
@@ -557,7 +597,7 @@ public sealed class FilesKeysRowTests
         pane.AssertOnDisk("a.md", "b.md");
     });
 
-    /// <summary>The red team's F2: the keys Tabbed from a dual pane row a key chose to Delete,
+    /// <summary>The keys Tabbed from a dual pane row a key chose to Delete,
     /// then the dual pane turned off. No shown list holds the chosen row, so Delete goes off under
     /// them and the palette's Delete row has the sentence it says for an unavailable command.
     /// The change before this fix trashed the hidden row; main took the folder selected behind
@@ -581,7 +621,7 @@ public sealed class FilesKeysRowTests
         Assert.Equal(SlateCommandRegistrar.UnavailableReason, SlateCommandRegistrar.DisabledReason(host.Lifecycle, ChordTable.Ids.DeleteEntry));
     });
 
-    /// <summary>The red team's F3, the filter: the keys moved from a tree row a key chose to the
+    /// <summary>The filter: the keys moved from a tree row a key chose to the
     /// filter field,
     /// and a filter typed that leaves the row out. The filter hides the tree, so no shown list
     /// holds the row: Delete and Copy path go off, and the palette's Delete row has the sentence.
@@ -609,7 +649,7 @@ public sealed class FilesKeysRowTests
         Assert.Equal(new[] { "b.md" }, pane.Copied);
     });
 
-    /// <summary>The red team's F3, Collapse All: the keys Tabbed from a row inside a folder to
+    /// <summary>Collapse All: the keys Tabbed from a row inside a folder to
     /// Delete, then Collapse All. The closed folder hides the row, so Delete goes off under the
     /// keys and the palette's Delete row has the sentence. The change before this fix took the
     /// hidden row; main took the selection.</summary>
@@ -631,7 +671,7 @@ public sealed class FilesKeysRowTests
         Assert.Equal(SlateCommandRegistrar.UnavailableReason, SlateCommandRegistrar.DisabledReason(host.Lifecycle, ChordTable.Ids.DeleteEntry));
     });
 
-    /// <summary>The red team's F4: the keys on a date group's header, a pin set in the vault. A
+    /// <summary>The keys on a date group's header, a pin set in the vault. A
     /// header holds no folder of its own, so Unpin All in Folder is off there and the palette has
     /// the sentence for it; the pin stays. Main and the change before this fix unpinned in the
     /// selection's folder.</summary>
@@ -655,7 +695,7 @@ public sealed class FilesKeysRowTests
         Assert.Contains("a.md", pane.Sidebar.PinnedForTests);
     });
 
-    /// <summary>The red team's F7: the row the keys came from rebuilt by a grouping change, the
+    /// <summary>The row the keys came from rebuilt by a grouping change, the
     /// keys meanwhile in the filter field, and its date group then closed, with the selection
     /// b.md inside it, so WPF's tree selects the group's header. The rebuilt row is hidden and
     /// never takes the selection; the header, chosen as main selects it, needs no file, so Copy
@@ -684,7 +724,7 @@ public sealed class FilesKeysRowTests
         Assert.NotEqual("a.md", pane.Sidebar.SelectedNode?.Path);
     });
 
-    /// <summary>The red team's F8: Escape in the name box during an import, the box naming the
+    /// <summary>Escape in the name box during an import, the box naming the
     /// filter result the keys came from, no row selected. The box gives back the result's name
     /// and the import keeps running. The change before this fix cancelled the import, whose
     /// Escape gate read only the selection; main never named the result in the box.</summary>
@@ -740,7 +780,7 @@ public sealed class FilesKeysRowTests
         pane.AssertOnDisk("f/x.md", "f/y.md", "f/y copy.md", "b.md");
     });
 
-    /// <summary>The filter edge, and the red team's N2 (d):
+    /// <summary>The filter edge:
     /// Duplicate by its button from a filter result, then Delete by its button. Duplicate stays
     /// on under the keys, and the record stays on the original result, so the trash takes the
     /// original. Main duplicated the selection hidden behind the result.</summary>
@@ -767,7 +807,7 @@ public sealed class FilesKeysRowTests
         pane.AssertOnDisk("alphaone.md", "alphaone copy.md", "alphatwo.md", "b.md");
     });
 
-    /// <summary>The red team's N1: Duplicate from the palette opened by its chord with the keys
+    /// <summary>Duplicate from the palette opened by its chord with the keys
     /// on a dual pane row, which chooses it, then Copy path from the palette. The copy is not the
     /// row the keys go back to, so Copy path copies the original's path. The keys are on the
     /// list's first row, unselected, where Tab lands them: the palette gives the keys back through
@@ -792,7 +832,7 @@ public sealed class FilesKeysRowTests
         Assert.Equal(new[] { "f/x.md" }, pane.Copied);
     });
 
-    /// <summary>The red team's N2 (a): Duplicate from the palette with the keys on a filter
+    /// <summary>Duplicate from the palette with the keys on a filter
     /// result, then Enter on the row the keys came from. Enter opens that row's note, the
     /// original. Red on main at its premise: main's Duplicate copies the selection hidden
     /// behind the result, so no alphaone copy is written. The change before this fix moved the
@@ -819,7 +859,7 @@ public sealed class FilesKeysRowTests
         Assert.Equal(new[] { "alphaone.md" }, pane.Opened);
     });
 
-    /// <summary>The red team's N2 (b): New note with the keys on a filter result. The create
+    /// <summary>New note with the keys on a filter result. The create
     /// arms the name box for the new note, and Enter renames the new note, the file the box
     /// names. Green on main, a guard: the change before this fix renamed the result.</summary>
     [Fact]
@@ -847,7 +887,7 @@ public sealed class FilesKeysRowTests
         pane.AssertOnDisk("alphaone.md", "alphatwo.md", "b.md");
     });
 
-    /// <summary>The red team's N3: Rename by its button with the keys from a dual pane row a key
+    /// <summary>Rename by its button with the keys from a dual pane row a key
     /// chose. The chosen row follows the rename to its new path, which the dual pane does not list (#2110), so
     /// Copy path is off with the palette's sentence. The undo brings the file back to its path,
     /// but the pane's row there is the one the rename left, which takes nothing until the pane
@@ -880,7 +920,7 @@ public sealed class FilesKeysRowTests
         Assert.False(pane.Sidebar.CopyPathCommand.CanExecute(null), "Copy path is on for the row the rename left, before the pane lists f again");
     });
 
-    /// <summary>The red team's N4, Expand loaded folders: as Collapse All's fact, the row chosen
+    /// <summary>Expand loaded folders: as Collapse All's fact, the row chosen
     /// by a key, then Expand
     /// loaded folders. The row is shown again, so Delete comes back on with no key moving, and
     /// it takes that row. Main took the selection; the change before this fix left Delete
@@ -908,7 +948,7 @@ public sealed class FilesKeysRowTests
         Assert.Equal(new[] { "f/x.md" }, pane.Staged);
     });
 
-    /// <summary>The red team's N4, the dual pane: as the fact that turns the dual pane off, the
+    /// <summary>The dual pane: as the fact that turns the dual pane off, the
     /// row chosen by a key, then
     /// on again. The dual pane lists the row once more, so Delete comes back on with no key
     /// moving, and it takes that row. Main took the folder selected behind it; the change
@@ -938,7 +978,7 @@ public sealed class FilesKeysRowTests
         Assert.Equal(new[] { "f/y.md" }, pane.Staged);
     });
 
-    /// <summary>The red team's N4, a folder closed under the date groups: the keys Tabbed from a
+    /// <summary>A folder closed under the date groups: the keys Tabbed from a
     /// row a key chose inside an open folder to Delete, Group by date turned on, the folder open and Delete on
     /// (the premise), then the folder closed. The closed folder hides the row, so the folder's
     /// own raise turns the Delete button off, and the palette's Delete row has the sentence. Main
@@ -968,7 +1008,7 @@ public sealed class FilesKeysRowTests
         Assert.Equal(SlateCommandRegistrar.UnavailableReason, SlateCommandRegistrar.DisabledReason(host.Lifecycle, ChordTable.Ids.DeleteEntry));
     });
 
-    /// <summary>The red team's N5: as
+    /// <summary>As
     /// <see cref="EscapeInTheNameBoxForAListRowDuringAnImportKeepsTheImport"/>, with a filter
     /// then typed that leaves the result out, so the row the keys came from is gone. The box still names a file
     /// Slate has, so its Escape is the box's: it gives back that file's name and the import
@@ -1008,7 +1048,7 @@ public sealed class FilesKeysRowTests
     /// off too, and Delete run anyway stages nothing: a.md and the copy stay on disk. Today
     /// opened, with no key moving, the copy is the row again and Copy path copies its path. Copy
     /// path, as in <see cref="ARebuiltRowInAClosedGroupIsNeverSeated"/>: its Execute does not ask
-    /// CanExecute, so the press reaches the refusal (the red team's C). Main copied the hidden
+    /// CanExecute, so the press reaches the refusal. Main copied the hidden
     /// copy's path at once; the change before this fix left the actions on a.md, the row the
     /// keys had arrived on.</summary>
     [Fact]
@@ -1057,7 +1097,7 @@ public sealed class FilesKeysRowTests
         Assert.Equal(new[] { "a copy.md" }, pane.Copied);
     });
 
-    /// <summary>The red team's A (i) and ruling A: New note with the keys on a filter
+    /// <summary>New note with the keys on a filter
     /// result, a name typed for it, then Rename by its button or the palette. While the box names
     /// the new note, Rename takes it, as the box's Enter does: the new note takes the name, the
     /// result keeps its own, and the sentence names the new note. Predicted green on main, whose
@@ -1080,7 +1120,7 @@ public sealed class FilesKeysRowTests
         AssertTheNewNoteTookTheName(host, pane, created, said, "alphaone.md", "alphatwo.md", "b.md");
     });
 
-    /// <summary>The red team's A (ii): as
+    /// <summary>As
     /// <see cref="RenameAfterANewNoteFromTheResultsRenamesTheNewNote"/>, from a dual pane row. The
     /// new note goes in the selected folder, open in the tree so the create can arm the box for
     /// it; Rename takes it, and the dual pane row keeps its name. Predicted green on main; the
@@ -1105,7 +1145,7 @@ public sealed class FilesKeysRowTests
         AssertTheNewNoteTookTheName(host, pane, created, said, "f/x.md", "f/y.md", "b.md");
     });
 
-    /// <summary>The red team's A (iii): Group by date on, Today closed, the keys on a.md in its
+    /// <summary>Group by date on, Today closed, the keys on a.md in its
     /// own group, then New note. The new note lands in the closed Today group with no row the
     /// keys can reach, so the keys stay on a.md; the box names the new note, and Rename takes
     /// it, not a.md. Predicted green on main; the change before this fix renamed a.md.</summary>
@@ -1137,7 +1177,7 @@ public sealed class FilesKeysRowTests
         AssertTheNewNoteTookTheName(host, pane, created, said, "a.md", "b.md");
     });
 
-    /// <summary>The red team's B: the keys on a.md's row, a new name typed, then Rename by its
+    /// <summary>The keys on a.md's row, a new name typed, then Rename by its
     /// button. Slate's own rename carries the record without asking the File actions' states, so
     /// the keys stay on Rename through its sentence, and the publication that lists aa.md asks
     /// again and finds Rename on. Predicted green on main; the change before this fix turned
@@ -1169,7 +1209,7 @@ public sealed class FilesKeysRowTests
         Assert.True(rename.IsEnabled, "Rename stayed off after the publication listed aa.md");
     });
 
-    /// <summary>The red team's E: the keys from a row a key chose in one of three open folders,
+    /// <summary>The keys from a row a key chose in one of three open folders,
     /// then into the
     /// filter field, then Collapse All. Each folder closed asks the File actions' states again;
     /// Collapse All holds them, so Delete's state changes once, at its end, for the state it ends
@@ -1203,7 +1243,7 @@ public sealed class FilesKeysRowTests
         Assert.False(pane.Sidebar.DeleteCommand.CanExecute(null), "Delete can still run for a row Collapse All hid");
     });
 
-    /// <summary>The red team's G: a pin set, the keys on a date group's header and a key pressed
+    /// <summary>A pin set, the keys on a date group's header and a key pressed
     /// there, which chooses it, then into the filter field, and Group by date turned off. The
     /// chosen header is gone, so no
     /// shown list holds their row: Unpin All in Folder is off with the palette's sentence, and a
@@ -1237,7 +1277,7 @@ public sealed class FilesKeysRowTests
         Assert.Single(pane.Said.Skip(said), e => e is A11yEvent.PaletteCommandUnavailable { Reason: SlateCommandRegistrar.UnavailableReason });
     });
 
-    /// <summary>The red team's H: the name box filled from the selected a.md, then a.md deleted
+    /// <summary>The name box filled from the selected a.md, then a.md deleted
     /// outside Slate and the rescan published. No list holds its row, so the box names no file:
     /// Escape in it during an import is the import's, as on main, and the import is cancelled.
     /// The change before this fix kept Escape for the box, which gave back the dead name, and the
@@ -1274,7 +1314,7 @@ public sealed class FilesKeysRowTests
         Assert.Equal(0, import.WorkerRuns);
     });
 
-    /// <summary>Codex rounds 2 and 3 on 46-65: Rename by its button renames a.md to b.md, and the
+    /// <summary>Rename by its button renames a.md to b.md, and the
     /// reader types c.md in the name box before the tree's publication lands. The rename carried
     /// the box to b.md, so the publication's seat of b.md keeps the name the reader typed, and
     /// Enter in the box then renames b.md to c.md. The second row moves the keys to the editor
@@ -1337,7 +1377,407 @@ public sealed class FilesKeysRowTests
         pane.AssertOnDisk("c.md", "x.md");
     });
 
-    /// <summary>Codex round 3 on 46-65, the box's Escape: f/sierra.md picked, a filter on, the
+    /// <summary>A pick made before the publication follows its file: with the dual pane on and docs selected,
+    /// docs is renamed to papers while the tree's work is held, and the reader picks the pane's
+    /// docs/b.md row with Down before the publication lands. That row's file moved, so the
+    /// publication's listing of papers seats papers/b.md in its place, silently, and the keys'
+    /// record and the name box follow it as Slate's own rename carries them. pick: the
+    /// selection is papers/b.md, a row of the new listing, and the keys land on that row, not
+    /// on the list's first: the relist took the list's own selection, so the pane's own landing
+    /// takes the sidebar's. Copy path then copies papers/b.md, and nothing is said or opened.
+    /// typed-name: the keys go to the name box and c.md is typed
+    /// there before the publication; Enter then renames papers/b.md to c.md. reused-path: box
+    /// is renamed to docs in the same held window, so a file is at docs/b.md again, and the
+    /// keys go to the editor before the publication; Delete then stages papers/b.md, never
+    /// docs/b.md, which stays on disk. Before, the selection stayed on the gone docs/b.md row:
+    /// the actions took a path that was gone or, once another file held it, that
+    /// file.</summary>
+    [Theory]
+    [InlineData("pick")]
+    [InlineData("typed-name")]
+    [InlineData("reused-path")]
+    public void AGoneDualPaneRowPickedBeforeThePublicationFollowsItsFile(string step) => RunSta(() =>
+    {
+        using var host = new ShownShell(("docs/a.md", "# A\n"), ("docs/b.md", "# B\n"), ("box/b.md", "# Box B\n"), ("z.md", "# Z\n"));
+        using var pane = new KeysPane(host);
+        pane.Sidebar.IsDualPaneEnabled = true;
+        host.Settle();
+        pane.Select("docs");
+        Assert.Equal(new[] { "docs/a.md", "docs/b.md" }, pane.Sidebar.DualPaneFiles.Select(row => row.Path));
+        pane.HoldTreeWork();
+        pane.Sidebar.MutationName = "papers";
+        Assert.True(pane.Sidebar.TryRenameSelected(), "premise: docs was not renamed");
+        if (step == "reused-path")
+        {
+            pane.Sidebar.MutationName = "docs";
+            Assert.True(pane.Sidebar.TryRenameRow(pane.Node("box")), "premise: box was not renamed to docs");
+            Assert.True(File.Exists(Path.Combine(host.Root, "docs", "b.md")), "premise: no file is at docs/b.md again");
+        }
+
+        ListBoxItem first = pane.KeysOnListRow(pane.DualPane, "docs/a.md");
+        CommandPaletteTests.ThreadModifiers.Hold(
+            ModifierKeys.None,
+            () => Assert.True(Press(first, Key.Down), "Down on the dual pane's first row went unhandled"));
+        host.Settle();
+        Assert.Equal("docs/b.md", pane.Sidebar.SelectedNode?.Path);
+        Assert.Contains(pane.Sidebar.DualPaneFiles, row => ReferenceEquals(row, pane.Sidebar.SelectedNode));
+        var nameBox = (TextBox)host.Shell.FindName("SidebarMutationNameTextBox");
+        if (step == "typed-name")
+        {
+            pane.TakeTheKeys(nameBox);
+            nameBox.Text = "c.md";
+            Assert.Equal("c.md", pane.Sidebar.MutationName);
+        }
+        else if (step == "reused-path")
+        {
+            Assert.True(host.Land(ShellRegionKind.Editor) || host.Land(ShellRegionKind.EmptyEditor), "premise: the editor region took no keys");
+            host.Settle();
+            Assert.True(((UIElement)host.Shell.FindName("ContentPaneBorder")).IsKeyboardFocusWithin, "premise: the keys are not in the editor region");
+        }
+
+        int said = pane.Said.Count;
+        int opened = pane.Opened.Count;
+
+        pane.ReleaseTreeWork();
+        pane.SettleThePublication();
+
+        Assert.DoesNotContain(pane.Said.Skip(said), e => e is A11yEvent.RowSelected or A11yEvent.TreeFolderSelected);
+        Assert.Empty(pane.Opened.Skip(opened));
+        switch (step)
+        {
+            case "typed-name":
+                pane.TakeTheKeys(nameBox);
+                Assert.True(Press(nameBox, Key.Enter), "Enter in the name box went unhandled");
+                pane.SettleThePublication();
+                Assert.True(File.Exists(Path.Combine(host.Root, "papers", "c.md")), "Enter did not rename papers/b.md to c.md");
+                Assert.False(File.Exists(Path.Combine(host.Root, "papers", "b.md")), "papers/b.md is still on disk");
+                pane.AssertOnDisk("papers/a.md", "box/b.md");
+                break;
+            case "reused-path":
+                pane.RunCommand(pane.Sidebar.DeleteCommand);
+                pane.SettleTheTrash();
+                Assert.Equal(new[] { "papers/b.md" }, pane.Staged);
+                pane.AssertOnDisk("docs/b.md", "papers/a.md", "papers/b.md");
+                break;
+            default:
+                Assert.Equal("papers/b.md", pane.Sidebar.SelectedNode?.Path);
+                Assert.Contains(pane.Sidebar.DualPaneFiles, row => ReferenceEquals(row, pane.Sidebar.SelectedNode));
+                Assert.Equal(new[] { "papers/a.md", "papers/b.md" }, pane.Sidebar.DualPaneFiles.Select(row => row.Path));
+                pane.AssertTheKeysAreIn(pane.DualPane, "in the dual pane", nameBox);
+                ListBoxItem keys = Assert.IsAssignableFrom<ListBoxItem>(Keyboard.FocusedElement);
+                Assert.Equal("papers/b.md", Assert.IsAssignableFrom<FileTreeNodeViewModel>(keys.DataContext).Path);
+                pane.RunFromThePalette(ChordTable.Ids.CopyPath);
+                Assert.Equal(new[] { "papers/b.md" }, pane.Copied);
+                break;
+        }
+    });
+
+    /// <summary>A pick of a folder note follows it to its new name:
+    /// with the dual pane on and docs selected, docs is renamed to papers while the tree's work
+    /// is held, and core renames its folder note docs/docs.md to papers/papers.md with it. The
+    /// reader picks the pane's docs/docs.md row with Down before the publication lands. The
+    /// publication's listing of papers seats papers/papers.md in its place, silently, the keys
+    /// land on that row, and the name box, which showed docs.md, shows papers.md. Copy path then
+    /// copies papers/papers.md. The follow looked for papers/docs.md, a path no file has, and
+    /// the selection let go.</summary>
+    [Fact]
+    public void APickedFolderNoteFollowsItsFileToItsNewName() => RunSta(() =>
+    {
+        using var host = new ShownShell(("docs/a.md", "# A\n"), ("docs/docs.md", "# Docs\n"), ("z.md", "# Z\n"));
+        using var pane = new KeysPane(host);
+        pane.Sidebar.IsDualPaneEnabled = true;
+        host.Settle();
+        pane.Select("docs");
+        Assert.Equal(new[] { "docs/a.md", "docs/docs.md" }, pane.Sidebar.DualPaneFiles.Select(row => row.Path));
+        pane.HoldTreeWork();
+        pane.Sidebar.MutationName = "papers";
+        Assert.True(pane.Sidebar.TryRenameSelected(), "premise: docs was not renamed");
+        Assert.True(File.Exists(Path.Combine(host.Root, "papers", "papers.md")), "premise: the rename left the folder note at its old name");
+
+        ListBoxItem first = pane.KeysOnListRow(pane.DualPane, "docs/a.md");
+        CommandPaletteTests.ThreadModifiers.Hold(
+            ModifierKeys.None,
+            () => Assert.True(Press(first, Key.Down), "Down on the dual pane's first row went unhandled"));
+        host.Settle();
+        Assert.Equal("docs/docs.md", pane.Sidebar.SelectedNode?.Path);
+        var nameBox = (TextBox)host.Shell.FindName("SidebarMutationNameTextBox");
+        Assert.Equal("docs.md", nameBox.Text);
+        int said = pane.Said.Count;
+        int opened = pane.Opened.Count;
+
+        pane.ReleaseTreeWork();
+        pane.SettleThePublication();
+
+        Assert.Equal("papers/papers.md", pane.Sidebar.SelectedNode?.Path);
+        Assert.Contains(pane.Sidebar.DualPaneFiles, row => ReferenceEquals(row, pane.Sidebar.SelectedNode));
+        Assert.Equal(new[] { "papers/a.md", "papers/papers.md" }, pane.Sidebar.DualPaneFiles.Select(row => row.Path));
+        pane.AssertTheKeysAreIn(pane.DualPane, "in the dual pane", nameBox);
+        ListBoxItem keys = Assert.IsAssignableFrom<ListBoxItem>(Keyboard.FocusedElement);
+        Assert.Equal("papers/papers.md", Assert.IsAssignableFrom<FileTreeNodeViewModel>(keys.DataContext).Path);
+        Assert.Equal("papers.md", nameBox.Text);
+        Assert.DoesNotContain(pane.Said.Skip(said), e => e is A11yEvent.RowSelected or A11yEvent.TreeFolderSelected);
+        Assert.Empty(pane.Opened.Skip(opened));
+        pane.RunFromThePalette(ChordTable.Ids.CopyPath);
+        Assert.Equal(new[] { "papers/papers.md" }, pane.Copied);
+    });
+
+    /// <summary>The follow leaves the tree's own row alone: with the dual pane on, docs is
+    /// picked, which lists its files, then z.md, whose row takes the keys and the tree's own
+    /// selection. With the tree's work held, the checked docs is moved into box, which is
+    /// collapsed, and the reader picks the pane's docs/b.md with Down before the publication
+    /// lands. The publication seats box/docs/b.md, the new listing's row, silently, and z.md
+    /// keeps the tree's own selection, as the pick of a list's row leaves it. The keys go to the
+    /// name box and the pane is turned off: the tree shows no row at box/docs/b.md, so the pane
+    /// hands the selection to z.md, the tree's own row, and the name box names z.md. Nothing is
+    /// said or opened. A follow whose seat took the tree's selection as well left nothing
+    /// selected once the pane was turned off.</summary>
+    [Fact]
+    public void TheDualPanesFollowLeavesTheTreesOwnRowSelected() => RunSta(() =>
+    {
+        using var host = new ShownShell(("docs/a.md", "# A\n"), ("docs/b.md", "# B\n"), ("box/c.md", "# C\n"), ("z.md", "# Z\n"));
+        using var pane = new KeysPane(host);
+        pane.Sidebar.IsDualPaneEnabled = true;
+        host.Settle();
+        pane.Select("docs");
+        Assert.Equal(new[] { "docs/a.md", "docs/b.md" }, pane.Sidebar.DualPaneFiles.Select(row => row.Path));
+        pane.Select("z.md");
+        var tree = (TreeView)host.Shell.FindName("FilesTree");
+        pane.TakeTheKeys((TreeViewItem)(tree.ItemContainerGenerator.ContainerFromItem(pane.Node("z.md"))
+            ?? throw new InvalidOperationException("z.md has no shown row")));
+        Assert.True(pane.Node("z.md").IsSelected, "premise: z.md's row does not hold the tree's own selection");
+        Assert.Equal(new[] { "docs/a.md", "docs/b.md" }, pane.Sidebar.DualPaneFiles.Select(row => row.Path));
+        Assert.False(pane.Node("box").IsExpanded, "premise: the destination is open");
+        pane.HoldTreeWork();
+        pane.Node("docs").IsBatchSelected = true;
+        pane.Sidebar.MoveDestination = "box";
+        pane.Sidebar.BatchMoveCommand.Execute(null);
+        Assert.True(Directory.Exists(Path.Combine(host.Root, "box", "docs")), "premise: docs was not moved into box");
+
+        ListBoxItem first = pane.KeysOnListRow(pane.DualPane, "docs/a.md");
+        CommandPaletteTests.ThreadModifiers.Hold(
+            ModifierKeys.None,
+            () => Assert.True(Press(first, Key.Down), "Down on the dual pane's first row went unhandled"));
+        host.Settle();
+        Assert.Equal("docs/b.md", pane.Sidebar.SelectedNode?.Path);
+        Assert.True(pane.Node("z.md").IsSelected, "premise: the pick of the pane's row took the tree's own selection from z.md");
+        int said = pane.Said.Count;
+        int opened = pane.Opened.Count;
+
+        pane.ReleaseTreeWork();
+        pane.SettleThePublication();
+
+        Assert.Equal("box/docs/b.md", pane.Sidebar.SelectedNode?.Path);
+        Assert.Contains(pane.Sidebar.DualPaneFiles, row => ReferenceEquals(row, pane.Sidebar.SelectedNode));
+        Assert.True(pane.Node("z.md").IsSelected, "the follow's seat took the tree's own selection from z.md");
+        Assert.Same(pane.Node("z.md"), tree.SelectedItem);
+        var nameBox = (TextBox)host.Shell.FindName("SidebarMutationNameTextBox");
+        pane.TakeTheKeys(nameBox);
+
+        pane.Sidebar.IsDualPaneEnabled = false;
+        host.Settle();
+
+        Assert.Same(pane.Node("z.md"), pane.Sidebar.SelectedNode);
+        Assert.True(pane.Node("z.md").IsSelected, "the hand-off left z.md's row unselected");
+        Assert.Equal("z.md", nameBox.Text);
+        Assert.DoesNotContain(pane.Said.Skip(said), e => e is A11yEvent.RowSelected or A11yEvent.TreeFolderSelected);
+        Assert.Empty(pane.Opened.Skip(opened));
+    });
+
+    /// <summary>The follow belongs to the listing it was noted for:
+    /// with the dual pane on and docs selected, docs is renamed to papers and box to docs while
+    /// the tree's work is held, so the old docs path names the former box. The reader picks z.md,
+    /// then the tree's docs row, which lists afresh the files now at docs, and that listing's
+    /// docs/b.md with Down; the keys go to the editor. The fresh listing drops the record of where
+    /// the first docs moved, so the publication seats nothing in the pick's place: Delete stages
+    /// docs/b.md, the former box's file, and Enter in the name box renames it to c.md, while
+    /// papers/b.md stays as it was. A record kept past the fresh listing took it for the first
+    /// docs and moved the selection to papers/b.md, and both actions took that other
+    /// file.</summary>
+    [Fact]
+    public void ARowOfAListingTakenAfterTheMoveKeepsItsFile() => RunSta(() =>
+    {
+        using var host = new ShownShell(("docs/a.md", "# A\n"), ("docs/b.md", "# B\n"), ("box/a.md", "# Box A\n"), ("box/b.md", "# Box B\n"), ("z.md", "# Z\n"));
+        using var pane = new KeysPane(host);
+        pane.Sidebar.IsDualPaneEnabled = true;
+        host.Settle();
+        pane.Select("docs");
+        FileTreeNodeViewModel[] listedFirst = [.. pane.Sidebar.DualPaneFiles];
+        Assert.Equal(new[] { "docs/a.md", "docs/b.md" }, listedFirst.Select(row => row.Path));
+        pane.HoldTreeWork();
+        pane.Sidebar.MutationName = "papers";
+        Assert.True(pane.Sidebar.TryRenameSelected(), "premise: docs was not renamed");
+        pane.Sidebar.MutationName = "docs";
+        Assert.True(pane.Sidebar.TryRenameRow(pane.Node("box")), "premise: box was not renamed to docs");
+        pane.Select("z.md");
+        pane.Select("docs");
+        Assert.Equal(new[] { "docs/a.md", "docs/b.md" }, pane.Sidebar.DualPaneFiles.Select(row => row.Path));
+        Assert.DoesNotContain(pane.Sidebar.DualPaneFiles, row => listedFirst.Any(old => ReferenceEquals(old, row)));
+        ListBoxItem top = pane.KeysOnListRow(pane.DualPane, "docs/a.md");
+        CommandPaletteTests.ThreadModifiers.Hold(
+            ModifierKeys.None,
+            () => Assert.True(Press(top, Key.Down), "Down on the dual pane's first row went unhandled"));
+        host.Settle();
+        Assert.Equal("docs/b.md", pane.Sidebar.SelectedNode?.Path);
+        Assert.True(host.Land(ShellRegionKind.Editor) || host.Land(ShellRegionKind.EmptyEditor), "premise: the editor region took no keys");
+        host.Settle();
+
+        pane.ReleaseTreeWork();
+        pane.SettleThePublication();
+
+        pane.RunCommand(pane.Sidebar.DeleteCommand);
+        pane.SettleTheTrash();
+        Assert.Equal(new[] { "docs/b.md" }, pane.Staged);
+        var nameBox = (TextBox)host.Shell.FindName("SidebarMutationNameTextBox");
+        pane.TakeTheKeys(nameBox);
+        nameBox.Text = "c.md";
+        Assert.True(Press(nameBox, Key.Enter), "Enter in the name box went unhandled");
+        pane.SettleThePublication();
+        Assert.True(File.Exists(Path.Combine(host.Root, "docs", "c.md")), "Enter did not rename docs/b.md to c.md");
+        Assert.Contains("Box B", File.ReadAllText(Path.Combine(host.Root, "docs", "c.md")));
+        Assert.False(File.Exists(Path.Combine(host.Root, "docs", "b.md")), "docs/b.md is still on disk");
+        Assert.Equal("# B", File.ReadAllText(Path.Combine(host.Root, "papers", "b.md")).Trim());
+        pane.AssertOnDisk("docs/a.md", "papers/a.md");
+    });
+
+    /// <summary>A dual pane turned off holds nothing: with the pane on
+    /// and docs selected, docs is renamed to papers and box to docs while the tree's work is
+    /// held, so the old docs path names the former box. The pane is turned off, z.md is picked
+    /// and the publication lands. Turned on again, the pane cannot read its folder: it shows no
+    /// row and says "Could not load folder files". Delete then stages z.md, the chosen row, and
+    /// docs/b.md and papers/b.md keep their bytes. The pane kept its old rows while off, and the
+    /// failed read showed them again, docs/b.md among them, a row whose path names the former
+    /// box's file.</summary>
+    [Fact]
+    public void ADualPaneTurnedOnWhoseReadFailsShowsNoOldRows() => RunSta(() =>
+    {
+        using var host = new ShownShell(("docs/a.md", "# A\n"), ("docs/b.md", "# B\n"), ("box/a.md", "# Box A\n"), ("box/b.md", "# Box B\n"), ("z.md", "# Z\n"));
+        using var pane = new KeysPane(host);
+        pane.Sidebar.IsDualPaneEnabled = true;
+        host.Settle();
+        pane.Select("docs");
+        Assert.Equal(new[] { "docs/a.md", "docs/b.md" }, pane.Sidebar.DualPaneFiles.Select(row => row.Path));
+        pane.HoldTreeWork();
+        pane.Sidebar.MutationName = "papers";
+        Assert.True(pane.Sidebar.TryRenameSelected(), "premise: docs was not renamed");
+        pane.Sidebar.MutationName = "docs";
+        Assert.True(pane.Sidebar.TryRenameRow(pane.Node("box")), "premise: box was not renamed to docs");
+        pane.Sidebar.IsDualPaneEnabled = false;
+        host.Settle();
+        pane.Select("z.md");
+        pane.ReleaseTreeWork();
+        pane.SettleThePublication();
+        pane.Sidebar.DualPaneFilesPageForTests = (_, _, _) => throw new VaultException.Io("listing refused");
+        int said = pane.Said.Count;
+
+        pane.Sidebar.IsDualPaneEnabled = true;
+        host.Settle();
+
+        Assert.Empty(pane.Sidebar.DualPaneFiles);
+        Assert.StartsWith("Could not load folder files", pane.Sidebar.Status, StringComparison.Ordinal);
+        Assert.Contains(
+            pane.Said.Skip(said),
+            e => e is A11yEvent.HostComposed composed && composed.Text.StartsWith("Could not load folder files", StringComparison.Ordinal));
+        Assert.True(host.Land(ShellRegionKind.Editor) || host.Land(ShellRegionKind.EmptyEditor), "premise: the editor region took no keys");
+        host.Settle();
+        pane.RunCommand(pane.Sidebar.DeleteCommand);
+        pane.SettleTheTrash();
+        Assert.Equal(new[] { "z.md" }, pane.Staged);
+        Assert.Equal("# Box B", File.ReadAllText(Path.Combine(host.Root, "docs", "b.md")).Trim());
+        Assert.Equal("# B", File.ReadAllText(Path.Combine(host.Root, "papers", "b.md")).Trim());
+        pane.AssertOnDisk("docs/a.md", "papers/a.md", "z.md");
+    });
+
+    /// <summary>The name box after the dual pane is turned off: the pane lists docs, the reader
+    /// picks its docs/b.md with Down, the keys go to the name box and c.md is typed there, and
+    /// the pane is turned off, which hands the selection to the tree, and a pane turned off
+    /// holds no rows. same-file: docs is open in the tree, so the hand-off selects docs/b.md's
+    /// own tree row, the box keeps c.md, and Enter renames docs/b.md to c.md (a guard).
+    /// other-row: docs is closed, and z.md is picked in the tree with the keys on its row, so it
+    /// holds the tree's own selection, and the hand-off selects z.md. folder: docs is closed and
+    /// holds the tree's own selection, the keys on its row, and the hand-off selects docs. In
+    /// those two the box names the row the hand-off selects, as main's seat names it,
+    /// so Enter asks core to rename that row to its own name, core refuses, and the
+    /// one thing said is main's "Rename failed: destination equals source"; no file's name
+    /// changes. The hand-off takes only a row the tree shows selected, and a pick by the setter
+    /// alone selects no row in the tree, as the reader's own pick does. Before, the box kept
+    /// c.md for docs/b.md, a file no shown list holds a row for, and Enter said the palette's
+    /// sentence for an unavailable command.</summary>
+    [Theory]
+    [InlineData("same-file")]
+    [InlineData("other-row")]
+    [InlineData("folder")]
+    public void TheDualPaneTurnedOffNamesTheBoxAfterTheRowItHandsTheSelectionTo(string handOff) => RunSta(() =>
+    {
+        using var host = new ShownShell(("docs/a.md", "# A\n"), ("docs/b.md", "# B\n"), ("z.md", "# Z\n"));
+        using var pane = new KeysPane(host);
+        pane.Sidebar.IsDualPaneEnabled = true;
+        host.Settle();
+        pane.Select("docs");
+        Assert.Equal(new[] { "docs/a.md", "docs/b.md" }, pane.Sidebar.DualPaneFiles.Select(row => row.Path));
+        if (handOff == "same-file")
+        {
+            pane.Expand("docs");
+        }
+        else
+        {
+            if (handOff == "other-row")
+            {
+                pane.Select("z.md");
+            }
+
+            string treeRow = handOff == "other-row" ? "z.md" : "docs";
+            var tree = (TreeView)host.Shell.FindName("FilesTree");
+            pane.TakeTheKeys((TreeViewItem)(tree.ItemContainerGenerator.ContainerFromItem(pane.Node(treeRow))
+                ?? throw new InvalidOperationException($"{treeRow} has no shown row")));
+            Assert.True(pane.Node(treeRow).IsSelected, $"premise: {treeRow}'s row does not hold the tree's own selection");
+            Assert.Equal(treeRow, pane.Sidebar.SelectedNode?.Path);
+            Assert.Equal(new[] { "docs/a.md", "docs/b.md" }, pane.Sidebar.DualPaneFiles.Select(row => row.Path));
+        }
+
+        ListBoxItem top = pane.KeysOnListRow(pane.DualPane, "docs/a.md");
+        CommandPaletteTests.ThreadModifiers.Hold(
+            ModifierKeys.None,
+            () => Assert.True(Press(top, Key.Down), "Down on the dual pane's first row went unhandled"));
+        host.Settle();
+        Assert.Equal("docs/b.md", pane.Sidebar.SelectedNode?.Path);
+        Assert.Contains(pane.Sidebar.DualPaneFiles, row => ReferenceEquals(row, pane.Sidebar.SelectedNode));
+        var nameBox = (TextBox)host.Shell.FindName("SidebarMutationNameTextBox");
+        pane.TakeTheKeys(nameBox);
+        nameBox.Text = "c.md";
+        Assert.Equal("c.md", pane.Sidebar.MutationName);
+
+        pane.Sidebar.IsDualPaneEnabled = false;
+        host.Settle();
+
+        string handed = handOff switch { "same-file" => "docs/b.md", "other-row" => "z.md", _ => "docs" };
+        Assert.Same(pane.Node(handed), pane.Sidebar.SelectedNode);
+        string boxed = handOff == "same-file" ? "c.md" : pane.Node(handed).Name;
+        Assert.Equal(boxed, nameBox.Text);
+        Assert.Equal(boxed, pane.Sidebar.MutationName);
+        pane.TakeTheKeys(nameBox);
+        int said = pane.Said.Count;
+        Assert.True(Press(nameBox, Key.Enter), "Enter in the name box went unhandled");
+        pane.SettleThePublication();
+
+        if (handOff == "same-file")
+        {
+            Assert.Equal("# B", File.ReadAllText(Path.Combine(host.Root, "docs", "c.md")).Trim());
+            Assert.False(File.Exists(Path.Combine(host.Root, "docs", "b.md")), "docs/b.md is still on disk");
+        }
+        else
+        {
+            A11yEvent spoken = Assert.Single(pane.Said.Skip(said));
+            Assert.Equal("Rename failed: destination equals source", Assert.IsType<A11yEvent.HostComposed>(spoken).Text);
+            Assert.Equal("# B", File.ReadAllText(Path.Combine(host.Root, "docs", "b.md")).Trim());
+            Assert.False(File.Exists(Path.Combine(host.Root, "docs", "c.md")), "Enter renamed docs/b.md to c.md");
+            Assert.False(File.Exists(Path.Combine(host.Root, "c.md")), "Enter wrote c.md");
+        }
+
+        Assert.Equal("# A", File.ReadAllText(Path.Combine(host.Root, "docs", "a.md")).Trim());
+        Assert.Equal("# Z", File.ReadAllText(Path.Combine(host.Root, "z.md")).Trim());
+    });
+
+    /// <summary>The box's Escape: f/sierra.md picked, a filter on, the
     /// keys on the result kilo.md, so the box names kilo.md. Deleted outside Slate and the rescan
     /// published, no list holds its row. Escape in the box gives it the selection's name and
     /// names the selection, so its text and its file agree; the keys go to the filter field,
@@ -1410,7 +1850,7 @@ public sealed class FilesKeysRowTests
         }
     });
 
-    /// <summary>Codex round 2 on 46-65, the undo: Rename by its button renames a.md to b.md, its
+    /// <summary>The undo: Rename by its button renames a.md to b.md, its
     /// publication settles, then Undo renames it back. A box that shows the file's own name
     /// follows it back to a.md, as on main; a name the reader typed before the undo stays, where
     /// main gave the box a.md over it. The first row guards the carry of the box's text: without
@@ -1448,7 +1888,7 @@ public sealed class FilesKeysRowTests
         Assert.Equal(shown, nameBox.Text);
     });
 
-    /// <summary>The red team's F5 on 46-65 v7c: a file whose name starts with a space (made
+    /// <summary>A file whose name starts with a space (made
     /// outside Slate) shows in the name box without that space, since the box trims what it is
     /// given. Rename it to b.md, undo, pick another file and the space-led file again, then redo:
     /// the box shows its file's own name, so it follows the file to b.md, as main's re-seat
@@ -1486,8 +1926,8 @@ public sealed class FilesKeysRowTests
         Assert.Equal("b.md", nameBox.Text);
     });
 
-    /// <summary>The guard on the editor's rule, and the carry's twin in the keys' leaving (the
-    /// red team's F5 on 46-65): a selection a filter hides still takes the actions from the
+    /// <summary>The guard on the editor's rule, and the carry's twin in the keys' leaving:
+    /// a selection a filter hides still takes the actions from the
     /// editor, as on main. b.md picked, then a filter that lists only the file whose name starts
     /// with a space, and the keys on that result, an arrival, so the name box names it without
     /// that space. The keys leaving for the editor end the row they were on, and the choice,
@@ -1513,7 +1953,7 @@ public sealed class FilesKeysRowTests
         Assert.Equal(new[] { "b.md" }, pane.Copied);
     });
 
-    /// <summary>On 46-65: with the dual pane on and folder f
+    /// <summary>With the dual pane on and folder f
     /// picked, a File action on the unselected folder g, the keys on it, by the palette opened by
     /// its chord there, by its button pressed by UI Automation's Invoke, which leaves the keys on
     /// g, or by its command from the row, chooses and seats g and lists g's files in the pane, as
@@ -1590,7 +2030,7 @@ public sealed class FilesKeysRowTests
         Assert.Equal(new[] { "f/y.md", "f/y.md" }, pane.Copied);
     });
 
-    /// <summary>The red team's item 6 on 46-18c, moved into 46-65's seat: folder f picked with
+    /// <summary>Folder f picked with
     /// the dual pane on, then a File action seats the unselected file b.md, which lists nothing,
     /// so the pane still lists f. A File action on f's unselected tree row then seats f, and the
     /// pane keeps its rows: they are f's files already, and a fresh listing would have dropped
@@ -1946,7 +2386,7 @@ public sealed class FilesKeysRowTests
         Assert.StartsWith("f/", pane.Copied[0]);
     });
 
-    /// <summary>Red team finding 1: the window leaving and coming back is no pick. x.md picked in
+    /// <summary>The window leaving and coming back is no pick. x.md picked in
     /// the dual pane by Down; one Shift+Tab passes the tree's own row g.md; then the keys leave
     /// every element, as WPF leaves them when the window is deactivated (NVDA's menu, Alt+Tab),
     /// and come back to g.md, as WPF puts them back when the window is activated again. The name
@@ -1981,7 +2421,7 @@ public sealed class FilesKeysRowTests
         pane.AssertOnDisk("g.md");
     });
 
-    /// <summary>Red team finding 1, the guard: a click is still a pick after the window came
+    /// <summary>The guard: a click is still a pick after the window came
     /// back. The same walk to the tree's own row g.md, the keys leaving every element, then a
     /// click on g.md brings them back; the Shift+Tab walk to the Delete button stages g.md. A
     /// press on the Files rows ends a row the keys left for nothing, so the click's arrival is
@@ -2010,7 +2450,7 @@ public sealed class FilesKeysRowTests
         Assert.Equal(new[] { "g.md" }, pane.Staged);
     });
 
-    /// <summary>Red team finding 1 through the window's own activation: the same walk to the
+    /// <summary>Through the window's own activation: the same walk to the
     /// tree's own row g.md, then the window deactivated and activated again as Windows tells it
     /// (WM_ACTIVATE and WM_KILLFOCUS, then WM_ACTIVATE and WM_SETFOCUS,
     /// <see cref="WindowActivation"/>), so WPF's own restore and the window's own handlers put the
@@ -2047,7 +2487,7 @@ public sealed class FilesKeysRowTests
         pane.AssertOnDisk("g.md");
     });
 
-    /// <summary>Red team finding 2: a click handled after a Tab's move and before the Tab's mark
+    /// <summary>A click handled after a Tab's move and before the Tab's mark
     /// is cleared is a click, not a Tab. x.md picked in the dual pane by Down; one Shift+Tab
     /// passes the tree's own row g.md; then a Tab back to the dual pane, and, queued while that
     /// Tab is still being handled, a click on a.md, which takes the keys and selects a.md. The
@@ -2096,7 +2536,7 @@ public sealed class FilesKeysRowTests
         pane.AssertOnDisk("g.md");
     });
 
-    /// <summary>Red team finding 2, a key: a Ctrl+arrow moves the
+    /// <summary>A key: a Ctrl+arrow moves the
     /// keys and chooses nothing, whenever it is handled. x.md picked in the dual pane by Down; one
     /// Shift+Tab to the tree's own row g.md; then a Tab back to the dual pane, which lands on
     /// x.md, and, queued at Normal priority while that Tab is still being handled, Ctrl+Up, which
@@ -2139,7 +2579,7 @@ public sealed class FilesKeysRowTests
         Assert.Equal("x.md", pane.Sidebar.MutationName);
     });
 
-    /// <summary>Red team finding 4 and Codex round 5's walk: a click on the row a Tab reached is a
+    /// <summary>A click on the row a Tab reached is a
     /// pick. The folder docs picked in the tree, so the dual pane lists a.md and x.md, then g.md
     /// picked in the tree, the selection and the keys' row; a Tab takes the keys to the dual
     /// pane's first row a.md, which is passed; then a click on a.md, which selects it without
@@ -2292,7 +2732,7 @@ public sealed class FilesKeysRowTests
         pane.AssertOnDisk("docs/a.md", "docs/x.md");
     });
 
-    /// <summary>The walk and the red team's F1 on the change before this fix, the menu
+    /// <summary>The walk, the menu
     /// bar: x.md picked in the dual pane by Down, one Shift+Tab to the tree's own row g.md, then
     /// plain Alt or F10 (<paramref name="open"/>), which takes the keys into the app menu (the
     /// window's own menu route, which F10 runs, opens it where the key as sent leaves them out),
@@ -2522,7 +2962,7 @@ public sealed class FilesKeysRowTests
         return held;
     }
 
-    /// <summary>The walk and the red team's F2 on the change before this fix: a press of the left
+    /// <summary>The walk: a press of the left
     /// button on a row chooses it, selected already or not. x.md picked in the dual pane by Down, so g.md
     /// stays the tree's own selected row while x.md is the sidebar's selection (WB-6); then a
     /// click on g.md, which changes no selection: with the keys still on x.md
@@ -2571,7 +3011,7 @@ public sealed class FilesKeysRowTests
         pane.AssertOnDisk("docs/x.md");
     });
 
-    /// <summary>The red team's gap walk on the change before this fix: x.md picked in the dual
+    /// <summary>The gap walk: x.md picked in the dual
     /// pane by Down, one Shift+Tab to the tree's own row g.md, then a Tab back to the dual pane,
     /// and, queued at Normal priority while that Tab is still being handled, a click on g.md,
     /// which changes no selection and takes the keys back to g.md. The press chooses g.md
@@ -3008,7 +3448,7 @@ public sealed class FilesKeysRowTests
         pane.AssertOnDisk("docs/alphatwo.md", "b.md");
     });
 
-    /// <summary>The red team's F1 on the change before this fix: Space chooses a row its list
+    /// <summary>Space chooses a row its list
     /// already shows selected. x.md picked in the dual pane by Down, then a click on the tree's
     /// row h.md, which selects and chooses h.md while the dual pane still shows x.md selected;
     /// then the keys back on x.md and Space, one of the six keys that choose the row they are
@@ -3040,7 +3480,7 @@ public sealed class FilesKeysRowTests
         pane.AssertOnDisk("h.md", "g.md");
     });
 
-    /// <summary>The red team's F1, the filter results: alphaone.md picked by a click on its
+    /// <summary>The filter results: alphaone.md picked by a click on its
     /// result, then the keys on alphatwo.md and the Menu key, which chooses it while the results
     /// still show alphaone.md selected; then the keys back on alphaone.md and Space, which
     /// chooses it. The Delete button stages alphaone.md and leaves alphatwo.md on disk. Main
@@ -3071,7 +3511,7 @@ public sealed class FilesKeysRowTests
         pane.AssertOnDisk("alphatwo.md", "b.md");
     });
 
-    /// <summary>The red team's F2 on the change before this fix: a choice that comes before a
+    /// <summary>A choice that comes before a
     /// Duplicate's late seat ends the copy's claim. x.md picked in the dual pane by Down, the
     /// tree's row g.md chosen by the Menu key, then Duplicate by its button with the tree's work
     /// held, so the copy is written and its publication waits; then the keys on the dual pane's
@@ -3202,6 +3642,46 @@ public sealed class FilesKeysRowTests
         pane.AssertOnDisk("y.md", "z.md");
         Assert.Same(y, Keyboard.FocusedElement);
         Assert.DoesNotContain(pane.Said.Skip(said), e => e is A11yEvent.PaletteCommandUnavailable);
+    });
+
+    /// <summary>A held F2 on a gone row (#2178): a.md picked in the tree, then renamed to b.md
+    /// by Slate while the tree's work is held, so the keys stay on a.md's old row, which takes
+    /// no action. F2 pressed there and held, two repeats arriving on the row as the keyboard
+    /// sends them: the first press says the palette's sentence for an unavailable command once,
+    /// and the repeats say nothing and arm nothing, so the keys stay on the row. After the
+    /// publication, b.md holds a.md's text and x.md keeps its own. A guard: with the
+    /// repeat check after the refusal, each repeat said the sentence again.</summary>
+    [Fact]
+    public void AHeldF2OnAGoneRowSaysTheRefusalOnce() => RunSta(() =>
+    {
+        using var host = new ShownShell(("a.md", "# A\n"), ("x.md", "# X\n"));
+        using var pane = new KeysPane(host);
+        TreeViewItem a = pane.PickTreeRow("a.md");
+        pane.HoldTreeWork();
+        pane.Sidebar.MutationName = "b.md";
+        Assert.True(pane.Sidebar.TryRenameSelected(), "premise: a.md was not renamed");
+        Assert.Same(a, Keyboard.FocusedElement);
+        Assert.True(pane.Sidebar.TheKeysRowIsGone, "premise: the row the keys are on still takes the actions");
+        int said = pane.Said.Count;
+
+        CommandPaletteTests.ThreadModifiers.Hold(
+            ModifierKeys.None,
+            () =>
+            {
+                HeldKeys.Down(host.Shell, Key.F2, held: false);
+                HeldKeys.Down(host.Shell, Key.F2, held: true);
+                HeldKeys.Down(host.Shell, Key.F2, held: true);
+                HeldKeys.Up(host.Shell, Key.F2);
+            });
+        host.Settle();
+
+        Assert.Single(pane.Said.Skip(said), e => e is A11yEvent.PaletteCommandUnavailable { Reason: SlateCommandRegistrar.UnavailableReason });
+        Assert.Same(a, Keyboard.FocusedElement);
+        pane.ReleaseTreeWork();
+        pane.SettleThePublication();
+        Assert.False(File.Exists(Path.Combine(host.Root, "a.md")), "a.md is on disk again");
+        Assert.Equal("# A", File.ReadAllText(Path.Combine(host.Root, "b.md")).Trim());
+        Assert.Equal("# X", File.ReadAllText(Path.Combine(host.Root, "x.md")).Trim());
     });
 
     /// <summary>The reader moves the keys after Slate's own trash: x.md picked and trashed by
@@ -3680,14 +4160,15 @@ public sealed class FilesKeysRowTests
     /// f/y.md; then f opened and Down, which picks f/x.md in the tree; then the dual pane turned
     /// off again when <paramref name="dualPane"/> is "off". The palette opened by its chord;
     /// f/x.md deleted on disk by another program and the rescan's update published while the
-    /// palette holds the keys. The rescan does not list the pane again, so its rows still hold
-    /// f/x.md. The palette's close then lands the keys on a.md, the tree's first row, unselected.
+    /// palette holds the keys. The rescan does not list the pane again, so with the pane on its
+    /// rows still hold f/x.md; turned off, it lists nothing. The palette's close then lands the
+    /// keys on a.md, the tree's first row, unselected.
     /// The Delete key there does nothing and says nothing: nothing is staged, and a.md and f/y.md
     /// stay on disk. Main does the same: a.md is not its selection.</summary>
     [Theory]
     [InlineData("on")]
     [InlineData("off")]
-    public void ADeleteOnTheRowThePalettesCloseLandsOnDoesNothingWhileTheDualPaneListsTheGoneFile(string dualPane) => RunSta(() =>
+    public void ADeleteOnTheRowThePalettesCloseLandsOnDoesNothingWithTheDualPaneOnOrOff(string dualPane) => RunSta(() =>
     {
         using var host = new ShownShell(("a.md", "# A\n"), ("f/x.md", "# X\n"), ("f/y.md", "# Y\n"));
         using var pane = new KeysPane(host, deviceStateOutsideTheVault: true);
@@ -3710,9 +4191,7 @@ public sealed class FilesKeysRowTests
         File.Delete(Path.Combine(host.Root, "f", "x.md"));
         PublishARescan(host, pane);
         AssertTheRemovalLandedUnder(host, pane, host.Shell.CommandPaletteOverlay, ModalSurface.CommandPalette, "f/x.md");
-        Assert.True(
-            pane.Sidebar.DualPaneFiles.Any(row => row.Path == "f/x.md"),
-            "premise: the rescan listed the dual pane again");
+        Assert.Equal(dualPane == "on" ? ["f/x.md", "f/y.md"] : [], pane.Sidebar.DualPaneFiles.Select(row => row.Path).ToArray());
         host.Lifecycle.Palette.Dismiss();
         host.Settle();
 
@@ -4206,7 +4685,7 @@ public sealed class FilesKeysRowTests
         Assert.DoesNotContain(pane.Said.Skip(said), e => e is A11yEvent.PaletteCommandUnavailable);
     }
 
-    /// <summary>Codex round 7 on 46-65, its first high: a row chosen without being selected
+    /// <summary>A row chosen without being selected
     /// stays chosen when the keys go to the right pane or the status bar
     /// (<paramref name="region"/>). b.md picked, then the keys on a.md unselected and the Menu
     /// key there, which chooses a.md; then the keys to the region and the palette's Move to
@@ -4234,7 +4713,7 @@ public sealed class FilesKeysRowTests
         pane.AssertOnDisk("a.md", "b.md");
     });
 
-    /// <summary>Codex round 7 on 46-65, its second high: a choice made before a rename's late
+    /// <summary>A choice made before a rename's late
     /// seat beats it. a.md picked, aa.md typed in the name box, and Rename by its button with the
     /// tree's work held, so the rename is on disk and its update waits. Then, before the update
     /// lands, nothing (<paramref name="route"/> "none"); m.md chosen by a press of the right
@@ -4414,7 +4893,7 @@ public sealed class FilesKeysRowTests
         return "m.md";
     }
 
-    /// <summary>The editor, after Codex round 7's first high: a row chosen in passing gives way
+    /// <summary>The editor: a row chosen in passing gives way
     /// to the selection when the keys go into the editor, as on main, since someone who goes on
     /// to edit a note has left the file they checked or chose in passing. b.md picked, then the
     /// keys on a.md unselected and a.md chosen by Space, which also checks it
@@ -4551,7 +5030,7 @@ public sealed class FilesKeysRowTests
         pane.AssertOnDisk("aa.md", "m.md", "z.md");
     });
 
-    /// <summary>Codex round 8's high, until 46-50a relists the pane: a dual pane row whose file
+    /// <summary>Until 46-50a relists the pane: a dual pane row whose file
     /// Slate renamed (<paramref name="route"/> "rename") or trashed ("trash") stays in the pane at
     /// its old path and takes no action when the keys come back to it. f open and picked with the
     /// dual pane on, the keys on f/y.md and the Menu key there; then Rename by its button to z.md,
@@ -4612,7 +5091,7 @@ public sealed class FilesKeysRowTests
         Assert.Equal(new[] { kept }, pane.Copied);
     });
 
-    /// <summary>Codex round 9 on 46-65: a row Slate's own rename left at its old path, chosen,
+    /// <summary>A row Slate's own rename left at its old path, chosen,
     /// leaves the actions off; it never sends them to the file chosen before it. f open and picked
     /// with the dual pane on, f/y.md renamed to z.md from the pane, which still lists f/y.md; then
     /// f/x.md picked by a click, and the stale f/y.md chosen by Down, which selects it

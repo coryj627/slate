@@ -910,7 +910,7 @@ internal sealed partial class FilesSidebarViewModel
 
     private void CollapseAll()
     {
-        // Plan 47 CB-46 (#1955; the red team's E): each folder closed asks the
+        // Plan 47 CB-46 (#1955): each folder closed asks the
         // File actions' states again; the hold asks each once, at the end, for
         // the state Collapse All ends in.
         using IDisposable held = Commands.CommandKeysFirst.Hold();
@@ -967,7 +967,7 @@ internal sealed partial class FilesSidebarViewModel
 
                 if (node.MarkExpandedWithoutLoading())
                 {
-                    // Plan 47 CB-46 (#1955; the red team's N4): a row the keys
+                    // Plan 47 CB-46 (#1955): a row the keys
                     // came from inside it is shown again.
                     KeysRowsChanged();
                 }

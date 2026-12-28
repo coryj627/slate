@@ -1244,6 +1244,308 @@ public sealed partial class FilesRegionLandingTests
         Assert.Equal([$"Selected: {Path.GetFileName(child.Path)}"], SelectionLines(host));
     });
 
+    /// <summary>Plan 47 CB-46 (found on the way in 46-18c): the reader renames
+    /// a folder with the dual pane on, and the keys go to one of the pane's
+    /// rows, unselected, before the rename's publication lands. The
+    /// publication seats the renamed folder, and the dual pane lists its
+    /// files at their new paths. The keys stay in the dual pane, on a row of
+    /// the new listing, still unselected; they never reach the window, and
+    /// nothing opens or says a selection. Before, the pane kept the old
+    /// paths, and the keys stayed on a row whose note was gone.</summary>
+    [Fact]
+    public void ARenamedFoldersDualPaneReloadKeepsTheKeysInThePane() => RunSta(() =>
+    {
+        using var host = new Host();
+        SeedNotes(host, ("docs/a.md", DateTime.Now), ("docs/b.md", DateTime.Now), ("m.md", DateTime.Now), ("z.md", DateTime.Now));
+        host.Initialize();
+        List<string> opened = TrackOpens(host);
+        host.Sidebar.IsDualPaneEnabled = true;
+        FileTreeNodeViewModel docs = host.Sidebar.RootNodes.Single(node => node.Path == "docs");
+        SelectAndLand(host, docs);
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => host.Sidebar.DualPaneFiles.Any(row => row.Path == "docs/b.md")),
+            "premise: the dual pane never listed the folder");
+        host.Pane.UpdateLayout();
+        PumpedDispatcher.Drain();
+        ListBox pane = host.ElementWithId<ListBox>("SidebarDualPane");
+        host.HoldTreeWork();
+        host.Sidebar.MutationName = "papers";
+        Assert.True(host.Sidebar.TryRenameSelected());
+        Assert.True(
+            SelectorFocus.FocusItem(pane, host.Sidebar.DualPaneFiles.Single(row => row.Path == "docs/b.md")),
+            "premise: the dual pane's row did not take the keys");
+        PumpedDispatcher.Drain();
+        Assert.Null(pane.SelectedItem);
+        ResetLog(host, opened);
+
+        host.ReleaseTreeWork();
+        Settle(host);
+
+        Assert.Equal(["papers/a.md", "papers/b.md"], host.Sidebar.DualPaneFiles.Select(row => row.Path).Order(StringComparer.Ordinal));
+        Assert.True(
+            Keyboard.FocusedElement is ListBoxItem { DataContext: FileTreeNodeViewModel keys } item
+                && ReferenceEquals(ItemsControl.ItemsControlFromItemContainer(item), pane)
+                && host.Sidebar.DualPaneFiles.Contains(keys),
+            $"the keys are on {Keyboard.FocusedElement}, not on a row of the dual pane's new listing");
+        Assert.Null(pane.SelectedItem);
+        Assert.Equal("papers", host.Sidebar.SelectedNode?.Path);
+        AssertNothingOpenedOrSaid(host, opened, "the rename's publication");
+        host.AssertKeysNeverOnAWindow();
+    });
+
+    /// <summary>Plan 47 CB-46 (46-18c): the dual pane follows
+    /// the folder it lists to where every mutation before the publication left
+    /// it, whatever the reader picked meanwhile. Each row holds the tree's
+    /// work, renames docs to papers, does its step, and releases the
+    /// publication. file-picked: the reader picks z.md, which ends the
+    /// rename's seat; the pane kept docs' paths, which are gone, and lists
+    /// papers' files now. later-rename: m.md is renamed to n.md, a rename that
+    /// moved no folder and cleared the first one's record; the pane lists
+    /// papers' files, and n.md holds the selection. undo-back: the rename is
+    /// undone and z.md picked; the two moves come to none, so the pane keeps
+    /// the same rows and reads nothing (a guard). folder-picked: the reader
+    /// picks the folder box, which lists its own files at once, and the pane
+    /// keeps them (a guard). ancestor: the pane lists docs/sub when docs is
+    /// renamed, and the reader picks z.md; only the folder itself counted, so
+    /// the pane kept docs/sub's paths, and it lists papers/sub's files now.
+    /// The batch rows check docs and box and move them to archive in one
+    /// Move To, in place of the rename. batch: z.md is picked; the batch
+    /// carried nothing, so the pane kept
+    /// docs' paths, and it lists archive/docs' files now. batch-undo: the
+    /// move is undone and z.md picked; its changes come to none, so the pane
+    /// keeps the same rows (a guard). batch-redo: the move is undone and
+    /// redone, and z.md picked; the pane lists archive/docs' files.
+    /// pane-off-on: the pane is turned off and on, which lists the
+    /// selection's old folder, and nothing is picked. The pane no longer
+    /// lists docs, so the follow lists nothing, and the seat of papers, where
+    /// the pane's folder moved, lists papers' files (a guard).
+    /// off-undo-on: the pane is turned off, which empties it and drops the
+    /// record of where its folder moved, the rename is undone and the pane
+    /// turned on, which lists docs' files afresh, so the publication keeps
+    /// those rows (a guard).
+    /// The publication opens nothing and says no selection line, and no read
+    /// of the pane fails.</summary>
+    [Theory]
+    [InlineData("file-picked")]
+    [InlineData("later-rename")]
+    [InlineData("undo-back")]
+    [InlineData("folder-picked")]
+    [InlineData("ancestor")]
+    [InlineData("batch")]
+    [InlineData("batch-undo")]
+    [InlineData("batch-redo")]
+    [InlineData("pane-off-on")]
+    [InlineData("off-undo-on")]
+    public void TheDualPaneFollowsItsFolderWhateverHappensBeforeThePublication(string row) => RunSta(() =>
+    {
+        using var host = new Host();
+        SeedNotes(
+            host,
+            ("docs/a.md", DateTime.Now),
+            ("docs/b.md", DateTime.Now),
+            ("docs/sub/x.md", DateTime.Now),
+            ("box/c.md", DateTime.Now),
+            ("archive/k.md", DateTime.Now),
+            ("m.md", DateTime.Now),
+            ("z.md", DateTime.Now));
+        host.Initialize();
+        List<string> opened = TrackOpens(host);
+        host.Sidebar.IsDualPaneEnabled = true;
+        FileTreeNodeViewModel docs = host.Sidebar.RootNodes.Single(node => node.Path == "docs");
+        string listedFile = "docs/b.md";
+        if (row == "ancestor")
+        {
+            docs.IsExpanded = true;
+            Assert.True(
+                PumpedDispatcher.PumpUntil(() => docs.Children.Any(child => child.Path == "docs/sub")),
+                "premise: docs never listed its rows");
+            host.Sidebar.SelectedNode = docs.Children.Single(child => child.Path == "docs/sub");
+            listedFile = "docs/sub/x.md";
+        }
+        else
+        {
+            host.Sidebar.SelectedNode = docs;
+        }
+
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => host.Sidebar.DualPaneFiles.Any(file => file.Path == listedFile)),
+            "premise: the dual pane never listed the folder");
+        Settle(host);
+        host.HoldTreeWork();
+        if (row.StartsWith("batch", StringComparison.Ordinal))
+        {
+            docs.IsBatchSelected = true;
+            host.Sidebar.RootNodes.Single(node => node.Path == "box").IsBatchSelected = true;
+            host.Sidebar.MoveDestination = "archive";
+            host.Sidebar.BatchMoveCommand.Execute(null);
+            Assert.True(Directory.Exists(Path.Combine(host.Root, "archive", "docs")), "premise: docs was not moved to archive");
+        }
+        else
+        {
+            host.Sidebar.MutationName = "papers";
+            Assert.True(host.Sidebar.TryRenameRow(docs), "premise: docs was not renamed");
+        }
+
+        FileTreeNodeViewModel[] kept = [];
+        switch (row)
+        {
+            case "later-rename":
+                host.Sidebar.SelectedNode = host.Sidebar.RootNodes.Single(node => node.Path == "m.md");
+                PumpedDispatcher.Drain();
+                host.Sidebar.MutationName = "n.md";
+                Assert.True(host.Sidebar.TryRenameSelected(), "premise: m.md was not renamed");
+                break;
+            case "undo-back":
+            case "batch-undo":
+                host.Sidebar.UndoStructural();
+                Assert.True(Directory.Exists(Path.Combine(host.Root, "docs")), "premise: the undo did not put docs back");
+                kept = [.. host.Sidebar.DualPaneFiles];
+                host.Sidebar.SelectedNode = host.Sidebar.RootNodes.Single(node => node.Path == "z.md");
+                break;
+            case "batch-redo":
+                host.Sidebar.UndoStructural();
+                Assert.True(Directory.Exists(Path.Combine(host.Root, "docs")), "premise: the undo did not put docs back");
+                host.Sidebar.RedoStructural();
+                Assert.True(Directory.Exists(Path.Combine(host.Root, "archive", "docs")), "premise: the redo did not move docs again");
+                host.Sidebar.SelectedNode = host.Sidebar.RootNodes.Single(node => node.Path == "z.md");
+                break;
+            case "pane-off-on":
+                host.Sidebar.IsDualPaneEnabled = false;
+                host.Sidebar.IsDualPaneEnabled = true;
+                Assert.False(
+                    host.Sidebar.DualPaneFiles.Any(file => file.Path.StartsWith("docs/", StringComparison.Ordinal)),
+                    "premise: the pane turned on again still lists docs' files");
+                break;
+            case "off-undo-on":
+                host.Sidebar.IsDualPaneEnabled = false;
+                host.Sidebar.UndoStructural();
+                Assert.True(Directory.Exists(Path.Combine(host.Root, "docs")), "premise: the undo did not put docs back");
+                host.Sidebar.IsDualPaneEnabled = true;
+                Assert.True(
+                    PumpedDispatcher.PumpUntil(() => host.Sidebar.DualPaneFiles.Any(file => file.Path == "docs/b.md")),
+                    "premise: the pane turned on again did not list docs' files");
+                kept = [.. host.Sidebar.DualPaneFiles];
+                break;
+            case "folder-picked":
+                host.Sidebar.SelectedNode = host.Sidebar.RootNodes.Single(node => node.Path == "box");
+                Assert.True(
+                    PumpedDispatcher.PumpUntil(() => host.Sidebar.DualPaneFiles.Any(file => file.Path == "box/c.md")),
+                    "premise: the pick of box never listed its files");
+                kept = [.. host.Sidebar.DualPaneFiles];
+                break;
+            default:
+                host.Sidebar.SelectedNode = host.Sidebar.RootNodes.Single(node => node.Path == "z.md");
+                break;
+        }
+
+        PumpedDispatcher.Drain();
+        ResetLog(host, opened);
+
+        host.ReleaseTreeWork();
+        Settle(host);
+
+        string[] expected = row switch
+        {
+            "undo-back" or "batch-undo" or "off-undo-on" => new[] { "docs/a.md", "docs/b.md" },
+            "folder-picked" => new[] { "box/c.md" },
+            "ancestor" => new[] { "papers/sub/x.md" },
+            "batch" or "batch-redo" => new[] { "archive/docs/a.md", "archive/docs/b.md" },
+            _ => new[] { "papers/a.md", "papers/b.md" },
+        };
+        Assert.Equal(expected, host.Sidebar.DualPaneFiles.Select(file => file.Path).Order(StringComparer.Ordinal));
+        Assert.Equal(
+            row switch { "later-rename" => "n.md", "folder-picked" => "box", "pane-off-on" => "papers", "off-undo-on" => "docs", _ => "z.md" },
+            host.Sidebar.SelectedNode?.Path);
+        if (kept.Length > 0)
+        {
+            Assert.True(
+                kept.SequenceEqual(host.Sidebar.DualPaneFiles, ReferenceEqualityComparer.Instance),
+                "the publication listed the pane afresh");
+        }
+
+        Assert.DoesNotContain(
+            host.Announced,
+            item => item is A11yEvent.HostComposed composed
+                && composed.Text.StartsWith("Could not load folder files", StringComparison.Ordinal));
+        AssertNothingOpenedOrSaid(host, opened, "the publication");
+    });
+
+    /// <summary>Plan 47 CB-46 (46-18c with 46-21b, #2094): a seat held for an
+    /// open's answer keeps the dual pane's record, and the answer follows the
+    /// pane's folder whatever it is. The pane lists docs; with the tree's work
+    /// held, docs is renamed to papers and z.md to y.md, so the publication's
+    /// seat is y.md, a file, and an open from elsewhere is asked before the
+    /// publication lands. The publication holds the seat for the open's
+    /// answer, and the pane still lists docs' rows. A refused open runs the
+    /// held seat, and y.md is the selection. An open that opened drops the
+    /// seat, and it stays dropped: y.md is not the selection, and the next
+    /// publication does not seat it. Either way the pane lists papers' files
+    /// when the answer comes, nothing opens and no selection line is said.
+    /// Without the hold's copy of the record, a refused open's seat ran
+    /// without it; an open that opened ran no follow at all. Either way the
+    /// pane kept docs' paths, which are gone.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TheDualPaneFollowsItsFolderWhenTheOpenHoldingItsSeatIsAnswered(bool openSucceeds) => RunSta(() =>
+    {
+        using var host = new Host();
+        SeedNotes(host, ("docs/a.md", DateTime.Now), ("docs/b.md", DateTime.Now), ("m.md", DateTime.Now), ("z.md", DateTime.Now));
+        host.Initialize();
+        List<string> opened = TrackOpens(host);
+        host.Sidebar.IsDualPaneEnabled = true;
+        FileTreeNodeViewModel docs = host.Sidebar.RootNodes.Single(node => node.Path == "docs");
+        host.Sidebar.SelectedNode = docs;
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => host.Sidebar.DualPaneFiles.Any(file => file.Path == "docs/b.md")),
+            "premise: the dual pane never listed docs");
+        Settle(host);
+        host.HoldTreeWork();
+        host.Sidebar.MutationName = "papers";
+        Assert.True(host.Sidebar.TryRenameRow(docs), "premise: docs was not renamed");
+        host.Sidebar.MutationName = "y.md";
+        Assert.True(
+            host.Sidebar.TryRenameRow(host.Sidebar.RootNodes.Single(node => node.Path == "z.md")),
+            "premise: z.md was not renamed");
+        host.Sidebar.OpenAskedInTheWorkspace("q.md");
+        PumpedDispatcher.Drain();
+
+        host.ReleaseTreeWork();
+        Settle(host);
+
+        Assert.Equal(new[] { "docs/a.md", "docs/b.md" }, host.Sidebar.DualPaneFiles.Select(file => file.Path).Order(StringComparer.Ordinal));
+        Assert.NotEqual("y.md", host.Sidebar.SelectedNode?.Path);
+        ResetLog(host, opened);
+
+        host.Sidebar.OpenAnsweredInTheWorkspace("q.md", opened: openSucceeds);
+        Settle(host);
+
+        if (openSucceeds)
+        {
+            Assert.NotEqual("y.md", host.Sidebar.SelectedNode?.Path);
+        }
+        else
+        {
+            Assert.Equal("y.md", host.Sidebar.SelectedNode?.Path);
+        }
+
+        Assert.Equal(new[] { "papers/a.md", "papers/b.md" }, host.Sidebar.DualPaneFiles.Select(file => file.Path).Order(StringComparer.Ordinal));
+        Assert.DoesNotContain(
+            host.Announced,
+            item => item is A11yEvent.HostComposed composed
+                && composed.Text.StartsWith("Could not load folder files", StringComparison.Ordinal));
+        AssertNothingOpenedOrSaid(host, opened, "the open's answer");
+        if (openSucceeds)
+        {
+            host.Sidebar.Refresh();
+            Settle(host);
+
+            Assert.NotEqual("y.md", host.Sidebar.SelectedNode?.Path);
+            Assert.Equal(new[] { "papers/a.md", "papers/b.md" }, host.Sidebar.DualPaneFiles.Select(file => file.Path).Order(StringComparer.Ordinal));
+            AssertNothingOpenedOrSaid(host, opened, "the publication after the answer");
+        }
+    });
+
     // ---- helpers --------------------------------------------------------
 
     /// <summary>#2220: a.md, b.md and the folder docs, holding its folder note

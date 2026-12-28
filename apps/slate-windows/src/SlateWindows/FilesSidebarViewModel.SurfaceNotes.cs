@@ -94,6 +94,14 @@ internal sealed partial class FilesSidebarViewModel : ISurfaceNoteCreator
     /// with the intent it held: a newer intent clears it (Codex round 1).</summary>
     private bool _rowHeldForAnOpen;
 
+    /// <summary>Plan 47 CB-46 (46-18c): a publication held its seat for an
+    /// open's answer and kept the dual pane's record for it. A newer intent
+    /// leaves this mark, as it does not leave <see cref="_rowHeldForAnOpen"/>:
+    /// the answer runs the pane's follow whatever it does with the seat, so
+    /// the pane never keeps the paths a rename or a move left. Taking the
+    /// record (<see cref="ConsumePendingSelection"/>) clears it.</summary>
+    private bool _paneFollowHeldForAnOpen;
+
     /// <summary>Plan 47 CB-39: how many seats have landed the keys.</summary>
     private long _landingsTaken;
 
@@ -458,7 +466,10 @@ internal sealed partial class FilesSidebarViewModel : ISurfaceNoteCreator
     /// with the newest now. A refused open installs nothing. Then a publication
     /// that came while the open was asked runs the steps it left, against the tree
     /// as it is now, so a refused open keeps the create's rename hand-off and the
-    /// named row.</summary>
+    /// named row. Plan 47 CB-46 (46-18c): the dual pane's follow that
+    /// publication held runs either way. A refused open runs it with the seat;
+    /// an open that opened, or a gesture made while it was asked, runs it
+    /// alone, and the dropped seat stays dropped.</summary>
     internal void OpenAnsweredInTheWorkspace(string path, bool opened)
     {
         ArgumentNullException.ThrowIfNull(path);
@@ -481,11 +492,22 @@ internal sealed partial class FilesSidebarViewModel : ISurfaceNoteCreator
             _ = StateIntentNamingNoRow();
         }
 
-        if (_rowHeldForAnOpen && !HoldsRowsForAnOpen)
+        if (HoldsRowsForAnOpen)
+        {
+            return;
+        }
+
+        if (_rowHeldForAnOpen)
         {
             _rowHeldForAnOpen = false;
             ConsumePendingRenameArm();
             ConsumePendingSelection();
+        }
+        else if (_paneFollowHeldForAnOpen)
+        {
+            // A newer intent dropped the held seat: the pane still follows
+            // the folder it listed, and the seat is not run.
+            ConsumePendingSelection(followOnly: true);
         }
     }
 

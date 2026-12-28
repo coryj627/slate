@@ -21,6 +21,7 @@ public sealed class FilesStatusLineTests
     private const string Loading = "Loading files…";
     private const string Filtering = "Filtering files…";
     private const string SortedZToA = "Sorted by name, Z to A.";
+    private const string NotApplied = "Filter could not be applied.";
     private const string MalformedSettings = "{\"version\":1,\"sort\":\"bogus\"}";
     private const string MalformedReason = "Sidebar settings are malformed and are read-only.";
 
@@ -327,15 +328,16 @@ public sealed class FilesStatusLineTests
     });
 
     /// <summary>Fact 25 (P3a): the close's admission cancels a filter run and
-    /// is refused; the line puts back what "Filtering files…" replaced, whether
-    /// the run it cancelled is the user's or a publication's automatic run that
-    /// superseded the user's. The filter is not run again (the red team's M2).
-    /// The tree here is synchronous, as P3a's is, so a plain publication
-    /// writes no "Loading files…" of its own.</summary>
+    /// is refused, whether the run it cancelled is the user's or a
+    /// publication's automatic run that superseded the user's. The filter is
+    /// not run again, and the field keeps its text, so the line says the
+    /// filter could not be applied rather than put back what "Filtering
+    /// files…" replaced. The tree here is synchronous, as P3a's is, so a plain
+    /// publication writes no "Loading files…" of its own.</summary>
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task AFilterTheCloseCancelledPutsBackItsLine(bool anAutomaticRunSupersededIt)
+    public async Task AFilterTheCloseCancelledSaysItCouldNotBeApplied(bool anAutomaticRunSupersededIt)
     {
         using FixtureVault fixture = FixtureVault.Create(2, "files-line-filter-close");
         var workerCalls = Channel.CreateUnbounded<bool>();
@@ -377,13 +379,233 @@ public sealed class FilesStatusLineTests
                 lifecycle.StatusText);
             await sidebar.FilterCompletion.WaitAsync(TimeSpan.FromSeconds(10));
 
-            Assert.Equal(SortedZToA, sidebar.Status);
+            Assert.True(sidebar.IsFilterActive);
+            Assert.Equal(NotApplied, sidebar.Status);
         }
         finally
         {
             DeleteQuietly(fixture.Root + "-device");
         }
     }
+
+    /// <summary>A refused close cancels a filter run still waiting, and the
+    /// field keeps its text. The rows on the list are an earlier run's, the
+    /// answer to another query, so they go; nothing runs the filter again.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ARefusedCloseClearsTheResultsOfTheFilterItCancelled(bool anAutomaticRunSupersededIt)
+    {
+        using FixtureVault fixture = FixtureVault.Create(2, "files-line-filter-close-rows");
+        var workerCalls = Channel.CreateUnbounded<bool>();
+        int calls = 0;
+        Task FirstRunsThenHeld(Action work, CancellationToken token)
+        {
+            Assert.True(workerCalls.Writer.TryWrite(true));
+            if (Interlocked.Increment(ref calls) == 1)
+            {
+                work();
+                return Task.CompletedTask;
+            }
+
+            // Held until the run is cancelled: the query never runs.
+            return Task.Delay(Timeout.InfiniteTimeSpan, token);
+        }
+
+        try
+        {
+            using var lifecycle = new VaultLifecycleViewModel(
+                pickVault: () => Task.FromResult<string?>(fixture.Root),
+                enqueueUi: action => action(),
+                recentVaultsStore: new RecentVaultsStore(Path.Combine(fixture.Root + "-device", "recent-vaults.json")),
+                filterUiContext: new ThreadPoolContext(),
+                filterWorker: FirstRunsThenHeld);
+            await lifecycle.OpenVaultAsync(fixture.Root);
+            FilesSidebarViewModel sidebar = Assert.IsType<FilesSidebarViewModel>(lifecycle.FileSidebar);
+
+            sidebar.FilterText = "note";
+            _ = await workerCalls.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+            await sidebar.FilterCompletion.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.True(sidebar.FilterResults.Count > 0, "premise: the finished run listed nothing");
+
+            sidebar.FilterText = "note1";
+            _ = await workerCalls.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+            if (anAutomaticRunSupersededIt)
+            {
+                sidebar.Refresh();
+                _ = await workerCalls.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+            }
+
+            Assert.False(lifecycle.PrepareForApplicationClose());
+            await sidebar.FilterCompletion.WaitAsync(TimeSpan.FromSeconds(10));
+
+            Assert.True(sidebar.IsFilterActive);
+            Assert.True(
+                sidebar.FilterResults.Count == 0,
+                $"the list still shows {string.Join(", ", sidebar.FilterResults.Select(row => row.Path))} under \"{sidebar.FilterText}\"");
+        }
+        finally
+        {
+            DeleteQuietly(fixture.Root + "-device");
+        }
+    }
+
+    /// <summary>The close's cancel (<see cref="FilesSidebarViewModel.CancelFilter"/>,
+    /// which refuses the close when it answers true) of a run waiting under a
+    /// finished filter. The Files line says the filter could not be applied,
+    /// and the sidebar says nothing: the close's own refusal is what is
+    /// spoken. The finished run's summary, a count for another query, does
+    /// not come back.</summary>
+    [Fact]
+    public async Task ARefusedCloseSaysTheFilterCouldNotBeAppliedSilently()
+    {
+        using FixtureVault fixture = FixtureVault.Create(2, "files-line-filter-close-line");
+        using VaultSession session = OpenScanned(fixture.Root);
+        HeldFilter filter = await AFinishedFilter(session);
+        await AWaitingRun(filter, "note1");
+
+        filter.Said.Clear();
+        Assert.True(filter.Sidebar.CancelFilter());
+        await filter.Sidebar.FilterCompletion.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(NotApplied, filter.Sidebar.Status);
+        Assert.Empty(filter.Said);
+    }
+
+    /// <summary>The guard: the line and the empty list end with the next run.
+    /// An edit, or a publication's automatic run of the same text, lists the
+    /// field's results and writes the run's own line.</summary>
+    [Theory]
+    [InlineData("edit")]
+    [InlineData("publication")]
+    public async Task TheNextRunAfterARefusedCloseListsTheResultsAgain(string next)
+    {
+        using FixtureVault fixture = FixtureVault.Create(2, $"files-line-filter-close-next-{next}");
+        using VaultSession session = OpenScanned(fixture.Root);
+        HeldFilter filter = await AFinishedFilter(session);
+        await AWaitingRun(filter, "note1");
+        Assert.True(filter.Sidebar.CancelFilter());
+        await filter.Sidebar.FilterCompletion.WaitAsync(TimeSpan.FromSeconds(10));
+
+        if (next == "edit")
+        {
+            filter.Sidebar.FilterText = "note0";
+        }
+        else
+        {
+            // The sidebar's tree is synchronous here: the publication runs in
+            // this call and schedules the filter's automatic run.
+            filter.Sidebar.Refresh();
+        }
+
+        await ReleaseNextRun(filter);
+
+        Assert.NotEmpty(filter.Sidebar.FilterResults);
+        Assert.NotEqual(NotApplied, filter.Sidebar.Status);
+    }
+
+    /// <summary>The guard: a close refused with no filter run pending finds
+    /// nothing to cancel, and the finished filter's rows and line stay.</summary>
+    [Fact]
+    public async Task ACloseThatCancelsNoFilterRunKeepsItsResults()
+    {
+        using FixtureVault fixture = FixtureVault.Create(2, "files-line-filter-close-idle");
+        using VaultSession session = OpenScanned(fixture.Root);
+        HeldFilter filter = await AFinishedFilter(session);
+        FileTreeNodeViewModel[] rows = [.. filter.Sidebar.FilterResults];
+        string line = filter.Sidebar.Status;
+
+        Assert.False(filter.Sidebar.CancelFilter());
+
+        Assert.Equal(rows, filter.Sidebar.FilterResults);
+        Assert.Equal(line, filter.Sidebar.Status);
+    }
+
+    /// <summary>A result the reader picked, on the list when the close cancels
+    /// the run waiting behind it, leaves the list as a failed run leaves it:
+    /// still the selection, detached, for the next run that decides, and a
+    /// run that lists the note again makes its new row the selection.</summary>
+    [Fact]
+    public async Task ARefusedCloseLeavesAPickedResultDetachedAsAFailedRunDoes()
+    {
+        using FixtureVault fixture = FixtureVault.Create(2, "files-line-filter-close-pick");
+        using VaultSession session = OpenScanned(fixture.Root);
+        HeldFilter filter = await AFinishedFilter(session);
+        FileTreeNodeViewModel picked = filter.Sidebar.FilterResults.Single(row => row.Path == "note0.md");
+        filter.Sidebar.SelectedNode = picked;
+        await AWaitingRun(filter, "note1");
+
+        Assert.True(filter.Sidebar.CancelFilter());
+        await filter.Sidebar.FilterCompletion.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Same(picked, filter.Sidebar.DetachedResultForTests);
+        Assert.Same(picked, filter.Sidebar.SelectedNode);
+
+        filter.Sidebar.FilterText = "note0";
+        await ReleaseNextRun(filter);
+
+        FileTreeNodeViewModel selected = Assert.IsType<FileTreeNodeViewModel>(filter.Sidebar.SelectedNode);
+        Assert.Equal("note0.md", selected.Path);
+        Assert.Contains(selected, filter.Sidebar.FilterResults);
+    }
+
+    /// <summary>A sidebar whose filter's runs wait for the fact
+    /// (<see cref="HeldFilter.Delays"/>), sorted so its line is a sort's
+    /// sentence, with a finished filter of "note" listing both notes.</summary>
+    private static async Task<HeldFilter> AFinishedFilter(VaultSession session)
+    {
+        var delays = Channel.CreateUnbounded<TaskCompletionSource>();
+        Task Delay(CancellationToken token)
+        {
+            var delay = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            Assert.True(delays.Writer.TryWrite(delay));
+            return delay.Task.WaitAsync(token);
+        }
+
+        var said = new List<A11yEvent>();
+        var sidebar = new FilesSidebarViewModel(
+            session,
+            said.Add,
+            localAppDataRoot: DeviceStateForTests.FreshFileRecentsRoot(),
+            filterUiContext: new ThreadPoolContext(),
+            filterDelay: Delay,
+            filterWorker: (work, token) =>
+            {
+                token.ThrowIfCancellationRequested();
+                work();
+                return Task.CompletedTask;
+            });
+        sidebar.SortMode = SidebarSortMode.NameDescending;
+        Assert.Equal(SortedZToA, sidebar.Status);
+        var filter = new HeldFilter(sidebar, said, delays);
+        sidebar.FilterText = "note";
+        await ReleaseNextRun(filter);
+        Assert.True(sidebar.FilterResults.Count == 2, $"premise: the finished run listed {sidebar.FilterResults.Count} notes");
+        return filter;
+    }
+
+    /// <summary>The field set to <paramref name="query"/>, its run waiting in
+    /// its debounce.</summary>
+    private static async Task AWaitingRun(HeldFilter filter, string query)
+    {
+        filter.Sidebar.FilterText = query;
+        _ = await filter.Delays.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(Filtering, filter.Sidebar.Status);
+    }
+
+    /// <summary>The filter's next run passes its debounce, and its outcome is
+    /// applied.</summary>
+    private static async Task ReleaseNextRun(HeldFilter filter)
+    {
+        TaskCompletionSource delay = await filter.Delays.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+        delay.SetResult();
+        await filter.Sidebar.FilterCompletion.WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
+    private sealed record HeldFilter(
+        FilesSidebarViewModel Sidebar,
+        List<A11yEvent> Said,
+        Channel<TaskCompletionSource> Delays);
 
     /// <summary>Fact 25 (P3b): a field set to spaces while a filter run waits
     /// ends the filter. The line goes back to what it said before the run, and

@@ -1076,6 +1076,334 @@ public sealed class RevealInFilesTests
             after);
     });
 
+    /// <summary>Plan 47 CB-46 (#2092), the citation sheets' queued focus return (the details
+    /// of a bibliography entry, the citation summary, Files citing), as Settings'. The details
+    /// and Files citing take the element that holds the keys as their return, as the
+    /// Bibliography leaf's Enter and its Files Citing action take it, and the summary saves it
+    /// as it opens: here, the editor.</summary>
+    [Theory]
+    [InlineData("details", "reveal")]
+    [InlineData("details", "nothing")]
+    [InlineData("details", "late seat")]
+    [InlineData("details", "waiting reveal")]
+    [InlineData("summary", "reveal")]
+    [InlineData("summary", "nothing")]
+    [InlineData("summary", "late seat")]
+    [InlineData("summary", "waiting reveal")]
+    [InlineData("files citing", "reveal")]
+    [InlineData("files citing", "nothing")]
+    [InlineData("files citing", "late seat")]
+    [InlineData("files citing", "waiting reveal")]
+    public void ACitationSheetsCloseRestoreGivesWayToANewerReveal(string sheet, string after) => StaThread.RunPumped(() =>
+    {
+        ModalSurface surface = sheet switch
+        {
+            "details" => ModalSurface.CitationDetails,
+            "summary" => ModalSurface.CitationSummary,
+            _ => ModalSurface.FilesCiting,
+        };
+        AssertACloseRestoreGivesWayToANewerReveal(
+            surface,
+            open: shell =>
+            {
+                shell.LoadTheCitationSources();
+                Assert.True(shell.Editor.IsKeyboardFocusWithin, $"premise: loading the citation sources moved the keys to {shell.KeysAt}");
+                WorkspaceViewModel workspace = shell.Host.Workspace;
+                switch (surface)
+                {
+                    case ModalSurface.CitationDetails:
+                        workspace.OpenEntryDetails(workspace.Bibliography.Entries[0].Entry, Keyboard.FocusedElement);
+                        break;
+                    case ModalSurface.CitationSummary:
+                        workspace.OpenCitationSummaryCommand.Execute(null);
+                        break;
+                    default:
+                        workspace.OpenFilesCiting("knuth1984", Keyboard.FocusedElement);
+                        break;
+                }
+            },
+            close: shell =>
+            {
+                WorkspaceViewModel workspace = shell.Host.Workspace;
+                (surface switch
+                {
+                    ModalSurface.CitationDetails => workspace.CloseCitationDetailsCommand,
+                    ModalSurface.CitationSummary => workspace.CloseCitationSummaryCommand,
+                    _ => workspace.CloseFilesCitingCommand,
+                }).Execute(null);
+            },
+            control: window => surface switch
+            {
+                ModalSurface.CitationDetails => window.CitationDetailsCloseButton,
+                ModalSurface.CitationSummary => window.CitationSummaryDismissButton,
+                _ => window.FilesCitingCloseButton,
+            },
+            after,
+            RevealShell.CitationSources);
+    });
+
+    /// <summary>Plan 47 CB-46 (#2092), Quick Open's queued focus return, as Settings'.
+    /// "dismiss" closes it as Escape and its Close button do; the return puts the keys back
+    /// in the editor. "open" commits park/here.md, the note already in the editor, as Enter
+    /// does. The open is asked and answered in the commit's own turn, before the close reads
+    /// the number, so an intent it takes never makes the committed return give way. An open
+    /// from elsewhere ends a Reveal still waiting, so "open" has no "late seat" row.</summary>
+    [Theory]
+    [InlineData("dismiss", "reveal")]
+    [InlineData("dismiss", "nothing")]
+    [InlineData("dismiss", "late seat")]
+    [InlineData("dismiss", "waiting reveal")]
+    [InlineData("open", "reveal")]
+    [InlineData("open", "nothing")]
+    [InlineData("open", "waiting reveal")]
+    public void QuickOpensCloseRestoreGivesWayToANewerReveal(string close, string after) => StaThread.RunPumped(() =>
+        AssertACloseRestoreGivesWayToANewerReveal(
+            ModalSurface.QuickOpen,
+            open: static shell =>
+            {
+                QuickSwitcherViewModel switcher = shell.QuickOpen;
+                switcher.Open();
+                Assert.True(
+                    PumpedDispatcher.PumpUntil(
+                        () => !switcher.IsRanking && switcher.Results.Any(row => row.Path == "park/here.md"),
+                        TimeSpan.FromSeconds(15)),
+                    "premise: Quick Open never listed park/here.md");
+            },
+            close: shell =>
+            {
+                QuickSwitcherViewModel switcher = shell.QuickOpen;
+                if (close == "open")
+                {
+                    switcher.SelectedRow = switcher.Results.First(row => row.Path == "park/here.md");
+                    switcher.OpenSelected(WorkspaceOpenTarget.CurrentTab);
+                }
+                else
+                {
+                    switcher.DismissByTheReader();
+                }
+            },
+            control: static window => window.QuickSwitcherSearchTextBox,
+            after));
+
+    /// <summary>Plan 47 CB-46 (#2092): Quick Open's committed return after an open whose
+    /// unsaved prompt saves. park/here.md has unsaved changes and Quick Open commits b.md
+    /// into its tab. The prompt's answer is Save, and the save's write is held on the tab's
+    /// save worker (<c>WorkspaceTabViewModel.SaveWriteHookForTests</c>, with
+    /// <see cref="Parks.Bound"/>) while its pumped wait runs with the window enabled. By
+    /// <paramref name="during"/>, the note header's folder segment's Reveal of park runs
+    /// inside that wait and lands on park's row in its own turn, or nothing does. Then the
+    /// write goes on, or the hook throws and the save fails (<paramref name="save"/>).
+    /// <list type="bullet">
+    /// <item>A failed save refuses the open, which takes no intent of its own. The Reveal is
+    /// the reader's newer gesture, and the return leaves the keys on park's row. With nothing
+    /// during the save, the return puts the keys back in park/here.md's editor.</item>
+    /// <item>A save that goes on opens b.md, whose own editor landing is queued after the
+    /// Reveal, and the keys end in b.md's editor, after a Reveal or not (CB-39).</item>
+    /// </list></summary>
+    [Theory]
+    [InlineData("fails", "reveal")]
+    [InlineData("fails", "nothing")]
+    [InlineData("succeeds", "reveal")]
+    [InlineData("succeeds", "nothing")]
+    public void QuickOpensCommittedReturnGivesWayToAGestureMadeDuringItsOpensSave(string save, string during) => StaThread.RunPumped(() =>
+    {
+        using var shell = new RevealShell();
+        shell.OpenAndParkKeysInTheEditor();
+        WorkspaceTabViewModel park = Assert.IsType<WorkspaceTabViewModel>(shell.Host.Workspace.ActiveGroup.ActiveTab);
+        MoveInTheEditor((ICSharpCode.AvalonEdit.Editing.TextArea)shell.EditorOf("park/here.md"), "typing");
+        Assert.True(park.IsDirty, "premise: typing left park/here.md without unsaved changes");
+        QuickSwitcherViewModel switcher = shell.QuickOpen;
+        switcher.Open();
+        switcher.Query = "b.md";
+        Assert.True(
+            PumpedDispatcher.PumpUntil(
+                () => !switcher.IsRanking && switcher.Results.Any(row => row.Path == "b.md"),
+                TimeSpan.FromSeconds(15)),
+            "premise: Quick Open never listed b.md");
+        shell.Host.Settle();
+        Assert.Equal(ModalSurface.QuickOpen, shell.Host.Shell.OpenModalSurface);
+        Assert.False(shell.EditorOf("park/here.md").IsKeyboardFocusWithin, "premise: Quick Open left the keys in the editor");
+        using var parked = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        park.SaveWriteHookForTests = () =>
+        {
+            parked.Set();
+            _ = release.Wait(Parks.Bound);
+            if (save == "fails")
+            {
+                throw new InvalidOperationException("the held save's write is refused");
+            }
+        };
+        int asked = 0;
+        bool heldInTheSave = false;
+        bool revealed = false;
+        string keysAfterTheReveal = "";
+        shell.NavigationDecision = (_, _) =>
+        {
+            if (++asked > 1)
+            {
+                return WorkspaceDirtyNavigationDecision.Cancel;
+            }
+
+            // Runs inside the save's pumped wait, while the write is held.
+            _ = shell.Host.Shell.Dispatcher.InvokeAsync(() =>
+            {
+                heldInTheSave = PumpedDispatcher.PumpUntil(() => parked.IsSet, TimeSpan.FromSeconds(15));
+                if (heldInTheSave && during == "reveal")
+                {
+                    revealed = shell.Host.Workspace.RevealFolderFromHeader("park");
+                    keysAfterTheReveal = shell.KeysAt;
+                }
+
+                release.Set();
+            });
+            return WorkspaceDirtyNavigationDecision.Save;
+        };
+        try
+        {
+            switcher.SelectedRow = switcher.Results.First(row => row.Path == "b.md");
+            switcher.OpenSelected(WorkspaceOpenTarget.CurrentTab);
+            shell.SettleLoads();
+        }
+        finally
+        {
+            release.Set();
+            park.SaveWriteHookForTests = null;
+        }
+
+        Assert.Equal(1, asked);
+        Assert.True(heldInTheSave, "premise: the save's write never reached its hold");
+        if (during == "reveal")
+        {
+            Assert.True(revealed, "premise: the Reveal was refused");
+            Assert.True(keysAfterTheReveal == "tree row park", $"premise: the Reveal did not land on park's row in its own turn; the keys were on {keysAfterTheReveal}");
+        }
+
+        if (save == "succeeds")
+        {
+            Assert.Equal("b.md", shell.Host.Workspace.ActiveGroup.ActiveTab?.Path);
+            Assert.True(shell.EditorOf("b.md").IsKeyboardFocusWithin, $"the open did not put the keys in b.md's editor; they are on {shell.KeysAt}");
+            return;
+        }
+
+        Assert.Equal("park/here.md", shell.Host.Workspace.ActiveGroup.ActiveTab?.Path);
+        if (during == "reveal")
+        {
+            Assert.Equal("tree row park", shell.KeysAt);
+            shell.AssertSelectedOnBothHalves("park");
+            return;
+        }
+
+        Assert.True(shell.EditorOf("park/here.md").IsKeyboardFocusWithin, $"Quick Open's return did not put the keys back in park/here.md's editor; they are on {shell.KeysAt}");
+    });
+
+    /// <summary>Plan 47 CB-46 (#2092): Quick Open's committed return keeps its own close when
+    /// Quick Open opens and closes during the open's save. park/here.md has unsaved changes and
+    /// Quick Open commits b.md into its tab. The prompt's answer is Save, and the save's write
+    /// is held on the tab's save worker (<c>WorkspaceTabViewModel.SaveWriteHookForTests</c>,
+    /// with <see cref="Parks.Bound"/>) while its pumped wait runs with the window enabled.
+    /// Inside that wait the reader opens Quick Open again and dismisses it, and that session's
+    /// return runs. By <paramref name="after"/>, the note header's folder segment's Reveal of
+    /// park then lands on park's row, or nothing does. Then the hook throws, the save fails,
+    /// and the open is refused.
+    /// <list type="bullet">
+    /// <item>"reveal": the commit's return gives way to the newer session and to the Reveal,
+    /// and the keys stay on park's row.</item>
+    /// <item>"nothing": the keys end in park/here.md's editor.</item>
+    /// </list></summary>
+    [Theory]
+    [InlineData("reveal")]
+    [InlineData("nothing")]
+    public void QuickOpensCommittedReturnKeepsItsOwnCloseWhenQuickOpenOpensAndClosesDuringTheOpensSave(string after) => StaThread.RunPumped(() =>
+    {
+        using var shell = new RevealShell();
+        shell.OpenAndParkKeysInTheEditor();
+        WorkspaceTabViewModel park = Assert.IsType<WorkspaceTabViewModel>(shell.Host.Workspace.ActiveGroup.ActiveTab);
+        MoveInTheEditor((ICSharpCode.AvalonEdit.Editing.TextArea)shell.EditorOf("park/here.md"), "typing");
+        Assert.True(park.IsDirty, "premise: typing left park/here.md without unsaved changes");
+        QuickSwitcherViewModel switcher = shell.QuickOpen;
+        switcher.Open();
+        switcher.Query = "b.md";
+        Assert.True(
+            PumpedDispatcher.PumpUntil(
+                () => !switcher.IsRanking && switcher.Results.Any(row => row.Path == "b.md"),
+                TimeSpan.FromSeconds(15)),
+            "premise: Quick Open never listed b.md");
+        shell.Host.Settle();
+        Assert.Equal(ModalSurface.QuickOpen, shell.Host.Shell.OpenModalSurface);
+        using var parked = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        park.SaveWriteHookForTests = () =>
+        {
+            parked.Set();
+            _ = release.Wait(Parks.Bound);
+            throw new InvalidOperationException("the held save's write is refused");
+        };
+        int asked = 0;
+        bool heldInTheSave = false;
+        bool reopened = false;
+        bool revealed = false;
+        string keysAfterTheSecondReturn = "";
+        string keysAfterTheReveal = "";
+        shell.NavigationDecision = (_, _) =>
+        {
+            if (++asked > 1)
+            {
+                return WorkspaceDirtyNavigationDecision.Cancel;
+            }
+
+            // Runs inside the save's pumped wait, while the write is held.
+            _ = shell.Host.Shell.Dispatcher.InvokeAsync(() =>
+            {
+                heldInTheSave = PumpedDispatcher.PumpUntil(() => parked.IsSet, TimeSpan.FromSeconds(15));
+                if (heldInTheSave)
+                {
+                    switcher.Open();
+                    reopened = shell.Host.Shell.OpenModalSurface == ModalSurface.QuickOpen;
+                    switcher.DismissByTheReader();
+                    shell.Host.Settle();
+                    keysAfterTheSecondReturn = shell.KeysAt;
+                    if (after == "reveal")
+                    {
+                        revealed = shell.Host.Workspace.RevealFolderFromHeader("park");
+                        keysAfterTheReveal = shell.KeysAt;
+                    }
+                }
+
+                release.Set();
+            });
+            return WorkspaceDirtyNavigationDecision.Save;
+        };
+        try
+        {
+            switcher.SelectedRow = switcher.Results.First(row => row.Path == "b.md");
+            switcher.OpenSelected(WorkspaceOpenTarget.CurrentTab);
+            shell.SettleLoads();
+        }
+        finally
+        {
+            release.Set();
+            park.SaveWriteHookForTests = null;
+        }
+
+        Assert.Equal(1, asked);
+        Assert.True(heldInTheSave, "premise: the save's write never reached its hold");
+        Assert.True(reopened, "premise: Quick Open did not open again inside the save");
+        Assert.Equal("park/here.md", shell.Host.Workspace.ActiveGroup.ActiveTab?.Path);
+        if (after == "reveal")
+        {
+            Assert.True(revealed, "premise: the Reveal was refused");
+            Assert.True(keysAfterTheReveal == "tree row park", $"premise: the Reveal did not land on park's row in its own turn; the keys were on {keysAfterTheReveal}");
+            Assert.Equal("tree row park", shell.KeysAt);
+            shell.AssertSelectedOnBothHalves("park");
+            return;
+        }
+
+        Assert.True(
+            shell.EditorOf("park/here.md").IsKeyboardFocusWithin,
+            $"the keys did not end in park/here.md's editor; they are on {shell.KeysAt}, and the second session's return left them on {keysAfterTheSecondReturn}");
+    });
+
     /// <summary>Plan 47 CB-46 (#2092): the keys in park/here.md's editor, then
     /// <paramref name="surface"/> opened by <paramref name="open"/> and closed by
     /// <paramref name="close"/>, which queues the return to the editor. Then, by
@@ -1102,16 +1430,18 @@ public sealed class RevealInFilesTests
     /// <paramref name="control"/> holds the keys, as an opener that went away under the
     /// surface (a Queries row its builder's save rebuilt) leaves it. WPF's re-evaluation of
     /// the closed control then hands the keys to the window and no further, so only the
-    /// return can put them back in the editor.</summary>
+    /// return can put them back in the editor. <paramref name="vault"/> adds files to the
+    /// shell's vault.</summary>
     private static void AssertACloseRestoreGivesWayToANewerReveal(
         ModalSurface surface,
         Action<RevealShell> open,
         Action<RevealShell> close,
         Func<MainWindow, UIElement> control,
-        string after)
+        string after,
+        (string Path, string Text)[]? vault = null)
     {
         bool heldLoad = after is "late seat" or "waiting reveal";
-        using var shell = new RevealShell(heldTreeWork: heldLoad);
+        using var shell = new RevealShell(heldLoad, vault ?? []);
         shell.OpenAndParkKeysInTheEditor();
         UIElement editor = shell.Editor;
         Assert.True(editor.IsKeyboardFocusWithin, $"premise: the keys are on {shell.KeysAt}, not in the editor");
@@ -3214,6 +3544,14 @@ public sealed class RevealInFilesTests
     /// and every Reveal routed to it as the lifecycle binds it.</summary>
     private sealed class RevealShell : IDisposable
     {
+        /// <summary>A bibliography with one entry and the vault setting that names it, for
+        /// the citation sheets.</summary>
+        public static readonly (string Path, string Text)[] CitationSources =
+        [
+            ("library.bib", "@article{knuth1984,\n title={Literate Programming},\n author={Knuth, Donald E.},\n year={1984}\n}\n"),
+            ("slate.json", "{\"citations\":{\"bibliography\":\"library.bib\"}}"),
+        ];
+
         private static readonly (string Path, string Text)[] Notes =
         [
             ("a.md", "# A\n"),
@@ -3234,6 +3572,7 @@ public sealed class RevealInFilesTests
         private int _opensMark;
         private int _saidMark;
         private TaskCompletionSource? _treeGate;
+        private QuickSwitcherViewModel? _quickOpen;
 
         public RevealShell(bool heldTreeWork = false, params (string Path, string Text)[] extraNotes)
         {
@@ -3521,6 +3860,30 @@ public sealed class RevealInFilesTests
             Mark();
         }
 
+        /// <summary>Quick Open over the shell's session, attached on first use. Its open and
+        /// its dismissal run the lifecycle's own handlers, subscribed before the window's, as
+        /// <c>VaultLifecycleViewModel</c> subscribes them.</summary>
+        public QuickSwitcherViewModel QuickOpen => _quickOpen ??= AttachQuickOpen();
+
+        /// <summary>The vault's citation seed, its bibliography and the open note's citations,
+        /// loaded.</summary>
+        public void LoadTheCitationSources()
+        {
+            WorkspaceViewModel workspace = Host.Workspace;
+            PumpedDispatcher.PumpUntilDrained(workspace.SeedWorkForTests);
+            workspace.Bibliography.EnsureLoaded();
+            Assert.True(
+                PumpedDispatcher.PumpUntil(() => workspace.Bibliography.Entries.Count > 0, TimeSpan.FromSeconds(15)),
+                "premise: the bibliography never published its entry");
+            PumpedDispatcher.PumpUntilDrained(workspace.Citations.WhenAllWorkDrained());
+            Assert.True(
+                PumpedDispatcher.PumpUntil(
+                    () => workspace.Citations.Path == workspace.ActiveGroup.ActiveTab?.Path && !workspace.Citations.IsLoading,
+                    TimeSpan.FromSeconds(15)),
+                "premise: the open note's citations never loaded");
+            Host.Settle();
+        }
+
         /// <summary><paramref name="note"/> opened, the keys on its header's
         /// folder segment <paramref name="segment"/>; the logs marked from
         /// there.</summary>
@@ -3743,6 +4106,46 @@ public sealed class RevealInFilesTests
             raised.AddEventHandler(Host.Workspace, Delegate.CreateDelegate(type, Host.Lifecycle, method));
         }
 
+        private QuickSwitcherViewModel AttachQuickOpen()
+        {
+            var switcher = new QuickSwitcherViewModel(Host.Session, Host.Root, _ => { }, localAppDataRoot: Path.Combine(Host.Root, "device-state"));
+            switcher.OpenRequested += LifecycleHandler<EventHandler<(string Path, WorkspaceOpenTarget Target)>>("QuickSwitcher_OpenRequested");
+            switcher.Dismissed += LifecycleHandler<EventHandler>("QuickSwitcher_Dismissed");
+            SetLifecycleField("_session", Host.Session);
+            SetLifecycleField("_vaultPath", Host.Root);
+            SetLifecycleQuickOpen(switcher);
+            Host.Settle();
+            return switcher;
+        }
+
+        private void DetachQuickOpen(QuickSwitcherViewModel switcher)
+        {
+            switcher.Dismiss();
+            SetLifecycleQuickOpen(null);
+            SetLifecycleField("_session", null);
+            SetLifecycleField("_vaultPath", string.Empty);
+            PumpedDispatcher.Drain();
+            switcher.Dispose();
+        }
+
+        private T LifecycleHandler<T>(string name)
+            where T : Delegate =>
+            (T)Delegate.CreateDelegate(
+                typeof(T),
+                Host.Lifecycle,
+                typeof(VaultLifecycleViewModel).GetMethod(name, BindingFlags.NonPublic | BindingFlags.Instance)
+                    ?? throw new InvalidOperationException($"VaultLifecycleViewModel.{name} is gone"));
+
+        private void SetLifecycleField(string name, object? value) =>
+            (typeof(VaultLifecycleViewModel).GetField(name, BindingFlags.NonPublic | BindingFlags.Instance)
+                ?? throw new InvalidOperationException($"VaultLifecycleViewModel.{name} is gone"))
+            .SetValue(Host.Lifecycle, value);
+
+        private void SetLifecycleQuickOpen(QuickSwitcherViewModel? switcher) =>
+            (typeof(VaultLifecycleViewModel).GetProperty(nameof(VaultLifecycleViewModel.QuickSwitcher), BindingFlags.Public | BindingFlags.Instance)
+                ?? throw new InvalidOperationException("VaultLifecycleViewModel.QuickSwitcher is gone"))
+            .SetValue(Host.Lifecycle, switcher);
+
         private void SetFileSidebar(FilesSidebarViewModel? sidebar) =>
             (typeof(VaultLifecycleViewModel).GetProperty(nameof(VaultLifecycleViewModel.FileSidebar), BindingFlags.Public | BindingFlags.Instance)
                 ?? throw new InvalidOperationException("FileSidebar is gone"))
@@ -3753,6 +4156,11 @@ public sealed class RevealInFilesTests
             ReleaseTreeWork();
             try
             {
+                if (_quickOpen is { } quickOpen)
+                {
+                    DetachQuickOpen(quickOpen);
+                }
+
                 SetFileSidebar(null);
                 PumpedDispatcher.PumpUntilDrained(Sidebar.BeginSessionShutdownAndCaptureWork().SessionWork);
             }

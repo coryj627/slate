@@ -420,6 +420,7 @@ internal sealed partial class FilesSidebarViewModel
                 node.IsDirectory,
                 Noun: oldName,
                 Identity: identity));
+            NoteWhereThePaneFolderMoved(oldPath, newPath, node.IsDirectory);
             // Refresh FIRST (codex round 1): Refresh() writes
             // "Loading files…" into Status synchronously, so a
             // sentence reported before it never survived the same
@@ -591,6 +592,12 @@ internal sealed partial class FilesSidebarViewModel
                             TransformStoredPaths(
                                 change.OldPath, change.NewPath,
                                 change.IsDirectory, deleted: false);
+                            // Plan 47 CB-46 (46-18c): each change carries the
+                            // dual pane's folder. The loop runs before the
+                            // state check below, so a residue's standing
+                            // changes carry it too.
+                            NoteWhereThePaneFolderMoved(
+                                change.OldPath, change.NewPath, change.IsDirectory);
                         }
 
                         if (batchReport.Rewritten.Length > 0)
@@ -678,6 +685,13 @@ internal sealed partial class FilesSidebarViewModel
             // files…" write. The re-inverse's Path is the entry's
             // CURRENT location; batches have no single successor to
             // name.
+            // A batch's step names no path (string.Empty); its changes were
+            // noted one by one as they were carried.
+            if (step.Kind is not StructuralUndoKind.BatchMove)
+            {
+                NoteWhereThePaneFolderMoved(step.Path, inverse.Path, step.IsDirectory);
+            }
+
             RequestSelectionAt(
                 step.Kind == StructuralUndoKind.BatchMove ? null : inverse.Path);
             Refresh();
@@ -766,6 +780,114 @@ internal sealed partial class FilesSidebarViewModel
     private string? _pendingSelectPath;
     private bool _pendingTreeFocusRestore;
 
+    /// <summary>Plan 47 CB-46 (46-18c): the
+    /// folder whose files the dual pane listed when a rename, a move or an
+    /// undo noted it, since the last publication, the pane's last listing and
+    /// the last time it was turned off; else null.</summary>
+    private string? _paneFolderListed;
+
+    /// <summary>Where <see cref="_paneFolderListed"/> is now: every rename,
+    /// move and undo since the last publication carried through it, as each
+    /// carries a stored path (<see cref="TransformedStoredPath"/>); null with
+    /// it.</summary>
+    private string? _paneFolderMovedTo;
+
+    /// <summary>Plan 47 CB-46 (46-18c): where each file the
+    /// dual pane lists is now, by the path its row names: every rename, move,
+    /// undo and delete since the last publication carried through it in
+    /// order, the report's own destinations among them
+    /// (<see cref="CorrectStoredPathsFromReport"/>), so a folder note renamed
+    /// with its folder is found at its new name; null for a file deleted.
+    /// Null while no mutation has carried it since the pane's last listing,
+    /// the last publication and the last time the pane was turned
+    /// off.</summary>
+    private Dictionary<string, string?>? _paneRowsNowAt;
+
+    /// <summary>Carries <see cref="_paneRowsNowAt"/> through one stored-path
+    /// change (<see cref="TransformStoredPaths"/>), starting it from the rows
+    /// the pane lists when nothing has carried it yet. A pane that lists no
+    /// file starts nothing.</summary>
+    private void CarryThePaneRows(Func<string, string?> transform)
+    {
+        if (_paneRowsNowAt is null)
+        {
+            var listed = new Dictionary<string, string?>(StringComparer.Ordinal);
+            foreach (FileTreeNodeViewModel row in DualPaneFiles)
+            {
+                if (row is { IsPlaceholder: false, IsGroupHeader: false })
+                {
+                    _ = listed.TryAdd(row.Path, row.Path);
+                }
+            }
+
+            if (listed.Count == 0)
+            {
+                return;
+            }
+
+            _paneRowsNowAt = listed;
+        }
+
+        foreach (string path in _paneRowsNowAt.Keys.ToList())
+        {
+            if (_paneRowsNowAt[path] is { } now)
+            {
+                _paneRowsNowAt[path] = transform(now);
+            }
+        }
+    }
+
+    /// <summary>Carries the folder whose files the pane lists through a
+    /// mutation that moved <paramref name="oldPath"/> to
+    /// <paramref name="newPath"/>: the folder itself or a folder above it
+    /// moves it, and anything else leaves it where it was. A folder the pane
+    /// did not list at the last note starts the record again, at its own path.
+    /// An undo that moves the folder back carries it back to where the pane
+    /// lists it, so the publication lists nothing again. A later mutation
+    /// carries an earlier one's record on, and a folder above the pane's
+    /// moves it too, so the pane never keeps paths that are
+    /// gone. A pane turned off holds no rows and no record
+    /// (EmptyTheDualPane), so a mutation while it is off notes nothing, and the
+    /// pane turned on lists afresh.</summary>
+    private void NoteWhereThePaneFolderMoved(string oldPath, string newPath, bool isDirectory)
+    {
+        if (DualPaneFiles.FirstOrDefault(row => !row.IsPlaceholder) is not { } listedRow)
+        {
+            return;
+        }
+
+        string listed = ParentPath(listedRow.Path);
+        if (!string.Equals(_paneFolderListed, listed, StringComparison.Ordinal))
+        {
+            _paneFolderListed = listed;
+            _paneFolderMovedTo = listed;
+        }
+
+        _paneFolderMovedTo = TransformedStoredPath(
+            _paneFolderMovedTo ?? listed, oldPath, newPath, isDirectory, deleted: false);
+    }
+
+    /// <summary>Lists the files of the folder at <paramref name="path"/> in
+    /// the dual pane, for a publication: the pane's own folder at its new
+    /// path, or a folder the publication seats. A read that fails, or a
+    /// session that is closing, leaves the old rows, which name paths that are
+    /// gone or another folder's files, so the pane empties instead. A failed
+    /// read still reports "Could not load folder files". A pane that is off
+    /// holds nothing (EmptyTheDualPane) and lists nothing.</summary>
+    private void ListThePaneFolderAt(string path)
+    {
+        FileTreeNodeViewModel? listedBefore = DualPaneFiles.FirstOrDefault();
+        LoadDualPane(path);
+        if (listedBefore is not null && DualPaneFiles.Contains(listedBefore))
+        {
+            DualPaneFiles.Clear();
+            // Plan 47 CB-46 (#1955): an emptied pane holds no row the keys
+            // came from, so the File actions' states are asked again, as after
+            // any dual pane listing.
+            KeysRowsChanged();
+        }
+    }
+
     /// <summary>Ask the NEXT publication to re-seat selection at
     /// <paramref name="vaultPath"/> (null = no selection — just the
     /// focus restore; deletes have no successor to name).</summary>
@@ -794,10 +916,35 @@ internal sealed partial class FilesSidebarViewModel
     /// the mutation already spoke; the setter's open-on-select must
     /// not fire for a restoration) and raise the focus-restore
     /// event.</summary>
-    private void ConsumePendingSelection()
+    /// <param name="followOnly">Plan 47 CB-46 (46-18c): only the pane's
+    /// follow runs, for an open's answer after a newer intent dropped the
+    /// seat that publication held (<see cref="OpenAnsweredInTheWorkspace"/>).
+    /// A pending row is then that newer intent's, and its own publication
+    /// seats it.</param>
+    private void ConsumePendingSelection(bool followOnly = false)
     {
-        if (!_pendingTreeFocusRestore)
+        // Plan 47 CB-46 (46-18c): the pane's record is taken
+        // whatever the selection's intent. A reader's pick between the
+        // mutation and its publication ends the seat, and it ended the pane's
+        // follow with it. It is taken before the seat or the follow below
+        // lists the pane, so their listings, which drop the record
+        // (LoadDualPane), leave the follow and its re-seat what is read here.
+        string? paneFolderListed = _paneFolderListed;
+        string? paneFolderMovedTo = _paneFolderMovedTo;
+        Dictionary<string, string?>? paneRowsNowAt = _paneRowsNowAt;
+        _paneFolderListed = null;
+        _paneFolderMovedTo = null;
+        _paneRowsNowAt = null;
+        _paneFollowHeldForAnOpen = false;
+        string? movedTo = paneFolderListed is not null
+            && !string.Equals(paneFolderMovedTo, paneFolderListed, StringComparison.Ordinal)
+                ? paneFolderMovedTo
+                : null;
+        FileTreeNodeViewModel? pickedListRow =
+            _selectedNode is { } selected && DualPaneFiles.Contains(selected) ? selected : null;
+        if (!_pendingTreeFocusRestore || followOnly)
         {
+            FollowThePaneFolder(paneFolderListed, movedTo, paneRowsNowAt, pickedListRow);
             return;
         }
 
@@ -807,21 +954,55 @@ internal sealed partial class FilesSidebarViewModel
         if (_pendingSelectPath is not null && HoldsRowsForAnOpen)
         {
             _rowHeldForAnOpen = true;
+            // Plan 47 CB-46 (46-18c): the held seat keeps the pane's record,
+            // so the open's answer follows the pane's folder as this
+            // publication would have, whether the answer runs the seat or
+            // drops it (OpenAnsweredInTheWorkspace). A listing in between
+            // drops the record, as any listing does (LoadDualPane).
+            _paneFolderListed = paneFolderListed;
+            _paneFolderMovedTo = paneFolderMovedTo;
+            _paneRowsNowAt = paneRowsNowAt;
+            _paneFollowHeldForAnOpen = paneFolderListed is not null;
             return;
         }
 
         _pendingTreeFocusRestore = false;
         string? pending = _pendingSelectPath;
         _pendingSelectPath = null;
+        // The follow below lists the pane's folder at its new path only while
+        // the pane still lists the folder. A pane turned off since holds no
+        // record, and one turned on again lists afresh, so the follow lists
+        // nothing.
+        bool paneFollows = paneFolderListed is not null && movedTo is not null
+            && DualPaneListsTheFilesOf(paneFolderListed);
         if (pending is not null
             && Flatten(RootNodes).FirstOrDefault(node => node.Path == pending)
                 is { } fresh)
         {
+            string? seatedBefore = _selectedNode?.Path;
             SelectSilently(fresh);
             // Plan 47 CB-46 (#1955): the seated
             // row is the row the keys go back to in the tree, so it is chosen
             // unless the reader chose a row after the gesture.
             KeysGoBackToTheSeatedRow(fresh);
+            if (fresh.IsDirectory
+                && !string.Equals(seatedBefore, fresh.Path, StringComparison.Ordinal)
+                && !(paneFollows && string.Equals(fresh.Path, movedTo, StringComparison.Ordinal)))
+            {
+                // Plan 47 CB-46 (found on the way in 46-18c): the dual pane
+                // follows the selection, as a reader's pick of the folder
+                // loads it (SaySelectionAndOpen), so a folder a rename, a move
+                // or an undo seats at a new path lists its files at their new
+                // paths. It kept the old ones, and Enter on one opened a note
+                // that was gone. The load says no selection line. A read that
+                // fails empties the pane, as the follow's does, so the other
+                // folder's files never show under the seated folder.
+                // A folder seated where the pane's own folder moved is listed
+                // once: by the follow below while the pane still lists that
+                // folder, else here.
+                ListThePaneFolderAt(fresh.Path);
+            }
+
             // WB-6 (Codex round 1): the named successor takes the keys too,
             // when they are in the tree. The publication keeps the row they
             // were on now (a duplicate's original), so they no longer fall to
@@ -830,7 +1011,64 @@ internal sealed partial class FilesSidebarViewModel
             _vanishedSelection = new VanishedSelection(ShownRowHolding(fresh, RootNodes), Successor: true);
         }
 
+        FollowThePaneFolder(paneFolderListed, movedTo, paneRowsNowAt, pickedListRow);
         TreeSelectionRestored?.Invoke();
+    }
+
+    /// <summary>Plan 47 CB-46 (46-18c): the
+    /// publication's step for the pane's own folder. While the pane still
+    /// lists <paramref name="listed"/>, it lists that folder's files at
+    /// <paramref name="movedTo"/>, whether or not the tree shows the folder's
+    /// row: a destination or a parent the reader collapsed holds no row to
+    /// seat. A folder picked or seated since lists its own files, and the
+    /// moved path never lists over them. A row of the old listing that held
+    /// the selection (<paramref name="pickedListRow"/>, read before the
+    /// listing) follows its file to where <paramref name="paneRows"/> says it
+    /// is now, through every mutation in order, so a folder note its folder's
+    /// rename renamed is found at its new name, not under its old name in
+    /// the moved folder:
+    /// the new listing's row there is seated silently, the tree keeping its
+    /// own selected row (<see cref="SelectSilently"/>), and the
+    /// keys' record and the name box follow it as Slate's own rename carries
+    /// them (<see cref="KeysRowFollows"/>), so a name typed in the box stays.
+    /// With no such row the selection lets go, silently. It stayed on a path
+    /// that was gone, or that another file had taken since, for Rename,
+    /// Delete, Move To and Copy path to act on. The record reaches here only
+    /// from the listing it was noted for: any listing since drops it
+    /// (LoadDualPane), and so does turning the pane off (EmptyTheDualPane),
+    /// so a row of a fresh listing, even of
+    /// another folder now at the old path, keeps its file.</summary>
+    private void FollowThePaneFolder(
+        string? listed, string? movedTo, Dictionary<string, string?>? paneRows, FileTreeNodeViewModel? pickedListRow)
+    {
+        if (listed is null || movedTo is null || !DualPaneListsTheFilesOf(listed))
+        {
+            return;
+        }
+
+        ListThePaneFolderAt(movedTo);
+        if (pickedListRow is null
+            || !ReferenceEquals(_selectedNode, pickedListRow)
+            || DualPaneFiles.Contains(pickedListRow)
+            || !string.Equals(ParentPath(pickedListRow.Path), listed, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        string picked = pickedListRow.Path;
+        if (paneRows is not null
+            && paneRows.TryGetValue(picked, out string? followed)
+            && followed is not null
+            && DualPaneFiles.FirstOrDefault(row =>
+                !row.IsPlaceholder && string.Equals(row.Path, followed, StringComparison.Ordinal)) is { } follow)
+        {
+            KeysRowFollows(path => string.Equals(path, picked, StringComparison.Ordinal) ? followed : path);
+            SelectSilently(follow);
+        }
+        else if (SetField(ref _selectedNode, null, nameof(SelectedNode)))
+        {
+            RaiseCommandStates();
+        }
     }
 
     /// <summary>Every publication reconciles the selection (codex
@@ -1501,6 +1739,7 @@ internal sealed partial class FilesSidebarViewModel
                 string destLeaf = destination.Length == 0
                     ? "vault root"
                     : System.IO.Path.GetFileName(destination.TrimEnd('/'));
+                NoteWhereThePaneFolderMoved(single.Path, movedPath, single.IsDirectory);
                 RequestSelectionAt(movedPath, moveIntent);
                 Refresh();
                 ReportMutationResult(WithLinksSuffix(

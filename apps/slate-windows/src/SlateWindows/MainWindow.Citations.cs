@@ -605,7 +605,7 @@ public partial class MainWindow
                 }
                 else
                 {
-                    RestoreFocusTo(_openCitationDetails?.ReturnFocusToken);
+                    RestoreFocusTo(_openCitationDetails?.ReturnFocusToken, CitationDetailsOverlay);
                     _openCitationDetails = null;
                 }
                 break;
@@ -630,7 +630,7 @@ public partial class MainWindow
                 }
                 else
                 {
-                    RestoreFocusTo(_focusBeforeCitationSummary);
+                    RestoreFocusTo(_focusBeforeCitationSummary, CitationSummaryOverlay);
                     _focusBeforeCitationSummary = null;
                     _openCitationSummary = null;
                 }
@@ -647,7 +647,7 @@ public partial class MainWindow
                 }
                 else
                 {
-                    RestoreFocusTo(_openFilesCiting?.ReturnFocusToken);
+                    RestoreFocusTo(_openFilesCiting?.ReturnFocusToken, FilesCitingOverlay);
                     _openFilesCiting = null;
                 }
                 break;
@@ -675,14 +675,21 @@ public partial class MainWindow
     /// (the rows republish on every save) cannot take focus; falling
     /// back to the list keeps the user inside the panel they came from
     /// instead of stranding them on the window root.
+    ///
+    /// Plan 47 CB-46 (#2092): the return gives way to a newer Files intent that holds
+    /// the keys outside <paramref name="closingRoot"/>, the closing sheet's overlay.
     /// </summary>
-    private void RestoreFocusTo(object? token)
+    private void RestoreFocusTo(object? token, UIElement closingRoot)
     {
         // The queue is unconditional (red team after round 11): the
         // old null-token early return skipped the WHOLE restore,
         // including the invariant-4 backstop, dropping focus to the
         // window root — the Bases twin already queued unconditionally.
         IInputElement? target = token as IInputElement;
+        // Plan 47 CB-46 (#2092): the Files sidebar's newest intent at the close, as
+        // Move To's return reads it (CB-39).
+        FilesSidebarViewModel? sidebar = _observedFileSidebar;
+        long closeIntent = sidebar?.NewestIntent ?? 0;
         _ = Dispatcher.InvokeAsync(
             () =>
             {
@@ -700,6 +707,15 @@ public partial class MainWindow
                 // Plan 47 CB-17b PR 2: never beneath the topmost surface still open
                 // (a sheet presented over another and closed).
                 if (RestoreGivesWayToTheTopmost(target))
+                {
+                    return;
+                }
+
+                // Plan 47 CB-46 (#2092): a newer intent taken since the close that holds
+                // the keys outside the closed sheet (a Reveal in File Tree that landed on
+                // its row, the reader's own selection) is where the reader is now, and the
+                // return gives way. One that moved no keys does not.
+                if (ANewerIntentHoldsTheKeys(sidebar, closeIntent, closingRoot))
                 {
                     return;
                 }

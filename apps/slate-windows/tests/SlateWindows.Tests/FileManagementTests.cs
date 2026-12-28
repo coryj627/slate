@@ -1187,6 +1187,188 @@ public sealed class FileManagementTests
         Assert.DoesNotContain("guide/docs.md", pins);
     }
 
+    /// <summary>Plan 47 CB-46 (found on the way in 46-18c): with the dual
+    /// pane on, a folder's rename, its move and the undo of its rename each
+    /// name the folder's new row, and the publication seats it there. The
+    /// dual pane follows that selection: it lists the folder's files at their
+    /// new paths, so Enter on one opens a note that exists. The reload says
+    /// nothing: no selection line is said and no note opens. Before, the pane
+    /// kept the old paths until the selection changed. The undo row first
+    /// reloads the pane at the renamed path the way main already does (the
+    /// pane turned off and on), so the paths the undo restores are not the
+    /// ones the pane still showed.
+    /// Plan 47 CB-46 (46-18c): a move into a collapsed folder,
+    /// and an undo that puts the folder back under a collapsed parent, leave
+    /// no row for the publication to seat, and the pane lists the folder at
+    /// its new path all the same. Nothing is selected then, as before: the
+    /// moved folder's row is gone from the tree. Each row opens a listed
+    /// file, and the path it opens is a file on disk.
+    /// Plan 47 CB-46 (46-18c): a folder renamed
+    /// while it is not the selection (outer/docs, renamed as Rename renames
+    /// the row the File actions take, without seating it first) while the
+    /// pane lists another folder (box, the selection). The publication seats
+    /// the renamed folder, and the pane lists its files, where it kept
+    /// box's.</summary>
+    [Theory]
+    [InlineData("rename", "outer/papers", "outer/papers")]
+    [InlineData("move", "docs", "docs")]
+    [InlineData("undo", "outer/docs", "outer/docs")]
+    [InlineData("move-collapsed", "box/docs", null)]
+    [InlineData("undo-collapsed", "outer/docs", null)]
+    [InlineData("rename-unselected", "outer/papers", "outer/papers")]
+    public async Task TheDualPaneListsAFoldersFilesAtTheirNewPathsAfterItsRenameMoveOrUndo(
+        string step, string folder, string? selected)
+    {
+        using FixtureVault fixture = FixtureVault.Create(0, $"fm-dual-pane-{step}");
+        Directory.CreateDirectory(Path.Combine(fixture.Root, "outer", "docs"));
+        File.WriteAllText(Path.Combine(fixture.Root, "outer", "docs", "a.md"), "A\n");
+        File.WriteAllText(Path.Combine(fixture.Root, "outer", "docs", "b.md"), "B\n");
+        Directory.CreateDirectory(Path.Combine(fixture.Root, "box"));
+        File.WriteAllText(Path.Combine(fixture.Root, "box", "c.md"), "C\n");
+        using VaultSession session = OpenScanned(fixture.Root);
+        var announced = new SynchronizedAnnouncements();
+        SidebarRig rig = await NewSidebar(session, fixture, announced);
+        FileTreeNodeViewModel outer = Node(rig, "outer");
+        outer.IsExpanded = true;
+        Assert.True(
+            SpinWait.SpinUntil(
+                () => outer.Children.Any(child => child.Path == "outer/docs"),
+                TimeSpan.FromSeconds(5)),
+            "the folder's children never materialized.");
+        rig.Sidebar.IsDualPaneEnabled = true;
+        rig.Sidebar.SelectedNode = outer.Children.Single(child => child.Path == "outer/docs");
+        Assert.Equal(
+            ["outer/docs/a.md", "outer/docs/b.md"],
+            rig.Sidebar.DualPaneFiles.Select(file => file.Path).Order(StringComparer.Ordinal));
+        async Task MoveTheSelectionTo(Func<MoveToRowViewModel, bool> destination)
+        {
+            rig.Sidebar.MoveToCommand.Execute(null);
+            await rig.Sidebar.MoveToCompletion.WaitAsync(TimeSpan.FromSeconds(10));
+            MoveToPickerViewModel picker = Assert.IsType<MoveToPickerViewModel>(rig.Sidebar.MoveToSheet);
+            Assert.True(
+                SpinWait.SpinUntil(() => picker.IsReady, TimeSpan.FromSeconds(10)),
+                "premise: the picker did not load its folders");
+            picker.ActivateCommand.Execute(picker.Rows.Single(destination));
+            Assert.Null(rig.Sidebar.MoveToSheet);
+        }
+
+        if (step == "undo-collapsed")
+        {
+            await MoveTheSelectionTo(row => row.Kind == MoveToRowKind.VaultRoot);
+            await rig.Settle();
+            Assert.Equal(
+                ["docs/a.md", "docs/b.md"],
+                rig.Sidebar.DualPaneFiles.Select(file => file.Path).Order(StringComparer.Ordinal));
+            Node(rig, "outer").IsExpanded = false;
+        }
+
+        if (step == "rename-unselected")
+        {
+            rig.Sidebar.SelectedNode = Node(rig, "box");
+            Assert.Equal(
+                ["box/c.md"],
+                rig.Sidebar.DualPaneFiles.Select(file => file.Path).Order(StringComparer.Ordinal));
+        }
+
+        if (step == "undo")
+        {
+            rig.Sidebar.MutationName = "papers";
+            Assert.True(rig.Sidebar.TryRenameSelected());
+            await rig.Settle();
+            rig.Sidebar.IsDualPaneEnabled = false;
+            rig.Sidebar.IsDualPaneEnabled = true;
+            Assert.Equal(
+                ["outer/papers/a.md", "outer/papers/b.md"],
+                rig.Sidebar.DualPaneFiles.Select(file => file.Path).Order(StringComparer.Ordinal));
+        }
+
+        var opened = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        rig.Sidebar.OpenTargetRequested += (_, request) => opened.Enqueue(request.Path);
+        announced.Clear();
+        switch (step)
+        {
+            case "rename":
+                rig.Sidebar.MutationName = "papers";
+                Assert.True(rig.Sidebar.TryRenameSelected());
+                break;
+            case "rename-unselected":
+                rig.Sidebar.MutationName = "papers";
+                Assert.True(rig.Sidebar.TryRenameRow(outer.Children.Single(child => child.Path == "outer/docs")));
+                break;
+            case "move":
+                await MoveTheSelectionTo(row => row.Kind == MoveToRowKind.VaultRoot);
+                break;
+            case "move-collapsed":
+                Assert.False(Node(rig, "box").IsExpanded, "premise: the destination is collapsed");
+                await MoveTheSelectionTo(row => row.Kind == MoveToRowKind.Folder && row.Destination == "box");
+                break;
+            case "undo-collapsed":
+                Assert.False(Node(rig, "outer").IsExpanded, "premise: the folder's old parent is collapsed");
+                rig.Sidebar.UndoStructural();
+                break;
+            default:
+                rig.Sidebar.UndoStructural();
+                break;
+        }
+
+        await rig.Settle();
+
+        Assert.Equal(
+            [$"{folder}/a.md", $"{folder}/b.md"],
+            rig.Sidebar.DualPaneFiles.Select(file => file.Path).Order(StringComparer.Ordinal));
+        Assert.Equal(selected, rig.Sidebar.SelectedNode?.Path);
+        Assert.DoesNotContain(announced, item => item is A11yEvent.RowSelected or A11yEvent.TreeFolderSelected);
+        Assert.Empty(opened);
+        FileTreeNodeViewModel listed = rig.Sidebar.DualPaneFiles.Single(file => file.Path == $"{folder}/a.md");
+        Assert.True(rig.Sidebar.OpenNode(listed, WorkspaceOpenTarget.CurrentTab));
+        Assert.Equal($"{folder}/a.md", Assert.Single(opened));
+        Assert.True(File.Exists(Path.Combine(fixture.Root, folder, "a.md")));
+    }
+
+    /// <summary>Plan 47 CB-46 (46-18c): with the dual pane on
+    /// and box selected, its files listed, the undo of a folder's rename puts
+    /// the folder back at docs, and its publication seats docs and lists its
+    /// files. That read fails (the seam refuses it), so the pane holds no
+    /// listing of docs: it empties rather than keep box's files under the docs
+    /// selection, and the failure is reported as the pane's other loads report
+    /// it. Before, the seated folder's load left box's rows after its read
+    /// failed.</summary>
+    [Fact]
+    public async Task AFailedReadOfTheFolderAnUndoSeatsEmptiesTheDualPane()
+    {
+        using FixtureVault fixture = FixtureVault.Create(0, "fm-dual-pane-failed-seat");
+        Directory.CreateDirectory(Path.Combine(fixture.Root, "docs"));
+        File.WriteAllText(Path.Combine(fixture.Root, "docs", "a.md"), "A\n");
+        Directory.CreateDirectory(Path.Combine(fixture.Root, "box"));
+        File.WriteAllText(Path.Combine(fixture.Root, "box", "c.md"), "C\n");
+        using VaultSession session = OpenScanned(fixture.Root);
+        var announced = new SynchronizedAnnouncements();
+        SidebarRig rig = await NewSidebar(session, fixture, announced);
+        rig.Sidebar.IsDualPaneEnabled = true;
+        rig.Sidebar.SelectedNode = Node(rig, "docs");
+        rig.Sidebar.MutationName = "papers";
+        Assert.True(rig.Sidebar.TryRenameSelected());
+        await rig.Settle();
+        rig.Sidebar.SelectedNode = Node(rig, "box");
+        Assert.Equal(["box/c.md"], rig.Sidebar.DualPaneFiles.Select(file => file.Path));
+        rig.Sidebar.DualPaneFilesPageForTests = (path, paging, cancel) => path == "docs"
+            ? throw new VaultException.Io("listing refused")
+            : session.ListDirFilesPage(path, paging, cancel);
+        announced.Clear();
+
+        rig.Sidebar.UndoStructural();
+        await rig.Settle();
+
+        Assert.True(Directory.Exists(Path.Combine(fixture.Root, "docs")), "premise: the undo did not put docs back");
+        Assert.Equal("docs", rig.Sidebar.SelectedNode?.Path);
+        Assert.Empty(rig.Sidebar.DualPaneFiles);
+        Assert.StartsWith("Could not load folder files", rig.Sidebar.Status, StringComparison.Ordinal);
+        Assert.Contains(
+            announced,
+            item => item is A11yEvent.HostComposed composed
+                && composed.Text.StartsWith("Could not load folder files", StringComparison.Ordinal));
+    }
+
     [Fact]
     public async Task TheTypedNewFolderRowObeysTheSameLegalityAsTheList()
     {
