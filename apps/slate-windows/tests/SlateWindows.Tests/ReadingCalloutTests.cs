@@ -269,6 +269,60 @@ public sealed class ReadingCalloutTests
         });
     }
 
+    /// <summary>Plan 47 CB-46 PR 46-25 (#1955, the reading fence of
+    /// 7080803604.8): Space or Enter held on a callout's title, with Shift let
+    /// go during the hold, folds nothing, and a fresh press after the hold
+    /// folds once. The reading view's caret keys ask
+    /// the keyboard whether the key is held (HeldKey), not WPF's IsRepeat,
+    /// which another key's key-up ends while the key is still down. The keys
+    /// come as the keyboard sends them (HeldKeys). TemplateFlowHeldEnterTests'
+    /// AHeldEnterStaysHeldWhenAnotherKeyIsLetGo, for the reading view.</summary>
+    [Theory]
+    [InlineData(Key.Space)]
+    [InlineData(Key.Enter)]
+    public void AKeyHeldOnATitleFoldsNothingWhenAnotherKeyIsLetGo(Key key)
+    {
+        RunSta(() =>
+        {
+            using var harness = Open($"cb46-held-{key}", hosted: true);
+            ReadingSurface surface = harness.Surface;
+            Window window = Window.GetWindow(surface)!;
+            // As the shell's window does: every key passes the held-key rule on its way.
+            window.PreviewKeyDown += (_, e) => HeldKey.Saw(e);
+            window.PreviewKeyUp += (_, e) => HeldKey.Saw(e);
+            Assert.True(surface.Focus(), "premise: the surface takes focus");
+            Assert.True(PumpedDispatcher.PumpUntil(() => surface.IsKeyboardFocused), "premise: the surface holds the keys");
+            surface.CaretPosition = TitleStart(Title(surface, "C3 expanded"));
+            harness.Announced.Clear();
+
+            // With Shift down the caret keys fold nothing. Keyboard.Modifiers reads Shift
+            // from the thread's key state, which a posted key leaves as it was.
+            CommandPaletteTests.ThreadModifiers.Hold(ModifierKeys.Shift, () =>
+            {
+                HeldKeys.Down(window, Key.LeftShift, held: false);
+                HeldKeys.Down(window, key, held: false);
+                HeldKeys.Down(window, key, held: true);
+            });
+            Assert.True(Toggles(harness).Count == 0, $"premise: Shift+{key} folded or unfolded the callout");
+            HeldKeys.Up(window, Key.LeftShift);
+            HeldKeys.Down(window, key, held: true);
+            HeldKeys.Down(window, key, held: true);
+            HeldKeys.Up(window, key);
+            PumpedDispatcher.Drain();
+
+            Assert.True(Toggles(harness).Count == 0, $"a held {key}'s repeats after Shift was let go said {string.Join(", ", Toggles(harness))}");
+            Assert.False(CalloutOf(surface, "C3 expanded").Folded);
+
+            // The control: a fresh press after the hold folds, once, so the
+            // fence holds back the hold's repeats and not every posted key.
+            HeldKeys.Down(window, key, held: false);
+            HeldKeys.Up(window, key);
+            PumpedDispatcher.Drain();
+            Assert.Equal(new[] { "Collapsed." }, Toggles(harness));
+            Assert.True(CalloutOf(surface, "C3 expanded").Folded, $"a fresh {key} after the hold did not fold the callout");
+        });
+    }
+
     private static bool PressSpace(ReadingSurface surface)
     {
         var press = new KeyEventArgs(
@@ -668,6 +722,415 @@ public sealed class ReadingCalloutTests
             surface.Model = harness.Tab.Reading;
             PumpedDispatcher.Drain();
             AssertKept("a rescan reload");
+        });
+    }
+
+    /// <summary>Plan 47 CB-46 PR 46-25b: the note for the redraw facts: the
+    /// callout note, a paragraph with a link, an embed of a note that exists
+    /// and one of a note that does not.</summary>
+    private const string KeysNote = CalloutNote + "\nGo to [[Nowhere]] now.\n\n![[target]]\n\n![[missing]]\n";
+
+    /// <summary>Redraws the view as the app does: a heal (the missing embed's
+    /// target created through the session, then the Created event the
+    /// lifecycle forwards), the link's own heal (its target created, which the
+    /// unresolved embed's Created event re-projects), the embedded target
+    /// saved outside Slate (the Modified event), or a preference
+    /// change.</summary>
+    private static void Redraw(ReadingDiagramTests.StageHarness harness, string redraw)
+    {
+        switch (redraw)
+        {
+            case "heal":
+                _ = harness.Session.CreateExclusive("missing.md", "# Missing\n\nMissing body.\n");
+                harness.Model.NotifyVaultFileChanged(FileChangeKind.Created, "missing.md");
+                break;
+            case "heal-link":
+                _ = harness.Session.CreateExclusive("Nowhere.md", "# Nowhere\n");
+                harness.Model.NotifyVaultFileChanged(FileChangeKind.Created, "Nowhere.md");
+                break;
+            case "save":
+                File.WriteAllText(Path.Combine(harness.Root, "target.md"), "# Target\n\nChanged target body.\n");
+                harness.Model.NotifyVaultFileChanged(FileChangeKind.Modified, "target.md");
+                break;
+            default:
+                harness.Model.InvalidateForPrefsChange();
+                break;
+        }
+        PumpedDispatcher.Drain();
+    }
+
+    private static IEnumerable<T> ElementsOf<T>(DependencyObject root)
+        where T : DependencyObject
+    {
+        foreach (object child in LogicalTreeHelper.GetChildren(root))
+        {
+            if (child is T element)
+            {
+                yield return element;
+            }
+            if (child is DependencyObject nested)
+            {
+                foreach (T inner in ElementsOf<T>(nested))
+                {
+                    yield return inner;
+                }
+            }
+        }
+    }
+
+    /// <summary>The link a redraw fact puts the keys on: the paragraph's link
+    /// to Nowhere; the Jump to source link of the embed card the redraw
+    /// changes (the healed card for a heal, the target's otherwise); or the
+    /// link in C2's title, the one part of a callout's title that takes the
+    /// keys.</summary>
+    private static Hyperlink KeysHolder(ReadingSurface surface, string child, string redraw) => child switch
+    {
+        "link" => ElementsOf<Hyperlink>(surface.Document).Single(link => link.Tag is ReadingInlineRunKind.Wikilink { Target: "Nowhere" }),
+        "embed" => ElementsOf<Hyperlink>(surface.Document).Single(link => link.Tag is ReadingInlineRunKind.Embed embed
+            && embed.Key == (redraw == "heal" ? "missing" : "target")),
+        _ => Title(surface, "starts the title").Inlines.OfType<Hyperlink>().Single(),
+    };
+
+    /// <summary>Enter, as the keyboard routes it, to whatever holds the keys:
+    /// the preview first (the view's own keys), then the press itself, which a
+    /// link answers with its click.</summary>
+    private static void PressEnterOnTheKeys(ReadingSurface surface)
+    {
+        IInputElement holder = Keyboard.FocusedElement!;
+        PresentationSource source = PresentationSource.FromVisual(surface)!;
+        var preview = new KeyEventArgs(Keyboard.PrimaryDevice, source, 0, Key.Enter)
+        {
+            RoutedEvent = Keyboard.PreviewKeyDownEvent,
+        };
+        holder.RaiseEvent(preview);
+        if (!preview.Handled)
+        {
+            holder.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, source, 0, Key.Enter)
+            {
+                RoutedEvent = Keyboard.KeyDownEvent,
+            });
+        }
+    }
+
+    /// <summary>Plan 47 CB-46 PR 46-25b (AGENTS.md's republish rule): a
+    /// reader whose keys are on a link, on an embed
+    /// card's Jump to source link, or on the link in a callout's title keeps
+    /// them there through a redraw of the view: a heal (an embed's, and the
+    /// link's own), an embed's target saved, a preference change. A redraw replaces every block, so the keys
+    /// go, in one focus change, to the same child in the new blocks, and Enter
+    /// there acts on it. Main put them on the view, where Enter acts at the
+    /// caret.</summary>
+    [Theory]
+    [InlineData("link", "heal")]
+    [InlineData("link", "heal-link")]
+    [InlineData("link", "save")]
+    [InlineData("link", "prefs")]
+    [InlineData("embed", "heal")]
+    [InlineData("embed", "save")]
+    [InlineData("embed", "prefs")]
+    [InlineData("title", "heal")]
+    [InlineData("title", "save")]
+    [InlineData("title", "prefs")]
+    public void ARedrawGivesTheKeysBackToTheSameChild(string child, string redraw)
+    {
+        RunSta(() =>
+        {
+            using var harness = Open($"cb46-keys-back-{child}-{redraw}", KeysNote, hosted: true, files: EmbedFiles);
+            ReadingSurface surface = harness.Surface;
+            Hyperlink held = KeysHolder(surface, child, redraw);
+            Assert.True(held.Focus(), $"premise: the {child} took the keys");
+            Assert.True(PumpedDispatcher.PumpUntil(() => held.IsKeyboardFocused), $"premise: the {child} holds the keys");
+            Window window = Window.GetWindow(surface)!;
+            var moves = new List<IInputElement>();
+            KeyboardFocusChangedEventHandler record = (_, e) => moves.Add(e.NewFocus);
+            Keyboard.AddGotKeyboardFocusHandler(window, record);
+            int applies = harness.Applies;
+
+            Redraw(harness, redraw);
+            Keyboard.RemoveGotKeyboardFocusHandler(window, record);
+
+            Assert.True(harness.Applies > applies, $"premise: the {redraw} redrew the view");
+            Hyperlink fresh = KeysHolder(surface, child, redraw);
+            Assert.False(ReferenceEquals(held, fresh), "premise: the redraw replaced the child");
+            Assert.True(
+                ReferenceEquals(fresh, Keyboard.FocusedElement),
+                $"the {redraw} left the keys on {Keyboard.FocusedElement?.GetType().Name ?? "nothing"}, not on the {child}");
+            Assert.Equal(new IInputElement[] { fresh }, moves);
+
+            var clicked = new List<object>();
+            surface.AddHandler(Hyperlink.ClickEvent, new RoutedEventHandler((_, e) => clicked.Add(e.Source)), handledEventsToo: true);
+            PressEnterOnTheKeys(surface);
+            Assert.Same(fresh, Assert.Single(clicked));
+        });
+    }
+
+    /// <summary>Plan 47 CB-46 PR 46-25b: a task added
+    /// above the reader's in the same list does not take their keys. A check
+    /// box is told apart by its task's text, so the keys go back to the
+    /// reader's own task, not to the check box now standing where theirs
+    /// stood.</summary>
+    [Fact]
+    public void AnInsertedTaskBesideTheReadersLeavesTheKeysOnTheirTask()
+    {
+        RunSta(() =>
+        {
+            using var harness = Open("cb46-keys-task", "Tasks.\n\n- [ ] task A\n- [ ] task C\n", hosted: true);
+            ReadingSurface surface = harness.Surface;
+            CheckBox TaskBox(string task) => ElementsOf<CheckBox>(surface.Document)
+                .Single(box => AutomationProperties.GetName(box).Contains(task, StringComparison.Ordinal));
+            CheckBox held = TaskBox("task C");
+            Assert.True(held.Focus(), "premise: task C's check box took the keys");
+            Assert.True(PumpedDispatcher.PumpUntil(() => held.IsKeyboardFocused), "premise: task C's check box holds the keys");
+            Window window = Window.GetWindow(surface)!;
+            var moves = new List<IInputElement>();
+            KeyboardFocusChangedEventHandler record = (_, e) => moves.Add(e.NewFocus);
+            Keyboard.AddGotKeyboardFocusHandler(window, record);
+
+            int at = harness.Tab.Text.IndexOf("- [ ] task C", StringComparison.Ordinal);
+            harness.Tab.EditorDocument!.Insert(at, "- [ ] task B\n");
+            harness.Model.Refresh();
+            PumpedDispatcher.Drain();
+            Keyboard.RemoveGotKeyboardFocusHandler(window, record);
+
+            Assert.Equal(3, ElementsOf<CheckBox>(surface.Document).Count());
+            CheckBox fresh = TaskBox("task C");
+            Assert.False(ReferenceEquals(held, fresh), "premise: the redraw replaced the check box");
+            Assert.True(
+                ReferenceEquals(fresh, Keyboard.FocusedElement),
+                $"the redraw left the keys on {(Keyboard.FocusedElement is CheckBox other ? AutomationProperties.GetName(other) : Keyboard.FocusedElement?.GetType().Name ?? "nothing")}, not on task C");
+            Assert.Equal(new IInputElement[] { fresh }, moves);
+        });
+    }
+
+    /// <summary>Plan 47 CB-46 PR 46-25b: an edit above the reader's task
+    /// list moves the list to a later
+    /// block. A separate list with the same task ("twin") stood at the index
+    /// the reader's list stood at, with as many like check boxes, so the keys
+    /// went to the inserted task; with the paragraphs below the list taken
+    /// away in the same edit ("balanced"), the note kept its number of blocks
+    /// and the block at that index kept its text. A block is now matched by
+    /// its index only where every block keeps its text, in order; otherwise
+    /// the child must be alone of its kind in the old document and in the new
+    /// blocks. Two like tasks stand in the new ones, so the keys land on the
+    /// view, in one focus change. A line inserted above ("moved") leaves the
+    /// task alone of its kind, so the keys follow it to its new
+    /// block.</summary>
+    [Theory]
+    [InlineData("twin")]
+    [InlineData("balanced")]
+    [InlineData("moved")]
+    public void AnInsertionAboveTheReadersListGivesTheKeysOnlyToATaskAloneOfItsKind(string inserted)
+    {
+        RunSta(() =>
+        {
+            using var harness = Open($"cb46-keys-above-{inserted}", "Tasks.\n\n- [ ] same task\n\nAfter one.\n\nAfter two.\n", hosted: true);
+            ReadingSurface surface = harness.Surface;
+            CheckBox held = ElementsOf<CheckBox>(surface.Document).Single();
+            int blocks = surface.Document.Blocks.Count;
+            Assert.True(held.Focus(), "premise: the task's check box took the keys");
+            Assert.True(PumpedDispatcher.PumpUntil(() => held.IsKeyboardFocused), "premise: the task's check box holds the keys");
+            Window window = Window.GetWindow(surface)!;
+            var moves = new List<IInputElement>();
+            KeyboardFocusChangedEventHandler record = (_, e) => moves.Add(e.NewFocus);
+            Keyboard.AddGotKeyboardFocusHandler(window, record);
+
+            string text = harness.Tab.Text;
+            int at = text.IndexOf("- [ ] same task", StringComparison.Ordinal);
+            if (inserted == "balanced")
+            {
+                int below = text.IndexOf("\nAfter one.", StringComparison.Ordinal);
+                harness.Tab.EditorDocument!.Replace(below, text.Length - below, string.Empty);
+            }
+            harness.Tab.EditorDocument!.Insert(at, inserted == "moved" ? "A line above the list.\n\n" : "- [ ] same task\n\nBetween the lists.\n\n");
+            harness.Model.Refresh();
+            PumpedDispatcher.Drain();
+            Keyboard.RemoveGotKeyboardFocusHandler(window, record);
+
+            CheckBox[] boxes = [.. ElementsOf<CheckBox>(surface.Document)];
+            Assert.Equal(inserted == "moved" ? 1 : 2, boxes.Length);
+            Assert.DoesNotContain(held, boxes);
+            Assert.True(inserted != "balanced" || surface.Document.Blocks.Count == blocks, "premise: the balanced edit kept the number of blocks");
+            IInputElement expected = inserted == "moved" ? boxes[0] : surface;
+            string KeysOnTask() => Keyboard.FocusedElement switch
+            {
+                CheckBox box when inserted != "moved" && ReferenceEquals(box, boxes[0]) => "the inserted list's task",
+                CheckBox => "the reader's task",
+                { } other => other.GetType().Name,
+                null => "nothing",
+            };
+            Assert.True(
+                ReferenceEquals(expected, Keyboard.FocusedElement),
+                $"the redraw left the keys on {KeysOnTask()}, not on {(inserted == "moved" ? "the reader's task" : "the view")}");
+            Assert.Equal(new IInputElement[] { expected }, moves);
+        });
+    }
+
+    /// <summary>Plan 47 CB-46 PR 46-25b: a callout's title is a line, not an
+    /// element that takes the keys (its element folds through Invoke, and its
+    /// only focusable part is a link in it). A reader on the title has the
+    /// keys on the view and the caret on the title, and a redraw keeps both,
+    /// so Space then folds the callout. A guard: main keeps both too, by the
+    /// caret's block anchor.</summary>
+    [Theory]
+    [InlineData("heal")]
+    [InlineData("save")]
+    [InlineData("prefs")]
+    public void ARedrawKeepsTheKeysAndTheCaretOnACalloutsTitle(string redraw)
+    {
+        RunSta(() =>
+        {
+            using var harness = Open($"cb46-title-caret-{redraw}", KeysNote, hosted: true, files: EmbedFiles);
+            ReadingSurface surface = harness.Surface;
+            Assert.True(surface.Focus(), "premise: the surface takes focus");
+            Assert.True(PumpedDispatcher.PumpUntil(() => surface.IsKeyboardFocused), "premise: the surface holds the keys");
+            surface.CaretPosition = TitleStart(Title(surface, "C3 expanded"));
+            int applies = harness.Applies;
+
+            Redraw(harness, redraw);
+
+            Assert.True(harness.Applies > applies, $"premise: the {redraw} redrew the view");
+            Assert.True(surface.IsKeyboardFocused, $"the {redraw} moved the keys to {Keyboard.FocusedElement?.GetType().Name ?? "nothing"}");
+            Assert.Same(Title(surface, "C3 expanded"), surface.CaretPosition.Paragraph);
+            harness.Announced.Clear();
+            Assert.True(PressSpace(surface), $"Space on the title after the {redraw} did nothing");
+            Assert.Equal(new[] { "Collapsed." }, Toggles(harness));
+        });
+    }
+
+    /// <summary>Plan 47 CB-46 PR 46-25b: a redraw whose new blocks hold no
+    /// child like the one that held the keys (an edit took the link out of its
+    /// line) lands the keys on the view, in one focus change, as main did for
+    /// every redraw.</summary>
+    [Fact]
+    public void ARedrawWhoseChildIsGoneLandsTheKeysOnTheView()
+    {
+        RunSta(() =>
+        {
+            using var harness = Open("cb46-keys-gone", KeysNote, hosted: true, files: EmbedFiles);
+            ReadingSurface surface = harness.Surface;
+            Hyperlink held = KeysHolder(surface, "link", "prefs");
+            Assert.True(held.Focus(), "premise: the link took the keys");
+            Assert.True(PumpedDispatcher.PumpUntil(() => held.IsKeyboardFocused), "premise: the link holds the keys");
+            Window window = Window.GetWindow(surface)!;
+            var moves = new List<IInputElement>();
+            KeyboardFocusChangedEventHandler record = (_, e) => moves.Add(e.NewFocus);
+            Keyboard.AddGotKeyboardFocusHandler(window, record);
+
+            int at = harness.Tab.Text.IndexOf("[[Nowhere]]", StringComparison.Ordinal);
+            harness.Tab.EditorDocument!.Replace(at, "[[Nowhere]]".Length, "Nowhere");
+            harness.Model.Refresh();
+            PumpedDispatcher.Drain();
+            Keyboard.RemoveGotKeyboardFocusHandler(window, record);
+
+            Assert.Contains("Go to Nowhere now.", DocumentText(surface), StringComparison.Ordinal);
+            Assert.DoesNotContain(ElementsOf<Hyperlink>(surface.Document), link => link.Tag is ReadingInlineRunKind.Wikilink { Target: "Nowhere" });
+            Assert.Same(surface, Keyboard.FocusedElement);
+            Assert.Equal(new IInputElement[] { surface }, moves);
+        });
+    }
+
+    /// <summary>Plan 47 CB-46 PR 46-25b: the note for the
+    /// Copy code facts. An outer callout holds an inner one with a code block
+    /// and then a code block of its own, so both Copy code links stand in one
+    /// top-level block, with the one destination every Copy code link
+    /// has.</summary>
+    private static string CopyCodeNote(string inner, string outer) =>
+        "Before.\n\n> [!note]+ Outer\n> Outer body.\n>\n> > [!tip]+ Inner\n> > ```\n> > " + inner
+        + "\n> > ```\n>\n> ```\n> " + outer + "\n> ```\n\nAfter.\n";
+
+    private static Hyperlink[] CopyCodeLinks(ReadingSurface surface) =>
+        [.. ElementsOf<Hyperlink>(surface.Document).Where(link => ReadingSemantics.IsCodeCopy(link))];
+
+    /// <summary>What holds the keys, for a message: a Copy code link by the
+    /// code it copies.</summary>
+    private static string KeysOn() => Keyboard.FocusedElement switch
+    {
+        Hyperlink { Tag: string code } => $"the Copy code link of {code.Trim()}",
+        { } other => other.GetType().Name,
+        null => "nothing",
+    };
+
+    /// <summary>Gives <paramref name="held"/> the keys, then folds the inner
+    /// callout through its element, as a screen reader's collapse does (the
+    /// fold moves no keys itself), and returns each focus change the fold
+    /// made.</summary>
+    private static List<IInputElement> FoldTheInnerCalloutUnder(ReadingDiagramTests.StageHarness harness, Hyperlink held)
+    {
+        ReadingSurface surface = harness.Surface;
+        Assert.True(held.Focus(), "premise: the Copy code link took the keys");
+        Assert.True(PumpedDispatcher.PumpUntil(() => held.IsKeyboardFocused), "premise: the Copy code link holds the keys");
+        Window window = Window.GetWindow(surface)!;
+        var moves = new List<IInputElement>();
+        KeyboardFocusChangedEventHandler record = (_, e) => moves.Add(e.NewFocus);
+        Keyboard.AddGotKeyboardFocusHandler(window, record);
+        int applies = harness.Applies;
+
+        ReadingCalloutPeer peer = CalloutPeers(surface).Single(candidate => candidate.GetName().Contains("Inner", StringComparison.Ordinal));
+        ((IExpandCollapseProvider)peer.GetPattern(PatternInterface.ExpandCollapse)).Collapse();
+        PumpedDispatcher.Drain();
+        Keyboard.RemoveGotKeyboardFocusHandler(window, record);
+
+        Assert.True(harness.Applies > applies, "premise: the fold redrew the view");
+        Assert.True(CalloutOf(surface, "Inner").Folded, "premise: the inner callout folded");
+        Assert.True(CopyCodeLinks(surface).Length == 1, "premise: the fold took the inner block's Copy code link away");
+        return moves;
+    }
+
+    /// <summary>Plan 47 CB-46 PR 46-25b: the keys on the
+    /// inner block's Copy code link, and a fold of the inner callout that
+    /// takes that link away. Every Copy code link has the one destination, so
+    /// the outer block's link stood first among links to it: the keys went
+    /// there, and Enter copied the other block's code. A link is now told
+    /// apart by its payload, the code it copies ("unlike"), and where links
+    /// like it repeat ("twin": both blocks hold the same code) it is found
+    /// only where its block holds as many as before. Neither match is
+    /// certain, so the keys land on the view, in one focus change.</summary>
+    [Theory]
+    [InlineData("unlike")]
+    [InlineData("twin")]
+    public void AFoldThatTakesAwayTheCopyCodeLinkWithTheKeysLandsThemOnTheView(string blocks)
+    {
+        RunSta(() =>
+        {
+            using var harness = Open($"cb46-copy-gone-{blocks}", CopyCodeNote("alpha()", blocks == "twin" ? "alpha()" : "beta()"), hosted: true);
+            ReadingSurface surface = harness.Surface;
+            Hyperlink[] links = CopyCodeLinks(surface);
+            Assert.Equal(2, links.Length);
+
+            List<IInputElement> moves = FoldTheInnerCalloutUnder(harness, links[0]);
+
+            Assert.True(ReferenceEquals(surface, Keyboard.FocusedElement), $"the fold left the keys on {KeysOn()}, not on the view");
+            Assert.Equal(new IInputElement[] { surface }, moves);
+        });
+    }
+
+    /// <summary>Plan 47 CB-46 PR 46-25b, the guard: the
+    /// keys on the outer block's Copy code link, the one link in its block
+    /// that copies its code, come back to it when a fold takes the inner
+    /// block's link away, in one focus change, and Enter there copies its own
+    /// code. Main found the link by its place among links to the one
+    /// destination, which the fold moved, and gave the keys to the
+    /// view.</summary>
+    [Fact]
+    public void AFoldBesideAUniqueCopyCodeLinkGivesItTheKeysBack()
+    {
+        RunSta(() =>
+        {
+            using var harness = Open("cb46-copy-kept", CopyCodeNote("alpha()", "beta()"), hosted: true);
+            ReadingSurface surface = harness.Surface;
+            Hyperlink held = CopyCodeLinks(surface).Single(link => link.Tag is string code && code.Contains("beta", StringComparison.Ordinal));
+
+            List<IInputElement> moves = FoldTheInnerCalloutUnder(harness, held);
+
+            Hyperlink fresh = Assert.Single(CopyCodeLinks(surface));
+            Assert.False(ReferenceEquals(held, fresh), "premise: the fold replaced the link");
+            Assert.True(ReferenceEquals(fresh, Keyboard.FocusedElement), $"the fold left the keys on {KeysOn()}, not on the outer block's Copy code link");
+            Assert.Equal(new IInputElement[] { fresh }, moves);
+
+            var copied = new List<string>();
+            harness.Model.ClipboardForTests = copied.Add;
+            PressEnterOnTheKeys(surface);
+            Assert.Contains("beta()", Assert.Single(copied), StringComparison.Ordinal);
         });
     }
 
@@ -1659,6 +2122,83 @@ public sealed class ReadingCalloutTests
         });
     }
 
+    /// <summary>Plan 47 CB-46 PR 46-25 (#2114): a refresh whose first chunk
+    /// throws in the surface's merge shows the failure notice in place of the
+    /// note. When the note then returns to the text the view last showed in
+    /// full (an undo, a sync that restores the file), its refresh builds the
+    /// note again: the notice dropped the memo of the projection it replaced,
+    /// so the return is no memo hit that keeps the notice.</summary>
+    [Fact]
+    public void AReturnToTheTextShownBeforeARefreshsMergeThrewBuildsAgain()
+    {
+        RunSta(() =>
+        {
+            using var harness = Open("cb46-refresh-merge-throws", "First paragraph.\n\nSecond paragraph.\n", hosted: true);
+            ReadingSurface surface = harness.Surface;
+            string shown = harness.Tab.Text;
+            int at = shown.IndexOf("Second", StringComparison.Ordinal);
+            harness.Tab.EditorDocument!.Replace(at, "Second".Length, "Changed");
+            Action? probe = ReadingSurface.ApplyProbeForTests;
+            bool fail = true;
+            ReadingSurface.ApplyProbeForTests = () =>
+            {
+                probe?.Invoke();
+                if (fail)
+                {
+                    fail = false;
+                    throw new InvalidOperationException("the surface's merge throws on the refresh's build");
+                }
+            };
+            try
+            {
+                harness.Model.Refresh();
+            }
+            finally
+            {
+                ReadingSurface.ApplyProbeForTests = probe;
+            }
+            PumpedDispatcher.Drain();
+            Assert.False(fail, "premise: the refresh's merge threw");
+            Assert.True(harness.Model.PublishedFailureNotice, "premise: the failure notice replaced the content");
+
+            harness.Tab.EditorDocument!.Replace(at, "Changed".Length, "Second");
+            Assert.True(harness.Tab.Text == shown, "premise: the note is back to the text the view last showed in full");
+            harness.Model.Refresh();
+            PumpedDispatcher.Drain();
+            Assert.False(harness.Model.PublishedFailureNotice, "the refresh of the earlier text matched the memo of the projection the notice replaced, and the notice stayed");
+            Assert.Contains("Second paragraph.", DocumentText(surface), StringComparison.Ordinal);
+        });
+    }
+
+    /// <summary>Plan 47 CB-46 PR 46-25 (#2023): the
+    /// republish a Created event now starts for a view that published an
+    /// unresolved link leaves the reader where they were: the caret on its
+    /// line and character, and the keys on the surface.</summary>
+    [Fact]
+    public void AHealedLinksRepublishKeepsTheCaretAndTheKeys()
+    {
+        RunSta(() =>
+        {
+            using var harness = Open("cb46-healed-link-caret", "Go to [[Draft]] now.\n\nAfter the link, a line the caret sits on.\n", hosted: true);
+            ReadingSurface surface = harness.Surface;
+            Assert.True(surface.Focus(), "premise: the surface takes focus");
+            Assert.True(PumpedDispatcher.PumpUntil(() => surface.IsKeyboardFocused), "premise: the surface holds the keys");
+            Paragraph line = Paragraphs(surface.Document.Blocks).Single(paragraph => TextOf(paragraph) == "After the link, a line the caret sits on.");
+            surface.CaretPosition = PositionIn(line, "the caret");
+            int applies = harness.Applies;
+
+            _ = harness.Session.CreateExclusive("Draft.md", "# Draft\n");
+            harness.Model.NotifyVaultFileChanged(FileChangeKind.Created, "Draft.md");
+            PumpedDispatcher.Drain();
+
+            Assert.True(harness.Applies > applies, "premise: the Created event republished the view");
+            Paragraph? now = surface.CaretPosition.Paragraph;
+            Assert.Equal("After the link, a line the caret sits on.", now is null ? "-" : TextOf(now));
+            Assert.StartsWith("the caret", surface.CaretPosition.GetTextInRun(LogicalDirection.Forward), StringComparison.Ordinal);
+            Assert.True(surface.IsKeyboardFocused, $"the keys left the surface for {Keyboard.FocusedElement?.ToString() ?? "nothing"}");
+        });
+    }
+
     /// <summary>The merge judge's M6: a fold's rebuild repeats no degraded
     /// notice, but a terminal failure during it is still spoken: a builder
     /// fault in a later chunk of a long note's fold replaces the content with
@@ -1776,6 +2316,125 @@ public sealed class ReadingCalloutTests
             Assert.False(harness.Model.LastRefreshFailed, "the next refresh folded into the same fault");
             Assert.Contains("C3 body, open.", DocumentText(surface), StringComparison.Ordinal);
             harness.Model.BuildFaultForTests = null;
+        });
+    }
+
+    /// <summary>Plan 47 CB-46 PR 46-25 (#1955, 7269240331.5): a fold made
+    /// while a refresh is in flight waits for the refresh, and when that
+    /// waiting rebuild throws, the reader's choice goes back as it does for a
+    /// fold that rebuilt at once: the store agrees with the content kept on
+    /// screen, and the next refresh reads the note instead of folding into
+    /// the same fault.</summary>
+    [Fact]
+    public void AFoldQueuedBehindARefreshWhoseRebuildThrowsPutsTheReadersChoiceBack()
+    {
+        RunSta(() =>
+        {
+            using var harness = Open("cb46-queued-fold-throws");
+            ReadingSurface surface = harness.Surface;
+            string key = CalloutOf(surface, "C3 expanded").Key;
+            bool folded = false;
+            harness.Model.FetchStageHookForTests = _ =>
+            {
+                if (!folded)
+                {
+                    folded = true;
+                    surface.ToggleCallout(CalloutOf(surface, "C3 expanded"), Title(surface, "C3 expanded"));
+                }
+            };
+            harness.Model.BuildFaultForTests = _ => harness.Tab.CalloutFoldChoice(key) == true
+                ? new InvalidOperationException("the builder throws on every build that folds C3")
+                : null;
+            harness.Model.Refresh();
+            harness.Model.FetchStageHookForTests = null;
+            PumpedDispatcher.Drain();
+            Assert.True(folded, "premise: the fold came during the refresh");
+            Assert.True(harness.Model.LastRefreshFailed, "premise: the queued fold's rebuild threw");
+            Assert.Contains("C3 body, open.", DocumentText(surface), StringComparison.Ordinal);
+            Assert.NotEqual<bool?>(true, harness.Tab.CalloutFoldChoice(key));
+            Assert.False(CalloutOf(surface, "C3 expanded").Folded);
+
+            harness.Model.Refresh();
+            PumpedDispatcher.Drain();
+            Assert.False(harness.Model.LastRefreshFailed, "the next refresh folded into the same fault");
+            Assert.Contains("C3 body, open.", DocumentText(surface), StringComparison.Ordinal);
+            harness.Model.BuildFaultForTests = null;
+        });
+    }
+
+    /// <summary>Plan 47 CB-46 PR 46-25 (#1955, 7269240331.7): a fold of a note
+    /// that fits one chunk completes inside the fold's own step, and a
+    /// handler of the completion that throws after the folded document is
+    /// shown ends the step in the failure sentence. The folded document stays
+    /// on screen, so the reader's choice stays with it: the store, the
+    /// element and the screen all say folded.</summary>
+    [Fact]
+    public void AFoldShownBeforeACompletionHandlerThrowsKeepsTheReadersChoice()
+    {
+        RunSta(() =>
+        {
+            using var harness = Open("cb46-fold-completion-throws");
+            ReadingSurface surface = harness.Surface;
+            string key = CalloutOf(surface, "C3 expanded").Key;
+            bool thrown = false;
+            void ThrowOnce()
+            {
+                if (!thrown)
+                {
+                    thrown = true;
+                    throw new InvalidOperationException("a completion handler throws after the folded document is shown");
+                }
+            }
+            harness.Model.ProjectionCompleted += ThrowOnce;
+            surface.ToggleCallout(CalloutOf(surface, "C3 expanded"), Title(surface, "C3 expanded"));
+            harness.Model.ProjectionCompleted -= ThrowOnce;
+            PumpedDispatcher.Drain();
+            Assert.True(thrown && harness.Model.LastRefreshFailed, $"premise: the completion handler threw inside the fold's step ({thrown}, {harness.Model.LastRefreshFailed})");
+            Assert.DoesNotContain("C3 body, open.", DocumentText(surface), StringComparison.Ordinal);
+            Assert.True(CalloutOf(surface, "C3 expanded").Folded, "premise: the folded document is shown");
+            Assert.Equal<bool?>(true, harness.Tab.CalloutFoldChoice(key));
+        });
+    }
+
+    /// <summary>Plan 47 CB-46 PR 46-25: a fold made while a
+    /// refresh of a changed note is fetching is in the store the refresh's
+    /// build reads, so the refresh shows it folded. When the fold's own
+    /// rebuild, queued behind the refresh, then throws, the content kept is
+    /// that folded projection, so the reader's choice stays with it: the
+    /// store, the element and the screen all say folded.</summary>
+    [Fact]
+    public void AFoldARefreshAlreadyShowedKeepsTheReadersChoiceWhenItsQueuedRebuildThrows()
+    {
+        RunSta(() =>
+        {
+            using var harness = Open("cb46-queued-fold-shown");
+            ReadingSurface surface = harness.Surface;
+            string key = CalloutOf(surface, "C3 expanded").Key;
+            int at = harness.Tab.Text.IndexOf("Line before C1.", StringComparison.Ordinal);
+            harness.Tab.EditorDocument!.Replace(at, "Line before C1.".Length, "Line before C1, edited.");
+            bool folded = false;
+            harness.Model.FetchStageHookForTests = _ =>
+            {
+                if (!folded)
+                {
+                    folded = true;
+                    surface.ToggleCallout(CalloutOf(surface, "C3 expanded"), Title(surface, "C3 expanded"));
+                }
+            };
+            int foldedBuilds = 0;
+            harness.Model.BuildFaultForTests = start => start == 0 && harness.Tab.CalloutFoldChoice(key) == true && foldedBuilds++ == 1
+                ? new InvalidOperationException("the builder throws on the second build that folds C3")
+                : null;
+            harness.Model.Refresh();
+            harness.Model.FetchStageHookForTests = null;
+            harness.Model.BuildFaultForTests = null;
+            PumpedDispatcher.Drain();
+            Assert.True(folded && foldedBuilds == 2, $"premise: the fold came during the refresh, and its queued rebuild met the fault ({folded}, {foldedBuilds} folded builds)");
+            Assert.True(harness.Model.LastRefreshFailed, "premise: the queued rebuild threw");
+            Assert.Contains("Line before C1, edited.", DocumentText(surface), StringComparison.Ordinal);
+            Assert.DoesNotContain("C3 body, open.", DocumentText(surface), StringComparison.Ordinal);
+            Assert.True(CalloutOf(surface, "C3 expanded").Folded, "premise: the refresh's projection shows C3 folded");
+            Assert.Equal<bool?>(true, harness.Tab.CalloutFoldChoice(key));
         });
     }
 

@@ -1519,6 +1519,8 @@ internal sealed partial class VaultLifecycleViewModel
         _eventListener = null;
         _session?.Dispose();
         _session = null;
+        // #1955 (46-71): the reading view's kept SVG decodes go with the vault.
+        global::SlateWindows.Reading.ReadingSvgDecodeCache.EmptyForVaultClose();
         // WB-29 §1: the hold goes once the vault's obligations resolve.
         if (_hotExitHeldKey is { } heldKey)
         {

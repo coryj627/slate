@@ -115,4 +115,28 @@ public sealed class UnhurriedSvgDecodesTests
         }
         decodes.AssertNoneRanOut();
     }
+
+    /// <summary>#1955: the host turns the reading view's process cache of
+    /// decoded SVGs off; with it on, as in the app, a projection that set no
+    /// cache of its own uses the process's one cache, the same at every
+    /// read.</summary>
+    [Fact]
+    public void TheHostKeepsTheProcessDecodeCacheOffAndTheAppUsesIt()
+    {
+        Assert.True(SlateWindows.Reading.ReadingSvgDecodeCache.ProcessCacheOffForTests);
+        Assert.Null(SlateWindows.Reading.ReadingSvgDecodeCache.ForTests);
+        Assert.Null(SlateWindows.Reading.ReadingSvgDecodeCache.Current);
+
+        SlateWindows.Reading.ReadingSvgDecodeCache.ProcessCacheOffForTests = false;
+        try
+        {
+            SlateWindows.Reading.ReadingSvgDecodeCache? first = SlateWindows.Reading.ReadingSvgDecodeCache.Current;
+            Assert.NotNull(first);
+            Assert.Same(first, SlateWindows.Reading.ReadingSvgDecodeCache.Current);
+        }
+        finally
+        {
+            UnhurriedSvgDecodes.LetEveryRealDecodeFinish();
+        }
+    }
 }

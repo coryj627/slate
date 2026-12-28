@@ -22,14 +22,29 @@ namespace SlateWindows.Tests;
 /// not refuse it in every later fact, and a projection's decode deadline is
 /// open, so two slow real decodes in one fact do not cut the second. The
 /// guard's checks (#1610) are charged nothing, so the exact waits #1635's
-/// facts read are not moved by a check's microseconds. The facts about them
-/// set their own slots or seams. Four reach the process's own configuration
-/// for one fact each: <c>UnhurriedSvgDecodesTests</c> pins these values and
-/// the app's 20 seconds, turns the process's memory back on to show it
-/// remembers, and clears the guard's charge to show the app charges what a
-/// check took;
+/// facts read are not moved by a check's microseconds. The reading view's
+/// cache of decoded SVGs (#1955) is off for the process, so a fact that
+/// counts decodes is not answered by an earlier fact's. The facts about them
+/// set their own slots, cache or seams. Nine reach the process's own
+/// configuration for one fact each: <c>UnhurriedSvgDecodesTests</c> pins
+/// these values and the app's 20 seconds, turns the process's memory back on
+/// to show it remembers, clears the guard's charge to show the app charges
+/// what a check took, and turns the process's cache back on to show the app
+/// uses it;
 /// <c>ReadingSvgEmbedDecodeTests.ABackgroundRefreshReadsTheProcessDeadline</c>
-/// spends the process's deadline to show a refresh's worker reads it.
+/// spends the process's deadline to show a refresh's worker reads it;
+/// <c>ReadingSvgEmbedDecodeTests.TheProcessCache.ABackgroundRefreshPlacesAnSvgTheProcessCacheKept</c>
+/// turns the process's cache on to show a background refresh uses it;
+/// <c>ReadingSvgEmbedDecodeTests.TheProcessCache.AVaultCloseEmptiesTheProcessCache</c>
+/// fills the process's cache and closes a vault to show the close empties
+/// it;
+/// <c>ReadingSvgEmbedDecodeTests.TheProcessCache.ADecodeStillRunningWhenTheVaultClosesIsNotKept</c>
+/// turns the process's cache on and closes a vault during a decode to show
+/// the decode is not kept; and
+/// <c>ReadingSvgEmbedDecodeTests.TheProcessCache.ARefreshThatBeganBeforeTheVaultClosedKeepsNothing</c>
+/// turns the process's cache on and closes a vault during a refresh to show
+/// the refresh keeps nothing. Those four run alone and empty the process's
+/// cache again in their <c>finally</c>.
 /// </summary>
 internal static class UnhurriedSvgDecodes
 {
@@ -53,5 +68,6 @@ internal static class UnhurriedSvgDecodes
         EditorInteractionCoordinator.SvgDecodeProcessMemoryOffForTests = true;
         EditorInteractionCoordinator.SvgProjectionDecodeDeadlineDefaultMillisecondsForTests = int.MaxValue;
         EditorInteractionCoordinator.SvgGuardChargeDefaultForTests = _ => TimeSpan.Zero;
+        SlateWindows.Reading.ReadingSvgDecodeCache.ProcessCacheOffForTests = true;
     }
 }

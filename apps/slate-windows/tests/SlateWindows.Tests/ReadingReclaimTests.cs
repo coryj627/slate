@@ -14,9 +14,11 @@ namespace SlateWindows.Tests;
 /// block of the reading view's document (<c>ReadingSurface.ApplyBuiltDocument</c>:
 /// <c>Document.Blocks.Clear()</c>), taking with it whatever in the document
 /// holds the keys — a link, which takes them by Tab, or a task's check box.
-/// The surface reclaims them for itself first, so they land on the document,
-/// once, never on the window. The existing reading facts focus the surface
-/// themselves before they assert; this one asserts where the keys land.
+/// The keys land in the document, once, never on the window. Plan 47 CB-46
+/// PR 46-25b (AGENTS.md's republish rule): they land on the same child in the
+/// new blocks when those hold it, and otherwise the surface reclaims them for
+/// itself first. The existing reading facts focus the surface themselves
+/// before they assert; these assert where the keys land.
 /// </summary>
 public sealed class ReadingReclaimTests
 {
@@ -75,6 +77,83 @@ public sealed class ReadingReclaimTests
                     () => !ReferenceEquals(reading.Document, before) && Holder(surface, holding) is { } fresh && !ReferenceEquals(fresh, held),
                     TimeSpan.FromSeconds(30)),
                 "premise: the refresh never re-projected the note");
+            PumpedDispatcher.Drain();
+
+            // Plan 47 CB-46 PR 46-25b: the new blocks hold the same child in
+            // the same place, so the keys go to it, in one focus change.
+            IInputElement again = Holder(surface, holding)!;
+            Assert.True(
+                ReferenceEquals(again, Keyboard.FocusedElement),
+                $"the re-projection left the keys on {Keyboard.FocusedElement?.GetType().Name ?? "nothing"}, not on the {holding}");
+            Assert.Equal([again], changes);
+        }
+        finally
+        {
+            window.Close();
+        }
+    });
+
+    /// <summary>Plan 47 CB-46 PR 46-25b: a long note's re-projection streams in
+    /// chunks, and the first chunk, which the merge applies, does not hold a
+    /// child past it. The keys land on the document at the merge and stay
+    /// there when the child's chunk lands: that chunk lands in a later turn,
+    /// and a move to the child then would be a second focus change the reader
+    /// did not make, perhaps after they moved on.</summary>
+    [Fact]
+    public void AReprojectionWhoseChildIsInALaterChunkLandsTheKeysOnTheDocument() => RunSta(() =>
+    {
+        using var fixture = FixtureVault.Create(1, "reading-reclaim-later-chunk");
+        File.WriteAllText(
+            Path.Combine(fixture.Root, "note0.md"),
+            string.Concat(Enumerable.Range(0, ReadingContentViewModel.BuildChunkBlocks + 50).Select(line => $"Line {line}.\n\n"))
+                + "A line with [a link](https://example.com/) in it.\n");
+        using var session = VaultSession.OpenFilesystem(fixture.Root);
+        using (var cancel = new CancelToken())
+        {
+            session.ScanInitial(cancel);
+        }
+
+        using var tab = new WorkspaceTabViewModel(
+            session,
+            new WorkspaceTabState(Guid.NewGuid(), new WorkspaceItemState(WorkspaceItemKind.Markdown, "note0.md")),
+            announce: _ => { },
+            startInteractionBackgroundWork: false);
+        using var reading = new ReadingContentViewModel(session, tab, _ => { });
+        var surface = new ReadingSurface { Model = reading };
+        var window = new Window
+        {
+            Content = surface,
+            Width = 900,
+            Height = 700,
+            ShowActivated = false,
+            ShowInTaskbar = false,
+            WindowStartupLocation = WindowStartupLocation.Manual,
+            Left = -20_000,
+            Top = -20_000,
+        };
+        try
+        {
+            window.Show();
+            reading.Activate();
+            Assert.True(
+                PumpedDispatcher.PumpUntil(() => reading.ProjectionComplete && Holder(surface, "link") is not null, TimeSpan.FromSeconds(30)),
+                "premise: the reading view shows no link");
+            IInputElement held = Holder(surface, "link")!;
+            Assert.True(held.Focus(), "premise: the link refused the keys");
+            Assert.Same(held, Keyboard.FocusedElement);
+            FlowDocument? before = reading.Document;
+            var changes = new List<IInputElement>();
+            Keyboard.AddGotKeyboardFocusHandler(window, (_, e) => changes.Add(e.NewFocus));
+
+            reading.InvalidateForPrefsChange();
+            Assert.True(
+                PumpedDispatcher.PumpUntil(
+                    () => !ReferenceEquals(reading.Document, before)
+                        && reading.ProjectionComplete
+                        && Holder(surface, "link") is { } fresh
+                        && !ReferenceEquals(fresh, held),
+                    TimeSpan.FromSeconds(30)),
+                "premise: the refresh never re-projected the note to its end");
             PumpedDispatcher.Drain();
 
             Assert.Same(surface, Keyboard.FocusedElement);

@@ -153,8 +153,13 @@ internal sealed class ReadingNavigator
         // never fires for it. Space toggles the task checkbox on the
         // caret's line — the checkbox convention every AT user tries
         // first (field, 2026-07-26); task-only, never a link. Both are
-        // gated: these keys mutate state, so a HELD key must fire once,
-        // and a focused embedded control (a clicked checkbox) owns its
+        // gated: these keys mutate state, so a HELD key must fire once
+        // (held by the keyboard's own account, HeldKey, plan 47 CB-46 PR
+        // 46-25, since WPF's IsRepeat guess ends at another key's key-up
+        // while the key is still down; the fence covers the keyboard's own
+        // repeats, and a screen reader's repeats sent as fresh presses stay
+        // presses), and a focused embedded control (a clicked checkbox) owns
+        // its
         // own keys — preview tunneling reaches this handler first and
         // would otherwise hijack Space for whatever task holds the
         // caret instead.
@@ -162,7 +167,7 @@ internal sealed class ReadingNavigator
         // below do not apply; its three requests are answered for it (the
         // plan 45 XB-9 review).
         if (key == Key.Return
-            && !e.IsRepeat
+            && !HeldKey.IsRepeating(e)
             && Keyboard.FocusedElement is ReadingMathElement focusedMath
             && _surface.TryAnswerMath(focusedMath, Keyboard.Modifiers))
         {
@@ -173,14 +178,14 @@ internal sealed class ReadingNavigator
         // Ctrl+Shift+Enter (windows.reading.mathSource); other modifier
         // states fall through.
         if (key == Key.Return
-            && !e.IsRepeat
+            && !HeldKey.IsRepeating(e)
             && Keyboard.FocusedElement is ReadingDiagramElement focusedDiagram
             && _surface.TryAnswerDiagram(focusedDiagram, Keyboard.Modifiers))
         {
             e.Handled = true;
             return;
         }
-        if (CaretActivationApplies(_surface.IsKeyboardFocused, e.IsRepeat))
+        if (CaretActivationApplies(_surface.IsKeyboardFocused, HeldKey.IsRepeating(e)))
         {
             if (key == Key.Return
                 && Keyboard.Modifiers == ModifierKeys.None

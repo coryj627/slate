@@ -10,6 +10,7 @@ using System.Windows.Automation.Provider;
 using System.Windows.Automation.Text;
 using System.Windows.Documents;
 using System.Windows.Input;
+using System.Windows.Interop;
 using SlateWindows.Reading;
 
 namespace SlateWindows.Tests;
@@ -372,23 +373,29 @@ public sealed class ReadingTextRangeArrayTests
     /// left-to-right, right-to-left, mixed, wrapped and table text. WPF's visible ranges are two
     /// hit tests at the view's corners, and right-to-left text puts those at the far end of a
     /// line, so the decorator gives them a line's slack at each edge (the diff red team's
-    /// finding: without it a Hebrew top line came back as a 9 px sliver).</summary>
+    /// finding: without it a Hebrew top line came back as a 9 px sliver). Across a table WPF's
+    /// own answer for the select-all is one column (#2071), so there the select-all is compared
+    /// with WPF's own answer for each paragraph and each cell by itself, in document order
+    /// (<see cref="SameAsWpfsShares"/>).</summary>
     [Theory]
     [MemberData(nameof(Fixtures))]
     public void TheRectanglesAreWpfsOwnAtEveryScrollOffset(string kind) => RunSta(() =>
     {
         using var host = new ShownShell(("note.md", Fixture(kind)));
         (ReadingSurface surface, ITextProvider provider) = OpenReading(host, "note.md", "End mark.");
+        NativeWindow.RequestUiaRoot(new WindowInteropHelper(host.Shell).Handle);
         surface.Selection.Select(surface.Document.ContentStart, surface.Document.ContentEnd);
         host.Settle();
         var all = Assert.IsType<HeadingStyleTextRange>(provider.GetSelection()[0]);
+        ITextProvider wpfsProvider = Assert.IsType<HeadingStyleTextProvider>(provider).Inner;
         var wrong = new List<string>();
         int compared = 0;
         for (double offset = 0; offset <= 160; offset += 4)
         {
             surface.ScrollToVerticalOffset(offset);
             host.Settle();
-            if (!SameAsWpf(all, out string? why))
+            string? why;
+            if (!(kind == "table" ? SameAsWpfsShares(all, wpfsProvider, surface.Document, out why) : SameAsWpf(all, out why)))
             {
                 wrong.Add($"offset {offset}, the select-all: {why}");
             }
@@ -607,12 +614,13 @@ public sealed class ReadingTextRangeArrayTests
     /// WPF clips it, so each has height or lies zero high on the view's bottom edge, which the
     /// line only touches (#2139; WPF gives a line that only touches the top edge no rectangle,
     /// measured on #2144), no rectangle twice, and among them each line WPF answers for the
-    /// long cell's text, which WPF does answer (#2139's Codex review, round 2), at WPF's
-    /// height. The one exception is the line that holds the cell's first character: WPF
-    /// answers it 44 pixels high at scale 2 for a range that starts on that character and 52
-    /// for one that starts before it (measured on #2139), so that line may be answered taller,
-    /// never shorter (round 3), and never taller than the distance from its top to the next
-    /// line's top (#2144's merge judge).</summary>
+    /// long cell's text, which WPF does answer (#2139), at WPF's height. The one exception is
+    /// the line that holds the cell's first character: WPF answers it 44 pixels high at scale 2
+    /// for a range that starts on that character and 52 for one that starts before it (measured
+    /// on #2139), so that line may be answered taller, never shorter, and never taller than the
+    /// distance from its top to the next line's top (#2144). Each of the cells that show beside
+    /// the long cell and its header, header B, header C, cell b and cell c, is answered too,
+    /// each at WPF's own rectangle for its text (#2143).</summary>
     [Fact]
     public void ATableFirstNotesDocumentRangeAnswersItsVisibleLines() => TableFirstDocumentRange(onTheBottomEdge: false);
 
@@ -636,6 +644,7 @@ public sealed class ReadingTextRangeArrayTests
         string cell = string.Concat(Enumerable.Repeat("long first column words ", 60));
         using var host = new ShownShell(("note.md", $"| A | B | C |\n|---|---|---|\n| {cell}| b | c |\n\nEnd mark.\n"));
         (ReadingSurface surface, ITextProvider provider) = OpenReading(host, "note.md", "End mark.");
+        NativeWindow.RequestUiaRoot(new WindowInteropHelper(host.Shell).Handle);
         Rect view = ViewOnScreen(surface);
         var document = Assert.IsType<HeadingStyleTextRange>(provider.DocumentRange);
 
@@ -695,6 +704,19 @@ public sealed class ReadingTextRangeArrayTests
             $"{stray.Length} of {served.Length / 4} rectangles are not a line clipped to the view {view}: {string.Join("; ", stray)}");
         double? firstCharactersLine = Quads(firstWords.GetBoundingRectangles()).Select(words => (double?)words.Top).FirstOrDefault();
         AssertEachLineOnce(wpfs, served, "the document range", firstCharactersLine);
+        if (!onTheBottomEdge)
+        {
+            // #2143: at offset 0 the header's other cells and the row's short cells show beside
+            // the long cell, and each is answered.
+            string[] unanswered = OtherCells(document.Inner)
+                .Where(other => !Quads(served).Any(rect => SameLine(rect, other.Line) && rect.Height >= other.Line.Height - 0.5))
+                .Select(other => $"{other.Name} {other.Line}")
+                .ToArray();
+            Assert.True(
+                unanswered.Length == 0,
+                $"the document range answers no rectangle for {string.Join(", ", unanswered)}; it answers {string.Join("; ", Quads(served))}");
+        }
+
         if (edge is Rect line)
         {
             Assert.True(
@@ -702,6 +724,328 @@ public sealed class ReadingTextRangeArrayTests
                 $"the document range does not answer the line WPF keeps zero high on the view's bottom edge, {line}: {string.Join("; ", Quads(served))}");
             AssertSameRectangles(wpfs, served, "the document range with a line on the view's bottom edge, every visible line the long cell's");
         }
+    });
+
+    /// <summary>#2143's cells of the table-first note: WPF's own rectangle for each of header B,
+    /// header C, cell b and cell c, read through WPF's range over its text. The capitals lie only
+    /// in the header; the small letters are found from the note's end, since the long cell's
+    /// "column" holds a c.</summary>
+    private static List<(string Name, Rect Line)> OtherCells(ITextRangeProvider wpfsDocument)
+    {
+        var cells = new List<(string Name, Rect Line)>();
+        foreach ((string name, string text, bool backward) in new[] { ("header B", "B", false), ("header C", "C", false), ("cell b", "b", true), ("cell c", "c", true) })
+        {
+            ITextRangeProvider found = wpfsDocument.FindText(text, backward, false)
+                ?? throw new InvalidOperationException($"premise: WPF found no {name}");
+            List<Rect> lines = Quads(found.GetBoundingRectangles());
+            Assert.True(lines.Count == 1 && lines[0].Height > 0, $"premise: WPF answers {name} {lines.Count} rectangles: {string.Join("; ", lines)}");
+            cells.Add((name, lines[0]));
+        }
+
+        return cells;
+    }
+
+    private const string TableInView = "Intro line.\n\n| Alpha | Beta | Gamma |\n|---|---|---|\n| Delta | Epsilon | Zeta |\n| אלף | בית | גימל |\n\nAfter line.\n";
+
+    /// <summary>#2071: a table in view after a paragraph, with a right-to-left row. A range across
+    /// it answers, in document order, one rectangle for each line of each cell and paragraph: the
+    /// document range, the select-all, a clone of it, and a found paragraph grown to the found
+    /// paragraph after the table. Each line is WPF's own rectangle for that text alone, at its
+    /// left, top and width, and never shorter: WPF answers a line shorter for a range that starts
+    /// on its first character than for one that starts before it (measured on #2139). Nothing
+    /// twice, nothing out of order at a cell's edge.</summary>
+    [Fact]
+    public void ARangeAcrossATableInViewAnswersEveryCell() => RunSta(() =>
+    {
+        using var host = new ShownShell(("table.md", TableInView));
+        (ReadingSurface surface, ITextProvider provider) = OpenReading(host, "table.md", "After line.");
+        NativeWindow.RequestUiaRoot(new WindowInteropHelper(host.Shell).Handle);
+        ITextProvider wpfs = Assert.IsType<HeadingStyleTextProvider>(provider).Inner;
+        var expected = new List<(string Text, Rect Line)>();
+        foreach (string text in new[] { "Intro line.", "Alpha", "Beta", "Gamma", "Delta", "Epsilon", "Zeta", "אלף", "בית", "גימל", "After line." })
+        {
+            ITextRangeProvider found = wpfs.DocumentRange.FindText(text, false, false)
+                ?? throw new InvalidOperationException($"premise: WPF found no '{text}'");
+            List<Rect> lines = Quads(found.GetBoundingRectangles());
+            Assert.True(lines.Count == 1 && lines[0].Height > 0, $"premise: WPF answers '{text}' {lines.Count} rectangles: {string.Join("; ", lines)}");
+            expected.Add((text, lines[0]));
+        }
+
+        surface.Selection.Select(surface.Document.ContentStart, surface.Document.ContentEnd);
+        host.Settle();
+        Assert.True(surface.VerticalOffset == 0, $"premise: the short note scrolled to {surface.VerticalOffset}");
+        ITextRangeProvider all = provider.GetSelection()[0];
+        ITextRangeProvider grown = provider.DocumentRange.FindText("Intro line.", false, false)
+            ?? throw new InvalidOperationException("premise: no 'Intro line.'");
+        grown.MoveEndpointByRange(
+            TextPatternRangeEndpoint.End,
+            provider.DocumentRange.FindText("After line.", false, false) ?? throw new InvalidOperationException("premise: no 'After line.'"),
+            TextPatternRangeEndpoint.End);
+        var wrong = new List<string>();
+        foreach ((string name, ITextRangeProvider range) in new[]
+        {
+            ("the document range", provider.DocumentRange),
+            ("the select-all", all),
+            ("a clone of the select-all", all.Clone()),
+            ("a found paragraph grown past the table", grown),
+        })
+        {
+            List<Rect> answered = Quads(range.GetBoundingRectangles());
+            string[] missing = expected.Where(line => !answered.Any(rect => SameLine(rect, line.Line))).Select(line => line.Text).ToArray();
+            if (missing.Length > 0)
+            {
+                wrong.Add($"{name} answers no rectangle for {string.Join(", ", missing)}");
+            }
+            else if (answered.Count != expected.Count
+                || expected.Where((line, index) => !SameLine(answered[index], line.Line) || answered[index].Height < line.Line.Height - 0.5).Any())
+            {
+                wrong.Add($"{name} answers {string.Join("; ", answered)} for {string.Join("; ", expected.Select(line => $"{line.Text} {line.Line}"))}");
+            }
+        }
+
+        Assert.True(wrong.Count == 0, string.Join(" | ", wrong));
+    });
+
+    /// <summary>CB-21 and #2071: a row of three cells, each wrapping to
+    /// well over a thousand lines, with the view in the row's middle. The document range answers each
+    /// cell's lines on screen, first cell first, each exactly WPF's own rectangles for that
+    /// cell's text, and it answers them without WPF walking the cells' lines below the view (or
+    /// above it): each cell is asked only for its lines near the view. Timed against WPF's own
+    /// walk over the document range at the same offset, which goes down the first column, so the
+    /// comparison holds on a faster or slower machine. WPF's walk costs about the square of a
+    /// cell's lines, and the fact asks for four, so a cell has 1,500 phrases and no more. A
+    /// machine whose walk takes under 100 ms is too quick to compare with, and the fact skips
+    /// there, saying so.</summary>
+    [Fact]
+    public void ARowOfCellsOverAThousandLinesLongAnswersItsMiddleQuickly() => RunSta(() =>
+    {
+        string[] columns = ["first column words", "second column words", "third column words"];
+        string Cell(string words) => string.Concat(Enumerable.Repeat(words + " ", 1500));
+        using var host = new ShownShell(("note.md", $"Intro line.\n\n| A | B | C |\n|---|---|---|\n| {Cell(columns[0])}| {Cell(columns[1])}| {Cell(columns[2])}|\n\nEnd mark.\n"));
+        (ReadingSurface surface, ITextProvider provider) = OpenReading(host, "note.md", "End mark.");
+        NativeWindow.RequestUiaRoot(new WindowInteropHelper(host.Shell).Handle);
+        surface.ScrollToVerticalOffset(surface.ExtentHeight / 2);
+        host.Settle();
+        Rect view = ViewOnScreen(surface);
+        var document = Assert.IsType<HeadingStyleTextRange>(provider.DocumentRange);
+
+        // WPF's own answer for each cell's text, from its first words to its last: the lines of
+        // that cell on screen.
+        var cells = new List<double>();
+        foreach (string words in columns)
+        {
+            ITextRangeProvider cell = document.Inner.FindText(words, false, false)
+                ?? throw new InvalidOperationException($"premise: WPF found no '{words}'");
+            ITextRangeProvider firstWords = cell.Clone();
+            ITextRangeProvider lastWords = document.Inner.FindText(words, true, false)
+                ?? throw new InvalidOperationException($"premise: WPF found no '{words}' backward");
+            cell.MoveEndpointByRange(TextPatternRangeEndpoint.End, lastWords, TextPatternRangeEndpoint.End);
+            double[] lines = cell.GetBoundingRectangles();
+            Assert.True(
+                words != columns[0] || (firstWords.GetBoundingRectangles().Length == 0 && lastWords.GetBoundingRectangles().Length == 0),
+                $"premise: the view {view} at offset {surface.VerticalOffset} of {surface.ExtentHeight} shows the start or the end of the first cell");
+            cells.AddRange(lines);
+        }
+
+        Assert.True(
+            Quads(cells.ToArray()).Count(line => line.Height > 0) >= 3,
+            $"premise: WPF answers the cells' text {string.Join("; ", Quads(cells.ToArray()))} in the view {view}");
+        var clock = Stopwatch.StartNew();
+        double[] served = document.GetBoundingRectangles();
+        long servedMs = clock.ElapsedMilliseconds;
+        clock.Restart();
+        double[] wpfs = document.Inner.GetBoundingRectangles();
+        long wpfMs = clock.ElapsedMilliseconds;
+        string timed = $"the document range: {served.Length / 4} rectangles in {servedMs} ms, WPF's own {wpfs.Length / 4} in {wpfMs} ms";
+        TestContext.Current.TestOutputHelper?.WriteLine($"{timed}; the view {view} at offset {surface.VerticalOffset} of {surface.ExtentHeight}");
+        AssertSameRectangles(cells.ToArray(), served, "the document range in the row's middle");
+        AssertQuickerThanWpfsWalk(servedMs, wpfMs, timed);
+    });
+
+    /// <summary>The timing facts' comparison: the decorator's answer in under a quarter of WPF's
+    /// own walk. A walk under 100 ms is too quick to compare with, and the fact skips.</summary>
+    private static void AssertQuickerThanWpfsWalk(long servedMs, long wpfMs, string timed)
+    {
+        if (wpfMs < 100)
+        {
+            Assert.Skip("WPF's own walk is too quick on this machine to compare with: " + timed);
+        }
+
+        Assert.True(servedMs * 4 < wpfMs, "the rectangles cost what WPF's walk does: " + timed);
+    }
+
+    /// <summary>#2071: a first cell of more than a thousand lines beside two
+    /// one-word cells, with the view in the row's middle. The document range answers exactly
+    /// WPF's own rectangles for the long cell's text, and its time is recorded against WPF's own
+    /// walk over the document range. By reading, the short cells lie above the view and are not
+    /// asked, so the time is small; the assert holds a bound of two and a half
+    /// times WPF's walk, because a short cell that is asked, as when its character rectangles
+    /// can't be read, walks on through the long cell.</summary>
+    [Fact]
+    public void ARowWhoseFirstCellWrapsToOverAThousandLinesAnswersItsMiddleQuickly() => RunSta(() =>
+    {
+        string cell = string.Concat(Enumerable.Repeat("long first column words ", 1500));
+        using var host = new ShownShell(("note.md", $"Intro line.\n\n| A | B | C |\n|---|---|---|\n| {cell}| b | c |\n\nEnd mark.\n"));
+        (ReadingSurface surface, ITextProvider provider) = OpenReading(host, "note.md", "End mark.");
+        NativeWindow.RequestUiaRoot(new WindowInteropHelper(host.Shell).Handle);
+        surface.ScrollToVerticalOffset(surface.ExtentHeight / 2);
+        host.Settle();
+        Rect view = ViewOnScreen(surface);
+        var document = Assert.IsType<HeadingStyleTextRange>(provider.DocumentRange);
+        ITextRangeProvider theCell = document.Inner.FindText("long first column words", false, false)
+            ?? throw new InvalidOperationException("premise: WPF found no cell text");
+        theCell.MoveEndpointByRange(
+            TextPatternRangeEndpoint.End,
+            document.Inner.FindText("long first column words", true, false) ?? throw new InvalidOperationException("premise: no cell text backward"),
+            TextPatternRangeEndpoint.End);
+        double[] cellLines = theCell.GetBoundingRectangles();
+        Assert.True(
+            Quads(cellLines).Count(line => line.Height > 0) >= 3,
+            $"premise: WPF answers the long cell's text {string.Join("; ", Quads(cellLines))} in the view {view} at offset {surface.VerticalOffset} of {surface.ExtentHeight}");
+
+        var clock = Stopwatch.StartNew();
+        double[] served = document.GetBoundingRectangles();
+        long servedMs = clock.ElapsedMilliseconds;
+        clock.Restart();
+        double[] wpfs = document.Inner.GetBoundingRectangles();
+        long wpfMs = clock.ElapsedMilliseconds;
+        string timed = $"the document range: {served.Length / 4} rectangles in {servedMs} ms, WPF's own {wpfs.Length / 4} in {wpfMs} ms";
+        TestContext.Current.TestOutputHelper?.WriteLine($"{timed}; the view {view} at offset {surface.VerticalOffset} of {surface.ExtentHeight}");
+        AssertSameRectangles(cellLines, served, "the document range in the middle of a long first cell beside two short ones");
+        if (wpfMs < 100)
+        {
+            Assert.Skip("WPF's own walk is too quick on this machine to compare with: " + timed);
+        }
+
+        // The bound (#2071): a short cell asked walks on through
+        // the long cell beside it, so two of them cost up to about twice WPF's own walk.
+        Assert.True(servedMs * 2 < wpfMs * 5, "the rectangles cost more than two and a half times WPF's walk: " + timed);
+    });
+
+    /// <summary>#2071: a range wholly inside a short cell to the right of a longer
+    /// cell answers WPF's own rectangles, with the view's bottom edge cutting the short cell's last
+    /// line (where a line move from it goes to the longer cell's next line, to its left) and with
+    /// the row wholly in view: the cell's text, a line range on its last line, and the next cell's
+    /// text. The select-all answers each of the short cell's lines too.</summary>
+    [Fact]
+    public void ARangeInsideAShortCellBesideALongerOneAnswersWpfsOwn() => RunSta(() =>
+    {
+        string longCell = string.Concat(Enumerable.Repeat("long first column words ", 60));
+        string shortCell = string.Concat(Enumerable.Repeat("bee ", 20));
+        using var host = new ShownShell(("note.md", Repeat(40, index => $"Paragraph {index}.\n\n") + $"| A | B | C |\n|---|---|---|\n| {longCell}| {shortCell}| sea |\n\nEnd mark.\n"));
+        (ReadingSurface surface, ITextProvider provider) = OpenReading(host, "note.md", "End mark.");
+        NativeWindow.RequestUiaRoot(new WindowInteropHelper(host.Shell).Handle);
+        System.Windows.Documents.TableCell bee = surface.Document.Blocks.OfType<System.Windows.Documents.Table>().Single()
+            .RowGroups.SelectMany(group => group.Rows).SelectMany(row => row.Cells)
+            .Single(cell => new TextRange(cell.ContentStart, cell.ContentEnd).Text.Contains("bee", StringComparison.Ordinal));
+
+        // The short cell's paragraph, not the cell: the cell is as tall as the long cell's row.
+        bee.Blocks.FirstBlock.BringIntoView();
+        host.Settle();
+
+        // The decorator's ranges, each over a short cell's text, and its caret line on the cell's
+        // last line: a caret at the end of its last word.
+        ITextRangeProvider Bees() =>
+            Grown(provider.DocumentRange.FindText("bee", false, false), provider.DocumentRange.FindText("bee", true, false));
+        ITextRangeProvider Sea() => provider.DocumentRange.FindText("sea", false, false)
+            ?? throw new InvalidOperationException("premise: no 'sea'");
+        ITextRangeProvider LastBeeLine()
+        {
+            ITextRangeProvider caret = provider.DocumentRange.FindText("bee", true, false)
+                ?? throw new InvalidOperationException("premise: no 'bee' backward");
+            caret.MoveEndpointByRange(TextPatternRangeEndpoint.Start, caret, TextPatternRangeEndpoint.End);
+            caret.ExpandToEnclosingUnit(TextUnit.Line);
+            return caret;
+        }
+
+        List<Rect> bees = Quads(((HeadingStyleTextRange)Bees()).Inner.GetBoundingRectangles());
+        Assert.True(
+            bees.Count >= 2 && bees.All(line => line.Height > 0),
+            $"premise: the short cell does not show two whole lines with the row in view: {string.Join("; ", bees)}");
+        var wrong = new List<string>();
+        void Compare(string where)
+        {
+            foreach ((string name, ITextRangeProvider range) in new[] { ("the short cell's text", Bees()), ("its last line", LastBeeLine()), ("the next cell's text", Sea()) })
+            {
+                var wrapped = Assert.IsType<HeadingStyleTextRange>(range);
+                if (!SameAsWpf(wrapped, out string? why))
+                {
+                    wrong.Add($"{where}, {name}: {why}");
+                }
+            }
+        }
+
+        Compare("the row in view");
+        surface.Selection.Select(surface.Document.ContentStart, surface.Document.ContentEnd);
+        host.Settle();
+        bee.Blocks.FirstBlock.BringIntoView();
+        host.Settle();
+        List<Rect> all = Quads(provider.GetSelection()[0].GetBoundingRectangles());
+        string[] missing = Quads(((HeadingStyleTextRange)Bees()).Inner.GetBoundingRectangles())
+            .Where(line => !all.Any(rect => SameLine(rect, line))).Select(line => line.ToString()).ToArray();
+        if (missing.Length > 0)
+        {
+            wrong.Add($"the select-all with the row in view answers none of the short cell's lines {string.Join("; ", missing)}");
+        }
+
+        // The view's bottom edge through the middle of the short cell's last line, from WPF's own
+        // rectangle for it.
+        Rect view = ViewOnScreen(surface);
+        Rect last = Quads(((HeadingStyleTextRange)Bees()).Inner.GetBoundingRectangles()).MaxBy(line => line.Top);
+        surface.ScrollToVerticalOffset(surface.VerticalOffset + ((last.Top + (last.Height / 2) - view.Bottom) / Scale(surface)));
+        host.Settle();
+        view = ViewOnScreen(surface);
+        List<Rect> cut = Quads(((HeadingStyleTextRange)Bees()).Inner.GetBoundingRectangles());
+        Assert.True(
+            cut.Count > 0 && Math.Abs(cut.MaxBy(line => line.Top).Bottom - view.Bottom) <= 1,
+            $"premise: the view {view} at offset {surface.VerticalOffset} does not cut the short cell's last line: WPF answers {string.Join("; ", cut)}");
+        Compare("the bottom edge through the short cell's last line");
+        Assert.True(wrong.Count == 0, string.Join(" | ", wrong));
+    });
+
+    private static ITextRangeProvider Grown(ITextRangeProvider? first, ITextRangeProvider? last)
+    {
+        Assert.NotNull(first);
+        Assert.NotNull(last);
+        first.MoveEndpointByRange(TextPatternRangeEndpoint.End, last, TextPatternRangeEndpoint.End);
+        return first;
+    }
+
+    /// <summary>#2071: a table of 250 rows with the view far down. The select-all
+    /// and the document range each answer a rectangle in each of the table's three columns,
+    /// nothing twice and nothing outside the view. Each one's time is printed, not held: by
+    /// reading, the decorator walks every line the base's walk covers here, and the cells beside
+    /// them, so no bound it meets would catch the base, which goes red at the column count;
+    /// <see cref="ARowOfCellsOverAThousandLinesLongAnswersItsMiddleQuickly"/> holds the time claim.
+    /// 250 rows, not 2,000: a note's open time grows with the square of its rows (#2290).</summary>
+    [Fact]
+    public void ALongTableAnswersItsRectanglesFarDownInEveryColumn() => RunSta(() =>
+    {
+        using var host = new ShownShell(("table.md", "Intro line.\n\n| A | B | C |\n|---|---|---|\n" + Repeat(250, index => $"| r{index} | s{index} | t{index} |\n") + "\nEnd mark.\n"));
+        (ReadingSurface surface, ITextProvider provider) = OpenReading(host, "table.md", "End mark.");
+        NativeWindow.RequestUiaRoot(new WindowInteropHelper(host.Shell).Handle);
+        surface.Selection.Select(surface.Document.ContentStart, surface.Document.ContentEnd);
+        host.Settle();
+        surface.ScrollToVerticalOffset(surface.ExtentHeight * 3 / 4);
+        host.Settle();
+        Rect view = ViewOnScreen(surface);
+        var wrong = new List<string>();
+        foreach ((string name, ITextRangeProvider range) in new[] { ("the select-all", provider.GetSelection()[0]), ("the document range", provider.DocumentRange) })
+        {
+            var clock = Stopwatch.StartNew();
+            List<Rect> rectangles = Quads(range.GetBoundingRectangles());
+            clock.Stop();
+            int columns = rectangles.Where(rect => rect.Height > 0).Select(rect => Math.Round(rect.Left)).Distinct().Count();
+            string[] twice = rectangles.Where((rect, index) => rectangles.Skip(index + 1).Any(other => SameLine(rect, other))).Select(rect => rect.ToString()).ToArray();
+            string[] stray = Stray(rectangles, view);
+            TestContext.Current.TestOutputHelper?.WriteLine($"{name}: {rectangles.Count} rectangles in {clock.ElapsedMilliseconds} ms, in {columns} columns, at offset {surface.VerticalOffset} of {surface.ExtentHeight}");
+            if (columns < 3 || twice.Length > 0 || stray.Length > 0)
+            {
+                wrong.Add($"{name}: {rectangles.Count} rectangles in {clock.ElapsedMilliseconds} ms, in {columns} columns; twice {string.Join("; ", twice)}; outside the view {view} {string.Join("; ", stray)}");
+            }
+        }
+
+        Assert.True(wrong.Count == 0, string.Join(" | ", wrong));
     });
 
     /// <summary><paramref name="served"/> answers no line twice, answers each of the lines in
@@ -799,6 +1143,70 @@ public sealed class ReadingTextRangeArrayTests
         }
 
         return true;
+    }
+
+    /// <summary>#2071: a range over a whole note that holds a table, where WPF's own walk follows
+    /// one column. The decorator's answer is, in document order and nothing else, WPF's own
+    /// answer for each paragraph outside a table and each table cell, each asked by itself
+    /// through WPF's public API (<see cref="Shares"/>, each found by its text from the end of the
+    /// share before it): the same count, and each rectangle at
+    /// WPF's left, top, width and height. The one allowance is the first rectangle of each
+    /// share, which may be taller, never shorter: WPF answers a line shorter for a range that
+    /// starts on its first character than for one that starts before it (measured on #2139), and
+    /// the decorator asks the text before a table in one walk.</summary>
+    private static bool SameAsWpfsShares(HeadingStyleTextRange range, ITextProvider wpfs, FlowDocument document, out string? why)
+    {
+        var expected = new List<(Rect Line, bool First)>();
+        ITextRangeProvider after = wpfs.DocumentRange;
+        foreach ((TextPointer from, TextPointer to) in Shares(document.Blocks))
+        {
+            // WPF's own range over the share, through its public API only: its text found from
+            // the end of the share before it, so the next occurrence is the share itself.
+            string text = new TextRange(from, to).Text;
+            ITextRangeProvider found = after.FindText(text, false, false)
+                ?? throw new InvalidOperationException($"premise: WPF found no '{Shown(text)}' after the share before it");
+            expected.AddRange(Quads(found.GetBoundingRectangles()).Select((line, index) => (line, index == 0)));
+            after = wpfs.DocumentRange;
+            after.MoveEndpointByRange(TextPatternRangeEndpoint.Start, found, TextPatternRangeEndpoint.End);
+        }
+
+        List<Rect> served = Quads(range.GetBoundingRectangles());
+        string[] wrong = expected
+            .Select((line, index) => index >= served.Count ? $"{line.Line} not answered"
+                : !SameLine(served[index], line.Line) || (line.First ? served[index].Height < line.Line.Height - 0.5 : Math.Abs(served[index].Height - line.Line.Height) > 0.5)
+                    ? $"{line.Line} answered as {served[index]}"
+                    : null)
+            .OfType<string>()
+            .ToArray();
+        why = wrong.Length == 0 && served.Count == expected.Count
+            ? null
+            : $"{served.Count} rectangles for WPF's {expected.Count} by share: {string.Join("; ", wrong.Take(6))}; it answers {string.Join("; ", served.Take(12))}";
+        return why is null;
+    }
+
+    /// <summary>What the decorator asks WPF about, share by share, for a range over the whole
+    /// note: each paragraph outside a table and each table cell, in document order, from its first
+    /// insertion position to its last. Empty ones are left out.</summary>
+    private static IEnumerable<(TextPointer From, TextPointer To)> Shares(IEnumerable<Block> blocks)
+    {
+        foreach (Block block in blocks)
+        {
+            IEnumerable<(TextPointer From, TextPointer To)> inner = block switch
+            {
+                System.Windows.Documents.Table table => table.RowGroups.SelectMany(group => group.Rows).SelectMany(row => row.Cells)
+                    .Select(cell => (cell.ContentStart.GetInsertionPosition(LogicalDirection.Forward), cell.ContentEnd.GetInsertionPosition(LogicalDirection.Backward))),
+                Section section => Shares(section.Blocks),
+                System.Windows.Documents.List list => Shares(list.ListItems.SelectMany(item => item.Blocks)),
+                _ => [(block.ContentStart.GetInsertionPosition(LogicalDirection.Forward), block.ContentEnd.GetInsertionPosition(LogicalDirection.Backward))],
+            };
+            foreach ((TextPointer from, TextPointer to) in inner)
+            {
+                if (from.CompareTo(to) < 0)
+                {
+                    yield return (from, to);
+                }
+            }
+        }
     }
 
     /// <summary>The reading surface's scroll viewport in screen pixels, the space WPF's rectangles

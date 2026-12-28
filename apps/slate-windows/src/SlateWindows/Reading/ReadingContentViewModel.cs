@@ -208,6 +208,13 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
     /// events refresh even off the dependency set.</summary>
     private bool _publishedHasUnresolvedEmbeds;
 
+    /// <summary>Plan 47 CB-46 PR 46-25 (#2023): true when a published link
+    /// record is unresolved. Core heals a link's row in the transaction that
+    /// creates or renames its target into place, so those events re-project
+    /// the note, as for an unresolved card: the link draws resolved, and
+    /// activation follows it.</summary>
+    private bool _publishedHasUnresolvedLinks;
+
     private DispatcherTimer? _dependencyDebounce;
 
     /// <summary>Set when a dependency changed while this model was
@@ -602,7 +609,7 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
             return false;
         }
         bool folded = !CalloutFolded(callout);
-        bool? choice = _tab.CalloutFoldChoice(callout.Key);
+        _ = _foldsToPutBack.TryAdd(callout.Key, _tab.CalloutFoldChoice(callout.Key));
         _tab.SetCalloutFold(callout.Key, folded);
         _announce(new A11yEvent.ReadingCalloutToggled(folded));
         if (RebuildForCallouts())
@@ -613,8 +620,14 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
         // shown and spoken) leaves the content as it was, so the reader's
         // choice goes back with it: the store, the element's state and the
         // shown title agree, and a later build does not fold into the same
-        // fault again. False drops the surface's caret plan.
-        _tab.PutCalloutFoldBack(callout.Key, choice);
+        // fault again. Plan 47 CB-46 PR 46-25: a build that threw put it back
+        // in FailRefresh, and a projection that completed before a later step
+        // threw keeps it (7269240331.7); with nothing to rebuild it goes back
+        // here. False drops the surface's caret plan.
+        if (_foldsToPutBack.Remove(callout.Key, out bool? choice))
+        {
+            _tab.PutCalloutFoldBack(callout.Key, choice);
+        }
         return false;
     }
 
@@ -644,6 +657,7 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
         // re-projects the note, and a held landing is still refused.
         bool failed = LastRefreshFailed;
         int generation = ++_generation;
+        _foldsGeneration = generation;
         if (failed)
         {
             _failedGeneration = generation;
@@ -664,6 +678,26 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
     /// <summary>Plan 47 CB-26 (M1): a fold made while a refresh was in
     /// flight.</summary>
     private bool _foldRebuildPending;
+
+    /// <summary>Plan 47 CB-46 PR 46-25 (#1955, 7269240331.5 and .7): each
+    /// callout toggled since the last projection built with every choice in
+    /// the store, with the reader's choice before its first toggle. A terminal
+    /// failure of the rebuild of <see cref="_foldsGeneration"/> puts them back
+    /// (<see cref="FailRefresh"/>), wherever it threw: its own first chunk, a
+    /// fold queued behind a refresh, or a later chunk streamed in its own
+    /// dispatcher step. A projection that completes clears them first, so a
+    /// step that throws after it, with the folded document shown, keeps the
+    /// choice.</summary>
+    private readonly Dictionary<string, bool?> _foldsToPutBack = new(StringComparer.Ordinal);
+
+    /// <summary>The generation of the last fold rebuild; -1 before the
+    /// first.</summary>
+    private int _foldsGeneration = -1;
+
+    /// <summary>The keys of <see cref="_foldsToPutBack"/> when the last build
+    /// started: that build reads the store with those toggles in it, so its
+    /// completion shows them.</summary>
+    private string[] _foldsInBuild = [];
 
     /// <summary>Plan 47 CB-26: raised once a projection is complete, its last
     /// chunk appended, so the surface resolves or drops a caret anchor still
@@ -781,6 +815,12 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
         string path = _tab.Path;
         long revision = _tab.EditorSession?.Revision ?? -1;
         ulong sessionGeneration = _session.InteractionGeneration();
+        // #1955 (46-71): the SVG decode cache and its
+        // generation are read once, as the refresh starts, and every fetch
+        // attempt hands them to the cache's Add. A vault close after this
+        // advances the generation, so nothing this refresh decodes is kept.
+        ReadingSvgDecodeCache? decodeCache = ReadingSvgDecodeCache.Current;
+        long decodeGeneration = decodeCache?.Generation ?? 0;
         RetireFetch();
         var cancel = new CoreRequestCancellation();
         _fetchCancel = cancel;
@@ -795,7 +835,8 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
         {
             try
             {
-                FetchResult fetched = FetchGuarded(_session, path, text, cancel.Token);
+                FetchResult fetched = FetchGuarded(
+                    _session, path, text, cancel.Token, decodeCache, decodeGeneration);
                 // Its terminal publication settles the waiters (round 3,
                 // finding 3).
                 Publish(generation, path, revision, sessionGeneration, fetched, cancellation);
@@ -851,7 +892,8 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
                 {
                     try
                     {
-                        fetched = FetchGuarded(_session, path, text, cancel.Token);
+                        fetched = FetchGuarded(
+                            _session, path, text, cancel.Token, decodeCache, decodeGeneration);
                         break;
                     }
                     catch (Exception exception) when (
@@ -1018,7 +1060,12 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
     internal bool ObservesEditorForTests => _observedDocument is not null;
 
     private FetchResult FetchGuarded(
-        VaultSession session, string path, string text, CancelToken cancel)
+        VaultSession session,
+        string path,
+        string text,
+        CancelToken cancel,
+        ReadingSvgDecodeCache? decodeCache,
+        long decodeGeneration)
     {
         // The refresh's first stage boundary (Fetch's own) checks the token,
         // a rescan's cancellation included: the fault seam runs for every
@@ -1027,7 +1074,7 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
         {
             throw fault;
         }
-        return Fetch(session, path, text, cancel);
+        return Fetch(session, path, text, cancel, decodeCache, decodeGeneration);
     }
 
     /// <summary>
@@ -1035,8 +1082,10 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
     /// state clears, the failure is announced with a recovery route,
     /// and — only when there is nothing already on screen — a notice
     /// document is published so the surface is never silently blank.
-    /// Existing content is preserved (stale beats empty); the memo is
-    /// untouched, so the next refresh retries the projection in full.
+    /// Existing content is preserved (stale beats empty) with its memo, so
+    /// the next refresh retries the projection in full. A notice that
+    /// replaces the content drops the memo (plan 47 CB-46 PR 46-25, #2114),
+    /// so a refresh of the replaced projection's text builds it again.
     /// </summary>
     /// <returns>Whether this generation's failure is what the model now
     /// shows — false when a newer refresh superseded it, or the model is
@@ -1090,6 +1139,11 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
         // The notice replaces the content, so a queued fold has nothing to
         // rebuild; the store keeps the reader's choice for the next build.
         _foldRebuildPending = false;
+        // Plan 47 CB-46 PR 46-25 (#2114): the memo named the projection the
+        // notice replaces. A later refresh of that projection's text (an
+        // undo, a sync that restores the file) builds it again, where a memo
+        // hit kept the notice on screen.
+        _memo = null;
         var document = new FlowDocument();
         var paragraph = new Paragraph(new Run(
             "Reading view could not load this note. Switch to the editor to "
@@ -1117,6 +1171,18 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
     private void FailRefresh(int generation, Exception exception)
     {
         bool shown = PublishTerminalFailure(generation);
+        // Plan 47 CB-46 PR 46-25 (7269240331.5): a fold rebuild's failure puts
+        // back every choice it would have shown, wherever its build threw, so
+        // the store agrees with the content and the retry the failure
+        // sentence asks for builds the note as it was shown.
+        if (shown && generation == _foldsGeneration)
+        {
+            foreach ((string key, bool? choice) in _foldsToPutBack)
+            {
+                _tab.PutCalloutFoldBack(key, choice);
+            }
+            _foldsToPutBack.Clear();
+        }
         SettlePublicationWaiters(generation, failure: shown ? exception : null);
         RunPendingFoldRebuild();
     }
@@ -1166,7 +1232,12 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
     /// close drains the fetch (<see cref="WhenRefreshWorkDrained"/>) before
     /// the session goes.</remarks>
     private FetchResult Fetch(
-        VaultSession session, string path, string text, CancelToken cancel)
+        VaultSession session,
+        string path,
+        string text,
+        CancelToken cancel,
+        ReadingSvgDecodeCache? decodeCache,
+        long decodeGeneration)
     {
         // Records ownership is inherent here — they are fetched for the
         // captured path inside the gated refresh, and publication
@@ -1225,7 +1296,7 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
             text, citations, records);
         FetchStage(cancel, "embeds");
         ReadingEmbedArtifact[] embeds = FetchEmbedResolutions(
-            session, path, records, inlines, cancel);
+            session, path, records, inlines, cancel, decodeCache, decodeGeneration);
         ThrowIfCancelled(cancel);
         // The artifact digest hashes the COMPLETE artifact sets, so
         // it belongs here on the fetch task, not on the dispatcher at
@@ -1267,7 +1338,9 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
         string path,
         OutgoingLink[] records,
         ReadingBlockInlines[] inlines,
-        CancelToken cancel)
+        CancelToken cancel,
+        ReadingSvgDecodeCache? refreshDecodeCache,
+        long refreshDecodeGeneration)
     {
         var keys = new List<string>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
@@ -1391,7 +1464,33 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
                 && resolution?.Resolution is EmbedResolution.Image image
                 && EditorInteractionCoordinator.IsSvgImage(image.Bytes, image.Mime))
             {
-                if (svgPixels <= 0)
+                // #1955 (46-71): an SVG this vault's reading views decoded
+                // before from the same bytes is placed again without a decode,
+                // so it costs no decoding time and shows past a spent deadline.
+                // It takes the pixels it took the first time, so the
+                // projection's identity is unchanged; one the pool can no
+                // longer hold goes the way it went before. The hash is charged
+                // to the deadline, as the decoder's is (#1610), so no path
+                // hashes for free.
+                // The cache and its generation are the ones the refresh read
+                // as it started.
+                ReadingSvgDecodeCache? decodeCache = svgPixels > 0 ? refreshDecodeCache : null;
+                string? decodeKey = null;
+                long decodeGeneration = refreshDecodeGeneration;
+                if (decodeCache is not null)
+                {
+                    long hashing = System.Diagnostics.Stopwatch.GetTimestamp();
+                    decodeKey = ReadingSvgDecodeCache.KeyOf(image.Bytes);
+                    svgDeadline.Charge(System.Diagnostics.Stopwatch.GetElapsedTime(hashing));
+                }
+                if (decodeKey is not null
+                    && decodeCache!.TryGet(
+                        decodeKey, svgPixels, out System.Windows.Media.ImageSource? kept, out long keptPixels))
+                {
+                    svgPixels -= keptPixels;
+                    imageDecode = new ReadingEmbedImageDecode(kept, null, ReservedPixels: keptPixels);
+                }
+                else if (svgPixels <= 0)
                 {
                     // The pool is spent, so the SVG never enters the decoder;
                     // but one the decoder remembers as timed out, or one past
@@ -1428,6 +1527,10 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
                         out bool budgetSpent,
                         out string? decodeFailure);
                     imageDecode = new ReadingEmbedImageDecode(decoded, decodeFailure, budgetSpent, reserved);
+                    if (decodeKey is not null && decoded is not null)
+                    {
+                        decodeCache!.Add(decodeKey, decoded, reserved, decodeGeneration);
+                    }
                 }
                 ThrowIfCancelled(cancel);
             }
@@ -1561,6 +1664,7 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
     internal bool HasOtherFileDependencies =>
         _publishedEmbedDependencies.Count > 0
         || _publishedHasUnresolvedEmbeds
+        || _publishedHasUnresolvedLinks
         || _publishedHasBaseEmbeds;
 
     /// <summary>WB-10 (#1293, design §4.3): whether a change-feed window
@@ -1569,9 +1673,14 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
     /// (<paramref name="anyRecord"/>) and an unresolved embed may now resolve
     /// (a file created, renamed or made readable; an unreadable embed names
     /// no path) or a base card's membership may have moved.</summary>
+    /// <remarks>Plan 47 CB-46 PR 46-25 (#2023): a target
+    /// created or renamed outside Slate reaches the host only through a
+    /// rescan, which heals the link's row, so an unresolved link counts here
+    /// and in <see cref="HasOtherFileDependencies"/> as an unresolved card
+    /// does.</remarks>
     internal bool DependsOnRescanTouch(Func<string, bool> touches, bool anyRecord) =>
         _publishedEmbedDependencies.Any(touches)
-        || ((_publishedHasUnresolvedEmbeds || _publishedHasBaseEmbeds) && anyRecord);
+        || ((_publishedHasUnresolvedEmbeds || _publishedHasUnresolvedLinks || _publishedHasBaseEmbeds) && anyRecord);
 
     /// <summary>
     /// W7-7 PR 7 (#1252, R-9; AR-18's fallback): the rescan's reading
@@ -1681,7 +1790,7 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
 
     private bool IsRelevantChange(FileChangeKind kind, string path) =>
         _publishedEmbedDependencies.Contains(path)
-        || (_publishedHasUnresolvedEmbeds
+        || ((_publishedHasUnresolvedEmbeds || _publishedHasUnresolvedLinks)
             && kind is FileChangeKind.Created or FileChangeKind.Renamed)
         // A published BASE card depends on the query's whole membership,
         // which no dependency list can enumerate — any Markdown change may
@@ -1711,7 +1820,7 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
             return;
         }
         bool relevant = _publishedEmbedDependencies.Contains(path)
-            || (_publishedHasUnresolvedEmbeds
+            || ((_publishedHasUnresolvedEmbeds || _publishedHasUnresolvedLinks)
                 && kind is FileChangeKind.Created or FileChangeKind.Renamed)
             // A published BASE card depends on the query's whole
             // membership, which no dependency list can enumerate — any
@@ -1966,6 +2075,7 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
         }
 
         _publishedRecords = fetched.Records;
+        _publishedHasUnresolvedLinks = fetched.Records.Any(link => link.IsUnresolved);
         _publishedTasks = fetched.Tasks;
         CollectEmbedDependencies(fetched.Embeds);
         // Plan 47 CB-26 (R10): a callout's fold rebuilds from these published
@@ -1983,6 +2093,7 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
     {
         List<(ReadingBlock, ReadingBlockInlines)> model = published.Model;
         MemoKey key = published.Key;
+        _foldsInBuild = [.. _foldsToPutBack.Keys];
 
         // §W3-1 item 9: the ceiling is ABSOLUTE — an all-list note must
         // not bypass it (adversarial input would otherwise render in
@@ -2271,6 +2382,17 @@ internal sealed class ReadingContentViewModel : BindableBase, IDisposable
         // The projection is complete: the refresh has landed (R-10).
         ReadingSurface.CensusDiag($"reading projection complete ({renderedBlocks} blocks)");
         LiveRefreshGeneration = -1;
+        // Plan 47 CB-46 PR 46-25 (7269240331.7): this
+        // projection was built from a store that held every toggle recorded
+        // before it started, so none of those goes back if a step after this
+        // line throws (a ProjectionCompleted handler, the diagram stage, a
+        // degraded note's BlocksAppended), nor if a fold rebuild queued behind
+        // it throws. A key first toggled while it built keeps its record; a
+        // key it already counted is settled by it (see the limit in the PR).
+        foreach (string toggled in _foldsInBuild)
+        {
+            _ = _foldsToPutBack.Remove(toggled);
+        }
         // A stream nobody heard delivered nothing past chunk 1: leave
         // the memo empty so the next binding's EnsureProjected (or any
         // refresh) rebuilds instead of memo-matching a torso, and say

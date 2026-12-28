@@ -14,7 +14,8 @@ namespace SlateWindows.Reading;
 /// <c>StyleId</c> text attribute for heading paragraphs, and shapes two
 /// range answers (CB-21, #1330): <c>GetChildren</c> is an array where WPF
 /// answers null, and <c>GetBoundingRectangles</c> asks WPF only about the
-/// part of a range near the view (<see cref="HeadingStyleTextRange"/>).
+/// part of a range near the view, a table cell by cell
+/// (<see cref="HeadingStyleTextRange"/>).
 ///
 /// Why it exists: NVDA speaks heading level during LINEAR reading from
 /// the `StyleId` text attribute — `AutomationProperties.HeadingLevel`
@@ -144,6 +145,17 @@ internal sealed class HeadingStyleTextProvider : ITextProvider
 
         return false;
     }
+
+    /// <summary>#2071: the view's rectangle on screen, in the device pixels UI Automation's points
+    /// use. Null when the surface isn't shown.</summary>
+    internal System.Windows.Rect? ViewOnScreen() =>
+        _viewOnScreen?.Invoke() is { Width: >= 2, Height: >= 2 } view ? view : null;
+
+    /// <summary>#2071: WPF's positions nearest two points at <paramref name="x"/> on screen, one
+    /// pixel inside <paramref name="view"/>'s top edge and one inside its bottom edge, for finding
+    /// a table column's lines on screen.</summary>
+    internal (ITextRangeProvider Top, ITextRangeProvider Bottom) HitsAt(double x, System.Windows.Rect view) =>
+        (_inner.RangeFromPoint(new System.Windows.Point(x, view.Top + 1)), _inner.RangeFromPoint(new System.Windows.Point(x, view.Bottom - 1)));
 
     public ITextRangeProvider DocumentRange => Wrap(_inner.DocumentRange);
 
@@ -818,7 +830,8 @@ internal sealed class HeadingStyleTextRange : ITextRangeProvider
     /// clipped by WPF as before. Where the corners come out of order and WPF's visible ranges throw (a view
     /// about one line tall over right-to-left text), the provider orders them itself
     /// (<see cref="HeadingStyleTextProvider.VisibleSpans"/>). A caret, a range made without a
-    /// provider, and a view with no span at all keep WPF's own answer.
+    /// provider, and a view with no span at all keep WPF's own answer. Across a table the part
+    /// is asked a cell at a time (<see cref="ByCell"/>, #2071).
     /// </summary>
     public double[] GetBoundingRectangles()
     {
@@ -854,7 +867,320 @@ internal sealed class HeadingStyleTextRange : ITextRangeProvider
         {
             part.MoveEndpointByRange(TextPatternRangeEndpoint.End, last, TextPatternRangeEndpoint.End);
         }
-        return part.GetBoundingRectangles();
+
+        return ByCell(part);
+    }
+
+    /// <summary>
+    /// #2071, #2143: WPF's walk goes from each line to the next line, which it finds with no x
+    /// of its own (<c>MoveToLineBoundary</c>), so across a table it follows one column, and the
+    /// cells beside it get no rectangle. So <paramref name="part"/> is asked a cell at a time, in
+    /// document order: each table cell's share of it by itself, and the text between cells
+    /// (before the table, after it) as it lies. A part that holds no cell is asked whole, as
+    /// before, and so is one whose pointers can't be read or placed.
+    /// <para>
+    /// The cost (CB-21: a row whose first cell wraps to thousands of lines,
+    /// with the view in its middle, had WPF walk the rest of that cell below the view). A cell
+    /// whose text lies wholly above or below the view is not asked, and each other cell's share
+    /// is cut to its lines that can lie on screen (<see cref="OnScreenShare"/>). That costs two
+    /// character rectangles for each cell met, two WPF hits for each column of a table, taken
+    /// once for the whole call, and a line move or two for a cell that holds a hit. WPF's walk
+    /// over a share then covers the cell's lines on screen and a line or two beyond each edge,
+    /// however long the cell is. The cells reached are those of the rows on screen and of the
+    /// rows that hold the part's line beyond each edge.
+    /// </para>
+    /// <para>
+    /// The one cost left (#2071): WPF's walk finds a line's next
+    /// line with no x of its own, and from a short cell's last line that is the next line of a
+    /// longer cell to its left (<see cref="EndedOnTheLineItLeft"/>'s note). Those lines lie before
+    /// the share's end in document order, so the walk goes on down the longer cell to the row's
+    /// end, answering nothing more. A short cell on screen beside a long first cell costs about
+    /// that cell's lines below it, as WPF's own walk of a range inside the short cell does; with
+    /// two such cells, up to about twice WPF's own walk over the long cell.
+    /// </para>
+    /// </summary>
+    private double[] ByCell(ITextRangeProvider part)
+    {
+        if (StartPointerOf(part) is not { } partStart || EndPointerOf(part) is not { } partEnd)
+        {
+            return part.GetBoundingRectangles();
+        }
+
+        // Copies: WPF's later calls move an adaptor's pointers in place.
+        TextPointer start = partStart.GetPositionAtOffset(0, partStart.LogicalDirection)!;
+        TextPointer end = partEnd.GetPositionAtOffset(0, partEnd.LogicalDirection)!;
+        System.Windows.Rect? view = _view?.ViewOnScreen();
+        var columns = new Dictionary<(Table, int), (TextPointer Top, TextPointer Bottom)?>();
+        var rectangles = new List<double>();
+        for (TextPointer from = start; from.CompareTo(end) < 0;)
+        {
+            TableCell? cell = CellHolding(from) ?? NextCell(from, end);
+            if (cell is null && from.CompareTo(start) == 0)
+            {
+                return part.GetBoundingRectangles();
+            }
+
+            // The text before the cell, or after the last one; between two cells, nothing. Both
+            // ends are insertion positions, so WPF's normalization in a pointer's own direction
+            // can't carry them into a cell or out of one.
+            TextPointer textFrom = from.CompareTo(start) == 0 ? from : from.GetInsertionPosition(LogicalDirection.Forward);
+            TextPointer textTo = cell is null ? end : Earlier(cell.ContentStart.GetInsertionPosition(LogicalDirection.Backward), end);
+            if (textFrom.CompareTo(textTo) < 0 && !OnlyEdgesBetween(textFrom, textTo)
+                && !AddSlice(rectangles, part, textFrom, textTo, start, end))
+            {
+                return part.GetBoundingRectangles();
+            }
+
+            if (cell is null)
+            {
+                break;
+            }
+
+            TextPointer cellFrom = Later(from, cell.ContentStart.GetInsertionPosition(LogicalDirection.Forward));
+            TextPointer cellTo = Earlier(end, cell.ContentEnd.GetInsertionPosition(LogicalDirection.Backward));
+            if (cellFrom.CompareTo(cellTo) < 0
+                && OnScreenShare(cell, cellFrom, cellTo, view, columns) is ({ } shareFrom, { } shareTo)
+                && shareFrom.CompareTo(shareTo) < 0
+                && !AddSlice(rectangles, part, shareFrom, shareTo, start, end))
+            {
+                return part.GetBoundingRectangles();
+            }
+
+            from = cell.ElementEnd;
+        }
+
+        return rectangles.ToArray();
+    }
+
+    /// <summary>Adds WPF's rectangles for <paramref name="from"/> to <paramref name="to"/>: those of
+    /// a clone of <paramref name="part"/> with an end moved only where it is not the part's own
+    /// (<paramref name="start"/>, <paramref name="end"/>). False when a position can't be
+    /// placed.</summary>
+    private bool AddSlice(List<double> rectangles, ITextRangeProvider part, TextPointer from, TextPointer to, TextPointer start, TextPointer end)
+    {
+        ITextRangeProvider slice = part.Clone();
+        if (from.CompareTo(start) != 0)
+        {
+            if (At(from) is not { } at)
+            {
+                return false;
+            }
+            slice.MoveEndpointByRange(TextPatternRangeEndpoint.Start, at, TextPatternRangeEndpoint.Start);
+        }
+        if (to.CompareTo(end) != 0)
+        {
+            if (At(to) is not { } at)
+            {
+                return false;
+            }
+            slice.MoveEndpointByRange(TextPatternRangeEndpoint.End, at, TextPatternRangeEndpoint.Start);
+        }
+
+        rectangles.AddRange(slice.GetBoundingRectangles());
+        return true;
+    }
+
+    /// <summary>
+    /// <paramref name="from"/> to <paramref name="to"/>, <paramref name="cell"/>'s share, cut to
+    /// the lines that can lie on screen; null when none can, and the cell is not asked. A cell
+    /// whose last character lies wholly above the view, or whose first lies wholly below it, is
+    /// not asked (<see cref="EndsAbove"/>, <see cref="StartsBelow"/>). Otherwise the column's two
+    /// hits (<see cref="ColumnHits"/>) say where the view's edges cross it:
+    /// <list type="bullet">
+    /// <item>A top hit in the cell: the share starts at the line above the hit's line (its own
+    /// line where none is above), if that line is in the cell. A top hit past the row: the share
+    /// starts at the line above the hit, if that line is the cell's; otherwise the cell lies above
+    /// the view. A top hit in another cell of the row is no bound.</item>
+    /// <item>A bottom hit in the cell, or before the row: the share ends at the start of the
+    /// second line below the hit's line, if that line is in the cell or past the row; a line
+    /// before the row means the cell lies below the view. A line in another cell of the row is no
+    /// bound: WPF's line move from a cell's last lines can go to the next line of a longer cell to
+    /// its left (#2071).</item>
+    /// </list>
+    /// So a line cut by an edge, and one that only touches the bottom edge (which WPF keeps zero
+    /// high, #2139), stay in. Without a view or hits, the share is kept whole.
+    /// </summary>
+    private (TextPointer From, TextPointer To)? OnScreenShare(TableCell cell, TextPointer from, TextPointer to, System.Windows.Rect? view, Dictionary<(Table, int), (TextPointer Top, TextPointer Bottom)?> columns)
+    {
+        try
+        {
+            if (view is not { } shown || cell.Parent is not TableRow row)
+            {
+                return (from, to);
+            }
+            if (SurfaceOf(cell) is { } surface && (EndsAbove(cell, surface, shown) || StartsBelow(cell, surface, shown)))
+            {
+                return null;
+            }
+            if (ColumnHits(cell, row, shown, columns) is not ({ } top, { } bottom))
+            {
+                return (from, to);
+            }
+
+            if (ReferenceEquals(CellHolding(top), cell))
+            {
+                if ((top.GetLineStartPosition(-1) ?? top.GetLineStartPosition(0)) is { } above && ReferenceEquals(CellHolding(above), cell))
+                {
+                    from = Later(from, above);
+                }
+            }
+            else if (top.CompareTo(row.ElementEnd) >= 0)
+            {
+                if (top.GetLineStartPosition(-1) is not { } above || !ReferenceEquals(CellHolding(above), cell))
+                {
+                    return null;
+                }
+                from = Later(from, above);
+            }
+
+            if (ReferenceEquals(CellHolding(bottom), cell) || bottom.CompareTo(row.ElementStart) <= 0)
+            {
+                TextPointer? below = bottom.GetLineStartPosition(2);
+                if (below is not null && below.CompareTo(row.ElementStart) <= 0)
+                {
+                    return null;
+                }
+                if (below is not null && (ReferenceEquals(CellHolding(below), cell) || below.CompareTo(row.ElementEnd) >= 0))
+                {
+                    to = Earlier(to, below);
+                }
+            }
+
+            return (from, to);
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or ArgumentException)
+        {
+            // Layout not valid, or the surface not on screen: the share is kept whole.
+            return (from, to);
+        }
+    }
+
+    /// <summary>The two hits (<see cref="HeadingStyleTextProvider.HitsAt"/>) for
+    /// <paramref name="cell"/>'s column, taken once for each column of a table in one call, at
+    /// the middle of the first character of the first cell met in that column. Null where they
+    /// can't be had.</summary>
+    private (TextPointer Top, TextPointer Bottom)? ColumnHits(TableCell cell, TableRow row, System.Windows.Rect view, Dictionary<(Table, int), (TextPointer Top, TextPointer Bottom)?> columns)
+    {
+        if (_view is null || row.Parent is not TableRowGroup { Parent: Table table })
+        {
+            return null;
+        }
+
+        (Table, int) column = (table, row.Cells.IndexOf(cell));
+        if (!columns.TryGetValue(column, out (TextPointer Top, TextPointer Bottom)? hits))
+        {
+            // Held as none first, so a hit that throws is not taken again for the column.
+            columns[column] = hits = null;
+            TextPointer first = cell.ContentStart.GetInsertionPosition(LogicalDirection.Forward);
+            if (SurfaceOf(cell) is { } surface
+                && first.GetCharacterRect(LogicalDirection.Forward) is { IsEmpty: false } leading)
+            {
+                // The middle of the first character, where its trailing edge lies on its line.
+                double left = first.GetNextInsertionPosition(LogicalDirection.Forward)?.GetCharacterRect(LogicalDirection.Backward) is { IsEmpty: false } trailing
+                    && Math.Abs(trailing.Top - leading.Top) < leading.Height / 2
+                        ? (leading.Left + trailing.Left) / 2
+                        : leading.Left;
+                double x = surface.PointToScreen(new System.Windows.Point(left, leading.Top)).X;
+                (ITextRangeProvider topHit, ITextRangeProvider bottomHit) = _view.HitsAt(x, view);
+                if (StartPointerOf(topHit) is { } top && StartPointerOf(bottomHit) is { } bottom)
+                {
+                    hits = (top.GetPositionAtOffset(0, top.LogicalDirection)!, bottom.GetPositionAtOffset(0, bottom.LogicalDirection)!);
+                }
+            }
+
+            columns[column] = hits;
+        }
+
+        return hits;
+    }
+
+    /// <summary>Whether <paramref name="cell"/>'s last line lies wholly above
+    /// <paramref name="view"/>'s top edge, or only touches it, where WPF answers it no rectangle
+    /// (measured on #2139). A character's rectangle spans its whole line, so it reaches at least
+    /// as low as the text WPF bounds.</summary>
+    private static bool EndsAbove(TableCell cell, System.Windows.Controls.RichTextBox surface, System.Windows.Rect view) =>
+        cell.ContentEnd.GetInsertionPosition(LogicalDirection.Backward).GetCharacterRect(LogicalDirection.Backward) is { IsEmpty: false } last
+        && surface.PointToScreen(last.BottomLeft).Y <= view.Top;
+
+    /// <summary>Whether <paramref name="cell"/>'s first line lies wholly below
+    /// <paramref name="view"/>'s bottom edge, not touching it: WPF keeps a line that only touches
+    /// the bottom edge, zero high (#2139). A character's rectangle spans its whole line, so it
+    /// reaches at least as high as the text WPF bounds.</summary>
+    private static bool StartsBelow(TableCell cell, System.Windows.Controls.RichTextBox surface, System.Windows.Rect view) =>
+        cell.ContentStart.GetInsertionPosition(LogicalDirection.Forward).GetCharacterRect(LogicalDirection.Forward) is { IsEmpty: false } first
+        && surface.PointToScreen(first.TopLeft).Y > view.Bottom;
+
+    /// <summary>The innermost table cell that holds <paramref name="position"/>, or null.</summary>
+    private static TableCell? CellHolding(TextPointer position)
+    {
+        System.Windows.DependencyObject? at = position.Parent;
+        while (at is TextElement element and not TableCell)
+        {
+            at = element.Parent;
+        }
+        return at as TableCell;
+    }
+
+    /// <summary>The first table cell whose ElementStart lies at or after <paramref name="from"/>
+    /// and before <paramref name="end"/>. Steps into the containers a table can lie in (sections,
+    /// lists and their items) and a table's own, and over every other element whole, as
+    /// <see cref="ParagraphQuery"/>'s walk does.</summary>
+    private static TableCell? NextCell(TextPointer from, TextPointer end)
+    {
+        for (TextPointer? cursor = from; cursor is not null && cursor.CompareTo(end) < 0;)
+        {
+            TextPointerContext context = cursor.GetPointerContext(LogicalDirection.Forward);
+            if (context == TextPointerContext.None)
+            {
+                return null;
+            }
+            if (context != TextPointerContext.ElementStart)
+            {
+                cursor = cursor.GetNextContextPosition(LogicalDirection.Forward);
+                continue;
+            }
+            switch (cursor.GetAdjacentElement(LogicalDirection.Forward))
+            {
+                case TableCell cell:
+                    return cell;
+                case TextElement container when container is Section
+                    or System.Windows.Documents.List or ListItem
+                    or Table or TableRowGroup or TableRow:
+                    cursor = container.ContentStart;
+                    break;
+                case TextElement other:
+                    cursor = other.ElementEnd;
+                    break;
+                default:
+                    cursor = cursor.GetNextContextPosition(LogicalDirection.Forward);
+                    break;
+            }
+        }
+        return null;
+    }
+
+    /// <summary>The rich text box that shows <paramref name="cell"/>'s document, whose space
+    /// a TextPointer's character rectangle is in.</summary>
+    private static System.Windows.Controls.RichTextBox? SurfaceOf(TableCell cell)
+    {
+        System.Windows.DependencyObject? at = cell;
+        while (at is not null and not System.Windows.Controls.RichTextBox)
+        {
+            at = System.Windows.LogicalTreeHelper.GetParent(at);
+        }
+        return at as System.Windows.Controls.RichTextBox;
+    }
+
+    private static TextPointer Later(TextPointer one, TextPointer other) => one.CompareTo(other) >= 0 ? one : other;
+
+    private static TextPointer Earlier(TextPointer one, TextPointer other) => one.CompareTo(other) <= 0 ? one : other;
+
+    /// <summary>The adaptor's end pointer, read as its start on a clone collapsed to its end.</summary>
+    private static TextPointer? EndPointerOf(ITextRangeProvider range)
+    {
+        ITextRangeProvider end = range.Clone();
+        end.MoveEndpointByRange(TextPatternRangeEndpoint.Start, end, TextPatternRangeEndpoint.End);
+        return StartPointerOf(end);
     }
 
     public IRawElementProviderSimple GetEnclosingElement() => Inner.GetEnclosingElement();

@@ -1774,7 +1774,7 @@ public sealed class ChordTableTests
             string[] terms = Conjuncts(arm.Condition).Select(term => CSharpSource.Normalize(term)).ToArray();
             Assert.Equal(4, terms.Length);
             Assert.Equal("key==Key.Return", terms[0]);
-            Assert.Equal("!e.IsRepeat", terms[1]);
+            Assert.Equal("!HeldKey.IsRepeating(e)", terms[1]);
             Assert.StartsWith($"Keyboard.FocusedElementis{element}", terms[2], System.StringComparison.Ordinal);
             Assert.StartsWith($"{answer}(", terms[3], System.StringComparison.Ordinal);
             Assert.EndsWith(",Keyboard.Modifiers)", terms[3], System.StringComparison.Ordinal);
