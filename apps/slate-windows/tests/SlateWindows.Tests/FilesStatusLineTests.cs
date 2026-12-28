@@ -212,18 +212,27 @@ public sealed class FilesStatusLineTests
         h.TreeWorker = async (work, token) =>
         {
             parked.Set();
-            await release.Task.WaitAsync(token).ConfigureAwait(false);
+            // Bounded and off the fact's thread: the fact asserts on its own
+            // thread once RunUntil sees the publication.
+            await release.Task.WaitAsync(Parks.Bound, token).ConfigureAwait(false);
             work();
         };
-        h.Sidebar.Refresh();
-        h.Context.RunUntil(() => parked.IsSet, "the refresh parking");
+        try
+        {
+            h.Sidebar.Refresh();
+            h.Context.RunUntil(() => parked.IsSet, "the refresh parking");
 
-        var unreadable = new FileTreeNodeViewModel(h.Sidebar, "../outside", "outside", isDirectory: true, level: 1, hasChildren: false);
-        h.Sidebar.SelectedNode = unreadable;
-        h.Sidebar.IsDualPaneEnabled = true;
-        Assert.StartsWith("Could not load folder files", h.Sidebar.Status, StringComparison.Ordinal);
-        release.SetResult();
-        h.Context.RunUntil(() => !h.Sidebar.IsRefreshingTree, "the held refresh's publication");
+            var unreadable = new FileTreeNodeViewModel(h.Sidebar, "../outside", "outside", isDirectory: true, level: 1, hasChildren: false);
+            h.Sidebar.SelectedNode = unreadable;
+            h.Sidebar.IsDualPaneEnabled = true;
+            Assert.StartsWith("Could not load folder files", h.Sidebar.Status, StringComparison.Ordinal);
+            release.SetResult();
+            h.Context.RunUntil(() => !h.Sidebar.IsRefreshingTree, "the held refresh's publication");
+        }
+        finally
+        {
+            _ = release.TrySetResult();
+        }
         h.TreeWorker = null;
         Assert.StartsWith("Could not load folder files", h.Sidebar.Status, StringComparison.Ordinal);
 
@@ -242,18 +251,30 @@ public sealed class FilesStatusLineTests
     {
         using RescanTests.Harness h = SortedHarness("files-line-cancelled");
         using var parked = new ManualResetEventSlim(false);
+        // Only the refresh's cancel ends the worker's wait; the finally ends
+        // it for a fact that stops first.
+        var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         h.TreeWorker = async (work, token) =>
         {
             parked.Set();
-            await Task.Delay(Timeout.InfiniteTimeSpan, token).ConfigureAwait(false);
+            // Bounded and off the fact's thread: the fact asserts on its own
+            // thread once RunUntil sees the cancel.
+            await held.Task.WaitAsync(Parks.Bound, token).ConfigureAwait(false);
             work();
         };
-        h.Sidebar.Refresh();
-        h.Context.RunUntil(() => parked.IsSet, "the refresh parking");
-        Assert.Equal(Loading, h.Sidebar.Status);
+        try
+        {
+            h.Sidebar.Refresh();
+            h.Context.RunUntil(() => parked.IsSet, "the refresh parking");
+            Assert.Equal(Loading, h.Sidebar.Status);
 
-        Assert.True(h.Sidebar.CancelTreeRefresh());
-        h.Context.RunUntil(() => !h.Sidebar.IsRefreshingTree, "the cancel");
+            Assert.True(h.Sidebar.CancelTreeRefresh());
+            h.Context.RunUntil(() => !h.Sidebar.IsRefreshingTree, "the cancel");
+        }
+        finally
+        {
+            _ = held.TrySetCanceled();
+        }
         h.TreeWorker = null;
 
         Assert.Equal(SortedZToA, h.Sidebar.Status);
@@ -290,18 +311,28 @@ public sealed class FilesStatusLineTests
         h.TreeWorker = async (work, token) =>
         {
             parked.Set();
-            await release.Task.WaitAsync(token).ConfigureAwait(false);
+            // Bounded and off the fact's thread: the fact asserts on its own
+            // thread once RunUntil sees the publication.
+            await release.Task.WaitAsync(Parks.Bound, token).ConfigureAwait(false);
             work();
         };
-        h.Sidebar.Refresh();
-        h.Context.RunUntil(() => parked.IsSet, "the refresh parking");
-        Assert.Equal(Loading, h.Sidebar.Status);
+        A11yEvent failure;
+        try
+        {
+            h.Sidebar.Refresh();
+            h.Context.RunUntil(() => parked.IsSet, "the refresh parking");
+            Assert.Equal(Loading, h.Sidebar.Status);
 
-        // The canvas create's failure route, while the refresh is parked.
-        A11yEvent failure = FilesSidebarViewModel.CanvasCreateFailure("Untitled Canvas.canvas: no free name");
-        h.Sidebar.ReportFailure(failure);
-        release.SetResult();
-        h.Context.RunUntil(() => !h.Sidebar.IsRefreshingTree, "the publication");
+            // The canvas create's failure route, while the refresh is parked.
+            failure = FilesSidebarViewModel.CanvasCreateFailure("Untitled Canvas.canvas: no free name");
+            h.Sidebar.ReportFailure(failure);
+            release.SetResult();
+            h.Context.RunUntil(() => !h.Sidebar.IsRefreshingTree, "the publication");
+        }
+        finally
+        {
+            _ = release.TrySetResult();
+        }
         h.TreeWorker = null;
 
         Assert.Equal(SlateUniffiMethods.A11yRender(failure).Text, h.Sidebar.Status);
@@ -341,11 +372,13 @@ public sealed class FilesStatusLineTests
     {
         using FixtureVault fixture = FixtureVault.Create(2, "files-line-filter-close");
         var workerCalls = Channel.CreateUnbounded<bool>();
+        var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         Task HeldFilterWorker(Action work, CancellationToken token)
         {
             Assert.True(workerCalls.Writer.TryWrite(true));
-            // Held until the run is cancelled: the query never runs.
-            return Task.Delay(Timeout.InfiniteTimeSpan, token);
+            // Held until the run is cancelled: the query never runs. Bounded;
+            // the fact awaits the run's end for at most 10 s and asserts after it.
+            return held.Task.WaitAsync(Parks.Bound, token);
         }
 
         try
@@ -384,6 +417,7 @@ public sealed class FilesStatusLineTests
         }
         finally
         {
+            _ = held.TrySetCanceled();
             DeleteQuietly(fixture.Root + "-device");
         }
     }
@@ -399,6 +433,7 @@ public sealed class FilesStatusLineTests
         using FixtureVault fixture = FixtureVault.Create(2, "files-line-filter-close-rows");
         var workerCalls = Channel.CreateUnbounded<bool>();
         int calls = 0;
+        var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         Task FirstRunsThenHeld(Action work, CancellationToken token)
         {
             Assert.True(workerCalls.Writer.TryWrite(true));
@@ -408,8 +443,9 @@ public sealed class FilesStatusLineTests
                 return Task.CompletedTask;
             }
 
-            // Held until the run is cancelled: the query never runs.
-            return Task.Delay(Timeout.InfiniteTimeSpan, token);
+            // Held until the run is cancelled: the query never runs. Bounded;
+            // the fact awaits the run's end for at most 10 s and asserts after it.
+            return held.Task.WaitAsync(Parks.Bound, token);
         }
 
         try
@@ -446,6 +482,7 @@ public sealed class FilesStatusLineTests
         }
         finally
         {
+            _ = held.TrySetCanceled();
             DeleteQuietly(fixture.Root + "-device");
         }
     }
@@ -886,32 +923,41 @@ public sealed class FilesStatusLineTests
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         h.TreeWorker = async (work, token) =>
         {
-            await release.Task.WaitAsync(token).ConfigureAwait(false);
+            // Bounded and off the fact's thread: the fact asserts on its own
+            // thread once RunUntil sees the refresh's end.
+            await release.Task.WaitAsync(Parks.Bound, token).ConfigureAwait(false);
             work();
         };
-        if (arm == "published over a run")
+        try
         {
-            h.Sidebar.FilterText = "alph";
-            Assert.Equal(Filtering, h.Sidebar.Status);
-        }
+            if (arm == "published over a run")
+            {
+                h.Sidebar.FilterText = "alph";
+                Assert.Equal(Filtering, h.Sidebar.Status);
+            }
 
-        // Every step below runs in this turn, so neither the refresh nor a
-        // run publishes before the field of spaces.
-        h.Sidebar.Refresh();
-        Assert.Equal(Loading, h.Sidebar.Status);
-        h.Events.Clear();
-        h.Sidebar.FilterText = " ";
-        Assert.False(h.Sidebar.IsFilterActive);
-        if (arm == "cancelled")
-        {
-            Assert.True(h.Sidebar.CancelTreeRefresh());
-        }
-        else
-        {
-            release.SetResult();
-        }
+            // Every step below runs in this turn, so neither the refresh nor a
+            // run publishes before the field of spaces.
+            h.Sidebar.Refresh();
+            Assert.Equal(Loading, h.Sidebar.Status);
+            h.Events.Clear();
+            h.Sidebar.FilterText = " ";
+            Assert.False(h.Sidebar.IsFilterActive);
+            if (arm == "cancelled")
+            {
+                Assert.True(h.Sidebar.CancelTreeRefresh());
+            }
+            else
+            {
+                release.SetResult();
+            }
 
-        h.Context.RunUntil(() => !h.Sidebar.IsRefreshingTree, "the refresh's end");
+            h.Context.RunUntil(() => !h.Sidebar.IsRefreshingTree, "the refresh's end");
+        }
+        finally
+        {
+            _ = release.TrySetResult();
+        }
         h.TreeWorker = null;
 
         Assert.True(h.Sidebar.Status.Length == 0, $"{arm}: the line says \"{h.Sidebar.Status}\" after the filter ended (its summary was \"{summary}\")");

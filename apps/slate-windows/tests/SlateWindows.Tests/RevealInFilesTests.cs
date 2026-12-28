@@ -3833,7 +3833,9 @@ public sealed class RevealInFilesTests
 
         private static async Task RunAfter(Task gate, Action work, CancellationToken token)
         {
-            await gate.WaitAsync(token).ConfigureAwait(false);
+            // Bounded and off the fact's thread; the host's Dispose completes
+            // the gate, and the fact asserts on its own thread.
+            await gate.WaitAsync(Parks.Bound, token).ConfigureAwait(false);
             await Task.Run(work, token).ConfigureAwait(false);
         }
 
