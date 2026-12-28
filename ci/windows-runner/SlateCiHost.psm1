@@ -736,14 +736,16 @@ function Read-JournalSnapshot {
 
 function Test-RecentlyAt {
     # The once-a-minute gates: true only when a journal timestamp parses and
-    # is less than -WithinSeconds old. Null, empty or a value that does not
-    # parse (a hand-edited journal) counts as never, so it cannot throw out
-    # of a gate or hold one shut.
+    # is less than -WithinSeconds old. Null, empty, a value that does not
+    # parse (a hand-edited journal) or one in the future (the clock was set
+    # back) counts as never, so it cannot throw out of a gate or hold one
+    # shut.
     [CmdletBinding()]
     param([AllowNull()]$Value, [Parameter(Mandatory)][datetimeoffset]$Now, [Parameter(Mandatory)][int]$WithinSeconds)
     if ($null -eq $Value -or ($Value -is [string] -and -not $Value)) { return $false }
     try { $at = ConvertTo-DateTimeOffset -Value $Value } catch { return $false }
-    return (($Now - $at).TotalSeconds -lt $WithinSeconds)
+    $age = ($Now - $at).TotalSeconds
+    return ($age -ge 0 -and $age -lt $WithinSeconds)
 }
 
 function Remove-SealedFile {
