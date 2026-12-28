@@ -205,7 +205,7 @@ public sealed class BasesExportTests : IDisposable
         Assert.DoesNotContain(_announced, e => e is A11yEvent.BasesViewExported);
     }
 
-    /// <summary>Plan 47 CB-46 guard (Codex round 1): a folder swapped for a
+    /// <summary>Plan 47 CB-46 guard: a folder swapped for a
     /// junction while the question was up leaves no file the reader agreed
     /// to replace. A/export.md is confirmed; during the question A moves
     /// aside and a junction named A points at B, whose export.md holds other
@@ -250,7 +250,7 @@ public sealed class BasesExportTests : IDisposable
         }
     }
 
-    /// <summary>Plan 47 CB-46 guard (Codex round 3): a folder swapped for a
+    /// <summary>Plan 47 CB-46 guard: a folder swapped for a
     /// junction inside the export's read of the destination after the yes,
     /// between its read of the content and its read of the path, leaves no
     /// file the reader agreed to replace. The export is refused with the
@@ -1033,7 +1033,7 @@ public sealed class BasesExportTests : IDisposable
         _ = _session.Rescan(cancel);
     }
 
-    /// <summary>Plan 47 CB-46 (Codex round 3): a folder swapped for a
+    /// <summary>Plan 47 CB-46: a folder swapped for a
     /// junction after the export read the destination again, in the
     /// moment before core's save, onto a file with the same bytes, is not
     /// written. The hash cannot tell the two files apart; the identity of

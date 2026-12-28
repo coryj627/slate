@@ -117,6 +117,67 @@ public sealed partial class CommandPaletteTests
         delete.AssertLandedOnTheSuccessor();
     });
 
+    /// <summary>Plan 47 CB-46 (CD25): the palette
+    /// opened over Beta's row with nothing selected, and its Delete Marked
+    /// Cards removes Beta, the one marked card. A change made while nothing
+    /// was selected leaves nothing selected: the palette's restore gives the
+    /// keys to Gamma's row unselected, and no selection changes on the
+    /// rows.</summary>
+    [Fact]
+    public void APaletteDeleteMadeWithNothingSelectedLandsOnTheSuccessorUnselected() => RunSta(() =>
+    {
+        using var delete = new PaletteCanvasDelete();
+        delete.MarkAndSeatNothing("beta");
+        int selections = 0;
+        delete.Outline.TreeForTests.SelectedItemChanged += (_, _) => selections++;
+
+        delete.Run(ChordTable.Ids.CanvasDeleteMarked);
+
+        delete.AssertLandedOnTheSuccessor(seated: false);
+        Assert.Equal(0, selections);
+    });
+
+    /// <summary>Plan 47 CB-46 (CD25): the palette
+    /// opened over Beta's row with nothing selected, and its Delete Marked
+    /// Cards removes Gamma; Beta's row survives the change. The restore gives
+    /// the keys back to Beta's row unselected, never to the first card
+    /// selected, and no selection changes on the rows.</summary>
+    [Fact]
+    public void APaletteDeleteThatLeavesTheKeysRowWithNothingSelectedReturnsTheKeysThereUnselected() => RunSta(() =>
+    {
+        using var delete = new PaletteCanvasDelete();
+        delete.MarkAndSeatNothing("gamma");
+        int selections = 0;
+        delete.Outline.TreeForTests.SelectedItemChanged += (_, _) => selections++;
+
+        delete.Run(ChordTable.Ids.CanvasDeleteMarked);
+
+        Assert.DoesNotContain(delete.Outline.RootsForTests, row => row.Id == "gamma");
+        delete.AssertTheKeysBackOnBetaUnselected();
+        Assert.Equal(0, selections);
+    });
+
+    /// <summary>Plan 47 CB-46 (CD25): the palette
+    /// opened over Beta's row with nothing selected and dismissed with nothing
+    /// run. The restore gives the keys back to Beta's row unselected, and no
+    /// selection changes on the rows.</summary>
+    [Fact]
+    public void APaletteDismissedOverARowWithNothingSelectedReturnsTheKeysThereUnselected() => RunSta(() =>
+    {
+        using var delete = new PaletteCanvasDelete();
+        delete.SeatNothing();
+        int selections = 0;
+        delete.Outline.TreeForTests.SelectedItemChanged += (_, _) => selections++;
+
+        delete.Host.OpenThePalette();
+        delete.Host.AssertFocusIsOn(delete.Host.Shell.CommandPaletteSearchTextBox);
+        delete.Host.Palette.Dismiss();
+        delete.Host.Settle();
+
+        delete.AssertTheKeysBackOnBetaUnselected();
+        Assert.Equal(0, selections);
+    });
+
     private static string? RowIdOf(IInputElement? focus) =>
         (focus as FrameworkElement)?.DataContext is CanvasOutlineRowViewModel row ? row.Id : null;
 
@@ -167,10 +228,51 @@ public sealed partial class CommandPaletteTests
         /// <summary>Checked once the outline has rebuilt from it.</summary>
         public Action? AfterTheOutlineRebuilt { get; set; }
 
+        /// <summary>Plan 47 CB-46: marks <paramref name="marked"/>, puts the
+        /// keys back on Beta's row, then leaves nothing selected
+        /// (<see cref="SeatNothing"/>).</summary>
+        public void MarkAndSeatNothing(string marked)
+        {
+            Document.SeatSelectionSilently(marked);
+            Host.Settle();
+            Document.ToggleMark();
+            Host.Settle();
+            Assert.True(Document.Selection.IsMarked(marked), $"premise: {marked} is not marked");
+            Document.SeatSelectionSilently("beta");
+            Host.Settle();
+            Assert.True(Outline.FocusTree(), "keyboard premise: Beta's row did not take the keys");
+            SeatNothing();
+        }
+
+        /// <summary>Plan 47 CB-46: leaves nothing selected with the keys still
+        /// on Beta's row, and forgets what was said.</summary>
+        public void SeatNothing()
+        {
+            Document.SeatSelectionSilently(null);
+            Host.Settle();
+            Assert.Null(Document.Selection.Selected);
+            Assert.Null(Outline.TreeForTests.SelectedItem);
+            Assert.Equal("beta", RowIdOf(Keyboard.FocusedElement));
+            Document.AnnouncerForTests.FlushForTests();
+            _announced.Clear();
+        }
+
+        /// <summary>Plan 47 CB-46: the palette closed, the keys on Beta's row,
+        /// which reads not selected, and nothing selected.</summary>
+        public void AssertTheKeysBackOnBetaUnselected()
+        {
+            Assert.False(Host.Palette.IsOpen);
+            CanvasOutlineItem landed = Assert.IsType<CanvasOutlineItem>(Keyboard.FocusedElement);
+            Assert.Equal("beta", RowIdOf(landed));
+            Assert.False(landed.IsSelected, "Beta's row took the keys selected");
+            Assert.Null(Document.Selection.Selected);
+            Assert.Null(Outline.TreeForTests.SelectedItem);
+        }
+
         /// <summary>Open the palette over Beta's row, Enter on Delete
-        /// Selection, and let everything queued — the restore included —
-        /// run.</summary>
-        public void Run()
+        /// Selection (or the row <paramref name="commandId"/> names), and
+        /// let everything queued, the restore included, run.</summary>
+        public void Run(string commandId = ChordTable.Ids.CanvasDelete)
         {
             Host.OpenThePalette();
             Host.AssertFocusIsOn(Host.Shell.CommandPaletteSearchTextBox);
@@ -184,22 +286,29 @@ public sealed partial class CommandPaletteTests
                 }
             };
             InsertFirst(early);
-            Host.Palette.Select(Assert.Single(Host.Palette.Rows, row => row.Id == ChordTable.Ids.CanvasDelete));
+            Host.Palette.Select(Assert.Single(Host.Palette.Rows, row => row.Id == commandId));
             Host.PressEnterInThePalette();
             Host.Settle();
         }
 
         /// <summary>The common end of every order: the keys on Gamma's row
-        /// and Gamma seated; on the way, no stop on Alpha's row or the bare
-        /// tree; one sentence, the delete's; the receipt already marked by
-        /// the outline's return.</summary>
-        public void AssertLandedOnTheSuccessor()
+        /// and Gamma seated, or with <paramref name="seated"/> false (a
+        /// change made while nothing was selected) nothing seated and
+        /// Gamma's row unselected; on the way, no stop on Alpha's row or the
+        /// bare tree; one sentence, the delete's; the receipt already marked
+        /// by the outline's return.</summary>
+        public void AssertLandedOnTheSuccessor(bool seated = true)
         {
             Assert.Equal(1, _publications);
             Assert.False(Host.Palette.IsOpen);
-            Assert.IsType<CanvasOutlineItem>(Keyboard.FocusedElement);
+            CanvasOutlineItem landed = Assert.IsType<CanvasOutlineItem>(Keyboard.FocusedElement);
             Assert.Equal("gamma", RowIdOf(Keyboard.FocusedElement));
-            Assert.Equal("gamma", Document.Selection.Selected);
+            Assert.Equal(seated ? "gamma" : null, Document.Selection.Selected);
+            if (!seated)
+            {
+                Assert.False(landed.IsSelected, "Gamma's row took the keys selected");
+                Assert.Null(Outline.TreeForTests.SelectedItem);
+            }
             List<IInputElement> moves = Host.FocusChangesSinceEnter;
             Assert.Equal("gamma", RowIdOf(moves[^1]));
             Assert.DoesNotContain(moves, focus => RowIdOf(focus) == "alpha");

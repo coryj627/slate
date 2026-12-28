@@ -1665,7 +1665,7 @@ public sealed partial class CanvasRendererPeerTests : IDisposable
         }
     });
 
-    /// <summary>Plan 47 CB-46 (#1955, Codex on CB-36's second PR's finding): a card too narrow
+    /// <summary>Plan 47 CB-46 (#1955): a card too narrow
     /// for its insets, a 40-unit card at 20 percent zoom, draws no title, Hebrew or Latin. WPF
     /// reads a MaxTextWidth of 0 as no limit, so before, a long title ran over the cards beside
     /// it.</summary>
@@ -1728,7 +1728,7 @@ public sealed partial class CanvasRendererPeerTests : IDisposable
             $"the short label's glyphs at {shortWords} leave the chip {shortBox}.");
     });
 
-    /// <summary>Plan 47 CB-46 (#1955, found with CB-36's second PR's finding): the board's
+    /// <summary>Plan 47 CB-46 (#1955): the board's
     /// tooltip shows a cut off title in its script's direction, as the card draws it: a Hebrew
     /// title right to left, a Latin one left to right. Before, the tooltip's text always flowed
     /// left to right.</summary>

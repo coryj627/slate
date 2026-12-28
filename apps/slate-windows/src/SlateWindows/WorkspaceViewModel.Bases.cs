@@ -955,7 +955,7 @@ internal sealed partial class WorkspaceViewModel
     {
         try
         {
-            // Plan 47 CB-46 (Codex round 3): the content first, then the
+            // Plan 47 CB-46: the content first, then the
             // path, so a swap before or during the read names the path it
             // resolves to, which the publication's exact-path check refuses.
             if (_session.CanonicalPath(relative) is null)
@@ -1000,7 +1000,7 @@ internal sealed partial class WorkspaceViewModel
         // yes, so bytes rewritten while the question was up are replaced, as
         // the reader agreed. A file gone or unreadable at this read keeps the
         // hash read before the question, and core refuses it as changed.
-        // Codex round 1: the read's hash is taken only for the confirmed
+        // The read's hash is taken only for the confirmed
         // path. A read that resolves to another path (a folder swapped for a
         // junction) is refused, and nothing is written. A read that differs
         // only in letter case keeps the first hash, as main does, so core
@@ -1031,7 +1031,7 @@ internal sealed partial class WorkspaceViewModel
                 }
                 return (null, null);
             }
-            // Plan 47 CB-46 (Codex round 3): the save also checks the identity
+            // Plan 47 CB-46: the save also checks the identity
             // of the file the read found, so a folder swapped for a junction
             // after that read, onto a file with the same bytes, is refused.
             // Where the platform gives no identity, the hash alone guards it.

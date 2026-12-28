@@ -236,6 +236,103 @@ public sealed class CanvasMutationFunnelTests
             h.Announced, e => e is CanvasA11yEvent.CanvasHistoryApplied);
     }
 
+    /// <summary>Plan 47 CB-46 (#2022): an undo or a redo the engine refuses
+    /// for any reason but a conflict or an unindexed save (a canvas file set
+    /// read-only after the edit) speaks the verb path's arm for an apply the
+    /// engine rejects whole, once, with the engine's detail, and its entry
+    /// stays offered where it was.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AHistoryApplyTheEngineRefusesSpeaksItsDetailAndKeepsItsEntry(bool redo)
+    {
+        var h = new Harness();
+        h.History.PushAndClearRedo(
+            new CanvasHistoryEntry(
+                "create card", new CanvasAction("undo create card", []), "rev-1"),
+            "rev-1");
+        if (redo)
+        {
+            Assert.Equal(
+                CanvasMutationAdmission.Admitted,
+                h.Funnel.ApplyHistory(h.Operation("undo"), h.History.SnapshotUndo()!, redo: false));
+            Assert.NotNull(h.History.OfferedRedo);
+        }
+        CanvasHistorySnapshot snapshot = (redo ? h.History.SnapshotRedo() : h.History.SnapshotUndo())!;
+        var refusal = new VaultException.Io("Access is denied. (os error 5)");
+        h.Writes.ApplyScript = _ => refusal;
+        h.Announced.Clear();
+
+        Assert.Equal(
+            CanvasMutationAdmission.Admitted,
+            h.Funnel.ApplyHistory(h.Operation(redo ? "redo" : "undo"), snapshot, redo));
+
+        var failed = Assert.IsType<CanvasA11yEvent.CanvasActionFailed>(Assert.Single(h.Announced));
+        Assert.Equal(CanvasFailedAction.CanvasAction, failed.Action);
+        Assert.Equal(FailureDetail.Of(refusal), failed.Detail);
+        Assert.NotNull(redo ? h.History.OfferedRedo : h.History.OfferedUndo);
+        Assert.Null(h.Gate.Held);
+    }
+
+    /// <summary>Plan 47 CB-46 (#1955, comment 7258737963, point 3): once its
+    /// transaction ends, the funnel holds no admitted operation, and none of
+    /// the basis lease and completion that operation carries: after a commit,
+    /// a history apply, an apply the engine refuses, and a mode entry, which
+    /// admits and releases at once.</summary>
+    [Fact]
+    public void TheFunnelHoldsNoOperationOnceItsTransactionEnds()
+    {
+        var h = new Harness();
+        Assert.Equal(CanvasMutationAdmission.Admitted, h.Apply("create card"));
+        Assert.Null(h.Funnel.AdmittedOperationForTests);
+
+        CanvasHistorySnapshot snapshot = h.History.SnapshotUndo()!;
+        Assert.Equal(
+            CanvasMutationAdmission.Admitted,
+            h.Funnel.ApplyHistory(h.Operation("undo"), snapshot, redo: false));
+        Assert.Null(h.Funnel.AdmittedOperationForTests);
+
+        h.Writes.ApplyScript = _ => new VaultException.Io("disk full");
+        Assert.Equal(CanvasMutationAdmission.Admitted, h.Apply("color"));
+        Assert.Null(h.Funnel.AdmittedOperationForTests);
+
+        CanvasMutationOperation entry = new(
+            new CanvasOperationId("enter move"), new object(), null,
+            h.Slot.Current.Loaded!, CanvasMutationEffect.KeepSelection,
+            modeToken: new object());
+        Assert.Equal(CanvasMutationAdmission.Admitted, h.Funnel.AdmitModeEntry(entry));
+        Assert.Null(h.Funnel.AdmittedOperationForTests);
+    }
+
+    /// <summary>Plan 47 CB-46: a history apply whose refresh throws after its
+    /// entry crossed takes the verb path's arm (§G TG-3, IG-47): the write
+    /// landed unpresented, the publication names the operation and the funnel
+    /// holds it, nothing confirms the undo, and the exception stays inside
+    /// the transaction.</summary>
+    [Fact]
+    public void AHistoryApplyWhoseRefreshThrowsRetainsTheReceipt()
+    {
+        var h = new Harness();
+        h.History.PushAndClearRedo(
+            new CanvasHistoryEntry(
+                "create card", new CanvasAction("undo create card", []), "rev-1"),
+            "rev-1");
+        CanvasHistorySnapshot snapshot = h.History.SnapshotUndo()!;
+        h.Reads.ReadFault = new VaultException.Io("read failed");
+        CanvasMutationOperation operation = h.Operation("undo");
+
+        Assert.Equal(
+            CanvasMutationAdmission.Admitted,
+            h.Funnel.ApplyHistory(operation, snapshot, redo: false));
+
+        Assert.NotNull(h.History.OfferedRedo);
+        Assert.Same(operation.Id, h.Slot.Current.CommittedUnpresented);
+        Assert.Same(operation, h.Funnel.UnpresentedReceiptForTests);
+        Assert.DoesNotContain(
+            h.Announced, e => e is CanvasA11yEvent.CanvasHistoryApplied);
+        Assert.Null(h.Gate.Held);
+    }
+
     /// <summary>§F TF-1 (IF-7/IF-8): mode entry is ADMITTED — the
     /// token installs under the held gate, an operation in flight
     /// refuses the entry, and once installed every unmarked verb is

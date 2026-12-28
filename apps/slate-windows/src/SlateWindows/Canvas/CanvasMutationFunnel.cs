@@ -155,6 +155,10 @@ internal sealed class CanvasMutationFunnel(
 
     private long _admittedRevision;
 
+    /// <summary>The operation the funnel still holds from its last
+    /// admission, if any.</summary>
+    internal CanvasMutationOperation? AdmittedOperationForTests => _admittedOperation;
+
     /// <summary>§F TF-1 (IF-8): mode entry's preflight — the same
     /// ladder, and on Admitted the mode token installs UNDER the held
     /// gate before it releases, so no admitted operation can be in
@@ -178,7 +182,7 @@ internal sealed class CanvasMutationFunnel(
             return admission;
         }
         _modeToken = operation.ModeToken;
-        gate.Release(operation);
+        Release(operation);
         return CanvasMutationAdmission.Admitted;
     }
 
@@ -327,7 +331,12 @@ internal sealed class CanvasMutationFunnel(
             }
             if (refusal is not null)
             {
+                // Plan 47 CB-46 (#2022): the entry returns where it was, and
+                // the verb path's arm for an apply the engine rejects whole
+                // speaks the engine's detail, never silence.
                 history.RestoreCheckout();
+                announce(new CanvasA11yEvent.CanvasActionFailed(
+                    CanvasFailedAction.CanvasAction, FailureDetail.Of(refusal)));
                 return;
             }
             history.CommitCheckout(
@@ -343,7 +352,20 @@ internal sealed class CanvasMutationFunnel(
                 MarkUnpresented(operation);
                 return;
             }
-            if (RefreshAndPublish(operation) == CanvasRefreshOutcome.Installed)
+            CanvasRefreshOutcome refreshed;
+            try
+            {
+                refreshed = RefreshAndPublish(operation);
+            }
+            catch (VaultException)
+            {
+                // Plan 47 CB-46: the verb path's arm (§G TG-3, IG-47),
+                // checkout-shaped. A post-commit read that throws is a
+                // refused refresh, and the write landed unpresented.
+                MarkUnpresented(operation);
+                return;
+            }
+            if (refreshed == CanvasRefreshOutcome.Installed)
             {
                 announce(new CanvasA11yEvent.CanvasHistoryApplied(
                     redo ? CanvasHistoryVerb.Redo : CanvasHistoryVerb.Undo,
@@ -352,8 +374,20 @@ internal sealed class CanvasMutationFunnel(
         }
         finally
         {
-            gate.Release(operation);
+            Release(operation);
         }
+    }
+
+    /// <summary>Plan 47 CB-46 (#1955, comment 7258737963, point 3): the
+    /// gate's release, with the funnel letting go of the operation it
+    /// admitted, and of the basis lease and completion it carries.</summary>
+    private void Release(CanvasMutationOperation operation)
+    {
+        if (ReferenceEquals(_admittedOperation, operation))
+        {
+            _admittedOperation = null;
+        }
+        gate.Release(operation);
     }
 
     private void AnnounceHistoryBlocked(bool redo) =>
@@ -562,7 +596,7 @@ internal sealed class CanvasMutationFunnel(
         }
         finally
         {
-            gate.Release(operation);
+            Release(operation);
             operation.Completion?.Invoke(outcome);
         }
     }
