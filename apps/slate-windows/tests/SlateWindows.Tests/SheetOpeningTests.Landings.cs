@@ -726,7 +726,7 @@ public sealed partial class SheetOpeningTests
 
     /// <summary>#2053 (the lead's call (i)), the failure's twin: a listing that fails beneath the
     /// card editor leaves Move To open and still loading, says nothing while the card editor is
-    /// on top, and lands the failure and says it once, at High, when Move To is the topmost
+    /// on top, and lands the failure and says it once, at Medium, when Move To is the topmost
     /// surface again. Its Try again is
     /// then shown and on, so Tab reaches it and a screen reader does not call it unavailable:
     /// the button reads its command only when the command says it changed.</summary>
@@ -751,7 +751,7 @@ public sealed partial class SheetOpeningTests
         bench.Host.Settle();
 
         (string Text, A11yPriority Priority, ModalSurface? OnTop) said = Assert.Single(heard, line => line.Text == failure);
-        Assert.Equal(A11yPriority.High, said.Priority);
+        Assert.Equal(A11yPriority.Medium, said.Priority);
         Assert.Equal(ModalSurface.MoveTo, said.OnTop);
         Assert.Same(picker, bench.Sidebar.MoveToSheet);
         Assert.Equal(MoveToLoadState.Failed, picker.State);
