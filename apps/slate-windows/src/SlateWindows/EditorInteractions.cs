@@ -641,6 +641,9 @@ internal sealed class EditorInteractionCoordinator : BindableBase, IDisposable
     private PendingEmbedPreview? _pendingEmbedPreview;
     private readonly DispatcherTimer _citationCloseTimer;
     private bool _popoverHoldsTheKeys;
+    // #2129: set while OpenTheCheckedTarget opens a checked target with the
+    // popover still open; AnswerTheSourceCheck drops an answer meanwhile.
+    private bool _openingSource;
 
     public EditorInteractionCoordinator(
         VaultSession session,
@@ -2427,7 +2430,12 @@ internal sealed class EditorInteractionCoordinator : BindableBase, IDisposable
     private void AnswerTheSourceCheck(string path, string? nestedTarget, bool gone, object? scope, string? pressed)
     {
         SourceChecksAnsweredForTests++;
+        // #2129: an answer that comes while this popover's open is under way
+        // (a Save pumps with the window enabled, and a held Enter presses Open
+        // source again) is dropped: the open under way is the press's. Open
+        // source stays on, so the keys stay where they are.
         if (_disposed
+            || _openingSource
             || !IsPopoverOpen
             || !ReferenceEquals(scope, _pressScope)
             || (pressed is not null
@@ -2440,8 +2448,7 @@ internal sealed class EditorInteractionCoordinator : BindableBase, IDisposable
 
         if (!gone)
         {
-            ClosePopover(requestFocus: false);
-            _navigate(new EditorNavigationRequest(path, null, null));
+            OpenTheCheckedTarget(path);
             return;
         }
 
@@ -2457,8 +2464,7 @@ internal sealed class EditorInteractionCoordinator : BindableBase, IDisposable
 
         if (_presentation is not { Link: { } link } shown)
         {
-            ClosePopover(requestFocus: false);
-            _navigate(new EditorNavigationRequest(path, null, null));
+            OpenTheCheckedTarget(path);
             return;
         }
 
@@ -2485,6 +2491,81 @@ internal sealed class EditorInteractionCoordinator : BindableBase, IDisposable
             Outcome = new EmbedPreviewOutcome.Unavailable(reason),
         };
         PresentUnavailableEmbed(link.TargetRaw, shown.SourceLine, reason, speak: true, keepSourcePath: path);
+    }
+
+    /// <summary>#2129 (the owner's answer of 2026-12-28): a checked target is
+    /// opened with the popover still open, so the unsaved prompt of a note
+    /// with unsaved changes comes up over it while the keys are still on what
+    /// was pressed. An open into this tab closes the popover once the tab
+    /// carries the target's name (its item and its editor's name change before
+    /// its document is raised) and before the popover's buttons are handed to
+    /// the tab's next coordinator: the keys then move first into the editor
+    /// under the name of the note that opened. An open the prompt refused
+    /// leaves the popover open with the keys where they were. Any other open
+    /// closes it after, as before; a switch to another tab has closed it
+    /// already. A target that is this tab's own note replaces nothing and
+    /// meets no prompt, so the popover closes first, as before: the keys land
+    /// before the open says where it went, and do not cut that sentence. While
+    /// the open is under way a second answer is dropped
+    /// (<see cref="AnswerTheSourceCheck"/>), and an open that throws closes the
+    /// popover, as the close before the open did.</summary>
+    private void OpenTheCheckedTarget(string path)
+    {
+        if (string.Equals(_tab.Path, path, StringComparison.OrdinalIgnoreCase))
+        {
+            ClosePopover(requestFocus: false);
+            _navigate(new EditorNavigationRequest(path, null, null));
+            return;
+        }
+
+        // The close in the listener relies on the order the tab's ReplaceItem
+        // raises in (WorkspaceViewModel.cs): NotifyItemChanged gives the editor
+        // the target's name first, then EditorDocument is raised, then
+        // EditorInteractions hands the popover's buttons to the tab's next
+        // coordinator. Closed at the EditorDocument raise, the popover turns
+        // Open source off while the button is still bound to this command, so
+        // the keys move first, into the editor under the target's name. If
+        // that order moves, ClosingSurfaceKeysTests' Discard fact goes red.
+        WorkspaceItemState pressedOn = _tab.Item;
+        System.ComponentModel.PropertyChangedEventHandler renamed = (_, e) =>
+        {
+            if (string.Equals(e.PropertyName, nameof(WorkspaceTabViewModel.EditorDocument), StringComparison.Ordinal)
+                && IsPopoverOpen
+                && _tab.Item != pressedOn)
+            {
+                ClosePopover(requestFocus: false);
+            }
+        };
+        bool completed = false;
+        _openingSource = true;
+        _tab.PropertyChanged += renamed;
+        try
+        {
+            _navigate(new EditorNavigationRequest(path, null, null));
+            completed = true;
+        }
+        finally
+        {
+            _tab.PropertyChanged -= renamed;
+            _openingSource = false;
+            if (!completed && IsPopoverOpen)
+            {
+                ClosePopover(requestFocus: false);
+            }
+        }
+
+        if (_disposed || !IsPopoverOpen)
+        {
+            return;
+        }
+
+        bool refusedAtThePrompt = _tab.IsDirty
+            && _tab.Item == pressedOn
+            && !string.Equals(_tab.Path, path, StringComparison.OrdinalIgnoreCase);
+        if (!refusedAtThePrompt)
+        {
+            ClosePopover(requestFocus: false);
+        }
     }
 
     /// <summary>CB-38c C2-1 (Codex round 2): whether the popover still points
