@@ -16,11 +16,12 @@
     "rust":  { "Cache": true,  "MaxMinutes": 70 },
     "app":   { "Cache": true,  "MaxMinutes": 100 },
     "model": { "Cache": true,  "MaxMinutes": 100 },
-    "shell": { "Cache": false, "MaxMinutes": 30 }
+    "shell": { "Cache": false, "MaxMinutes": 45 }
   },
   "TickSeconds": 10,
   "HeartbeatTimeoutSeconds": 180,
   "UnclaimedTimeoutSeconds": 300,
+  "PickupDeadlineMinutes": 10,
   "RetryCap": 3,
   "RetryBackoffSeconds": 600,
   "BreakerFailures": 3,

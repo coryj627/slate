@@ -18,7 +18,10 @@
 # checks (#1699): contracts 34, 35 and 38's in the app job, each with the test
 # that shows it catching its drift, and the parity matrix's in the docs census
 # job, and over the license-header lane's run of the header script's tests
-# (#1959).
+# (#1959), and over each home limit against the host's clock: the latest
+# pickup plus the job's timeout-minutes inside its lane's MaxMinutes plus the
+# grace, every number read from the host's own files (#2134), and over
+# wasm.yml's check that slate-core compiles for WebAssembly (#2155).
 # YAML parsing happens on push (GitHub refuses a malformed workflow at the
 # first run); these tests pin the routing contract, the delete switch, the
 # gate and the pause themselves, and the path filters that make
@@ -122,9 +125,9 @@ Describe 'windows.yml routing through the router' {
         $limit.Groups['predicate'].Value | Should -BeExactly (Get-Predicate 'app-pool') -Because 'the predicate its runs-on uses'
         $block | Should -MatchExactly ('(?m)^    runs-on: ' + [regex]::Escape("`${{ $($limit.Groups['predicate'].Value) && 'slate-win-app' || ")) -Because 'the limit and the runner are chosen by one predicate, so they cannot disagree'
         $cap = (Get-Content -Raw (Join-Path $PSScriptRoot '..' 'config.json') | ConvertFrom-Json).Lanes.app.MaxMinutes
-        [int]$limit.Groups['home'].Value | Should -BeLessOrEqual ([int]$cap) -Because 'no routed job''s timeout-minutes exceeds its lane''s cap (docs/runbooks/self-hosted-windows-runner.md), so GitHub times a home job out before the host forces its VM off'
-        # The host's clock starts at provisioning, not at the job's start, and a handed-off runner may wait up to 15
-        # minutes for its claim: 80 keeps about 30 minutes between GitHub's limit and the host's 110.
+        [int]$limit.Groups['home'].Value | Should -BeLessOrEqual ([int]$cap) -Because 'a home limit stays inside its lane''s cap; the margin fact holds it to the rule in full: the pickup deadline plus the limit is at most the cap plus the grace (docs/runbooks/self-hosted-windows-runner.md, "Time caps")'
+        # The host's clock starts at provisioning, not at the job's start, and a job not started within the pickup
+        # deadline of 10 minutes gives its VM up: 80 keeps 20 minutes between GitHub's limit and the host's 110 (#2134).
         [int]$limit.Groups['home'].Value | Should -Be 80 -Because 'a home run keeps the margin it had before (#2122)'
         [int]$limit.Groups['vendor'].Value | Should -Be 120
     }
@@ -1361,11 +1364,92 @@ Describe 'windows-ci-pilot.yml home candidate' {
         # Only the build job's limit is an expression. Every other limit is a number, and its value is that job's own.
         @([regex]::Matches($code, $key) | Where-Object { $_.Groups['value'].Value.Contains('${{') }).Count | Should -Be 1 -Because 'no other job or step takes an expression-valued limit, a copy of the build job''s included'
         $cap = (Get-Content -Raw (Join-Path $PSScriptRoot '..' 'config.json') | ConvertFrom-Json).Lanes.app.MaxMinutes
-        [int]$limit.Groups['home'].Value | Should -BeLessOrEqual ([int]$cap) -Because 'no routed job''s timeout-minutes exceeds its lane''s cap (docs/runbooks/self-hosted-windows-runner.md)'
+        [int]$limit.Groups['home'].Value | Should -BeLessOrEqual ([int]$cap) -Because 'a home limit stays inside its lane''s cap; the margin fact holds it to the rule in full: the pickup deadline plus the limit is at most the cap plus the grace (docs/runbooks/self-hosted-windows-runner.md, "Time caps")'
         [int]$limit.Groups['home'].Value | Should -Be 100 -Because 'home keeps its limit; the host''s clock is #2134'
         # A hosted build spent about 44 minutes before its app tests, and they ran 75 minutes before 120 cancelled them
         # (run 48371539603, attempt 2). GitHub-hosted jobs stop at 360.
         [int]$limit.Groups['other'].Value | Should -Be 180
+    }
+}
+
+Describe 'home limits against the host''s clock (#2134)' {
+    # The host starts a VM's clock at provisioning and forces the VM off at its lane's MaxMinutes plus the grace. A
+    # job's own clock starts at its pickup, so GitHub times a home job out first only when the latest pickup plus the
+    # job's timeout-minutes is at most MaxMinutes plus the grace. Every number here is the host's own: config.json
+    # as the loop loads it, the grace from the module, and each routed workflow's limits.
+    BeforeAll {
+        $script:hostModule = Join-Path $PSScriptRoot '..' 'SlateCiHost.psm1'
+        Import-Module $hostModule -Force
+        $script:hostConfig = Get-CiHostConfig -Path (Join-Path $PSScriptRoot '..' 'config.json')
+        $script:hostAst = [System.Management.Automation.Language.Parser]::ParseFile($hostModule, [ref]$null, [ref]$null)
+    }
+    It 'gives every routed job on a home label its timeout-minutes after the latest pickup, inside its lane''s MaxMinutes plus the grace' {
+        # The grace: Test-VmExpired's GraceMinutes default, which no call of it overrides.
+        $expired = $hostAst.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Test-VmExpired' }, $true)
+        $expired | Should -Not -BeNullOrEmpty
+        $graceParameter = @($expired.Body.ParamBlock.Parameters | Where-Object { $_.Name.VariablePath.UserPath -eq 'GraceMinutes' })
+        $graceParameter.Count | Should -Be 1
+        $grace = [int]$graceParameter[0].DefaultValue.Value
+        $calls = @($hostAst.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Test-VmExpired' }, $true))
+        $calls.Count | Should -BeGreaterThan 0
+        foreach ($call in $calls) { $call.Extent.Text | Should -Not -Match '-GraceMinutes' -Because 'the loop forces a VM off at the default grace' }
+        # The latest pickup, in whole minutes: the unclaimed wait's bound (the heartbeat timeout, three unclaimed
+        # timeouts from the handoff, and the once-a-minute claim check), or the pickup deadline when it is shorter.
+        $pickup = [int][math]::Ceiling(([int]$hostConfig.HeartbeatTimeoutSeconds + 3 * [int]$hostConfig.UnclaimedTimeoutSeconds + 60) / 60)
+        if ($hostConfig.Contains('PickupDeadlineMinutes')) { $pickup = [math]::Min($pickup, [int]$hostConfig.PickupDeadlineMinutes) }
+        $found = @()
+        $over = @()
+        $unread = @()
+        foreach ($path in @($hostConfig.RoutedWorkflows)) {
+            # Comment lines go first, as in the pilot's limit fact: an outdented one would end a job's block early.
+            $code = (Get-Content -Raw (Join-Path $PSScriptRoot '..' '..' '..' $path)) -replace '(?m)^[ \t]*#[^\n]*\n', ''
+            $jobsKey = [regex]::Match($code, '(?m)^jobs:[ \t]*\r?$')
+            $jobsKey.Success | Should -BeTrue -Because "$path has its jobs"
+            $jobs = $code.Substring($jobsKey.Index)
+            foreach ($key in [regex]::Matches($jobs, '(?m)^  (?<job>[A-Za-z0-9_-]+):[ \t]*\r?$')) {
+                $job = $key.Groups['job'].Value
+                $block = Get-JobBlock $jobs $job
+                $runsOn = [regex]::Match($block, '(?m)^    runs-on: (?<value>.+?)[ \t]*\r?$')
+                $label = $null
+                if ($runsOn.Success) { $label = [regex]::Match($runsOn.Groups['value'].Value, 'slate-win-(?<lane>[a-z]+)') }
+                if ($null -eq $label -or -not $label.Success) {
+                    # A home label the scan cannot tie to the job's single-line runs-on (a block-form runs-on, or a
+                    # label anywhere else in the job) would be a home job whose margin goes unread.
+                    if ($block.Contains('slate-win-')) { $unread += "$path job ${job}: names slate-win- outside a single-line runs-on" }
+                    continue
+                }
+                $lane = $label.Groups['lane'].Value
+                $hostConfig.Lanes.Contains($lane) | Should -BeTrue -Because "$path job $job names the home lane $lane"
+                # The predicate that picks the home label, for a limit that depends on it.
+                $homePick = [regex]::Match($runsOn.Groups['value'].Value, '^\$\{\{ (?<predicate>.+?) && ''slate-win-[a-z]+'' \|\| ')
+                # GitHub's own limit for a job without one.
+                $minutes = 360
+                $limit = [regex]::Match($block, '(?m)^    timeout-minutes: (?<value>.+?)[ \t]*\r?$')
+                if ($limit.Success) {
+                    $value = $limit.Groups['value'].Value
+                    $homeLimit = [regex]::Match($value, '^\$\{\{ (?<predicate>.+) && (?<home>\d+) \|\| \d+ \}\}$')
+                    if ($value -match '^\d+$') { $minutes = [int]$value }
+                    elseif ($homeLimit.Success -and $homePick.Success -and $homeLimit.Groups['predicate'].Value -ceq $homePick.Groups['predicate'].Value) {
+                        $minutes = [int]$homeLimit.Groups['home'].Value
+                    } else {
+                        $unread += "$path job ${job}: timeout-minutes '$value' is neither a number nor chosen by the predicate that picks its home label"
+                        continue
+                    }
+                }
+                $cap = [int]$hostConfig.Lanes[$lane].MaxMinutes
+                $found += "$path $job"
+                if ($pickup + $minutes -gt $cap + $grace) {
+                    $over += "$path job $job (lane $lane): $pickup + $minutes = $($pickup + $minutes) > $cap + $grace"
+                }
+            }
+        }
+        ($unread -join '; ') | Should -BeNullOrEmpty -Because 'every home job''s runs-on and limit are read, none skipped'
+        foreach ($expected in '.github/workflows/windows.yml rust-tests', '.github/workflows/windows.yml windows', '.github/workflows/windows.yml windows-model-shard',
+            '.github/workflows/windows.yml flaui', '.github/workflows/nightly.yml windows-full-stress', '.github/workflows/windows-ci-pilot.yml build-app',
+            '.github/workflows/windows-ci-pilot.yml model-shard', '.github/workflows/windows-ci-pilot.yml shell') {
+            $found | Should -Contain $expected -Because 'the scan reads every routed job that can run on a home label'
+        }
+        ($over -join '; ') | Should -BeNullOrEmpty -Because "the latest pickup is $pickup min and the grace $grace min, and GitHub must time a home job out before the host forces its VM off"
     }
 }
 
@@ -1462,7 +1546,7 @@ Describe 'windows-runner-tests.yml path filters' {
         ([regex]::Matches($lane, (Get-Lines @("      - '.github/dependabot.yml'")))).Count | Should -Be 1
     }
     It 'runs the lane decision''s guards and the script''s tests when a lane, lane-changes.yml or the script changes' {
-        $paths = @('a11y-check', 'audit', 'license-headers', 'mac-runner-tests', 'rust', 'swift-tests', 'windows-runner-tests', 'windows', 'lane-changes' |
+        $paths = @('a11y-check', 'audit', 'license-headers', 'mac-runner-tests', 'rust', 'swift-tests', 'wasm', 'windows-runner-tests', 'windows', 'lane-changes' |
                 ForEach-Object { ".github/workflows/$_.yml" }) + @('scripts/lane_changes.py', 'scripts/tests/test_lane_changes.py')
         foreach ($path in $paths) {
             ([regex]::Matches($lane, (Get-Lines @("      - '$path'")))).Count | Should -Be 1 -Because "$path must be in the lane's path list"
@@ -1568,6 +1652,78 @@ Describe 'license-headers.yml' {
     }
 }
 
+Describe 'wasm.yml' {
+    # #2155: one job proves slate-core still compiles for wasm32-unknown-unknown, its C included, with the image's own
+    # clang through ci/wasm32/cc.sh and the repository's toolchain; the only download it adds is that toolchain's
+    # wasm32 target. It proves the build, not a run in a browser. windows-runner-tests.yml lists wasm.yml, so a
+    # change to it runs these.
+    BeforeAll {
+        $script:wasm = Get-Content -Raw (Join-Path $wf 'wasm.yml')
+        $script:wasmCheck = Get-JobBlock $wasm 'check'
+        $script:wasmSteps = Get-Steps $wasmCheck
+        function Get-WasmStep([string]$Name) {
+            @($wasmSteps | Where-Object { $_ -match ('(?m)\A      - name: ' + [regex]::Escape($Name) + '[ \t]*\r?$') })
+        }
+        # A step's lines without blanks and comments, so nothing can soften it (an if:, a continue-on-error:, an env:).
+        function Get-WasmOwnLines([string]$Step) {
+            @($Step -split '\r?\n' | Where-Object { $_ -match '\S' -and $_ -notmatch '^[ \t]*#' } | ForEach-Object { $_.TrimEnd() })
+        }
+    }
+    It 'starts the lane on a change under crates/, Cargo.toml or Cargo.lock, and on its cargo config, toolchain, helper and workflow' {
+        $onPush = [regex]::Match($wasm, '(?ms)^  push:\r?\n.*?^    paths:\r?\n(?<list>(?:      [^\n]*\n)+)').Groups['list'].Value
+        $paths = @([regex]::Matches($onPush, "(?m)^      - '([^']+)'") | ForEach-Object { $_.Groups[1].Value })
+        $paths | Should -BeExactly @('crates/**', 'Cargo.toml', 'Cargo.lock', '.cargo/config.toml', 'rust-toolchain.toml', 'ci/wasm32/**',
+            '.github/workflows/wasm.yml')
+    }
+    It 'has one job besides changes, on the pinned hosted image, with a time limit, a read-only token and no secrets' {
+        $at = [regex]::Match($wasm, '(?m)^jobs:[ \t]*\r?$')
+        $at.Success | Should -BeTrue
+        $ids = @([regex]::Matches($wasm.Substring($at.Index), '(?m)^  ([A-Za-z0-9_-]+):[ \t]*\r?$') | ForEach-Object { $_.Groups[1].Value })
+        $ids -join ', ' | Should -BeExactly 'changes, check'
+        $wasmCheck | Should -Match (Get-JobLine 'name: cargo check (wasm32-unknown-unknown)')
+        # Not ubuntu-latest: the helper names this image's clang-18, and a moving label could change the compiler unseen.
+        $wasmCheck | Should -Match (Get-JobLine 'runs-on: ubuntu-24.04')
+        $wasmCheck | Should -Match (Get-JobLine 'timeout-minutes: 30')
+        $wasmCheck | Should -Match (Get-Lines @('    permissions:', '      contents: read'))
+        $wasm | Should -Match (Get-Lines @('permissions:', '  contents: read'))
+        $wasm | Should -Not -Match 'secrets\.'
+        $wasm | Should -Not -Match 'namespace-profile' -Because 'a hosted runner, no paid cache volume'
+    }
+    It 'downloads nothing new: the checkout pin the other workflows use, and no cache, toolchain, Python or install action' {
+        $checkout = [regex]::Match($lane, 'uses: actions/checkout@[0-9a-f]{40}  # v\d+(?:\.\d+)*').Value
+        $checkout | Should -Not -BeNullOrEmpty
+        $uses = @([regex]::Matches($wasm, '(?m)^[ \t]*(?:- )?(uses: .*?)[ \t]*\r?$') | ForEach-Object { $_.Groups[1].Value })
+        $uses | Should -BeExactly @('uses: ./.github/workflows/lane-changes.yml', $checkout)
+    }
+    It 'tests the helper, installs the pinned toolchain with the wasm32 target, then checks slate-core with the helper as that target''s C compiler' {
+        $names = @($wasmSteps | ForEach-Object { [regex]::Match($_, '(?m)^      - name: (.*?)[ \t]*\r?$').Groups[1].Value })
+        $names | Should -BeExactly @('Checkout', 'Test the clang helper', 'Install repository-pinned Rust with the wasm32 target',
+            'Show the C compiler', 'cargo check -p slate-core --target wasm32-unknown-unknown')
+        Get-WasmOwnLines (Get-WasmStep 'Test the clang helper') | Should -BeExactly @('      - name: Test the clang helper',
+            '        run: python3 -I -m unittest discover -v -s ci/wasm32/tests -p test_cc.py') -Because 'a broken helper fails before the check'
+        Get-WasmOwnLines (Get-WasmStep 'Install repository-pinned Rust with the wasm32 target') | Should -BeExactly @(
+            '      - name: Install repository-pinned Rust with the wasm32 target', '        run: |',
+            '          slate_toolchain=$(python3 -c ''import tomllib; print(tomllib.load(open("rust-toolchain.toml", "rb"))["toolchain"]["channel"])'')',
+            '          rustup toolchain install "$slate_toolchain" --profile minimal --target wasm32-unknown-unknown')
+        Get-WasmOwnLines (Get-WasmStep 'cargo check -p slate-core --target wasm32-unknown-unknown') | Should -BeExactly @(
+            '      - name: cargo check -p slate-core --target wasm32-unknown-unknown', '        run: |',
+            '          export CC_wasm32_unknown_unknown="$GITHUB_WORKSPACE/ci/wasm32/cc.sh"',
+            '          export SLATE_WASM_SWAP_LOG="$RUNNER_TEMP/swaps"',
+            '          : > "$SLATE_WASM_SWAP_LOG"',
+            '          cargo check -p slate-core --target wasm32-unknown-unknown --locked',
+            '          swapped=$(LC_ALL=C sort -u "$SLATE_WASM_SWAP_LOG" | paste -sd '' '' -)',
+            '          expected="tree-sitter-c tree-sitter-css tree-sitter-md"',
+            '          if [ "$swapped" != "$expected" ]; then',
+            '            echo "::error file=ci/wasm32/cc.sh::cc.sh swapped the tree-sitter 0.26 libc stubs of [$swapped], not [$expected]. Its comment names the grammars that compile them and why; change the swap, that comment and this list together."',
+            '            exit 1',
+            '          fi') -Because 'nothing may skip or soften the check, and the stub swap may neither go dead nor widen unseen'
+        foreach ($step in $wasmSteps) {
+            $step | Should -Not -Match '(?m)^        (if|continue-on-error):' -Because 'every step runs, and a failure fails the job'
+        }
+        $wasmCheck | Should -Not -Match '(?m)^    (continue-on-error|defaults):'
+    }
+}
+
 Describe 'lane change detection' {
     # #1565 (plan 45 XB-13): every lane triggers on every pull request, and its first job, changes, decides from
     # the lane's one path list (on.push.paths) whether the pull request touches the lane. Every other job is
@@ -1656,7 +1812,7 @@ Describe 'lane change detection' {
     }
     It 'triggers on every pull request, with no path filter, and keeps one path list, on.push.paths: <Workflow>' -ForEach @(
         @{ Workflow = 'a11y-check' }, @{ Workflow = 'audit' }, @{ Workflow = 'license-headers' }, @{ Workflow = 'mac-runner-tests' },
-        @{ Workflow = 'rust' }, @{ Workflow = 'swift-tests' }, @{ Workflow = 'windows-runner-tests' }, @{ Workflow = 'windows' }
+        @{ Workflow = 'rust' }, @{ Workflow = 'swift-tests' }, @{ Workflow = 'wasm' }, @{ Workflow = 'windows-runner-tests' }, @{ Workflow = 'windows' }
     ) {
         $text = Get-Content -Raw (Join-Path $wf "$Workflow.yml")
         $on = [regex]::Match($text, '(?ms)^on:[ \t]*\r?\n.*?(?=^\S)').Value
@@ -1668,7 +1824,7 @@ Describe 'lane change detection' {
     }
     It 'starts with the changes job, which hands lane-changes.yml the lane''s own workflow file: <Workflow>' -ForEach @(
         @{ Workflow = 'a11y-check' }, @{ Workflow = 'audit' }, @{ Workflow = 'license-headers' }, @{ Workflow = 'mac-runner-tests' },
-        @{ Workflow = 'rust' }, @{ Workflow = 'swift-tests' }, @{ Workflow = 'windows-runner-tests' }, @{ Workflow = 'windows' }
+        @{ Workflow = 'rust' }, @{ Workflow = 'swift-tests' }, @{ Workflow = 'wasm' }, @{ Workflow = 'windows-runner-tests' }, @{ Workflow = 'windows' }
     ) {
         $text = Get-Content -Raw (Join-Path $wf "$Workflow.yml")
         @(Get-JobIds $text)[0] | Should -BeExactly 'changes'
@@ -1679,7 +1835,7 @@ Describe 'lane change detection' {
     }
     It 'skips every other job when the pull request touches none of the lane''s paths, and runs it when the decision failed: <Workflow>' -ForEach @(
         @{ Workflow = 'a11y-check' }, @{ Workflow = 'audit' }, @{ Workflow = 'license-headers' }, @{ Workflow = 'mac-runner-tests' },
-        @{ Workflow = 'rust' }, @{ Workflow = 'swift-tests' }, @{ Workflow = 'windows-runner-tests' }, @{ Workflow = 'windows' }
+        @{ Workflow = 'rust' }, @{ Workflow = 'swift-tests' }, @{ Workflow = 'wasm' }, @{ Workflow = 'windows-runner-tests' }, @{ Workflow = 'windows' }
     ) {
         $text = Get-Content -Raw (Join-Path $wf "$Workflow.yml")
         (Get-JobIds $text).Count | Should -BeGreaterThan 1
@@ -1714,7 +1870,7 @@ Describe 'lane change detection' {
     }
     It 'every workflow a pull request starts is a lane that decides, the PR gate, or a pilot nothing requires' {
         # A new path-filtered workflow would never report on some pull requests; it joins the lists above instead.
-        $known = 'a11y-check', 'audit', 'license-headers', 'mac-runner-tests', 'rust', 'swift-tests', 'windows-runner-tests', 'windows',
+        $known = 'a11y-check', 'audit', 'license-headers', 'mac-runner-tests', 'rust', 'swift-tests', 'wasm', 'windows-runner-tests', 'windows',
         'pr-gate', 'mac-ci-pilot', 'windows-ci-pilot'
         foreach ($file in Get-ChildItem $wf -Filter '*.yml') {
             $text = Get-Content -Raw $file.FullName
@@ -1958,7 +2114,7 @@ Describe 'main runs' {
     # it, so a lane that groups pushes by branch can drop a main run.
     It 'every lane that runs on a push to main groups pushes by commit and pull requests by branch: <Lane>' -ForEach @(
         @{ Lane = 'a11y-check' }, @{ Lane = 'audit' }, @{ Lane = 'license-headers' }, @{ Lane = 'mac-runner-tests' },
-        @{ Lane = 'rust' }, @{ Lane = 'swift-tests' }, @{ Lane = 'windows-runner-tests' }, @{ Lane = 'windows' }
+        @{ Lane = 'rust' }, @{ Lane = 'swift-tests' }, @{ Lane = 'wasm' }, @{ Lane = 'windows-runner-tests' }, @{ Lane = 'windows' }
     ) {
         $text = Get-Content -Raw (Join-Path $PSScriptRoot '..' '..' '..' '.github' 'workflows' "$Lane.yml")
         $text | Should -Match '(?m)^concurrency:\r?\n  group: \$\{\{ github\.workflow \}\}-\$\{\{ github\.event_name == ''pull_request'' && github\.ref \|\| github\.sha \}\}\r?\n  cancel-in-progress: \$\{\{ github\.event_name == ''pull_request'' \}\}'

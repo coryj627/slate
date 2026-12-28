@@ -1,0 +1,107 @@
+# WebAssembly build check (#2155). Stylus runs slate-core as WebAssembly in
+# a Web Worker, so a change in Slate can break it. One job proves that
+# slate-core still compiles for wasm32-unknown-unknown: `cargo check`, which
+# runs every build script and so compiles the C in its graph (SQLite in
+# sqlite-wasm-rs, tree-sitter, the 15 grammars) with the image's own clang.
+# It proves the build, not a run in a browser: nothing is linked or loaded.
+# Stylus's CI runs the module in Chromium, Firefox and WebKit.
+#
+# Nothing new is downloaded: the toolchain is rust-toolchain.toml's, with
+# its wasm32 target from rustup; clang-18 and python3 are the image's. Why
+# the C needs ci/wasm32/cc.sh is said there. No cache: every run is cold.
+
+name: WebAssembly
+
+on:
+  # Every pull request: the changes job decides from on.push.paths, the
+  # lane's one path list, whether it touches the lane (#1565).
+  pull_request:
+  push:
+    branches: [main]
+    paths:
+      - 'crates/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      # The cargo config and the toolchain the target is installed for, and
+      # the C compiler helper.
+      - '.cargo/config.toml'
+      - 'rust-toolchain.toml'
+      - 'ci/wasm32/**'
+      - '.github/workflows/wasm.yml'
+
+permissions:
+  contents: read
+
+# Superseded PR pushes cancel the in-flight run; main never cancels.
+# #1565: GitHub keeps one pending run per group, and a third run cancels
+# the pending one, so a push to main could drop the run of the commit
+# before it. Pull requests still group by branch and cancel superseded
+# pushes; a push or dispatch groups by its commit, so no main run ever
+# waits behind another.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # #1565: does this pull request touch the lane? Each job below is skipped
+  # when it does not (a skipped job reports as passed), and runs when the
+  # decision failed (.github/workflows/lane-changes.yml).
+  changes:
+    name: changes
+    uses: ./.github/workflows/lane-changes.yml
+    permissions:
+      contents: read
+    with:
+      workflow: .github/workflows/wasm.yml
+
+  check:
+    name: cargo check (wasm32-unknown-unknown)
+    needs: [changes]
+    if: ${{ !cancelled() && needs.changes.outputs.run != 'false' }}
+    # Ubuntu 24.04 by name, not ubuntu-latest: cc.sh names this image's
+    # clang-18, and a label that moves could change the compiler unseen.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The helper's facts run first, so a broken helper fails in a
+      # sentence before the check spends its minutes.
+      - name: Test the clang helper
+        run: python3 -I -m unittest discover -v -s ci/wasm32/tests -p test_cc.py
+
+      - name: Install repository-pinned Rust with the wasm32 target
+        run: |
+          slate_toolchain=$(python3 -c 'import tomllib; print(tomllib.load(open("rust-toolchain.toml", "rb"))["toolchain"]["channel"])')
+          rustup toolchain install "$slate_toolchain" --profile minimal --target wasm32-unknown-unknown
+
+      # The compiler, and the archiver the cc crate finds beside it, in the
+      # log, so a changed image reads as one.
+      - name: Show the C compiler
+        run: |
+          clang-18 -v
+          clang-18 -print-prog-name=llvm-ar
+
+      # cc.sh logs each grammar whose tree-sitter 0.26 libc stubs it swaps for
+      # empty.c (#2155). The set must be the one its comment names: a set
+      # that shrinks means the swap can go, and one that grows means another
+      # grammar moved to the 0.26 template. Either way the lane fails until
+      # cc.sh's comment and this list say so. Every run is cold, so every
+      # build script runs and the log is whole.
+      - name: cargo check -p slate-core --target wasm32-unknown-unknown
+        run: |
+          export CC_wasm32_unknown_unknown="$GITHUB_WORKSPACE/ci/wasm32/cc.sh"
+          export SLATE_WASM_SWAP_LOG="$RUNNER_TEMP/swaps"
+          : > "$SLATE_WASM_SWAP_LOG"
+          cargo check -p slate-core --target wasm32-unknown-unknown --locked
+          swapped=$(LC_ALL=C sort -u "$SLATE_WASM_SWAP_LOG" | paste -sd ' ' -)
+          expected="tree-sitter-c tree-sitter-css tree-sitter-md"
+          if [ "$swapped" != "$expected" ]; then
+            echo "::error file=ci/wasm32/cc.sh::cc.sh swapped the tree-sitter 0.26 libc stubs of [$swapped], not [$expected]. Its comment names the grammars that compile them and why; change the swap, that comment and this list together."
+            exit 1
+          fi
