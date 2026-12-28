@@ -86,7 +86,7 @@ def write_note():
 
 
 write_note()
-time.sleep(suite.get("seconds", 0))
+time.sleep(suite.get("seconds", 0) if suite.get("cuts its results") != part else 0)
 results, failed = "", False
 for test in picked + [test for test in suite["tests"] if test.get("runs everywhere") and test not in picked]:
     for row in [rows(test)[row] for row in test["rows given"]] if "rows given" in test else rows(test):
@@ -99,7 +99,8 @@ for test in picked + [test for test in suite["tests"] if test.get("runs everywhe
                     f'<Output><StdOut>{test.get("says", "")}</StdOut></Output></UnitTestResult>')
 if suite.get("writes no results") != part:
     with open(os.path.join(folder, value("--logger").split("LogFileName=")[1]), "w", encoding="utf-8") as out:
-        out.write(f'<TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results>{results}</Results></TestRun>')
+        whole = f'<TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results>{results}</Results></TestRun>'
+        out.write(whole[:len(whole) // 2] if suite.get("cuts its results") == part else whole)
 note["ended"] = time.time()
 write_note()
 sys.exit(1 if failed else 0)
@@ -219,6 +220,14 @@ class RunTestsInPartsTests(unittest.TestCase):
             with self.subTest(suite):
                 self.assertIn("::error::no test was listed for", self.run_parts(1, **suite))
                 self.assertEqual([], list(self.temp.glob("ran-*.json")))
+
+    def test_a_results_file_cut_off_fails_its_part_and_the_others_still_run_to_their_end(self) -> None:
+        said = self.run_parts(1, **{"cuts its results": "reads", "seconds": 5})
+        self.assertIn("::error::part reads left results that cannot be read: ", said)
+        self.assertIn("fewer results than the list has lines: Demo.Tests.ClipboardTests.Holds, Demo.Tests.Reads.SourceReads.Holds", said)
+        notes = self.notes()
+        self.assertTrue(all("ended" in notes[name] for name in NAMES), notes)
+        self.assertIn("part models: exit 0, 1 results", said)
 
     def test_no_part_outlives_the_script_when_it_is_ended_early(self) -> None:
         script = subprocess.Popen(self.command([], seconds=120), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
