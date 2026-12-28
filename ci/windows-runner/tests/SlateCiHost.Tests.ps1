@@ -883,6 +883,8 @@ Describe 'Test-RecentlyAt' {
         @{ Case = 'null'; Value = $null; Expected = $false }
         @{ Case = 'an empty string'; Value = ''; Expected = $false }
         @{ Case = 'a value that does not parse'; Value = 'garbage'; Expected = $false }
+        @{ Case = 'one second in the future, as after a clock set back'; Value = '2026-10-11T12:00:01.0000000+00:00'; Expected = $false }
+        @{ Case = 'this instant'; Value = '2026-10-11T12:00:00.0000000+00:00'; Expected = $true }
         @{ Case = '59 s ago'; Value = '2026-10-11T11:59:01.0000000+00:00'; Expected = $true }
         @{ Case = '60 s ago'; Value = '2026-10-11T11:59:00.0000000+00:00'; Expected = $false }
         @{ Case = '61 s ago'; Value = '2026-10-11T11:58:59.0000000+00:00'; Expected = $false }

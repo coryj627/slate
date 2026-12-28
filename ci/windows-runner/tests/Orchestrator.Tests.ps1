@@ -1021,6 +1021,14 @@ Context 'handed-phase guards' {
         (Get-Calls 'StopVmForce').Count | Should -Be 0
         $journal.Retries.Count | Should -Be 0
     }
+    It 'gives the VM up at the pickup deadline when its last check is stamped an hour ahead, as after the host''s clock is set back (#2134)' {
+        $world.Jobs['1'] = [pscustomobject]@{ id = 1; run_id = 10; status = 'queued'; conclusion = $null; runner_name = $null }
+        $journal.Vms[$name]['ClaimCheckedAt'] = $t0.AddSeconds(3600).ToString('o')
+        Invoke-OrchestratorTick -Config $config -Journal $journal -Adapters $adapters -Now $t0.AddSeconds(600)
+        (Get-Calls 'GetRunner').Count | Should -Be 1 -Because 'a check that has not happened yet holds no gate shut'
+        $journal.Vms.ContainsKey($name) | Should -BeFalse
+        $journal.Retries['1'].Count | Should -Be 1
+    }
     It 'at the pickup deadline, gives up a VM whose runner GitHub no longer has, and leaves the delete to the teardown (#2134)' {
         $world.Jobs['1'] = [pscustomobject]@{ id = 1; run_id = 10; status = 'queued'; conclusion = $null; runner_name = $null }
         $world.Runner = $null
