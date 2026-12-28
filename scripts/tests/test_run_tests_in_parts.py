@@ -81,7 +81,7 @@ write_note()
 time.sleep(suite.get("seconds", 0))
 results, failed = "", False
 for test in picked + [test for test in suite["tests"] if test.get("runs everywhere") and test not in picked]:
-    for row in rows(test)[:test.get("rows that run", 99)]:
+    for row in [rows(test)[row] for row in test["rows given"]] if "rows given" in test else rows(test):
         outcome = test.get("outcome", "Passed")
         failed |= outcome == "Failed"
         print(f"  {outcome} Demo.Tests.{test['name']}{row}")
@@ -173,8 +173,12 @@ class RunTestsInPartsTests(unittest.TestCase):
             self.assertIn(expected, said)
 
     def test_a_listed_test_or_row_without_a_result_fails_and_is_named(self) -> None:
-        said = self.run_parts(1, {"name": "ModelTests.Vanishes", "rows": 1, "rows that run": 0}, {"name": "MenuTests.Rows", "rows": 3, "rows that run": 2})
+        said = self.run_parts(1, {"name": "ModelTests.Vanishes", "rows": 1, "rows given": []}, {"name": "MenuTests.Rows", "rows": 3, "rows given": [0, 1]})
         self.assertIn("fewer results than the list has lines: Demo.Tests.MenuTests.Rows, Demo.Tests.ModelTests.Vanishes", said)
+
+    def test_a_row_that_ran_twice_does_not_stand_in_for_one_that_did_not_run(self) -> None:
+        said = self.run_parts(1, {"name": "ModelTests.Sides", "rows": 2, "rows given": [0, 0]})
+        self.assertIn('::error::these tests have more results than the list has lines of their name: Demo.Tests.ModelTests.Sides(row: 0, text: "a.b(c)")', said)
 
     def test_a_theory_that_is_one_line_of_the_list_may_give_a_result_for_each_row(self) -> None:
         self.run_parts(0, {"name": "ModelTests.Rows", "rows": 3, "is one line": True})
