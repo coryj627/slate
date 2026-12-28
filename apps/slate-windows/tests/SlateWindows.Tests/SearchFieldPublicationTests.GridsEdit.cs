@@ -348,6 +348,58 @@ public sealed partial class SearchFieldPublicationTests
         Assert.Equal(before, host.Read(EditedNote));
     });
 
+    /// <summary>The same with the surface's tab gone first, while the TabControl still lists it:
+    /// WPF lets the two go one after the other as the view leaves, and a run on another machine
+    /// had them in this order. A surface left with no tab is no tab switch: "Edit canceled" once,
+    /// no outcome, and topic-41 unchanged. Before the surface looked at the tab that follows, it
+    /// took this for a switch and saved the draft.</summary>
+    [Theory]
+    [InlineData(ByClosePane)]
+    [InlineData(BySplitRight)]
+    [InlineData(ByTheSplitCollapsing)]
+    [InlineData(ByTheWelcomeSwap)]
+    public void LeavingTheTree_CancelsTheOpenCellEditThoughTheTabGoesFirst(string way) => Sta(() =>
+    {
+        using var host = new ShownShell(BaseFixture(withStatus: true, withOther: true));
+        WindowActivation.Activate(host.Shell);
+        EditSwitch arranged = ArrangeTheWayOut(host, way);
+        BaseSurfaceView surface = TheSurfaceOf(arranged.Grid);
+        string before = host.Read(EditedNote);
+        TextBox editor = OpenTheCellEdit(host, arranged.Grid, arranged.Edited, EditedNote, "note.status");
+        editor.Text = "doing";
+        host.Announced.Clear();
+        WorkspaceTabViewModel tab = surface.Tab ?? throw new InvalidOperationException("premise: the surface shows no tab");
+
+        surface.DataContext = null;
+        Assert.True(
+            surface.Tab is null && host.Workspace.Groups.Any(group => group.Tabs.Contains(tab)),
+            "premise: the surface kept its tab, or the group let it go too");
+        arranged.Switch();
+        host.Settle();
+        host.Settle();
+
+        _ = PumpedDispatcher.PumpUntil(() => arranged.Missed() is null, TimeSpan.FromSeconds(5));
+        string? missed = arranged.Missed();
+        Assert.True(missed is null, missed);
+        SettleUntil(host, () => !arranged.Grid.IsEditSessionOpen, $"after the way out ({way}) Notes.base's cell edit is still open");
+        DrainTheBase(host, arranged.Edited);
+        _ = Assert.Single(host.Announced, e => e is A11yEvent.BasesCellEditCanceled);
+        Assert.DoesNotContain(host.Announced, IsACellOutcome);
+        Assert.Equal(before, host.Read(EditedNote));
+    });
+
+    /// <summary>The surface that shows <paramref name="grid"/>.</summary>
+    private static BaseSurfaceView TheSurfaceOf(AccessibleDataGrid grid)
+    {
+        DependencyObject? node = grid;
+        while (node is not null and not BaseSurfaceView)
+        {
+            node = System.Windows.Media.VisualTreeHelper.GetParent(node);
+        }
+
+        return Assert.IsType<BaseSurfaceView>(node);
+    }
+
     /// <summary>A tab's close button sits inside the tab, takes the keys on the press, and its
     /// click closes after that. The keys leave the cell's editor for the button, WPF ends the edit
     /// itself, and that ending is no tab switch: the edit is canceled as on main, "Edit canceled"

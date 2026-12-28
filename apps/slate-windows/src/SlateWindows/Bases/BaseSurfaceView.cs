@@ -348,13 +348,16 @@ internal sealed class BaseSurfaceView : UserControl
     /// cell edit first, as Enter does, into the document it was opened in, whether the next tab
     /// shows another base, the same base or no base. A close (the tab no longer in its group)
     /// is no switch: it cancels the edit, as the keys leaving it did, and does so here, before
-    /// WPF takes this surface out of the window's tree with the cell still editing.</summary>
+    /// WPF takes this surface out of the window's tree with the cell still editing. Nor is a
+    /// surface left with no tab a switch: its view is leaving the window (a split, a split
+    /// collapsing, a vault's close), and WPF can let this surface's tab go before the TabControl's
+    /// tabs, so the group is not asked.</summary>
     private static void OnTabChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
     {
         var view = (BaseSurfaceView)d;
         if (e.OldValue is WorkspaceTabViewModel leaving)
         {
-            if (view.IsOpenHere(leaving))
+            if (e.NewValue is WorkspaceTabViewModel && view.IsOpenHere(leaving))
             {
                 view._grid.CommitTheEditBeforeAnotherDocument();
             }

@@ -155,8 +155,11 @@ if ($reused) {
 }
 else {
     # One level below TEMP (#1995). The folder stays when a root is deleted:
-    # another launch may be making its own root in it.
-    $container = Join-Path ([IO.Path]::GetTempPath()) 'slate-field-pass'
+    # another launch may be making its own root in it. TEMP is read from the
+    # environment: for a process of the SYSTEM account .NET's GetTempPath
+    # answers C:\Windows\SystemTemp whatever TEMP says.
+    $temp = if ([string]::IsNullOrWhiteSpace($env:TEMP)) { [IO.Path]::GetTempPath() } else { $env:TEMP }
+    $container = Join-Path $temp 'slate-field-pass'
     New-Item -ItemType Directory -Path $container -Force | Out-Null
     $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
     $Root = Join-Path $container $stamp
