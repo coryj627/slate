@@ -2655,15 +2655,15 @@ const FILE_MATCHES_REFUSED: &str =
 /// both of its paths: the pushed-down top-level conjunct, which names no
 /// row, and the interpreter, which runs it with pushdown off and under
 /// `or:` and names the row it was evaluating, as every evaluation error
-/// does. A query FTS5 refuses for a colon or a hyphen is a view error too,
-/// not a failed execute.
+/// does. Each is an operator with nothing to join, an open quote or an
+/// open NEAR group; a colon or a hyphen is plain text (#2026).
 #[test]
 fn file_matches_refused_query_says_the_same_on_every_path() {
     let conn = migrated_conn();
     seed_index(&conn);
     update_body_text(&conn, 1, "roadmap");
 
-    for refused in ["AND", "#project", "well-known", "foo:bar"] {
+    for refused in ["AND", "unbalanced\"", "NEAR(alpha beta"] {
         let filter = format!("file.matches({refused:?})");
         let top_level = stmt(&filter);
         let nested = FilterNode::Or(vec![stmt(&filter), stmt(r#"status == "done""#)]);
@@ -2703,6 +2703,61 @@ fn file_matches_refused_query_says_the_same_on_every_path() {
             }
             assert!(result.rows.is_empty(), "{refused:?} {shape}");
         }
+    }
+}
+
+/// The paths a `file.matches` filter keeps, in path order, on one of its
+/// two paths: pushed down to SQL, or run by the interpreter.
+fn file_matches_paths(conn: &Connection, filter: &str, pushdown: bool) -> Vec<String> {
+    let mut query = query();
+    query.filters = Some(stmt(filter));
+    query.columns = vec![column("file.path")];
+    let result = execute(
+        &query,
+        conn,
+        &EngineCtx {
+            pushdown,
+            ..EngineCtx::default()
+        },
+        &CancelToken::new(),
+    )
+    .unwrap_or_else(|error| panic!("{filter} (pushdown {pushdown}): {error:?}"));
+    assert_eq!(result.error, None, "{filter} (pushdown {pushdown})");
+    let mut paths: Vec<String> = result.rows.into_iter().map(|row| row.path).collect();
+    paths.sort();
+    paths
+}
+
+/// `file.matches("#project")` keeps the files tagged #project or a nested
+/// child of it, on both of its paths, as a typed search does (#2026).
+#[test]
+fn file_matches_a_tag_keeps_the_files_tagged_with_it() {
+    let conn = migrated_conn();
+    seed_index(&conn);
+    update_body_text(&conn, 2, "a project note without the tag");
+    for pushdown in [true, false] {
+        assert_eq!(
+            file_matches_paths(&conn, r##"file.matches("#project")"##, pushdown),
+            vec!["Notes/Gamma.md", "Projects/Alpha.md"],
+            "pushdown {pushdown}"
+        );
+    }
+}
+
+/// `file.matches("well-known")` keeps the file whose text holds it, on
+/// both of its paths: a hyphen is plain text, not a column filter (#2026).
+#[test]
+fn file_matches_plain_text_keeps_the_file_holding_it() {
+    let conn = migrated_conn();
+    seed_index(&conn);
+    update_body_text(&conn, 1, "a well-known roadmap");
+    update_body_text(&conn, 2, "known well, in the other order");
+    for pushdown in [true, false] {
+        assert_eq!(
+            file_matches_paths(&conn, r#"file.matches("well-known")"#, pushdown),
+            vec!["Projects/Alpha.md"],
+            "pushdown {pushdown}"
+        );
     }
 }
 

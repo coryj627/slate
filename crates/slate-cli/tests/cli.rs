@@ -931,10 +931,10 @@ fn query_view_error_exits_two_with_error_envelope() {
 
 /// A `file.matches` query the full-text index refuses fails the view with
 /// core's plain sentence: a view error (exit 2, the envelope on stdout),
-/// for an operator and for a hyphen alike, never a runtime error.
+/// for an operator and an open NEAR group alike, never a runtime error.
 #[test]
 fn query_refused_file_matches_exits_two_with_cores_sentence() {
-    for refused in ["AND", "well-known"] {
+    for refused in ["AND", "NEAR(alpha beta"] {
         let dir = TempDir::new().expect("tempdir");
         let root = dir.path();
         fs::create_dir_all(root.join("Queries")).unwrap();

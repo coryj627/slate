@@ -130,7 +130,7 @@ final class SearchOverlayVoiceTests: XCTestCase {
         await waitUntil { errorPosts(recorder).count == 1 }
         let publicationsBefore = summaryPublications
 
-        state.searchQuery = "#project"
+        state.searchQuery = "foo AND"
         state.bumpSearchQuery()
         await waitUntil { summaryPublications > publicationsBefore }
         await pump(0.3)
