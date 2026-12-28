@@ -1215,6 +1215,9 @@ internal sealed partial class FilesSidebarViewModel
         await _treeProviderLane.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            // Plan 47 CB-46 (#1955): a wait canceled as the lane frees can still
+            // take it, so the lane goes back before any work starts.
+            cancellationToken.ThrowIfCancellationRequested();
             if (!TryBeginSessionWork(out SessionWorkLease? lease))
             {
                 return false;
