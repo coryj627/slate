@@ -360,6 +360,15 @@ fn an_external_write_after_a_slate_write_still_calls_back() {
     );
 }
 
+/// Whether nothing holds the coalescer any more. The thread the stop joined
+/// let it go already, but the platform's own thread holds it for the length
+/// of one late event (`CoalescerSink` upgrades its weak reference), so this
+/// asks for up to a second. A coalescer thread the stop had not ended would
+/// hold it for `MID_BURST`'s two quiet seconds.
+fn let_go(coalescer: &std::sync::Weak<super::super::watch::WatchCoalescer>) -> bool {
+    eventually(Duration::from_secs(1), || coalescer.upgrade().is_none())
+}
+
 /// §4.3: dropping the session mid-burst stops the platform watch, joins the
 /// coalescer within a bound, and no callback follows.
 #[test]
@@ -381,10 +390,7 @@ fn dropping_the_session_joins_the_coalescer_and_stops_the_watch() {
         "the drop took {:?}",
         dropping.elapsed()
     );
-    assert!(
-        coalescer.upgrade().is_none(),
-        "the coalescer thread was joined"
-    );
+    assert!(let_go(&coalescer), "the coalescer thread was joined");
 
     std::thread::sleep(MID_BURST.quiet + Duration::from_millis(500));
     write(tmp.path(), "after.md", "# After\n");
@@ -404,10 +410,7 @@ fn stop_watching_stops_the_thread_and_no_callback_follows() {
         .watch_has_open_burst_for_tests()));
 
     live.session.stop_watching();
-    assert!(
-        coalescer.upgrade().is_none(),
-        "the coalescer thread was joined"
-    );
+    assert!(let_go(&coalescer), "the coalescer thread was joined");
     assert!(!live.session.watch_is_live_for_tests());
     std::thread::sleep(MID_BURST.quiet + Duration::from_millis(500));
     write(live.tmp.path(), "after.md", "# After\n");
