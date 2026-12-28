@@ -264,16 +264,16 @@ pub fn stable_key_of(node: &GraphNode) -> String {
 // ---------------------------------------------------------------------------
 // Row E — the name filter, the visible set (contract 0b-6)
 
-/// The ONE fold (0b-6): NFD, combining marks dropped, lower-cased.
-/// Locale-free. The recorded divergence from Foundation's
-/// `.caseInsensitive, .diacriticInsensitive` is 0b-D3.
+/// The ONE fold (0b-6): NFD, combining marks dropped, then core's name
+/// fold ([`crate::name_fold::fold_case`]: lowercase, then the final sigma
+/// folded to sigma, so `ΚΟΣ` meets `κοσμος`). Locale-free. The recorded
+/// divergence from Foundation's `.caseInsensitive, .diacriticInsensitive`
+/// is 0b-D3.
 pub fn name_filter_fold(text: &str) -> String {
     use unicode_normalization::UnicodeNormalization;
     use unicode_normalization::char::is_combining_mark;
-    text.nfd()
-        .filter(|c| !is_combining_mark(*c))
-        .collect::<String>()
-        .to_lowercase()
+    let unmarked: String = text.nfd().filter(|c| !is_combining_mark(*c)).collect();
+    crate::name_fold::fold_case(&unmarked)
 }
 
 /// `label` matches `needle` when the folded label contains the folded,
@@ -1587,9 +1587,16 @@ mod tests {
             stable_key(&NodeKey::Ghost(ghost_key("İstanbul"))),
             "g:i%CC%87stanbul"
         );
+        // The final sigma folds to sigma (0b-3 as amended on 2026-12-24).
+        assert_eq!(
+            stable_key(&NodeKey::Ghost(ghost_key("ΑΓΝΩΣΤΟΣ"))),
+            "g:αγνωστοσ"
+        );
         // A payload node folds its label to the key the index stores.
         let ghost = node(7, "Missing Note", None, NodeKind::Ghost);
         assert_eq!(stable_key_of(&ghost), "g:missing%20note");
+        let sigma = node(8, "ΑΓΝΩΣΤΟΣ", None, NodeKind::Ghost);
+        assert_eq!(stable_key_of(&sigma), "g:αγνωστοσ");
         let real = node(42, "Alpha", Some("notes/Alpha.md"), NodeKind::Note);
         assert_eq!(stable_key_of(&real), "p:notes/Alpha.md");
     }
@@ -1661,6 +1668,34 @@ mod tests {
         assert_eq!(
             v.labeled, v.ids,
             "under the cap every visible node is labeled"
+        );
+    }
+
+    /// #1955 (7064491046.2), contract 0b-6 as the owner amended it on
+    /// 2026-12-24: the fold is core's name fold, so a needle in capitals
+    /// finds a name whose last sigma is final, and the label order (0b-5)
+    /// compares under the same fold.
+    #[test]
+    fn filter_folds_the_final_sigma_as_core_does() {
+        let snap = snapshot(
+            vec![
+                node(1, "κοσμος", Some("κοσμος.md"), NodeKind::Note),
+                node(2, "Λογος", Some("Λογος.md"), NodeKind::Note),
+            ],
+            vec![],
+        );
+        let ids = |q: &GraphVisibilityQuery| visibility(&snap, q).ids;
+        assert_eq!(
+            ids(&needle("ΚΟΣ")),
+            vec![1],
+            "a needle in capitals lowers its last sigma to the final form"
+        );
+        assert_eq!(ids(&needle("λογοσ")), vec![2]);
+        assert_eq!(ids(&needle("ΛΟΓΟΣ")), vec![2]);
+        assert_eq!(
+            label_order(("οδος b", "", 0), ("οδοσ a", "", 0)),
+            Ordering::Greater,
+            "the two sigmas are one letter before the order compares"
         );
     }
 

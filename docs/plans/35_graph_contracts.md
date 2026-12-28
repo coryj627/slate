@@ -1407,7 +1407,7 @@ lanes: `./Foo`, `/Bar`, `Foo` beside `FOO`, NFC and NFD `café`,
 `İstanbul` — the Rust facts `stable_key_is_the_two_namespaces` and
 `stable_key_percent_encodes_by_rust_alphanumerics`, the
 characterization test, and the graph vault's ghost targets in the
-artifact (0b-13).
+artifact (0b-13). **Amended by the owner on 2026-12-24 (plan 47 CB-46, 1955/7064491046.1):** `ghost_key` folds with `crate::name_fold::fold_case`, the fold every other name match in core uses since CB-32 (Rust `to_lowercase`, then the final sigma folded to sigma), in place of Rust `to_lowercase` alone, so `[[ΑΓΝΩΣΤΟΣ]]` and `[[αγνωστοσ]]` draw one ghost, keyed `g:αγνωστοσ`. The `g:` key changes only for a target whose two folds differ; the `p:` form, the percent-encoding and the two namespaces are unchanged. Pinned by `two_sigma_spellings_of_a_missing_note_draw_one_ghost` and by the sigma witnesses in `ghost_key_matches_resolver_convention` and `stable_key_is_the_two_namespaces`.
 
 **0b-4 — The Connections tree is FLAT pre-order rows carrying its
 summary, not a recursive record** (0bD-1). `GraphConnectionsTree {
@@ -1501,7 +1501,7 @@ projections consume core's answer and apply no predicate of their own;
 the count is the rows result's `rows.count` of `total` (design B).
 Pinned by `filter_ids_fold_case_and_marks` (the cases above plus
 U+3000), `labeled_is_the_capped_priority_set`, and the artifact's needle
-list.
+list. **Amended by the owner on 2026-12-24 (plan 47 CB-46, 1955/7064491046.2):** `name_filter_fold` is NFD, combining marks dropped, then `crate::name_fold::fold_case` in place of `to_lowercase`, so the needle `ΚΟΣ` keeps a node named `κοσμος` visible, as Quick Open and the Files filter do. Group matching (`graph_config_matching_group`, 0b-12) and the label and folder orders (0b-5, 0b-7) compare under the same fold. Pinned by `filter_folds_the_final_sigma_as_core_does` and `group_matching_folds_the_final_sigma`.
 
 **0b-6b — The topology: one record per epoch (design B).**
 `graph_topology(q, config)` returns `GraphTopology { generation, total:
@@ -2377,7 +2377,7 @@ refutation stands on the thread, the hardening is the discharge.
   stored `NodeKey::Ghost` over `target_raw` against the displayed label;
   Unicode lowercase over `en_US_POSIX`; Rust alphanumerics bare over
   Foundation's 7-bit percent-encoding of every non-ASCII byte —
-  executable on the mac lane by the characterization test.
+  executable on the mac lane by the characterization test. **Amended by the owner on 2026-12-24 (plan 47 CB-46, 1955/7064491046.1):** core's fold is Unicode lowercase with the final sigma folded to sigma (`crate::name_fold::fold_case`, 0b-3), so `ΑΓΝΩΣΤΟΣ` keys as `g:αγνωστοσ`; the characterization test carries no sigma witness, so the old key's bytes for that target are not recorded here.
 - **0b-D2 — Label and folder order are core's natural fold with the
   raw-bytes tier**, not `localizedStandardCompare` with the mac's two
   table tie-breaks, the tree's none and the Folder column's none (0b-5,
@@ -2387,7 +2387,7 @@ refutation stands on the thread, the hardening is the discharge.
   and `.whitespaces` (0b-6, 0b-11, 0b-12); the two folds agree on every
   pinned witness but the sharp s (`Straße` under `strasse`: Foundation
   matches, core does not — found by the characterization test on the
-  mac lane, recorded here).
+  mac lane, recorded here). **Amended by the owner on 2026-12-24 (plan 47 CB-46, 1955/7064491046.2):** core's fold folds the final sigma to sigma after lowercasing, so `ΚΟΣ` matches `κοσμος` in core; the characterization test carries no sigma witness, so Foundation's answer for that pair is not recorded here.
 - **0b-D4 — The Modified cell is `YYYY-MM-DD HH:MM` UTC** (0b-7).
 - **0b-D5 — The config file's bytes are core's canonical writer** —
   sorted keys, serde's pretty form, unknown values re-emitted

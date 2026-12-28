@@ -1104,6 +1104,21 @@ mod tests {
         );
     }
 
+    /// #1955 (7064491046.2): group matching takes the filter's fold, so a
+    /// group query in capitals takes a name whose last sigma is final.
+    #[test]
+    fn group_matching_folds_the_final_sigma() {
+        let cfg = GraphConfig {
+            groups: vec![GraphGroup {
+                query: "ΚΟΣ".into(),
+                color_token: GraphColorToken::Blue,
+                ring_style: GraphRingStyle::Solid,
+            }],
+            ..GraphConfig::default()
+        };
+        assert_eq!(matching_group(&cfg, "κοσμος"), Some(0));
+    }
+
     /// addGraphGroup's cycling and the two option sets (T71, T72).
     #[test]
     fn next_group_style_cycles_ring_and_palette() {
