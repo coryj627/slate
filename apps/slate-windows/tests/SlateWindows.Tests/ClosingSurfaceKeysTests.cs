@@ -265,6 +265,29 @@ public sealed class ClosingSurfaceKeysTests
                 $"after Cancel the keys had landed in an editor named {string.Join(", ", press.Landings.Names)} ({prompt})");
         });
 
+    /// <summary>#2129: the note renamed outside while the unsaved prompt is up, and the prompt
+    /// then answered Cancel. The rename gives the tab a new item and keeps its document, so
+    /// the open was still refused: the preview stays, with the keys on Open source.</summary>
+    [Fact]
+    public void ARenameWhileThePromptIsUpThenCancelKeepsThePreview() =>
+        PressOpenSourceOverUnsavedChanges(
+            WorkspaceDirtyNavigationDecision.Cancel,
+            press =>
+            {
+                AtThePrompt prompt = TheOnePrompt(press);
+                Assert.True(press.OpenAfterTheRename, $"premise: the rename itself closed the preview ({prompt})");
+                Assert.Equal("renamed.md", press.Source.Path);
+                Assert.True(press.Source.IsDirty, $"Cancel lost the note's unsaved changes ({prompt})");
+                Assert.True(press.Interactions.IsPopoverOpen, $"after the rename and Cancel the preview closed ({prompt})");
+                Assert.True(
+                    ReferenceEquals(press.OpenSource, Keyboard.FocusedElement),
+                    $"after the rename and Cancel the keys were on {Describe(Keyboard.FocusedElement)}, not on Open source ({prompt})");
+                Assert.True(
+                    press.Landings.Names.Count == 0,
+                    $"after the rename and Cancel the keys had landed in an editor named {string.Join(", ", press.Landings.Names)} ({prompt})");
+            },
+            AtThePromptToo.Rename);
+
     /// <summary>#2129: Open source pressed again while its open is under way. The window is
     /// enabled while a Save pumps, so a held Enter can press it again there. The host cannot
     /// press inside Save's own pump on cue, so it presses inside the prompt's answer, which
@@ -503,6 +526,8 @@ public sealed class ClosingSurfaceKeysTests
         EditorInteractionCoordinator? pressedIn = null;
         EditorNamesAtLanding? landings = null;
         bool answeredAgain = false;
+        bool openAfterTheRename = false;
+        Action? rename = null;
         using var host = ShownShell.WithNavigationDecision(
             (tab, _) =>
             {
@@ -515,6 +540,12 @@ public sealed class ClosingSurfaceKeysTests
                 if (too == AtThePromptToo.Throw)
                 {
                     throw new InvalidOperationException(ThrownAtThePrompt);
+                }
+
+                if (too == AtThePromptToo.Rename)
+                {
+                    rename!();
+                    openAfterTheRename = tab.EditorInteractions?.IsPopoverOpen == true;
                 }
 
                 if (too == AtThePromptToo.PressAgain
@@ -553,6 +584,11 @@ public sealed class ClosingSurfaceKeysTests
             Assert.True(ReferenceEquals(source, host.Workspace.ActiveGroup.ActiveTab), "premise: the preview opened outside a.md's first tab");
             openSource = TheKeysOn(PopoverButton(host, "EditorPopoverOpenSource"), "Open source");
             pressedIn = interactions;
+            rename = () =>
+            {
+                _ = host.Session.RenameFile("a.md", "renamed.md");
+                host.Workspace.RetargetPath("a.md", "renamed.md");
+            };
 
             int follows = interactions.FollowsSettledForTests;
             peer.Text += "More.\n";
@@ -594,7 +630,7 @@ public sealed class ClosingSurfaceKeysTests
                 PressAndWaitForTheCheck(host, interactions, pressed);
             }
 
-            assert(new UnsavedPress(host, interactions, source, pressed, recorder, prompts, answeredAgain, thrown));
+            assert(new UnsavedPress(host, interactions, source, pressed, recorder, prompts, answeredAgain, openAfterTheRename, thrown));
         }
         finally
         {
@@ -620,6 +656,10 @@ public sealed class ClosingSurfaceKeysTests
 
         /// <summary>Throws <see cref="ThrownAtThePrompt"/>, so the open throws from inside.</summary>
         Throw,
+
+        /// <summary>Renames a.md to renamed.md, in the vault and in its tabs, as a rename made
+        /// outside Slate reaches them.</summary>
+        Rename,
     }
 
     /// <summary>What the unsaved prompt met as it opened: whether the preview was open behind
@@ -643,6 +683,7 @@ public sealed class ClosingSurfaceKeysTests
         EditorNamesAtLanding Landings,
         IReadOnlyList<AtThePrompt> Prompts,
         bool AnsweredAgainAtThePrompt,
+        bool OpenAfterTheRename,
         Exception? Thrown);
 
     /// <summary>The name UI Automation gives the editor each time the keys land in its text
