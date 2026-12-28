@@ -50,6 +50,8 @@ on:
       - '.github/workflows/license-headers.yml'
       - '.github/workflows/mac-runner-tests.yml'
       - '.github/workflows/swift-tests.yml'
+      # The WebAssembly check's guards (Workflows.Tests.ps1, 'wasm.yml') read it too (#2155).
+      - '.github/workflows/wasm.yml'
       - 'scripts/lane_changes.py'
       - 'scripts/tests/test_lane_changes.py'
 
