@@ -462,8 +462,7 @@ public sealed class RightPaneNoticeLandingTests
         workspace.OpenPath("host.md");
         workspace.ActiveLeaf = WorkspaceViewModel.Leaves.Single(option => option.Id == "embeds");
         workspace.IsRightPaneVisible = true;
-        PumpedDispatcher.PumpUntilDrained(panels.WhenAllWorkDrained());
-        host.Settle();
+        AwaitTheEmbeds(host, panels);
         Assert.Equal(2, panels.Embeds.Count);
         EmbedRowViewModel note = panels.Embeds[0];
         EmbedRowViewModel card = panels.Embeds[1];
@@ -494,8 +493,7 @@ public sealed class RightPaneNoticeLandingTests
         List<IInputElement> changes = host.RecordFocusChanges();
 
         workspace.ReseatMissingTabs();
-        PumpedDispatcher.PumpUntilDrained(panels.WhenAllWorkDrained());
-        host.Settle();
+        AwaitTheEmbeds(host, panels);
 
         Assert.Equal("Host.md", panels.NotePath);
         Assert.Equal(2, panels.Embeds.Count);
@@ -550,8 +548,7 @@ public sealed class RightPaneNoticeLandingTests
         workspace.OpenPath("host.md");
         workspace.ActiveLeaf = WorkspaceViewModel.Leaves.Single(option => option.Id == "embeds");
         workspace.IsRightPaneVisible = true;
-        PumpedDispatcher.PumpUntilDrained(panels.WhenAllWorkDrained());
-        host.Settle();
+        AwaitTheEmbeds(host, panels);
         Assert.Equal(3, panels.Embeds.Count);
         Assert.IsType<EmbedResolution.Image>(panels.Embeds[1].Resolution);
         EmbedRowViewModel[] before = [.. panels.Embeds];
@@ -567,8 +564,7 @@ public sealed class RightPaneNoticeLandingTests
         host.Settle();
 
         workspace.ReseatMissingTabs();
-        PumpedDispatcher.PumpUntilDrained(panels.WhenAllWorkDrained());
-        host.Settle();
+        AwaitTheEmbeds(host, panels);
 
         Assert.Equal("Host.md", panels.NotePath);
         Assert.Equal(3, panels.Embeds.Count);
@@ -581,6 +577,20 @@ public sealed class RightPaneNoticeLandingTests
 
         Assert.Equal(changed, Assert.IsType<EmbedResolution.Image>(panels.Embeds[1].Resolution).Bytes);
     });
+
+    /// <summary>Pump until the embeds have landed. The cards load in two
+    /// steps: the links read posts its rows, and that publication starts the
+    /// cards' own read. The drain can end between the two, with the last
+    /// note's cards, or none, still in the list, so this waits for the leaf
+    /// to say its cards are resolved.</summary>
+    private static void AwaitTheEmbeds(ShownShell host, RightPanePanelsViewModel panels)
+    {
+        PumpedDispatcher.PumpUntilDrained(panels.WhenAllWorkDrained());
+        Assert.True(
+            PumpedDispatcher.PumpUntil(() => !panels.IsResolvingEmbeds, TimeSpan.FromSeconds(10)),
+            "the embeds never landed");
+        host.Settle();
+    }
 
     /// <summary>A two-by-two PNG of one shade.</summary>
     private static byte[] Png(byte shade)
