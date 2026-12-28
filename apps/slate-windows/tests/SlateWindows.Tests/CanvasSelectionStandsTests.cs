@@ -404,6 +404,146 @@ public sealed class CanvasSelectionStandsTests : IDisposable
         }
     }, Bound * 6, "STA test body timed out.");
 
+    /// <summary>#2099, with the dispatcher held: a Delete whose refresh
+    /// fails once is presented by the next read on the worker, and a second
+    /// Delete is pressed after that worker finished and before its posted
+    /// apply ran, while Alpha is still seated. One card goes off disk and
+    /// "Deleted" is spoken once. The second Delete is admitted against the
+    /// recovery's publication, which is current, and core refuses a delete
+    /// of a card that is gone, so the reader hears the existing canvas
+    /// action failure once.</summary>
+    [Fact]
+    public void TwoDeletesBeforeTheFirstAppliesAfterARefreshThatFailsOnceRemoveOneCard() => StaThread.RunPumped(() =>
+    {
+        WriteNewestCanvas();
+        int refreshes = 0;
+        var probe = new CanvasLoadProbeForTests
+        {
+            OnPoint = point =>
+            {
+                if (point == CanvasLoadPoint.RefreshBuilt && Interlocked.Increment(ref refreshes) == 1)
+                {
+                    throw new VaultException.Io("the refresh read failed");
+                }
+            },
+        };
+        var spoken = new List<RenderedAnnouncement>();
+        CanvasDocumentViewModel document = OpenOnWorker("newest.canvas", probe, spoken.Add);
+        try
+        {
+            LoadAndSettle(document);
+            document.SeatSelectionSilently("a");
+            PumpedDispatcher.Drain();
+            CanvasPopulation? applied = document.AppliedPopulation;
+            spoken.Clear();
+
+            document.CanvasDeleteSelection();
+            Assert.True(document.DrainForTests().Wait(Bound), "premise: the first Delete's worker finished.");
+            Assert.Same(applied, document.AppliedPopulation);
+            Assert.True(document.Selection.Selected == "a", "premise: Alpha is still seated before the first Delete's apply.");
+            document.CanvasDeleteSelection();
+            Assert.True(document.DrainForTests().Wait(Bound), "premise: the second Delete's worker finished.");
+            PumpedDispatcher.Drain();
+            document.AnnouncerForTests.FlushForTests();
+
+            Assert.True(Volatile.Read(ref refreshes) >= 1, "premise: the first Delete's refresh reached its rows and failed.");
+            string disk = File.ReadAllText(Path.Combine(_fixture.Root, "newest.canvas"));
+            Assert.DoesNotContain("Alpha", disk, StringComparison.Ordinal);
+            Assert.Contains("Beta", disk, StringComparison.Ordinal);
+            Assert.Contains("Near", disk, StringComparison.Ordinal);
+            Assert.Equal(1, spoken.Count(line => line.Text.StartsWith("Deleted ", StringComparison.Ordinal)));
+            Assert.Equal(
+                1, spoken.Count(line => line.Text.StartsWith("Canvas action failed: ", StringComparison.Ordinal)));
+        }
+        finally
+        {
+            Close(document);
+        }
+    }, Bound * 6, "STA test body timed out.");
+
+    /// <summary>#2099, with the dispatcher held: a Delete's refresh read
+    /// fails, so the commit is marked unpresented and read from disk once
+    /// more under the gate the Delete holds. A second Delete pressed while
+    /// that read is held hears the RefreshPending sentence once and writes
+    /// nothing. It owes no reload: the recovery stores an owed id only after
+    /// its rows miss the change, and these rows show it, so no load opens.
+    /// Then the recovery presents the Delete, and "Deleted" is spoken
+    /// once.</summary>
+    [Fact]
+    public void AWritePressedWhileTheRecoveryReadsHearsRefreshPendingAndOwesNoReload() => StaThread.RunPumped(() =>
+    {
+        CancellationToken fact = StaThread.Current;
+        WriteNewestCanvas();
+        int refreshes = 0;
+        int loads = 0;
+        var reached = new ManualResetEventSlim();
+        var release = new ManualResetEventSlim();
+        var probe = new CanvasLoadProbeForTests
+        {
+            OnPoint = point =>
+            {
+                if (point == CanvasLoadPoint.Built)
+                {
+                    _ = Interlocked.Increment(ref loads);
+                    return;
+                }
+                if (point != CanvasLoadPoint.RefreshBuilt)
+                {
+                    return;
+                }
+                int refresh = Interlocked.Increment(ref refreshes);
+                if (refresh == 1)
+                {
+                    throw new VaultException.Io("the refresh read failed");
+                }
+                if (refresh == 2)
+                {
+                    reached.Set();
+                    _ = Parks.Hold(release, fact);
+                }
+            },
+        };
+        var spoken = new List<RenderedAnnouncement>();
+        CanvasDocumentViewModel document = OpenOnWorker("newest.canvas", probe, spoken.Add);
+        try
+        {
+            LoadAndSettle(document);
+            document.SeatSelectionSilently("a");
+            PumpedDispatcher.Drain();
+            int opened = Volatile.Read(ref loads);
+            Assert.True(opened >= 1, "premise: the open reached its built rows.");
+            spoken.Clear();
+
+            document.CanvasDeleteSelection();
+            Assert.True(reached.Wait(Bound), "premise: the recovery's read reached its probe point.");
+            Assert.True(document.Selection.Selected == "a", "premise: Alpha is still seated while the recovery reads.");
+            document.CanvasDeleteSelection();
+            release.Set();
+            Assert.True(document.DrainForTests().Wait(Bound), "premise: the Delete's worker finished.");
+            PumpedDispatcher.Drain();
+            document.AnnouncerForTests.FlushForTests();
+
+            Assert.Equal(
+                1,
+                spoken.Count(line => line.Text.StartsWith(
+                    "Your last change is saved but not shown yet. Refresh to see it before making more changes.",
+                    StringComparison.Ordinal)));
+            Assert.Equal(opened, Volatile.Read(ref loads));
+            Assert.DoesNotContain(
+                spoken, line => line.Text.StartsWith("Canvas action failed: ", StringComparison.Ordinal));
+            Assert.Equal(1, spoken.Count(line => line.Text.StartsWith("Deleted ", StringComparison.Ordinal)));
+            string disk = File.ReadAllText(Path.Combine(_fixture.Root, "newest.canvas"));
+            Assert.DoesNotContain("Alpha", disk, StringComparison.Ordinal);
+            Assert.Contains("Beta", disk, StringComparison.Ordinal);
+            Assert.Null(document.AppliedPublication!.CommittedUnpresented);
+        }
+        finally
+        {
+            release.Set();
+            Close(document);
+        }
+    }, Bound * 6, "STA test body timed out.");
+
     /// <summary>A guard for CD25: a load with nothing selected seats the first
     /// row (opening, reloading after an outside edit, retargeting after a
     /// rename), on either scheduler.</summary>
@@ -621,14 +761,16 @@ public sealed class CanvasSelectionStandsTests : IDisposable
 
     /// <summary>The production scheduler: the fact runs under the dispatcher
     /// context, so the document's bodies run on the pool and its applies are
-    /// posted back to this thread.</summary>
-    private CanvasDocumentViewModel OpenOnWorker(string path, CanvasLoadProbeForTests? probe = null)
+    /// posted back to this thread. What it speaks goes to
+    /// <paramref name="spoken"/>, when one is given.</summary>
+    private CanvasDocumentViewModel OpenOnWorker(
+        string path, CanvasLoadProbeForTests? probe = null, Action<RenderedAnnouncement>? spoken = null)
     {
         Assert.True(PanelWorkScheduler.CurrentContextIsUiDispatcher(), "premise: the fact runs under the dispatcher context.");
         return new CanvasDocumentViewModel(
             _session,
             path,
-            new CanvasAnnouncer(static _ => { }, TimeSpan.FromMinutes(1)),
+            new CanvasAnnouncer(spoken ?? (static _ => { }), TimeSpan.FromMinutes(1)),
             synchronousForTests: false,
             loadProbeForTests: probe);
     }
