@@ -13,7 +13,7 @@ have the foreground; one whose desktop is "own" runs through on_own_desktop.py.
 
 Each part writes its log, its results and its dumps into RESULTS/<part>, and
 its log is printed when it ends. The exit code is 1 when a part's command
-failed, when a listed test has no result or has one too many, or when a
+failed, when a listed test has no result or has one from two parts, or when a
 test on a desktop of its own skipped or was refused a menu: its class belongs
 in the part on the job's desktop.
 """
@@ -40,8 +40,13 @@ def set_kill_on_close(job: ctypes.c_void_p, on: bool) -> None:
 
 
 def method(test: str) -> str:
-    """A test's name without a theory row's arguments: a theory can be one line of the list and a result for each row."""
+    """A test's name without a theory row's arguments."""
     return re.split(r"[(<]", test, maxsplit=1)[0].strip()
+
+
+def as_listed(result: str) -> str:
+    """A result's name as the list writes it: a character past U+FFFF is itself there, and its two halves (\\ud83d\\uddc2) here."""
+    return re.sub(r"\\u(d[89ab]..)\\u(d[c-f]..)", lambda halves: bytes.fromhex(halves[1] + halves[2]).decode("utf-16-be"), result)
 
 
 def main(argv: list[str]) -> int:
@@ -51,15 +56,6 @@ def main(argv: list[str]) -> int:
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     plan, wanted, results, command = json.loads(Path(argv[1]).read_text(encoding="utf-8")), argv[2], Path(argv[3]).resolve(), argv[4:]
 
-    listing = subprocess.run([*command, "--filter", wanted, "--list-tests"], stdout=subprocess.PIPE, encoding="utf-8", errors="replace")
-    lines = listing.stdout.partition("The following Tests are available:")[2].split("\n")
-    names = collections.Counter(line.strip() for line in lines if line.startswith("    "))
-    listed = collections.Counter(method(name) for name in names.elements())
-    if listing.returncode or not listed:
-        print(listing.stdout)
-        print(f"::error::no test was listed for {wanted} (exit {listing.returncode}), so none ran")
-        return 1
-
     # Everything this script starts is in one job object with it, which ends them all if it ends early, however it ends.
     kernel32 = ctypes.windll.kernel32
     kernel32.CreateJobObjectW.restype = kernel32.GetCurrentProcess.restype = ctypes.c_void_p
@@ -67,6 +63,14 @@ def main(argv: list[str]) -> int:
     set_kill_on_close(job, True)
     if not kernel32.AssignProcessToJobObject(job, ctypes.c_void_p(kernel32.GetCurrentProcess())):
         raise ctypes.WinError()
+
+    listing = subprocess.run([*command, "--filter", wanted, "--list-tests"], stdout=subprocess.PIPE, encoding="utf-8", errors="replace")
+    lines = listing.stdout.partition("The following Tests are available:")[2].split("\n")
+    listed = collections.Counter(line.strip() for line in lines if line.startswith("    "))
+    if listing.returncode or not listed:
+        print(listing.stdout)
+        print(f"::error::no test was listed for {wanted} (exit {listing.returncode}), so none ran")
+        return 1
 
     def terms(operator: str, names: list[str], joint: str) -> str:
         return joint.join(f"FullyQualifiedName{operator}{plan['namespace']}.{name}." for name in names)
@@ -115,14 +119,18 @@ def main(argv: list[str]) -> int:
             counts = collections.Counter(method(row.get("testName")) for row in rows)
             problem(f"part {name} ran tests another part ran too", [test for test in counts if test in ran])
             ran.update(counts)
-            results_of.update(row.get("testName") for row in rows)
+            results_of.update(as_listed(row.get("testName")) for row in rows)
     # Every part has ended by itself. What a test left behind stays, for guard-device-state.ps1 to find.
     set_kill_on_close(job, False)
 
-    # By method, as the list cuts a long name short and writes some characters another way than the results do.
-    # So that a row can't stand in for another of its theory, none may have more results than the list has lines of it.
-    problem("these listed tests have fewer results than the list has lines", [test for test in listed if ran[test] < listed[test]])
-    problem("these tests have more results than the list has lines of their name", [name for name in names if results_of[name] > names[name]])
+    def count(test: str) -> int:
+        if test.endswith("\u00b7\u00b7\u00b7"):  # the list cuts a long name short
+            return sum(results_of[result] for result in results_of if result.startswith(test[:-3]))
+        if test == method(test):  # a theory can be one line of the list and a result for each row
+            return ran[test]
+        return results_of[test]
+
+    problem("these listed tests have fewer results than the list has lines", [test for test in listed if count(test) < listed[test]])
     for what in problems:
         print(f"::error::{what}")
     if not problems:
