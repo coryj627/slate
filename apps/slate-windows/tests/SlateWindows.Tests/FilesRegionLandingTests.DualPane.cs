@@ -303,7 +303,7 @@ public sealed partial class FilesRegionLandingTests
                 {
                     await Task.Run(work, CancellationToken.None).ConfigureAwait(false);
                     read.TrySetResult();
-                    await held.Task.ConfigureAwait(false);
+                    await held.Task.WaitAsync(Parks.Bound).ConfigureAwait(false);
                 });
                 host.Sidebar.Refresh();
                 Assert.True(PumpedDispatcher.PumpUntil(() => read.Task.IsCompleted), "premise: the refresh's worker never read d");
